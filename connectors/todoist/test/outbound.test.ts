@@ -2396,6 +2396,29 @@ describe("labels, project and section changed in Marfa", () => {
     ]);
   });
 
+  it("keeps a task's labels when the owner keeps tags in the labels field", async () => {
+    marfa.mapping.version = 1;
+    marfa.mapping.kinds["task"] = {
+      enabled: true,
+      target_type: "todoist.task",
+      tier: "feed",
+      tags: { field: "labels" },
+    };
+    marfa.saveMapping();
+    const row = await placed("a", { labels: ["home", "work"] });
+    todoist.edit("a", { labels: ["home", "work", "errands"] });
+    await landed();
+    expect(todoist.tasks.get("a")?.labels).toEqual(["home", "work", "errands"]);
+    expect(marfa.byId(row.id).properties["labels"]).toEqual([
+      "home",
+      "work",
+      "errands",
+    ]);
+    marfa.edit(row.id, { labels: ["work", "errands"] });
+    await landed();
+    expect(todoist.tasks.get("a")?.labels).toEqual(["errands", "work"]);
+  });
+
   it("applies the tags added and removed in Marfa to the labels the task holds now, one at a time", async () => {
     const row = await placed("a", { labels: ["Home"] });
     expect(marfa.tags.get(row.id)).toEqual(["Home"]);

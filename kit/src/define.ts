@@ -606,6 +606,8 @@ export interface WatchContext<E extends SettingsDeclaration> {
   >;
   /** As `RunContext.inspect` does, such as to tell the rows a trash took with it. */
   readonly inspect: RunContext<E>["inspect"];
+  /** As `RunContext.written` does: a field the row lacks is empty only if named here, and otherwise not the row's to say. */
+  readonly written: RunContext<E>["written"];
 }
 
 export interface ArchiveOptions {
@@ -854,7 +856,9 @@ export interface Kind<K extends string = string> {
    */
   readonly derived?: readonly string[];
   /**
-   * Properties an earlier version wrote: the next write of a row removes them.
+   * Properties an earlier version wrote: the next write of a row on the kind's
+   * own type removes them, except one the owner's mapping fills or keeps tags in.
+   *
    * A name the type dropped stays one release, then is deleted; one it still
    * declares (a published plugin never narrows) stays while declared and unwritten.
    */
@@ -884,9 +888,9 @@ export interface Kind<K extends string = string> {
    * - `create: false` never creates one at the vendor, whether or not the tag
    *   stays: the vendor holds the original, and a second row there would be a
    *   second note, task or file. The copy waits for a person to put it in the
-   *   bin. A copy Marfa writes itself under `conflict=auto` is known as one
-   *   only once a run meets it still tagged, so one whose tag is removed
-   *   before then is created.
+   *   bin. On a kind that lands on its own type, a copy Marfa writes itself
+   *   under `conflict=auto` is known as one only once a run meets it still
+   *   tagged, so one whose tag is removed before then is created.
    * - `condition` words the condition the kit raises for each copy that stands,
    *   in place of its own.
    *

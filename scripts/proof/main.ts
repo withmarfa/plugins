@@ -16,6 +16,7 @@ import { proveAppleNotes } from "./apple-notes.js";
 import { proveAppleReminders } from "./apple-reminders.js";
 import { proveRetryArchive } from "./retry-archive.js";
 import { proveHolds } from "./holds.js";
+import { proveGoogleCalendar } from "./google-calendar.js";
 import { proveGoogleContacts } from "./google-contacts.js";
 import { proveGoogleSignIn } from "./google-sign-in.js";
 import { proveGoogleTasks } from "./google-tasks.js";
@@ -60,6 +61,7 @@ import {
 
 interface Context {
   url: string;
+  socket: string;
   marfa: MarfaClient;
   manager: MarfaClient;
   mintKey: ProofServer["mintKey"];
@@ -93,7 +95,8 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   "inbound-retry": (c) => proveInboundRetry(c.url, c.marfa),
   "retry-archive": (c) => proveRetryArchive(c.marfa, c.url),
   holds: (c) => proveHolds(c.marfa, c.url),
-  plugins: (c) => provePlugins(c.url, c.mintKey),
+  plugins: (c) => provePlugins(c.url, c.socket, c.mintKey),
+  "google-calendar": (c) => proveGoogleCalendar(c.marfa, c.url, c.armFault),
   "google-contacts": (c) => proveGoogleContacts(c.marfa, c.url, c.armFault),
   "google-sign-in": (c) => proveGoogleSignIn(c.url, c.armFault),
   "google-tasks": (c) => proveGoogleTasks(c.marfa, c.url, c.armFault),
@@ -162,6 +165,7 @@ async function boot(
 function contextOf(server: ProofServer, booted: Booted): Context {
   return {
     url: booted.url,
+    socket: server.socket,
     marfa: createClient({ baseUrl: booted.url, credential: booted.key }),
     manager: createClient({
       baseUrl: booted.url,

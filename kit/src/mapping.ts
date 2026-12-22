@@ -227,6 +227,14 @@ export class FieldMap {
     ];
   }
 
+  // The view's name for a field of the target, or none where the mapping fills
+  // it from elsewhere.
+  unfilled(field: string): string | undefined {
+    if (!this.from.has(field) && !this.values.has(field))
+      return `${targetPrefix}${field}`;
+    return this.back.get(field) === field ? field : undefined;
+  }
+
   private isStatus(own: string): boolean {
     return this.ownStatus?.field === own;
   }
@@ -493,6 +501,15 @@ export class TypeMap {
   // as that type holds them.
   private readonly served = new Map<string, string>();
   raise: ((key: string, message: string) => void) | undefined;
+  // The conflicted copies on a target that holds the link as a plain property,
+  // each with the link the kit wrote on it. Any other link one holds is its
+  // original's, so no view of the copy shows it.
+  readonly copies = new Map<string, string | undefined>();
+  private readonly tagged = new Set<string>();
+  // Shown tagged by their creation, as only a copy Marfa writes is.
+  readonly born = new Set<string>();
+  // Finds the copies no tag tells among rows of a target.
+  sift: ((rows: readonly Item[]) => Promise<void>) | undefined;
 
   constructor(kinds: Iterable<KindPlan>) {
     for (const kind of kinds) {
@@ -551,7 +568,7 @@ export class TypeMap {
         if (typeof raw === "string") properties[statusLiteralKey] = raw;
       }
     }
-    return { ...item, type: type ?? item.type, properties };
+    return this.apart({ ...item, type: type ?? item.type, properties });
   }
 
   properties(
@@ -569,13 +586,58 @@ export class TypeMap {
   ): Record<string, unknown> {
     const served = this.served.get(id);
     if (served === undefined) return { ...properties };
-    const onTarget = this.onTarget.get(served);
-    if (onTarget !== undefined) return onTarget.read(properties);
-    return this.onOwn.get(served)?.readUnmoved(properties) ?? { ...properties };
+    const view = this.onTarget.get(served)?.read(properties) ??
+      this.onOwn.get(served)?.readUnmoved(properties) ?? { ...properties };
+    return this.apart({ id, type: served, properties: view }).properties;
   }
 
   heldLink(target: string): string | undefined {
     return this.held.get(target);
+  }
+
+  noteTag(id: string, tagged: boolean, created: boolean): void {
+    if (tagged) this.tagged.add(id);
+    else this.tagged.delete(id);
+    if (tagged && created) this.born.add(id);
+  }
+
+  isTagged(id: string): boolean {
+    return this.tagged.has(id) || this.born.has(id);
+  }
+
+  holdsLink(type: string): boolean {
+    return this.fieldOf(type) !== undefined;
+  }
+
+  // A row as Marfa holds it names the target, and one viewed the kind's type.
+  private fieldOf(type: string): string | undefined {
+    return this.held.get(type) ?? this.held.get(this.out(type));
+  }
+
+  // The link the row goes by where its target holds it as a plain property.
+  linkBy(item: Pick<Item, "id" | "type" | "properties">): string | undefined {
+    const field = this.fieldOf(item.type);
+    const link = field === undefined ? undefined : item.properties[field];
+    return typeof link !== "string" ||
+      link === "" ||
+      (this.copies.has(item.id) && this.copies.get(item.id) !== link)
+      ? undefined
+      : link;
+  }
+
+  // Taken from a view and not from what the row holds: another field the
+  // mapping fills from the link would give it back.
+  apart<T extends Pick<Item, "id" | "type" | "properties">>(item: T): T {
+    const field = this.fieldOf(item.type);
+    if (
+      field === undefined ||
+      !this.copies.has(item.id) ||
+      this.linkBy(item) !== undefined
+    )
+      return item;
+    const properties = { ...item.properties };
+    Reflect.deleteProperty(properties, field);
+    return { ...item, properties };
   }
 
   servedAs(id: string): string | undefined {

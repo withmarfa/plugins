@@ -180,6 +180,13 @@ export function ownersItem(kind: Spec, item: Item): boolean {
   );
 }
 
+function clearedFrom(kind: Spec, row: Item): readonly string[] {
+  return kind.ownerItems === undefined ||
+    kind.ownerItems.servedAs(row.id) === kind.type
+    ? kind.retired
+    : [];
+}
+
 export function suspended(
   kind: Spec,
   item: Item | undefined,
@@ -1221,7 +1228,7 @@ export class Rows {
       readOnly: (field) => mirrors(kind, field, row.properties),
       unreadable: (field) => unreadableIn(kind, field, row.properties),
       observe: (field) => kind.observed?.has(field) === true,
-      retired: kind.retired,
+      retired: clearedFrom(kind, row),
       preserveFirst: kind.firstAgreement === "preserve",
       firstHold: kind.firstAgreement === "hold",
       adopt: kind.adopt,
@@ -2624,6 +2631,7 @@ export class Rows {
       });
       await this.store.flush([item.id]);
     }
+    this.marfa.ownLink(item.id, value);
     let written: Item;
     const taken = (error: unknown): unknown => {
       if (!(error instanceof Refusal) || error.code !== "link_taken") {
@@ -2692,6 +2700,7 @@ export class Rows {
     if (before?.link !== value) {
       Reflect.deleteProperty(next, "attempted");
       Reflect.deleteProperty(next, "linking");
+      Reflect.deleteProperty(next, "copy");
     }
     // A create's link says the vendor made the row, not that the fields it
     // took were agreed, which the carry settles once the connector returns.

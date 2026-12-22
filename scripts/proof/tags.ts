@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { join, resolve } from "node:path";
 import { createClient, type MarfaClient } from "@withmarfa/client";
 import { check } from "./check.js";
+import { Proxy } from "./checkpoint.js";
 import {
   ConnectorUnderProof,
   edit,
@@ -16,7 +17,7 @@ import {
 } from "./connector.js";
 import { connectorKey } from "./host.js";
 import { installerKeyAt } from "./install.js";
-import { bookmarkType, clipType, type Held } from "./tags-connector.js";
+import { bookmarkType, clipType, fields, type Held } from "./tags-connector.js";
 
 const source = "proof-tags";
 
@@ -318,6 +319,102 @@ export async function proveTags(
           "r",
         ]);
         return `b2's labels hold p; r added there reached the service; b1 keeps ${b1Before.join(", ")}`;
+      },
+    );
+
+    const ownersType = async (id: string, items_type: string) => {
+      const { error } = await marfa.POST("/types", {
+        body: {
+          id,
+          label: id,
+          description: "A type of the owner's that keeps topics in a list.",
+          link_field: "vendor_id",
+          fields: { ...fields, topics: { type: "array", items_type } },
+        } as never,
+      });
+      assert.equal(error, undefined, JSON.stringify(error));
+    };
+    const rewriteOnto = async (
+      target_type: string,
+      tags: unknown,
+    ): Promise<void> => {
+      await map({ target_type, tags });
+      const { error } = await owner.POST(
+        "/plugins/{name}/connector/mapping/rewrite",
+        { params: { path: { name: source } }, body: { kinds: ["bookmark"] } },
+      );
+      assert.equal(error, undefined, JSON.stringify(error));
+    };
+    const bothHold = async (type: string, field: string): Promise<string> => {
+      const rows = await rowsOf(marfa, type, source);
+      const { bookmark } = await vendor();
+      for (const [name, { tags }] of Object.entries(bookmark))
+        assert.deepEqual(
+          sorted((rows.get(name)?.properties[field] ?? []) as string[]),
+          sorted(tags).filter(
+            (tag) => tag !== "favorite" && tag !== "conflicted-copy",
+          ),
+          `${name} on ${type}`,
+        );
+      return Object.keys(bookmark).join(" and ");
+    };
+
+    await ownersType("proof.shelf", "string");
+    await check(
+      "tags: a rewrite to another type that Marfa's failure cuts short after one row, then mapped back, removes no tag at the service",
+      async () => {
+        const before = await vendor();
+        const sentBefore = (await carried()).length;
+        await rewriteOnto("proof.shelf", "marfa");
+        const proxy = new Proxy(url);
+        await proxy.start();
+        let moves = 0;
+        proxy.before = ({ method, input }) =>
+          method === "PATCH" && input["retype"] === true && ++moves > 1
+            ? 503
+            : undefined;
+        try {
+          const cut = await new ConnectorUnderProof(
+            source,
+            proxy.url,
+            key.key,
+            { PROOF_VENDOR: vendorPath, PROOF_JOURNAL: journal },
+            entry,
+            url,
+          ).once();
+          assert.notEqual(cut.code, 0, cut.output);
+        } finally {
+          await proxy.stop();
+        }
+        assert.equal((await rowsOf(marfa, "proof.shelf", source)).size, 1);
+        assert.equal((await rowsOf(marfa, bookmarkType, source)).size, 1);
+
+        await rewriteOnto(bookmarkType, { field: "labels" });
+        await runClean();
+        await runClean();
+        assert.deepEqual(await vendor(), before);
+        assert.equal((await carried()).length, sentBefore);
+        return `one of two rows moved before the run failed; ${await bothHold(bookmarkType, "labels")} are back with every tag, and nothing was sent`;
+      },
+    );
+
+    await check(
+      "tags: a list of numbers in the field a new mapping keeps the tags in does not hold the rewrite open",
+      async () => {
+        await ownersType("proof.numbered", "number");
+        await rewriteOnto("proof.numbered", "marfa");
+        await runClean();
+        const row = (await rowsOf(marfa, "proof.numbered", source)).get("b2");
+        assert.ok(row);
+        await edit(marfa, row, { topics: [1, 2] });
+        await rewriteOnto("proof.shelf", { field: "topics" });
+        await runClean();
+        assert.equal(
+          (await rowsOf(marfa, "proof.numbered", source)).size,
+          0,
+          "a row was not moved",
+        );
+        return `${await bothHold("proof.shelf", "topics")} moved, with the service's tags in topics`;
       },
     );
   } finally {
