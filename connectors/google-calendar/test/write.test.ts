@@ -2174,8 +2174,10 @@ describe("a series", () => {
     ],
   };
 
-  async function trashedSplit(): Promise<Row> {
-    calendar.put(me, split);
+  async function trashedSplit(
+    piece: Record<string, unknown> = split,
+  ): Promise<Row> {
+    calendar.put(me, piece);
     await landed();
     const one = row(`${me}/${split.id}`);
     server.trash(one.id);
@@ -2223,6 +2225,19 @@ describe("a series", () => {
       expect(writes()).toHaveLength(3);
     },
   );
+
+  it("makes a restored split piece that no longer repeats again", async () => {
+    calendar.getsCancelled = true;
+    const one = await trashedSplit({ ...split, recurrence: undefined });
+
+    server.restore(one.id);
+    await landed();
+
+    expect(writes("POST")).toHaveLength(1);
+    expect(writes("POST")[0]?.body).not.toHaveProperty("recurrence");
+    expect(server.byId(one.id).state).toBe("active");
+    expect(conditions()).toEqual({});
+  });
 
   it("makes a restored split series once when the answer to the create is lost", async () => {
     calendar.getsCancelled = true;
@@ -3422,6 +3437,7 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
     all_day: "boolean",
     timezone: "string",
     recurrence: "array",
+    end_timezone: "string",
   };
 
   function mapTo(
@@ -3949,6 +3965,61 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
       expect(calendar.event(me, "e1")?.["status"]).toBe("cancelled");
       expect(dated("e1").state).toBe("active");
       expect(conditions()).toHaveProperty([`change-refused:${dated("e1").id}`]);
+    },
+  );
+
+  // A deleted event Google answers as gone.
+  async function gone(
+    fields: Parameters<typeof mapTo>[0],
+    times: Record<string, unknown> = {},
+  ): Promise<Row> {
+    mapTo(fields);
+    calendar.put(me, { id: "e1", ...self, ...details, ...times });
+    await landed();
+    await binned("e1");
+    calendar.cancel(me, "e1");
+    return dated("e1");
+  }
+
+  it("brings a gone timed event back all day when the person made it all day", async () => {
+    const one = await gone(from(...Object.keys(whole)));
+
+    server.restore(one.id);
+    server.edit(one.id, { all_day: true });
+    await landed();
+
+    expect(calendar.event(me, "e1")).toMatchObject({
+      status: "confirmed",
+      start: on("2026-10-01"),
+      end: on("2026-10-02"),
+    });
+    expect(Object.keys(conditions())).toEqual([unwritten]);
+  });
+
+  it.each([
+    ["no end zone when the row holds none", "Asia/Tokyo", undefined],
+    ["the end zone the row holds", la, la],
+  ])(
+    "sends a gone event %s under a mapping with no `timezone`",
+    async (_, endsIn, sent) => {
+      const one = await gone(
+        from("title", "starts_at", "ends_at", "end_timezone"),
+        {
+          start: { ...details.start, timeZone: "Asia/Tokyo" },
+          end: { ...details.end, timeZone: endsIn },
+        },
+      );
+
+      server.restore(one.id);
+      await landed();
+
+      expect(writes("PATCH").at(-1)?.body).toMatchObject({
+        status: "confirmed",
+      });
+      expect(
+        (writes("PATCH").at(-1)?.body?.["end"] as { timeZone?: string })
+          .timeZone,
+      ).toBe(sent);
     },
   );
 

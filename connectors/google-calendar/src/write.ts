@@ -373,7 +373,10 @@ function rowTimes(
       ? "whether it lasts all day"
       : times.allDay &&
           !midnight(zone, starts) &&
-          !(mapped.has("timezone") && changed.has("starts_at"))
+          !(
+            mapped.has("timezone") &&
+            (changed.has("starts_at") || changed.has("all_day"))
+          )
         ? "the time zone of its dates"
         : undefined;
   if (unknown !== undefined) {
@@ -393,7 +396,13 @@ function rowTimes(
     !times.allDay && linesOf(item.properties["recurrence"]).length === 0;
   return {
     start: sent(times.start, zoned),
-    end: sent(times.end, ownEnd ? mapped.has("end_timezone") : zoned),
+    end: sent(
+      times.end,
+      ownEnd
+        ? mapped.has("end_timezone") &&
+            (zoned || textOf(item, "end_timezone") !== undefined)
+        : zoned,
+    ),
   };
 }
 
@@ -1677,7 +1686,7 @@ async function splitAgain(
   // Google's own lines leave out each occurrence it cancelled by name.
   if (
     linesOf(change.item.properties["recurrence"]).length === 0 &&
-    !change.changed.has("recurrence")
+    !context.written(eventType).includes("recurrence")
   ) {
     throw decline(
       change.item,
