@@ -85,7 +85,11 @@ export function choiceSeen(
   version: number,
 ): ChoiceSeen {
   const now = mark([choice?.tags ?? null, choice?.favorite ?? false]);
-  return before?.choice === now ? before : { choice: now, since: version };
+  // A run that falls back to an older mapping must not make that version's
+  // agreements count again.
+  return before?.choice === now
+    ? before
+    : { choice: now, since: Math.max(version, before?.since ?? 0) };
 }
 
 function tagsOn(choice: TagChoice): boolean {

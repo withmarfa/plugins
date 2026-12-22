@@ -182,9 +182,13 @@ describe.each([
   });
 });
 
-it.each(["marfa", "none"])(
-  "removes no tag at the service when a rewrite that turns tags to %s is cut short, then mapped back",
-  async (tags) => {
+it.each([
+  ["marfa", ""],
+  ["none", ""],
+  ["marfa", " after a run that could not read the mapping"],
+])(
+  "removes no tag at the service when a rewrite that turns tags to %s is cut short, then mapped back%s",
+  async (tags, unread) => {
     const given = held(ownType);
     given.entries = [
       given.entry,
@@ -195,6 +199,7 @@ it.each(["marfa", "none"])(
       },
     ];
     map({ target_type: ownType.id, ...kept });
+    await run(given);
     await run(given);
     const { server } = harness;
 
@@ -210,6 +215,19 @@ it.each(["marfa", "none"])(
     expect(server.row("two").type).toBe(ownType.id);
 
     server.stopRefusing();
+    if (unread !== "") {
+      const door = server.requests.findLast(({ path }) =>
+        path.endsWith("/connector/mapping"),
+      );
+      server.refuseWhere(
+        `GET ${door?.path ?? ""}`,
+        () => true,
+        503,
+        "internal_error",
+      );
+      await run(given);
+      server.stopRefusing();
+    }
     map({ target_type: ownType.id, ...kept }, true);
     for (let runs = 0; runs < 3; runs += 1) await run(given);
     expect(tagsSent(given)).toEqual([]);
