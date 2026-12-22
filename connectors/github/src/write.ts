@@ -826,16 +826,18 @@ function reopens(change: Change, issue: Issue, context: Context): boolean {
   if (issue.open) return false;
   const { item } = change;
   const kept = beforeTrashOf(change);
+  const status = text(item, "status");
   if (kept !== undefined) {
     const closedAt = kept["closed_at"];
     return (
+      // The bin doesn't write its own close reason to the row, so the person who set it closed the issue too.
+      status !== "canceled" &&
       kept["open"] === true &&
       issue.reason === "not_planned" &&
       (typeof closedAt !== "string" ||
         Date.parse(closedAt) === Date.parse(issue.closedAt ?? ""))
     );
   }
-  const status = text(item, "status");
   if (status !== undefined) return wanted(status).state === "open";
   context.log.condition(
     `restored-closed:${item.id}`,

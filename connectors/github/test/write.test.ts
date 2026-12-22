@@ -660,6 +660,49 @@ describe("a trash", () => {
     );
   });
 
+  it("takes the closing word of an issue GitHub's activity brings back, where a status override lands open elsewhere", async () => {
+    mapped("issue", { status_overrides: { open: "in_progress" } });
+    const issue = github.addIssue(repository, { title: "Maybe" });
+    await ok();
+    marfa.trash(row(issue.node).id);
+    await ok();
+    github.addComment(issue, "Actually, still wanted");
+    await ok();
+    expect(row(issue.node).state).toBe("active");
+    expect(row(issue.node).properties["status"]).toBe("canceled");
+    await ok();
+    expect(issue.state).toBe("closed");
+    expect(row(issue.node).properties["status"]).toBe("canceled");
+  });
+
+  it.each([
+    ["in the bin, before a run", false, true],
+    ["in the bin, with no run before the restore", false, false],
+    ["just before the trash", true, true],
+    ["just before the trash, with no run before the restore", true, false],
+  ])(
+    "leaves an issue closed that the person canceled %s",
+    async (_, before, between) => {
+      const issue = github.addIssue(repository, { title: "Two" });
+      await ok();
+      const { id } = row(issue.node);
+      if (before) marfa.edit(id, { status: "canceled" });
+      marfa.trash(id);
+      if (!before) {
+        await ok();
+        marfa.edit(id, { status: "canceled" });
+      }
+      if (between) await ok();
+      marfa.restore(id);
+      await settled();
+      expect(issue).toMatchObject({
+        state: "closed",
+        state_reason: "not_planned",
+      });
+      expect(row(issue.node).properties["status"]).toBe("canceled");
+    },
+  );
+
   it.each([
     ["reopened and closed it again", "not_planned"],
     ["closed it for another reason", "completed"],

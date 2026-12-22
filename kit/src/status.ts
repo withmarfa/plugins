@@ -119,6 +119,8 @@ export function settleInbound(input: {
   readonly adopted?: boolean;
   // The merge kept the row's finer literal over the vendor's word.
   readonly finer?: boolean;
+  // The word is the one the trash gave, which `paired` doesn't hold.
+  readonly fromTrash?: boolean;
 }): StatusSettlement {
   const field = input.map.statusField();
   const untouched = {
@@ -165,7 +167,9 @@ export function settleInbound(input: {
       input.agreement !== undefined ||
       !input.merged.seeded.includes(field));
   const localEdit = previous !== undefined && physical !== previous.base;
-  const repeat = previous?.vendor === vendorWord;
+  const repeat =
+    previous !== undefined &&
+    (previous.vendor === vendorWord || input.fromTrash === true);
   // The vendor's word moved while an edit, since undone, waited.
   const undone = !localEdit && input.agreement?.moved?.[field] !== undefined;
   const keepEdit =
