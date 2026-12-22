@@ -66,6 +66,7 @@ interface Context {
   mintKey: ProofServer["mintKey"];
   updateKey: ProofServer["updateKey"];
   armFault: ProofServer["armFault"];
+  expire: ProofServer["expire"];
 }
 
 // A group in `shards.ts` without a runner here, or the reverse, does not
@@ -101,7 +102,8 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   youtube: (c) => proveYoutube(c.marfa, c.url, c.armFault),
   control: (c) => proveControl(c.url),
   "connector-host": (c) => proveConnectorHost(c.url, c.marfa, c.manager),
-  "todoist-mapping": (c) => proveTodoistMapping(c.marfa, c.url, c.manager),
+  "todoist-mapping": (c) =>
+    proveTodoistMapping(c.marfa, c.url, c.manager, c.expire),
   "owner-items": (c) => proveOwnerItems(c.marfa, c.url, c.manager),
   "readwise-with-reader": (c) =>
     proveReadwiseWithReader(c.marfa, c.url, c.mintKey),
@@ -172,6 +174,7 @@ function contextOf(server: ProofServer, booted: Booted): Context {
     mintKey: (body) => server.mintKey(body),
     updateKey: (id, body) => server.updateKey(id, body),
     armFault: (name, arg) => server.armFault(name, arg),
+    expire: (ids, days) => server.expire(ids, days),
   };
 }
 

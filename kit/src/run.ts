@@ -65,11 +65,11 @@ import {
 } from "./marfa.js";
 import {
   carriable,
+  chosenTrash,
   forRow,
   mirrors,
   putBackText,
   watchedFields,
-  cascaded,
   connectKey,
   Declined,
   LinkTaken,
@@ -77,6 +77,8 @@ import {
   Refused,
   Rows,
   Stopped,
+  trashedByMarfa,
+  unchosenTrash,
   Unreachable,
   type Counts,
   type CopyKept,
@@ -550,7 +552,11 @@ export function observe(
       if (!key.startsWith("@")) Reflect.deleteProperty(waiting, key);
     }
     waiting = { ...waiting, ...fields };
-    if (item.state === "trashed" && cascaded(item) && state !== "trashed") {
+    if (
+      item.state === "trashed" &&
+      unchosenTrash(item) &&
+      state !== "trashed"
+    ) {
       state = "trashed";
       stateBy = "cascade";
       stateAt = item.updated_at;
@@ -566,6 +572,10 @@ export function observe(
         stateAt = item.updated_at;
       } else if (state === "trashed" && item.state !== "trashed") {
         state = agreedState(item.state);
+        stateBy = undefined;
+      } else if (state === "trashed" && chosenTrash(item)) {
+        // Restored since, unseen, and then binned: the vendor still has it.
+        state = "active";
         stateBy = undefined;
       } else if (state !== "trashed" && item.state !== state) {
         stateBy = undefined;
@@ -587,7 +597,7 @@ export function observe(
   if (
     agreement.doubted === true &&
     last !== undefined &&
-    !cascaded(last) &&
+    !unchosenTrash(last) &&
     last.state === state &&
     stateBy === undefined &&
     since !== undefined &&
@@ -4826,9 +4836,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (kind.owned === false) return { skip: "foreign" };
     if (connector.onChange === undefined || !kind.twoWay)
       return { skip: "foreign" };
-    // What changed before another row's trash took it waits for its restore.
+    // What changed before a trash nobody chose waits for the row's restore.
     if (agreement.stateBy === "cascade") return { skip: "cascade", kind };
-    if (item.state === "trashed" && cascaded(item))
+    if (item.state === "trashed" && unchosenTrash(item))
       return { skip: "cascaded", kind };
     // A link on a row whose create sent got none back, that `setLink` did not
     // keep as its own, is not the connector's to use: nothing is carried by
@@ -5228,7 +5238,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       record.rejected !== undefined
     )
       return undefined;
-    if (cascaded(live)) return "its row is in the bin with another row's trash";
+    if (unchosenTrash(live))
+      return "its row is in the bin, though nobody chose to delete it";
     return trashOver(record, live);
   };
   // A row restored before the overtaking trash or purge was answered gets its
@@ -5747,13 +5758,20 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
     }
     if (plan.skip === "cascaded") {
-      // Taken after the log was read: the log's frame will say the same.
-      store.set(item.id, {
+      // Taken after the log was read, whose frame will say the same, or shown
+      // there by a Marfa that could not say so.
+      const waiting = { ...agreement.waiting };
+      Reflect.deleteProperty(waiting, stateKey);
+      const next: Agreement = {
         ...agreement,
         state: "trashed",
         stateBy: "cascade",
         stateAt: item.updated_at,
-      });
+        waiting,
+      };
+      if (Object.keys(waiting).length === 0)
+        Reflect.deleteProperty(next, "waiting");
+      store.set(item.id, next);
     }
     // A copy the kind never creates stays known as one while it is in the bin.
     if (plan.skip === "untold")
@@ -6683,6 +6701,12 @@ export async function runOnce<E extends SettingsDeclaration>(
             continue;
           }
         }
+        if (kind.twoWay && trashedByMarfa(last)) {
+          // Nobody asked for it, so what waits to be sent goes with the row.
+          refusedOutbound.delete(id);
+          await finishOutbound(id);
+          continue;
+        }
         const pending = outbound.get(id);
         const before =
           last.state === "trashed" &&
@@ -6701,7 +6725,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           kind.twoWay &&
           kind.link !== undefined &&
           own !== undefined &&
-          !cascaded(last)
+          !unchosenTrash(last)
         ) {
           const link =
             agreed !== undefined
@@ -6887,6 +6911,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (
           seen.purged &&
           item !== undefined &&
+          !trashedByMarfa(item) &&
           !purged.has(id) &&
           !ownPurges.has(id) &&
           !purgedBefore.has(id)
@@ -8057,7 +8082,7 @@ export async function waitingInMarfa<E extends SettingsDeclaration>(
         return false;
       const link =
         spec.link === undefined ? undefined : last.properties[spec.link];
-      return !cascaded(last) && typeof link === "string" && link !== "";
+      return !unchosenTrash(last) && typeof link === "string" && link !== "";
     }
     const agreement = store.get(id);
     if (agreement === undefined) return spec.twoWay && last.state === "active";

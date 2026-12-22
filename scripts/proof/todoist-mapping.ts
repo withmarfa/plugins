@@ -6,11 +6,16 @@ import {
   edit,
   hostMintedKey,
   lastRun,
+  item,
   moved,
+  purge,
+  restore,
   rowsOf,
+  trash,
   type Item,
 } from "./connector.js";
 import { installerKeyAt, installTypes } from "./install.js";
+import type { ProofServer } from "./server.js";
 import { TodoistStub } from "./todoist-stub.js";
 
 const target = "common.ticket.task";
@@ -19,6 +24,7 @@ export async function proveTodoistMapping(
   marfa: MarfaClient,
   url: string,
   manager: MarfaClient,
+  expire: ProofServer["expire"],
 ): Promise<void> {
   const todoist = await new TodoistStub("todoist-proof-token").start();
   const account = todoist.account;
@@ -279,6 +285,72 @@ export async function proveTodoistMapping(
             `the run exited ${String(code)}; b holds ${JSON.stringify(landed?.properties)}: ${output}`,
           );
         return `b on ${target} reads "${landed.properties["title"]}" at ${landed.properties["status"]}; the run exited 0`;
+      },
+    );
+
+    await check(
+      "todoist-mapping: a task whose row the feed window took stays in Todoist, purged in Marfa too, a restored one syncs both ways, and one a person bins is deleted",
+      async () => {
+        const type = "proof.expiring";
+        const { error } = await marfa.POST("/types", {
+          body: {
+            id: type,
+            label: "Expiring",
+            description: "A type of the owner's with a feed window.",
+            fields: { title: { type: "string" } },
+            retention_policy: { feed_days: 2 },
+          },
+        });
+        if (error !== undefined)
+          throw new Error(`the type was refused: ${JSON.stringify(error)}`);
+        await save({
+          enabled: true,
+          target_type: type,
+          tier: "feed",
+          fields: { title: { from: "title" } },
+        });
+        const names = ["kept", "purged", "again", "binned"];
+        for (const name of names)
+          todoist.put(todoist.task(name, { content: name }));
+        await runOnce();
+        const rows = await rowsOf(marfa, type, "todoist");
+        const id = (name: string): string => {
+          const row = rows.get(`${account}:${name}`);
+          assert.ok(row, `${name} has no row`);
+          return row.id;
+        };
+        const deleted = (): string[] =>
+          names.filter((name) => todoist.tasks.get(name)?.is_deleted === true);
+
+        const expiring = ["kept", "purged", "again"].map(id);
+        await expire(expiring, 3);
+        const marks = [...(await rowsOf(marfa, type, "todoist")).values()]
+          .filter((row) => row.state === "trashed")
+          .map(
+            (row) =>
+              (row as Item & { trashed_by_server?: boolean }).trashed_by_server,
+          );
+        assert.deepEqual(marks, [true, true, true]);
+        await trash(marfa, id("binned"));
+        await runOnce();
+        assert.deepEqual(deleted(), ["binned"]);
+
+        await purge(marfa, id("purged"));
+        await restore(marfa, id("again"));
+        await trash(marfa, id("again"));
+        await restore(marfa, id("kept"));
+        await runOnce();
+        assert.deepEqual(deleted(), ["again", "binned"]);
+        await edit(marfa, await item(marfa, id("kept")), { title: "Mine" });
+        await runOnce();
+        assert.equal(todoist.tasks.get("kept")?.content, "Mine");
+        todoist.edit("kept", { content: "Todoist's" });
+        await runOnce();
+        assert.equal(
+          (await item(marfa, id("kept"))).properties["title"],
+          "Todoist's",
+        );
+        return "of 3 rows the window took, Todoist kept the purged and the restored one, whose edits crossed each way, and deleted the one a person restored and binned, as it did the row a person binned";
       },
     );
   } finally {

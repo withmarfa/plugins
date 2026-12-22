@@ -48,6 +48,25 @@ test("a subtask not in the bin is taken out from under a task that is deleted", 
   expect(w.placeOf(w.row(added)).parents).toEqual([]);
 });
 
+test("a subtask the feed window took is taken out from under a task that is deleted", async () => {
+  const parent = w.tasks.add("Parent");
+  const [expired, purged, binned] = ["Expired", "Purged", "Binned"].map(
+    (title) => w.tasks.add(title, { parent: parent.id }),
+  ) as [StubTask, StubTask, StubTask];
+  await w.once();
+  w.marfa.trash(w.row(expired).id, null);
+  w.marfa.trash(w.row(purged).id, null);
+  await w.once();
+  w.marfa.trash(w.row(parent).id);
+  w.marfa.purgeById(w.row(purged).id);
+  await w.settled();
+  expect([parent, binned].map((one) => one.deleted)).toEqual([true, true]);
+  for (const one of [expired, purged])
+    expect([one.deleted, one.parent]).toEqual([false, undefined]);
+  expect(state(expired)).toBe("trashed");
+  expect(w.harness.problems()).toEqual({});
+});
+
 test("a subtask added just before its parent is deleted is not deleted with it", async () => {
   const first = w.tasks.add("First");
   const parent = w.tasks.add("Parent");
@@ -124,6 +143,28 @@ test("a task purged in Marfa is deleted in Google for good", async () => {
   expect(w.rowsOf(task.id)).toEqual([]);
 });
 
+test("a task whose row the feed window binned stays in Google", async () => {
+  const core = w.marfa.types.get("core.task");
+  if (core === undefined) throw new Error("no core.task");
+  w.marfa.types.set("user.later", { ...core, id: "user.later" });
+  w.marfa.mapping.version += 1;
+  w.marfa.mapping.kinds["task"] = {
+    enabled: true,
+    target_type: "user.later",
+    tier: "feed",
+  };
+  const task = w.tasks.add("Renew passport");
+  await w.once();
+  const row = w.marfa.rows.find(({ type }) => type === "user.later");
+  if (row === undefined) throw new Error("no row");
+  w.marfa.trash(row.id, null);
+  await w.once();
+  expect(task.deleted).toBe(false);
+  w.marfa.purgeById(row.id);
+  await w.once();
+  expect(task.deleted).toBe(false);
+});
+
 test("a task assigned from a document is never deleted, and says why", async () => {
   const task = w.tasks.add("Given", { assigned: "DOCUMENT" });
   const list = w.tasks.addList("Holds one");
@@ -153,6 +194,24 @@ test("25 tasks binned at once wait for a confirmation", async () => {
   await w.settled({ google_tasks_confirm_deletes: value });
   expect(deleted()).toBe(25);
 });
+
+test.each([15, 30])(
+  "%i tasks that expire together stay in Google, and nothing waits for a confirmation",
+  async (count) => {
+    const tasks = Array.from({ length: count }, (_, at) =>
+      w.tasks.add(`Task ${String(at)}`),
+    );
+    await w.once();
+    const rows = tasks.map((one) => w.row(one).id);
+    for (const id of rows) w.marfa.trash(id, null);
+    await w.once();
+    for (const id of rows) w.marfa.purgeById(id);
+    await w.once();
+    expect(tasks.filter((one) => one.deleted)).toEqual([]);
+    expect(w.tasks.calls.filter((one) => !one.startsWith("GET"))).toEqual([]);
+    expect(w.harness.problems()).toEqual({});
+  },
+);
 
 describe("a list in the bin", () => {
   let work: StubList;

@@ -13,9 +13,9 @@ import {
 } from "./agreement.js";
 import type { TaggedRow } from "./marfa.js";
 import {
-  cascaded,
   connectKey,
   mirrors,
+  unchosenTrash,
   watchedFields,
   type Spec,
 } from "./rows.js";
@@ -88,7 +88,7 @@ export function settleRow(
   if (state !== agreement.state) {
     Reflect.deleteProperty(next, "stateBy");
     Reflect.deleteProperty(next, "stateAt");
-    if (state === "trashed" && cascaded(item)) {
+    if (state === "trashed" && unchosenTrash(item)) {
       next.stateBy = "cascade";
       next.stateAt = item.updated_at;
     }

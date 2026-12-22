@@ -1,6 +1,7 @@
 import {
   Declined,
   overHold,
+  trashedByMarfa,
   Unreachable,
   type Change,
   type ConfirmedDelete,
@@ -123,7 +124,7 @@ export async function deleteList(
   return undefined;
 }
 
-/** The tasks under these, at any depth, that the bin or a purge took with them. */
+/** The tasks under these, at any depth, whose rows went to the bin by choice. */
 async function takenWith(
   ids: readonly string[],
   context: PreflightContext<Settings>,
@@ -134,13 +135,15 @@ async function takenWith(
   );
   const links = [...below].filter((id) => !session.seen.deleting.has(id));
   if (links.length === 0) return [];
-  const { items, tombstones } = await context.inspect(taskType, { links });
-  const gone = new Set([
-    ...items.flatMap((item) =>
-      item.state === "trashed" ? (textOf(item, "task_id") ?? []) : [],
+  // A tombstone does not say who binned the row, so it is not a yes.
+  const { items } = await context.inspect(taskType, { links });
+  const gone = new Set(
+    items.flatMap((item) =>
+      item.state === "trashed" && !trashedByMarfa(item)
+        ? (textOf(item, "task_id") ?? [])
+        : [],
     ),
-    ...tombstones.map((one) => one.key),
-  ]);
+  );
   const taken = links.filter((id) => gone.has(id));
   for (const id of taken) session.seen.deleting.add(id);
   return [...taken, ...(await takenWith(taken, context, session))];

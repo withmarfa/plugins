@@ -166,6 +166,18 @@ it("leaves a cascaded trash out of the person's trashes", async () => {
   expect(names(f.changes)).toEqual(["one"]);
 });
 
+it("leaves out what Marfa's own clean-up binned, and its purge", async () => {
+  const f = fixture({ limit: 1 });
+  await f.once();
+  trash("one");
+  harness.server.trash(harness.server.row("two").id, null);
+  harness.server.trash(harness.server.row("three").id, null);
+  harness.server.purge("three");
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(f.seen.at(-1)).toEqual({ purges: [], trashes: ["one"] });
+  expect(names(f.changes)).toEqual(["one"]);
+});
+
 it("counts a row trashed and then purged once, as a purge", async () => {
   const f = fixture({ limit: 0 });
   await f.once();
