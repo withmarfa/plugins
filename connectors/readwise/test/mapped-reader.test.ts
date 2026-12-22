@@ -412,24 +412,34 @@ it.each(["core.media.article", undefined] as const)(
       readwise_reader_propagate_purge: true,
     });
     if (target !== undefined) map(made, "source", target);
-    made.vendor.documents.set("doc-9", {
-      id: "doc-9",
-      category: "article",
-      title: "In the feed",
-      location: "feed",
-    });
-    const { id } = made.marfa.insert(
-      undefined,
-      { title: "By hand", canonical_key: "primary:reader-document:doc-9" },
-      target ?? "readwise.source",
-    );
+    for (const id of ["doc-8", "doc-9"])
+      made.vendor.documents.set(id, {
+        id,
+        category: "article",
+        title: "In the feed",
+        location: "feed",
+      });
+    const linked = [
+      made.marfa.insert(
+        undefined,
+        { title: "By hand", canonical_key: "primary:reader-document:doc-9" },
+        target ?? "readwise.source",
+      ),
+      made.marfa.insert(
+        "post-1",
+        { title: "A post", canonical_key: "primary:reader-document:doc-8" },
+        target ?? "readwise.source",
+        "rss",
+      ),
+    ];
     await made.once();
     await made.once();
     const read = only(made, document).id;
-    made.marfa.purgeById(id);
+    for (const { id } of linked) made.marfa.purgeById(id);
     await made.once();
     await made.once();
     expect(made.vendor.documents.has("doc-9")).toBe(true);
+    expect(made.vendor.documents.has("doc-8")).toBe(true);
     expect(problems(made)).toEqual([]);
     made.marfa.purgeById(read);
     await made.once();

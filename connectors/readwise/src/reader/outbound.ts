@@ -277,9 +277,8 @@ export async function completeInventory(
 // A link alone can be typed onto any row, so it is no proof that the connector read the document.
 function deletable(item: Item, account: string): string | undefined {
   const id = readerIdOf(item.type, item.properties, account);
-  return item.source_id != null || item.properties["reader_id"] === id
-    ? id
-    : undefined;
+  const made = item.source === "readwise" && item.source_id != null;
+  return made || item.properties["reader_id"] === id ? id : undefined;
 }
 // Reader deletes a document's highlights with it, so each purge counts what the complete listing shows under it.
 export async function documentDeletes(

@@ -1088,6 +1088,46 @@ export async function proveReadwiseWithReader(
         return "active row ID retained, historical row archived with its content, export passage and HTML retained, exact unchanged versions, zero provider writes";
       },
     );
+    await verify(
+      "reader fixture: a purge deletes a document the connector read, and never one that a row was only linked to by hand",
+      async () => {
+        vendor.sources.length = 0;
+        vendor.documents.clear();
+        for (const [id, location] of [
+          ["read-1", "new"],
+          ["feed-1", "feed"],
+        ] as const)
+          vendor.documents.set(id, {
+            id,
+            category: "article",
+            title: `Document ${id}`,
+            location,
+            updated_at: stamp,
+          });
+        const purgeKey = await key();
+        const runner = new ConnectorUnderProof("readwise", url, purgeKey.key, {
+          ...options("purges"),
+          readwise_reader_propagate_purge: true,
+        });
+        const byHand = await create(admin, "readwise.source", {
+          title: "By hand",
+          canonical_key: "purges:reader-document:feed-1",
+        });
+        await once(runner);
+        await once(runner);
+        for (const { id } of [
+          byHand,
+          await row("purges:reader-document:read-1"),
+        ]) {
+          await trash(admin, id);
+          await purge(admin, id);
+        }
+        await once(runner);
+        assert.ok(!vendor.documents.has("read-1"));
+        assert.ok(vendor.documents.has("feed-1"));
+        return "one document deleted in Reader, and the one linked by hand is still there";
+      },
+    );
     // Last, since the mapping holds for every run after it.
     await verify(
       "reader fixture: with sources mapped onto core.media.article, three runs keep each document one item, and an edit in Marfa reaches Reader",
@@ -1200,7 +1240,7 @@ export async function proveReadwiseWithReader(
       },
     );
     await verify(
-      "reader fixture: with highlights mapped onto core.highlight too, a color and a passage's formatting stay, reading progress goes both ways, and a purge deletes only a document the connector read",
+      "reader fixture: with highlights mapped onto core.highlight too, a color and a passage's formatting stay, reading progress goes both ways, and a purge deletes the document",
       async () => {
         const owner = createClient({
           baseUrl: url,
@@ -1237,13 +1277,6 @@ export async function proveReadwiseWithReader(
         exported.color = "yellow";
         exported.text = "**Passage** 1";
         document.reading_progress = 0.3;
-        vendor.documents.set("feed-1", {
-          id: "feed-1",
-          category: "article",
-          title: "In the feed",
-          location: "feed",
-          updated_at: stamp,
-        });
         const marksKey = await key();
         const runner = (reader: boolean) =>
           new ConnectorUnderProof("readwise", url, marksKey.key, {
@@ -1275,20 +1308,13 @@ export async function proveReadwiseWithReader(
         await once(runner(false));
         assert.equal((await mark()).properties["color"], "blue");
         assert.equal((await mark()).properties["text"], "**Passage** 1");
-        const byHand = await create(admin, "core.media.article", {
-          title: "By hand",
-          canonical_key: "marks:reader-document:feed-1",
-        });
         await once(on);
+        const { id } = await article();
+        await trash(admin, id);
+        await purge(admin, id);
         await once(on);
-        for (const { id } of [byHand, await article()]) {
-          await trash(admin, id);
-          await purge(admin, id);
-        }
-        await once(on);
-        assert.ok(vendor.documents.has("feed-1"));
         assert.ok(!vendor.documents.has("mapped-1"));
-        return "yellow, then blue from Marfa; started, finished from Marfa, then started; one document deleted in Reader, and the one linked by hand is still there";
+        return "yellow, then blue from Marfa; started, finished from Marfa, then started; its document deleted in Reader";
       },
     );
     if (failures.length)
