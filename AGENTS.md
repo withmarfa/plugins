@@ -1,43 +1,106 @@
 # plugins
 
-WithMarfa's plugins for Marfa. What an owner adds to a Marfa is a plugin: a connector, a family of common types (`common.*`) with guidance on using them, or both. This repository holds the connectors, built from source today, and the kit and template they are built from. It also holds the common type families, each a plugin that a release publishes for `marfa plugins install <name>` to read, starting with Tickets (`types/tickets/`). Never call this a directory, registry or marketplace; Marfa's docs keep their Catalog as the reference of everything a Marfa can hold. The Marfa plugin for Claude Code and Codex is withmarfa/marfa-plugin, a different thing.
+WithMarfa's plugins for Marfa. A plugin is what an owner adds to a Marfa: a connector, a family of common types (`common.*`) with guidance on using them, or both. This repository holds the connectors, the kit and template they are built from, the connector host that runs them, and the common type families.
 
-For connectors: a small kit makes a connector a page of code, a template to copy, and the connectors themselves, one folder each. A connector is a process with the key its connector host mints. It registers itself with an instance, reads its settings and the owner's choices from Marfa at the start of every run, checks the types its plugin installed against its build, pulls from its vendor, writes what it finds as the owner's mapping says, carries changes back to the vendor where its brief says so, and reports each run. It writes to the vendor only through the kit's watch phase. A connector writes the tier the owner's mapping chose, `feed` by default: a create names no tier, and the server gives it the kind's mapped tier. Moving an item between tiers otherwise is a person's or an app's act. How a run goes, in full, is in `kit/README.md`.
+- **Names.** Never call this repository a directory, registry or marketplace. Marfa's docs keep their Catalog as the reference of everything a Marfa can hold. The Marfa plugin for Claude Code and Codex is withmarfa/marfa-plugin, a different thing.
+- **Public, before release.** This repository is public while development continues. Public visibility is not a release milestone.
 
-## Layout
+## Where things are
 
-- `types/`: the common type families, one folder each, `types/<name>/`, each a plugin's source folder (`plugin.json`, `types/<id>.json` with `<id>.md` beside it, optionally `edge-types/`), with `types/README.md` saying what a family is. A folder of `types/` with no `plugin.json` fails the check. A published family only ever gains fields, status words and types.
-- `kit/`: the reusable connector runtime package `@withmarfa/connector`.
-- `shared/`: private workspace packages shared by related connectors, today the Google sign-in in `shared/google`, the client of the Apple bridge in `shared/apple-bridge` and the reading of feeds in `shared/feeds`.
-- `template/`: what a new connector starts from. `template/connector/` is copied to `connectors/<name>/`; beside it is its README. A connector runs under the connector host.
-- `connectors/<name>/`: one folder per connector, run and never published.
-- `connectors/<name>/plugin/`: the plugin each connector is published as, in the shape `types/<name>/` has. Everything but the Markdown is generated from the connector's `connector()` in its `src/definition.ts` (`src/main.ts` only starts it): `pnpm connectors:generate` rewrites the JSON after `pnpm build`, and `pnpm connectors:check`, which `Checks` runs, fails when any is out of date, when a type has no guidance or when a guidance file has no type. Never edit the JSON by hand. A definition declares every type the connector can ever write in its widest shape, and reads no `process.env`. Write each type's guidance, at most 1,000 characters, in `types/<id>.md`. What the generator writes is in `template/README.md`.
-- `host/`: the connector host, `marfa-connector-host` (`@withmarfa/connector-host`, private), with `host/README.md` saying how an owner uses it and, under "How the host works", how it fetches, sandboxes, supervises and updates connectors.
-- `scripts/`: the script that fetches the pinned release's server and `marfa`, `check-plugins.ts`, `release/`, the proof harness, the bundling and Node-pin scripts, and the tests that guard the repository itself. `scripts/README.md` lists each and what CI runs.
+- `types/<name>/`: a common type family (`types/README.md`).
+- `kit/`: `@withmarfa/connector`, the runtime every connector is built on. `kit/README.md` is the reference for how a run goes, settings, mapping, carrying changes back, exit codes and telemetry.
+- `shared/`: private packages that related connectors share.
+- `template/`: what a new connector starts from. `template/README.md` has the steps.
+- `connectors/<name>/`: a connector, run and never published. Its `plugin/` folder is what a release publishes.
+- `host/`: the connector host, `marfa-connector-host`. `host/README.md` says how an owner uses it and how it works.
+- `scripts/`: the pins, the proof, the release and the repository's own tests. `scripts/README.md` describes each, and what each CI job runs.
 
 ## Commands
 
-Use Node 22.13 or later for pnpm 11; the connector runtime supports Node 22.12 or later, and the connector host carries the Node 26 release in `host/node.json`. `pnpm install --frozen-lockfile` installs the published client pinned exactly in the kit and scripts manifests. Then run `pnpm build`, `pnpm typecheck`, `pnpm lint`, `pnpm format:check` and `pnpm test`. No server checkout is needed for those commands; `pnpm test` also runs the pinned `marfa`, so run `scripts/monorepo.sh` before it too. The first `pnpm test` also fetches the Node the host carries, for the sandbox tests (`scripts/README.md`).
+Use Node 22.13 or later, which pnpm 11 needs. No Marfa checkout is needed.
 
-Before `pnpm test` and `pnpm proof`, run `scripts/monorepo.sh`: it downloads `marfa-server` and `marfa` from the withmarfa/marfa release whose tag names `scripts/monorepo.commit`. Bundling the connectors, the proof, the checks of the plugins and the release build are in `scripts/README.md`.
+- `pnpm install --frozen-lockfile`, then `pnpm build`. The tests and the proof run built code, so build again after a change.
+- `pnpm typecheck`, `pnpm lint`, `pnpm format:check`.
+- `scripts/monorepo.sh` before `pnpm test` or `pnpm proof`: it downloads the pinned release's `marfa-server` and `marfa`. The first `pnpm test` also downloads the Node the host carries.
+- `pnpm test` for every unit test, or `pnpm exec vitest run <path>` for one file.
+- `pnpm proof --group <name>` for one proof group, or `pnpm proof` for all. The groups marked `hooks` in `scripts/proof/shards.ts` also need `scripts/monorepo.sh hooks`, which builds a server from source with Rust.
+- `pnpm connectors:generate` after `pnpm build` when a connector's definition changes, and `pnpm connectors:check` to check the result.
 
-The Marfa pin (`scripts/monorepo.commit`) and the Node pin (`host/node.json`) move by themselves: `follow-releases.yml` and `follow-node.yml` run from `main` only, daily and by hand, and open a pull request with auto-merge armed. Before moving one by hand, look for an open pull request that changes it. The checks decide whether it merges; one that fails stays open and stops the next, and the session that finds it fixes it or closes it. Merging the pull request starts no release: a version here is a tag made by the session that finishes a logical set of work (Versions).
+## Rules for connectors and types
 
-## Secrets
+- **A published type family only ever gains** fields, status words and types. It never loses or narrows one.
+- **Never edit the JSON in `connectors/*/plugin/` by hand.** Change `src/definition.ts` and run `pnpm connectors:generate`. Only the guidance, `types/<id>.md`, is written by hand, at most 1,000 characters each.
+- **A definition declares every type the connector can ever write, in its widest shape,** and reads no `process.env`. A host-minted key writes only the types the plugin declares.
+- **A connector names no tier when it creates an item.** The server gives the item the tier the owner's mapping chose, `feed` by default. Moving an item between tiers otherwise is a person's or an app's act.
+- **A connector writes to its vendor only through the kit's watch phase,** and only where its brief says it carries changes back.
+- **A connector reaches its vendor only through `guardedFetch`** (`@withmarfa/connector/fetch`), which refuses private and loopback addresses that the host's sandbox cannot. It reads a setting that names the vendor's address with `providerAddress`. Lint refuses other ways to the network, but cannot see inside a library: hand a library that sends its own requests `guardedFetch`, as Octokit is.
+- **The transport to Marfa is `@withmarfa/client`** and nothing else.
+- TypeScript, strict. The connector runtime supports Node 22.12 or later, and the host carries the Node that `host/node.json` pins.
+- Removed means gone: no shims, no aliases, no compatibility paths.
 
-A connector's settings and secrets are held in Marfa, set by the owner with `marfa plugins settings <name> --set` and `marfa plugins secret <name>`, and read by the kit at the start of every run through `GET /connectors/{id}/settings`, which opens a secret only to the key its connector host minted. The environment holds only `MARFA_API_URL`, `MARFA_API_KEY` and the telemetry settings. The kit redacts every secret from the log, conditions, run reports, errors and telemetry as soon as it reads it. `--setup` prints the commands that set what it made, and writes no file. Nothing here holds a value.
+## Secrets, privacy and telemetry
 
-The connector host keeps its own key in `host.key` and each connector's key in `connectors/<plugin>/key`, mode 600. It passes a connector's key only in that connector's `MARFA_API_KEY`, never on a command line or in `status`, and deletes the connectors' keys when Marfa refuses its own, when it is installed again and when a connector leaves it. Where the folder is, and how `run.lock`, `install` and `uninstall` guard it, is in `host/README.md`.
+- **A connector's settings and secrets live in Marfa.** The owner sets them, and the kit reads them at the start of every run. The environment holds only `MARFA_API_URL`, `MARFA_API_KEY` and the telemetry settings. Nothing in this repository holds a value, and `--setup` prints commands and writes no file.
+- **The kit redacts every secret** from the log, conditions, run reports, errors and telemetry as soon as it reads it.
+- **The host's keys** (`host.key` and `connectors/<plugin>/key`) are mode 600. A connector's key goes only into that connector's `MARFA_API_KEY`, never on a command line or in `status`. The host deletes the connectors' keys when Marfa refuses its own, when it is installed again and when a connector leaves it.
+- **Marfa sends nothing about itself until its owner sets where.** Shipped code carries no vendor token, name or dependency, and sends nothing by default. The kit exports telemetry over OTLP only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and loads that code only then.
+- **A failure must reach the owner.** A failed run is recorded in Marfa with its error. A start that fails before the connector is registered is logged, and exported when telemetry is on. A failure before telemetry starts, such as a missing `MARFA_API_KEY`, is logged only.
+- **No personal detail of any machine or person** in this repository: no absolute paths, hostnames, account names or credentials. Configuration comes from the environment.
 
-## Exit codes
+## Getting work to `main`
 
-A connector's process exits `0` once stopped cleanly, `1` for any other failure, `2` when its definition or command line is wrong or `MARFA_API_URL` is malformed or redirected, `3` when Marfa refused its key or the kit refused it, and `4` when a required setting is missing, a value is invalid or a run threw `SettingsRefused` (`kit/src/exit.ts`). The kit's README (`kit/README.md`) says what mends each, and `host/README.md` what the connector host does on each.
+- American English in code, comments and commits. Scoped Conventional Commits (`feat(kit):`, `fix(rss):`).
+- Work in a feature branch and a pull request. Never push `main`.
+- Make worktrees in `.claude/worktrees/` (`git worktree add .claude/worktrees/<name> -b <branch> origin/main`). Once the work is merged, remove the worktree and its local branch (`git worktree remove`, then `git branch -D`, because git sees a squash-merged branch as unmerged) and run `git pull --ff-only` on `main`. If git refuses a removal, report it rather than forcing it.
+- **A draft runs only `Checks`, without the tests.** Marking it ready, and every push after, runs everything the change can affect. The required checks are `Full CI` and `Pull request description`, which wants the sections Summary, Changes, Testing, Notes for reviewers and Checklist. On a draft the gate is named `Draft CI`, so `Full CI` stays expected and blocks the merge until the ready run finishes.
+- **A session merges its own pull request** once the review its risk calls for is done, with that depth stated on the pull request: squash, branch deleted. It waits for every required check, except in the admin-merge cases below.
+- CodeQL is not a required check, so auto-merge ignores it: wait for its run to finish green before you merge a change to code. The dependency audit is not required either.
+- **Getting finished work to `main` comes first.** Branches need not be up to date with `main`, so update one only for a conflict or for something on `main` it needs. When `main` is red, fix it first in one small pull request, because a red `main` fails every open pull request's checks.
+- Never hold back a push or a check to ration runners. Keep stacked changes in order and cancel superseded runs.
+
+### Admin merges
+
+`gh pr merge <number> --squash --admin --delete-branch` goes ahead without waiting for `Full CI` in these cases only, and the pull request says which:
+
+1. The jobs left are ones the change cannot affect.
+2. Check bookkeeping, on a head that passed its full checks.
+3. A fix for a red `main` that changes only tests, once its local quick checks pass.
+4. A pull request that failed only because `main` was red, once `main` is fixed, when the only failed jobs are the ones `main` broke and its local quick checks pass. It needs no rebase and no full rerun.
+5. A clean update from `main` of a head that passed `Full CI`, once the run the update starts is cancelled and `git diff origin/main...HEAD` shows the same change as before the update.
+
+A change to data, access, the Marfa pin (`scripts/monorepo.commit`), a migration or a release always waits for `Full CI` to pass. GitHub merges no draft, so mark one ready and cancel the run that starts first. After an admin merge, watch the merged commit's runs on `main` and fix `main` forward if one fails.
+
+### Dependabot pull requests
+
+A run that Dependabot starts is held: its jobs are skipped and `Full CI` stays expected, so nothing merges untested.
+
+- To check one, run `gh pr ready --undo <number> && gh pr ready <number>`, or push a commit to its branch. Only a push also runs the dependency audit.
+- Rerunning a held run leaves it held. Don't close and reopen the pull request, because closing it makes Dependabot drop the update.
+
+## CI
+
+- **Every job runs on a standard GitHub-hosted runner,** never a personal self-hosted runner or a paid third-party one.
+- **`scripts/ci-changes.ts` decides which jobs a change runs,** and a skipped job passes its required check. `scripts/test/ci-changes.test.ts` pins the rules, and any doubt runs everything.
+- **Markdown under `types/<name>/` and `connectors/<name>/plugin/` is code,** because a type's guidance ships in the plugin. It runs `Plugins` and `Proof`.
+- **A new proof group** needs an entry in `scripts/proof/shards.ts` and a runner in `scripts/proof/main.ts`. Refresh a group's `seconds` when its time changes a lot, since they balance the shards.
+- **A test never asserts how long something took.** It counts the work, or relies on the test timeout to end a hang.
+- **A failed test runs once more in CI,** and the job summary lists each one that then passed. A test listed more than once gets an issue and a fix.
+- A job's time limit is about twice its usual longest time. Keep it so when a job gets slower or faster.
+- A scheduled workflow that fails opens, or comments on, one issue titled `Scheduled run failed: <workflow>`.
+
+## The pins
+
+The Marfa pin (`scripts/monorepo.commit`, with `@withmarfa/client` in the host, kit and scripts manifests) and the Node pin (`host/node.json`) move by themselves: `follow-releases.yml` and `follow-node.yml` open a pull request each day there is something newer, with auto-merge armed.
+
+- Before moving a pin by hand, look for an open pull request that changes it. `scripts/README.md` has the steps.
+- A pin's pull request that fails its checks stays open and stops the next. The session that finds it fixes it or closes it.
+- Merging one starts no release.
 
 ## Versions
 
-- Every version is the previous one plus 0.0.1, whatever the size of the change. Numbering starts from 0: the first version is 0.0.1.
-- A version exists only as a git tag. A tag is created when a logical set of merged work is ready, by the session that finishes that set unless its brief says not to, and no one writes a version into a file.
-- Pushing the tag `v<version>` runs `.github/workflows/release.yml`; `scripts/README.md` says what it builds and publishes. One release runs at a time, and a release is never overwritten: every release holds every plugin at its tag. A manual run builds all of it and publishes nothing.
+- Every version is the previous one plus 0.0.1, whatever the size of the change.
+- A version exists only as a git tag, and no one writes one into a file. The session that finishes a logical set of merged work creates the tag, unless its brief says not to.
+- Pushing the tag `v<version>` runs `.github/workflows/release.yml`, which releases every plugin at that version. A release is never overwritten. A manual run builds everything and publishes nothing.
 
 ## Writing
 
@@ -66,46 +129,24 @@ Everything else has a better home, and one fact lives in one place:
 | How a change was made, and a reviewer's question answered | The pull request and its commits     |
 | A convention or trap across the repository                | This file                            |
 
-So never: narration or restating, history ("previously", "no longer", "used to"), our issue numbers, people, `TODO` or `FIXME` (file an issue), a paragraph where one line does, or text repeated between a type and its members or across files. Generated files, such as `connectors/*/plugin/`, are never edited by hand: change their source and run `pnpm connectors:generate`.
+So never: narration or restating, history ("previously", "no longer", "used to"), our issue numbers, people, `TODO` or `FIXME` (file an issue), a paragraph where one line does, or text repeated between a type and its members or across files.
 
-`scripts/check-comments.ts` runs in `Checks` on a pull request and fails a change whose added whole-line comments name one of our issues or pull requests, hold a `TODO` or `FIXME`, say "previously" or "used to be", or carry a doc paragraph of more than four prose lines. It skips generated and vendored files, Markdown and agent files, and it does not read a trailing comment. It cannot judge the rest of this section, so review does.
-
-## In force
-
-- American English in code, comments and commits. Scoped Conventional Commits (`feat(kit):`, `fix(rss):`).
-- Feature branches and pull requests; never push `main`. A session merges its own pull request once the review its risk calls for is done, with that depth stated on the pull request: squash, branch deleted. It waits for every required check, except as the next point allows.
-- Getting finished work to `main` comes first. Branches need not be up to date with `main`, so update one only for a conflict or for something on `main` it needs. When `main` is red, fix it first in one small pull request, because a red `main` fails every open pull request's checks. An admin merge (`gh pr merge <number> --squash --admin --delete-branch`) goes ahead without waiting for `Full CI` in five cases, and the pull request says which: jobs the change cannot affect; check bookkeeping on a head that passed its full checks; a fix for a red `main` that changes only tests, once its local quick checks pass; a pull request that failed only because `main` was red, once `main` is fixed, when the only failed jobs are the ones `main` broke and its local quick checks pass, with no rebase and full rerun; and a clean update from `main` of a head that passed `Full CI`, once the run the update starts is cancelled and `git diff origin/main...HEAD` shows the same change as before the update. GitHub merges no draft, so mark one ready and cancel the run that starts first. After an admin merge, watch the merged commit's runs on `main` and fix `main` forward if one fails. A change to data, access, the Marfa pin (`scripts/monorepo.commit`), a migration or a release always waits for `Full CI` to pass.
-- Make worktrees in `.claude/worktrees/` (`git worktree add .claude/worktrees/<name> -b <branch> origin/main`). Once the work is merged, remove the worktree and its local branch (`git worktree remove`, then `git branch -D`, because git sees a squash-merged branch as unmerged) and run `git pull --ff-only` on `main`. If git refuses a removal, report it rather than forcing it.
-- This repository is public while development continues. Public visibility is not a release milestone.
-- Every Actions workflow uses standard GitHub-hosted runners, never personal self-hosted runners or paid third-party runners. Never hold back a push or a check to ration runners; keep stacked changes in order and cancel superseded runs. The one exception is the Dependabot hold below.
-- A run that Dependabot starts (it opens, pushes to or rebases a pull request) is held: every job in `ci.yml`, `codeql.yml` and `audit.yml` that a pull request starts is skipped, the gate included, and the skipped gate is never named `Full CI`, so the required `Full CI` stays expected and blocks a merge. To check a Dependabot pull request, start a run yourself with `gh pr ready --undo <number> && gh pr ready <number>`, or push a commit to its branch (a push also runs the audit, which the draft toggle doesn't). Rerunning a held run leaves it held. Don't close and reopen the pull request, because closing it makes Dependabot drop the update. `scripts/test/ci-changes.test.ts` pins the hold.
-- `scripts/ci-changes.ts` decides what a pull request or a push to `main` runs, and `scripts/test/ci-changes.test.ts` pins the rules; `scripts/README.md` lists what each job runs. `Checks` always formats and scans every file, runs `scripts/check-comments.ts` on a pull request, and builds, typechecks and lints for a change to code: it is the quick job. A change that touches one connector and nothing in `kit/`, `shared/` or the template runs that connector's tests only (`scope`); any doubt runs everything. Anything under `types/<name>/` or `connectors/<name>/plugin/` is that plugin's code, Markdown included, since a type's guidance is Markdown: it runs `Plugins` and `Proof`. Other Markdown, the license and the settings and instructions under `.claude/`, `.agents/`, `.codex/` and `.githooks/` are documentation, and an unnamed path, a fixture, a workflow, an empty or unreadable diff, a schedule and a manual run run everything. A push to `main` is classified the same way, but only when the commit before it has a green `ci.yml` push run, and runs everything otherwise, so a documentation commit never shows green over one that was red or unchecked. A skipped job passes its required check. A draft runs only `Checks` without its tests; marking it ready for review, and every push after, runs everything.
-- A new proof group needs its entry in `scripts/proof/shards.ts` and its runner in `scripts/proof/main.ts`; with no time given it is weighed at a minute. Refresh a group's seconds when its time changes a lot.
-- A test that fails runs once more in CI (`retry` in `vitest.config.ts`), and `scripts/retried-tests.ts` lists each one that then passed in the job summary and as a warning. A test reported more than once gets an issue and a fix. A test never asserts how long something took: it counts the work, or it relies on the test timeout to end a hang.
-- On a pull request, a failed `Checks` makes the `stop` job cancel the run, so `Tests`, `Proof`, `Plugins` and `Bundles` stop; it never runs on `main`. The last job, `Full CI`, waits for every other job and fails if any failed or was cancelled, and it still runs after that cancel, so it reports failed and not cancelled. On a draft it is named `Draft CI`, so the required `Full CI` stays expected, and blocks a merge, until the run that marking it ready starts has finished; skipped jobs therefore cannot let a pull request merge in the moment between marking it ready and the first full run. `Full CI` and `Pull request description` are the required checks, since a merge waits only on required checks. Each job's time limit is about twice its usual longest time; keep them that way when a job gets slower or faster.
-- A scheduled workflow that fails (`audit.yml`, `follow-releases.yml`, `follow-node.yml`) runs its `report-failure` job, which opens one issue titled `Scheduled run failed: <workflow>` and comments on it for each later failure (`scripts/report-scheduled-failure.sh`). The weekly dependency audit is not a required check.
-- `.github/workflows/codeql.yml` analyzes a push to `main` and a pull request that is not a draft, and the whole tree once a week, unless a change is only Markdown, the license, `.claude/`, `.agents/`, `.codex/`, `.githooks/` or `.github/ISSUE_TEMPLATE/`. It is not a required check, so a `paths-ignore` filter starts no run at all for documentation; `scripts/test/ci-changes.test.ts` pins it.
-- Every action is pinned by commit with its tag in a comment; Dependabot keeps them current and `scripts/test/tree.test.ts` refuses one that is not.
-- No personal detail of any machine or person in this repository: no absolute paths, hostnames, account names or credentials. Configuration comes from the environment.
-- Removed means gone: no shims, no aliases, no compatibility paths.
-- TypeScript, strict, on Node 22 or later. The transport to Marfa is `@withmarfa/client` and nothing else. The kit exports telemetry over OTLP only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and loads that code only then. A failed run reaches the owner as a run recorded in Marfa, with its error, and a start that fails before the connector is registered is logged, and exported over OTLP when that is on. Failures found before telemetry starts, including a missing `MARFA_API_URL` or `MARFA_API_KEY`, are logged only.
-- A connector reaches its vendor only through the kit's `guardedFetch` (`@withmarfa/connector/fetch`), which refuses private and loopback addresses the host's sandbox cannot, and reads a setting that names the vendor's address with `providerAddress`. `pnpm lint` refuses every other way to the network in `connectors/*/src`, `shared/*/src` and the template (`connectorNetwork` in `eslint.config.js`, pinned by `scripts/test/connector-network.test.ts`; the kit's README lists them); a library that sends requests of its own is handed `guardedFetch`, as Octokit is.
-- Marfa sends nothing about itself until its owner sets where: no vendor token, name or dependency in this repository's shipped code, and nothing sent by default. The rule is in withmarfa/marfa's `AGENTS.md`; the `names no analytics vendor` test in `scripts/test/tree.test.ts` enforces it here.
+`scripts/check-comments.ts` fails a pull request for the bans a pattern can catch, in whole-line comments the change adds. It cannot judge the rest of this section, so review does.
 
 ## Code Review Rules
 
-Report only a real problem: one that breaks the issue's acceptance criteria, a rule written in this file (quote it) or correctness, and say how it fails: the input, state or step, and what goes wrong. If you cannot say how it fails, it is not a finding. Leave formatting, lint and anything CI catches to CI, and skip any convention that is not written down. Check the whole tree, not only the diff, and name each finding by the check it breaks.
+Report only a real problem: one that breaks the issue's acceptance criteria, a rule written in an instruction file (quote it) or correctness, and say how it fails: the input, state or step, and what goes wrong. If you cannot say how it fails, it is not a finding. Leave formatting, lint and anything CI catches to CI, and skip any convention that is not written down. Check the whole tree, not only the diff, and name each finding by the check it breaks.
 
 - **Done.** The acceptance criteria are met, the change was run for real in the conditions it will meet and not only compiled, new behavior has a test that was seen failing first, and what the pull request claims is true. A test that asserts absence has a witness: the same path with the condition removed produces the thing.
 - **True.** A comment, doc, instruction file or contract statement the change touches or leaves untrue is a finding, fixed in the same change. New prose follows the standard under Writing for its kind. A claim of completeness ("all callers updated") is checked by searching, not accepted.
+- **Comments.** A comment that Comments bans is a finding, and so is an explanation added to answer a review: the answer belongs in the pull request. So is a cut comment that guarded a trap, an outside constraint or a condition a caller needs.
 - **Nothing left behind.** Dead code, shims, old names and references to removed things.
-- **Every path.** A permission, check or interpretation of a value holds at every door, including one the change adds, and in every copy of the logic: the server and the working copy, a fallback, a retry. Nothing is exempted by a name or field someone else controls.
+- **Every path.** A permission, check or interpretation of a value holds at every operation, including one the change adds, and in every copy of the logic: the server and the working copy, a fallback, a retry. Nothing is exempted by a name or field someone else controls.
 - **Check and write are one step.** A decision is made on the state the write commits, with no wait, retry or asynchronous boundary between. Intent kept for a retry is captured, unchangeable, when it is sent, and announcements follow the order the writes were admitted.
 - **Report only what is known.** Success, absence, completeness and current authority are claimed only on evidence that proves them: a refusal does not prove a write never committed, an old receipt does not prove present access, a partial snapshot is not a full inventory. A failure is not cleared by an unrelated operation.
 - **Keep what people made.** A refused, failed or uncertain write is kept where the person can get it back, never dropped or rolled over newer work. Clean-up acts only on what it proved gone, and an edit keeps every byte it did not mean to change.
 - **Real conditions.** Real clocks and dates, number ranges across languages and SQLite, runtime limits, slow or absent peers, untidy input, other platforms and file systems. One bad item, slow peer or hiccup stays contained and never takes down the batch, the folder or the job.
-- **Nothing leaves by default.** A change that makes anything leave the owner's machine with no destination set, or that adds a vendor name, token, setting or dependency to shipped code outside the vendor check's allowlist, is a defect.
 - **Flaky tests.** An unexplained flaky test is a finding: reproduce it, or say exactly why it cannot recur.
-- **Comments.** A comment that [Comments](#comments) bans, or an explanation added to answer a review (the answer belongs in the pull request), is a finding. So is a cut comment that guarded a trap or an outside constraint, and a kit doc that loses a refusal or a condition a connector author needs.
+- **Nothing leaves by default.** A change that makes anything leave the owner's machine with no destination set, or that adds a vendor name, token, setting or dependency to product code outside the vendor check's allowlist, is a defect.
 
 Mark a finding blocking when it changes how Marfa behaves or breaks a criterion or rule, and a quick fix when it is a name, a stale reference or a wrong count. Keep a problem that was there before the change apart from findings against it, and list it only if it is clearly wrong and would keep coming up.
