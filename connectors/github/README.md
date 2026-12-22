@@ -22,6 +22,11 @@ Brings the repositories a token can reach into Marfa: their issues, discussions,
 
 When you change an issue in Marfa and GitHub changes the same field before the next run, the later change wins. Where GitHub's is later, the issue takes GitHub's value and your change is kept as a conflicted copy: a row tagged `conflicted-copy` beside the issue, holding the issue as you left it, with a condition that names it. Copy what you need into the issue on GitHub, then put the copy in the bin. The connector never makes a conflicted copy on GitHub, even if you remove its tag. A comment or discussion takes the later change and keeps no copy.
 
+## Issues and comments in the bin
+
+- **An issue you put in the bin** is closed on GitHub as not planned if it was open. When you restore it, the connector reopens it, whatever your mapping carries. An issue that was closed before stays closed, with its reason, and so does one that somebody has closed again on GitHub since. If the connector doesn't know whether the issue was open, it leaves the issue closed and raises a condition.
+- **A comment you put in the bin** is deleted on GitHub if the App wrote it, and posted again when you restore it. If your mapping leaves out its text and the text is too long to keep, the comment stays on GitHub, with a condition. A comment that somebody else wrote stays on GitHub.
+
 ## Add it
 
 1. Install the plugin: `marfa plugins install github`.

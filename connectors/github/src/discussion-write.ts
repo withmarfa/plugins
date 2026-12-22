@@ -39,7 +39,9 @@ import {
   allKept,
   binnedUnanswered,
   botOf,
+  commentAgain,
   goneOrWaits,
+  keepComment,
   linkMade,
   linkRefused,
   looker,
@@ -473,6 +475,9 @@ async function carryComment(
         : `${item.id} was written on GitHub by someone other than the App, so its edit in Marfa is not sent`,
     );
   }
+  if (change.kind === "trashed") {
+    await keepComment(context, item, found.comment.body);
+  }
   try {
     if (binned) {
       await deleteDiscussionComment(octokit, node, { owner, repo });
@@ -625,16 +630,13 @@ export async function remakeDiscussions(
         `${item.id}'s author in Marfa is not the one GitHub gave, and putting it back failed, so its restore waits`,
       );
     }
-    if (text(item, "from") !== (await botOf(app, context.signal))) {
+    const again = await commentAgain(change, app, context.signal);
+    if (again === undefined) {
       throw new Declined(
         `${item.id} is gone from GitHub and was written there by someone other than the App, so it is not posted again under the App's name`,
       );
     }
-    const made = await createComment(
-      { ...change, kind: "created" },
-      context,
-      app,
-    );
+    const made = await createComment(again, context, app);
     if (made === undefined) {
       throw new Unreachable(
         `${item.id} could not be made again on GitHub, so its restore waits`,
