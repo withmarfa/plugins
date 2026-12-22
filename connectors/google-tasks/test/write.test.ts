@@ -592,7 +592,7 @@ test.each([
   ["alone", {}],
   ["beside an edit", { title: "New" }],
 ])(
-  "what a person clears %s after Google was down comes back where Google filled it meanwhile",
+  "what a person clears %s after Google was down is not sent where Google filled it meanwhile, and is back once Google next sends the task",
   async (_how, also) => {
     const task = w.tasks.add("Task");
     await w.once();
@@ -619,10 +619,11 @@ test.each([
       notes: "Google",
       due: "2026-12-24T00:00:00.000Z",
     });
+    w.tasks.edit(task, { title: "Later" });
+    await w.settled();
     expect(w.row(task).properties).toMatchObject({
       body: "Google",
       due_at: "2026-12-24",
-      precision: "day",
     });
   },
 );

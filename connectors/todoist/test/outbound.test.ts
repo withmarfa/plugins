@@ -563,6 +563,8 @@ describe("a mapping that leaves fields out", () => {
         title: { type: "string" },
         body: { type: "string" },
         when: { type: "datetime" },
+        precision: { type: "string" },
+        timezone: { type: "string" },
       },
     });
     marfa.mapping.version = 1;
@@ -599,6 +601,26 @@ describe("a mapping that leaves fields out", () => {
     await landed();
     expect(updates()).toEqual([{ id: "1", content: "One in Marfa" }]);
   });
+
+  it.each([{ timezone: "Asia/Tokyo" }, { precision: null }])(
+    "keeps the due date it leaves out when the row changes to %j",
+    async (edit) => {
+      mapOnto({
+        title: { from: "title" },
+        precision: { from: "precision" },
+        timezone: { from: "timezone" },
+      });
+      todoist.put(
+        todoist.task("1", {
+          due: { date: "2026-12-30T10:00:00Z", timezone: "Europe/Paris" },
+        }),
+      );
+      await landed();
+      marfa.edit(note().id, { title: "One in Marfa", ...edit });
+      await landed();
+      expect(updates()).toEqual([{ id: "1", content: "One in Marfa" }]);
+    },
+  );
 
   it("never sends a field it fills from a template", async () => {
     mapOnto({
@@ -650,7 +672,7 @@ describe("a field cleared in Marfa that Todoist filled and Marfa did not take", 
     ["alone", {}],
     ["beside an edit", { title: "New" }],
   ])(
-    "comes back to the row, and is not sent, where an outage kept the person's own value waiting and it is cleared %s",
+    "is not sent where an outage kept the person's own value waiting and it is cleared %s, and is back once Todoist next sends the task",
     async (_how, also) => {
       const row = await synced("a");
       todoist.put(
@@ -686,10 +708,11 @@ describe("a field cleared in Marfa that Todoist filled and Marfa did not take", 
           .slice(before)
           .map(({ args }) => args),
       ).toEqual("title" in also ? [{ id: "a", content: "New" }] : []);
+      todoist.edit("a", { priority: 4 });
+      await landed();
       expect(marfa.byId(row.id).properties).toMatchObject({
         description: "Todoist's",
         due_at: "2026-12-30T10:00:00.000Z",
-        precision: "time",
       });
     },
     20_000,

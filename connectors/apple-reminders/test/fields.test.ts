@@ -199,7 +199,7 @@ describe("each field both ways", () => {
     ["alone", {}],
     ["beside an edit", { title: "New" }],
   ])(
-    "brings back what a person clears %s after the bridge was unavailable, where Reminders filled it meanwhile",
+    "sends nothing for what a person clears %s after the bridge was unavailable, where Reminders filled it meanwhile, and has it back once Reminders next sends the reminder",
     async (_how, also) => {
       const one = w.bridge.reminder("Plan", w.inbox);
       await ok(w);
@@ -240,11 +240,11 @@ describe("each field both ways", () => {
         notes: "Reminders",
         due,
       });
+      w.bridge.edit(one.id, { title: "Later" });
+      await ok(w);
       expect(w.marfa.byId(id).properties).toMatchObject({
         description: "Reminders",
         due_at: "2031-01-10T06:00:00.000Z",
-        precision: "time",
-        timezone: "Europe/Paris",
       });
     },
   );

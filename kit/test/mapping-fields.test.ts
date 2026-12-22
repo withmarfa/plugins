@@ -728,58 +728,6 @@ describe("status words carried back", () => {
   });
 });
 
-it("takes the vendor's status word where a person cleared the one that waited against it", async () => {
-  // Each of the kind's words is exact on the target, which has one more.
-  const words = [
-    { value: "not_started", group: "not_started" },
-    { value: "in_progress", group: "in_progress" },
-  ] as const;
-  const type = "common.job";
-  harness.server.installType({
-    ...targetType,
-    id: type,
-    fields: {
-      ...targetType.fields,
-      status: {
-        type: "status",
-        status_values: [...words, { value: "canceled", group: "canceled" }],
-      },
-    },
-  });
-  mapFields({ title: { from: "title" }, status: { from: "status" } }, { type });
-  const kindType: TypeDefinition = {
-    ...ownType,
-    fields: {
-      ...ownType.fields,
-      status: { type: "status", status_values: [...words] },
-    },
-  };
-  harness.server.types.set(ownType.id, { ...kindType });
-  const bare = { ...one, properties: { title: "One", vendor_id: "v1" } };
-  const given: Vendor = { ...held([bare]), kindType };
-  expect(await harness.twoWay(given)).toBe(0);
-  const { id } = harness.server.row("a:1");
-  harness.server.edit(id, { status: "in_progress" });
-  given.entries = [
-    { ...bare, properties: { ...bare.properties, status: "not_started" } },
-  ];
-  given.unreachable = new Set([id]);
-  expect(await quiet(given)).toBe(0);
-  expect(given.changes.map(({ changed }) => [...changed])).toEqual([
-    ["status"],
-  ]);
-  given.unreachable = undefined;
-  harness.server.edit(id, { status: null });
-  const { entries } = given;
-  given.entries = [];
-  expect(await quiet(given)).toBe(0);
-  expect(given.changes).toEqual([]);
-  given.entries = entries;
-  expect(await quiet(given)).toBe(0);
-  expect(given.changes).toEqual([]);
-  expect(harness.server.row("a:1").properties["status"]).toBe("not_started");
-});
-
 describe("a preview of a kind's mapping", () => {
   const own: ResolvedType = {
     id: ownType.id,

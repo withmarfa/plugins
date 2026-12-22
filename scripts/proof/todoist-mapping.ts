@@ -322,7 +322,7 @@ export async function proveTodoistMapping(
     );
 
     await check(
-      "todoist-mapping: a body filled on both sides while Todoist took no changes, then cleared in Marfa, comes back from Todoist",
+      "todoist-mapping: a body filled on both sides while Todoist took no changes, then cleared in Marfa, stays in Todoist and is back in Marfa once Todoist next sends the task",
       async () => {
         await save({
           enabled: true,
@@ -355,13 +355,16 @@ export async function proveTodoistMapping(
         const sent = todoist.commands("item_update").length;
         await edit(marfa, await note(), {}, ["body"]);
         await runOnce();
+        const resent = todoist.commands("item_update").length - sent;
+        todoist.edit("d", { content: "Pack a bag" });
+        await runOnce();
         const task = todoist.tasks.get("d");
         const body = (await note()).properties["body"];
         if (
           waited !== "From Marfa" ||
           between !== "From Todoist" ||
           task?.description !== "From Todoist" ||
-          todoist.commands("item_update").length !== sent ||
+          resent !== 0 ||
           body !== "From Todoist"
         )
           throw new Error(

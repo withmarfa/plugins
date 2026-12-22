@@ -69,7 +69,6 @@ import {
   mirrors,
   putBackText,
   watchedFields,
-  withdrawnFields,
   cascaded,
   connectKey,
   Declined,
@@ -584,11 +583,6 @@ export function observe(
     stateSince ??= stateAt ?? agreement.stateAt;
   // Whichever way the row moved since, the vendor may stand at the other.
   const last = seen.frames.at(-1)?.item;
-  // Waits for `carry` to write the vendor's values, so a run cut off first
-  // leaves them to the next.
-  if (last !== undefined)
-    for (const field of withdrawnFields(forRow(kind, last), last, agreement))
-      waiting[field] ??= last.updated_at;
   const since = agreement.waiting?.[stateKey];
   if (
     agreement.doubted === true &&
@@ -5739,20 +5733,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       agreement = agreed;
       store.set(item.id, agreement);
     }
-    // One the agreement had no room for keeps waiting: a run for named rows is
-    // then handed this one, and reads its entry.
-    const withdrawn = withdrawnFields(
-      forRow(spec, item),
-      item,
-      agreement,
-    ).filter(
-      (field) => rows.vendorValue(item.id, field, agreement) !== undefined,
-    );
-    if (withdrawn.length > 0) {
-      await rows.putBack(item.id, withdrawn);
-      item = rows.known(item.id) ?? item;
-      agreement = store.get(item.id) ?? agreement;
-    }
     const plan = planOf(spec, item, agreement);
     if (plan.skip === "foreign") return;
     const { kind } = plan;
@@ -5839,12 +5819,10 @@ export async function runOnce<E extends SettingsDeclaration>(
         }))
       )
         return;
-      const unwritten = withdrawnFields(kind, current, agreement);
       const left = Object.fromEntries(
         Object.entries(agreement.waiting ?? {}).filter(
           ([key]) =>
             key === connectKey ||
-            unwritten.includes(key) ||
             mirrors(kind, key, current.properties) ||
             (binned && key === connectionsKey),
         ),

@@ -822,7 +822,12 @@ async function sync(
     timeZone,
   );
   const changes = onlyChanged(differing(wanted, task, timeZone), changed);
-  const zone = changed.has("timezone") ? wanted.due?.timezone : undefined;
+  // A due date the row leaves out, and nobody cleared, stands when its precision or timezone changes.
+  const dated =
+    changed.has("due_at") || typeof item.properties["due_at"] === "string";
+  if (!dated) delete changes.due;
+  const zone =
+    dated && changed.has("timezone") ? wanted.due?.timezone : undefined;
   if (
     zone !== undefined &&
     changes.due === undefined &&

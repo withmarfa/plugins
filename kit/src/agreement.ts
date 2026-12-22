@@ -259,9 +259,7 @@ export function unchangedAtVendor(
   );
 }
 
-// A create that never finished took every value the vendor holds from the row, so
-// one the row lacks was cleared. Any other row that lacks one may never have held
-// it, and naming it would delete what a person has not seen.
+// After a create that never finished, a value the vendor reshaped was never agreed, so a clear of it would otherwise go unnamed.
 function clearedInMarfa(
   agreement: Agreement,
   field: string,
@@ -364,8 +362,6 @@ export function merge(input: MergeInput): Merged {
   const seeded: string[] = [];
   const finerKept: string[] = [];
   const taken: string[] = [];
-  // Filled alike by both sides while the person's edit waited.
-  const alike: string[] = [];
   const take = (field: string): void => {
     taken.push(field);
     const value = held(theirs, field);
@@ -484,13 +480,6 @@ export function merge(input: MergeInput): Merged {
       continue;
     }
     if (vendorNow === marfaNow) {
-      if (
-        agreement.waiting?.[field] !== undefined &&
-        at(agreement.marfa, field) === "" &&
-        !observing &&
-        !readOnly(field)
-      )
-        alike.push(field);
       if (marfaNow !== "") marfa[field] = marfaNow;
       continue;
     }
@@ -533,13 +522,6 @@ export function merge(input: MergeInput): Merged {
     kept.push(field);
     keep(field, since);
   }
-  // An edit is agreed or withdrawn whole: a due date that comes back needs the
-  // precision both sides gave it.
-  if (Object.keys(moved).length > 0)
-    for (const field of alike) {
-      Reflect.deleteProperty(marfa, field);
-      keep(field, agreement?.waiting?.[field]);
-    }
   const adopting = input.adopt === true && agreement !== undefined;
   for (const [key, since] of Object.entries(agreement?.waiting ?? {})) {
     if (!fields.includes(key) && !(adopting && key === stateKey))
