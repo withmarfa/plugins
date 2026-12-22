@@ -83,13 +83,6 @@ export interface WorldOptions {
 
 export async function world(options: WorldOptions = {}): Promise<World> {
   const marfa = await new ScriptedServer("raindrop", { types, edges }).start();
-  marfa.kindTypes = {
-    bookmark: "raindrop.bookmark",
-    collection: "raindrop.collection",
-    highlight: "raindrop.highlight",
-    copy: "raindrop.copy",
-    file: "raindrop.file",
-  };
   coreTypes(marfa);
   const harness = new Harness(marfa);
   const raindrop = await new RaindropStub(token).start();

@@ -68,7 +68,6 @@ export class World {
       types: [taskType, listType],
       edges: ["in-collection", "parent-of"],
     }).start();
-    marfa.kindTypes = { task: taskType, list: listType };
     coreTypes(marfa);
     const google = await new GoogleStub().start();
     google.scope = `openid ${tasksScope}`;
@@ -196,7 +195,11 @@ export class World {
   rowsOf(link: string): Row[] {
     return this.marfa.rows.filter(
       (one) =>
-        one.properties[one.type === listType ? "list_id" : "task_id"] === link,
+        one.properties[
+          one.type === listType || one.type === "core.collection"
+            ? "list_id"
+            : "task_id"
+        ] === link,
     );
   }
 

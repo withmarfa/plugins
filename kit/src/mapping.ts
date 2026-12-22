@@ -33,6 +33,7 @@ export interface ResolvedType {
   readonly tables: ReadonlySet<string>;
   readonly link: string | undefined;
   readonly above: readonly string[];
+  readonly roles: ReadonlySet<string>;
   readonly status?: StatusField | undefined;
   readonly titleField?: string | undefined;
 }
@@ -224,6 +225,14 @@ export class FieldMap {
         : []),
       ...this.made,
     ];
+  }
+
+  // The view's name for a field of the target, or none where the mapping fills
+  // it from elsewhere.
+  unfilled(field: string): string | undefined {
+    if (!this.from.has(field) && !this.values.has(field))
+      return `${targetPrefix}${field}`;
+    return this.back.get(field) === field ? field : undefined;
   }
 
   private isStatus(own: string): boolean {
@@ -492,6 +501,15 @@ export class TypeMap {
   // as that type holds them.
   private readonly served = new Map<string, string>();
   raise: ((key: string, message: string) => void) | undefined;
+  // The conflicted copies on a target that holds the link as a plain property,
+  // each with the link the kit wrote on it. Any other link one holds is its
+  // original's, so no view of the copy shows it.
+  readonly copies = new Map<string, string | undefined>();
+  private readonly tagged = new Set<string>();
+  // Shown tagged by their creation, as only a copy Marfa writes is.
+  readonly born = new Set<string>();
+  // Finds the copies no tag tells among rows of a target.
+  sift: ((rows: readonly Item[]) => Promise<void>) | undefined;
 
   constructor(kinds: Iterable<KindPlan>) {
     for (const kind of kinds) {
@@ -550,7 +568,7 @@ export class TypeMap {
         if (typeof raw === "string") properties[statusLiteralKey] = raw;
       }
     }
-    return { ...item, type: type ?? item.type, properties };
+    return this.apart({ ...item, type: type ?? item.type, properties });
   }
 
   properties(
@@ -568,13 +586,58 @@ export class TypeMap {
   ): Record<string, unknown> {
     const served = this.served.get(id);
     if (served === undefined) return { ...properties };
-    const onTarget = this.onTarget.get(served);
-    if (onTarget !== undefined) return onTarget.read(properties);
-    return this.onOwn.get(served)?.readUnmoved(properties) ?? { ...properties };
+    const view = this.onTarget.get(served)?.read(properties) ??
+      this.onOwn.get(served)?.readUnmoved(properties) ?? { ...properties };
+    return this.apart({ id, type: served, properties: view }).properties;
   }
 
   heldLink(target: string): string | undefined {
     return this.held.get(target);
+  }
+
+  noteTag(id: string, tagged: boolean, created: boolean): void {
+    if (tagged) this.tagged.add(id);
+    else this.tagged.delete(id);
+    if (tagged && created) this.born.add(id);
+  }
+
+  isTagged(id: string): boolean {
+    return this.tagged.has(id) || this.born.has(id);
+  }
+
+  holdsLink(type: string): boolean {
+    return this.fieldOf(type) !== undefined;
+  }
+
+  // A row as Marfa holds it names the target, and one viewed the kind's type.
+  private fieldOf(type: string): string | undefined {
+    return this.held.get(type) ?? this.held.get(this.out(type));
+  }
+
+  // The link the row goes by where its target holds it as a plain property.
+  linkBy(item: Pick<Item, "id" | "type" | "properties">): string | undefined {
+    const field = this.fieldOf(item.type);
+    const link = field === undefined ? undefined : item.properties[field];
+    return typeof link !== "string" ||
+      link === "" ||
+      (this.copies.has(item.id) && this.copies.get(item.id) !== link)
+      ? undefined
+      : link;
+  }
+
+  // Taken from a view and not from what the row holds: another field the
+  // mapping fills from the link would give it back.
+  apart<T extends Pick<Item, "id" | "type" | "properties">>(item: T): T {
+    const field = this.fieldOf(item.type);
+    if (
+      field === undefined ||
+      !this.copies.has(item.id) ||
+      this.linkBy(item) !== undefined
+    )
+      return item;
+    const properties = { ...item.properties };
+    Reflect.deleteProperty(properties, field);
+    return { ...item, properties };
   }
 
   servedAs(id: string): string | undefined {
@@ -582,19 +645,27 @@ export class TypeMap {
   }
 }
 
+type Landing = Pick<ResolvedType, "above" | "roles"> & {
+  readonly target: string;
+};
+
 function takes(
   list: readonly string[] | undefined,
-  type: string,
-  above: readonly string[],
+  { target, above, roles }: Landing,
 ): boolean {
   if (list === undefined || list.length === 0 || list.includes("*"))
     return true;
-  return list.includes(type) || above.some((one) => list.includes(one));
+  return list.some(
+    (one) =>
+      one === target ||
+      above.includes(one) ||
+      (one.startsWith("role:") && roles.has(one.slice("role:".length))),
+  );
 }
 
 export function unfitConnections(
   connections: readonly ConnectionDefinition[],
-  kinds: ReadonlyMap<string, { target: string; above: readonly string[] }>,
+  kinds: ReadonlyMap<string, Landing>,
   served: readonly EdgeType[],
 ): Map<string, Map<string, string>> {
   const unfit = new Map<string, Map<string, string>>();
@@ -612,14 +683,11 @@ export function unfitConnections(
         ? []
         : [{ own: type, ...there }];
     });
-    const farMisfit = others.find(
-      (other) => !takes(otherEnd, other.target, other.above),
-    );
+    const farMisfit = others.find((other) => !takes(otherEnd, other));
     for (const own of connection.from_type_constraints ?? []) {
       const here = placed(own);
       if (here === undefined) continue;
-      const nearMisfit =
-        here.target !== own && !takes(rowEnd, here.target, here.above);
+      const nearMisfit = here.target !== own && !takes(rowEnd, here);
       if (!nearMisfit && farMisfit === undefined) continue;
       const why = nearMisfit
         ? `${own} lands on ${here.target}`
@@ -758,10 +826,7 @@ export async function planKinds<E extends SettingsDeclaration>(
       sharing.set(target, (sharing.get(target) ?? 0) + 1);
   }
   const plans = new Map<string, KindPlan>();
-  const placed = new Map<
-    string,
-    { target: string; above: readonly string[] }
-  >();
+  const placed = new Map<string, Landing>();
   for (const { kind, enabled, target } of chosen) {
     const own = kind.type.id;
     const label = kind.name ?? own;
@@ -826,7 +891,7 @@ export async function planKinds<E extends SettingsDeclaration>(
         omitted: shaped.omitted,
         fields: shaped.fields,
       });
-      placed.set(own, { target: own, above: [] });
+      placed.set(own, { target: own, above: [], roles: new Set() });
       continue;
     }
     if (owns.has(target) || (sharing.get(target) ?? 0) > 1) {
@@ -844,9 +909,9 @@ export async function planKinds<E extends SettingsDeclaration>(
       );
       continue;
     }
-    const lacking = fileFields.filter(
-      (field) => kind.fields.includes(field) && !resolved.fields.has(field),
-    );
+    const lacking = kind.fields.includes("blob_ref")
+      ? fileFields.filter((field) => !resolved.fields.has(field))
+      : [];
     if (lacking.length > 0) {
       stop(
         "mapping-target",
@@ -896,7 +961,7 @@ export async function planKinds<E extends SettingsDeclaration>(
       fields: shaped.fields,
       ownStatus: ownType?.status,
     });
-    placed.set(own, { target, above: resolved.above });
+    placed.set(own, { target, above: resolved.above, roles: resolved.roles });
   }
   if ([...plans.values()].some((plan) => plan.fields?.templated === true))
     await loadTemplates();

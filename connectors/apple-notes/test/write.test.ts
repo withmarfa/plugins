@@ -798,6 +798,27 @@ describe("a change Notes can't take", () => {
     });
   }
 
+  it("is declined with one copy, whose trip to the bin leaves the note, where notes land on another type", async () => {
+    w.marfa.mapping.version = 1;
+    w.marfa.mapping.kinds["note"] = {
+      enabled: true,
+      target_type: "core.note",
+      tier: "library",
+    };
+    const { note, row } = await held("First");
+    expect(row.type).toBe("core.note");
+    w.marfa.edit(row.id, { title: "Renamed" });
+    for (let runs = 0; runs < 4; runs += 1) await ok(w);
+    const [copy, ...more] = copies();
+    expect([copy?.properties["title"], more]).toEqual(["Renamed", []]);
+    w.marfa.trash(copy?.id ?? "");
+    await ok(w);
+    w.marfa.purgeById(copy?.id ?? "");
+    await ok(w);
+    expect(w.bridge.writes()).toEqual([]);
+    expect(w.bridge.notes.has(note.id)).toBe(true);
+  });
+
   it("is declined with a copy for a new title", async () => {
     const { note, row } = await held("Body");
     w.marfa.edit(row.id, { title: "Renamed" });

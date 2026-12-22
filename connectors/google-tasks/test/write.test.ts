@@ -4,6 +4,7 @@ import type { StubTask } from "../../../scripts/proof/google-tasks-stub.js";
 import { taskFields } from "../src/config.js";
 import taskDefinition from "../src/google.tasks.task.json" with { type: "json" };
 import { World } from "./world.js";
+import type { Row } from "../../../kit/test/scripted-server.js";
 
 let w: World;
 beforeEach(async () => {
@@ -130,8 +131,9 @@ describe.each([
   });
 });
 
-test("an owner's own word for a status stays through a change to something else", async () => {
-  const target = "common.ticket.task";
+const target = "common.ticket.task";
+
+function ontoTickets(): void {
   w.marfa.types.set(target, {
     ...(taskDefinition as TypeDefinition),
     id: target,
@@ -159,6 +161,10 @@ test("an owner's own word for a status stays through a change to something else"
       taskFields.map((field) => [field, { from: field }]),
     ),
   };
+}
+
+test("an owner's own word for a status stays through a change to something else", async () => {
+  ontoTickets();
   const task = w.tasks.add("Task");
   await w.once();
   expect(w.row(task)).toMatchObject({
@@ -172,6 +178,36 @@ test("an owner's own word for a status stays through a change to something else"
   expect(w.row(task).properties).toMatchObject({
     title: "Edited",
     status: "Review",
+  });
+});
+
+describe("a conflicted copy of a task mapped onto another type", () => {
+  const copies = (): Row[] =>
+    w.marfa.rows.filter((row) =>
+      w.marfa.tags.get(row.id)?.includes("conflicted-copy"),
+    );
+
+  test("sends Google neither its text nor its trip to the bin", async () => {
+    ontoTickets();
+    const task = w.tasks.add("Task", { notes: "First" });
+    await w.settled();
+    // One is made for the edit that lost to Google, and one by Marfa.
+    w.marfa.edit(w.row(task).id, { body: "Lost to Google" });
+    w.later();
+    w.tasks.edit(task, { notes: "Google's" });
+    await w.settled();
+    w.marfa.conflictedCopy(w.row(task).id, { body: "Lost in Marfa" });
+    await w.settled();
+
+    const lost = ["Lost to Google", "Lost in Marfa"];
+    expect(copies().map((row) => row.properties["body"])).toEqual(lost);
+    expect(task.notes).toBe("Google's");
+    for (const { id } of copies()) w.marfa.trash(id);
+    await w.settled();
+    for (const { id } of copies()) w.marfa.purgeById(id);
+    await w.settled();
+    expect(writes()).toEqual([]);
+    expect(task).toMatchObject({ deleted: false, notes: "Google's" });
   });
 });
 
@@ -211,6 +247,33 @@ test("a task moves between lists and under another task, with what is under it",
     lists: ["Other"],
     parents: ["Parent"],
   });
+  expect(w.harness.problems()).toEqual({});
+});
+
+test("lists mapped onto a collection keep their tasks, made and moved on either side", async () => {
+  w.marfa.mapping.version = 1;
+  w.marfa.mapping.kinds["list"] = {
+    enabled: true,
+    target_type: "core.collection",
+    tier: "feed",
+  };
+  w.marfa.saveMapping();
+  const other = w.tasks.addList("Other");
+  const task = w.tasks.add("One");
+  await w.once();
+  expect(w.harness.problems()).toEqual({});
+  expect(w.placeOf(w.row(task)).lists).toEqual(["My Tasks"]);
+
+  const made = w.make("By hand");
+  w.into(made, w.row(other));
+  w.apart(w.row(task), w.row(w.tasks.home));
+  w.into(w.row(task), w.row(other));
+  await w.settled();
+
+  expect(w.inGoogle("By hand").map((one) => one.list)).toEqual([other.id]);
+  expect(task.list).toBe(other.id);
+  expect(w.placeOf(made).lists).toEqual(["Other"]);
+  expect(w.placeOf(w.row(task)).lists).toEqual(["Other"]);
   expect(w.harness.problems()).toEqual({});
 });
 

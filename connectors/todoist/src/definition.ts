@@ -64,7 +64,7 @@ export function connector() {
         // Imported JSON widens every string; the check on start holds the file to the server's.
         type: todoistTask as TypeDefinition,
         fields: taskFields,
-        // `labels` stays declared, as a published type never narrows, and is cleared on the next write.
+        // `labels` stays declared, as a published type never narrows, and is cleared on the next write unless the mapping keeps the tags in it.
         retired: ["labels"],
         // A second task in Todoist would be a duplicate nobody asked for.
         conflictedCopy: { create: false, condition: copyCondition },

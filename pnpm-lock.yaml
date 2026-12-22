@@ -201,8 +201,8 @@ importers:
         specifier: 4.1.5
         version: 4.1.5
       '@withmarfa/client':
-        specifier: 0.0.164
-        version: 0.0.164
+        specifier: 0.0.165
+        version: 0.0.165
       '@withmarfa/connector':
         specifier: workspace:*
         version: link:../kit
@@ -243,8 +243,8 @@ importers:
         specifier: 3.1.1
         version: 3.1.1(@opentelemetry/api@1.10.0)
       '@withmarfa/client':
-        specifier: 0.0.164
-        version: 0.0.164
+        specifier: 0.0.165
+        version: 0.0.165
       eventsource-parser:
         specifier: 4.1.3
         version: 4.1.3
@@ -280,8 +280,8 @@ importers:
   scripts:
     dependencies:
       '@withmarfa/client':
-        specifier: 0.0.164
-        version: 0.0.164
+        specifier: 0.0.165
+        version: 0.0.165
       '@withmarfa/connector':
         specifier: workspace:*
         version: link:../kit
@@ -965,8 +965,8 @@ packages:
   '@vitest/spy@5.1.2':
     resolution: {integrity: sha512-PQl0/3+p9GaY71+MHywN6oyHfLhVDD5kcbm7oNRldA2F0ExMU3S8RQdnpteJ9gFAdK5P6KCgE6LqCpUgy57KzA==}
 
-  '@withmarfa/client@0.0.164':
-    resolution: {integrity: sha512-lQVNnWtwE+Kr1zu5CPfMGGB1nkuOn4qtiB/KdbYdxrWKhVD1ql8kNOm+dS//cFw8YPAx5xN2Z4SJA8O7aIHgZg==}
+  '@withmarfa/client@0.0.165':
+    resolution: {integrity: sha512-oYq05PuPROu4eOL15BZQu4Hc+ORytpjqUYI5nei/jssBxWoIALdP0Ih31/6HMeV76GlbM+K/S5DcusXq5sqTDA==}
 
   acorn-jsx@5.3.2:
     resolution: {integrity: sha512-rq9s+JNhf0IChjtDXxllJ7g41oZk5SlXtp0LHwyA5cejwn7vKmKp4pPri6YEePv2PU65sAsegbXtIinmDFDXgQ==}
@@ -1045,8 +1045,8 @@ packages:
     resolution: {integrity: sha512-gYzvtM72ZtxQO0T048kd6HWSbbGCNOUwcnfQ01cqIJ4X2IYKFFHZ5mKvrQETcFXxsRObZulDaKmy//R7TPtsBg==}
     engines: {node: '>=20.19.0'}
 
-  domutils@4.0.2:
-    resolution: {integrity: sha512-qI4JLRKnSzqFqr7hAlS5xQDusBCjKSEG4t4+7aNrIQMHBcsC2TGEhuyABJdYkgSewL57PNLYEiibY2iPKhKpaA==}
+  domutils@4.1.2:
+    resolution: {integrity: sha512-oSgrKh9KaGyxAsJSThQksmgAExC1H+pns6jiR63KYshmOIO96L5mt77RwcjsVT9SyRH/AyjLOVqORK49HQ+XAg==}
     engines: {node: '>=20.19.0'}
 
   entities@7.0.1:
@@ -2184,7 +2184,7 @@ snapshots:
 
   '@vitest/spy@5.1.2': {}
 
-  '@withmarfa/client@0.0.164':
+  '@withmarfa/client@0.0.165':
     dependencies:
       openapi-fetch: 0.17.0
 
@@ -2253,7 +2253,7 @@ snapshots:
     dependencies:
       domelementtype: 3.0.0
 
-  domutils@4.0.2:
+  domutils@4.1.2:
     dependencies:
       dom-serializer: 3.1.1
       domelementtype: 3.0.0
@@ -2442,7 +2442,7 @@ snapshots:
     dependencies:
       domelementtype: 3.0.0
       domhandler: 6.0.1
-      domutils: 4.0.2
+      domutils: 4.1.2
       entities: 8.1.0
 
   ignore@5.3.2: {}

@@ -111,7 +111,6 @@ export class World {
       types: [personType, groupType],
       edges: ["in-collection"],
     }).start();
-    marfa.kindTypes = { person: personType, group: groupType };
     coreTypes(marfa);
     const google = await new GoogleStub().start();
     google.scope = `openid ${contactsScope}`;

@@ -42,6 +42,11 @@ function parse(data: string): Record<string, unknown> {
   }
 }
 
+function tagsOf(data: Record<string, unknown>): string[] {
+  const metadata = data["metadata"] as { tags?: unknown } | undefined;
+  return Array.isArray(metadata?.tags) ? (metadata.tags as string[]) : [];
+}
+
 const edgeEvents = new Set(["edge.created", "edge.updated", "edge.deleted"]);
 
 const itemEvents = new Set([
@@ -237,8 +242,10 @@ export class Watch {
       }
       for (const { id, event, data } of part.frames) {
         if (event !== "item.purged" || !wanted.has(Number(id))) continue;
-        const read = parse(data)["item"] as Item | undefined;
-        const item = read === undefined ? undefined : this.marfa.seen(read);
+        const frame = parse(data);
+        const read = frame["item"] as Item | undefined;
+        const item =
+          read === undefined ? undefined : this.marfa.seen(read, tagsOf(frame));
         if (item !== undefined && this.types.has(item.type))
           items.set(Number(id), item);
       }
@@ -364,16 +371,18 @@ export class Watch {
       }
       return;
     }
+    const data = parse(frame.data);
+    const read = data["item"] as Item | undefined;
+    const item =
+      read === undefined
+        ? undefined
+        : this.marfa.seen(read, tagsOf(data), frame.event === "item.created");
     if (frame.event === "metadata.changed") {
-      const read = parse(frame.data)["item"] as Item | undefined;
-      const item = read === undefined ? undefined : this.marfa.seen(read);
       if (item !== undefined && this.types.has(item.type))
         tagged.set(item.id, item.type);
       return;
     }
     if (!itemEvents.has(frame.event)) return;
-    const read = parse(frame.data)["item"] as Item | undefined;
-    const item = read === undefined ? undefined : this.marfa.seen(read);
     // The filter admits each type's subtree; a row of a subtype is not
     // this connector's.
     if (item === undefined || !this.types.has(item.type)) return;

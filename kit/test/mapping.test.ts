@@ -190,6 +190,30 @@ describe("a kind mapped onto another type", () => {
       "common.gone, which the instance does not hold",
     );
   });
+
+  it.each(["blob_ref", "mime_type"])(
+    "stops a kind that holds a file where the target lacks %s",
+    async (lacked) => {
+      const text = { type: "string" as const };
+      const fields = { ...linkedType.fields, blob_ref: text, mime_type: text };
+      harness.server.types.set(linkedType.id, { ...linkedType, fields });
+      harness.server.types.set("common.half", {
+        id: "common.half",
+        fields: Object.fromEntries(
+          Object.entries(fields).filter(([name]) => name !== lacked),
+        ),
+      });
+      mapTo("common.half");
+      const held = vendor([one]);
+      held.kindType = { ...linkedType, fields };
+      held.kindFields = [...Object.keys(fields)];
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(harness.server.rows).toEqual([]);
+      expect(harness.problems()["mapping-target:entry"]).toContain(
+        `common.half, which lacks ${lacked}`,
+      );
+    },
+  );
 });
 
 describe("a kind turned off", () => {
@@ -716,4 +740,53 @@ describe("a connection after a mapping", () => {
       harness.problems()["mapping-connection:entry:test.blocks"],
     ).toContain("which the edge type test.blocks does not take");
   });
+
+  it.each([
+    ["the target itself holds", { roles: ["container"] }, 1],
+    ["a type above the target holds", { parent: "test.holder" }, 1],
+    ["neither holds", {}, 0],
+  ])(
+    "to a container is written or skipped by the role %s",
+    async (_, held, edges) => {
+      harness.server.installType({
+        id: "test.holder",
+        roles: ["container"],
+        fields: { title: { type: "string" } },
+      });
+      harness.server.installType({
+        id: "test.box",
+        fields: { title: { type: "string" } },
+        ...held,
+      });
+      mapTo("test.box");
+      harness.server.grants = {
+        type_permissions: { "test.entry": "write", "test.note": "write" },
+        edge_permissions: { "in-collection": "write" },
+      };
+      const source = vendor([one]);
+      source.notes = [
+        {
+          source_id: "n:1",
+          properties: { title: "Member", vendor_id: "n1" },
+          connections: {
+            "in-collection": [{ type: "test.entry", id: "v1" }],
+          },
+        },
+      ];
+      source.connections = [
+        {
+          id: "in-collection",
+          cardinality: "many-to-many",
+          from_type_constraints: [noteType.id],
+          to_type_constraints: ["test.entry"],
+        },
+      ];
+      expect(await harness.twoWay(source), harness.lines.join("\n")).toBe(0);
+      expect(harness.server.rows).toHaveLength(2);
+      expect(harness.server.edges).toHaveLength(edges);
+      expect(Object.keys(harness.problems())).toEqual(
+        edges === 1 ? [] : ["mapping-connection:note:in-collection"],
+      );
+    },
+  );
 });

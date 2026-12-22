@@ -6,6 +6,7 @@ import {
   episodesOf,
   feedOf,
   FeedStub,
+  type Episode,
 } from "../../../scripts/proof/podcasts-stub.js";
 import { scriptedMarfa } from "./marfa.js";
 
@@ -17,7 +18,28 @@ quietRun({
   async hold(size) {
     const marfa = await scriptedMarfa();
     const feeds = await new FeedStub().start();
-    feeds.served["/show.xml"] = { body: feedOf({}, episodesOf(size)) };
+    const [newest, ...older] = episodesOf(size);
+    if (newest === undefined) throw new Error("no episode");
+    const episodes: Episode[] = [
+      {
+        ...newest,
+        audio: `${feeds.base}/newest.mp3`,
+        duration: "0:03",
+        transcripts: [{ url: `${feeds.base}/newest.vtt`, type: "text/vtt" }],
+      },
+      ...older,
+    ];
+    feeds.served["/show.xml"] = { body: feedOf({}, episodes) };
+    feeds.served["/newest.mp3"] = {
+      bytes: Buffer.concat([Buffer.from("ID3"), Buffer.alloc(3_000, 5)]),
+      type: "audio/mpeg",
+    };
+    feeds.served["/newest.vtt"] = {
+      bytes: Buffer.from(
+        "WEBVTT\n\n00:00:00.000 --> 00:00:04.000\nThe words.\n",
+      ),
+      type: "text/vtt",
+    };
     return {
       marfa,
       async run() {
@@ -31,6 +53,15 @@ quietRun({
             podcasts_back_catalogue: true,
           }),
         });
+        // Audio is saved for an episode in the library, once the feed changes.
+        for (const row of marfa.rows)
+          if (row.properties["title"] === newest.title) row.tier = "library";
+        feeds.served["/show.xml"] = {
+          body: feedOf({}, [
+            { guid: "later", title: "Later", date: "2026-12-02T09:00:00Z" },
+            ...episodes,
+          ]),
+        };
       },
       async stop() {
         await marfa.stop();

@@ -9,7 +9,16 @@ import { granted } from "./support.js";
 const run = promisify(execFile);
 const built = resolve(import.meta.dirname, "../dist/main.js");
 
+const readerOff = "Reader is off";
+const booksOff = "Books is off";
+
 quietRun({
+  without: {
+    book: booksOff,
+    list: booksOff,
+    file: readerOff,
+    picture: readerOff,
+  },
   sizes: [10, 210],
   async hold(size) {
     const marfa = await new ScriptedServer("readwise", granted).start();

@@ -9,11 +9,20 @@ import { granted } from "../support.js";
 const run = promisify(execFile);
 const built = resolve(import.meta.dirname, "../../dist/main.js");
 
+const booksOff = "Books is off";
+
 quietRun({
+  setup: "Reader on",
+  without: {
+    book: booksOff,
+    list: booksOff,
+    picture: "Readwise's pictures are fetched from public addresses alone",
+  },
+  conditions: ["readwise:reader-adoption:doc"],
   sizes: [20, 420],
-  async hold(size) {
+  async hold(size, mapped) {
     const marfa = await new ScriptedServer("readwise", granted).start();
-    const vendor = await readwiseVendor({ incremental: true });
+    const vendor = await readwiseVendor({ incremental: mapped !== true });
     // Highlights of one document: a document's content is preserved a few at a time over many runs, and its listing waits while that work is full.
     vendor.documents.set("doc", {
       id: "doc",
@@ -21,6 +30,22 @@ quietRun({
       title: "Document",
       location: "new",
       updated_at: "2026-09-20T09:00:00Z",
+    });
+    vendor.documents.set("reader-only", {
+      id: "reader-only",
+      category: "article",
+      title: "Reader only",
+      location: "new",
+      updated_at: "2026-09-20T09:00:00Z",
+    });
+    vendor.sources.push({
+      user_book_id: 1,
+      source: "reader",
+      external_id: "doc",
+      title: "Document",
+      category: "articles",
+      updated_at: "2026-09-20T09:00:00Z",
+      highlights: [{ id: 11, external_id: "highlight0", text: "Highlight 0" }],
     });
     for (let at = 0; at < size; at += 1) {
       vendor.documents.set(`highlight${String(at)}`, {

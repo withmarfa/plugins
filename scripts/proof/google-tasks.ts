@@ -10,8 +10,10 @@ import {
   create,
   edit,
   hostMintedKey,
+  purge,
   registration,
   restore,
+  setTags,
   trash,
   type Item,
 } from "./connector.js";
@@ -27,11 +29,14 @@ import {
   type StubTask,
 } from "./google-tasks-stub.js";
 import { managerKeyAt, setSettings } from "./host.js";
+import { installerKeyAt } from "./install.js";
 import type { ProofServer } from "./server.js";
 
 const plugin = "google-tasks";
 const taskType = "google.tasks.task";
 const listType = "google.tasks.list";
+// The task type's parent, so its rows are listed with the tasks mapped onto it.
+const mappedType = "core.task";
 const source = resolve(
   import.meta.dirname,
   "../../proof/google-tasks-connector.ts",
@@ -39,6 +44,104 @@ const source = resolve(
 
 const pause = (ms: number): Promise<void> =>
   new Promise((done) => setTimeout(done, ms));
+
+// Turns the list kind onto another type, so it runs last.
+async function proveListsOnACollection({
+  marfa,
+  url,
+  google,
+  settled,
+  problems,
+}: {
+  marfa: MarfaClient;
+  url: string;
+  google: GoogleTasksStub;
+  settled: () => Promise<void>;
+  problems: () => Promise<string>;
+}): Promise<void> {
+  const collection = "core.collection";
+  await check(
+    `google-tasks: with lists mapped onto ${collection}, tasks keep their list on both sides`,
+    async () => {
+      const installer = createClient({
+        baseUrl: url,
+        credential: installerKeyAt(url),
+      });
+      const path = { name: plugin };
+      const held = await installer.GET("/plugins/{name}/connector/mapping", {
+        params: { path },
+      });
+      assert.ok(held.data, JSON.stringify(held.error));
+      const saved = await installer.PUT("/plugins/{name}/connector/mapping", {
+        params: { path },
+        body: {
+          version: held.data.version,
+          kinds: {
+            list: {
+              enabled: true,
+              target_type: collection,
+              tier: "feed",
+              fields: { title: { from: "title" } },
+            },
+          },
+        },
+      });
+      assert.ok(saved.data, JSON.stringify(saved.error));
+
+      google.addList("Errands");
+      const second = google.addList("Other");
+      const parcel = google.add("Post the parcel", { list: second.id });
+      await settled();
+
+      const rows = async (type: string): Promise<Item[]> => {
+        const { data, error } = await marfa.GET("/items", {
+          params: { query: { type, limit: 200 } },
+        });
+        assert.ok(data, JSON.stringify(error));
+        return data.data.map((row) => ("item" in row ? row.item : row));
+      };
+      const list = (await rows(collection)).find(
+        (row) => row.properties["list_id"] === second.id,
+      );
+      assert.equal(list?.type, collection);
+      const listsOf = async (id: string): Promise<string[]> => {
+        const { data, error } = await marfa.GET("/items/{id}/edges", {
+          params: { path: { id }, query: { edge_type: "in-collection" } },
+        });
+        assert.ok(data, JSON.stringify(error));
+        return data.data.map((edge) => edge.to_id);
+      };
+      const synced = (await rows(taskType)).find(
+        (row) => row.properties["task_id"] === parcel.id,
+      );
+      assert.ok(synced);
+      assert.deepEqual(await listsOf(synced.id), [list.id]);
+
+      const made = await create(marfa, taskType, {
+        title: "Made in the second list",
+        status: "not_started",
+      });
+      const { error, response } = await marfa.POST("/edges", {
+        body: {
+          from_id: made.id,
+          to_id: list.id,
+          edge_type: "in-collection",
+        },
+      });
+      assert.ok(response.ok, JSON.stringify(error));
+      await settled();
+      assert.deepEqual(
+        [...google.tasks.values()]
+          .filter((task) => task.title === "Made in the second list")
+          .map((task) => task.list),
+        [second.id],
+      );
+      assert.deepEqual(await listsOf(made.id), [list.id]);
+      assert.equal(await problems(), "");
+      return "a task read from a list and one made in Marfa are both in it, with no condition";
+    },
+  );
+}
 
 export async function proveGoogleTasks(
   marfa: MarfaClient,
@@ -157,7 +260,7 @@ export async function proveGoogleTasks(
     const sent = (): number =>
       google.calls.filter((call) => !call.startsWith("GET ")).length;
     const picture = async (): Promise<string[]> =>
-      [...(await rows(listType)), ...(await rows(taskType))].map(
+      [...(await rows(listType)), ...(await rows(mappedType))].map(
         ({ id, version, state, properties }) =>
           `${String(properties["title"])} ${id} ${String(version)} ${state}`,
       );
@@ -526,6 +629,75 @@ export async function proveGoogleTasks(
         return `it waited two runs as ${value}, then went with its 2 tasks, whose rows are archived`;
       },
     );
+
+    await check(
+      "google-tasks: with tasks mapped onto another type, the conflicted copies the kit and Marfa make are binned and deleted for good, and the task stands in Google with its latest text until its own row, tagged as a copy by hand, is binned",
+      async () => {
+        const mapping = await createClient({
+          baseUrl: url,
+          credential: installerKeyAt(url),
+        }).PUT("/plugins/{name}/connector/mapping", {
+          params: { path: { name: plugin } },
+          body: {
+            version: 0,
+            kinds: {
+              task: { enabled: true, target_type: mappedType, tier: "feed" },
+            },
+          },
+        });
+        assert.ok(mapping.data, JSON.stringify(mapping.error));
+        const task = google.add("Mapped", { notes: "First" });
+        await run();
+        const rowsBy = async (field: string, value: string): Promise<Item[]> =>
+          (await rows(mappedType)).filter(
+            (one) => one.properties[field] === value,
+          );
+        const row = only(await rowsBy("task_id", task.id), "the task's rows");
+        assert.equal(row.type, mappedType);
+
+        await edit(marfa, row, { body: "Lost to Google" });
+        await pause(20);
+        google.edit(task, { notes: "Kept from Google" });
+        await run();
+        const kits = only(await rowsBy("body", "Lost to Google"), "its copies");
+
+        // Two edits of one version, so Marfa keeps the second beside the first.
+        const now = only(await rowsBy("task_id", task.id), "the task's rows");
+        await edit(marfa, now, { body: "Kept in Marfa" });
+        const second = await marfa.PATCH("/items/{id}", {
+          params: { path: { id: now.id }, query: { conflict: "auto" } },
+          body: { version: now.version, properties: { body: "Lost in Marfa" } },
+        });
+        assert.ok(second.data, JSON.stringify(second.error));
+        const marfas = only(
+          await rowsBy("body", "Lost in Marfa"),
+          "its copies",
+        );
+        assert.deepEqual(
+          [kits.properties["task_id"], marfas.properties["task_id"]],
+          [undefined, task.id],
+        );
+        await run();
+        assert.equal(task.notes, "Kept in Marfa");
+
+        const calls = sent();
+        for (const { id } of [kits, marfas]) await trash(marfa, id);
+        await run();
+        for (const { id } of [kits, marfas]) await purge(marfa, id);
+        await settled();
+        assert.equal(sent(), calls);
+        assert.deepEqual([task.deleted, task.notes], [false, "Kept in Marfa"]);
+        assert.equal(await problems(), "");
+
+        // A tag put on the task's own row by hand makes it no copy.
+        await setTags(marfa, row.id, ["conflicted-copy"]);
+        await trash(marfa, row.id);
+        await run();
+        assert.equal(task.deleted, true);
+        return `Marfa's copy held the link ${task.id} and the kit's none; neither sent anything, and the task went only with its own row, which a person had tagged as a copy`;
+      },
+    );
+    await proveListsOnACollection({ marfa, url, google, settled, problems });
   } finally {
     await google.stop();
     await rm(directory, { recursive: true, force: true });
