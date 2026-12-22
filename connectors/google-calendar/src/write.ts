@@ -40,7 +40,9 @@ import {
   replacingOf,
   sameDescription,
   splitLink,
+  timesOf as timesAtGoogle,
   uneditable,
+  untitled,
   zoneOf,
   type CalendarInfo,
   type GoogleEvent,
@@ -55,7 +57,15 @@ import {
   withCancellations,
   type Cancellation,
 } from "./recurrence.js";
-import { dayStart, iso, localDate, nextDay, validZone } from "./time.js";
+import {
+  daysAfter,
+  daysBetween,
+  dayStart,
+  iso,
+  localDate,
+  nextDay,
+  validZone,
+} from "./time.js";
 
 export type WriteContext = WatchContext<typeof settings>;
 
@@ -149,7 +159,7 @@ function linesOf(value: unknown): string[] {
 }
 
 function named(item: Item): string {
-  const title = textOf(item, "title") ?? "(No title)";
+  const title = textOf(item, "title") ?? untitled;
   const link = textOf(item, "google_id");
   return link === undefined ? `"${title}"` : `"${title}" (${link})`;
 }
@@ -277,30 +287,57 @@ interface Times {
 }
 
 // An all-day event as its dates in the event's own zone; a timed one as instants with the zone beside them, which a series needs to expand.
-function timesOf(item: Item, calendar: CalendarInfo): Times {
-  const starts = Date.parse(textOf(item, "starts_at") ?? "");
+// A field the row leaves out and the person didn't clear is as Google has it. An end left out is the start plus Google's length: whole days for an all-day event, since a day can be 23 or 25 hours.
+function timesOf(
+  item: Item,
+  calendar: CalendarInfo,
+  changed: ReadonlySet<string>,
+  event: GoogleEvent | undefined,
+): Times {
+  const google =
+    event === undefined ? undefined : timesAtGoogle(event, calendar);
+  const kept = (field: (typeof timeFields)[number]) =>
+    changed.has(field) || (item.properties[field] ?? null) !== null
+      ? undefined
+      : google;
+  const starts =
+    kept("starts_at")?.first ?? Date.parse(textOf(item, "starts_at") ?? "");
   if (!Number.isFinite(starts)) {
     throw new Refused(`${named(item)} has no start time Google can take`);
   }
-  const parsed = Date.parse(textOf(item, "ends_at") ?? "");
+  const length = kept("ends_at");
+  const parsed =
+    length === undefined
+      ? Date.parse(textOf(item, "ends_at") ?? "")
+      : starts + length.last - length.first;
   const ends = Number.isFinite(parsed) ? parsed : starts;
   if (ends < starts) {
     throw new Refused(`${named(item)} ends before it starts`);
   }
-  const zone = zoneOf(textOf(item, "timezone"), calendar.zone);
-  if (item.properties["all_day"] === true) {
+  const zone =
+    kept("timezone")?.zone ?? zoneOf(textOf(item, "timezone"), calendar.zone);
+  if (kept("all_day")?.allDay ?? item.properties["all_day"] === true) {
     const first = localDate(zone, starts);
     // The end is the day after the last: a day the event only reaches into
     // is one of its days.
     const last = ends > starts ? localDate(zone, ends - 1) : first;
-    const after = nextDay(last > first ? last : first);
+    const after =
+      length?.allDay === true
+        ? daysAfter(
+            first,
+            daysBetween(
+              localDate(length.zone, length.first),
+              localDate(length.zone, length.last),
+            ),
+          )
+        : nextDay(last > first ? last : first);
     return {
       allDay: true,
       start: { date: first, timeZone: zone },
       end: { date: after, timeZone: zone },
     };
   }
-  const endZone = textOf(item, "end_timezone");
+  const endZone = kept("end_timezone")?.endZone ?? textOf(item, "end_timezone");
   return {
     allDay: false,
     start: { dateTime: iso(starts), timeZone: zone },
@@ -355,71 +392,91 @@ function sentStatus(item: Item, changed: ReadonlySet<string>): string {
   return changed.has("status") ? statusOf(item) : "confirmed";
 }
 
-function whole(
-  item: Item,
-  calendar: CalendarInfo,
-  changed: ReadonlySet<string>,
-): Fields {
-  const times = timesOf(item, calendar);
-  return {
-    summary: textOf(item, "title") ?? "",
-    description: descriptionOf(item) ?? null,
-    location: textOf(item, "place") ?? null,
-    status: sentStatus(item, changed),
-    start: times.start,
-    end: times.end,
-  };
-}
-
 function same(a: unknown, b: unknown): boolean {
   return (a ?? null) === (b ?? null);
 }
 
+const textKeys = {
+  title: "summary",
+  description: "description",
+  place: "location",
+} as const;
+
+type TextField = keyof typeof textKeys;
+
+const textFields = Object.keys(textKeys) as TextField[];
+
+function rowText(item: Item, field: TextField): string | undefined {
+  return field === "description" ? descriptionOf(item) : textOf(item, field);
+}
+
 // A cleared field is sent as `null`, which clears it in Google.
+function textPatch(
+  changed: ReadonlySet<string>,
+  item: Item,
+  raw: Json,
+): Record<string, JsonValue> {
+  const out: Record<string, JsonValue> = {};
+  for (const field of textFields) {
+    if (!changed.has(field)) continue;
+    const key = textKeys[field];
+    const sent = rowText(item, field);
+    const held = text(raw, key);
+    const differs =
+      field === "description" && sent !== undefined
+        ? !sameDescription(sent, held)
+        : sent !== held;
+    if (differs) out[key] = sent ?? (field === "title" ? "" : null);
+  }
+  return out;
+}
+
+// What the row holds, unchanged, of the text Google shows none of.
+function missingText(
+  changed: ReadonlySet<string>,
+  item: Item,
+  raw: Json,
+): Record<string, JsonValue> {
+  const out: Record<string, JsonValue> = {};
+  for (const field of textFields) {
+    const key = textKeys[field];
+    if (changed.has(field) || text(raw, key) !== undefined) continue;
+    const held = rowText(item, field);
+    // The read's own word for an event with no title.
+    if (held === undefined || (field === "title" && held === untitled))
+      continue;
+    out[key] = held;
+  }
+  return out;
+}
+
 function patchOf(
   changed: ReadonlySet<string>,
   item: Item,
   event: GoogleEvent,
   calendar: CalendarInfo,
 ): Record<string, unknown> {
-  const raw = event.raw;
-  const out: Record<string, unknown> = {};
-  if (changed.has("title")) {
-    const title = textOf(item, "title") ?? "";
-    if (!same(title, text(raw, "summary") ?? "")) out["summary"] = title;
-  }
-  if (changed.has("description")) {
-    const sent = descriptionOf(item);
-    const held = text(raw, "description");
-    if (sent === undefined ? held !== undefined : !sameDescription(sent, held))
-      out["description"] = sent ?? null;
-  }
-  if (changed.has("place")) {
-    const value = textOf(item, "place");
-    if (!same(value, text(raw, "location"))) out["location"] = value ?? null;
-  }
+  const out: Record<string, unknown> = textPatch(changed, item, event.raw);
   if (changed.has("status")) {
     const status = statusOf(item);
-    if (status !== (text(raw, "status") ?? "confirmed")) out["status"] = status;
+    if (status !== event.status) out["status"] = status;
   }
   if (timeFields.some((field) => changed.has(field))) {
-    Object.assign(out, timesPatch(item, raw, calendar));
+    Object.assign(out, timesPatch(changed, item, event, calendar));
   }
   return out;
 }
 
-// A switch between all day and timed clears the key Google held; where Google did not show the event, the other key is cleared whatever it held.
+// A switch between all day and timed clears the key Google held; where Google shows no times, the other key is cleared whatever it held.
 function timesPatch(
+  changed: ReadonlySet<string>,
   item: Item,
-  raw: Json | undefined,
+  event: GoogleEvent,
   calendar: CalendarInfo,
 ): { start: Fields; end: Fields } {
-  const times = timesOf(item, calendar);
-  const wasAllDay =
-    raw === undefined
-      ? undefined
-      : text(object(raw, "start"), "date") !== undefined;
-  if (wasAllDay === times.allDay) return { start: times.start, end: times.end };
+  const times = timesOf(item, calendar, changed, event);
+  if (timesAtGoogle(event, calendar)?.allDay === times.allDay)
+    return { start: times.start, end: times.end };
   const other = times.allDay ? "dateTime" : "date";
   return {
     start: { ...times.start, [other]: null },
@@ -429,10 +486,11 @@ function timesPatch(
 
 function occurrencePatch(
   item: Item,
-  raw: Json,
+  event: GoogleEvent,
   calendar: CalendarInfo,
   changed: ReadonlySet<string>,
 ): Record<string, unknown> {
+  const { raw } = event;
   const out: Record<string, unknown> = {};
   const title = textOf(item, "title");
   if (title !== undefined && title !== (text(raw, "summary") ?? "")) {
@@ -456,7 +514,21 @@ function occurrencePatch(
   } else if (held === "cancelled") {
     out["status"] = "confirmed";
   }
-  return { ...out, ...timesPatch(item, raw, calendar) };
+  // A row made with a time of day is timed, even in an all-day series.
+  const starts = Date.parse(textOf(item, "starts_at") ?? "");
+  const zone = zoneOf(textOf(item, "timezone"), calendar.zone);
+  const timed =
+    Number.isFinite(starts) &&
+    dayStart(zone, localDate(zone, starts)) !== starts;
+  return {
+    ...out,
+    ...timesPatch(
+      timed ? new Set([...changed, "all_day"]) : changed,
+      item,
+      event,
+      calendar,
+    ),
+  };
 }
 
 function entryOf(
@@ -571,7 +643,7 @@ async function replaceOccurrence(
     throw seriesRefused(named(parent), item, parent.read_only_reason);
   }
   const calendar = await calendarIn(session, parts.calendarId, item);
-  const found = await occurrenceFor(
+  const { event: found, zone } = await occurrenceFor(
     item,
     original,
     parts,
@@ -582,10 +654,10 @@ async function replaceOccurrence(
   // Decided before the journal, so a row the patch refuses keeps nothing.
   const fields = occurrencePatch(
     item,
-    found.instance,
+    found,
     {
       ...calendar,
-      zone: found.zone,
+      zone,
     },
     change.changed,
   ) as Record<string, JsonValue>;
@@ -594,15 +666,15 @@ async function replaceOccurrence(
     seriesId: parts.eventId,
     eventId: found.id,
     fields,
-    etag: text(found.instance, "etag") ?? null,
+    etag: text(found.raw, "etag") ?? null,
   };
   const held = await context.outbound.save(change, {
     request: replacing as unknown as JsonValue,
     baseline: Object.fromEntries(
-      Object.keys(fields).map((key) => [key, heldValue(found.instance, key)]),
+      Object.keys(fields).map((key) => [key, heldValue(found.raw, key)]),
     ),
   });
-  return replace(held, replacing, session, context, found.instance);
+  return replace(held, replacing, session, context, found.raw);
 }
 
 // A change sent again settles each field against what Google holds now: at the value sent has landed, still at the baseline is sent, changed since keeps Google's value.
@@ -622,7 +694,7 @@ async function replace(
   const target = linkOf(calendar.id, replacing.eventId);
   let instance = first;
   if (instance === undefined) {
-    const found = await occurrenceFor(
+    const { event: found } = await occurrenceFor(
       item,
       Date.parse(textOf(item, "original_starts_at") ?? ""),
       { calendarId: replacing.calendarId, eventId: replacing.seriesId },
@@ -635,7 +707,7 @@ async function replace(
         `Google Calendar no longer has the occurrence ${target}, so ${named(item)} is not carried`,
       );
     }
-    instance = found.instance;
+    instance = found.raw;
   }
   try {
     await context.setLink(item, target);
@@ -708,7 +780,7 @@ async function occurrenceFor(
   series: string,
   calendar: CalendarInfo,
   session: Session,
-): Promise<{ instance: Json; id: string; zone: string }> {
+): Promise<{ event: GoogleEvent; zone: string }> {
   const found = await session.api.event(parts.calendarId, parts.eventId);
   const event = found === "gone" ? undefined : eventOf(found);
   if (
@@ -736,30 +808,45 @@ async function occurrenceFor(
     ? { kind: "day", day }
     : { kind: "instant", ms: original };
   const instance = await occurrenceOf(session, parts, wanted);
-  const id = instance === undefined ? undefined : text(instance, "id");
-  if (instance === undefined || id === undefined) {
+  const occurrence = instance === undefined ? undefined : eventOf(instance);
+  if (occurrence === undefined) {
     throw new Refused(
       `The series ${series} has no occurrence at ${startParam(wanted)} in Google Calendar, so ${named(item)} replaces none`,
     );
   }
-  const occurrence = eventOf(instance);
-  const own =
-    occurrence === undefined ? undefined : uneditable(occurrence, calendar);
+  const own = uneditable(occurrence, calendar);
   if (own !== undefined) throw seriesRefused(series, item, own);
-  return { instance, id, zone };
+  return { event: occurrence, zone };
 }
 
+// `event` is what Google still shows of the event this one is made in place of.
 function makingFor(
   item: Item,
   calendar: CalendarInfo,
   changed: ReadonlySet<string>,
+  event?: GoogleEvent,
 ): Making {
-  const lines = linesOf(item.properties["recurrence"]);
+  const raw = event?.raw ?? {};
+  const shown = Object.values(textKeys).flatMap((key) => {
+    const value = text(raw, key);
+    return value === undefined ? [] : [[key, value] as const];
+  });
+  const { start, end } = timesOf(item, calendar, changed, event);
+  const own = linesOf(item.properties["recurrence"]);
+  const lines =
+    own.length > 0 || changed.has("recurrence")
+      ? own
+      : [...(event?.recurrence ?? [])];
   return {
     calendarId: calendar.id,
     eventId: eventIdFor(item.id),
     body: {
-      ...whole(item, calendar, changed),
+      ...Object.fromEntries(shown),
+      ...missingText(changed, item, raw),
+      ...textPatch(changed, item, raw),
+      status: sentStatus(item, changed),
+      start,
+      end,
       ...(lines.length > 0 && { recurrence: lines }),
     },
   };
@@ -971,10 +1058,7 @@ async function update(
       `Google Calendar no longer has ${named(item)}, so the change is not carried`,
     );
   }
-  const event = eventOf(found);
-  if (event === undefined) {
-    throw new Refused(`Google Calendar answered no event for ${named(item)}`);
-  }
+  const event = answered(item, found);
   const reason = uneditable(event, calendar);
   if (reason !== undefined) throw decline(item, reason);
   const read = textOf(item, "etag");
@@ -1009,7 +1093,7 @@ async function update(
 
   const from = calendar;
   calendar = target ?? calendar;
-  const fields = patchOf(change.changed, item, event, calendar);
+  const fields = patchOf(change.changed, item, event, from);
   const zone = zoneOf(text(object(found, "start"), "timeZone"), calendar.zone);
   let cancelled = heldCancellations(
     linesOf(item.properties["recurrence"]),
@@ -1367,15 +1451,12 @@ async function remade(
       throw decline(item, "Google Calendar no longer has the occurrence");
     }
     // A restore is tried for an event Google answers as gone: do not skip it.
-    const staged = change.changed.has("recurrence");
     let back: Json;
     try {
       back = await session.api.patch(
         parts.calendarId,
         parts.eventId,
-        staged
-          ? confirmed
-          : restoring(item, calendar, undefined, change.changed),
+        confirmed,
         undefined,
       );
     } catch (error) {
@@ -1392,21 +1473,24 @@ async function remade(
       );
       return true;
     }
-    if (staged) {
-      await restoreSeries(change, parts, calendar, back, session, context);
-    }
+    await finishRestore(change, parts, calendar, back, session, context);
     return true;
   }
-  const event = eventOf(found);
-  const reason = event === undefined ? undefined : uneditable(event, calendar);
+  const event = answered(item, found);
+  const reason = uneditable(event, calendar);
   if (reason !== undefined) throw decline(item, reason);
-  const staged = event !== undefined && rulesChanged(change, event);
+  const staged = rulesChanged(change, event);
   let back: Json;
   try {
     back = await session.api.patch(
       parts.calendarId,
       parts.eventId,
-      staged ? confirmed : restoring(item, calendar, found, change.changed),
+      staged
+        ? confirmed
+        : {
+            ...restoring(change.changed, item, event, calendar),
+            status: sentStatus(item, change.changed),
+          },
       text(found, "etag"),
     );
   } catch (error) {
@@ -1414,27 +1498,42 @@ async function remade(
     return splitAgain(change, parts, calendar, session, context, writing);
   }
   if (staged) {
-    await restoreSeries(change, parts, calendar, back, session, context);
+    await finishRestore(change, parts, calendar, back, session, context);
   }
   return true;
 }
 
 const confirmed = { status: "confirmed" };
 
+function answered(item: Item, raw: Json): GoogleEvent {
+  const event = eventOf(raw);
+  if (event === undefined) {
+    throw new Refused(`Google Calendar answered no event for ${named(item)}`);
+  }
+  return event;
+}
+
+// What the person changed, and what the row holds that Google shows none of: only the id of a deleted event is sure to be there, though the organizer's calendar keeps the rest (Events reference, 2026-07-07).
 function restoring(
-  item: Item,
-  calendar: CalendarInfo,
-  raw: Json | undefined,
   changed: ReadonlySet<string>,
+  item: Item,
+  event: GoogleEvent,
+  calendar: CalendarInfo,
 ): Record<string, unknown> {
+  const lines = linesOf(item.properties["recurrence"]);
+  const bare = timesAtGoogle(event, calendar) === undefined;
   return {
-    ...whole(item, calendar, changed),
-    ...timesPatch(item, raw, calendar),
+    ...missingText(changed, item, event.raw),
+    ...(bare && {
+      ...timesPatch(changed, item, event, calendar),
+      ...(lines.length > 0 && { recurrence: lines }),
+    }),
+    ...patchOf(changed, item, event, calendar),
   };
 }
 
-// Google may answer a deleted series as gone and show its own lines only then, so the rules are planned from the series as it came back.
-async function restoreSeries(
+// Google may answer a deleted event as gone and show what it holds only once it is back, so what else to send is decided from the event as it came back.
+async function finishRestore(
   change: Change,
   parts: { calendarId: string; eventId: string },
   calendar: CalendarInfo,
@@ -1442,32 +1541,23 @@ async function restoreSeries(
   session: Session,
   context: WriteContext,
 ): Promise<void> {
-  const event = eventOf(back);
-  if (event === undefined) {
-    throw new Refused(
-      `Google Calendar answered no event for ${named(change.item)}`,
-    );
-  }
-  const fields = restoring(change.item, calendar, back, change.changed);
+  const { item } = change;
+  const event = answered(item, back);
+  const fields = restoring(change.changed, item, event, calendar);
   let plan: SeriesPlan | undefined;
   if (rulesChanged(change, event)) {
     const zone = zoneOf(text(object(back, "start"), "timeZone"), calendar.zone);
-    plan = await checkedPlan(
-      change.item,
-      event,
-      parts,
-      zone,
-      calendar,
-      session,
-    );
+    plan = await checkedPlan(item, event, parts, zone, calendar, session);
     if (plan.lines !== undefined) fields["recurrence"] = plan.lines;
   }
-  await session.api.patch(
-    parts.calendarId,
-    parts.eventId,
-    fields,
-    text(back, "etag"),
-  );
+  if (Object.keys(fields).length > 0) {
+    await session.api.patch(
+      parts.calendarId,
+      parts.eventId,
+      fields,
+      text(back, "etag"),
+    );
+  }
   if (plan === undefined) return;
   await applySeries(
     plan,
@@ -1492,7 +1582,12 @@ async function splitAgain(
   if (held !== "gone" && held["status"] !== "cancelled") return false;
   await make(
     change,
-    makingFor(change.item, calendar, change.changed),
+    makingFor(
+      change.item,
+      calendar,
+      change.changed,
+      held === "gone" ? undefined : eventOf(held),
+    ),
     context,
     writing,
   );

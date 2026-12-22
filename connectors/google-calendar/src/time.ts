@@ -103,14 +103,22 @@ export function dayStart(zone: string, date: string): number | undefined {
   return wallClockToInstant(zone, wall);
 }
 
-export function nextDay(date: string): string {
+export function daysAfter(date: string, days: number): string {
   const match = dateShape.exec(date);
   const at = Date.UTC(
     Number(match?.[1]),
     Number(match?.[2]) - 1,
-    Number(match?.[3]) + 1,
+    Number(match?.[3]) + days,
   );
   return new Date(at).toISOString().slice(0, 10);
+}
+
+export function nextDay(date: string): string {
+  return daysAfter(date, 1);
+}
+
+export function daysBetween(from: string, to: string): number {
+  return (Date.parse(to) - Date.parse(from)) / 86_400_000;
 }
 
 export function iso(ms: number): string {

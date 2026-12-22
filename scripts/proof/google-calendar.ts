@@ -24,11 +24,13 @@ import {
   signInToGoogle,
 } from "./google-provider.js";
 import { managerKeyAt, setSettings } from "./host.js";
+import { installerKeyAt } from "./install.js";
 import type { ProofServer } from "./server.js";
 
 const plugin = "google-calendar";
 const eventType = "google.calendar.event";
 const calendarType = "google.calendar.calendar";
+const mapped = "proof.dated";
 const me = "proof@example.com";
 const london = "Europe/London";
 const source = resolve(
@@ -77,10 +79,12 @@ export async function proveGoogleCalendar(
       entry,
       false,
     );
+    const expected: string[] = [];
     const run = async (): Promise<void> => {
       const ran = await connector.once();
       assert.equal(ran.code, 0, ran.output);
-      assert.deepEqual((await registration(owner, key.id)).problems, {});
+      const { problems } = await registration(owner, key.id);
+      assert.deepEqual(Object.keys(problems), expected);
     };
 
     const put = (id: string, event: Record<string, unknown>): void => {
@@ -103,7 +107,7 @@ export async function proveGoogleCalendar(
       return only;
     };
     const picture = async (): Promise<string[]> =>
-      (await rows()).map(
+      [...(await rows()), ...(await rows(mapped))].map(
         ({ id, version, state }) => `${id} ${String(version)} ${state}`,
       );
     /** Three more runs, the last changing nothing on either side. */
@@ -123,6 +127,21 @@ export async function proveGoogleCalendar(
       return fields.map((field) => row.properties[field]);
     };
 
+    const { error, response } = await marfa.POST("/types", {
+      body: {
+        id: mapped,
+        label: "Proof Dated",
+        fields: {
+          title: { type: "string" },
+          due_at: { type: "datetime" },
+        },
+      },
+    });
+    assert.ok(response.ok, JSON.stringify(error));
+    const installer = createClient({
+      baseUrl: url,
+      credential: installerKeyAt(url),
+    });
     put("lunch", {
       summary: "Lunch",
       description: "Bring <b>slides</b>",
@@ -300,6 +319,95 @@ export async function proveGoogleCalendar(
         assert.deepEqual([events.length, made.length], [1, 1]);
         assert.equal((await rowOf(String(events[0]?.event["id"]))).id, row.id);
         return "one event in Google, held by the row it was made from";
+      },
+    );
+
+    const saved = await installer.PUT("/plugins/{name}/connector/mapping", {
+      params: { path: { name: plugin } },
+      body: {
+        version: 0,
+        kinds: {
+          event: {
+            enabled: true,
+            target_type: mapped,
+            tier: "feed",
+            fields: {
+              title: { template: "Meeting: {{ title }}" },
+              due_at: { from: "starts_at" },
+            },
+          },
+        },
+      },
+    });
+    assert.ok(saved.data, JSON.stringify(saved.error));
+    // The mapped type is not one the connection to the calendar takes.
+    expected.push("mapping-connection:event:google.calendar.in-calendar");
+
+    await check(
+      "google-calendar: under a mapping with no end and no `all_day`, an event whose start is moved keeps its length, and an all-day one its days",
+      async () => {
+        put("review", {
+          summary: "Review",
+          start: { dateTime: "2031-05-01T09:00:00Z", timeZone: london },
+          end: { dateTime: "2031-05-01T10:30:00Z", timeZone: london },
+        });
+        put("trip", {
+          summary: "Trip",
+          start: { date: "2031-05-03", timeZone: london },
+          end: { date: "2031-05-05", timeZone: london },
+        });
+        await settled();
+        await edit(marfa, await rowOf("review", mapped), {
+          due_at: "2031-05-02T11:00:00Z",
+        });
+        // Midnight of 10 May in London.
+        await edit(marfa, await rowOf("trip", mapped), {
+          due_at: "2031-05-09T23:00:00Z",
+        });
+        await settled();
+        assert.deepEqual(
+          ["review", "trip"].map((id) => [held(id)["start"], held(id)["end"]]),
+          [
+            [
+              { dateTime: "2031-05-02T11:00:00Z", timeZone: london },
+              { dateTime: "2031-05-02T12:30:00Z", timeZone: london },
+            ],
+            [
+              { date: "2031-05-10", timeZone: london },
+              { date: "2031-05-12", timeZone: london },
+            ],
+          ],
+        );
+        return "90 minutes and 2 days, both kept";
+      },
+    );
+
+    await check(
+      "google-calendar: under a mapping that makes the title from a template and leaves out the description, an event restored from Marfa's bin keeps both in Google",
+      async () => {
+        const event = {
+          summary: "Standup",
+          description: "1. Yesterday\n2. Today",
+          start: { dateTime: "2031-05-06T09:00:00Z", timeZone: london },
+          end: { dateTime: "2031-05-06T09:15:00Z", timeZone: london },
+        };
+        put("standup", event);
+        await settled();
+        const { id, properties } = await rowOf("standup", mapped);
+        assert.equal(properties["title"], "Meeting: Standup");
+        await trash(marfa, id);
+        await settled();
+        assert.equal(held("standup")["status"], "cancelled");
+        await restore(marfa, id);
+        await settled();
+        const { summary, description, start, end, status } = held("standup");
+        assert.deepEqual({ summary, description, start, end }, event);
+        assert.equal(status, "confirmed");
+        assert.deepEqual(
+          (await rowOf("standup", mapped)).properties["title"],
+          "Meeting: Standup",
+        );
+        return "the title, the description and the times as before";
       },
     );
   } finally {
