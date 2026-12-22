@@ -23,6 +23,7 @@ import { CalendarApi, isGone, isJson, object, text, type Json } from "./api.js";
 import {
   calendarListScope,
   childOf,
+  eventType,
   settings,
   eventsScope,
   inCalendar,
@@ -280,6 +281,10 @@ function calendarIdOf(row: Item): string | undefined {
 
 type Fields = Readonly<Record<string, JsonValue>>;
 
+function midnight(zone: string, ms: number): boolean {
+  return dayStart(zone, localDate(zone, ms)) === ms;
+}
+
 interface Times {
   readonly start: Fields;
   readonly end: Fields;
@@ -317,10 +322,13 @@ function timesOf(
   const zone =
     kept("timezone")?.zone ?? zoneOf(textOf(item, "timezone"), calendar.zone);
   if (kept("all_day")?.allDay ?? item.properties["all_day"] === true) {
-    const first = localDate(zone, starts);
+    // An all-day event has dates and no zone, so a midnight of Google's zone keeps its date when the row's zone is another.
+    const zoneAt = (ms: number) =>
+      google?.allDay === true && midnight(google.zone, ms) ? google.zone : zone;
+    const first = localDate(zoneAt(starts), starts);
     // The end is the day after the last: a day the event only reaches into
     // is one of its days.
-    const last = ends > starts ? localDate(zone, ends - 1) : first;
+    const last = ends > starts ? localDate(zoneAt(ends), ends - 1) : first;
     const after =
       length?.allDay === true
         ? daysAfter(
@@ -346,6 +354,54 @@ function timesOf(
       timeZone: endZone !== undefined && validZone(endZone) ? endZone : zone,
     },
   };
+}
+
+// The times of an event Google shows none of, in both shapes, since what it held is unknown. Those the row can't give are refused, never guessed.
+function rowTimes(
+  item: Item,
+  calendar: CalendarInfo,
+  changed: ReadonlySet<string>,
+  mapped: ReadonlySet<string>,
+): { start: Fields; end: Fields } {
+  const times = timesOf(item, calendar, changed, undefined);
+  const starts = Date.parse(textOf(item, "starts_at") ?? "");
+  const ends = Date.parse(textOf(item, "ends_at") ?? "");
+  const zone = zoneOf(textOf(item, "timezone"), calendar.zone);
+  const unknown = !mapped.has("ends_at")
+    ? "when it ends"
+    : !mapped.has("all_day") && wholeDays(starts, ends)
+      ? "whether it lasts all day"
+      : times.allDay &&
+          !midnight(zone, starts) &&
+          !(mapped.has("timezone") && changed.has("starts_at"))
+        ? "the time zone of its dates"
+        : undefined;
+  if (unknown !== undefined) {
+    throw new Refused(
+      `Google Calendar no longer shows the deleted event ${named(item)}, and its row doesn't say ${unknown}, so it is not brought back; restore it in Google Calendar`,
+    );
+  }
+  const other = times.allDay ? "dateTime" : "date";
+  const sent = ({ timeZone = null, ...time }: Fields, known: boolean) => ({
+    ...time,
+    ...(known && { timeZone }),
+    [other]: null,
+  });
+  const zoned = mapped.has("timezone");
+  // Google requires both zones of a recurring event (Events reference, 2026-07-07).
+  const ownEnd =
+    !times.allDay && linesOf(item.properties["recurrence"]).length === 0;
+  return {
+    start: sent(times.start, zoned),
+    end: sent(times.end, ownEnd ? mapped.has("end_timezone") : zoned),
+  };
+}
+
+// A day the clocks change has 23 or 25 hours.
+function wholeDays(starts: number, ends: number): boolean {
+  const hours = (ends - starts) / 3_600_000;
+  const days = Math.round(hours / 24);
+  return days > 0 && Math.abs(hours - days * 24) <= 1;
 }
 
 const timeFields = [
@@ -406,27 +462,31 @@ type TextField = keyof typeof textKeys;
 
 const textFields = Object.keys(textKeys) as TextField[];
 
+function clearing(field: TextField): JsonValue {
+  return field === "title" ? "" : null;
+}
+
 function rowText(item: Item, field: TextField): string | undefined {
   return field === "description" ? descriptionOf(item) : textOf(item, field);
 }
 
-// A cleared field is sent as `null`, which clears it in Google.
+// A cleared field is sent as `null`, which clears it in Google. With no `raw`, what Google holds is unknown and each change is sent.
 function textPatch(
   changed: ReadonlySet<string>,
   item: Item,
-  raw: Json,
+  raw: Json | undefined,
 ): Record<string, JsonValue> {
   const out: Record<string, JsonValue> = {};
   for (const field of textFields) {
     if (!changed.has(field)) continue;
     const key = textKeys[field];
     const sent = rowText(item, field);
-    const held = text(raw, key);
+    const held = raw === undefined ? undefined : text(raw, key);
     const differs =
       field === "description" && sent !== undefined
         ? !sameDescription(sent, held)
         : sent !== held;
-    if (differs) out[key] = sent ?? (field === "title" ? "" : null);
+    if (raw === undefined || differs) out[key] = sent ?? clearing(field);
   }
   return out;
 }
@@ -515,11 +575,11 @@ function occurrencePatch(
     out["status"] = "confirmed";
   }
   // A row made with a time of day is timed, even in an all-day series.
-  const starts = Date.parse(textOf(item, "starts_at") ?? "");
   const zone = zoneOf(textOf(item, "timezone"), calendar.zone);
-  const timed =
-    Number.isFinite(starts) &&
-    dayStart(zone, localDate(zone, starts)) !== starts;
+  const timed = ["starts_at", "ends_at"].some((field) => {
+    const at = Date.parse(textOf(item, field) ?? "");
+    return Number.isFinite(at) && !midnight(zone, at);
+  });
   return {
     ...out,
     ...timesPatch(
@@ -799,7 +859,7 @@ async function occurrenceFor(
   const zone = zoneOf(text(start, "timeZone"), calendar.zone);
   const allDay = text(start, "date") !== undefined;
   const day = localDate(zone, original);
-  if (allDay && dayStart(zone, day) !== original) {
+  if (allDay && !midnight(zone, original)) {
     throw new Refused(
       `${named(item)} names ${iso(original)} in original_starts_at, which is not the start of a day in ${zone}, the zone of the all-day series ${series}, so it names no occurrence`,
     );
@@ -832,17 +892,14 @@ function makingFor(
     return value === undefined ? [] : [[key, value] as const];
   });
   const { start, end } = timesOf(item, calendar, changed, event);
-  const own = linesOf(item.properties["recurrence"]);
-  const lines =
-    own.length > 0 || changed.has("recurrence")
-      ? own
-      : [...(event?.recurrence ?? [])];
+  const lines = linesOf(item.properties["recurrence"]);
   return {
     calendarId: calendar.id,
     eventId: eventIdFor(item.id),
     body: {
       ...Object.fromEntries(shown),
-      ...missingText(changed, item, raw),
+      ...((event === undefined || bare(event, calendar)) &&
+        missingText(changed, item, raw)),
       ...textPatch(changed, item, raw),
       status: sentStatus(item, changed),
       start,
@@ -998,7 +1055,9 @@ async function insertOnce(
       event === undefined ? undefined : uneditable(event, calendar);
     if (reason !== undefined) throw decline(item, reason);
   }
-  const fields = cancelled ? body : { status };
+  const fields = cancelled
+    ? reviving(body, found, new Set(context.written(eventType)))
+    : { status };
   const patch = { fields, etag: etag ?? null };
   await prepare(patch);
   try {
@@ -1015,6 +1074,42 @@ async function insertOnce(
     }
     throw error;
   }
+}
+
+// The event an earlier try made can hold what the person has cleared or switched since, and only a `null` takes that away. One Google answers as gone can hold any of it.
+function reviving(
+  body: Making["body"],
+  held: Json | "gone",
+  mapped: ReadonlySet<string>,
+): Record<string, JsonValue> {
+  const shows = (has: (raw: Json) => boolean) => held === "gone" || has(held);
+  const out: Record<string, JsonValue> = { ...body };
+  for (const field of textFields) {
+    const key = textKeys[field];
+    if (
+      mapped.has(field) &&
+      !(key in body) &&
+      shows((raw) => text(raw, key) !== undefined)
+    ) {
+      out[key] = clearing(field);
+    }
+  }
+  if (
+    mapped.has("recurrence") &&
+    !("recurrence" in body) &&
+    shows((raw) => raw["recurrence"] !== undefined)
+  ) {
+    out["recurrence"] = null;
+  }
+  for (const key of ["start", "end"]) {
+    const time = body[key];
+    if (!isJson(time)) continue;
+    const other = "date" in time ? "dateTime" : "date";
+    if (shows((raw) => object(raw, key)?.[other] !== undefined)) {
+      out[key] = { ...time, [other]: null };
+    }
+  }
+  return out;
 }
 
 function startParam(one: Cancellation): string {
@@ -1446,64 +1541,57 @@ async function remade(
   }
   const found = await session.api.event(parts.calendarId, parts.eventId);
   if (found !== "gone" && found["status"] !== "cancelled") return false;
-  if (found === "gone") {
+  const event = found === "gone" ? undefined : answered(item, found);
+  if (event === undefined) {
     if (textOf(item, "recurring_event_id") !== undefined) {
       throw decline(item, "Google Calendar no longer has the occurrence");
     }
-    // A restore is tried for an event Google answers as gone: do not skip it.
-    let back: Json;
-    try {
-      back = await session.api.patch(
-        parts.calendarId,
-        parts.eventId,
-        confirmed,
-        undefined,
-      );
-    } catch (error) {
-      if (lostSplit(error, parts.eventId)) {
-        return splitAgain(change, parts, calendar, session, context, writing);
-      }
-      if (!isGone(error)) throw error;
-      // The id is gone for good, so the event is made anew under the row's.
-      await make(
-        change,
-        makingFor(item, calendar, change.changed),
-        context,
-        writing,
-      );
-      return true;
-    }
-    await finishRestore(change, parts, calendar, back, session, context);
-    return true;
+  } else {
+    const reason = uneditable(event, calendar);
+    if (reason !== undefined) throw decline(item, reason);
   }
-  const event = answered(item, found);
-  const reason = uneditable(event, calendar);
-  if (reason !== undefined) throw decline(item, reason);
-  const staged = rulesChanged(change, event);
+  const staged =
+    event === undefined
+      ? change.changed.has("recurrence")
+      : rulesChanged(change, event);
+  const mapped = new Set(context.written(eventType));
+  const fields =
+    event === undefined || bare(event, calendar)
+      ? fromRow(change, event?.raw ?? {}, calendar, mapped, staged)
+      : staged
+        ? {}
+        : patchOf(change.changed, item, event, calendar);
   let back: Json;
   try {
+    // A restore is tried for an event Google answers as gone: do not skip it.
     back = await session.api.patch(
       parts.calendarId,
       parts.eventId,
-      staged
-        ? confirmed
-        : {
-            ...restoring(change.changed, item, event, calendar),
-            status: sentStatus(item, change.changed),
-          },
-      text(found, "etag"),
+      {
+        ...fields,
+        status: staged ? "confirmed" : sentStatus(item, change.changed),
+      },
+      event === undefined ? undefined : text(event.raw, "etag"),
     );
   } catch (error) {
-    if (!lostSplit(error, parts.eventId)) throw error;
-    return splitAgain(change, parts, calendar, session, context, writing);
+    if (lostSplit(error, parts.eventId)) {
+      return splitAgain(change, parts, calendar, session, context, writing);
+    }
+    if (event !== undefined || !isGone(error)) throw error;
+    // The id is gone for good, so the event is made anew under the row's.
+    await make(
+      change,
+      makingFor(item, calendar, change.changed),
+      context,
+      writing,
+    );
+    return true;
   }
   if (staged) {
-    await finishRestore(change, parts, calendar, back, session, context);
+    await changeSeries(change, parts, calendar, back, session, context);
   }
   return true;
 }
-
-const confirmed = { status: "confirmed" };
 
 function answered(item: Item, raw: Json): GoogleEvent {
   const event = eventOf(raw);
@@ -1513,27 +1601,37 @@ function answered(item: Item, raw: Json): GoogleEvent {
   return event;
 }
 
-// What the person changed, and what the row holds that Google shows none of: only the id of a deleted event is sure to be there, though the organizer's calendar keeps the rest (Events reference, 2026-07-07).
-function restoring(
-  changed: ReadonlySet<string>,
-  item: Item,
-  event: GoogleEvent,
+// Only the id of a deleted event is sure to be there, though the organizer's calendar keeps its details (Events reference, 2026-07-07): one that still has its times shows the rest as it is.
+function bare(event: GoogleEvent, calendar: CalendarInfo): boolean {
+  return timesAtGoogle(event, calendar) === undefined;
+}
+
+// All the row holds goes with the status in one request: once the event is live, the next read takes what it lacks as cleared in Google.
+// Before a second request for a changed series, only what the person left alone goes, since `changed` still names the rest if that request fails.
+function fromRow(
+  { changed, item }: Change,
+  raw: Json,
   calendar: CalendarInfo,
+  mapped: ReadonlySet<string>,
+  staged: boolean,
 ): Record<string, unknown> {
+  const text = missingText(changed, item, raw);
+  const times = rowTimes(item, calendar, changed, mapped);
+  if (staged) {
+    const moved = timeFields.some((field) => changed.has(field));
+    return { ...text, ...(!moved && times) };
+  }
   const lines = linesOf(item.properties["recurrence"]);
-  const bare = timesAtGoogle(event, calendar) === undefined;
   return {
-    ...missingText(changed, item, event.raw),
-    ...(bare && {
-      ...timesPatch(changed, item, event, calendar),
-      ...(lines.length > 0 && { recurrence: lines }),
-    }),
-    ...patchOf(changed, item, event, calendar),
+    ...text,
+    ...textPatch(changed, item, undefined),
+    ...times,
+    ...(lines.length > 0 && { recurrence: lines }),
   };
 }
 
-// Google may answer a deleted event as gone and show what it holds only once it is back, so what else to send is decided from the event as it came back.
-async function finishRestore(
+// Google may show a deleted series' own lines only once it is back, so the rules are planned from the series as it came back.
+async function changeSeries(
   change: Change,
   parts: { calendarId: string; eventId: string },
   calendar: CalendarInfo,
@@ -1543,13 +1641,10 @@ async function finishRestore(
 ): Promise<void> {
   const { item } = change;
   const event = answered(item, back);
-  const fields = restoring(change.changed, item, event, calendar);
-  let plan: SeriesPlan | undefined;
-  if (rulesChanged(change, event)) {
-    const zone = zoneOf(text(object(back, "start"), "timeZone"), calendar.zone);
-    plan = await checkedPlan(item, event, parts, zone, calendar, session);
-    if (plan.lines !== undefined) fields["recurrence"] = plan.lines;
-  }
+  const fields = patchOf(change.changed, item, event, calendar);
+  const zone = zoneOf(text(object(back, "start"), "timeZone"), calendar.zone);
+  const plan = await checkedPlan(item, event, parts, zone, calendar, session);
+  if (plan.lines !== undefined) fields["recurrence"] = plan.lines;
   if (Object.keys(fields).length > 0) {
     await session.api.patch(
       parts.calendarId,
@@ -1558,7 +1653,6 @@ async function finishRestore(
       text(back, "etag"),
     );
   }
-  if (plan === undefined) return;
   await applySeries(
     plan,
     parts.calendarId,
@@ -1580,6 +1674,16 @@ async function splitAgain(
 ): Promise<boolean> {
   const held = await session.api.event(parts.calendarId, parts.eventId);
   if (held !== "gone" && held["status"] !== "cancelled") return false;
+  // Google's own lines leave out each occurrence it cancelled by name.
+  if (
+    linesOf(change.item.properties["recurrence"]).length === 0 &&
+    !change.changed.has("recurrence")
+  ) {
+    throw decline(
+      change.item,
+      "Google does not bring back this part of a split series, and its row doesn't hold the dates it skips",
+    );
+  }
   await make(
     change,
     makingFor(

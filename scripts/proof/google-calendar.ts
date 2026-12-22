@@ -322,6 +322,47 @@ export async function proveGoogleCalendar(
       },
     );
 
+    await check(
+      "google-calendar: an event whose create got no answer, trashed, then restored and its place cleared before the next run, comes back in Google without the place",
+      async () => {
+        const { id } = await create(marfa, eventType, {
+          title: "Place cleared",
+          place: "Canteen",
+          starts_at: "2031-04-03T08:00:00Z",
+          ends_at: "2031-04-03T09:00:00Z",
+        });
+        google.loseAnswer((call) => call.method === "POST");
+        await connector.once();
+        await trash(marfa, id);
+        await run();
+        const deleted = [...google.store(me).values()].find(
+          ({ event }) => event["summary"] === "Place cleared",
+        )?.event;
+        assert.deepEqual(
+          [deleted?.["status"], deleted?.["location"]],
+          ["cancelled", "Canteen"],
+        );
+        await restore(marfa, id);
+        const [restored] = (await rows()).filter((row) => row.id === id);
+        assert.ok(restored);
+        const cleared = await marfa.PATCH("/items/{id}", {
+          params: { path: { id } },
+          body: { version: restored.version, clear_properties: ["place"] },
+        });
+        assert.ok(cleared.data, JSON.stringify(cleared.error));
+        assert.equal(cleared.data.item.properties["place"], undefined);
+        await settled();
+        const event = String(deleted?.["id"]);
+        assert.deepEqual(
+          [held(event)["status"], held(event)["location"]],
+          ["confirmed", undefined],
+        );
+        const row = await rowOf(event);
+        assert.deepEqual([row.id, row.properties["place"]], [id, undefined]);
+        return "the same event, live and with no place";
+      },
+    );
+
     const saved = await installer.PUT("/plugins/{name}/connector/mapping", {
       params: { path: { name: plugin } },
       body: {

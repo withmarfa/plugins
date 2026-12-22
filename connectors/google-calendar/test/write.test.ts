@@ -1348,11 +1348,12 @@ describe("a trash, restore and purge", () => {
     server.restore(one.id);
     await landed();
 
-    expect(writes().at(-1)).toMatchObject({
-      method: "PATCH",
-      body: { status: "confirmed" },
-    });
-    expect(Object.keys(writes().at(-1)?.body ?? {})).toEqual(["status"]);
+    expect(Object.keys(writes("PATCH").at(-1)?.body ?? {}).sort()).toEqual([
+      "end",
+      "start",
+      "status",
+      "summary",
+    ]);
     expect(calendar.event(me, "e1")).toMatchObject(call);
   });
 
@@ -1753,6 +1754,102 @@ describe("a trash or purge before a lost create is settled", () => {
     await landed();
     expect(eventRows()).toEqual([one.id]);
   });
+
+  it.each([
+    ["answers it as cancelled", true],
+    ["answers it as deleted", false],
+  ])(
+    "clears in the revived event what the person cleared once it was restored when Google %s",
+    async (_, getsCancelled) => {
+      calendar.getsCancelled = getsCancelled;
+      await landed();
+      const one = made({
+        ...planning,
+        description: "Bring slides",
+        place: "Canteen",
+        recurrence: ["RRULE:FREQ=WEEKLY;COUNT=3"],
+      });
+      const id = eventIdFor(one.id);
+      calendar.loseAnswer((call) => call.method === "POST");
+      await landed();
+      server.trash(one.id);
+      await landed();
+      expect(calendar.event(me, id)).toMatchObject({
+        status: "cancelled",
+        location: "Canteen",
+      });
+
+      server.restore(one.id);
+      server.edit(one.id, {
+        description: undefined,
+        place: undefined,
+        recurrence: undefined,
+        all_day: true,
+        starts_at: "2026-11-02T00:00:00Z",
+        ends_at: "2026-11-03T00:00:00Z",
+      });
+      await landed();
+      await landed();
+
+      const event = calendar.event(me, id);
+      expect(event).toMatchObject({ status: "confirmed", summary: "Planning" });
+      expect(event).not.toHaveProperty("description");
+      expect(event).not.toHaveProperty("location");
+      expect(event).not.toHaveProperty("recurrence");
+      expect(event?.["start"]).toEqual({
+        date: "2026-11-02",
+        timeZone: london,
+      });
+      expect(event?.["end"]).toEqual({ date: "2026-11-03", timeZone: london });
+      expect(server.byId(one.id).properties).not.toHaveProperty("place");
+    },
+  );
+
+  it.each([
+    ["answers it as cancelled", true],
+    ["answers it as deleted", false],
+  ])(
+    "leaves in the revived event what the mapping leaves out or fixes when Google %s",
+    async (_, getsCancelled) => {
+      calendar.getsCancelled = getsCancelled;
+      server.mapping.version = 1;
+      server.mapping.kinds["event"] = {
+        enabled: true,
+        target_type: eventType,
+        tier: "feed",
+        fields: {
+          ...Object.fromEntries(
+            ["title", "starts_at", "ends_at", "timezone", "google_id"].map(
+              (field) => [field, { from: field }],
+            ),
+          ),
+          description: { fixed: "Fixed" },
+        },
+      };
+      server.saveMapping();
+      const { one, id } = await lost();
+      calendar.put(me, {
+        ...calendar.event(me, id),
+        id,
+        description: "Bring slides",
+        location: "Canteen",
+        recurrence: ["RRULE:FREQ=WEEKLY;COUNT=3"],
+      });
+      server.trash(one.id);
+      await landed();
+      expect(calendar.event(me, id)?.["status"]).toBe("cancelled");
+
+      server.restore(one.id);
+      await landed();
+
+      expect(calendar.event(me, id)).toMatchObject({
+        status: "confirmed",
+        description: "Bring slides",
+        location: "Canteen",
+        recurrence: ["RRULE:FREQ=WEEKLY;COUNT=3"],
+      });
+    },
+  );
 
   it("settles a trash whose delete's answer was lost without deleting again", async () => {
     const { one, id } = await lost();
@@ -3017,6 +3114,26 @@ describe("a series", () => {
     },
   );
 
+  it("writes a changed occurrence of an all-day series from midnight to one as timed", async () => {
+    calendar.put(team, daily);
+    await landed();
+    madeUnder(row(`${team}/daily`), {
+      starts_at: "2026-11-02T08:00:00Z",
+      ends_at: "2026-11-02T09:00:00Z",
+      timezone: la,
+      original_starts_at: "2026-11-02T08:00:00Z",
+    });
+
+    await landed();
+
+    expect(writes().map((call) => call.body)).toEqual([
+      {
+        start: { dateTime: "2026-11-02T08:00:00Z", timeZone: la, date: null },
+        end: { dateTime: "2026-11-02T09:00:00Z", timeZone: la, date: null },
+      },
+    ]);
+  });
+
   it("refuses a changed occurrence of a series Marfa may not change", async () => {
     calendar.put(me, { ...series, locked: true });
     await landed();
@@ -3536,7 +3653,7 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
     },
   );
 
-  it("restores an event as Google holds it when Google answers it as deleted", async () => {
+  it("sends only what the row holds when Google answers a restored event as deleted", async () => {
     mapTo(templated);
     calendar.put(me, { id: "e1", ...self, ...details });
     await landed();
@@ -3550,7 +3667,11 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
       status: "confirmed",
     });
     expect(writes("PATCH").map((call) => call.body)).toEqual([
-      { status: "confirmed" },
+      {
+        status: "confirmed",
+        start: { dateTime: "2026-10-01T09:00:00Z", date: null },
+        end: { dateTime: "2026-10-01T10:00:00Z", date: null },
+      },
     ]);
   });
 
@@ -3652,7 +3773,16 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
     "fills a restored event from the row when Google shows only its id, answered as %s",
     async (_, getsCancelled) => {
       calendar.getsCancelled = getsCancelled;
-      mapTo(from("title", "place", "starts_at", "ends_at", "recurrence"));
+      mapTo(
+        from(
+          "title",
+          "place",
+          "starts_at",
+          "ends_at",
+          "timezone",
+          "recurrence",
+        ),
+      );
       calendar.put(me, { id: "e1", ...self, ...details });
       calendar.put(me, { id: "weekly", ...self, ...details, ...weekly });
       await landed();
@@ -3669,7 +3799,7 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
         summary: "Lunch",
         location: "Canteen",
         start: details.start,
-        end: details.end,
+        end: { dateTime: "2026-10-01T10:00:00Z" },
       };
       expect(calendar.event(me, "e1")).toMatchObject(shown);
       expect(calendar.event(me, "weekly")).toMatchObject({
@@ -3702,12 +3832,213 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
     ]);
   });
 
+  // A deleted event Google answers as gone, and shows with no details once it is back.
+  async function goneBare(fields: Parameters<typeof mapTo>[0]): Promise<Row> {
+    mapTo(fields);
+    calendar.put(me, { id: "weekly", ...self, ...details, ...weekly });
+    await landed();
+    await binned("weekly");
+    calendar.cancel(me, "weekly");
+    return dated("weekly");
+  }
+
+  it.each(["fails a second request", "loses the first answer"])(
+    "brings a gone event back with all the row holds in one request when Google %s",
+    async (how) => {
+      const one = await goneBare(from(...Object.keys(whole)));
+      let patches = 0;
+      if (how === "loses the first answer") {
+        calendar.loseAnswer((call) => call.method === "PATCH");
+      } else {
+        calendar.failNext(
+          (call) => call.method === "PATCH" && (patches += 1) === 2,
+          503,
+        );
+      }
+
+      server.restore(one.id);
+      await once();
+      await landed();
+      await landed();
+
+      expect(writes("PATCH")).toHaveLength(1);
+      expect(calendar.event(me, "weekly")).toMatchObject({
+        status: "confirmed",
+        summary: "Lunch",
+        location: "Canteen",
+        start: details.start,
+        end: details.end,
+        ...weekly,
+      });
+      expect(calendar.event(me, "weekly")).toHaveProperty("description");
+      expect(dated("weekly").properties).toMatchObject({
+        title: "Lunch",
+        place: "Canteen",
+      });
+    },
+  );
+
+  it("brings a gone series back with the row's details when the request for its changed rule fails", async () => {
+    const one = await goneBare(from(...Object.keys(whole)));
+    const lines = ["RRULE:FREQ=WEEKLY;COUNT=4"];
+    let patches = 0;
+    calendar.failNext(
+      (call) => call.method === "PATCH" && (patches += 1) === 2,
+      503,
+    );
+
+    server.restore(one.id);
+    server.edit(one.id, { recurrence: lines });
+    await once();
+    expect(patches).toBe(2);
+    await landed();
+    await landed();
+
+    expect(calendar.event(me, "weekly")).toMatchObject({
+      status: "confirmed",
+      summary: "Lunch",
+      location: "Canteen",
+      start: details.start,
+      end: details.end,
+      recurrence: lines,
+    });
+  });
+
+  it("clears in a gone event what the person cleared once it was restored", async () => {
+    mapTo(from(...Object.keys(whole)));
+    calendar.put(me, { id: "e1", ...self, ...details });
+    await landed();
+    await binned("e1");
+
+    server.restore(dated("e1").id);
+    server.edit(dated("e1").id, { place: undefined });
+    await landed();
+
+    expect(calendar.event(me, "e1")).toMatchObject({ summary: "Lunch" });
+    expect(calendar.event(me, "e1")).not.toHaveProperty("location");
+  });
+
+  const tokyo = (date: string) => ({ date, timeZone: "Asia/Tokyo" });
+  it.each([
+    ["no start", from("title", "ends_at"), {}],
+    ["no end", from("title", "starts_at"), {}],
+    [
+      "no `all_day` for a whole day",
+      from("title", "starts_at", "ends_at", "timezone"),
+      { start: on("2026-10-01"), end: on("2026-10-02") },
+    ],
+    [
+      "no zone for an all-day event in another",
+      from("title", "starts_at", "ends_at", "all_day"),
+      { start: tokyo("2026-10-01"), end: tokyo("2026-10-02") },
+    ],
+  ])(
+    "refuses to bring back a gone event under a mapping with %s, and sends nothing",
+    async (_, fields, times) => {
+      mapTo(fields);
+      calendar.put(me, { id: "e1", ...self, ...details, ...times });
+      await landed();
+      await binned("e1");
+      const sent = writes().length;
+
+      server.restore(dated("e1").id);
+      await landed();
+      await landed();
+
+      expect(writes()).toHaveLength(sent);
+      expect(calendar.event(me, "e1")?.["status"]).toBe("cancelled");
+      expect(dated("e1").state).toBe("active");
+      expect(conditions()).toHaveProperty([`change-refused:${dated("e1").id}`]);
+    },
+  );
+
+  it("keeps text cleared in Google just before the trash cleared on a restore", async () => {
+    calendar.getsCancelled = true;
+    mapTo(from(...Object.keys(whole)));
+    calendar.put(me, { id: "e1", ...self, ...details });
+    await landed();
+    const rest = {
+      summary: details.summary,
+      description: details.description,
+      start: details.start,
+      end: details.end,
+    };
+    calendar.put(me, { id: "e1", ...self, ...rest });
+    server.trash(dated("e1").id);
+    await landed();
+    expect(calendar.event(me, "e1")?.["status"]).toBe("cancelled");
+
+    server.restore(dated("e1").id);
+    await landed();
+
+    expect(calendar.event(me, "e1")?.["status"]).toBe("confirmed");
+    expect(calendar.event(me, "e1")).not.toHaveProperty("location");
+  });
+
+  it.each([
+    ["no start", from("title", "timezone")],
+    ["every field", from(...Object.keys(whole))],
+  ])(
+    "keeps an all-day event's dates when only its zone changes, under a mapping of %s",
+    async (_, fields) => {
+      mapTo(fields);
+      calendar.put(me, {
+        id: "e1",
+        ...self,
+        summary: "Away",
+        start: on("2026-11-10"),
+        end: on("2026-11-13"),
+      });
+      await landed();
+
+      for (const timezone of [la, "Asia/Tokyo"]) {
+        server.edit(dated("e1").id, { timezone });
+        await landed();
+        await landed();
+        expect(calendar.event(me, "e1")).toMatchObject({
+          start: { date: "2026-11-10", timeZone: timezone },
+          end: { date: "2026-11-13", timeZone: timezone },
+        });
+      }
+    },
+  );
+
+  it("declines to make a split series again when the row doesn't hold the dates it skips", async () => {
+    calendar.getsCancelled = true;
+    mapTo(from("title", "starts_at", "ends_at"));
+    const id = "weekly_R20261001T090000";
+    calendar.put(me, { id, ...self, ...details, ...weekly });
+    calendar.cancel(me, `${id}_20261008T090000Z`, {
+      recurringEventId: id,
+      originalStartTime: at("2026-10-08T09:00:00Z"),
+    });
+    await landed();
+    await binned(id);
+    const one = dated(id);
+
+    server.restore(one.id);
+    await landed();
+
+    expect(writes("POST")).toEqual([]);
+    expect(conditions()[`declined:${one.id}`]).toContain("skips");
+  });
+
   it("makes a split series again with what Google still shows and the row leaves out", async () => {
     calendar.getsCancelled = true;
-    mapTo({ ...from("starts_at"), title: templated.title });
+    mapTo({
+      ...from("starts_at", "place", "recurrence"),
+      title: templated.title,
+    });
     const id = "weekly_R20261001T090000";
     calendar.put(me, { id, ...self, ...details, ...weekly });
     await landed();
+    const rest = {
+      summary: details.summary,
+      description: details.description,
+      start: details.start,
+      end: details.end,
+    };
+    calendar.put(me, { id, ...self, ...rest, ...weekly });
     await binned(id);
     const one = dated(id);
 
@@ -3717,7 +4048,7 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
 
     expect(writes("POST").map((call) => call.body)).toEqual([
       {
-        ...details,
+        ...rest,
         ...weekly,
         id: eventIdFor(one.id),
         status: "confirmed",
