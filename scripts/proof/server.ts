@@ -240,6 +240,12 @@ export class ProofServer {
       throw new Error("the owner claim returned no owner");
   }
 
+  get socket(): string {
+    if (this.socketPath === undefined)
+      throw new Error("the server was never booted");
+    return this.socketPath;
+  }
+
   // Fixture provisioning uses the server's private control socket; connector and public proof requests use the published SDK.
   async mintKey(body: Record<string, unknown>): Promise<Minted> {
     const minted = (await this.overSocket("POST", "/keys", body)) as Minted;
@@ -276,12 +282,11 @@ export class ProofServer {
     path: string,
     body: Record<string, unknown>,
   ): Promise<unknown> {
-    if (this.socketPath === undefined)
-      throw new Error("the server was never booted");
+    const socketPath = this.socket;
     return new Promise((resolve, reject) => {
       const req = request(
         {
-          socketPath: this.socketPath,
+          socketPath,
           path,
           method,
           headers: { "content-type": "application/json" },

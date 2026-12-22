@@ -10,9 +10,11 @@ import {
   create,
   edit,
   hostMintedKey,
+  purge,
   registration,
   restore,
   rowsOf,
+  setTags,
   trash,
   type Item,
 } from "./connector.js";
@@ -34,6 +36,8 @@ import type { ProofServer } from "./server.js";
 const plugin = "google-tasks";
 const taskType = "google.tasks.task";
 const listType = "google.tasks.list";
+// The task type's parent, so its rows are listed with the tasks mapped onto it.
+const mappedType = "core.task";
 const source = resolve(
   import.meta.dirname,
   "../../proof/google-tasks-connector.ts",
@@ -257,7 +261,7 @@ export async function proveGoogleTasks(
     const sent = (): number =>
       google.calls.filter((call) => !call.startsWith("GET ")).length;
     const picture = async (): Promise<string[]> =>
-      [...(await rows(listType)), ...(await rows(taskType))].map(
+      [...(await rows(listType)), ...(await rows(mappedType))].map(
         ({ id, version, state, properties }) =>
           `${String(properties["title"])} ${id} ${String(version)} ${state}`,
       );
@@ -648,6 +652,73 @@ export async function proveGoogleTasks(
       },
     );
 
+    await check(
+      "google-tasks: with tasks mapped onto another type, the conflicted copies the kit and Marfa make are binned and deleted for good, and the task stands in Google with its latest text until its own row, tagged as a copy by hand, is binned",
+      async () => {
+        const mapping = await createClient({
+          baseUrl: url,
+          credential: installerKeyAt(url),
+        }).PUT("/plugins/{name}/connector/mapping", {
+          params: { path: { name: plugin } },
+          body: {
+            version: 0,
+            kinds: {
+              task: { enabled: true, target_type: mappedType, tier: "feed" },
+            },
+          },
+        });
+        assert.ok(mapping.data, JSON.stringify(mapping.error));
+        const task = google.add("Mapped", { notes: "First" });
+        await run();
+        const rowsBy = async (field: string, value: string): Promise<Item[]> =>
+          (await rows(mappedType)).filter(
+            (one) => one.properties[field] === value,
+          );
+        const row = only(await rowsBy("task_id", task.id), "the task's rows");
+        assert.equal(row.type, mappedType);
+
+        await edit(marfa, row, { body: "Lost to Google" });
+        await pause(20);
+        google.edit(task, { notes: "Kept from Google" });
+        await run();
+        const kits = only(await rowsBy("body", "Lost to Google"), "its copies");
+
+        // Two edits of one version, so Marfa keeps the second beside the first.
+        const now = only(await rowsBy("task_id", task.id), "the task's rows");
+        await edit(marfa, now, { body: "Kept in Marfa" });
+        const second = await marfa.PATCH("/items/{id}", {
+          params: { path: { id: now.id }, query: { conflict: "auto" } },
+          body: { version: now.version, properties: { body: "Lost in Marfa" } },
+        });
+        assert.ok(second.data, JSON.stringify(second.error));
+        const marfas = only(
+          await rowsBy("body", "Lost in Marfa"),
+          "its copies",
+        );
+        assert.deepEqual(
+          [kits.properties["task_id"], marfas.properties["task_id"]],
+          [undefined, task.id],
+        );
+        await run();
+        assert.equal(task.notes, "Kept in Marfa");
+
+        const calls = sent();
+        for (const { id } of [kits, marfas]) await trash(marfa, id);
+        await run();
+        for (const { id } of [kits, marfas]) await purge(marfa, id);
+        await settled();
+        assert.equal(sent(), calls);
+        assert.deepEqual([task.deleted, task.notes], [false, "Kept in Marfa"]);
+        assert.equal(await problems(), "");
+
+        // A tag put on the task's own row by hand makes it no copy.
+        await setTags(marfa, row.id, ["conflicted-copy"]);
+        await trash(marfa, row.id);
+        await run();
+        assert.equal(task.deleted, true);
+        return `Marfa's copy held the link ${task.id} and the kit's none; neither sent anything, and the task went only with its own row, which a person had tagged as a copy`;
+      },
+    );
     await proveListsOnACollection({ marfa, url, google, settled, problems });
     await proveCompletionAlone(marfa, url, google, run);
   } finally {

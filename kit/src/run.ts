@@ -116,6 +116,7 @@ import {
   type KindPlan,
   type Mapping,
   type Plan,
+  type TypeMap,
 } from "./mapping.js";
 import { readOnlyTypesOf } from "./read-only-types.js";
 import type { Clock } from "./runtime.js";
@@ -499,6 +500,22 @@ function tagged(
 ): { tags: TagChoice } | undefined {
   const tags = tagChoiceOf(kind, mapped, since);
   return tags === undefined ? undefined : { tags };
+}
+
+function madeBefore(one: Item, other: Item): boolean {
+  return one.created_at === other.created_at
+    ? one.id < other.id
+    : Date.parse(one.created_at) < Date.parse(other.created_at);
+}
+
+function partFrames(map: TypeMap, seen: Seen): Seen {
+  return {
+    ...seen,
+    frames: seen.frames.map((frame) => ({
+      ...frame,
+      item: map.apart(frame.item),
+    })),
+  };
 }
 
 export function observe(
@@ -1541,8 +1558,20 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               .map((one) => one.properties);
             if (versions.length === 0) {
               left = true;
+              // Marfa hides this row's agreement while the rewrite is open, so
+              // only the tag can say it may be a copy.
+              const tagged =
+                typeof row.source_id !== "string" &&
+                (await marfa.tags(row.id))?.includes(conflictedCopyTag) ===
+                  true;
               unfinished.push(
-                `${row.id} is left on ${former}, since ${history.length === row.version - 1 ? `it was never on ${planned.own}` : `no readable retained version holds its fields on ${planned.own}`}`,
+                `${row.id} is left on ${former}, since ${
+                  tagged
+                    ? `it was never on ${planned.own}, and it is tagged ${conflictedCopyTag}: if it is a conflicted copy, putting it in the bin finishes the rewrite`
+                    : history.length === row.version - 1
+                      ? `it was never on ${planned.own}`
+                      : `no readable retained version holds its fields on ${planned.own}`
+                }`,
               );
               continue;
             }
@@ -4139,12 +4168,17 @@ export async function runOnce<E extends SettingsDeclaration>(
   // the agreed one here, which its purge would otherwise lose with the
   // agreement; so does a binned row. A row whose create got no link back keeps
   // that none was agreed, so its purge carries no link a person may have typed.
+  // So does a copy, whose purge would carry its original's.
   const keepAgreedLink = (kind: Spec, item: Item, agreement: Agreement) => {
     const own = lane(kind.type).rows.linkOf(item.properties);
+    const copied =
+      agreement.copy === true &&
+      applied.plan?.map.holdsLink(kind.type) === true;
     if (
-      kind.link === undefined ||
-      own === agreement.link ||
-      (agreement.link === undefined && agreement.attempted === undefined)
+      !copied &&
+      (kind.link === undefined ||
+        own === agreement.link ||
+        (agreement.link === undefined && agreement.attempted === undefined))
     ) {
       relinked.delete(item.id);
       return;
@@ -4257,7 +4291,21 @@ export async function runOnce<E extends SettingsDeclaration>(
       const kind = forRow(spec, item);
       const link = rows.linkOf(item.properties);
       const held = store.get(id);
-      if (kind.owned === false || held?.copy === true) continue;
+      if (kind.owned === false) continue;
+      if (held?.copy === true) {
+        if (
+          kind.copies?.create !== false &&
+          held.attempted === undefined &&
+          fromBefore(item.updated_at, begun)
+        )
+          store.set(id, {
+            vendor: {},
+            marfa: sideOf(watchedFields(kind), item.properties),
+            state: agreedState(item.state),
+            copy: true,
+          });
+        continue;
+      }
       if (outbound.get(id)?.rejected !== undefined) outbound.delete(id);
       if (
         kind.link !== undefined &&
@@ -4401,6 +4449,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     if (
       agreement?.waiting === undefined ||
+      agreement.copy === true ||
       found === undefined ||
       found.spec.owned === false ||
       found.item.state === "trashed"
@@ -4727,6 +4776,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     };
     Reflect.deleteProperty(next, "linking");
     Reflect.deleteProperty(next, "attempted");
+    Reflect.deleteProperty(next, "copy");
     if (attempted === undefined) return next;
     if (agreement.link === undefined) return { ...next, made: attempted };
     // A remake's object is live at the vendor, and which two-way connections
@@ -5292,6 +5342,233 @@ export async function runOnce<E extends SettingsDeclaration>(
         `${item.id} ${tagged ? `is tagged ${conflictedCopyTag}, which Marfa gives the copy it writes when two edits collide` : "was kept as a conflicted copy"}, so it is not created at the vendor: keep what you want from it in the original and put it in the bin${never ? "" : ", or remove the tag to have it created as a new item"}`,
     );
     return true;
+  };
+  // Which of the rows that hold one link is the vendor's item, where the kind
+  // lands on a type that holds the link as a plain property. The rest are
+  // copies of it. A copy has its original's source and no `source_id`, as Marfa
+  // writes each (`versions/copy-source`, `versions/copy-no-key`). A row agreed
+  // under another link is neither: a person typed this one, and it is put back.
+  const partCopies = (
+    map: TypeMap,
+    held: readonly Item[],
+  ): { item: Item | undefined; copies: Item[] } => {
+    const ranks = new Map<Item, number>();
+    for (const row of held) {
+      const link = map.linkBy(row);
+      const { link: had, linking } = store.get(row.id) ?? {};
+      const agreed = had === link || linking === link;
+      if (had !== undefined && !agreed) continue;
+      ranks.set(
+        row,
+        typeof row.source_id === "string"
+          ? 0
+          : (agreed ? 1 : 3) + (map.isTagged(row.id) ? 1 : 0),
+      );
+    }
+    const [first] = [...ranks].sort(
+      ([one, rank], [other, against]) =>
+        rank - against || (madeBefore(one, other) ? -1 : 1),
+    );
+    // Tagged and never agreed, so its item is gone.
+    const item = first === undefined || first[1] === 4 ? undefined : first[0];
+    const copies = [...ranks].flatMap(([row, rank]) =>
+      row.id !== item?.id &&
+      rank > 0 &&
+      (map.isTagged(row.id) || row.source === connector.source)
+        ? [row]
+        : [],
+    );
+    return { item, copies };
+  };
+  // Nothing is agreed with the vendor for a copy, whatever an earlier run took
+  // it for, unless a create of its own was sent.
+  const holdCopies = async (
+    map: TypeMap,
+    copies: readonly Item[],
+  ): Promise<void> => {
+    await store.fetch(copies.map(({ id }) => id));
+    for (const row of copies) {
+      const { id } = row;
+      const had = store.get(id);
+      map.copies.set(id, had?.linking);
+      const item = map.apart(row);
+      const kind = forRow(lane(item.type).spec, item);
+      if (kind.owned === false) continue;
+      const sent =
+        making(outbound.get(id)) ||
+        (had?.attempted !== undefined && had.link === undefined);
+      if (had?.copy !== true && !sent) {
+        outbound.delete(id);
+        if (had !== undefined) store.clear(id);
+        if (kind.twoWay)
+          store.set(id, {
+            vendor: {},
+            marfa: {},
+            state: item.state === "trashed" ? "trashed" : "active",
+            ...(item.state !== "trashed" &&
+              !fromBefore(item.updated_at, carriedKinds[kind.type]) && {
+                waiting: {
+                  [createKey]: had?.waiting?.[createKey] ?? item.updated_at,
+                },
+              }),
+            copy: true,
+          });
+      } else if (had !== undefined) store.set(id, { ...had, copy: true });
+      const agreement = store.get(id);
+      if (agreement !== undefined) keepAgreedLink(kind, item, agreement);
+    }
+  };
+  const siftCopies = async (
+    map: TypeMap,
+    rows: readonly Item[],
+  ): Promise<void> => {
+    const sharing = new Map<string, Item[]>();
+    for (const row of rows) {
+      const link = map.linkBy(row);
+      if (link === undefined) continue;
+      const key = JSON.stringify([row.type, row.source, link]);
+      sharing.set(key, [...(sharing.get(key) ?? []), row]);
+    }
+    const unsure = [...sharing.values()].filter(
+      (held) => held.length > 1 || held.some(({ id }) => map.isTagged(id)),
+    );
+    if (unsure.length === 0) return;
+    await store.fetch(unsure.flat().map(({ id }) => id));
+    await holdCopies(
+      map,
+      unsure.flatMap((held) => partCopies(map, held).copies),
+    );
+  };
+  // Before any row is read, since a row's view shows its link or not.
+  const knowCopies = async (): Promise<void> => {
+    const map = applied.plan?.map;
+    const holding = [...specs.values()].filter(
+      ({ off, type }) => off === undefined && map?.holdsLink(type) === true,
+    );
+    if (map === undefined || holding.length === 0) return;
+    map.sift = (rows) => siftCopies(map, rows);
+    const listed = await store.waiting(setup.signal);
+    await store.fetch(listed);
+    for (const id of listed) {
+      const agreement = store.get(id);
+      if (agreement?.copy === true)
+        map.copies.set(id, agreement.linking ?? agreement.link);
+    }
+    for (const { type } of holding) {
+      const tagged = (await setup.marfa.taggedCopies(type)).filter(
+        ({ source_id: key }) => typeof key !== "string",
+      );
+      await store.fetch(tagged.map(({ id }) => id));
+      // One agreed under its link is a copy only where another row holds it.
+      const links = tagged.flatMap((row) => {
+        const link = map.linkBy(row);
+        return link !== undefined && store.get(row.id)?.link === link
+          ? [link]
+          : [];
+      });
+      if (links.length > 0) await setup.marfa.lookup(type, { links });
+      await siftCopies(map, tagged);
+    }
+  };
+  // The log shows a copy with its original's link, and may name rows no run has
+  // judged. Each is judged beside the others under its link.
+  const partLoggedCopies = async (logged: Map<string, Seen>): Promise<void> => {
+    const map = applied.plan?.map;
+    if (map?.sift === undefined) return;
+    const unsure: Item[] = [];
+    for (const [id, { frames, purged }] of logged) {
+      const last = frames.at(-1)?.item;
+      const link = last === undefined ? undefined : map.linkBy(last);
+      if (
+        last === undefined ||
+        link === undefined ||
+        typeof last.source_id === "string"
+      )
+        continue;
+      if (purged) {
+        // Its agreement went with it. A link that changed may be its own, so
+        // its purge is left to be named.
+        const known = relinked.get(id);
+        if (
+          (map.born.has(id) ||
+            (map.isTagged(id) &&
+              known !== undefined &&
+              known.link === undefined)) &&
+          frames.every(({ item }) => map.linkBy(item) === link)
+        )
+          map.copies.set(id, undefined);
+        continue;
+      }
+      if (
+        map.isTagged(id) ||
+        (last.source === connector.source &&
+          (last.state === "trashed" || store.get(id)?.link !== link))
+      )
+        unsure.push(last);
+    }
+    for (const type of new Set(unsure.map((row) => row.type))) {
+      const rows = unsure.filter((row) => row.type === type);
+      const { data } = await setup.marfa.lookup(type, {
+        links: rows.flatMap((row) => map.linkBy(row) ?? []),
+      });
+      const found = new Set(data.map(({ id }) => id));
+      await siftCopies(map, [
+        ...data,
+        ...rows.filter(({ id }) => !found.has(id)),
+      ]);
+    }
+    for (const [id, seen] of logged)
+      if (map.copies.has(id)) logged.set(id, partFrames(map, seen));
+  };
+  // A purge takes the row's agreement and may come after its tag was removed,
+  // so what says that a purged row was a copy is the item still standing under
+  // its link. A row made since it went to the bin says nothing: the vendor's
+  // item, not deleted yet, came back as that row.
+  const dropCopiesPurges = async (logged: Map<string, Seen>): Promise<void> => {
+    const map = applied.plan?.map;
+    if (map?.sift === undefined) return;
+    const unsure = [...purged.values()].filter(
+      (purge) =>
+        map.linkBy(purge) !== undefined &&
+        purge.source === connector.source &&
+        specs.get(purge.type)?.off === undefined &&
+        !making(outbound.get(purge.id)) &&
+        outbound.get(purge.id)?.acknowledged !== true,
+    );
+    for (const type of new Set(unsure.map((purge) => purge.type))) {
+      const purges = unsure.filter((purge) => purge.type === type);
+      const { data } = await setup.marfa.lookup(type, {
+        links: purges.flatMap((purge) => map.linkBy(purge) ?? []),
+      });
+      await store.fetch(data.map(({ id }) => id));
+      for (const purge of purges) {
+        const { id } = purge;
+        const link = map.linkBy(purge);
+        const binned = Date.parse(purge.trashed_at ?? purge.updated_at);
+        const standing = data.filter(
+          (row) =>
+            row.source === connector.source &&
+            map.linkBy(row) === link &&
+            Date.parse(row.created_at) < binned,
+        );
+        const { item, copies } = partCopies(map, [purge, ...standing]);
+        await holdCopies(
+          map,
+          copies.filter((copy) => copy !== purge),
+        );
+        if (item === undefined || item === purge) continue;
+        purged.delete(id);
+        outbound.delete(id);
+        refusedOutbound.delete(id);
+        map.copies.set(id, undefined);
+        const seen = logged.get(id);
+        if (seen !== undefined) logged.set(id, partFrames(map, seen));
+        raised.set(
+          `purge-of-copy:${id}`,
+          `the purge of ${id} is not carried, since ${item.id} is the vendor's item under the link ${String(link)} that both held, so the vendor keeps it`,
+        );
+      }
+    }
   };
   const loggedTags = (): Map<string, Spec> => {
     const logged = new Map<string, Spec>();
@@ -6167,6 +6444,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       )
     )
       await unscoped(saveOutbound);
+    await knowCopies();
     // A batch of archives an earlier run released and a stop cut short is
     // finished before this run writes anything else.
     await holds.finish(settling);
@@ -6322,6 +6600,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...waitingIds,
       ...outbound.keys(),
     ]);
+    await partLoggedCopies(read.rows);
     const connected = new Map(read.connected);
     const left = await connections.leftBehind(read.updated);
     for (const [id, since] of left) {
@@ -6536,6 +6815,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       store.set(id, next);
       if (carriable(next.waiting)) order.add(id);
     }
+    await dropCopiesPurges(read.rows);
     // Every row is in hand after a whole read of the log: past the cap only
     // where this one's rows overflowed it again.
     if (read.resync && read.incomplete === undefined) overflowed = overflowing;
@@ -7758,6 +8038,8 @@ export async function waitingInMarfa<E extends SettingsDeclaration>(
           narrowed: narrowedBy(plan, given.narrowed),
         };
   const specs = specsOf(setup.connector, setup.values, setup.narrowed, plan);
+  // It would write to the agreements of the run that planned the kinds.
+  if (plan !== undefined) plan.map.sift = undefined;
   const read = await new Watch(
     setup.marfa,
     [...specs.values()]
@@ -7789,7 +8071,11 @@ export async function waitingInMarfa<E extends SettingsDeclaration>(
     const spec = forRow(declared, last);
     if (spec.owned === false) return false;
     if (seen.purged) {
-      if (!spec.twoWay) return false;
+      if (
+        !spec.twoWay ||
+        (plan?.map.born.has(id) === true && plan.map.holdsLink(last.type))
+      )
+        return false;
       const link =
         spec.link === undefined ? undefined : last.properties[spec.link];
       return !cascaded(last) && typeof link === "string" && link !== "";
