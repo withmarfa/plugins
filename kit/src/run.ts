@@ -3424,6 +3424,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     linked,
     members,
     inspect,
+    written,
     outbound: {
       get: (id) => {
         const record = outbound.get(id);

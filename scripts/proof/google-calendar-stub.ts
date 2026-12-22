@@ -12,6 +12,7 @@ export interface Call {
   readonly body: Json | undefined;
 }
 
+const prefix = "/calendar/v3";
 const splitPiece = /_R\d{8}(?:T\d{6}Z?)?$/;
 
 interface Stored {
@@ -33,6 +34,10 @@ export class CalendarStub {
   pageSize = 2500;
   // Google may answer a `GET` for a cancelled event as cancelled, or `410`.
   getsCancelled = false;
+  // Answers what is not the Calendar API's, such as a sign-in's token.
+  other:
+    | ((path: string, body: string) => { status: number; body: unknown })
+    | undefined;
   private readonly stores = new Map<string, Map<string, Stored>>();
   private readonly expired = new Map<string, number>();
   private readonly failures: Failure[] = [];
@@ -47,6 +52,12 @@ export class CalendarStub {
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
         const text = Buffer.concat(chunks).toString("utf8");
+        const { pathname } = new URL(request.url ?? "/", "http://stub");
+        if (this.other !== undefined && !pathname.startsWith(prefix)) {
+          const { status, body } = this.other(pathname, text);
+          send(response, status, body);
+          return;
+        }
         this.handle(
           request,
           text === "" ? undefined : (JSON.parse(text) as Json),
@@ -180,7 +191,6 @@ export class CalendarStub {
     if (call.authorization === undefined) {
       return [401, { error: { code: 401, message: "no token" } }];
     }
-    const prefix = "/calendar/v3";
     const path = call.path.slice(prefix.length);
     if (path === "/users/me/calendarList") {
       return [200, { items: this.calendars }];
@@ -550,7 +560,7 @@ function merged(held: Json, patch: Json): Json {
 function send(
   response: import("node:http").ServerResponse,
   status: number,
-  body: Json,
+  body: unknown,
 ): void {
   if (status === 204) {
     response.writeHead(204);
