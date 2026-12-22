@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { mappedRuns } from "./mapped-runs.js";
 import type { ScriptedServer } from "./scripted-server.js";
 
 export const rowsPerRequest = 200;
@@ -10,9 +11,16 @@ export interface Held {
 }
 
 export interface QuietRun {
-  hold(size: number): Promise<Held>;
+  /** `mapped` where the kinds are mapped, which counts no requests. */
+  hold(size: number, mapped?: boolean): Promise<Held>;
   sizes: readonly [number, number];
   settle?: number;
+  /** Tells apart two of these for one connector. */
+  setup?: string;
+  /** The kinds that `hold` brings no row of, each with the reason. */
+  without?: Readonly<Record<string, string>>;
+  /** The conditions that a run raises whatever the mapping. */
+  conditions?: readonly string[];
 }
 
 export async function quietCost(
@@ -41,7 +49,8 @@ export async function quietCost(
 }
 
 // Every connector runs this: a run that finds nothing new at the vendor sends
-// Marfa no more than one request more for each 200 rows Marfa holds.
+// Marfa no more than one request more for each 200 rows Marfa holds, and runs
+// succeed with each kind mapped onto another type.
 export function quietRun(connector: QuietRun): void {
   describe("a run with nothing new at the vendor", () => {
     it("sends Marfa few requests, whatever it holds", async () => {
@@ -56,6 +65,7 @@ export function quietRun(connector: QuietRun): void {
       ).toBeLessThanOrEqual((large.rows - small.rows) / rowsPerRequest);
     }, 120_000);
   });
+  mappedRuns(connector);
 }
 
 function tally(asked: readonly string[]): string {
