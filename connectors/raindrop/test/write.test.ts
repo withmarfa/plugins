@@ -435,6 +435,32 @@ describe("an edit made in Marfa", () => {
     expect(w.raindrop.bookmarks.size).toBe(1);
   });
 
+  it("keeps the bookmark when a conflicted copy of it mapped onto another type goes to the bin", async () => {
+    w.marfa.mapping.version = 1;
+    w.marfa.mapping.kinds["bookmark"] = {
+      enabled: true,
+      target_type: "core.bookmark",
+      tier: "library",
+    };
+    const one = w.raindrop.bookmark("One", { note: "First" });
+    await ok();
+    w.marfa.edit(bookmarkRow(one._id).id, { notes: "Written in Marfa" });
+    w.harness.clock.advance(120_000);
+    w.raindrop.edit(one._id, { note: "Written in Raindrop" });
+    await ok();
+    const [copy] = copies();
+    expect(copy).toMatchObject({
+      type: "core.bookmark",
+      properties: { notes: "Written in Marfa" },
+    });
+    w.marfa.trash(copy?.id ?? "");
+    await ok();
+    w.marfa.purgeById(copy?.id ?? "");
+    await ok();
+    expect(writes()).toEqual([]);
+    expect(w.raindrop.bookmarks.size).toBe(1);
+  });
+
   it("keeps no copy of a note Raindrop changed alone", async () => {
     const one = w.raindrop.bookmark("One", { note: "First" });
     await ok();
