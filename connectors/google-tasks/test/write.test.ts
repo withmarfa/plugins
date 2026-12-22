@@ -214,6 +214,33 @@ test("a task moves between lists and under another task, with what is under it",
   expect(w.harness.problems()).toEqual({});
 });
 
+test("lists mapped onto a collection keep their tasks, made and moved on either side", async () => {
+  w.marfa.mapping.version = 1;
+  w.marfa.mapping.kinds["list"] = {
+    enabled: true,
+    target_type: "core.collection",
+    tier: "feed",
+  };
+  w.marfa.saveMapping();
+  const other = w.tasks.addList("Other");
+  const task = w.tasks.add("One");
+  await w.once();
+  expect(w.harness.problems()).toEqual({});
+  expect(w.placeOf(w.row(task)).lists).toEqual(["My Tasks"]);
+
+  const made = w.make("By hand");
+  w.into(made, w.row(other));
+  w.apart(w.row(task), w.row(w.tasks.home));
+  w.into(w.row(task), w.row(other));
+  await w.settled();
+
+  expect(w.inGoogle("By hand").map((one) => one.list)).toEqual([other.id]);
+  expect(task.list).toBe(other.id);
+  expect(w.placeOf(made).lists).toEqual(["Other"]);
+  expect(w.placeOf(w.row(task)).lists).toEqual(["Other"]);
+  expect(w.harness.problems()).toEqual({});
+});
+
 test.each([
   ["the parent first", ["Parent", "Child"]],
   ["the subtask first", ["Child", "Parent"]],

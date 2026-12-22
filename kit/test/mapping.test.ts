@@ -716,4 +716,53 @@ describe("a connection after a mapping", () => {
       harness.problems()["mapping-connection:entry:test.blocks"],
     ).toContain("which the edge type test.blocks does not take");
   });
+
+  it.each([
+    ["the target itself holds", { roles: ["container"] }, 1],
+    ["a type above the target holds", { parent: "test.holder" }, 1],
+    ["neither holds", {}, 0],
+  ])(
+    "to a container is written or skipped by the role %s",
+    async (_, held, edges) => {
+      harness.server.installType({
+        id: "test.holder",
+        roles: ["container"],
+        fields: { title: { type: "string" } },
+      });
+      harness.server.installType({
+        id: "test.box",
+        fields: { title: { type: "string" } },
+        ...held,
+      });
+      mapTo("test.box");
+      harness.server.grants = {
+        type_permissions: { "test.entry": "write", "test.note": "write" },
+        edge_permissions: { "in-collection": "write" },
+      };
+      const source = vendor([one]);
+      source.notes = [
+        {
+          source_id: "n:1",
+          properties: { title: "Member", vendor_id: "n1" },
+          connections: {
+            "in-collection": [{ type: "test.entry", id: "v1" }],
+          },
+        },
+      ];
+      source.connections = [
+        {
+          id: "in-collection",
+          cardinality: "many-to-many",
+          from_type_constraints: [noteType.id],
+          to_type_constraints: ["test.entry"],
+        },
+      ];
+      expect(await harness.twoWay(source), harness.lines.join("\n")).toBe(0);
+      expect(harness.server.rows).toHaveLength(2);
+      expect(harness.server.edges).toHaveLength(edges);
+      expect(Object.keys(harness.problems())).toEqual(
+        edges === 1 ? [] : ["mapping-connection:note:in-collection"],
+      );
+    },
+  );
 });
