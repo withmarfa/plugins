@@ -19,6 +19,7 @@ import {
   installPlugin,
   reinstallPlugin,
   type InstallOptions,
+  installerKeyAt,
 } from "./install.js";
 
 const root = resolve(import.meta.dirname, "../../..");
@@ -264,6 +265,37 @@ export async function hostMintedKey(
   );
   if (minted === undefined) throw new Error("the key check answered nothing");
   return minted;
+}
+
+// Saves the owner's first mapping of a plugin's kind, each field from its own.
+export async function mapKind(
+  url: string,
+  plugin: string,
+  kind: string,
+  target: string,
+  fields: readonly string[],
+): Promise<void> {
+  const { error } = await createClient({
+    baseUrl: url,
+    credential: installerKeyAt(url),
+  }).PUT("/plugins/{name}/connector/mapping", {
+    params: { path: { name: plugin } },
+    body: {
+      version: 0,
+      kinds: {
+        [kind]: {
+          enabled: true,
+          target_type: target,
+          tier: "feed",
+          fields: Object.fromEntries(
+            fields.map((field) => [field, { from: field }]),
+          ),
+        },
+      },
+    },
+  });
+  if (error !== undefined)
+    throw new Error(`the mapping was refused: ${JSON.stringify(error)}`);
 }
 
 export async function fieldsOf(marfa: MarfaClient, id: string) {
