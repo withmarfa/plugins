@@ -37,6 +37,7 @@ export interface SharedContext {
     query: { links?: readonly string[]; source_ids?: readonly string[] },
   ): Promise<IdentityInspection>;
   held(type: string, options?: { state: "any" | "active" }): Promise<Item[]>;
+  written(type: string): readonly string[];
   log: { condition(key: string, message: string): void };
 }
 export const kinds = { source: sourceType.id, highlight: highlightType.id };
@@ -221,6 +222,16 @@ export class SharedRows {
       );
     return current;
   }
+  // Reader never says a color or a passage's formatting. Where a mapped type lacks the fields that keep the export's, an entry from Reader alone would clear both.
+  private readerSaysAll(type: string): boolean {
+    const written = this.context.written(type);
+    return (
+      type === kinds.source ||
+      ["readwise_text", "readwise_color"].every((field) =>
+        written.includes(field),
+      )
+    );
+  }
   private async managed(
     type: string,
     held: Item,
@@ -273,12 +284,6 @@ export class SharedRows {
     // An export key and passage never replace Reader's established canonical fields.
     if (type === "readwise.highlight" && exportEntry !== undefined)
       enrichment.properties["readwise_text"] = exportEntry.properties["text"];
-    // A mapped type can lack `readwise_text`, and its own text then holds the export's formatting.
-    else if (
-      type === "readwise.highlight" &&
-      properties["account"] === undefined
-    )
-      properties["readwise_text"] ??= properties["text"];
     const mapped =
       type === "readwise.source"
         ? mapReaderSource(this.account, document, enrichment)
@@ -503,11 +508,13 @@ export class SharedRows {
       waiting: ids.filter(waits),
     };
   }
+  /** False for a row that only the export can say. */
   async retry(
     scope: { upsert(type: string, entries: readonly Entry[]): Promise<void> },
     type: string,
     named: { links: string[] } | { source_ids: string[] },
-  ): Promise<void> {
+  ): Promise<boolean> {
+    if (!this.readerSaysAll(type)) return false;
     const found = await this.context.inspect(type, named);
     const row = found.items[0];
     if (
@@ -517,8 +524,9 @@ export class SharedRows {
       throw new Error(
         "Readwise retry identity no longer resolves to a managed row",
       );
-    if (this.held.key(row.id)) return;
+    if (this.held.key(row.id)) return true;
     await scope.upsert(type, [await this.managed(type, row)]);
+    return true;
   }
   async refresh(scope: {
     upsert(type: string, entries: readonly Entry[]): Promise<void>;
@@ -531,7 +539,9 @@ export class SharedRows {
     };
   }): Promise<boolean> {
     const rows: { type: string; row: Item }[] = [];
-    for (const type of ["readwise.source", "readwise.highlight"])
+    for (const type of Object.values(kinds).filter((type) =>
+      this.readerSaysAll(type),
+    ))
       for (const row of await this.context.held(type))
         if (isReaderManaged(type, row.properties, this.account))
           rows.push({ type, row });

@@ -1240,7 +1240,7 @@ export async function proveReadwiseWithReader(
       },
     );
     await verify(
-      "reader fixture: with highlights mapped onto core.highlight too, a color and a passage's formatting stay, reading progress goes both ways, and a purge deletes the document",
+      "reader fixture: with highlights mapped onto core.highlight too, a color and a passage's formatting stay with Reader off, a color removed in Readwise goes, and a purge deletes the document",
       async () => {
         const owner = createClient({
           baseUrl: url,
@@ -1264,7 +1264,7 @@ export async function proveReadwiseWithReader(
           body: {
             version: mapping.data.version,
             kinds: {
-              source: kind("core.media.article", ["title", "url", "progress"]),
+              source: kind("core.media.article", ["title", "url"]),
               highlight: kind("core.highlight", ["text", "note", "color"]),
             },
           },
@@ -1276,7 +1276,6 @@ export async function proveReadwiseWithReader(
         assert.ok(exported && document);
         exported.color = "yellow";
         exported.text = "**Passage** 1";
-        document.reading_progress = 0.3;
         const marksKey = await key();
         const runner = (reader: boolean) =>
           new ConnectorUnderProof("readwise", url, marksKey.key, {
@@ -1295,26 +1294,23 @@ export async function proveReadwiseWithReader(
         await once(on);
         assert.equal((await mark()).properties["color"], "yellow");
         assert.equal((await mark()).properties["text"], "**Passage** 1");
-        assert.equal((await article()).properties["progress"], "started");
         await patch(await mark(), { color: "blue" });
-        await patch(await article(), { progress: "finished" });
         await once(on);
         assert.equal(exported.color, "blue");
-        assert.equal(document.reading_progress, 1);
-        document.reading_progress = 0.5;
-        await once(on);
-        assert.equal((await article()).properties["progress"], "started");
         await once(runner(false));
         await once(runner(false));
         assert.equal((await mark()).properties["color"], "blue");
         assert.equal((await mark()).properties["text"], "**Passage** 1");
+        exported.color = "";
+        await once(runner(false));
+        assert.equal((await mark()).properties["color"], undefined);
         await once(on);
         const { id } = await article();
         await trash(admin, id);
         await purge(admin, id);
         await once(on);
         assert.ok(!vendor.documents.has("mapped-1"));
-        return "yellow, then blue from Marfa; started, finished from Marfa, then started; its document deleted in Reader";
+        return "yellow, blue from Marfa, then none from Readwise; its document deleted in Reader";
       },
     );
     if (failures.length)

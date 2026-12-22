@@ -169,16 +169,8 @@ function highlightPolicy(
     fields["text"] = "observe";
   if (!managed && !incoming)
     return { fields, ...(item && entry && settling(config, item, entry)) };
-  // With Reader off, a row is read from Reader alone, which never says the color, and a mapped type can lack the field that keeps the export's.
-  const colorUnsaid =
-    !config.reader &&
-    entry !== undefined &&
-    entry.properties["color"] === undefined &&
-    entry.properties["readwise_color"] === undefined &&
-    item?.properties["readwise_color"] === undefined;
   return {
     firstAgreement: "hold",
-    ...(colorUnsaid && { adopt: ["color"] }),
     fields: config.reader
       ? fields
       : { ...exportPolicy(type, item, entry).fields, ...fields },

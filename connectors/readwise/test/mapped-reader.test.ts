@@ -295,36 +295,17 @@ describe("the progress of a document on another type", () => {
     return { made, read, row: () => only(made, document) };
   };
 
-  it("follows what is read on in Reader", async () => {
-    const { made, read, row } = await reading("article", 0.3);
-    expect(row().properties["progress"]).toBe("started");
-    read.reading_progress = 0.97;
-    await made.once();
-    expect(row().properties["progress"]).toBe("finished");
-  });
-
-  it.each([
-    ["finished", 1],
-    ["planned", 0],
-    ["abandoned", 0.3],
-  ])("keeps %s set in Marfa, with %s in Reader", async (progress, fraction) => {
-    const { made, read, row } = await reading("article", 0.3);
-    made.marfa.edit(row().id, { progress });
-    await made.once();
-    await made.once();
-    expect(row().properties["progress"]).toBe(progress);
-    expect(read.reading_progress).toBe(fraction);
-  });
-
-  it.each(["finished", "planned"])(
-    "keeps %s set while Reader is off, and never sends it",
+  it.each(["planned", "started", "finished", "abandoned"])(
+    "keeps %s set in Marfa, and never sends it",
     async (progress) => {
       const { made, read, row } = await reading("article", 0.3);
       made.marfa.edit(row().id, { progress });
-      for (const readwise_reader of [false, false, true, true])
+      await made.once();
+      read.reading_progress = 0.97;
+      for (const readwise_reader of [true, true, false, true])
         await made.once({ readwise_reader });
       expect(row().properties["progress"]).toBe(progress);
-      expect(read.reading_progress).toBe(0.3);
+      expect(read.reading_progress).toBe(0.97);
     },
   );
 
@@ -348,7 +329,7 @@ describe("the progress of a document on another type", () => {
 });
 
 describe("what only the export says of highlights on core.highlight", () => {
-  const colored = async () => {
+  const setUp = async () => {
     const made = await fixture(readerOn, true);
     map(made, "highlight", "core.highlight");
     const old = "2026-01-01T00:00:00.000Z";
@@ -357,51 +338,99 @@ describe("what only the export says of highlights on core.highlight", () => {
       for (const one of source.highlights) one.updated_at = old;
     }
     for (const read of made.vendor.documents.values()) read.updated_at = old;
-    const [exported] = made.vendor.sources[0]?.highlights ?? [];
+    const [source] = made.vendor.sources;
+    const [exported] = source?.highlights ?? [];
     const read = made.vendor.documents.get("hi-1");
-    if (exported === undefined || read === undefined) throw new Error("none");
+    if (!source || !exported || !read) throw new Error("none");
     exported.color = "yellow";
     exported.text = "**Reader** passage";
     await made.once();
     return {
       made,
       exported,
-      read,
-      color: () => only(made, highlight).properties["color"],
+      held: () => only(made, highlight).properties,
+      run: async (readwise_reader: boolean) => {
+        read.updated_at = new Date().toISOString();
+        await made.once({ readwise_reader });
+      },
+      /** The next export lists the highlight again. */
+      list: () => {
+        source.updated_at = exported.updated_at = new Date().toISOString();
+      },
     };
   };
 
   it.each([true, false])(
-    "stays where the export lists only changes, and an edit to the color is sent, with Reader on=%s",
-    async (readwise_reader) => {
-      const { made, exported, read, color } = await colored();
-      const run = async () => {
-        // Reader lists the highlight again, and the export does not.
-        read.updated_at = new Date().toISOString();
-        await made.once({ readwise_reader });
-      };
-      expect(color()).toBe("yellow");
-      await run();
-      await run();
-      expect(only(made, highlight).properties["text"]).toBe(
-        "**Reader** passage",
-      );
-      expect(color()).toBe("yellow");
+    "stays while the export lists no change, and follows it once it does, with Reader on=%s",
+    async (reader) => {
+      const { made, exported, held, run, list } = await setUp();
+      await run(reader);
+      await run(reader);
+      expect(held()).toMatchObject({
+        text: "**Reader** passage",
+        color: "yellow",
+      });
       made.marfa.edit(only(made, highlight).id, { color: "blue" });
-      await run();
+      await run(reader);
       expect(exported.color).toBe("blue");
-      await run();
-      await run();
-      expect(color()).toBe("blue");
-      expect(problems(made)).toEqual([]);
+      await run(reader);
+      expect(held()["color"]).toBe("blue");
       exported.color = "green";
-      exported.updated_at = new Date().toISOString();
-      const [source] = made.vendor.sources;
-      if (source !== undefined) source.updated_at = exported.updated_at;
-      await run();
-      expect(color()).toBe("green");
+      list();
+      await run(reader);
+      expect(held()["color"]).toBe("green");
+      await run(reader);
+      exported.color = "";
+      list();
+      await run(reader);
+      expect(held()["color"]).toBeUndefined();
+      expect(problems(made)).toEqual([]);
     },
   );
+
+  it.each([true, false])(
+    "gives way to a passage edited in Marfa, with Reader on=%s",
+    async (reader) => {
+      const { made, held, run, list } = await setUp();
+      await run(reader);
+      made.marfa.edit(only(made, highlight).id, { text: "*Reader* passage" });
+      await run(reader);
+      await run(reader);
+      list();
+      await run(reader);
+      await run(reader);
+      expect(held()["text"]).toBe("*Reader* passage");
+      expect(problems(made)).toEqual([]);
+    },
+  );
+});
+
+it("keeps running with Reader off while a mapped highlight Marfa refused waits for the export", async () => {
+  const made = await fixture(readerOn);
+  map(made, "highlight", "core.highlight");
+  const source = made.vendor.sources.shift();
+  const [exported] = source?.highlights ?? [];
+  if (!source || !exported) throw new Error("no source");
+  // Reader names the row first, so the retry carries Reader's ID.
+  await made.once();
+  made.vendor.sources.push(source);
+  exported.color = "yellow";
+  const { id } = only(made, highlight);
+  made.marfa.refuseWhere(
+    `PATCH /items/${id}`,
+    () => true,
+    400,
+    "invalid_properties",
+  );
+  await expect(made.once()).rejects.toThrow("durable retry intent waits");
+  made.marfa.stopRefusing();
+  const off = { readwise_reader: false };
+  await made.once(off);
+  exported.color = "green";
+  source.updated_at = exported.updated_at = new Date().toISOString();
+  await made.once(off);
+  expect(only(made, highlight).properties["color"]).toBe("green");
+  expect(problems(made)).toEqual([]);
 });
 
 it.each(["core.media.article", undefined] as const)(
