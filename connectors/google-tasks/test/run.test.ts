@@ -185,3 +185,27 @@ test("a task Google no longer has at all is made again when it is restored", asy
   expect(again?.notes).toBe("Kept");
   expect(w.row(again).id).toBe(id);
 });
+
+test("a rewrite moves the rows onto the type the mapping names", async () => {
+  const task = w.tasks.add("Task");
+  await w.once();
+  const { id } = w.row(task);
+  w.marfa.types.set("my.task", {
+    id: "my.task",
+    fields: { title: { type: "string" } },
+  });
+  w.marfa.mapping.version = 1;
+  w.marfa.mapping.kinds["task"] = { enabled: true, target_type: "my.task" };
+  w.marfa.saveMapping();
+  w.marfa.mapping.rewrites = [
+    {
+      number: 1,
+      version: 1,
+      kinds: ["task"],
+      requested_at: "2026-12-01T00:00:00.000Z",
+    },
+  ];
+  expect(await w.once()).toBe(0);
+  expect(w.marfa.byId(id).type).toBe("my.task");
+  expect(w.marfa.rewritesDone).toEqual([1]);
+});

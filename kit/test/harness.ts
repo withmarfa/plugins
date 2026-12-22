@@ -216,7 +216,12 @@ export interface Vendor {
   kindType?: TypeDefinition;
   kindFields?: string[];
   notes?: Entry[];
-  tagKind?: { tags?: boolean; favorite?: boolean; enabled?: boolean };
+  tagKind?: {
+    tags?: boolean;
+    favorite?: boolean;
+    enabled?: boolean;
+    retired?: string[];
+  };
   direction?: "in" | "out" | "both";
   twoWayRead?: (context: RunContext<typeof testSettings>) => Promise<void>;
   policy?: (
@@ -612,7 +617,11 @@ export class Harness {
 
   constructor(readonly server: ScriptedServer) {
     server.settings = { test_token: secretToken };
-    server.kindTypes = { entry: testType.id, note: noteType.id };
+    server.kindTypes = {
+      entry: testType.id,
+      note: noteType.id,
+      ...server.kindTypes,
+    };
   }
 
   static async create(): Promise<Harness> {

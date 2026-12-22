@@ -47,6 +47,45 @@ describe("tags and favorites from the export", () => {
     }
   });
 
+  it("keeps tags at Readwise when they land in a field named tags on another type", async () => {
+    const run = await fixture();
+    run.vendor.sources.splice(0, Infinity, {
+      user_book_id: 2,
+      source: "kindle",
+      title: "Book",
+      highlights: [
+        {
+          id: 21,
+          text: "Kindle passage",
+          tags: [{ name: "a" }, { name: "b" }],
+        },
+      ],
+    });
+    run.vendor.documents.clear();
+    run.marfa.types.set("my.highlight", {
+      id: "my.highlight",
+      fields: {
+        text: { type: "string" },
+        tags: { type: "array", items_type: "string" },
+      },
+    });
+    run.marfa.mapping.version = 1;
+    run.marfa.mapping.kinds["highlight"] = {
+      enabled: true,
+      target_type: "my.highlight",
+      tier: "feed",
+      tags: { field: "tags" },
+    };
+    run.marfa.saveMapping();
+    await run.once();
+    await run.once();
+    expect(run.vendor.writes).toEqual([]);
+    expect(run.marfa.row("primary:highlight:21").properties["tags"]).toEqual([
+      "a",
+      "b",
+    ]);
+  });
+
   it("follows the vendor as it adds, removes and unflags", async () => {
     const { marfa, vendor, once } = await fixture();
     const { highlight } = readerBook(vendor);

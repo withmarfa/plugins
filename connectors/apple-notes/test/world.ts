@@ -59,7 +59,6 @@ export async function world(): Promise<World> {
     types,
     edges,
   }).start();
-  marfa.kindTypes = { note: noteType, folder: folderType, file: fileType };
   coreTypes(marfa);
   const harness = new Harness(marfa);
   const bridge = await new AppleNotesStub().start();

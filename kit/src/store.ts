@@ -630,8 +630,11 @@ export class Store {
         : [
             {
               item_id: id,
+              // A copy is always listed, so a run knows it before it reads a row.
               waiting:
-                agreement.waiting !== undefined || agreement.tags?.due === true,
+                agreement.waiting !== undefined ||
+                agreement.tags?.due === true ||
+                agreement.copy === true,
               record: agreement,
             },
           ],

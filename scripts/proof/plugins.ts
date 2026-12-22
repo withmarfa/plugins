@@ -100,6 +100,7 @@ function stop(server: Server): Promise<void> {
 
 export async function provePlugins(
   url: string,
+  socket: string,
   mintKey: ProofServer["mintKey"],
 ): Promise<void> {
   const minted = await mintKey({
@@ -288,7 +289,7 @@ export async function provePlugins(
               plugin,
               published,
               address,
-              target,
+              { socket },
               join(work, "repository"),
             ),
           );

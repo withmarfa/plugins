@@ -67,12 +67,6 @@ export async function world(): Promise<World> {
     types,
     edges,
   }).start();
-  marfa.kindTypes = {
-    song: songType,
-    album: albumType,
-    playlist: playlistType,
-    folder: folderType,
-  };
   coreTypes(marfa);
   const harness = new Harness(marfa);
   const bridge = await new MusicStub().start();
