@@ -220,7 +220,7 @@ describe("a book both ways", () => {
   });
 
   // Lands books on a type of the owner's with a title and no shelf.
-  async function unshelved(status: string) {
+  async function unshelved(status: string, failed = false) {
     const run = await shelves();
     run.marfa.types.set("owner.book", {
       id: "owner.book",
@@ -237,8 +237,9 @@ describe("a book both ways", () => {
     const row = run.marfa.rows.find(({ type }) => type === "owner.book");
     if (row === undefined) throw new Error("no row");
     run.marfa.trash(row.id);
+    if (failed) run.vendor.fail("down", /^DELETE .*books$/);
     await run.once();
-    expect(book.status).toBe("deleted");
+    expect(book.status).toBe(failed ? status : "deleted");
     run.sent();
     return { run, book, id: row.id };
   }
@@ -252,6 +253,23 @@ describe("a book both ways", () => {
     ]);
     expect(run.problems()).not.toHaveProperty(`readwise:books-shelf:${id}`);
   });
+
+  it.each([
+    ["landed", false],
+    ["never landed", true],
+  ])(
+    "leaves a restored book on the shelf chosen in Readwise after a trash that %s",
+    async (_, failed) => {
+      const { run, book, id } = await unshelved("want_to_read", failed);
+      run.books.shelve(book, "finished");
+      run.marfa.restore(id);
+      await run.once();
+      await run.once();
+      expect(book.status).toBe("finished");
+      expect(run.sent()).toEqual([]);
+      expect(run.marfa.byId(id).state).toBe("active");
+    },
+  );
 
   it("says that a restored book whose shelf nobody kept went to Want to Read", async () => {
     const { run, book, id } = await unshelved("finished");

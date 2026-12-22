@@ -339,11 +339,17 @@ async function updateBook(
   const id = bookId(item, session.account);
   if (id === undefined)
     throw new Refused("It names no book of this Readwise account");
-  const wanted = asked(item, changed, shelfOf(change.beforeTrash));
-  if (kind === "restored" && !wanted.refused.has("shelf"))
+  const restored = kind === "restored";
+  const on = restored
+    ? (await session.client.books([id]))[0]?.status
+    : undefined;
+  // A shelf chosen in Books since the trash stands.
+  const chosen = on === deletedShelf ? undefined : on;
+  const wanted = asked(item, changed, chosen ?? shelfOf(change.beforeTrash));
+  if (restored && chosen === undefined && !wanted.refused.has("shelf"))
     wanted.fields.status ??= shelfBack(change, context);
   await sendFields(id, wanted, changed, session.client);
-  if (kind === "restored") await rejoin(item, id, context, session);
+  if (restored) await rejoin(item, id, context, session);
   await sendMemberships(change, id, wanted.refused, session);
   if (wanted.refused.size > 0)
     throw new Refused(`${reasons(wanted.refused)}. The rest was sent`);
