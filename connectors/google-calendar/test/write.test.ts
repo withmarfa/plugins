@@ -18,7 +18,10 @@ import {
 import { connector } from "../src/definition.js";
 import { descriptionToGoogle, sameDescription } from "../src/events.js";
 import { eventIdFor } from "../src/write.js";
-import { CalendarStub, type Call } from "./calendar-stub.js";
+import {
+  CalendarStub,
+  type Call,
+} from "../../../scripts/proof/google-calendar-stub.js";
 
 const me = "me@example.com";
 const team = "team-calendar@example.com";

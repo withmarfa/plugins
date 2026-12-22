@@ -27,6 +27,7 @@ export const proofFilesTestsReach = [
   "connector",
   "github-notifications-stub",
   "github-stub",
+  "google-calendar-stub",
   "google-contacts-stub",
   "google-tasks-stub",
   "host",

@@ -1,0 +1,309 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createClient, type MarfaClient } from "@withmarfa/client";
+import { bundleProof } from "./bundle-proof.js";
+import { check } from "./check.js";
+import {
+  ConnectorUnderProof,
+  create,
+  edit,
+  hostMintedKey,
+  registration,
+  restore,
+  rowsOf,
+  trash,
+  type Item,
+} from "./connector.js";
+import { CalendarStub } from "./google-calendar-stub.js";
+import {
+  clientId,
+  clientSecret,
+  GoogleProvider,
+  signInToGoogle,
+} from "./google-provider.js";
+import { managerKeyAt, setSettings } from "./host.js";
+import type { ProofServer } from "./server.js";
+
+const plugin = "google-calendar";
+const eventType = "google.calendar.event";
+const calendarType = "google.calendar.calendar";
+const me = "proof@example.com";
+const london = "Europe/London";
+const source = resolve(
+  import.meta.dirname,
+  "../../proof/google-calendar-connector.ts",
+);
+
+export async function proveGoogleCalendar(
+  marfa: MarfaClient,
+  url: string,
+  armFault: ProofServer["armFault"],
+): Promise<void> {
+  const google = await new CalendarStub().start();
+  const provider = new GoogleProvider([
+    "https://www.googleapis.com/auth/calendar.events",
+    "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+  ]);
+  google.other = (path, body) => provider.answer(path, body);
+  google.getsCancelled = true;
+  google.calendars = [
+    {
+      id: me,
+      summary: "Me",
+      timeZone: london,
+      accessRole: "owner",
+      primary: true,
+    },
+  ];
+  const directory = await mkdtemp(join(tmpdir(), "proof-google-calendar-"));
+  const owner = createClient({ baseUrl: url, credential: managerKeyAt(url) });
+  try {
+    await armFault("sign-in-provider", google.url);
+    const key = await hostMintedKey(url, plugin);
+    await setSettings(url, plugin, {
+      google_client_id: clientId,
+      google_client_secret: clientSecret,
+    });
+    await signInToGoogle(url, plugin, "proof-code");
+    const entry = join(directory, "google-calendar.connector.mjs");
+    await bundleProof(source, entry);
+    const connector = new ConnectorUnderProof(
+      plugin,
+      url,
+      key.key,
+      { PROOF_GOOGLE_URL: google.url },
+      entry,
+      false,
+    );
+    const run = async (): Promise<void> => {
+      const ran = await connector.once();
+      assert.equal(ran.code, 0, ran.output);
+      assert.deepEqual((await registration(owner, key.id)).problems, {});
+    };
+
+    const put = (id: string, event: Record<string, unknown>): void => {
+      google.put(me, { id, organizer: { email: me, self: true }, ...event });
+    };
+    const held = (id: string): Record<string, unknown> => {
+      const event = google.event(me, id);
+      assert.ok(event, `Google holds no event ${id}`);
+      return event;
+    };
+    const rows = async (type = eventType): Promise<Item[]> => [
+      ...(await rowsOf(marfa, type)).values(),
+    ];
+    const rowOf = async (id: string, type = eventType): Promise<Item> => {
+      const found = (await rows(type)).filter(
+        (row) => row.properties["google_id"] === `${me}/${id}`,
+      );
+      const [only] = found;
+      assert.ok(only !== undefined && found.length === 1, `the rows of ${id}`);
+      return only;
+    };
+    const picture = async (): Promise<string[]> =>
+      (await rows()).map(
+        ({ id, version, state }) => `${id} ${String(version)} ${state}`,
+      );
+    /** Three more runs, the last changing nothing on either side. */
+    const settled = async (): Promise<void> => {
+      await run();
+      // A row's `occurred_at` follows a start edited in Marfa on the next read.
+      await run();
+      const before = [await picture(), google.writes().length];
+      await run();
+      assert.deepEqual([await picture(), google.writes().length], before);
+    };
+    const properties = async (
+      id: string,
+      ...fields: string[]
+    ): Promise<unknown[]> => {
+      const row = await rowOf(id);
+      return fields.map((field) => row.properties[field]);
+    };
+
+    put("lunch", {
+      summary: "Lunch",
+      description: "Bring <b>slides</b>",
+      location: "Canteen",
+      start: { dateTime: "2031-03-14T12:00:00Z", timeZone: london },
+      end: { dateTime: "2031-03-14T13:00:00Z", timeZone: london },
+    });
+    put("away", {
+      summary: "Away",
+      start: { date: "2031-03-29", timeZone: london },
+      end: { date: "2031-03-31", timeZone: london },
+    });
+    put("weekly", {
+      summary: "Planning",
+      start: { dateTime: "2031-03-03T09:00:00Z", timeZone: london },
+      end: { dateTime: "2031-03-03T10:00:00Z", timeZone: london },
+      recurrence: ["RRULE:FREQ=WEEKLY;COUNT=10"],
+    });
+    const later = "weekly_20310310T090000Z";
+    put(later, {
+      summary: "Planning, later",
+      recurringEventId: "weekly",
+      originalStartTime: { dateTime: "2031-03-10T09:00:00Z", timeZone: london },
+      start: { dateTime: "2031-03-10T14:00:00Z", timeZone: london },
+      end: { dateTime: "2031-03-10T15:00:00Z", timeZone: london },
+    });
+    google.cancel(me, "weekly_20310317T090000Z", {
+      recurringEventId: "weekly",
+      originalStartTime: { dateTime: "2031-03-17T09:00:00Z", timeZone: london },
+    });
+
+    await check(
+      "google-calendar: the first sync reads the calendar and its single, all-day and recurring events, with a changed and a cancelled occurrence, and a second changes nothing",
+      async () => {
+        await run();
+        assert.equal((await rows(calendarType)).length, 1);
+        assert.equal((await rows()).length, 4);
+        assert.deepEqual(
+          await properties("lunch", "title", "description", "place", "all_day"),
+          ["Lunch", "Bring **slides**", "Canteen", undefined],
+        );
+        const [first, last, allDay] = await properties(
+          "away",
+          "starts_at",
+          "ends_at",
+          "all_day",
+        );
+        assert.deepEqual(
+          [Date.parse(String(first)), Date.parse(String(last)), allDay],
+          [Date.UTC(2031, 2, 29), Date.UTC(2031, 2, 30, 23), true],
+        );
+        assert.deepEqual(await properties("weekly", "recurrence"), [
+          ["RRULE:FREQ=WEEKLY;COUNT=10", "EXDATE:20310317T090000Z"],
+        ]);
+        const { data, error } = await marfa.GET("/items/{id}/backrefs", {
+          params: {
+            path: { id: (await rowOf(later)).id },
+            query: { edge_type: "parent-of" },
+          },
+        });
+        assert.ok(data, JSON.stringify(error));
+        assert.deepEqual(
+          data.data.map((edge) => edge.from_id),
+          [(await rowOf("weekly")).id],
+        );
+        await settled();
+        assert.deepEqual(google.writes(), []);
+        return "4 events on 1 calendar, the changed occurrence beneath its series";
+      },
+    );
+
+    await check(
+      "google-calendar: edits to a single, an all-day and a recurring event, and an event made in Marfa, each reach Google once",
+      async () => {
+        await edit(marfa, await rowOf("lunch"), {
+          title: "Long lunch",
+          starts_at: "2031-03-14T12:30:00Z",
+          ends_at: "2031-03-14T14:30:00Z",
+        });
+        await edit(marfa, await rowOf("away"), { place: "Lisbon" });
+        await edit(marfa, await rowOf("weekly"), {
+          recurrence: ["RRULE:FREQ=WEEKLY;COUNT=8", "EXDATE:20310317T090000Z"],
+        });
+        await edit(marfa, await rowOf(later), {
+          title: "Planning, much later",
+        });
+        const made = await create(marfa, eventType, {
+          title: "Dentist",
+          starts_at: "2031-04-01T08:00:00Z",
+          ends_at: "2031-04-01T08:30:00Z",
+          timezone: london,
+        });
+        await settled();
+        const lunch = held("lunch");
+        assert.deepEqual(
+          [
+            lunch["summary"],
+            lunch["description"],
+            lunch["start"],
+            lunch["end"],
+          ],
+          [
+            "Long lunch",
+            "Bring <b>slides</b>",
+            { dateTime: "2031-03-14T12:30:00Z", timeZone: london },
+            { dateTime: "2031-03-14T14:30:00Z", timeZone: london },
+          ],
+        );
+        assert.equal(held("away")["location"], "Lisbon");
+        assert.deepEqual(held("away")["start"], {
+          date: "2031-03-29",
+          timeZone: london,
+        });
+        assert.deepEqual(held("weekly")["recurrence"], [
+          "RRULE:FREQ=WEEKLY;COUNT=8",
+        ]);
+        assert.equal(held(later)["summary"], "Planning, much later");
+        const created = [...google.store(me).values()].filter(
+          ({ event }) => event["summary"] === "Dentist",
+        );
+        assert.equal(created.length, 1);
+        assert.equal(
+          (await rowOf(String(created[0]?.event["id"]))).id,
+          made.id,
+        );
+        assert.equal(google.writes().length, 5);
+        return "4 edits and 1 create, in 5 writes";
+      },
+    );
+
+    await check(
+      "google-calendar: events put in Marfa's bin are deleted in Google, and a restore brings back the same ones",
+      async () => {
+        const ids = ["lunch", "away", "weekly"];
+        for (const id of ids) await trash(marfa, (await rowOf(id)).id);
+        await settled();
+        assert.deepEqual(
+          ids.map((id) => held(id)["status"]),
+          ["cancelled", "cancelled", "cancelled"],
+        );
+        for (const id of ids) await restore(marfa, (await rowOf(id)).id);
+        await settled();
+        for (const id of ids) {
+          assert.equal(held(id)["status"], "confirmed");
+          assert.equal((await rowOf(id)).state, "active");
+        }
+        assert.deepEqual(
+          [held("lunch")["summary"], held("away")["start"]],
+          ["Long lunch", { date: "2031-03-29", timeZone: london }],
+        );
+        assert.equal((await rowOf(later)).state, "active");
+        return "a single event, an all-day one and a series with its changed occurrence";
+      },
+    );
+
+    await check(
+      "google-calendar: a create whose answer is lost makes one event and one row",
+      async () => {
+        const row = await create(marfa, eventType, {
+          title: "Answer lost",
+          starts_at: "2031-04-02T08:00:00Z",
+          ends_at: "2031-04-02T09:00:00Z",
+        });
+        google.loseAnswer((call) => call.method === "POST");
+        await connector.once();
+        const [unlinked] = (await rows()).filter(({ id }) => id === row.id);
+        assert.equal(unlinked?.properties["google_id"], undefined);
+        await settled();
+        const events = [...google.store(me).values()].filter(
+          ({ event }) => event["summary"] === "Answer lost",
+        );
+        const made = (await rows()).filter(
+          ({ properties }) => properties["title"] === "Answer lost",
+        );
+        assert.deepEqual([events.length, made.length], [1, 1]);
+        assert.equal((await rowOf(String(events[0]?.event["id"]))).id, row.id);
+        return "one event in Google, held by the row it was made from";
+      },
+    );
+  } finally {
+    await google.stop();
+    await rm(directory, { recursive: true, force: true });
+  }
+}
