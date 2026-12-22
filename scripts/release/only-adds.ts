@@ -142,10 +142,8 @@ export class InstallRefused extends Error {
   }
 }
 
-export interface Target {
-  url: string;
-  key: string;
-}
+// Marfa takes a newer version that changes its connector's code only through its private socket or after a recent sign-in, never from a key.
+export type Target = { url: string; key: string } | { socket: string };
 
 function refusal(stderr: string): {
   code?: string;
@@ -185,14 +183,15 @@ export async function install(
   target: Target,
   options: { version?: string; cwd?: string; address?: string } = {},
 ): Promise<{ outcome: string; version: string }> {
-  const env: Record<string, string> = {
-    MARFA_API_URL: target.url,
-    MARFA_API_KEY: target.key,
-  };
+  const env: Record<string, string> =
+    "socket" in target
+      ? {}
+      : { MARFA_API_URL: target.url, MARFA_API_KEY: target.key };
   if (options.address !== undefined) env["MARFA_PLUGINS_URL"] = options.address;
   const ran = await runMarfa(
     [
       "--json",
+      ...("socket" in target ? ["--socket", target.socket] : []),
       "plugins",
       "install",
       nameOrPath,
