@@ -6,9 +6,21 @@ export const reportedSandboxWarning =
 
 const managers = new Map<string, MarfaClient>();
 const managerKeys = new Map<string, string>();
+const hostMakers = new Map<string, (name: string) => Promise<MadeHost>>();
 const hosts = new Map<string, Promise<string>>();
 
-export function rememberManager(url: string, key: string): void {
+export interface MadeHost {
+  id: string;
+  link: string;
+  code: string;
+}
+
+export function rememberManager(
+  url: string,
+  key: string,
+  makeHost: (name: string) => Promise<MadeHost>,
+): void {
+  hostMakers.set(url, makeHost);
   managers.set(url, createClient({ baseUrl: url, credential: key }));
   managerKeys.set(url, key);
 }
@@ -26,6 +38,12 @@ function managerAt(url: string): MarfaClient {
   return manager;
 }
 
+export function makeHostAt(url: string, name: string): Promise<MadeHost> {
+  const makeHost = hostMakers.get(url);
+  if (makeHost === undefined) throw new Error(`nothing makes hosts at ${url}`);
+  return makeHost(name);
+}
+
 const uncredentialed: typeof fetch = (input, init) => {
   const request = new Request(input, init);
   request.headers.delete("authorization");
@@ -36,18 +54,14 @@ export function hostKeyAt(url: string): Promise<string> {
   let host = hosts.get(url);
   if (host === undefined) {
     host = (async () => {
-      const made = await managerAt(url).POST("/connector-hosts", {
-        body: { name: "proof host" },
-      });
-      if (made.data === undefined)
-        throw new Error(`the host was refused: ${JSON.stringify(made.error)}`);
+      const made = await makeHostAt(url, "proof host");
       const anonymous = createClient({
         baseUrl: url,
         credential: "none",
         fetch: uncredentialed,
       });
       const redeemed = await anonymous.POST("/connector-hosts/redeem", {
-        body: { code: made.data.code },
+        body: { code: made.code },
       });
       if (redeemed.data === undefined)
         throw new Error(

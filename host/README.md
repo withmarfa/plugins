@@ -15,10 +15,11 @@ images often lack the first: on Debian and Ubuntu, run
 and stops before it uses your link.
 
 A release carries the host. This installs the newest one and links the
-machine. Make a one-time link in your Marfa, then give it to the installer
-within 15 minutes:
+machine. Making the one-time link needs a sign-in from the last 15 minutes.
+Give the link to the installer within 15 minutes:
 
 ```sh
+marfa login --fresh-sign-in
 marfa hosts add "Studio Mac"
 curl -fsSL https://raw.githubusercontent.com/withmarfa/plugins/main/host/install.sh | sh -s -- '<link>'
 ```

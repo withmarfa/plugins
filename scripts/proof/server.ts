@@ -4,7 +4,7 @@ import { createClient, type paths } from "@withmarfa/client";
 export type Minted =
   paths["/keys"]["post"]["responses"]["201"]["content"]["application/json"];
 import { request } from "node:http";
-import { rememberManager } from "./host.js";
+import { type MadeHost, rememberManager } from "./host.js";
 import { rememberInstaller } from "./install.js";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
@@ -129,7 +129,7 @@ export class ProofServer {
       metadata_permissions: {},
       profile_permissions: {},
     });
-    rememberManager(url, management.key);
+    rememberManager(url, management.key, (name) => this.makeHost(name));
     const client = createClient({ baseUrl: url, credential: key.key });
     const current = await client.GET("/keys/current");
     if (current.data === undefined)
@@ -250,6 +250,21 @@ export class ProofServer {
 
   async updateKey(id: string, body: Record<string, unknown>): Promise<void> {
     await this.overSocket("PATCH", `/keys/${encodeURIComponent(id)}`, body);
+  }
+
+  // Marfa makes a host for a recent sign-in or this socket, never for a key.
+  private async makeHost(name: string): Promise<MadeHost> {
+    const made = (await this.overSocket("POST", "/connector-hosts", {
+      name,
+    })) as { host?: { id?: unknown }; link?: unknown; code?: unknown };
+    const id = made.host?.id;
+    if (
+      typeof id !== "string" ||
+      typeof made.link !== "string" ||
+      typeof made.code !== "string"
+    )
+      throw new Error("making a host returned no link");
+    return { id, link: made.link, code: made.code };
   }
 
   async armFault(name: string, arg: string): Promise<void> {
