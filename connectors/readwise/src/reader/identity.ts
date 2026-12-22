@@ -3,9 +3,11 @@ import { packIdentities, unpackIdentities } from "./checkpoint.js";
 import { claimLimit, claimsKey, pendingClaim, readClaims } from "./claims.js";
 import type { CheckpointState, Item, RunContext } from "@withmarfa/connector";
 import {
+  accountOf,
   identity,
   InvalidCursor,
   readerIdentity,
+  readerIdOf,
   readerExportPassage,
   mapSource,
   mapHighlight,
@@ -167,6 +169,24 @@ function unpackAliases(
   validateAliases(aliases, account);
   return aliases;
 }
+/** The Highlights ID the export last gave the Reader object a row is linked to. */
+export function exportIdOf(
+  row: Item,
+  state: { get(key: string): unknown },
+): number | undefined {
+  const stored = state.get("identities");
+  if (!record(stored)) return undefined;
+  const aliases =
+    unpackAliases(stored["aliases"], String(accountOf(row)))[
+      String(row.properties["canonical_key"])
+    ] ?? [];
+  const ids = new Set(aliases.map(({ readwiseId }) => readwiseId));
+  if (ids.size > 1)
+    for (const { readwiseId, active } of aliases)
+      if (active !== true) ids.delete(readwiseId);
+  const [id, another] = ids;
+  return id === undefined || another !== undefined ? undefined : Number(id);
+}
 export class ReaderIdentities {
   private readonly existing = new Map<string, Item[]>();
   private readonly pendingCreates: Item[] = [];
@@ -264,11 +284,12 @@ export class ReaderIdentities {
       })) {
         if (ofAnotherAccount(row, account)) continue;
         result.addPendingCreate(row);
-        const id = row.properties["reader_id"] ?? row.properties["external_id"];
+        const managed = readerIdOf(type, row.properties);
+        const id = managed ?? row.properties["external_id"];
         if (typeof id !== "string" || id === "") continue;
         if (
           type === "readwise.source" &&
-          row.properties["reader_managed"] !== true &&
+          managed === undefined &&
           row.properties["readwise_source"] !== "reader"
         )
           continue;
@@ -276,7 +297,7 @@ export class ReaderIdentities {
         const parentId = row.properties["readwise_source_id"];
         if (
           type === "readwise.highlight" &&
-          row.properties["reader_managed"] !== true &&
+          managed === undefined &&
           (typeof parentId !== "string" || !readerParents.has(parentId))
         )
           continue;

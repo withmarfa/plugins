@@ -21,7 +21,7 @@ import {
   type Vendor,
 } from "./outbound-vendor.js";
 import { ownSourceType, sentSource } from "./own-source.js";
-import { isReaderManaged, readerIdentity } from "./reader.js";
+import { readerIdentity, readerIdOf } from "./reader.js";
 import type { ReturnedState } from "./returned.js";
 import { linkSource } from "./source-outbound.js";
 import { written } from "./replaced.js";
@@ -90,6 +90,16 @@ const locationTypes = [
   "time_offset",
 ];
 
+/** The Reader document a source is, or nothing for a source of another kind. */
+function documentOf(source: Item): string {
+  return (
+    readerIdOf(source.type, source.properties) ??
+    (source.properties["readwise_source"] === "reader"
+      ? text(source, "external_id")
+      : "")
+  );
+}
+
 /** Where the highlight can be made, in the order to try: in Reader under its document, then in a source of Marfa's own. */
 function triesFor(change: Change, kept: string | undefined): Try[] {
   const { item } = change;
@@ -107,11 +117,7 @@ function triesFor(change: Change, kept: string | undefined): Try[] {
     value !== "" && value.length <= readwisePassageLimit;
   const tries: Try[] = [];
   const parent =
-    text(item, "reader_parent_id") ||
-    (source?.properties["readwise_source"] === "reader" ||
-    (source && isReaderManaged(source.type, source.properties))
-      ? text(source, "reader_id") || text(source, "external_id")
-      : "");
+    text(item, "reader_parent_id") || (source ? documentOf(source) : "");
   if (parent !== "" && (row["readwise_source"] ?? "reader") === "reader") {
     const passages = new Set([
       text(item, "reader_passage") || (kept ?? ""),

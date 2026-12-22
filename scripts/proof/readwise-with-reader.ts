@@ -11,6 +11,7 @@ import {
 } from "./connector.js";
 import { enrichmentPollMs, type ProofServer } from "./server.js";
 import { freshConnectorKey, type ConnectorKey } from "./host.js";
+import { installerKeyAt } from "./install.js";
 import { readwiseVendor } from "./readwise-vendor.js";
 
 // The sweep writes extracted text onto a file row some time after the connector wrote it, and its timing is not the proof's to fix, so the wait ends on what it leaves behind: every row of text or HTML has its `extracted_text`.
@@ -1082,6 +1083,117 @@ export async function proveReadwiseWithReader(
         assert.deepEqual(await snapshot(), retained);
         assert.equal(vendor.writes.length, writes);
         return "active row ID retained, historical row archived with its content, export passage and HTML retained, exact unchanged versions, zero provider writes";
+      },
+    );
+    // Last, since the mapping holds for every run after it.
+    await verify(
+      "reader fixture: with sources mapped onto core.media.article, three runs keep each document one item, and an edit in Marfa reaches Reader",
+      async () => {
+        const target = "core.media.article";
+        const owner = createClient({
+          baseUrl: url,
+          credential: installerKeyAt(url),
+        });
+        const saved = await owner.PUT("/plugins/{name}/connector/mapping", {
+          params: { path: { name: "readwise" } },
+          body: {
+            version: 0,
+            kinds: {
+              source: {
+                enabled: true,
+                target_type: target,
+                tier: "feed",
+                fields: Object.fromEntries(
+                  ["title", "author", "url"].map((field) => [
+                    field,
+                    { from: field },
+                  ]),
+                ),
+              },
+            },
+          },
+        });
+        assert.ok(saved.data, JSON.stringify(saved.error));
+        vendor.sources.length = 0;
+        vendor.documents.clear();
+        for (const index of [1, 2]) {
+          vendor.sources.push({
+            user_book_id: 200 + index,
+            source: "reader",
+            external_id: `mapped-${String(index)}`,
+            title: `Export title ${String(index)}`,
+            highlights: [
+              {
+                id: 210 + index,
+                external_id: `mapped-hi-${String(index)}`,
+                text: `Passage ${String(index)}`,
+              },
+            ],
+          });
+          vendor.documents.set(`mapped-${String(index)}`, {
+            id: `mapped-${String(index)}`,
+            category: "article",
+            title: `Reader title ${String(index)}`,
+            location: "new",
+            updated_at: stamp,
+          });
+          vendor.documents.set(`mapped-hi-${String(index)}`, {
+            id: `mapped-hi-${String(index)}`,
+            category: "highlight",
+            parent_id: `mapped-${String(index)}`,
+            content: `Passage ${String(index)}`,
+            updated_at: stamp,
+          });
+        }
+        const mappedKey = await key();
+        const runner = new ConnectorUnderProof(
+          "readwise",
+          url,
+          mappedKey.key,
+          options("mapped"),
+        );
+        const articles = async () =>
+          [...(await rowsOf(admin, target, "readwise")).values()].sort((a, b) =>
+            String(a.properties["canonical_key"]).localeCompare(
+              String(b.properties["canonical_key"]),
+            ),
+          );
+        await once(runner);
+        const first = await articles();
+        await once(runner);
+        await once(runner);
+        const third = await articles();
+        assert.deepEqual(
+          third.map(({ properties }) => properties["canonical_key"]),
+          [
+            "mapped:reader-document:mapped-1",
+            "mapped:reader-document:mapped-2",
+          ],
+        );
+        assert.deepEqual(
+          third.map(({ id }) => id),
+          first.map(({ id }) => id),
+        );
+        const [article] = third;
+        assert.ok(article);
+        await patch(article, { title: "Edited in Marfa" });
+        await patch(await row("mapped:highlight:211"), {
+          note: "Noted in Marfa",
+        });
+        await once(runner);
+        assert.equal(
+          vendor.documents.get("mapped-1")?.title,
+          "Edited in Marfa",
+        );
+        assert.equal(
+          vendor.documents.get("mapped-hi-1")?.notes,
+          "Noted in Marfa",
+        );
+        await once(runner);
+        const after = await articles();
+        assert.equal(after.length, 2);
+        assert.equal(after[0]?.properties["title"], "Edited in Marfa");
+        return "two documents, two articles over five runs; the title and a highlight's note edited in Marfa are in Reader";
       },
     );
     if (failures.length)

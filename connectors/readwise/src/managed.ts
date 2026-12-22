@@ -9,6 +9,7 @@ import {
   ofAnotherAccount,
   properties,
   readerIdentity,
+  readerIdOf,
   sourceType,
   highlightType,
   type Source,
@@ -70,8 +71,8 @@ export class SharedRows {
   private async listing(rows: readonly { row: Item }[]): Promise<void> {
     const wanted = new Set<string>();
     for (const { row } of rows) {
-      const id = row.properties["reader_id"];
-      if (typeof id === "string") wanted.add(id);
+      const id = readerIdOf(row.type, row.properties);
+      if (id !== undefined) wanted.add(id);
       const notes = row.properties["reader_notes"];
       if (notes !== null && typeof notes === "object" && !Array.isArray(notes))
         for (const id of Object.keys(notes)) wanted.add(id);
@@ -211,7 +212,8 @@ export class SharedRows {
       found.tombstones.length > 0 ||
       current?.id !== held.id ||
       current.source_id !== held.source_id ||
-      current.properties["reader_id"] !== held.properties["reader_id"] ||
+      current.properties["canonical_key"] !==
+        held.properties["canonical_key"] ||
       !isReaderManaged(type, current.properties, this.account)
     )
       throw new Error(
@@ -225,8 +227,8 @@ export class SharedRows {
     exportEntry?: Entry,
   ): Promise<Entry> {
     const current = await this.currentRow(type, held);
-    const id = current.properties["reader_id"];
-    if (typeof id !== "string")
+    const id = readerIdOf(type, current.properties);
+    if (id === undefined)
       throw new Error("Readwise managed row has no Reader ID");
     const document = await this.document(id);
     if (document === undefined)
@@ -253,7 +255,9 @@ export class SharedRows {
     if (exportEntry !== undefined) {
       delete properties["readwise_color"];
       const { original_values: refused, ...exported } = exportEntry.properties;
-      Object.assign(properties, exported);
+      Object.assign(properties, exported, {
+        canonical_key: current.properties["canonical_key"],
+      });
       // The export's refused values replace its earlier ones: a field it now refuses no longer holds the value it sent before.
       if (typeof refused === "object" && refused !== null) {
         for (const field of Object.keys(refused))
