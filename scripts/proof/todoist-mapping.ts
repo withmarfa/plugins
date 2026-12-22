@@ -7,6 +7,7 @@ import {
   hostMintedKey,
   lastRun,
   moved,
+  registration,
   rowsOf,
   type Item,
 } from "./connector.js";
@@ -73,6 +74,15 @@ export async function proveTodoistMapping(
       if (data === undefined)
         throw new Error(`the mapping was refused: ${JSON.stringify(error)}`);
       version = data.version;
+    };
+    const askRewrite = async (): Promise<number> => {
+      const { data, error } = await owner.POST(
+        "/plugins/{name}/connector/mapping/rewrite",
+        { params: { path: { name: "todoist" } }, body: { kinds: ["task"] } },
+      );
+      if (data?.number === undefined)
+        throw new Error(`the rewrite was refused: ${JSON.stringify(error)}`);
+      return data.number;
     };
     const rewrites = async (): Promise<number[]> => {
       const { data, error } = await manager.GET(
@@ -159,17 +169,7 @@ export async function proveTodoistMapping(
           throw new Error(`the type was refused: ${JSON.stringify(refused)}`);
         for (const type of ["proof.labelled", "todoist.task"]) {
           await save(inLabels(type));
-          const { error } = await owner.POST(
-            "/plugins/{name}/connector/mapping/rewrite",
-            {
-              params: { path: { name: "todoist" } },
-              body: { kinds: ["task"] },
-            },
-          );
-          if (error !== undefined)
-            throw new Error(
-              `the rewrite was refused: ${JSON.stringify(error)}`,
-            );
+          await askRewrite();
           await runOnce();
           await runOnce();
           assert.deepEqual(await rewrites(), []);
@@ -223,18 +223,60 @@ export async function proveTodoistMapping(
       },
     );
 
+    const problems = async (): Promise<Record<string, string>> =>
+      (await registration(manager, key.id)).problems;
+    await check(
+      "todoist-mapping: a description left out of the mapping and put back takes what Todoist holds, and sends Todoist nothing",
+      async () => {
+        const carrying = (...fields: string[]): Promise<void> =>
+          save({
+            enabled: true,
+            target_type: "todoist.task",
+            fields: Object.fromEntries(
+              ["todoist_id", ...fields].map((field) => [
+                field,
+                { from: field },
+              ]),
+            ),
+          });
+        const description = async (): Promise<unknown[]> => [
+          (await own()).get(`${account}:z`)?.properties["description"],
+          todoist.tasks.get("z")?.description,
+        ];
+        todoist.edit("z", { description: "A little water" });
+        await carrying("title", "description");
+        await runOnce();
+        assert.deepEqual(await description(), [
+          "A little water",
+          "A little water",
+        ]);
+        await carrying("title");
+        await runOnce();
+        todoist.edit("z", { description: "A lot of water" });
+        await runOnce();
+        await carrying("title", "description");
+        await runOnce();
+        assert.deepEqual(await description(), [
+          "A lot of water",
+          "A lot of water",
+        ]);
+        assert.deepEqual(await problems(), {});
+        const z = (await own()).get(`${account}:z`);
+        assert.ok(z);
+        await edit(marfa, z, { description: "No water" });
+        await runOnce();
+        assert.deepEqual(await description(), ["No water", "No water"]);
+        return "Todoist kept its description and the row took it; an edit made after that was sent";
+      },
+    );
+
     await installTypes(url, "tickets");
     await check(
       `todoist-mapping: mapped onto ${target}, a rewrite moves the rows it wrote before onto ${target}, keeping each item, and they keep syncing there`,
       async () => {
         const before = await own();
         await save(onTarget);
-        const { data, error } = await owner.POST(
-          "/plugins/{name}/connector/mapping/rewrite",
-          { params: { path: { name: "todoist" } }, body: { kinds: ["task"] } },
-        );
-        if (data?.number === undefined)
-          throw new Error(`the rewrite was refused: ${JSON.stringify(error)}`);
+        const number = await askRewrite();
         todoist.edit("z", { content: "Water the plants at noon" });
         await runOnce();
         const waiting = await rewrites();
@@ -243,7 +285,7 @@ export async function proveTodoistMapping(
         const onIt = await mapped();
         const z = onIt.get(`${account}:z`);
         if (
-          waiting.includes(data.number) ||
+          waiting.includes(number) ||
           left.size !== 0 ||
           onIt.size !== before.size ||
           z?.id !== before.get(`${account}:z`)?.id ||
@@ -252,12 +294,70 @@ export async function proveTodoistMapping(
           throw new Error(
             `rewrites waiting ${waiting.join() || "none"}; ${String(left.size)} left on todoist.task, ${String(onIt.size)} on ${target}; z holds ${JSON.stringify(z?.properties)}; ${summary}`,
           );
-        return `rewrite ${String(data.number)} finished; ${String(onIt.size)} items moved onto ${target}; z, the same item, reads "${z.properties["title"]}"; ${summary}`;
+        return `rewrite ${String(number)} finished; ${String(onIt.size)} items moved onto ${target}; z, the same item, reads "${z.properties["title"]}"; ${summary}`;
       },
     );
 
     await check(
-      `todoist-mapping: with a templated title and a status override, a new task lands on ${target} with the rendered title and the overridden word, and the run keeps its agreement`,
+      "todoist-mapping: a rewrite from one type to another keeps what the owner filled in where the new type takes it, and names what it left out",
+      async () => {
+        const { error: refused } = await marfa.POST("/types", {
+          body: {
+            id: "proof.brief",
+            label: "Brief",
+            description: "A type of the owner's that takes only short notes.",
+            fields: {
+              title: { type: "string" },
+              place: { type: "string" },
+              notes: { type: "string", max_length: 3 },
+              status: {
+                type: "status",
+                status_values: [
+                  { value: "not_started", group: "not_started" },
+                  { value: "completed", group: "completed" },
+                ],
+              },
+            },
+          },
+        });
+        if (refused !== undefined)
+          throw new Error(`the type was refused: ${JSON.stringify(refused)}`);
+        const z = (await mapped()).get(`${account}:z`);
+        assert.ok(z);
+        await edit(marfa, z, {
+          place: "Shed",
+          notes: "Ask first",
+          assignees: [{ name: "Sam" }],
+        });
+        const movedOnto = async (
+          type: string,
+          fields: Record<string, unknown>,
+        ): Promise<Record<string, unknown>> => {
+          await save({ ...onTarget, target_type: type, fields });
+          await askRewrite();
+          await runOnce();
+          assert.deepEqual(await rewrites(), []);
+          const row = (await rowsOf(marfa, type, "todoist")).get(
+            `${account}:z`,
+          );
+          assert.equal(row?.id, z.id, `z is not on ${type}`);
+          return row.properties;
+        };
+        const { title, status } = onTarget.fields;
+        assert.deepEqual(await movedOnto("proof.brief", { title, status }), {
+          title: z.properties["title"],
+          status: z.properties["status"],
+          place: "Shed",
+        });
+        const left = (await problems())[`rewrite-left:${z.id}`] ?? "";
+        assert.match(left, /left out (assignees, notes|notes, assignees) as/);
+        await movedOnto(target, onTarget.fields);
+        return `on proof.brief z kept its place, and ${left}`;
+      },
+    );
+
+    await check(
+      `todoist-mapping: with a templated title and a status override, a new task lands on ${target} with the rendered title and the overridden word, the run keeps its agreement, and no title is put back`,
       async () => {
         await save({
           ...onTarget,
@@ -268,7 +368,9 @@ export async function proveTodoistMapping(
           },
         });
         todoist.put(todoist.task("b", { content: "Call the plumber" }));
+        todoist.edit("z", { priority: 4 });
         const { code, output } = await runner.once();
+        assert.deepEqual(await problems(), {});
         const landed = (await mapped()).get(`${account}:b`);
         if (
           landed?.properties["title"] !== "Call the plumber (from Todoist)" ||

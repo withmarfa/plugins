@@ -78,7 +78,6 @@ async function editInMarfa(
   await ran(harness, held);
 }
 
-// Each scenario runs in `beforeAll`, whose failure an `it.fails` cannot hide.
 describe.each([
   {
     name: "a field left out of the mapping and put back",
@@ -124,17 +123,14 @@ describe.each([
     await carried.harness.close();
   });
 
-  it.fails(
-    "takes the vendor's value, sends the vendor nothing and raises no conflict",
-    () => {
-      const { harness, held, row } = carried;
-      expect({
-        note: harness.server.byId(row.id).properties["note"],
-        sent: held.changes.map(({ changed }) => [...changed]),
-        raised: harness.problems(),
-      }).toEqual({ note: "changed at the vendor", sent: [], raised: {} });
-    },
-  );
+  it("takes the vendor's value, sends the vendor nothing and raises no conflict", () => {
+    const { harness, held, row } = carried;
+    expect({
+      note: harness.server.byId(row.id).properties["note"],
+      sent: held.changes.map(({ changed }) => [...changed]),
+      raised: harness.problems(),
+    }).toEqual({ note: "changed at the vendor", sent: [], raised: {} });
+  });
 });
 
 it("still sends a change made in Marfa to a field that every mapping carried", async () => {
