@@ -22,7 +22,6 @@ import {
   listingOnce,
   provenIn,
   rowsIn,
-  type Home,
   type HomesOf,
   type Placing,
 } from "./placed.js";
