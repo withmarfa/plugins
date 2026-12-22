@@ -732,9 +732,14 @@ export class ScriptedServer {
   }
 
   install(connector: {
-    readonly types: readonly { readonly type: object }[];
+    readonly types: readonly {
+      readonly name?: string | undefined;
+      readonly type: { readonly id: string };
+    }[];
     readonly connections?: readonly { readonly id: string }[] | undefined;
   }): void {
+    for (const { name, type } of connector.types)
+      if (name !== undefined) this.kindTypes[name] = type.id;
     this.handed = true;
     if (!this.installs) return;
     for (const { type } of connector.types) {
@@ -764,6 +769,10 @@ export class ScriptedServer {
             ) as Record<string, unknown>,
         );
     };
+    const { connector } = JSON.parse(
+      readFileSync(join(folder, "plugin.json"), "utf8"),
+    ) as { connector: { kinds: { name: string; type: string }[] } };
+    for (const { name, type } of connector.kinds) this.kindTypes[name] = type;
     for (const type of read("types")) this.installType(type);
     for (const connection of read("edge-types")) {
       this.installConnection(connection);
@@ -2919,7 +2928,7 @@ export class ScriptedServer {
   /** As the server reads an edge type's constraint: `*`, a type, or
    *  `role:<name>` (held by a type or its parents). `core.collection`, the
    *  instance's container, is not registered by test types. */
-  private admits(constraints: unknown, type: string): boolean {
+  admits(constraints: unknown, type: string): boolean {
     if (!Array.isArray(constraints) || constraints.length === 0) return true;
     if (constraints.includes("*") || constraints.includes(type)) return true;
     const seen = new Set<string>();

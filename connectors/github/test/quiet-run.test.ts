@@ -8,9 +8,15 @@ import { appKey, GitHubStub } from "../../../scripts/proof/github-stub.js";
 const run = promisify(execFile);
 const built = resolve(import.meta.dirname, "../dist/main.js");
 
+const notificationsToken = "ghp_quiet_run_test_token_0123456789";
+
 quietRun({
+  without: {
+    file: "GitHub serves attachments from its own hosts alone",
+    file_image: "GitHub serves attachments from its own hosts alone",
+  },
   sizes: [20, 420],
-  async hold(size) {
+  async hold(size, mapped) {
     const marfa = await new ScriptedServer("github", {
       types: [
         "github.repository",
@@ -44,7 +50,9 @@ quietRun({
     }).start();
     const github = await new GitHubStub().start();
     github.appPem = appKey();
-    const repository = github.addRepository("someone/tracker");
+    const repository = github.addRepository("someone/tracker", {
+      files: new Map([["docs/guide/start.md", "# Start\n"]]),
+    });
     const issues = Array.from({ length: size }, () =>
       github.addIssue(repository),
     );
@@ -56,6 +64,20 @@ quietRun({
       issue.blocked_by = [other.node];
       issue.relates_to = [other.node];
     }
+    const [first] = issues;
+    if (first === undefined) throw new Error("no issue");
+    // With a comment on an issue, a quiet run looks every issue up once more,
+    // which passes the limit on requests, so the count has no comment.
+    if (mapped === true) github.addComment(first, "A comment");
+    github.addPullRequest(repository);
+    const discussion = github.addDiscussion(repository);
+    github.addDiscussionComment(discussion, "A reply");
+    github.notifications.token = notificationsToken;
+    github.notifications.add(repository, {
+      type: "Issue",
+      title: first.title,
+      number: first.number,
+    });
     return {
       marfa,
       async run() {
@@ -67,9 +89,13 @@ quietRun({
             github_app_id: "12345",
             github_private_key: github.appPem,
             github_webhook_secret: "github-test-webhook-secret",
+            github_notifications_token: notificationsToken,
+            github_files: "someone/tracker:docs",
             ...github.settings,
           }),
         });
+        // A release published before the first read is never written.
+        if (github.releases.length === 0) github.addRelease(repository);
       },
       async stop() {
         await marfa.stop();

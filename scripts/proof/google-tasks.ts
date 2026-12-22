@@ -27,6 +27,7 @@ import {
   type StubTask,
 } from "./google-tasks-stub.js";
 import { managerKeyAt, setSettings } from "./host.js";
+import { installerKeyAt } from "./install.js";
 import type { ProofServer } from "./server.js";
 
 const plugin = "google-tasks";
@@ -39,6 +40,104 @@ const source = resolve(
 
 const pause = (ms: number): Promise<void> =>
   new Promise((done) => setTimeout(done, ms));
+
+// Turns the list kind onto another type, so it runs last.
+async function proveListsOnACollection({
+  marfa,
+  url,
+  google,
+  settled,
+  problems,
+}: {
+  marfa: MarfaClient;
+  url: string;
+  google: GoogleTasksStub;
+  settled: () => Promise<void>;
+  problems: () => Promise<string>;
+}): Promise<void> {
+  const collection = "core.collection";
+  await check(
+    `google-tasks: with lists mapped onto ${collection}, tasks keep their list on both sides`,
+    async () => {
+      const installer = createClient({
+        baseUrl: url,
+        credential: installerKeyAt(url),
+      });
+      const path = { name: plugin };
+      const held = await installer.GET("/plugins/{name}/connector/mapping", {
+        params: { path },
+      });
+      assert.ok(held.data, JSON.stringify(held.error));
+      const saved = await installer.PUT("/plugins/{name}/connector/mapping", {
+        params: { path },
+        body: {
+          version: held.data.version,
+          kinds: {
+            list: {
+              enabled: true,
+              target_type: collection,
+              tier: "feed",
+              fields: { title: { from: "title" } },
+            },
+          },
+        },
+      });
+      assert.ok(saved.data, JSON.stringify(saved.error));
+
+      google.addList("Errands");
+      const second = google.addList("Other");
+      const parcel = google.add("Post the parcel", { list: second.id });
+      await settled();
+
+      const rows = async (type: string): Promise<Item[]> => {
+        const { data, error } = await marfa.GET("/items", {
+          params: { query: { type, limit: 200 } },
+        });
+        assert.ok(data, JSON.stringify(error));
+        return data.data.map((row) => ("item" in row ? row.item : row));
+      };
+      const list = (await rows(collection)).find(
+        (row) => row.properties["list_id"] === second.id,
+      );
+      assert.equal(list?.type, collection);
+      const listsOf = async (id: string): Promise<string[]> => {
+        const { data, error } = await marfa.GET("/items/{id}/edges", {
+          params: { path: { id }, query: { edge_type: "in-collection" } },
+        });
+        assert.ok(data, JSON.stringify(error));
+        return data.data.map((edge) => edge.to_id);
+      };
+      const synced = (await rows(taskType)).find(
+        (row) => row.properties["task_id"] === parcel.id,
+      );
+      assert.ok(synced);
+      assert.deepEqual(await listsOf(synced.id), [list.id]);
+
+      const made = await create(marfa, taskType, {
+        title: "Made in the second list",
+        status: "not_started",
+      });
+      const { error, response } = await marfa.POST("/edges", {
+        body: {
+          from_id: made.id,
+          to_id: list.id,
+          edge_type: "in-collection",
+        },
+      });
+      assert.ok(response.ok, JSON.stringify(error));
+      await settled();
+      assert.deepEqual(
+        [...google.tasks.values()]
+          .filter((task) => task.title === "Made in the second list")
+          .map((task) => task.list),
+        [second.id],
+      );
+      assert.deepEqual(await listsOf(made.id), [list.id]);
+      assert.equal(await problems(), "");
+      return "a task read from a list and one made in Marfa are both in it, with no condition";
+    },
+  );
+}
 
 export async function proveGoogleTasks(
   marfa: MarfaClient,
@@ -526,6 +625,7 @@ export async function proveGoogleTasks(
         return `it waited two runs as ${value}, then went with its 2 tasks, whose rows are archived`;
       },
     );
+    await proveListsOnACollection({ marfa, url, google, settled, problems });
   } finally {
     await google.stop();
     await rm(directory, { recursive: true, force: true });

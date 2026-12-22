@@ -515,6 +515,61 @@ export async function provePodcasts(
         return "attached to the episode and derived from it and its audio; active once the audio was purged, in the bin with its episode, back with it, and still attached after a run";
       },
     );
+
+    await check(
+      "podcasts: an episode mapped onto a note, which has no field for a file, arrives as one",
+      async () => {
+        const owner = createClient({
+          baseUrl: url,
+          credential: installerKeyAt(url),
+        });
+        const path = { name: "podcasts" };
+        const { data: mapping, error } = await owner.GET(
+          "/plugins/{name}/connector/mapping",
+          { params: { path } },
+        );
+        if (mapping === undefined)
+          throw new Error(`the mapping was refused: ${JSON.stringify(error)}`);
+        const { error: refused } = await owner.PUT(
+          "/plugins/{name}/connector/mapping",
+          {
+            params: { path },
+            body: {
+              version: mapping.version,
+              kinds: {
+                ...mapping.kinds,
+                episode: {
+                  enabled: true,
+                  target_type: "core.note",
+                },
+              },
+            },
+          },
+        );
+        if (refused !== undefined)
+          throw new Error(
+            `the mapping was refused: ${JSON.stringify(refused)}`,
+          );
+        const noted = "/noted.xml";
+        serve(noted, "The Notes", [
+          { guid: "noted", title: "Noted", date: "2026-12-01T09:00:00Z" },
+        ]);
+        await ran([noted]);
+        const notes = [
+          ...(await rowsOf(marfa, "core.note", key.source)).values(),
+        ];
+        const [only] = notes;
+        if (
+          notes.length !== 1 ||
+          only?.properties["title"] !== "Noted" ||
+          Object.hasOwn(only.properties, "mime_type")
+        )
+          throw new Error(
+            `${String(notes.length)} notes: ${JSON.stringify(only?.properties)}`,
+          );
+        return "the episode arrived as one note, with its title and without mime_type";
+      },
+    );
   } finally {
     await feeds.stop();
   }

@@ -735,6 +735,7 @@ describe("a preview of a kind's mapping", () => {
     tables: new Set(),
     link: "vendor_id",
     above: [],
+    roles: new Set(),
     status: {
       field: "status",
       words: [
@@ -751,6 +752,7 @@ describe("a preview of a kind's mapping", () => {
     tables: new Set(),
     link: undefined,
     above: [],
+    roles: new Set(),
     status: {
       field: "status",
       words: targetType.fields.status.status_values.map(({ value, group }) => ({

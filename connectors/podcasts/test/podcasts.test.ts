@@ -70,12 +70,57 @@ describe("the connector, run as a process", () => {
     feeds.served[path] = { body: feedOf(show, episodes), ...more };
   };
 
+  it("writes episodes onto a type with no field for a file, with the fields both have", async () => {
+    marfa.types.set("core.note", {
+      id: "core.note",
+      fields: { title: { type: "string" }, body: { type: "string" } },
+    });
+    marfa.mapping.version = 1;
+    marfa.mapping.kinds["episode"] = {
+      enabled: true,
+      target_type: "core.note",
+      tier: "feed",
+    };
+    serve("/show.xml", episodesOf(3));
+    const { code, output } = await once();
+    expect(code, output).toBe(0);
+    const notes = marfa.rows.filter(({ type }) => type === "core.note");
+    expect(notes.map(({ properties }) => properties["title"]).sort()).toEqual([
+      "Episode 1",
+      "Episode 2",
+      "Episode 3",
+    ]);
+    for (const { properties } of notes)
+      expect(properties).not.toHaveProperty("mime_type");
+    expect(marfa.problems.get("podcasts") ?? {}).toEqual({});
+  });
+
   // Titled apart, since episodes of one title and date are the same show's.
   const otherShow = (count: number) =>
     episodesOf(count, "other").map((episode) => ({
       ...episode,
       title: episode.title.replace("Episode", "Other"),
     }));
+
+  it("keeps episodes in shows mapped onto a series, run after run", async () => {
+    marfa.mapping.version = 1;
+    marfa.mapping.kinds["show"] = {
+      enabled: true,
+      target_type: "core.media.series",
+      tier: "feed",
+    };
+    serve("/show.xml", episodesOf(3));
+    for (let runs = 0; runs < 3; runs += 1) {
+      const ran = await once();
+      expect(ran.code, ran.output).toBe(0);
+    }
+    const shows = marfa.rows.filter((row) => row.type === "core.media.series");
+    expect(shows).toHaveLength(1);
+    expect(
+      episodeRows().map((row) => marfa.targetsOf(row.id, "in-collection")),
+    ).toEqual(Array(3).fill([shows[0]?.id]));
+    expect(marfa.problems.get(marfa.keySource) ?? {}).toEqual({});
+  });
 
   it("writes the show and its newest 10 episodes, each in the show's collection", async () => {
     serve("/show.xml", episodesOf(25), {

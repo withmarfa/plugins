@@ -1,6 +1,5 @@
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import {
   createServer as createHttp,
   request as httpRequest,
@@ -9,11 +8,9 @@ import {
 import {
   createServer as createHttps,
   request as httpsRequest,
-  type ServerOptions,
 } from "node:https";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { promisify } from "node:util";
 import {
   afterAll,
@@ -43,6 +40,7 @@ import {
   titleOf,
 } from "../src/pictures.js";
 import { privateHosts } from "../src/feeds.js";
+import { certificate, removeCertificate, tls } from "./tls.js";
 
 const run = promisify(execFile);
 const built = resolve(import.meta.dirname, "../dist/main.js");
@@ -67,36 +65,6 @@ function png(seed: number, padding = 0): Buffer {
 
 const sha = (text: string | Buffer): string =>
   createHash("sha256").update(text).digest("hex");
-
-const directory = mkdtempSync(join(tmpdir(), "rss-pictures-"));
-execFileSync(
-  "openssl",
-  [
-    "req",
-    "-x509",
-    "-newkey",
-    "ec",
-    "-pkeyopt",
-    "ec_paramgen_curve:prime256v1",
-    "-nodes",
-    "-keyout",
-    join(directory, "key.pem"),
-    "-out",
-    join(directory, "cert.pem"),
-    "-days",
-    "2",
-    "-subj",
-    "/CN=localhost",
-    "-addext",
-    "subjectAltName=DNS:localhost",
-  ],
-  { stdio: "ignore" },
-);
-const tls: ServerOptions = {
-  key: readFileSync(join(directory, "key.pem")),
-  cert: readFileSync(join(directory, "cert.pem")),
-};
-const certificate = join(directory, "cert.pem");
 
 type Answer =
   | { body: Buffer; type?: string }
@@ -134,7 +102,7 @@ beforeAll(async () => {
 afterAll(async () => {
   pictureServer.closeAllConnections();
   await new Promise((done) => pictureServer.close(done));
-  rmSync(directory, { recursive: true });
+  removeCertificate();
 });
 
 interface Item {
