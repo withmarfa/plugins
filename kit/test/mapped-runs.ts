@@ -19,6 +19,13 @@ const plainType = {
 
 type NamedKind = Kind & { readonly name: string };
 
+interface Mapped {
+  readonly kind: string;
+  // The kind's own type.
+  readonly type: string;
+  readonly target: string;
+}
+
 interface Outcome {
   readonly faults: readonly string[];
   readonly rows: ReadonlyMap<string, number>;
@@ -58,7 +65,7 @@ async function failureOf(held: Held): Promise<string | undefined> {
 function dropsRightly(
   marfa: ScriptedServer,
   key: string,
-  mapped: { kind: string; target: string },
+  mapped: Mapped,
 ): boolean {
   const [door, kind, connection] = key.split(":");
   if (door !== "mapping-connection" || connection === undefined) return false;
@@ -66,8 +73,11 @@ function dropsRightly(
   const type = marfa.edgeTypes.get(edge);
   const ends = [type?.["from_type_constraints"], type?.["to_type_constraints"]];
   if (inbound) ends.reverse();
-  const [near, far] = ends.map((end) => marfa.admits(end, mapped.target));
-  return far === false || (kind === mapped.kind && near === false);
+  const [near, far] = ends;
+  return (
+    (!marfa.admits(far, mapped.target) && marfa.admits(far, mapped.type)) ||
+    (kind === mapped.kind && !marfa.admits(near, mapped.target))
+  );
 }
 
 export function mappedRuns(setup: QuietRun): void {
@@ -86,10 +96,7 @@ export function mappedRuns(setup: QuietRun): void {
       coreTypes = await readCoreTypes();
     }, 60_000);
 
-    async function outcome(mapped?: {
-      kind: string;
-      target: string;
-    }): Promise<Outcome> {
+    async function outcome(mapped?: Mapped): Promise<Outcome> {
       const held = await setup.hold(setup.sizes[0], true);
       const { marfa } = held;
       try {
@@ -153,15 +160,27 @@ export function mappedRuns(setup: QuietRun): void {
       target: string,
     ): Promise<readonly string[]> {
       const name = kind.name;
-      const { faults, rows } = await outcome({ kind: name, target });
+      const { faults, rows } = await outcome({
+        kind: name,
+        type: kind.type.id,
+        target,
+      });
+      const unmappedRows = (await unmappedOutcome()).rows;
       const arrived = rows.get(target) ?? 0;
       const lacksFile =
         kind.fields.includes("blob_ref") && target === plainType.id;
       const stopped = (fault: string): boolean =>
         lacksFile && fault.startsWith(`mapping-target:${name}: `);
-      const expected = lacksFile
-        ? 0
-        : ((await unmappedOutcome()).rows.get(kind.type.id) ?? 0);
+      const expected = lacksFile ? 0 : (unmappedRows.get(kind.type.id) ?? 0);
+      const others = [...new Set([...unmappedRows.keys(), ...rows.keys()])]
+        .filter((type) => type !== kind.type.id && type !== target)
+        .flatMap((type) => {
+          const now = rows.get(type) ?? 0;
+          const before = unmappedRows.get(type) ?? 0;
+          return now === before
+            ? []
+            : [`${type}: ${String(now)} of ${String(before)} rows`];
+        });
       return [
         ...faults.filter((fault) => !stopped(fault)),
         ...(lacksFile && !faults.some(stopped)
@@ -170,6 +189,7 @@ export function mappedRuns(setup: QuietRun): void {
         ...(arrived === expected
           ? []
           : [`${String(arrived)} of ${String(expected)} rows arrived`]),
+        ...others,
       ];
     }
 

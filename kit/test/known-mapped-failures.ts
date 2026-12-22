@@ -7,9 +7,6 @@ export interface KnownFailure {
   readonly seen: readonly string[];
 }
 
-const dropped = (from: string): string =>
-  `mapping-connection:${from}:in-collection: `;
-
 const undeclared = (type: string, connection: string): string =>
   `failed: ${type} declares no connection ${connection}`;
 
@@ -27,58 +24,74 @@ function onEither(
   }));
 }
 
+// The rows that a failed GitHub run never gets to.
+const laterGithubRows = [
+  "github.directory: 0 of 2 rows",
+  "github.repository_file: 0 of 1 rows",
+  "github.release: 0 of 1 rows",
+];
+
 // A fix takes the failures it ends out of this list, which the tests insist on.
 export const knownFailures: readonly KnownFailure[] = [
-  // A container that lands on another container loses what is in it.
-  ...(
-    [
-      ["apple-music", "album", "song"],
-      ["apple-music", "playlist", "song"],
-      ["apple-notes", "folder", "note"],
-      ["apple-reminders", "list", "reminder"],
-      ["apple-voice-memos", "folder", "recording"],
-      ["github", "directory", "repository_file"],
-      ["google-contacts", "group", "person"],
-      ["google-tasks", "list", "task"],
-      ["raindrop", "collection", "bookmark"],
-    ] as const
-  ).map(([connector, kind, item]) => ({
-    connector,
-    kind,
-    target: "parent" as const,
-    seen: [dropped(item)],
-  })),
-  ...[{}, { setup: "Books on" }, { setup: "Reader on" }].map((setup) => ({
-    connector: "readwise",
-    ...setup,
-    kind: "list",
-    target: "parent" as const,
-    seen: [dropped("book")],
-  })),
-  ...(
-    [
-      ["podcasts", "show", "episode", "podcast.episode", "0 of 1"],
-      ["youtube", "channel", "video", "youtube.video", "0 of 1"],
-      ["youtube", "playlist", "video", "youtube.video", "0 of 2"],
-    ] as const
-  ).flatMap(([connector, kind, item, type, arrived]) => {
-    const seen = [undeclared(type, "in-collection"), `${arrived} rows arrived`];
-    return [
-      { connector, kind, target: "plain" as const, seen },
-      {
-        connector,
-        kind,
-        target: "parent" as const,
-        seen: [...seen, dropped(item)],
-      },
-    ];
+  // A container that lands on a type with no contents fails the run.
+  {
+    connector: "podcasts",
+    kind: "show",
+    target: "plain",
+    seen: [
+      undeclared("podcast.episode", "in-collection"),
+      "0 of 1 rows arrived",
+      "podcast.episode: 0 of 21 rows",
+      "podcast.transcript: 0 of 1 rows",
+      "podcast.audio: 0 of 1 rows",
+    ],
+  },
+  {
+    connector: "youtube",
+    kind: "channel",
+    target: "plain",
+    seen: [
+      undeclared("youtube.video", "in-collection"),
+      "0 of 1 rows arrived",
+      "youtube.playlist: 0 of 2 rows",
+      "youtube.video: 0 of 20 rows",
+    ],
+  },
+  {
+    connector: "youtube",
+    kind: "playlist",
+    target: "plain",
+    seen: [
+      undeclared("youtube.video", "in-collection"),
+      "0 of 2 rows arrived",
+      "youtube.channel: 0 of 1 rows",
+      "youtube.video: 0 of 20 rows",
+    ],
+  },
+
+  // What the connector saves beside a row, from what it reads back off that
+  // row, is lost where the target holds no such field.
+  ...onEither({
+    connector: "podcasts",
+    kind: "episode",
+    seen: ["podcast.transcript: 0 of 1 rows", "podcast.audio: 0 of 1 rows"],
+  }),
+  ...onEither({
+    connector: "rss",
+    kind: "entry",
+    seen: ["rss.picture: 0 of 1 rows"],
   }),
 
   // The run asks for a connection that the mapping dropped.
   ...onEither({
     connector: "github",
     kind: "repository",
-    seen: [undeclared("github.issue", "github.in-repository")],
+    seen: [
+      undeclared("github.issue", "github.in-repository"),
+      "github.comment: 1 of 2 rows",
+      "github.discussion: 0 of 1 rows",
+      ...laterGithubRows,
+    ],
   }),
   ...onEither({
     connector: "github",
@@ -86,6 +99,10 @@ export const knownFailures: readonly KnownFailure[] = [
     seen: [
       undeclared("github.issue", "github.relates-to"),
       "0 of 20 rows arrived",
+      "github.pull_request: 0 of 1 rows",
+      "github.comment: 0 of 2 rows",
+      "github.discussion: 0 of 1 rows",
+      ...laterGithubRows,
     ],
   }),
   ...onEither({
@@ -94,6 +111,8 @@ export const knownFailures: readonly KnownFailure[] = [
     seen: [
       undeclared("github.comment", "github.in-repository"),
       "1 of 2 rows arrived",
+      "github.discussion: 0 of 1 rows",
+      ...laterGithubRows,
     ],
   }),
   ...onEither({
@@ -102,6 +121,8 @@ export const knownFailures: readonly KnownFailure[] = [
     seen: [
       undeclared("github.discussion", "github.in-repository"),
       "0 of 1 rows arrived",
+      "github.comment: 1 of 2 rows",
+      ...laterGithubRows,
     ],
   }),
 
@@ -115,6 +136,7 @@ export const knownFailures: readonly KnownFailure[] = [
       "held-key:primary:source:1: ",
       "readwise:reader-adoption:reader-only: ",
       ...keepsNoContent,
+      "readwise.file: 1 of 2 rows",
     ],
   }),
   {
