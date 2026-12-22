@@ -552,6 +552,99 @@ describe("a row Todoist has not been told about", () => {
   });
 });
 
+describe("a mapping that leaves fields out", () => {
+  function mapOnto(
+    fields?: (typeof marfa.mapping.kinds)[string]["fields"],
+  ): void {
+    marfa.kindTypes = { task: "todoist.task" };
+    marfa.types.set("core.note", {
+      id: "core.note",
+      fields: {
+        title: { type: "string" },
+        body: { type: "string" },
+        when: { type: "datetime" },
+      },
+    });
+    marfa.mapping.version = 1;
+    marfa.mapping.kinds["task"] = {
+      enabled: true,
+      target_type: "core.note",
+      tier: "feed",
+      ...(fields !== undefined && { fields }),
+    };
+    marfa.saveMapping();
+  }
+
+  const note = (): Row => {
+    const found = marfa.rows.find(({ type }) => type === "core.note");
+    if (found === undefined) throw new Error("no row");
+    return found;
+  };
+
+  const updates = (): unknown[] =>
+    todoist.commands("item_update").map(({ args }) => args);
+
+  it("leaves what it doesn't carry alone when the title is edited", async () => {
+    mapOnto();
+    todoist.put(
+      todoist.task("1", {
+        content: "One",
+        description: "Notes one",
+        priority: 4,
+        due: { date: "2026-12-30" },
+      }),
+    );
+    await landed();
+    marfa.edit(note().id, { title: "One in Marfa" });
+    await landed();
+    expect(updates()).toEqual([{ id: "1", content: "One in Marfa" }]);
+  });
+
+  it("never sends a field it fills from a template", async () => {
+    mapOnto({
+      title: { from: "title" },
+      body: { template: "{{ title }} in Todoist" },
+    });
+    todoist.put(todoist.task("1", { description: "Notes one" }));
+    await landed();
+    marfa.edit(note().id, { title: "One in Marfa", body: "Mine" });
+    await landed();
+    expect(updates()).toEqual([{ id: "1", content: "One in Marfa" }]);
+  });
+
+  it("sends a date moved with the time and the recurrence only Todoist holds, and does not end the recurrence with a date cleared", async () => {
+    mapOnto({ title: { from: "title" }, when: { from: "due_at" } });
+    todoist.put(
+      todoist.task("1", {
+        due: {
+          date: "2026-10-05T09:00:00Z",
+          timezone: "Europe/Paris",
+          string: "every day at 11am",
+          lang: "en",
+          is_recurring: true,
+        },
+      }),
+    );
+    await landed();
+    marfa.edit(note().id, { when: "2026-10-07T09:00:00.000Z" });
+    await landed();
+    expect(updates()).toEqual([
+      {
+        id: "1",
+        due: {
+          date: "2026-10-07T09:00:00Z",
+          timezone: "Europe/Paris",
+          string: "every day at 11am",
+          lang: "en",
+        },
+      },
+    ]);
+    marfa.edit(note().id, { when: null });
+    await landed();
+    expect(updates()).toHaveLength(1);
+  });
+});
+
 describe("a row Todoist knows", () => {
   it("sends only the fields that changed, a cleared description as empty and a lost due date as null", async () => {
     const row = await synced("a");

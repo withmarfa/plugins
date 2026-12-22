@@ -140,7 +140,12 @@ export function bodyFor(
     if (notes !== (held?.notes ?? ""))
       body["notes"] = notes === "" ? null : notes;
   }
-  if (dateFields.some((field) => fields.has(field))) {
+  // A date the row leaves out, and nobody cleared, stands when its precision or timezone changes.
+  if (
+    fields.has("due_at") ||
+    (typeof row["due_at"] === "string" &&
+      dateFields.some((field) => fields.has(field)))
+  ) {
     const day = ownDay(datedOf(row));
     if (day !== held?.due)
       body["due"] = day === undefined ? null : `${day}T00:00:00.000Z`;
@@ -151,12 +156,11 @@ export function bodyFor(
     if (day !== (held?.deadline ?? "")) body["deadline"] = deadlineFor(day);
   }
   if (fields.has("status") || fields.has("completed_at")) {
-    const done = isDone(row);
-    const at = row["completed_at"];
+    const done =
+      fields.has("status") || held === undefined ? isDone(row) : held.done;
+    const at = fields.has("completed_at") ? row["completed_at"] : undefined;
     const restated =
-      fields.has("completed_at") &&
-      typeof at === "string" &&
-      !sameInstant(at, held?.completed);
+      typeof at === "string" && !sameInstant(at, held?.completed);
     if (done && (held?.done !== true || restated)) {
       body["status"] = "completed";
       if (typeof at === "string") body["completed"] = at;

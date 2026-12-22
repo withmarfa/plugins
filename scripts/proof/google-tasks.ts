@@ -12,6 +12,7 @@ import {
   hostMintedKey,
   registration,
   restore,
+  rowsOf,
   trash,
   type Item,
 } from "./connector.js";
@@ -626,8 +627,67 @@ export async function proveGoogleTasks(
       },
     );
     await proveListsOnACollection({ marfa, url, google, settled, problems });
+    await proveCompletionAlone(marfa, url, google, run);
   } finally {
     await google.stop();
     await rm(directory, { recursive: true, force: true });
   }
+}
+
+async function proveCompletionAlone(
+  marfa: MarfaClient,
+  url: string,
+  google: GoogleTasksStub,
+  run: () => Promise<void>,
+): Promise<void> {
+  await check(
+    "google-tasks: a completion time edited under a mapping that leaves the status out keeps the task completed",
+    async () => {
+      const owner = createClient({
+        baseUrl: url,
+        credential: installerKeyAt(url),
+      });
+      const path = { params: { path: { name: plugin } } };
+      const mapping = await owner.GET(
+        "/plugins/{name}/connector/mapping",
+        path,
+      );
+      assert.ok(mapping.data, JSON.stringify(mapping.error));
+      const saved = await owner.PUT("/plugins/{name}/connector/mapping", {
+        ...path,
+        body: {
+          version: mapping.data.version,
+          kinds: {
+            task: {
+              enabled: true,
+              target_type: "core.task",
+              tier: "feed",
+              fields: {
+                title: { from: "title" },
+                completed_at: { from: "completed_at" },
+              },
+            },
+          },
+        },
+      });
+      assert.ok(saved.data, JSON.stringify(saved.error));
+      const task = google.add("Post the letter");
+      google.tick(task);
+      await run();
+      const row = [...(await rowsOf(marfa, "core.task", plugin))].find(
+        ([source_id]) => source_id.endsWith(`:${task.id}`),
+      )?.[1];
+      assert.ok(row, "the task's row on core.task");
+      await edit(marfa, row, {
+        completed_at: "2026-09-20T10:00:00.000Z",
+      });
+      await run();
+      assert.equal(task.status, "completed");
+      assert.equal(
+        Date.parse(String(task.completed)),
+        Date.UTC(2026, 8, 20, 10),
+      );
+      return `Google holds it completed at ${String(task.completed)}`;
+    },
+  );
 }

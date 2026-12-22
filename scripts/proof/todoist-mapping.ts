@@ -2,6 +2,7 @@ import { createClient, type MarfaClient } from "@withmarfa/client";
 import { check } from "./check.js";
 import {
   ConnectorUnderProof,
+  edit,
   hostMintedKey,
   lastRun,
   moved,
@@ -188,6 +189,45 @@ export async function proveTodoistMapping(
             `the run exited ${String(code)}; b holds ${JSON.stringify(landed?.properties)}: ${output}`,
           );
         return `b on ${target} reads "${landed.properties["title"]}" at ${landed.properties["status"]}; the run exited 0`;
+      },
+    );
+
+    await check(
+      "todoist-mapping: mapped onto core.note, an edit of the title leaves the description, the priority and the due date in Todoist",
+      async () => {
+        await save({
+          enabled: true,
+          target_type: "core.note",
+          tier: "library",
+          fields: { title: { from: "title" } },
+        });
+        todoist.put(
+          todoist.task("c", {
+            content: "Book the train",
+            description: "A window seat",
+            priority: 4,
+            due: { date: "2031-03-14" },
+          }),
+        );
+        await runOnce();
+        const note = (await rowsOf(marfa, "core.note", "todoist")).get(
+          `${account}:c`,
+        );
+        if (note === undefined) throw new Error("c is not on core.note");
+        await edit(marfa, note, { title: "Book the sleeper" });
+        await runOnce();
+        const held = todoist.tasks.get("c");
+        const sent = todoist.commands("item_update").map(({ args }) => args);
+        if (
+          held?.content !== "Book the sleeper" ||
+          held.description !== "A window seat" ||
+          held.priority !== 4 ||
+          held.due?.["date"] !== "2031-03-14"
+        )
+          throw new Error(
+            `c holds ${JSON.stringify(held)}; sent ${JSON.stringify(sent)}`,
+          );
+        return `sent ${JSON.stringify(sent)}`;
       },
     );
   } finally {

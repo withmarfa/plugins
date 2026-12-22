@@ -121,23 +121,49 @@ export function argsOf(item: Item, timeZone: string): TaskArgs {
   };
 }
 
-// Fields sent only when the row changed them, by their name in `TaskArgs` and
-// their property on the row. Todoist can change these between a read and a
-// write, so a row that did not change one never sends it, and the task keeps
-// what Todoist holds.
-const whenChanged = {
-  recurrence_text: "recurrence_text",
-} as const satisfies Partial<Record<keyof TaskArgs, string>>;
+const fieldsOf = {
+  content: ["title"],
+  description: ["description"],
+  priority: ["priority"],
+  due: ["due_at", "precision", "timezone"],
+  recurrence_text: ["recurrence_text"],
+} as const satisfies Record<keyof TaskArgs, readonly string[]>;
 
 export function onlyChanged(
   diff: Partial<TaskArgs>,
   changed: ReadonlySet<string>,
 ): Partial<TaskArgs> {
   const out = { ...diff };
-  for (const [arg, field] of Object.entries(whenChanged)) {
-    if (!changed.has(field)) Reflect.deleteProperty(out, arg);
+  for (const [arg, fields] of Object.entries(fieldsOf)) {
+    if (!fields.some((field) => changed.has(field)))
+      Reflect.deleteProperty(out, arg);
   }
   return out;
+}
+
+// Todoist takes a due whole, so the parts the row did not change are the task's own.
+function withHeldDue(
+  item: Item,
+  changed: ReadonlySet<string>,
+  due: TodoistItem["due"],
+  timeZone: string,
+): Item {
+  const p = item.properties;
+  const held = dueOf(due, timeZone);
+  const theirs = {
+    due_at: held?.due_at,
+    precision: held?.precision ?? p["precision"],
+    recurrence_text: recurrenceTextOf(due),
+  };
+  return {
+    ...item,
+    properties: {
+      ...p,
+      ...Object.fromEntries(
+        Object.entries(theirs).filter(([field]) => !changed.has(field)),
+      ),
+    },
+  };
 }
 
 export function differing(
@@ -791,7 +817,10 @@ async function sync(
   unfinished = false,
   authoriseStatus = false,
 ): Promise<void> {
-  const wanted = argsOf(item, timeZone);
+  const wanted = argsOf(
+    withHeldDue(item, changed, task.due, timeZone),
+    timeZone,
+  );
   const changes = onlyChanged(differing(wanted, task, timeZone), changed);
   const zone = changed.has("timezone") ? wanted.due?.timezone : undefined;
   if (
@@ -804,12 +833,11 @@ async function sync(
   if (changes.due !== undefined && changes.due !== null) {
     changes.due = moved(changes.due.date, task.due, timeZone, zone);
   }
-  // A recurring task always has a date: a row made holding a recurrence and
-  // no date takes the one Todoist gives it, and one whose date alone a person
+  // A recurring task always has a date, so one whose date alone a person
   // cleared is put back. With other edits, those are carried and the date
   // comes back with the next read.
   if (changes.due === null && wanted.recurrence_text !== undefined) {
-    if (changed.has("due_at") && Object.keys(changes).length === 1) {
+    if (Object.keys(changes).length === 1) {
       throw new Declined(
         `A repeating task needs a date, so clearing the date of ${item.id} is not sent; clear its recurrence first`,
       );

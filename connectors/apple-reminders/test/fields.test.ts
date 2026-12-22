@@ -168,6 +168,33 @@ describe("each field both ways", () => {
     });
   });
 
+  it("keeps the due date where the mapping leaves it out and the timezone changes", async () => {
+    w.marfa.mapping = {
+      version: 1,
+      kinds: {
+        reminder: {
+          enabled: true,
+          target_type: "core.task",
+          tier: "feed",
+          fields: { title: { from: "title" }, timezone: { from: "timezone" } },
+        },
+      },
+      rewrites: [],
+    };
+    const due = { date: "2031-01-10", time: "07:00", timeZone: "Europe/Paris" };
+    const one = w.bridge.reminder("Plan", w.inbox, { due });
+    await ok(w);
+    w.marfa.edit(reminderRow(w, one.id).id, {
+      title: "Plan it",
+      timezone: "Asia/Tokyo",
+    });
+    await ok(w);
+    expect(w.bridge.reminders.get(one.id)).toMatchObject({
+      title: "Plan it",
+      due,
+    });
+  });
+
   it("never writes a due date equal to the one Reminders holds", async () => {
     const one = w.bridge.reminder("Same", w.inbox, {
       due: { date: "2031-02-02", time: "10:00", timeZone: "America/New_York" },
