@@ -127,6 +127,7 @@ import {
   fits,
   reasonBytes,
   Store,
+  beforeTrashBytes,
   withRefusal,
   purgeOf,
   purgeRefusalLimit,
@@ -3504,6 +3505,46 @@ export async function runOnce<E extends SettingsDeclaration>(
     log,
     secret,
     setLink: (item, value) => lane(item.type).rows.setLink(item, value),
+    keepBeforeTrash: async (item, value) => {
+      check();
+      if (activeOutbound?.change.kind !== "trashed")
+        throw new Error("keepBeforeTrash is called only while a trash is sent");
+      if (outboundBusy)
+        throw new Error("outbound journal operations must be awaited");
+      const kept = checkedJson(value) as JsonValue;
+      if (Buffer.byteLength(JSON.stringify(kept)) > beforeTrashBytes)
+        return false;
+      outboundBusy = true;
+      try {
+        await store.fetch([item.id]);
+        const agreement = store.get(item.id);
+        if (agreement === undefined) return false;
+        const trashing = agreement.state !== "trashed";
+        if (trashing && agreement.waiting?.[stateKey] === undefined)
+          throw new Unreachable(
+            `${item.id} went to the bin after this run read Marfa, so the trash waits for the next run`,
+          );
+        const next: Agreement = {
+          ...agreement,
+          beforeTrash: kept,
+          // Sent next, so it may land unanswered.
+          ...(trashing && { doubted: true as const }),
+        };
+        if (!fits(next)) Reflect.deleteProperty(next, "theirs");
+        if (!fits(next)) return false;
+        store.set(item.id, next);
+        try {
+          await store.flush([item.id], check);
+        } catch (error) {
+          if (!(error instanceof AgreementBlocked)) throw error;
+          store.set(item.id, agreement);
+          return false;
+        }
+        return true;
+      } finally {
+        outboundBusy = false;
+      }
+    },
     holdDeletes: (batch) => {
       if (!preflighting)
         throw new Error("holdDeletes is called only from preflight");
@@ -4803,6 +4844,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         (agreement.state === "trashed" || agreement.state === "archived") && {
           was: agreement.state,
         }),
+      ...(agreement.beforeTrash !== undefined && {
+        beforeTrash: agreement.beforeTrash,
+      }),
       ...(moved !== undefined && { connections: moved.connections }),
       ...(agreement.refused !== undefined && {
         refused: agreement.refused.change,
@@ -6931,6 +6975,9 @@ export async function runOnce<E extends SettingsDeclaration>(
             ...(cascade
               ? { was: "trashed" as const }
               : agreement.state !== "active" && { was: agreement.state }),
+            ...(agreement.beforeTrash !== undefined && {
+              beforeTrash: agreement.beforeTrash,
+            }),
             ...(agreement.attempted !== undefined && {
               attempted: agreement.attempted,
             }),
