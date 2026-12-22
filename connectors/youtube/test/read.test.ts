@@ -236,3 +236,19 @@ test("a held batch of archives waits for the owner to confirm it", async () => {
   await w.once({ youtube_confirm_archives: w.confirmation() });
   expect(archived()).toHaveLength(80);
 });
+
+test("playlists mapped onto a collection keep their videos, run after run", async () => {
+  w.marfa.mapping.version = 1;
+  w.marfa.mapping.kinds["playlist"] = {
+    enabled: true,
+    target_type: "core.collection",
+    tier: "feed",
+  };
+  w.marfa.saveMapping();
+  w.youtube.liked("one");
+  w.youtube.playlist("PLmine", ["one"], "Mine");
+  for (let runs = 0; runs < 3; runs += 1) expect(await w.once()).toBe(0);
+  expect(w.row("playlist", "PLmine").type).toBe("core.collection");
+  expect(Object.keys(w.placesOf("one")).sort()).toEqual(["LL", "PLmine"]);
+  expect(w.problems).toEqual({});
+});

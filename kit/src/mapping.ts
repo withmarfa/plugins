@@ -33,6 +33,7 @@ export interface ResolvedType {
   readonly tables: ReadonlySet<string>;
   readonly link: string | undefined;
   readonly above: readonly string[];
+  readonly roles: ReadonlySet<string>;
   readonly status?: StatusField | undefined;
   readonly titleField?: string | undefined;
 }
@@ -623,19 +624,27 @@ export class TypeMap {
   }
 }
 
+type Landing = Pick<ResolvedType, "above" | "roles"> & {
+  readonly target: string;
+};
+
 function takes(
   list: readonly string[] | undefined,
-  type: string,
-  above: readonly string[],
+  { target, above, roles }: Landing,
 ): boolean {
   if (list === undefined || list.length === 0 || list.includes("*"))
     return true;
-  return list.includes(type) || above.some((one) => list.includes(one));
+  return list.some(
+    (one) =>
+      one === target ||
+      above.includes(one) ||
+      (one.startsWith("role:") && roles.has(one.slice("role:".length))),
+  );
 }
 
 export function unfitConnections(
   connections: readonly ConnectionDefinition[],
-  kinds: ReadonlyMap<string, { target: string; above: readonly string[] }>,
+  kinds: ReadonlyMap<string, Landing>,
   served: readonly EdgeType[],
 ): Map<string, Map<string, string>> {
   const unfit = new Map<string, Map<string, string>>();
@@ -653,14 +662,11 @@ export function unfitConnections(
         ? []
         : [{ own: type, ...there }];
     });
-    const farMisfit = others.find(
-      (other) => !takes(otherEnd, other.target, other.above),
-    );
+    const farMisfit = others.find((other) => !takes(otherEnd, other));
     for (const own of connection.from_type_constraints ?? []) {
       const here = placed(own);
       if (here === undefined) continue;
-      const nearMisfit =
-        here.target !== own && !takes(rowEnd, here.target, here.above);
+      const nearMisfit = here.target !== own && !takes(rowEnd, here);
       if (!nearMisfit && farMisfit === undefined) continue;
       const why = nearMisfit
         ? `${own} lands on ${here.target}`
@@ -799,10 +805,7 @@ export async function planKinds<E extends SettingsDeclaration>(
       sharing.set(target, (sharing.get(target) ?? 0) + 1);
   }
   const plans = new Map<string, KindPlan>();
-  const placed = new Map<
-    string,
-    { target: string; above: readonly string[] }
-  >();
+  const placed = new Map<string, Landing>();
   for (const { kind, enabled, target } of chosen) {
     const own = kind.type.id;
     const label = kind.name ?? own;
@@ -867,7 +870,7 @@ export async function planKinds<E extends SettingsDeclaration>(
         omitted: shaped.omitted,
         fields: shaped.fields,
       });
-      placed.set(own, { target: own, above: [] });
+      placed.set(own, { target: own, above: [], roles: new Set() });
       continue;
     }
     if (owns.has(target) || (sharing.get(target) ?? 0) > 1) {
@@ -937,7 +940,7 @@ export async function planKinds<E extends SettingsDeclaration>(
       fields: shaped.fields,
       ownStatus: ownType?.status,
     });
-    placed.set(own, { target, above: resolved.above });
+    placed.set(own, { target, above: resolved.above, roles: resolved.roles });
   }
   if ([...plans.values()].some((plan) => plan.fields?.templated === true))
     await loadTemplates();

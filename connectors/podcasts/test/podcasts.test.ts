@@ -77,6 +77,26 @@ describe("the connector, run as a process", () => {
       title: episode.title.replace("Episode", "Other"),
     }));
 
+  it("keeps episodes in shows mapped onto a series, run after run", async () => {
+    marfa.mapping.version = 1;
+    marfa.mapping.kinds["show"] = {
+      enabled: true,
+      target_type: "core.media.series",
+      tier: "feed",
+    };
+    serve("/show.xml", episodesOf(3));
+    for (let runs = 0; runs < 3; runs += 1) {
+      const ran = await once();
+      expect(ran.code, ran.output).toBe(0);
+    }
+    const shows = marfa.rows.filter((row) => row.type === "core.media.series");
+    expect(shows).toHaveLength(1);
+    expect(
+      episodeRows().map((row) => marfa.targetsOf(row.id, "in-collection")),
+    ).toEqual(Array(3).fill([shows[0]?.id]));
+    expect(marfa.problems.get(marfa.keySource) ?? {}).toEqual({});
+  });
+
   it("writes the show and its newest 10 episodes, each in the show's collection", async () => {
     serve("/show.xml", episodesOf(25), {
       title: "The Show",
