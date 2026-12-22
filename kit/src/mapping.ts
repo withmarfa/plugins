@@ -227,6 +227,14 @@ export class FieldMap {
     ];
   }
 
+  // The view's name for a field of the target, or none where the mapping fills
+  // it from elsewhere.
+  unfilled(field: string): string | undefined {
+    if (!this.from.has(field) && !this.values.has(field))
+      return `${targetPrefix}${field}`;
+    return this.back.get(field) === field ? field : undefined;
+  }
+
   private isStatus(own: string): boolean {
     return this.ownStatus?.field === own;
   }

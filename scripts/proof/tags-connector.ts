@@ -58,7 +58,7 @@ function apply(change: Change): void {
   writeFileSync(vendorPath, JSON.stringify(now));
 }
 
-const fields = {
+export const fields = {
   title: { type: "string", required: true },
   vendor_id: { type: "string" },
 } as const;
@@ -84,6 +84,7 @@ export const connector = defineConnector({
         },
       },
       fields: ["title", "vendor_id"],
+      retired: ["labels"],
     },
     {
       name: "clip",

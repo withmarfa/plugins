@@ -155,6 +155,7 @@ import {
   choiceSeen,
   type ChoiceSeen,
   tagChoiceOf,
+  tagsFieldOf,
   TagSync,
   type DueTags,
   vendorTagsOf,
@@ -418,7 +419,7 @@ export function specsOf<E extends SettingsDeclaration>(
           omitted,
           readOnly,
           derived: new Set(kept(kind.derived ?? [])),
-          retired: kind.retired ?? [],
+          retired: retiredOf(kind, planned),
           twoWay,
           revive: kind.revive === true,
           ...(kind.agreedBase === true && { agreedBase: true }),
@@ -477,6 +478,17 @@ export function specsOf<E extends SettingsDeclaration>(
       ];
     }),
   );
+}
+
+// What an earlier version of the connector wrote on the kind's own type, as a
+// row there names it, but never a field the owner's mapping fills.
+function retiredOf(kind: Kind, planned: KindPlan | undefined): string[] {
+  const tagsField = tagsFieldOf(kind, planned?.mapped);
+  const map = planned?.target === kind.type.id ? planned.fields : undefined;
+  return (kind.retired ?? []).flatMap((field) => {
+    if (field === tagsField) return [];
+    return map === undefined ? [field] : (map.unfilled(field) ?? []);
+  });
 }
 
 function tagged(
@@ -662,26 +674,50 @@ function landedOn(row: Item, landing: Landing): Record<string, unknown> {
   return { ...properties, ...landing.properties };
 }
 
+// The tags kept in a field go with the row as it holds them now, or the next
+// run would read their absence as a person's removal.
 function movedProperties(
+  kind: Kind,
+  planned: KindPlan,
+  row: Item,
+  own?: Readonly<Record<string, unknown>>,
+): Landing {
+  const landing = movedFields(kind, planned, row, own);
+  const field = tagsFieldOf(kind, planned.mapped);
+  if (field === undefined) return landing;
+  const properties = { ...landing.properties };
+  const clear = landing.clear.filter((one) => one !== field);
+  const tags = row.properties[field];
+  // The new type would refuse anything but a list of text.
+  if (Array.isArray(tags) && tags.every((tag) => typeof tag === "string"))
+    properties[field] = tags;
+  else {
+    Reflect.deleteProperty(properties, field);
+    if (Object.hasOwn(row.properties, field)) clear.push(field);
+  }
+  return { ...landing, properties, clear };
+}
+
+function movedFields(
+  kind: Kind,
   planned: KindPlan,
   row: Item,
   own: Readonly<Record<string, unknown>> = row.properties,
 ): Landing {
   const fields = planned.fields;
   if (fields === undefined) {
+    const dropped = new Set([...planned.omitted, ...(kind.retired ?? [])]);
     const properties =
       own === row.properties
         ? {}
         : Object.fromEntries(
-            Object.entries(own).filter(
-              ([field]) => !planned.omitted.includes(field),
-            ),
+            Object.entries(own).filter(([field]) => !dropped.has(field)),
           );
     return {
       properties,
       clear: Object.keys(row.properties).filter((field) =>
         own === row.properties
-          ? planned.omitted.includes(field)
+          ? dropped.has(field)
           : !Object.hasOwn(properties, field),
       ),
       faults: new Map(),
@@ -1076,6 +1112,24 @@ function landedUnderAfter<E extends SettingsDeclaration>(
   return Object.keys(under).length > 0 ? under : undefined;
 }
 
+// Kept before a row moves: a run cut short after that leaves a row without its
+// former tags field, which the former choice would read as a person's removal.
+async function keepTagChoice(
+  store: Store,
+  kept: Kept,
+  kind: Kind,
+  planned: KindPlan,
+  version: number,
+): Promise<void> {
+  if (kind.tags !== true && kind.favorite !== true) return;
+  const before = kept.tagChoices?.[planned.own];
+  const choice = tagChoiceOf(kind, planned.mapped, version);
+  const seen = choiceSeen(choice, before, version);
+  if (seen === before) return;
+  kept.tagChoices = { ...kept.tagChoices, [planned.own]: seen };
+  await store.save(kept);
+}
+
 // Moves every row a kind wrote, on each type the request's `from` names, under
 // the connector's source and outside the bin, to the kind's target, clearing
 // fields the target lacks. The agreement is written first (one write at the
@@ -1467,7 +1521,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             const baseline = agreed?.paired?.base;
             moves.push({
               row,
-              landing: holdChoice(movedProperties(planned, row)),
+              landing: holdChoice(movedProperties(kind, planned, row)),
               decision,
               choice,
               statusEdited: baseline !== undefined && live !== baseline,
@@ -1495,7 +1549,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               statusName,
             );
             const landing = holdChoice(
-              movedProperties(planned, row, returned.own),
+              movedProperties(kind, planned, row, returned.own),
             );
             if (returned.agreement !== undefined) {
               const view = plan.map.item({
@@ -1529,6 +1583,8 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         // Agreed first: a move that then fails leaves the row where it was,
         // and the next run moves it on what this one agreed.
         await store.flush();
+        if (moves.length > 0 && kept !== undefined)
+          await keepTagChoice(store, kept, kind, planned, plan.version);
         const remembered: string[] = [];
         for (const {
           row,
@@ -2285,7 +2341,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             fields: kind.fields,
             readOnly: kind.readOnly,
             derived: kind.derived,
-            retired: kind.retired,
+            retired: specs.get(kind.type.id)?.retired,
           })),
         ),
       ) as unknown,
@@ -6060,7 +6116,8 @@ export async function runOnce<E extends SettingsDeclaration>(
   try {
     if (loaded === undefined) throw failure;
     // Kept before any tag agreement is made under a changed choice, and before
-    // the log is read, so a run that then fails still says which kinds are off.
+    // the log is read, so a run that then fails still says which kinds are off
+    // and which types a rewrite moved rows to.
     // A kind that begins is kept as off until its rows are settled.
     const keepCarried = (): void => {
       acknowledged = {
@@ -6082,6 +6139,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const beginning = [...specs.values()].filter(starting);
     if (
       tagChoicesMoved ||
+      applied.emptied !== undefined ||
       Object.entries(carriedKinds).some(
         ([type, { on }]) => !on && stored.carried?.[type]?.on === true,
       )

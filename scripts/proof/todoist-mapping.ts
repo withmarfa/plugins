@@ -1,7 +1,9 @@
+import assert from "node:assert/strict";
 import { createClient, type MarfaClient } from "@withmarfa/client";
 import { check } from "./check.js";
 import {
   ConnectorUnderProof,
+  edit,
   hostMintedKey,
   lastRun,
   moved,
@@ -92,6 +94,95 @@ export async function proveTodoistMapping(
         if (written.size !== 1 || tiers.join() !== "feed")
           throw new Error(`${String(written.size)} rows at ${tiers.join()}`);
         return `${String(written.size)} todoist.task row at the feed`;
+      },
+    );
+
+    const labelsAt = async (type: string): Promise<string[][]> => {
+      const row = (await rowsOf(marfa, type, "todoist")).get(`${account}:z`);
+      return [
+        (row?.properties["labels"] ?? []) as string[],
+        todoist.tasks.get("z")?.labels ?? [],
+      ].map((labels) => [...labels].sort());
+    };
+    const inLabels = (type: string): Record<string, unknown> => ({
+      enabled: true,
+      target_type: type,
+      tier: "feed",
+      tags: { field: "labels" },
+    });
+    await check(
+      "todoist-mapping: labels kept in the field labels, which the connector once wrote itself, stay in Todoist over two runs, and only one a person removes is removed there",
+      async () => {
+        todoist.edit("z", { labels: ["Garden", "Home"] });
+        await save(inLabels("todoist.task"));
+        await runOnce();
+        await runOnce();
+        assert.deepEqual(await labelsAt("todoist.task"), [
+          ["Garden", "Home"],
+          ["Garden", "Home"],
+        ]);
+        todoist.edit("z", { labels: ["Garden", "Home", "Weekly"] });
+        await runOnce();
+        await runOnce();
+        assert.deepEqual(await labelsAt("todoist.task"), [
+          ["Garden", "Home", "Weekly"],
+          ["Garden", "Home", "Weekly"],
+        ]);
+        const z = (await own()).get(`${account}:z`);
+        assert.ok(z);
+        await edit(marfa, z, { labels: ["Garden", "Weekly"] });
+        await runOnce();
+        const left = await labelsAt("todoist.task");
+        assert.deepEqual(left, [
+          ["Garden", "Weekly"],
+          ["Garden", "Weekly"],
+        ]);
+        return `Marfa and Todoist held Garden, Home and Weekly; once a person removed Home, both hold ${left[0]?.join(", ") ?? ""}`;
+      },
+    );
+
+    await check(
+      "todoist-mapping: labels kept in a field go with the task when a rewrite moves it to a type of the owner's and back, and none is removed in Todoist",
+      async () => {
+        const { error: refused } = await marfa.POST("/types", {
+          body: {
+            id: "proof.labelled",
+            label: "Labelled",
+            description: "A type of the owner's that keeps labels in a field.",
+            fields: {
+              title: { type: "string" },
+              labels: { type: "array", items_type: "string" },
+            },
+          },
+        });
+        if (refused !== undefined)
+          throw new Error(`the type was refused: ${JSON.stringify(refused)}`);
+        for (const type of ["proof.labelled", "todoist.task"]) {
+          await save(inLabels(type));
+          const { error } = await owner.POST(
+            "/plugins/{name}/connector/mapping/rewrite",
+            {
+              params: { path: { name: "todoist" } },
+              body: { kinds: ["task"] },
+            },
+          );
+          if (error !== undefined)
+            throw new Error(
+              `the rewrite was refused: ${JSON.stringify(error)}`,
+            );
+          await runOnce();
+          await runOnce();
+          assert.deepEqual(await rewrites(), []);
+          assert.deepEqual(
+            await labelsAt(type),
+            [
+              ["Garden", "Weekly"],
+              ["Garden", "Weekly"],
+            ],
+            `on ${type}`,
+          );
+        }
+        return "z held Garden and Weekly on proof.labelled and again on todoist.task, and Todoist kept both";
       },
     );
 
