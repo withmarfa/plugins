@@ -362,6 +362,46 @@ export async function proveTracker(
     );
 
     await check(
+      "tracker: an issue whose link another item took waits with its edit, though that item is in the bin, and is sent once that item's purge, which closes nothing, gives the link back",
+      async () => {
+        const moving = tracker.add("Moving");
+        await runOnce();
+        const first = await edit(marfa, await row(moving.id), {}, ["issue_id"]);
+        const second = await create(marfa, "proof.issue", {
+          title: "Took the link",
+          issue_id: moving.id,
+        });
+        const written = tracker.writes().length;
+        await runOnce();
+        await trash(marfa, second.id);
+        await edit(marfa, await item(marfa, first.id), { body: "waited" });
+        for (let run = 0; run < 2; run += 1) {
+          await runOnce();
+          const summary = (await lastRun(manager, key.id)).summary ?? "";
+          if (!summary.includes(`${first.id} and ${second.id} both go by`))
+            throw new Error(`the run did not name both items: ${summary}`);
+        }
+        const early = writesSince(written);
+        await purge(marfa, second.id);
+        await runOnce();
+        await runOnce();
+        const sent = writesSince(written);
+        const held = (await item(marfa, first.id)).properties["issue_id"];
+        if (
+          early.length > 0 ||
+          sent.join() !== `PATCH /issues/${moving.id}` ||
+          moving.body !== "waited" ||
+          moving.state !== "open" ||
+          held !== moving.id
+        )
+          throw new Error(
+            `the tracker took ${early.join()} early and ${sent.join()} in all, ${moving.id} is ${moving.state} with ${JSON.stringify(moving.body)}, and the row holds ${String(held)}`,
+          );
+        return `nothing was sent while both went by ${moving.id}, and ${sent.join()} once after the purge`;
+      },
+    );
+
+    await check(
       "tracker: a sub-issue removed in Marfa is removed at the tracker, and one the tracker removed is removed in Marfa",
       async () => {
         const top = await row(parent.id);

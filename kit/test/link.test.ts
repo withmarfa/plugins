@@ -587,7 +587,7 @@ describe("a link put back", () => {
     held.entries = [];
     expect(await harness.twoWay(held)).toBe(0);
     expect(harness.lastRun().summary).toContain(
-      `the vendor_id of ${first.id} was changed in Marfa and cannot be put back`,
+      `${first.id} and ${second.id} both go by the vendor_id v1`,
     );
     expect(harness.server.byId(second.id).properties["vendor_id"]).toBe("v2");
     expect(await harness.twoWay(held)).toBe(0);
