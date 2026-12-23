@@ -38,21 +38,22 @@ Google sends no notice of a change. Each run asks what changed since the last on
 
 A change you make in Marfa reaches Google Contacts at the next run, which starts within seconds of the change. A contact or label you make by hand in Marfa, with one of the types above, is made in Google Contacts. Someone meant to stay in Marfa belongs in a `core.entity.person` instead.
 
-| In Marfa                                 | In Google Contacts                                                                                            |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| A contact made                           | Made once, with its labels and star.                                                                          |
-| A field edit                             | Sent. Only what you changed is written, beside everything else that Google holds.                             |
-| A new `name` alone                       | Google works out the name's parts again.                                                                      |
-| A birthday with or without its year      | The one you changed replaces the other.                                                                       |
-| A list edit, such as `emails`            | Merged with Google's list: what you added, changed or took out is done, and what changed there since stays.   |
-| Another organization, beside no main one | Added. Google takes it as the main one, and the next run shows it as that in Marfa.                           |
-| A label or favorite added or removed     | Added or removed. A contact taken out of its last label stays in your contacts.                               |
-| A label made or renamed                  | Made or renamed. Google takes each name once, so a second label of the same name is refused with a condition. |
-| A contact or label trashed or purged     | Deleted. See [Deleting](#deleting).                                                                           |
-| A contact or label restored              | Made again where Google no longer has it.                                                                     |
-| A change to Friends, Family or Coworkers | Nothing, with a condition. They're Google's own, so only Google Contacts can change them or who has them.     |
-| A photo                                  | Nothing. The photo is read only.                                                                              |
-| Anything archived                        | Nothing.                                                                                                      |
+| In Marfa                                   | In Google Contacts                                                                                            |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| A contact made                             | Made once, with its labels and star.                                                                          |
+| A field edit                               | Sent. Only what you changed is written, beside everything else that Google holds.                             |
+| A company, job title or department cleared | Cleared. The organization goes too, unless Google holds something else of it, such as a location.             |
+| A new `name` alone                         | Google works out the name's parts again.                                                                      |
+| A birthday with or without its year        | The one you changed replaces the other.                                                                       |
+| A list edit, such as `emails`              | Merged with Google's list: what you added, changed or took out is done, and what changed there since stays.   |
+| Another organization, beside no main one   | Added. Google takes it as the main one, and the next run shows it as that in Marfa.                           |
+| A label or favorite added or removed       | Added or removed. A contact taken out of its last label stays in your contacts.                               |
+| A label made or renamed                    | Made or renamed. Google takes each name once, so a second label of the same name is refused with a condition. |
+| A contact or label trashed or purged       | Deleted. See [Deleting](#deleting).                                                                           |
+| A contact or label restored                | Made again where Google no longer has it.                                                                     |
+| A change to Friends, Family or Coworkers   | Nothing, with a condition. They're Google's own, so only Google Contacts can change them or who has them.     |
+| A photo                                    | Nothing. The photo is read only.                                                                              |
+| Anything archived                          | Nothing.                                                                                                      |
 
 ### Deleting
 

@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { Entry } from "@withmarfa/connector";
 import { upsertPage, waitingText } from "../src/page.js";
-import { highlightType, library, type Run } from "./returned-library.js";
+import {
+  excerpt,
+  highlightType,
+  library,
+  linkedId,
+  type Run,
+} from "./returned-library.js";
 import { readerOn } from "./support.js";
 
 const asked = (marfa: Run["marfa"]) => ({
@@ -25,6 +31,35 @@ describe("a page of the export", () => {
     const few = await read(2, 3);
     expect(few.first).toMatchObject({ writes: 2, rows: 0 });
     expect(await read(12, 20)).toEqual(few);
+  });
+
+  it("sends no more requests for a first sync of a larger library, connections, tags and favorites included", async () => {
+    const first = async (sources: number, each: number) => {
+      const run = await library({ sources, each });
+      const { marfa, vendor } = run;
+      for (const source of vendor.sources) {
+        source.book_tags = [{ id: 1, name: "shelf" }];
+        for (const one of source.highlights) {
+          one.tags = [{ id: 2, name: `tag-${String(one.id % 7)}` }];
+          one.is_favorite = one.id % 3 === 0;
+        }
+      }
+      await run.once();
+      const rows = run.rows(highlightType);
+      expect(rows).toHaveLength(sources * each);
+      for (const row of rows) {
+        const id = linkedId(row.properties);
+        expect(marfa.targetsOf(row.id, excerpt)).toHaveLength(1);
+        expect(marfa.tags.get(row.id)).toEqual([
+          `tag-${String(id % 7)}`,
+          ...(id % 3 === 0 ? ["favorite"] : []),
+        ]);
+      }
+      return { rows: rows.length + sources, asked: marfa.requests.length };
+    };
+    const few = await first(2, 10);
+    const many = await first(12, 40);
+    expect(many.asked - few.asked).toBeLessThan((many.rows - few.rows) / 20);
   });
 
   it("sets one source aside alone where Marfa holds two rows for it, says so, and reads it again", async () => {

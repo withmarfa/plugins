@@ -178,8 +178,6 @@ export class FieldMap {
     );
     const firstOwn = new Map<string, string>();
     const firstTarget = new Map<string, string>();
-    const forwardCount = new Map<string, number>();
-    const reverseCount = new Map<string, number>();
     for (const [value, group] of targetGroups) {
       this.targetWords.add(value);
       if (!firstTarget.has(group)) firstTarget.set(group, value);
@@ -192,24 +190,14 @@ export class FieldMap {
         (targetGroups.get(value) === group ? value : firstTarget.get(group));
       if (landing === undefined || !targetGroups.has(landing)) continue;
       this.landings.set(value, landing);
-      forwardCount.set(landing, (forwardCount.get(landing) ?? 0) + 1);
-      if (!this.readings.has(landing)) this.readings.set(landing, value);
+      if (landing === value && targetGroups.get(value) === group) {
+        this.exactWords.add(value);
+        this.readings.set(value, value);
+      } else if (!this.readings.has(landing)) this.readings.set(landing, value);
     }
     for (const [value, group] of targetGroups) {
       const reading = this.readings.get(value) ?? firstOwn.get(group);
-      if (reading === undefined) continue;
-      this.readings.set(value, reading);
-      reverseCount.set(reading, (reverseCount.get(reading) ?? 0) + 1);
-    }
-    for (const [value, group] of ownGroups) {
-      if (
-        this.landings.get(value) === value &&
-        this.readings.get(value) === value &&
-        group === targetGroups.get(value) &&
-        forwardCount.get(value) === 1 &&
-        reverseCount.get(value) === 1
-      )
-        this.exactWords.add(value);
+      if (reading !== undefined) this.readings.set(value, reading);
     }
     this.identity =
       paired &&
@@ -284,8 +272,6 @@ export class FieldMap {
     return this.targetWords.has(word);
   }
 
-  // A rename or a group fallback is not an exact pair, and a collision drops
-  // only the words it touches.
   exactPair(kindWord: string, targetWord: string): boolean {
     if (kindWord !== targetWord) return false;
     return this.exactWords.has(kindWord);

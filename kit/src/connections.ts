@@ -337,6 +337,34 @@ export class Connections {
     return readEdges(this.marfa, type, ids, this.kinds.values());
   }
 
+  // The connections a new row's create draws, which `connect` then finds. Left
+  // to `connect`: a target that holds one of the type, which another row may
+  // have to let go first, several for a row that holds one, and what a create
+  // can't name, a position or an edge that runs into the row.
+  ofNew(named: Entry["connections"]): Record<string, string[]> {
+    const carried: Record<string, string[]> = {};
+    for (const [type, targets] of Object.entries(named ?? {})) {
+      const kind = this.kinds.get(type);
+      if (
+        kind === undefined ||
+        wireOf(type).inbound ||
+        kind.cardinality.startsWith("one-to-") ||
+        (kind.cardinality === "many-to-one" && targets.length > 1) ||
+        targets.some(
+          (target) => kind.to_type_constraints?.includes(target.type) !== true,
+        )
+      )
+        continue;
+      const ids = targets.flatMap(({ type: to, id, position }) =>
+        position === undefined
+          ? (this.lanes.get(to)?.rows.standing(id)?.id ?? [])
+          : [],
+      );
+      if (ids.length > 0) carried[type] = [...new Set(ids)];
+    }
+    return carried;
+  }
+
   // A `cascade` edge's target goes with its source, a `with-hosts` edge's
   // source with its target.
   async above(ids: readonly string[]): Promise<Map<string, Set<string>>> {
