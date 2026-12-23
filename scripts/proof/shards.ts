@@ -40,7 +40,7 @@ export const GROUPS = [
   { name: "parent-of", instance: "shared", statements: 1, seconds: 2 },
   { name: "positions", instance: "shared", statements: 1 },
   { name: "checkpoint", instance: "shared", statements: 9, seconds: 20 },
-  { name: "watch-checkpoint", instance: "shared", statements: 6, seconds: 19 },
+  { name: "watch-checkpoint", instance: "shared", statements: 8, seconds: 19 },
   { name: "outbound", instance: "shared", statements: 1, seconds: 2 },
   { name: "inbound-retry", instance: "shared", statements: 6, seconds: 9 },
   { name: "retry-archive", instance: "shared", statements: 1, seconds: 1 },

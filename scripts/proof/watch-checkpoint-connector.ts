@@ -1,4 +1,5 @@
 import {
+  Declined,
   defineConnector,
   main,
   Refused,
@@ -12,6 +13,7 @@ const controlUrl = process.env["PROOF_CONTROL_URL"] ?? "";
 
 const source = process.env["PROOF_SOURCE"] ?? "proof-watch";
 const type = `proof.${source}.item`;
+const related = `proof.${source}.related`;
 const journal = process.env["PROOF_OUTBOUND"] === "true";
 async function observe(url: string, signal: AbortSignal, event: object) {
   const response = await fetch(`${url}/observe`, {
@@ -41,6 +43,14 @@ export const connector = defineConnector({
       fields: ["title", "note", "vendor_id"],
     },
   ],
+  connections: [
+    {
+      id: related,
+      cardinality: "many-to-many",
+      from_type_constraints: [type],
+      to_type_constraints: [type],
+    },
+  ],
   ...(journal && {
     preflight(inventory: { purges: readonly unknown[] }) {
       if (!Array.isArray(inventory.purges))
@@ -55,11 +65,13 @@ export const connector = defineConnector({
     });
     const config = (await response.json()) as {
       entries: Entry[];
+      archived: string[];
       checkpoint: boolean;
     };
     const scope = context.forScope("list");
     await observe(url, context.signal, { stage: "before-rescan" });
     await scope.upsert(type, config.entries);
+    if (config.archived.length > 0) await scope.archive(type, config.archived);
     await observe(url, context.signal, { stage: "after-rescan" });
     if (config.checkpoint) {
       const page = scope.state.get("page") as number | undefined;
@@ -89,6 +101,8 @@ export const connector = defineConnector({
     });
     if (response.status === 400)
       throw new Refused("owned vendor refuses this change");
+    if (response.status === 409)
+      throw new Declined("owned vendor declines this change");
     if (response.status === 503)
       throw new Unreachable("owned vendor temporarily unreachable", {
         scope: "owned vendor",
