@@ -80,30 +80,32 @@ describe("an export of more pages than a run reads", () => {
     expect(noteOf(run, 1_100)).toBe("Theirs");
   });
 
-  it("leaves a source that waits for its retry waiting, with its other highlights", async () => {
-    const run = await begun({ each: 2 });
+  it("leaves a source that waits for its retry waiting, though it reads it by ID", async () => {
+    const run = await begun();
     const { marfa, vendor } = run;
     await run.walk();
     run.nextDay();
     await run.once();
     expect(run.progress()?.["walk"]).toBeDefined();
-    // The last page holds this source, and two rows claim it until it is asked for by ID.
+    // Two rows claim the source on the last page until it is asked for by ID.
     marfa.insert(
       "other",
       { title: "Another", canonical_key: "primary:source:150" },
       "readwise.source",
     );
     marfa.beforeAnswer = () => {
-      if (vendor.requests.some((line) => line.includes("/highlights/1100/"))) {
+      if (vendor.requests.some((line) => line.includes("ids=150"))) {
         marfa.beforeAnswer = undefined;
         marfa.purge("other");
         marfa.tombstones.clear();
       }
       return Promise.resolve();
     };
-    marfa.edit(run.row(1_100).id, { note: "Mine" });
-    run.vendor.requests.splice(0);
+    marfa.edit(marfa.row("primary:source:150").id, { title: "Mine" });
+    vendor.requests.splice(0);
     await run.once();
+    expect(vendor.requests.some((line) => line.includes("ids=150"))).toBe(true);
+    expect(vendor.sources.at(-1)?.title).toBe("Mine");
     expect(run.progress()?.["pendingSources"]).toEqual([150]);
   });
 
@@ -251,6 +253,13 @@ describe("a Reader listing of more pages than a run reads", () => {
   it("still brings Reader's later note while the queue of its content is full", async () => {
     const run = await library({ settings: readerOn, sources: 1, each: 1 });
     together(run);
+    run.vendor.documents.set("only-here", {
+      id: "only-here",
+      category: "highlight",
+      parent_id: "doc-1",
+      content: "A passage the export does not have",
+      notes: "First",
+    });
     await run.once();
     await run.once();
     const state = run.marfa.connectorState?.["state"] as Record<
@@ -271,15 +280,15 @@ describe("a Reader listing of more pages than a run reads", () => {
       title: "Another",
       updated_at: later(run),
     });
-    run.marfa.edit(readerRow(run, "hi-1").id, { note: "Mine" });
-    Object.assign(inReader(run, "hi-1"), {
+    run.marfa.edit(readerRow(run, "only-here").id, { note: "Mine" });
+    Object.assign(inReader(run, "only-here"), {
       notes: "Theirs",
       updated_at: later(run),
     });
     await run.once();
     expect(conditions(run)).toHaveProperty("readwise:reader-content-backlog");
-    expect(inReader(run, "hi-1").notes).toBe("Theirs");
-    expect(readerRow(run, "hi-1").properties["note"]).toBe("Theirs");
+    expect(inReader(run, "only-here").notes).toBe("Theirs");
+    expect(readerRow(run, "only-here").properties["note"]).toBe("Theirs");
   });
 });
 
