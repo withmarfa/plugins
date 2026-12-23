@@ -681,3 +681,35 @@ describe("removing many songs", () => {
     expect(w.bridge.playlists.get(list.id)?.entries).toHaveLength(5);
   });
 });
+
+it("with playlists on a type that holds nothing, runs quietly, and still renames and archives one", async () => {
+  w.marfa.types.set("owner.playlist", {
+    id: "owner.playlist",
+    fields: { title: { type: "string" } },
+  });
+  w.marfa.mapping.version = 1;
+  w.marfa.mapping.kinds["playlist"] = {
+    enabled: true,
+    target_type: "owner.playlist",
+    tier: "feed",
+  };
+  const all = songs("A");
+  const kept = w.bridge.playlist("Kept", all);
+  const gone = w.bridge.playlist("Gone", all);
+  for (let runs = 0; runs < 3; runs += 1) await ok(w);
+  expect(writes(w)).toEqual([]);
+  expect(w.marfa.edges).toEqual([]);
+  const row = (title: string) => {
+    const found = w.marfa.rows.find((one) => one.properties["title"] === title);
+    if (found === undefined) throw new Error(`no row ${title}`);
+    return found;
+  };
+  w.marfa.edit(row("Kept").id, { ...row("Kept").properties, title: "Mine" });
+  w.bridge.playlists.delete(gone.id);
+  await ok(w);
+  expect(w.bridge.playlists.get(kept.id)).toMatchObject({
+    name: "Mine",
+    entries: all.map((one) => one.id),
+  });
+  expect(row("Gone").state).toBe("archived");
+});

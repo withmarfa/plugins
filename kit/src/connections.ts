@@ -337,12 +337,20 @@ export class Connections {
     carrying: readonly string[] = [],
     { checkpoint = false }: { checkpoint?: boolean } = {},
   ): Promise<void> {
+    // One waiting since before the mapping dropped its type goes on waiting.
+    const waitingOn = (id: string): string[] => {
+      const unfit = this.rowOf(id)?.spec.unfit;
+      const { pending, pendingAt } = this.store.get(id) ?? {};
+      return [
+        ...Object.keys(pending ?? {}),
+        ...Object.keys(pendingAt ?? {}),
+      ].filter((type) => unfit?.has(type) !== true);
+    };
     const ids = [...new Set([...named.keys(), ...retry])].filter(
       (id) =>
         this.rowOf(id)?.item.state !== "trashed" &&
         (Object.keys(named.get(id) ?? {}).length > 0 ||
-          Object.keys(this.store.get(id)?.pending ?? {}).length > 0 ||
-          Object.keys(this.store.get(id)?.pendingAt ?? {}).length > 0),
+          waitingOn(id).length > 0),
     );
     const edges = await this.edgesOf(ids);
     const carried = await this.carriedInto(carrying);
@@ -351,11 +359,7 @@ export class Connections {
       const agreement = this.store.get(id);
       if (agreement === undefined) continue;
       const said = named.get(id) ?? {};
-      for (const type of new Set([
-        ...Object.keys(said),
-        ...Object.keys(agreement.pending ?? {}),
-        ...Object.keys(agreement.pendingAt ?? {}),
-      ])) {
+      for (const type of new Set([...Object.keys(said), ...waitingOn(id)])) {
         const candidate = incoming.get(id);
         const entry =
           said[type] !== undefined &&

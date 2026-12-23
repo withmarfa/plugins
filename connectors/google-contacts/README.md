@@ -60,13 +60,13 @@ A change you make in Marfa reaches Google Contacts at the next run, which starts
 
 - Before it deletes, the connector reads the contact again, and deletes it only if the row is enough to make it again. Otherwise the contact stays in Google, and a condition says what to do:
   - **Google holds something that the row doesn't,** such as a phone number or label added there since, or an entry that you took out of a list just before the delete. Restore the row, let the next run bring the two together, and delete it again.
-  - **Your mapping leaves out something that Google holds.** Marfa never deletes that contact. Delete it in Google Contacts.
+  - **Your mapping leaves out something that Google holds.** Marfa never deletes that contact. Delete it in Google Contacts. The same goes for a contact with a label when you turn labels off or map them onto a type that isn't a collection, because Marfa then doesn't keep who has them.
 - A single value that you replace just before the delete, such as the job title, doesn't stop it. A restore brings back your value.
 - A star added in Google just before the delete doesn't stop it either, and a restore doesn't bring it back.
 - A contact you purge in Marfa is deleted only if it hasn't changed in Google since Marfa last read it.
 - A contact you make in Marfa and delete before Google has said it made it is deleted in Google too, unless it changed there meanwhile. One that did comes back to Marfa as a new row, with a condition. Delete that row if you don't want the contact. If you also restore the old row, Google has the contact twice.
 
-**A label** you move to the bin is deleted in Google, and the people who have it stay. Google deletes every contact that's left without a label or a place in your contacts, even when it's told to keep them, so the connector first makes sure that each of them is in your contacts. One gap is left, which Google gives no way to close: a contact that gets this label, and is nowhere else in Google, in the moment between the connector's last check and the delete. Restore the label, and it's made again with everyone who still has it in Marfa, archived people too.
+**A label** you move to the bin is deleted in Google, and the people who have it stay. Google deletes every contact that's left without a label or a place in your contacts, even when it's told to keep them, so the connector first makes sure that each of them is in your contacts. One gap is left, which Google gives no way to close: a contact that gets this label, and is nowhere else in Google, in the moment between the connector's last check and the delete. Restore the label, and it's made again with everyone who still has it in Marfa, archived people too. If your mapping puts labels on a type that isn't a collection, it's made again with nobody in it, and a condition says so.
 
 ### What can't come back
 

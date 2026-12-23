@@ -153,15 +153,18 @@ async function goneGroupsOf(
     throw new Unreachable(
       `${named(item)} waits until the labels in Google Contacts are read`,
     );
-  return heldOf(item, gone, context);
+  return (await heldOf(item, gone, context)) ?? [];
 }
 
-/** Those of the groups that Marfa connects the row to. */
+/**
+ * Those of the groups that Marfa connects the row to, or `undefined` where the
+ * owner's mapping dropped the connection, so Marfa holds nobody's groups.
+ */
 export async function heldOf(
   item: Item,
   groups: Iterable<string>,
   context: WriteContext,
-): Promise<string[]> {
+): Promise<string[] | undefined> {
   const found: string[] = [];
   for (const id of groups) {
     const people = await context.linked(
@@ -170,6 +173,7 @@ export async function heldOf(
       { type: groupType, id },
       { rows: "all", state: "any" },
     );
+    if (people === undefined) return undefined;
     if (people.some((one) => one.id === item.id)) found.push(id);
   }
   return found;

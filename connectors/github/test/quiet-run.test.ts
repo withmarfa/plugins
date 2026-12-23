@@ -15,6 +15,8 @@ quietRun({
     file: "GitHub serves attachments from its own hosts alone",
     file_image: "GitHub serves attachments from its own hosts alone",
   },
+  // The plain types hold nothing that says where an item is on GitHub.
+  conditions: ["unplaced"],
   sizes: [20, 420],
   async hold(size, mapped) {
     const marfa = await new ScriptedServer("github", {

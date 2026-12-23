@@ -81,6 +81,7 @@ async function fixture(content = png, mime = "image/png") {
     edge_permissions: {
       "attached-to": "write",
       "github.in-repository": "write",
+      "comments-on": "write",
     },
   };
   let response = 200,
@@ -158,6 +159,13 @@ async function fixture(content = png, mime = "image/png") {
           directoryType.id,
         ],
         to_type_constraints: [repositoryType.id],
+      },
+      {
+        id: "comments-on",
+        cardinality: "many-to-one",
+        cascade_on_delete: "with-hosts",
+        from_type_constraints: [comment.id],
+        to_type_constraints: [parent.id, discussion.id],
       },
     ],
     async run(root) {

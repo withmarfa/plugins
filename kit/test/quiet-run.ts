@@ -19,7 +19,7 @@ export interface QuietRun {
   setup?: string;
   // The kinds that `hold` brings no row of, each with the reason.
   without?: Readonly<Record<string, string>>;
-  // The conditions that a run raises whatever the mapping.
+  // The conditions that a run may raise, mapped or not.
   conditions?: readonly string[];
 }
 

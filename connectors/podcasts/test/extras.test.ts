@@ -376,6 +376,7 @@ describe("sweeping the shows", () => {
     return {
       asked,
       context: {
+        held: () => Promise.reject(new Error("every episode was listed")),
         linked: (
           _type: string,
           _connection: string,
@@ -431,6 +432,51 @@ describe("sweeping the shows", () => {
     expect(done).toEqual({ whole: true });
   });
 
+  it("reads the newest episodes once, no more than a run may read, where the mapping dropped the connection, and still a show's own at a time", async () => {
+    const listed: unknown[] = [];
+    const seen: [string, string[]][] = [];
+    const context = {
+      linked: () => Promise.resolve(undefined),
+      held: (_type: string, options?: { most?: number }) => {
+        listed.push(options?.most);
+        return Promise.resolve(
+          ["a:1", "a:2", "c:1", "other:1"].map(
+            (source_id) =>
+              ({
+                id: source_id,
+                type: "podcast.episode",
+                state: "active",
+                source_id,
+                properties: {},
+              }) as unknown as Item,
+          ),
+        );
+      },
+    };
+    const done = await sweep(
+      context,
+      shows,
+      [
+        {
+          ...counting(),
+          visit: ({ id }, episodes) => {
+            seen.push([id, [...episodes.keys()]]);
+            return Promise.resolve();
+          },
+        },
+      ],
+      { first: new Set(), cursor: undefined },
+    );
+    expect(seen).toEqual([
+      ["show:a", ["a:1", "a:2"]],
+      ["show:b", []],
+      ["show:c", ["c:1"]],
+      ["show:d", []],
+    ]);
+    expect(listed).toEqual([maxSweptEpisodes]);
+    expect(done).toEqual({ whole: true });
+  });
+
   it("stops past the episodes a run may read, and goes on from there next run", async () => {
     const { context, asked } = holding(maxSweptEpisodes / 2);
     const done = await sweep(context, shows, [counting()], {
@@ -460,6 +506,7 @@ describe("sweeping the shows", () => {
     const written = new Set(["show:big-1", "show:big-2", "show:big-3"]);
     const asked: string[] = [];
     const context = {
+      held: () => Promise.reject(new Error("every episode was listed")),
       linked: (
         _type: string,
         _connection: string,
@@ -540,6 +587,7 @@ describe("sweeping the shows", () => {
       );
     };
     const context = {
+      held: () => Promise.reject(new Error("every episode was listed")),
       linked: (
         _type: string,
         _connection: string,

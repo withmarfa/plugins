@@ -173,7 +173,9 @@ class Writer {
     const listRows = linked(this.lists);
     const binned = inTheBin(listRows);
     const listed = new Set(lists.map(({ id }) => listLink(account, id)));
-    const listsOn = context.written(listType.id).length > 0;
+    const listsOn =
+      context.written(listType.id).length > 0 &&
+      !context.drops(bookType.id, "in-collection");
     const sourcesOn = context.written(sourceType.id).length > 0;
     this.sources = linked(
       sourcesOn ? await context.held(sourceType.id, { state: "any" }) : [],

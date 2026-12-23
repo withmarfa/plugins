@@ -29,6 +29,7 @@ import { proveConnectorHost } from "./connector-host.js";
 import { proveConnectionEvolution } from "./connection-evolution.js";
 import { proveGitHub, proveGitHubCoverage } from "./github.js";
 import { proveGitHubRelations } from "./github-relations.js";
+import { proveGitHubMapping } from "./github-mapping.js";
 import { proveGitHubReleases } from "./github-releases.js";
 import { proveGitHubPullRequests } from "./github-pulls.js";
 import { proveInbound } from "./inbound.js";
@@ -84,6 +85,7 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   "github-coverage": (c) => proveGitHubCoverage(c.url, c.manager, c.mintKey),
   "github-relations": (c) => proveGitHubRelations(c.url),
   "github-releases": (c) => proveGitHubReleases(c.marfa, c.url, c.manager),
+  "github-mapping": (c) => proveGitHubMapping(c.marfa, c.url, c.manager),
   "connection-evolution": (c) => proveConnectionEvolution(c.url),
   "github-pulls": (c) => proveGitHubPullRequests(c.url),
   "parent-of": (c) => proveParentOf(c.url, c.mintKey),

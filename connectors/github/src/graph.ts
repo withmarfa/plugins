@@ -67,6 +67,13 @@ const repositoriesQuery = `query Repositories($ids: [ID!]!) {
   }
 }`;
 
+const homesQuery = `query Homes($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on RepositoryNode { repository { id } }
+    ... on DiscussionComment { discussion { repository { id } } }
+  }
+}`;
+
 const numbersQuery = (count: number): string =>
   `query Numbers($owner: String!, $name: String!${Array.from(
     { length: count },
@@ -322,6 +329,30 @@ export async function commentsByNode(
     });
   }
   return { found, refused, elsewhere };
+}
+
+interface AtHome {
+  repository?: { id: string };
+  discussion?: { repository: { id: string } } | null;
+}
+
+/** The repository GitHub shows each node in, and the nodes it refuses the token. */
+export async function homesByNode(
+  octokit: Client,
+  ids: readonly string[],
+): Promise<{ homes: Map<string, string>; refused: Set<string> }> {
+  const homes = new Map<string, string>();
+  const refused = new Set<string>();
+  for (const batch of batches([...new Set(ids)])) {
+    const answer = await queryNodes(octokit, homesQuery, batch);
+    for (const id of answer.refused) refused.add(id);
+    (answer.nodes as (AtHome | null)[]).forEach((node, at) => {
+      const id = batch[at];
+      const home = node?.repository ?? node?.discussion?.repository;
+      if (id !== undefined && home !== undefined) homes.set(id, home.id);
+    });
+  }
+  return { homes, refused };
 }
 
 export async function repositoriesByNode(
