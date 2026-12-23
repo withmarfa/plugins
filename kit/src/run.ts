@@ -208,6 +208,7 @@ import {
   remadeTags,
   withHeldTags,
 } from "./tags.js";
+import { saysUnanswered, Unanswered } from "./unanswered.js";
 import { accessTokenOf } from "./access-token.js";
 import {
   captureChange,
@@ -262,6 +263,8 @@ export interface RunResult {
   // carried a change to the vendor.
   readonly moved: boolean;
   readonly failure?: unknown;
+  // It did not start, since whether the owner paused the connector is unknown.
+  readonly pauseUnread?: true;
 }
 
 const wholeAbove = 200;
@@ -401,6 +404,7 @@ function lossesFirst(
   conditions: readonly (readonly [string, string])[],
 ): Record<string, string> {
   const lost = ([key]: readonly [string, string]): boolean =>
+    saysUnanswered(key) ||
     /^purges?-(given-up|let-go|unread|unconfirmed)/.test(key);
   return Object.fromEntries(
     [
@@ -2727,6 +2731,12 @@ export async function runOnce<E extends SettingsDeclaration>(
   const withdrawnIds = new Set(stored.withdrawn ?? []);
   const trashing = new Map(Object.entries(stored.trashing ?? {}));
   const ownTombstones = new Map(Object.entries(stored.ownTombstones ?? {}));
+  const unanswered = new Unanswered(stored.unanswered);
+  let unansweredRead = false;
+  const keptUnanswered = (): Pick<Kept, "unanswered"> => {
+    const kept = unanswered.kept();
+    return kept === undefined ? {} : { unanswered: kept };
+  };
   const keptWithdrawn = (): Pick<
     Kept,
     "withdrawn" | "trashing" | "ownTombstones"
@@ -2995,13 +3005,14 @@ export async function runOnce<E extends SettingsDeclaration>(
     inboundRefused: () => {
       if (activeScope !== undefined) activeScope.blocked = "row-refused";
     },
+    unresolved: () => {
+      if (activeScope !== undefined)
+        activeScope.blocked = "connection-unresolved";
+    },
     connectionsOfNew: (entry: Entry): Record<string, string[]> =>
       connections.ofNew(entry.connections),
     condition: (key: string, message: string) => {
       raised.set(key, message);
-      if (activeScope !== undefined && key.startsWith("connection-refused:")) {
-        activeScope.blocked = "connection-unresolved";
-      }
     },
     fenced: () =>
       phase.uncertainState ||
@@ -3186,6 +3197,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     new Set(
       (connector.retired ?? []).map((one) => `${one.type} ${one.connection}`),
     ),
+    trigger === "schedule",
   );
   const lane = (type: string): { spec: Spec; rows: Rows } => {
     const found = lanes.get(type);
@@ -4449,6 +4461,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         ...holds.kept(),
         ...(ownKeys.length > 0 && { ownKeys }),
         ...keptWithdrawn(),
+        ...keptUnanswered(),
         ...(outboundRetryAt !== undefined && { outboundRetryAt }),
         ...(waitingRows.length > 0 && { waitingRows: [...waitingRows] }),
         state: vendorState,
@@ -5129,11 +5142,46 @@ export async function runOnce<E extends SettingsDeclaration>(
     const listed = (await setup.marfa.taggedRows(spec.type)).filter(
       ({ item }) => item.type === spec.type,
     );
-    await lane(spec.type).rows.vetOwners(listed.map(({ item }) => item));
+    const { rows } = lane(spec.type);
+    await rows.vetOwners(listed.map(({ item }) => item));
     await store.fetch(listed.map(({ item }) => item.id));
+    // A mapping that left the link out kept it in the agreement alone, and the
+    // vendor's entry finds a row by the row's own.
+    const unwritten = new Map(
+      listed.flatMap(({ item, raw }): [string, string][] => {
+        const agreement = store.get(item.id);
+        return agreement?.link === undefined ||
+          spec.link === undefined ||
+          item.state === "trashed" ||
+          rows.linkOf(item.properties) === agreement.link ||
+          placeIn(
+            placesBefore(agreement, of, raw.type, spec.type),
+            spec.link,
+          ) !== undefined
+          ? []
+          : [[item.id, agreement.link]];
+      }),
+    );
+    if (unwritten.size > 0) await rows.named([...unwritten.values()]);
     for (const { item, raw } of listed) {
       check();
       const kind = forRow(spec, item);
+      const link = unwritten.get(item.id);
+      if (link !== undefined && kind.owned !== false) {
+        let taken = await rows.heldElsewhere(item.id, link);
+        if (!taken)
+          try {
+            await rows.setLink(item, link);
+          } catch (error) {
+            if (!(error instanceof LinkTaken)) throw error;
+            taken = true;
+          }
+        if (taken)
+          raised.set(
+            `link-taken:${item.id}`,
+            `${item.id} was made at the vendor as ${link}, which another item holds by now, so what the vendor changes there goes to that item`,
+          );
+      }
       const agreement = store.get(item.id);
       // A create the vendor has not answered sends the row as it stands.
       if (
@@ -5399,6 +5447,35 @@ export async function runOnce<E extends SettingsDeclaration>(
       `create-held:${id}`,
       `${id} is not sent to the vendor until the vendor has each row its read-only connections name`,
     );
+  };
+  // From what is known as the run ends: a create is settled once its item is
+  // linked or its agreement names no try of it, and one in the journal is the
+  // journal's to name.
+  const sayUnanswered = (): void => {
+    const known = (id: string): boolean =>
+      [...lanes.values()].some(({ rows }) => rows.known(id) !== undefined);
+    if (unansweredRead) {
+      for (const id of unanswered.ids) {
+        const agreement = store.get(id);
+        if (
+          outbound.has(id) ||
+          read?.rows.get(id)?.purged === true ||
+          (known(id) &&
+            (agreement?.attempted === undefined ||
+              agreement.link !== undefined))
+        )
+          unanswered.settle(id);
+      }
+      unanswered.expire(clock.now(), known);
+    }
+    const waits = [...waiting.values()];
+    for (const [key, message] of unanswered.conditions(
+      (id) =>
+        raised.has(`unreachable:${id}`) || waits.some(({ ids }) => ids.has(id)),
+    ))
+      raised.set(key, message);
+    for (const key of Object.keys(acknowledged.conditions))
+      if (saysUnanswered(key) && !raised.has(key)) found.add(key);
   };
   const linkedAs = (kind: Spec, item: Item, link: string | undefined): Item => {
     if (
@@ -6711,16 +6788,30 @@ export async function runOnce<E extends SettingsDeclaration>(
         return;
     }
     let answered: Entry | undefined;
+    const send = async (sent: Change): Promise<Entry | undefined> => {
+      if (
+        changeKind === "created" &&
+        unanswered.note(
+          current.id,
+          clock.now().toISOString(),
+          agreement.attempted !== undefined && agreement.refused === undefined,
+        )
+      )
+        await saveOutbound();
+      return await callChange(sent);
+    };
     try {
-      answered = await invoke(
-        change,
-        "change",
-        callChange,
-        moved,
-        false,
-        (sent) => withAgreed(kind, agreement, sent),
+      answered = await invoke(change, "change", send, moved, false, (sent) =>
+        withAgreed(kind, agreement, sent),
       );
+      unanswered.settle(current.id);
     } catch (error) {
+      if (
+        error instanceof Refused ||
+        error instanceof Declined ||
+        (error instanceof Unreachable && error.requestNotApplied === true)
+      )
+        unanswered.notTaken(current.id);
       if (error instanceof Declined) {
         // The vendor holds none of a create's connections: they stay as
         // drawn, and are carried with the create once the row changes.
@@ -6834,6 +6925,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     for (const [type, journaled] of Object.entries(moved.connections)) {
       const carried = readConnected(journaled);
+      if (carried.added.length > 0 || carried.removed.length > 0)
+        next = connections.replaced(next, type);
       const place = (target: string, position: number | null): void => {
         const marfa = keep
           ? (agreedPosition(agreement, type, target)?.marfa ?? null)
@@ -6983,6 +7076,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           }),
           ...(base?.apart !== undefined && { apart: base.apart }),
           ...(base?.pending !== undefined && { pending: base.pending }),
+          ...(base?.refusals !== undefined && { refusals: base.refusals }),
           ...(base?.positions !== undefined && { positions: base.positions }),
           ...(base?.pendingAt !== undefined && { pendingAt: base.pendingAt }),
           ...(base?.file !== undefined && { file: base.file }),
@@ -7472,6 +7566,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...[...read.rows].filter(([, seen]) => !seen.purged).map(([id]) => id),
       ...waitingIds,
     ]);
+    await store.fetch(unanswered.ids);
+    await fetchRows(unanswered.ids);
+    unansweredRead = true;
     const order = new Set<string>();
     // What was agreed of the rows whose remake a stopped run left.
     const remade = new Map<string, Record<string, string[]>>();
@@ -7610,6 +7707,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           kind.twoWay &&
           unlinked &&
           last.state === "active" &&
+          rows.known(id) !== undefined &&
           !fromBefore(last.updated_at, carriedKinds[last.type])
         ) {
           store.set(id, {
@@ -8636,6 +8734,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     );
   }
   const pastLog = recorded && flushed && read?.cursor !== undefined;
+  connections.sayRefused();
+  sayUnanswered();
 
   const all = [...lanes.values()].map(({ rows }) => rows);
   const seeded = all.reduce((sum, rows) => sum + rows.seeded, 0);
@@ -8701,6 +8801,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...holds.kept(),
       ...(ownKeys.length > 0 && { ownKeys }),
       ...keptWithdrawn(),
+      ...keptUnanswered(),
       ...(outboundRetryAt !== undefined && { outboundRetryAt }),
       ...(waitingRows.length > 0 && { waitingRows }),
       state: landed

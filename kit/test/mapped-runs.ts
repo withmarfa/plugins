@@ -89,6 +89,7 @@ export function mappedRuns(setup: QuietRun): void {
       (kind): kind is NamedKind => kind.name !== undefined,
     );
     const shipsOff = kinds.filter((kind) => kind.enabled === false);
+    const linked = kinds.filter(({ type }) => type.link_field !== undefined);
     const without = setup.without ?? {};
 
     let coreTypes: readonly ServedType[];
@@ -96,7 +97,30 @@ export function mappedRuns(setup: QuietRun): void {
       coreTypes = await readCoreTypes();
     }, 60_000);
 
-    async function outcome(mapped?: Mapped): Promise<Outcome> {
+    const withoutLink = (
+      marfa: ScriptedServer,
+      { type, fields }: NamedKind,
+    ): Record<string, { from: string }> => {
+      const declared: object = { ...type.fields };
+      for (let id: unknown = type.parent; typeof id === "string";) {
+        const held = marfa.types.get(id);
+        Object.assign(declared, held?.["fields"]);
+        id = held?.["parent"];
+      }
+      return Object.fromEntries(
+        fields
+          .filter(
+            (field) =>
+              field !== type.link_field && Object.hasOwn(declared, field),
+          )
+          .map((field) => [field, { from: field }]),
+      );
+    };
+
+    async function outcome(
+      mapped?: Mapped,
+      unnamedLinks = false,
+    ): Promise<Outcome> {
       const held = await setup.hold(setup.sizes[0], true);
       const { marfa } = held;
       try {
@@ -108,6 +132,18 @@ export function mappedRuns(setup: QuietRun): void {
             ...Object.fromEntries(
               shipsOff.map(({ name }) => [name, { enabled: true }]),
             ),
+            ...(unnamedLinks &&
+              Object.fromEntries(
+                linked.map((kind) => [
+                  kind.name,
+                  {
+                    enabled: true,
+                    target_type: kind.type.id,
+                    tier: "feed",
+                    fields: withoutLink(marfa, kind),
+                  },
+                ]),
+              )),
             ...(mapped !== undefined && {
               [mapped.kind]: {
                 enabled: true,
@@ -154,6 +190,13 @@ export function mappedRuns(setup: QuietRun): void {
         "the kinds that bring nothing are those `without` names",
       ).toEqual(Object.keys(without).sort());
     }, 120_000);
+
+    if (linked.length > 0)
+      it("brings the same rows where each kind's fields are listed without its link", async () => {
+        const { faults, rows } = await outcome(undefined, true);
+        expect(faults).toEqual([]);
+        expect(rows).toEqual((await unmappedOutcome()).rows);
+      }, 120_000);
 
     async function faultsOf(
       kind: NamedKind,
