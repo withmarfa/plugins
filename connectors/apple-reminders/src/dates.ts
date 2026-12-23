@@ -39,10 +39,7 @@ function checkedDate(date: string): string {
   return date;
 }
 
-// The date to send for a task's `due_at`, `precision` and `timezone`. A
-// calendar date, or any `precision` coarser than a time, is all-day. A time
-// keeps the form `served` has (floating stays floating, a zone stays), and is
-// in the task's zone, or the Mac's without one, where `served` has no time.
+// A floating time also has a zone in Marfa. Only `served` tells us it floats.
 export function dueOfFields(
   dueAt: unknown,
   precision: unknown,

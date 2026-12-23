@@ -758,9 +758,17 @@ function newListFor(
   return found.id;
 }
 
+// A row whose mapping leaves the timezone out holds what the Mac's clock says.
+function zoneOf(item: Item, library: Library, context: WriteContext): unknown {
+  return context.written(reminderType.id).includes("timezone")
+    ? item.properties["timezone"]
+    : library.timeZone;
+}
+
 function reminderBody(
   change: Change,
   library: Library,
+  context: WriteContext,
   list: string | undefined,
   parent: string | null,
   request: string,
@@ -772,7 +780,7 @@ function reminderBody(
   const due = dueOfFields(
     p["due_at"],
     p["precision"],
-    p["timezone"],
+    zoneOf(item, library, context),
     undefined,
     library.timeZone,
   );
@@ -833,6 +841,7 @@ async function createReminder(
   const body = reminderBody(
     change,
     library,
+    context,
     list,
     parentReminder === undefined ? null : parentReminder.id,
     uuidFor(item.id, why, ...again),
@@ -899,7 +908,7 @@ function setOf(
     const due = dueOfFields(
       p["due_at"],
       p["precision"],
-      p["timezone"],
+      zoneOf(item, library, context),
       changed.has("timezone") && textOf(item, "timezone") !== undefined
         ? undefined
         : current.due,

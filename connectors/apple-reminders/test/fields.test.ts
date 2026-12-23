@@ -208,6 +208,38 @@ describe("each field both ways", () => {
     );
   });
 
+  it("keeps the Mac's day of a time set to a whole day where the mapping leaves the timezone out", async () => {
+    w.bridge.timeZone = "America/New_York";
+    w.marfa.mapping = {
+      version: 1,
+      kinds: {
+        reminder: {
+          enabled: true,
+          target_type: "core.task",
+          tier: "feed",
+          fields: {
+            title: { from: "title" },
+            due_at: { from: "due_at" },
+            precision: { from: "precision" },
+          },
+        },
+      },
+      rewrites: [],
+    };
+    const due = { date: "2031-01-10", time: "20:30", timeZone: null };
+    const one = w.bridge.reminder("Plan", w.inbox, { due });
+    await ok(w);
+    const { id, properties } = reminderRow(w, one.id);
+    expect(properties["due_at"]).toBe("2031-01-11T01:30:00.000Z");
+    w.marfa.edit(id, { precision: "day" });
+    await ok(w);
+    expect(w.bridge.reminders.get(one.id)?.due).toEqual({
+      date: "2031-01-10",
+      time: null,
+      timeZone: null,
+    });
+  });
+
   it("keeps the due date where the mapping leaves it out and the timezone changes", async () => {
     w.marfa.mapping = {
       version: 1,
@@ -339,6 +371,22 @@ describe("statuses and priorities Reminders can't hold", () => {
     expect(reminderRow(w, a.id).properties["status"]).toBe("in_progress");
     expect(reminderRow(w, b.id).properties["status"]).toBe("canceled");
     expect(reminderRow(w, c.id).properties["priority"]).toBe("urgent");
+  });
+
+  it("takes a completion in Reminders that follows a refused cancel", async () => {
+    const one = w.bridge.reminder("Dropped", w.inbox);
+    await ok(w);
+    const { id } = reminderRow(w, one.id);
+    w.marfa.edit(id, {
+      status: "canceled",
+      due_at: "2031-07-04T10:00:00.000Z",
+      timezone: "Mars/Olympus",
+    });
+    await w.once();
+    expect(problem(w, "change-refused:")).toContain("not a time zone");
+    w.bridge.edit(one.id, { completed: true });
+    await w.once();
+    expect(w.marfa.byId(id).properties["status"]).toBe("completed");
   });
 
   it("reopens a reminder when its ticket is set to not_started, from the backlog too", async () => {
