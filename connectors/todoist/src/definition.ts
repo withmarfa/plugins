@@ -23,6 +23,7 @@ import {
   finerFields,
   firstSync,
   getTask,
+  inUse,
   langOf,
   namedZoneOf,
   projects,
@@ -103,6 +104,21 @@ export function connector() {
         const kept = state.get("account");
         if (typeof kept !== "string") return;
         const zone = state.get("timezone");
+        const saved = placedIn(projectsOf(state.get("projects")));
+        let listed: ReturnType<typeof projects> | undefined;
+        const placed = async (task: TodoistItem): Promise<boolean> => {
+          if (saved(task)) return true;
+          // A task moved since the last read can be in a project the saved list lacks.
+          listed ??= projects(base, env.todoist_api_token, signal);
+          const project = String(task.project_id);
+          if (inUse(await listed)?.has(project) === true) return true;
+          // Handing it over could bring back a row archived with its project.
+          log.condition(
+            `task-project-unlisted:${task.id}`,
+            `Todoist does not list project ${project} of task ${task.id} as in use, so a change to its row waits until the create is settled`,
+          );
+          return false;
+        };
         const { unanswered: silent } = await askAbout([...(await editing())], {
           base,
           token: env.todoist_api_token,
@@ -110,7 +126,7 @@ export function connector() {
           timeZone: typeof zone === "string" ? zone : "UTC",
           signal,
           log,
-          placed: placedIn(projectsOf(state.get("projects"))),
+          placed,
           upsert,
           archive,
         });
@@ -460,7 +476,7 @@ async function askAbout(
     timeZone: string;
     signal: AbortSignal;
     log: Log;
-    placed: (item: TodoistItem) => boolean;
+    placed: (item: TodoistItem) => boolean | Promise<boolean>;
     upsert: (type: string, entries: readonly Entry[]) => Promise<void>;
     archive: (type: string, keys: readonly string[]) => Promise<void>;
   },
@@ -486,7 +502,7 @@ async function askAbout(
       if (task === "deleted") gone.push(id);
       else if (task === "forbidden" || task === "unknown") {
         unknown.push({ id, answer: task });
-      } else if (context.placed(task)) {
+      } else if (await context.placed(task)) {
         found.push(entryOf(context.account, context.timeZone, task));
       }
       if (found.length + gone.length >= writtenEvery) await write();
@@ -495,7 +511,7 @@ async function askAbout(
     if (!(error instanceof Unanswered)) throw error;
     log.condition(
       "unasked",
-      `${String(ids.length - at)} rows wait to be asked about by ID: ${error.message}`,
+      `${String(ids.length - at)} rows wait to be asked about by ID, from task ${ids[at] ?? ""}: ${error.message}`,
     );
   }
   await write();

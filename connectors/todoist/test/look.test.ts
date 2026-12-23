@@ -178,3 +178,40 @@ it("reads a task changed in Marfa before it sends the change, while a create sta
     ).toHaveLength(1);
   });
 });
+
+it("sends a change to a task that moved to a new project while a create stays unanswered, and names one whose project is gone or whose read fails", async () => {
+  for (const id of ["moved", "shelved", "slow"]) todoist.put(todoist.task(id));
+  await running(async (look, harness) => {
+    marfa.insert(
+      undefined,
+      { title: "Made", status: "not_started" },
+      "todoist.task",
+      "person",
+    );
+    for (let at = 0; at < 10; at += 1)
+      todoist.refuseNext(429, {
+        when: ({ commands }) =>
+          commands?.some(({ type }) => type === "item_add") === true,
+        headers: { "Retry-After": "3600" },
+      });
+    todoist.project("work");
+    todoist.edit("moved", { project_id: "work" });
+    todoist.project("old");
+    todoist.edit("shelved", { project_id: "old" });
+    todoist.archiveProject("old");
+    for (const id of ["moved", "shelved"])
+      marfa.edit(row(id).id, { title: "Marfa" });
+    await look();
+    expect(todoist.tasks.get("moved")?.content).toBe("Marfa");
+    expect(row("moved").properties["project_id"]).toBe("work");
+    expect(todoist.tasks.get("shelved")?.content).toBe("Task shelved");
+    expect(harness.problems()).toHaveProperty("task-project-unlisted:shelved");
+    todoist.refuseNext(429, {
+      when: ({ path }) => path.endsWith("/slow"),
+      headers: { "Retry-After": "3600" },
+    });
+    marfa.edit(row("slow").id, { title: "Marfa" });
+    await look();
+    expect(harness.problems()["unasked"]).toContain("slow");
+  });
+});
