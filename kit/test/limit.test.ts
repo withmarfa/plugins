@@ -620,6 +620,30 @@ describe("a run that meets the limit", () => {
     },
   );
 
+  it("runs at once where the owner asks while a look's own read waits", async () => {
+    const code = await running(
+      twoWayConnector(vendor([one])),
+      "4h",
+      4 * minute,
+      [
+        [
+          15 * second,
+          () => {
+            limitNext("GET /events", 900);
+          },
+        ],
+        [
+          90 * second,
+          () => {
+            harness.wake();
+          },
+        ],
+      ],
+    );
+    expect(code).toBe(0);
+    expect(outcomes()).toEqual(["succeeded", "succeeded"]);
+  });
+
   it("asks again at least every five minutes, however long a wait Marfa named, and runs once the owner raised the limit", async () => {
     harness.server.shut = { from: lookup, ms: 30 * 24 * hour };
     let asked = 0;

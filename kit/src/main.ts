@@ -707,11 +707,12 @@ export async function start<E extends SettingsDeclaration>(
   }
   const logger = new Logger(write, clock, [environment.key]);
   const wake = new Wake(clock);
-  runtime.onWake(() => {
-    wake.request();
-  });
   const stop = new AbortController();
   const gate = new Gate(clock, logger, stop.signal);
+  runtime.onWake(() => {
+    gate.tryNow();
+    wake.request();
+  });
   const shared = (telemetry: Telemetry): Shared<E> => ({
     connector,
     build: (values) => build(values),
