@@ -268,7 +268,7 @@ it("brings the reading sessions of a book that waited, once Marfa takes the book
     updated: "2026-11-05T00:00:00.000Z",
   });
   for (let more = 0; more < 210; more += 1) run.books.book();
-  run.marfa.entryRefusals.set(`primary:book:${waited.id}`, {
+  run.marfa.entryRefusals.set(`primary:book:${String(waited.id)}`, {
     status: 400,
     code: "invalid_properties",
     message: "too long",

@@ -9,7 +9,6 @@ import {
   defineConnector,
   type Connector,
   type HeldRows,
-  type Item,
   type RunContext,
 } from "@withmarfa/connector";
 import { readLibrary, readRevision, type Library } from "./library.js";

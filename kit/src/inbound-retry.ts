@@ -360,7 +360,8 @@ export class WaitingRows {
   }
 
   private replace(row: WaitingRow, entry: InboundEntry): void {
-    const { entry: _, ...named } = row;
+    const named = { ...row };
+    delete named.entry;
     const next: WaitingRow = {
       ...row,
       ...(entry.changed_at !== undefined && { changedAt: entry.changed_at }),
