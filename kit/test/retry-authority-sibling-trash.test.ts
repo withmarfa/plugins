@@ -15,7 +15,7 @@ it("carries a policy-free sibling trash while recovering another row's journal",
     settings: [],
     types: [{ type: linkedType, fields: ["title", "vendor_id"] }],
     async run(context) {
-      if (!seed) return;
+      if (!seed) return context.upsert(linkedType.id, []);
       await context.upsert(
         linkedType.id,
         ["one", "two"].map((id) => ({

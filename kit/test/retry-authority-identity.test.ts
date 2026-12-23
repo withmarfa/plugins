@@ -27,7 +27,7 @@ it("withholds the original inbound identity while a purged row has pending work"
         ]);
         return;
       }
-      if (!seed) return;
+      if (!seed) return context.upsert(linkedType.id, []);
       await context.upsert(
         linkedType.id,
         ["one", "two"].map((id) => ({

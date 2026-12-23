@@ -90,20 +90,43 @@ export function connector() {
       held,
       written,
       pendingOutbound,
+      scheduled,
+      waiting,
+      unread,
     }) {
       const base = env.todoist_api_url;
+      const editing = async () =>
+        (await waiting()).get(taskType) ?? new Set<string>();
+      const readEdited = async (): Promise<void> => {
+        unread(taskType);
+        holdReading(log);
+        const kept = state.get("account");
+        if (typeof kept !== "string") return;
+        const zone = state.get("timezone");
+        const { unanswered: silent } = await askAbout([...(await editing())], {
+          base,
+          token: env.todoist_api_token,
+          account: kept,
+          timeZone: typeof zone === "string" ? zone : "UTC",
+          signal,
+          log,
+          placed: placedIn(projectsOf(state.get("projects"))),
+          upsert,
+          archive,
+        });
+        for (const { id, answer } of silent) unanswered(log, id, answer);
+      };
       const unlinked = pendingOutbound().filter(createUnanswered);
       const retrying = unlinked.filter((intent) => intent.suspended !== true);
       if (unlinked.length > retrying.length) {
-        // The kit skips every task of the type while it keeps a create unreplayed, and a read would still move the sync token past them.
-        holdReading(log);
+        // The kit skips a task Marfa has no row for while it keeps a create unreplayed, and a read would still move the sync token past it.
         log.condition(
           "create-suspended",
           readOnly(env)
             ? "Todoist has not answered a create and Read only keeps it from being sent again, so no task is read: turn Read only off to settle it"
-            : "Todoist has not answered a create and it is kept without being sent again, so no task is read until it is settled: the condition naming the row says why",
+            : "Todoist has not answered a create and it is kept without being sent again, so only a task changed in Marfa is read until it is settled: the condition naming the row says why",
         );
-        return;
+        return readEdited();
       }
       if (retrying.length === 0) {
         state.set("create_deferred_since", undefined);
@@ -115,12 +138,11 @@ export function connector() {
           if (first === undefined) {
             state.set("create_deferred_since", new Date(now).toISOString());
           }
-          holdReading(log);
           log.condition(
             "create-unanswered",
-            "Todoist has not answered a create, so no task is read until the next run links the task it made",
+            "Todoist has not answered a create, so only a task changed in Marfa is read until the next run links the task it made",
           );
-          return;
+          return readEdited();
         }
         for (const { change } of retrying) {
           log.condition(
@@ -268,9 +290,10 @@ export function connector() {
       }
       // A full sync leaves out a task deleted since the last token, and the
       // completed tasks only reach back twelve weeks: an open row it left out
-      // is asked about by id, a share each run.
-      // A task Todoist does not answer is asked about again each run, first,
-      // and named until it answers or its row is no longer open.
+      // is asked about by id, a share each scheduled run.
+      // A task Todoist does not answer is asked about again each scheduled
+      // run, first, and named until it answers or its row is no longer open.
+      // Any run asks about one changed in Marfa, which it sends a change to.
       const listed = new Set(answer.items.map((item) => item.id));
       const keptUnasked = idsOf(state.get("unasked"));
       const keptUnanswered = unansweredOf(state.get("unanswered"));
@@ -296,27 +319,29 @@ export function connector() {
             )
           : new Set<string>();
       const asking = (id: string): boolean => open.has(id) && !listed.has(id);
-      const waiting = keptUnanswered.filter(({ id }) => asking(id));
+      const unheard = keptUnanswered.filter(({ id }) => asking(id));
       const unasked = (fullSync ? [...open] : keptUnasked).filter(
-        (id) => asking(id) && !waiting.some((one) => one.id === id),
+        (id) => asking(id) && !unheard.some((one) => one.id === id),
       );
-      const asked = await askAbout(
-        [...waiting.map(({ id }) => id), ...unasked],
-        {
-          base,
-          token: env.todoist_api_token,
-          account,
-          timeZone,
-          signal,
-          log,
-          placed,
-          upsert,
-          archive,
-        },
-      );
-      const notAsked = new Set(asked.rest);
+      const toAsk = [...unheard.map(({ id }) => id), ...unasked];
+      const edited = toAsk.length === 0 ? new Set<string>() : await editing();
+      const first = toAsk.filter((id) => edited.has(id));
+      const others = toAsk.filter((id) => !edited.has(id));
+      const asked = await askAbout(scheduled ? [...first, ...others] : first, {
+        base,
+        token: env.todoist_api_token,
+        account,
+        timeZone,
+        signal,
+        log,
+        placed,
+        upsert,
+        archive,
+      });
+      if (asked.rest.some((id) => edited.has(id))) unread(taskType);
+      const notAsked = new Set([...asked.rest, ...(scheduled ? [] : others)]);
       const stillWaiting = [
-        ...waiting.filter(({ id }) => notAsked.has(id)),
+        ...unheard.filter(({ id }) => notAsked.has(id)),
         ...asked.unanswered,
       ];
       for (const { id, answer: said } of stillWaiting) {
@@ -467,7 +492,7 @@ async function askAbout(
     if (!(error instanceof Unanswered)) throw error;
     log.condition(
       "unasked",
-      `${String(ids.length - at)} rows the full sync left out wait to be asked about: ${error.message}`,
+      `${String(ids.length - at)} rows wait to be asked about by ID: ${error.message}`,
     );
   }
   await write();

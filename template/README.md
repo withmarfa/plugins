@@ -20,6 +20,8 @@ A connector is a small folder: `src/definition.ts` says what the connector is an
 3. Export the definition as `connector()` and read no `process.env` in it. The owner sets each setting in Marfa, and the kit reads it from there at the start of every run.
 4. Reach the vendor only through `guardedFetch` from `@withmarfa/connector/fetch`, never `fetch` or `node:http`, which `pnpm lint` refuses. Read a setting that names the vendor's address with `providerAddress`, in `checkEnv` and for each request, and spread its `reach` into the request, as `src/definition.ts` does. The [kit's README](../kit/README.md#fetching-from-the-vendor) says what the guarded fetch refuses and limits.
 5. To carry changes back, give each type a `link_field`, the property that holds the vendor's own id, and write `onChange`. A row made by hand in a type with a link goes to the vendor, so something meant to stay in Marfa belongs in a core type.
+6. Declare `readsOnCarry` in a connector that carries changes back and has no `inbound`, with the reason for its answer. Answer `true` where reading what changed at the vendor takes a few requests whatever the account holds, so that the run an edit in Marfa starts also takes the vendor's changes. Answer `false` where the read grows with the library, and read the rows `context.hints` names. The [kit's README](../kit/README.md#readsoncarry) says what the answer changes.
+7. Say what a run read. A run that finds nothing new still calls `upsert` with an empty list, and one that stops partway calls `context.unread`, as [A run that can't read everything](../kit/README.md#a-run-that-cant-read-everything) says. An edit made in Marfa otherwise waits, or goes out over a change the run missed.
 
 ## Generate the plugin folder
 

@@ -41,7 +41,7 @@ import type { settings } from "../settings.js";
 import { ReaderIdentities } from "./identity.js";
 import { packIdentities, unpackIdentities } from "./checkpoint.js";
 import { heldRows, ProgressNotSaved } from "../held.js";
-import { untilNextRun, upsertPage, waitingText } from "../page.js";
+import { partlyRead, untilNextRun, upsertPage, waitingText } from "../page.js";
 import { refuseMoved } from "../saved-account.js";
 export const readerArchived = (
   properties: Readonly<Record<string, unknown>>,
@@ -62,6 +62,7 @@ export interface ReaderContext extends Pick<
   | "known"
   | "log"
   | "pendingOutbound"
+  | "unread"
 > {
   linked?: RunContext<typeof settings>["linked"];
   forScope(
@@ -279,6 +280,7 @@ export async function sync(
       `Reader waits until ${saved.retryUntil}`,
     );
     context.log.unreached({ prefixes: ["readwise:"] });
+    partlyRead(context);
     return;
   }
   const reader =
@@ -672,6 +674,7 @@ export async function sync(
     delete saved.reconcile;
     await checkpoint(scope, saved);
   };
+  let finished = false as boolean;
   const list = async (): Promise<void> => {
     if (saved.retryUntil !== undefined) {
       delete saved.retryUntil;
@@ -850,6 +853,7 @@ export async function sync(
         }
         delete saved.walk;
         await checkpoint(scope, saved);
+        finished = true;
         await reconcile();
         context.log.info(
           "Reader listing completed; content preservation continues independently",
@@ -920,6 +924,7 @@ export async function sync(
     context.log.unreached({ prefixes: ["readwise:"] });
     context.log.condition("readwise:reader-rate-limit", error.message);
   } finally {
+    if (!finished || saved.pending.length > 0) partlyRead(context);
     if (!hinted && saved.pending.length > 0)
       context.log.condition(
         "readwise:reader-waiting",

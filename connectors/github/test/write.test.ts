@@ -171,7 +171,8 @@ describe("an issue changed in Marfa", () => {
     github.addIssue(other);
     github.budget("graphql").remaining = 100;
     const output = await ok();
-    expect(output).toContain("rate limit ran out");
+    expect(output).toContain("GitHub's hourly limit ran low");
+    expect(output).toContain("1 change waits in Marfa");
     expect(issue.title).toBe("Before");
     expect(row(issue.node).properties["title"]).toBe("After");
     github.refill("graphql");

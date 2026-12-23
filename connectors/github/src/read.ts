@@ -377,6 +377,7 @@ export async function read(
         "GitHub rejected github_personal_token (401); existing rows and progress are kept",
         { cause: error },
       );
+    partlyRead(context);
     if (rateLimited(error)) {
       context.log.condition(
         "rate-limit-reserve",
@@ -400,6 +401,12 @@ export async function read(
       );
     coverage.retain(context);
   }
+}
+
+const carried = [issueType, commentType, discussionType];
+
+function partlyRead(context: RootContext): void {
+  for (const type of carried) context.unread(type);
 }
 
 async function readAll(
@@ -1160,6 +1167,8 @@ async function readAll(
   });
   if (stars.listed) coverage.reached(starsKept);
   if (scheduled && rollup.answered) coverage.reached(checksUnreadable);
+  if (waiting.length > 0 || unsettled.size > 0) partlyRead(context);
+  for (const type of carried) await context.upsert(type, []);
   await syncFiles(context, state, files, {
     synced: filesClients(),
     paused: new Set(

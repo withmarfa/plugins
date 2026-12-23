@@ -463,7 +463,7 @@ async function syncCalendar(
     refused,
   );
   await withMoves(run, scoped, calendar.id, plan);
-  if (plan.entries.length > 0) await scoped.upsert(eventType, plan.entries);
+  await scoped.upsert(eventType, plan.entries);
   const named = context.hints?.get(eventType);
   const archive = [...plan.archive].filter(
     (link) => context.hints === undefined || named?.has(link) === true,

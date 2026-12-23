@@ -44,6 +44,7 @@ export interface Place {
 }
 
 const mostPages = 10_000;
+export const pageSize = 100;
 
 function isJson(value: unknown): value is Json {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -198,7 +199,7 @@ export const listsPath = "/users/@me/lists?maxResults=1000";
 
 export function tasksPath(list: string, wanted: Wanted): string {
   const query = new URLSearchParams({
-    maxResults: "100",
+    maxResults: String(pageSize),
     showAssigned: "true",
     showCompleted: "true",
     ...(wanted !== "visible" && { showHidden: "true", showDeleted: "true" }),

@@ -107,7 +107,10 @@ function fixture(journal?: "change" | "remake", ownership = false) {
     async run(context) {
       reads += 1;
       await context.upsert(linkedType.id, [entry("one", primaryTitle)]);
-      if (first) await context.upsert(otherType.id, [entry("two", "Healthy")]);
+      await context.upsert(
+        otherType.id,
+        first ? [entry("two", "Healthy")] : [],
+      );
       first = false;
     },
     onChange(change, context) {

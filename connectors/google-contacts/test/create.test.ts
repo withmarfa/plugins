@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { groupType } from "../src/config.js";
 import { markerKey } from "../src/contact.js";
-import type { Fault } from "../../../scripts/proof/google-contacts-stub.js";
+import type {
+  Fault,
+  Form,
+} from "../../../scripts/proof/google-contacts-stub.js";
 import { named, World } from "./world.js";
 
 let w: World;
@@ -258,3 +261,51 @@ test("a contact that Google can't take is refused, and made once it can", async 
   expect(w.linked(ada).fields["biographies"]).toEqual([{ value: "Short" }]);
   expect(w.harness.problems()).toEqual({});
 });
+
+test.each([
+  ["contact", create, /^GET .*connections/],
+  // Its lookup misses the label below, so only a create sent again is refused.
+  ["label", createGroup, createGroup],
+] as const)(
+  "a contact changed in Marfa is read and sent while a create of a %s stays unanswered",
+  async (_, on, lookup) => {
+    const [quiet, newer] = [named("Quiet"), named("Newer")].map((one) =>
+      w.people.add(one),
+    );
+    if (quiet === undefined || newer === undefined) throw new Error("no one");
+    await w.once();
+    w.soon();
+    const club = w.make({ title: "Club" }, groupType);
+    const ada = w.make({ name: "Ada" });
+    w.people.arm(on, { kind: "lost" });
+    await w.once();
+    w.soon();
+    const made = on === create ? ada : club;
+    const marks: Form[] = [];
+    if (made === club) {
+      const group = w.group("Club");
+      marks.push(...group.clientData.splice(0));
+      newer.groups.add(group.id);
+    }
+    w.people.arm(lookup, { kind: "down" }, 100);
+    w.marfa.edit(w.row(quiet).id, { notes: "Marfa" });
+    w.marfa.edit(w.row(newer).id, { notes: "Marfa" });
+    w.soon();
+    w.people.edit(newer, { biographies: [{ value: "Google" }] });
+    await w.once();
+    expect(w.marfa.byId(made.id).properties).not.toHaveProperty(
+      made === club ? "group_id" : "contact_id",
+    );
+    expect(quiet.fields["biographies"]).toMatchObject([{ value: "Marfa" }]);
+    expect(w.row(newer).properties["notes"]).toBe("Google");
+    expect(
+      w.marfa.rows.filter(({ properties }) => properties["title"] === "Club"),
+    ).toHaveLength(1);
+    w.people.disarm();
+    if (made === club) w.group("Club").clientData.push(...marks);
+    w.soon();
+    await w.settled();
+    expect(w.row(w.group("Club")).id).toBe(club.id);
+    expect(w.called("Ada")).toHaveLength(1);
+  },
+);

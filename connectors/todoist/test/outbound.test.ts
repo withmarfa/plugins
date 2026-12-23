@@ -4545,7 +4545,7 @@ async function looking(during: () => Promise<void>): Promise<void> {
 }
 
 describe("a run a change in Marfa starts", () => {
-  it("syncs in full when the state was lost, and archives what was deleted", async () => {
+  it("syncs in full when the state was lost, and leaves what was deleted to the schedule", async () => {
     const gone = await synced("a");
     const edited = await synced("b");
     await looking(async () => {
@@ -4557,6 +4557,8 @@ describe("a run a change in Marfa starts", () => {
       await eventually(() => marfa.runs.length === runs + 2);
     });
     expect(todoist.tasks.get("b")?.content).toBe("Task b, renamed");
+    expect(marfa.byId(gone.id).state).toBe("active");
+    await landed();
     expect(marfa.byId(gone.id).state).toBe("archived");
   });
 

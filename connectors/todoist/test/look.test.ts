@@ -21,9 +21,11 @@ afterEach(async () => {
   await todoist.close();
 });
 
-it("takes what changed in Todoist before a run a change in Marfa started, and what changed during it at the next", async () => {
-  for (const id of ["mine", "theirs", "after", "gone"])
-    todoist.put(todoist.task(id));
+const row = (id: string) => marfa.row(`${todoist.account}:${id}`);
+
+async function running(
+  during: (look: () => Promise<string[]>, harness: Harness) => Promise<void>,
+): Promise<void> {
   const harness = new Harness(marfa);
   const built = connector();
   marfa.install(built);
@@ -34,10 +36,9 @@ it("takes what changed in Todoist before a run a change in Marfa started, and wh
       todoist_api_url: todoist.url,
     }),
   );
-  const row = (id: string) => marfa.row(`${todoist.account}:${id}`);
-  const looked = async (title: string): Promise<string[]> => {
+  await harness.clock.sleeping(defaultLookMs);
+  await during(async () => {
     const asked = todoist.received.length;
-    marfa.edit(row("mine").id, { title });
     await harness.clock.wake(defaultLookMs);
     await harness.clock.sleeping(defaultLookMs);
     expect(harness.lastRun().outcome, harness.lines.join("\n")).toBe(
@@ -46,31 +47,93 @@ it("takes what changed in Todoist before a run a change in Marfa started, and wh
     return todoist.received
       .slice(asked)
       .map(({ path, syncToken }) => (syncToken === undefined ? path : "delta"));
-  };
-  await harness.clock.sleeping(defaultLookMs);
-
-  expect(await looked("Marfa")).toEqual([
-    "delta",
-    "/api/v1/tasks/mine",
-    "/api/v1/sync",
-  ]);
-
-  todoist.edit("theirs", { content: "Todoist" });
-  todoist.delete("gone");
-  todoist.before = ({ commands }) => {
-    if (commands === undefined) return;
-    todoist.before = undefined;
-    todoist.edit("after", { content: "Meanwhile" });
-  };
-  await looked("Marfa again");
-  expect(row("theirs").properties["title"]).toBe("Todoist");
-  expect(row("gone").state).toBe("archived");
-  expect(row("after").properties["title"]).toBe("Task after");
-
-  await looked("Marfa once more");
-  expect(row("after").properties["title"]).toBe("Meanwhile");
-  expect(todoist.commands("item_update")).toHaveLength(3);
-  expect(harness.problems()).toEqual({});
+  }, harness);
   harness.stop();
   expect(await exit).toBe(0);
+}
+
+it("takes what changed in Todoist before a run a change in Marfa started, and what changed during it at the next", async () => {
+  for (const id of ["mine", "theirs", "after", "gone"])
+    todoist.put(todoist.task(id));
+  await running(async (look, harness) => {
+    marfa.edit(row("mine").id, { title: "Marfa" });
+    expect(await look()).toEqual([
+      "delta",
+      "/api/v1/tasks/mine",
+      "/api/v1/sync",
+    ]);
+
+    todoist.edit("theirs", { content: "Todoist" });
+    todoist.delete("gone");
+    todoist.before = ({ commands }) => {
+      if (commands === undefined) return;
+      todoist.before = undefined;
+      todoist.edit("after", { content: "Meanwhile" });
+    };
+    marfa.edit(row("mine").id, { title: "Marfa again" });
+    await look();
+    expect(row("theirs").properties["title"]).toBe("Todoist");
+    expect(row("gone").state).toBe("archived");
+    expect(row("after").properties["title"]).toBe("Task after");
+
+    marfa.edit(row("mine").id, { title: "Marfa once more" });
+    await look();
+    expect(row("after").properties["title"]).toBe("Meanwhile");
+    expect(todoist.commands("item_update")).toHaveLength(3);
+    expect(harness.problems()).toEqual({});
+  });
+});
+
+it("asks only on the schedule about the tasks Todoist doesn't answer for, save one with a change to send", async () => {
+  const lost = Array.from({ length: 30 }, (_, at) => `lost-${String(at)}`);
+  for (const id of ["mine", ...lost]) todoist.put(todoist.task(id));
+  await running(() => Promise.resolve());
+  for (const id of lost) todoist.tasks.delete(id);
+  marfa.states.delete("todoist");
+  await running(async (look) => {
+    expect(
+      todoist.received.filter(({ path }) => path.includes("/tasks/lost-")),
+    ).toHaveLength(lost.length);
+    marfa.edit(row("mine").id, { title: "Marfa" });
+    expect(await look()).toHaveLength(3);
+    todoist.put(todoist.task("lost-7", { content: "Back" }));
+    todoist.edit("mine", { content: "Todoist" });
+    marfa.edit(row("lost-7").id, { description: "Marfa" });
+    expect(await look()).toContain("/api/v1/tasks/lost-7");
+    expect(row("lost-7").properties["title"]).toBe("Back");
+    expect(todoist.tasks.get("lost-7")?.description).toBe("Marfa");
+  });
+});
+
+it("reads a task changed in Marfa before it sends the change, while a create stays unanswered", async () => {
+  for (const id of ["newer", "quiet"]) todoist.put(todoist.task(id));
+  await running(async (look, harness) => {
+    const made = marfa.insert(
+      undefined,
+      { title: "Made", status: "not_started" },
+      "todoist.task",
+      "person",
+    );
+    todoist.loseAnswer("item_add");
+    const down = (request: { commands?: { type: string }[] }): boolean =>
+      request.commands?.some(({ type }) => type === "item_add") === true;
+    for (let at = 0; at < 10; at += 1)
+      todoist.refuseNext(429, {
+        when: down,
+        headers: { "Retry-After": "3600" },
+      });
+    marfa.edit(row("newer").id, { title: "Marfa" });
+    marfa.edit(row("quiet").id, { title: "Marfa" });
+    todoist.now = "2030-01-01T00:00:00.000000Z";
+    todoist.edit("newer", { content: "Todoist, later" });
+    await look();
+    expect(marfa.byId(made.id).properties["todoist_id"]).toBeUndefined();
+    expect(harness.problems()).toHaveProperty("create-unanswered");
+    expect(todoist.tasks.get("newer")?.content).toBe("Todoist, later");
+    expect(row("newer").properties["title"]).toBe("Todoist, later");
+    expect(todoist.tasks.get("quiet")?.content).toBe("Marfa");
+    expect(
+      marfa.rows.filter(({ properties }) => properties["title"] === "Made"),
+    ).toHaveLength(1);
+  });
 });

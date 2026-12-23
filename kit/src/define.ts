@@ -310,9 +310,26 @@ export interface RunContext<E extends SettingsDeclaration> {
   /**
    * What to fetch, by type: the ids deliveries named and the links of rows with
    * a change waiting. Leave any sync cursor alone, since the rest was not read.
-   * `undefined` means everything, as on the schedule.
+   * `undefined` means everything, as on the schedule, and on a run for a change
+   * in Marfa where `readsOnCarry` answers `true`.
    */
   readonly hints: ReadonlyMap<string, ReadonlySet<string>> | undefined;
+  /**
+   * Whether this is the scheduled run, or the one `changed` starts in its place.
+   * Work that grows with the account belongs in it alone: a look can start the others every ten seconds.
+   */
+  readonly scheduled: boolean;
+  /**
+   * The rows with an edit to send, by type, as `hints` names them: at most 200, and none that is being made, restored, archived or deleted.
+   * A run that can't read a type whole reads these, so their edits don't wait for it.
+   */
+  readonly waiting: () => Promise<ReadonlyMap<string, ReadonlySet<string>>>;
+  /**
+   * Says that this run didn't read all it was asked to of a type, as when it stops partway or waits for a create's answer.
+   * The kit then sends an edit only over a row the run handed it, and the rest wait for a run that reads them.
+   * A run asked for everything that hands the kit nothing of a type, not even an empty list, has not read it either, so one that finds nothing new calls `upsert` with `[]`.
+   */
+  readonly unread: (type: string) => void;
   readonly upsert: (type: string, entries: readonly Entry[]) => Promise<void>;
   /** A trashed row is left alone; one archived here returns when the vendor sends it again. */
   readonly archive: (

@@ -43,7 +43,7 @@ function fixture() {
           },
         ]);
         seed = false;
-      }
+      } else await context.upsert(linkedType.id, []);
     },
     async preflight(inventory) {
       await preflight(inventory.purges);
@@ -350,7 +350,7 @@ it.each([false, true])(
             },
           ]);
           seed = false;
-        }
+        } else await context.upsert(linkedType.id, []);
       },
       async onChange(change, context) {
         sends++;
@@ -795,7 +795,7 @@ it("merges a newer vendor edit after a confirmed create's later step was refused
     settings: [],
     types: [{ type: linkedType, fields: ["title", "vendor_id"] }],
     async run(context) {
-      if (remote !== undefined) await context.upsert(linkedType.id, [remote]);
+      await context.upsert(linkedType.id, remote === undefined ? [] : [remote]);
     },
     async onChange(change, context) {
       let intent = await context.outbound.save(change, {

@@ -1,6 +1,7 @@
 import {
   listsPage,
   listsPath,
+  pageSize,
   tasksPage,
   tasksPath,
   type Task,
@@ -14,15 +15,24 @@ import {
 export interface Progress {
   readonly updated: number;
   readonly cursor: number;
+  /** What one read of the visible tasks takes. */
+  readonly pages: number;
+}
+
+export function pagesOf(tasks: readonly Task[]): number {
+  const visible = tasks.filter((one) => !one.hidden && !one.deleted);
+  return Math.max(1, Math.ceil(visible.length / pageSize));
 }
 
 export function progressOf(
   { updated }: TaskList,
   tasks: readonly Task[] = [],
   before = 0,
+  pages = 1,
 ): Progress {
   const at = Date.parse(updated);
   return {
+    pages,
     updated: at,
     cursor: tasks.reduce(
       (latest, one) => Math.max(latest, Date.parse(one.updated)),
@@ -42,6 +52,7 @@ const askedInADay = 20_000;
 // What fits in the ten seconds a look may take, this many lists at a time.
 const atOnce = 10;
 const mostLists = 300;
+const mostOnCarry = 13;
 // A list is dated apart from the task whose change moved it.
 const apartMs = 2_000;
 
@@ -77,14 +88,13 @@ export class Memory {
     return this.tasks.get(task.id) === task.updated;
   }
 
-  private waitMs(lists: number): number {
-    return Math.max(leastWaitMs, ((1 + lists) * dayMs) / askedInADay);
-  }
-
-  /** Whether asking every list what changed in it is a few requests. */
-  hasFewLists(): boolean {
-    const { lists } = this;
-    return lists !== undefined && this.waitMs(lists.size) === leastWaitMs;
+  /** Whether a read of what changed takes few requests, though every list moved. */
+  readsInFew(): boolean {
+    if (this.lists === undefined) return false;
+    // The lists, and which is the default.
+    let requests = 2;
+    for (const { pages } of this.lists.values()) requests += 1 + pages;
+    return requests <= mostOnCarry;
   }
 
   /** Whether someone changed something in Google since the last whole run. */
@@ -94,7 +104,8 @@ export class Memory {
   ): Promise<boolean> {
     const { lists } = this;
     if (lists === undefined || lists.size > mostLists) return false;
-    if (now - this.askedAt < this.waitMs(lists.size)) return false;
+    const wait = ((1 + lists.size) * dayMs) / askedInADay;
+    if (now - this.askedAt < Math.max(leastWaitMs, wait)) return false;
     this.askedAt = now;
     const { all: listed } = listsPage(await ask(listsPath));
     if (

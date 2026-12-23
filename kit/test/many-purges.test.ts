@@ -78,7 +78,7 @@ function fixture(options: Options = {}) {
       seed = 0;
       if (use.progress !== undefined)
         context.state.set("progress", "p".repeat(use.progress));
-      if (entries.length > 0) await context.upsert(linkedType.id, entries);
+      await context.upsert(linkedType.id, entries);
     },
     preflight({ purges, trashes }, context) {
       const changes = [...purges, ...trashes];

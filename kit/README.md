@@ -323,6 +323,16 @@ A two-way connector declares `link_field` and `onChange`, and the kit's watch ph
 
 The report's `pushed` counts every change carried, landed or abandoned. `its own writes` counts the log's frames showing a row as the connector last left it: changes the connector made itself, which have nothing to carry. `conflicts` counts each row where a field was decided by the later change.
 
+### A run that can't read everything
+
+An edit goes out only over a row the run knows the vendor's side of. Otherwise it could replace a newer change at the vendor that nobody in Marfa has seen. On a run asked for everything, that is every row of a type the run read. On a run with `context.hints`, it is the rows the run handed over.
+
+- **A run says it read a type by handing it over.** Any `upsert` or `archive` of the type counts, an empty list included, so a run that finds nothing new calls `upsert(type, [])`. Where a run asked for everything hands over nothing of a type, as when `run` returns early, the type's edits wait.
+- **`context.unread(type)`** says that the run read only part of a type, such as when it stopped at a page limit or the vendor asked it to wait. The kit then sends an edit only for a row the run handed over, whatever else it handed over before or after the call.
+- **`context.waiting()`** answers the rows with an edit to send, at most 200, by type and named as `context.hints` names them. A connector that reads nothing while a create has no answer reads these rows by ID, and calls `unread`, so that an edit to another row doesn't wait for the create. A row that is being made, restored, archived or deleted isn't among them.
+- **`context.scheduled`** is `true` on the scheduled run and on one `changed` started in its place, and `false` on a run a look started for a change in Marfa or a delivery. Keep work that grows with the account, such as asking about each row the vendor didn't list, for a run where it is `true`.
+- **What waits is sent soon.** The run logs how many edits wait. Under `--every`, the next look then starts a run for them. A create, a trash and a purge don't wait for a read.
+
 ### When a kind starts to be carried
 
 Turning on sending must not act on what a person did while nothing was sent. The kit keeps, in its own state, whether each kind was carried on the last run. When a run carries a kind that the last run didn't, it settles the kind first: it reads every row of the kind once, at 500 rows a request, and agrees each row as it stands.
@@ -512,7 +522,7 @@ For an operation whose exact request must survive a restart, use `context.outbou
 - **Declined on replay.** A replay that throws `Declined` is declined as any change is: the fields and the connections the captured change carried are put back by the rules for `Declined`, a declined purge is forgotten, the message is raised as a condition, and the intent is deleted, so nothing is sent again until the row changes again.
 - **`outbound.advance(itemId, token, { request, baseline })`** is for a multi-step operation. Prove the current step completed, then await it before sending the next request. It returns a new token and preserves the original captured change. A lost replacement acknowledgment blocks sending until recovery reads the durable phase.
 - **`outbound.prepareRetry(itemId, token)`.** Only when the vendor response proves the request did not apply, such as a documented HTTP 429 rejection, add `requestNotApplied: true` to the `Unreachable` error. Recovery exposes this evidence on the saved intent. Before retrying the exact request, await `prepareRetry` to consume the evidence durably. A crash or lost acknowledgment after this reset leaves the request uncertain again. A timeout or a throttled readback provides no such evidence.
-- **`context.pendingOutbound()`**, in the reader, returns detached snapshots, so inbound admission can withhold identities still being created. An intent the run kept without replaying it (the raised condition `outbound-pending:<id>` says why) carries `suspended: true`. Nothing answers it until what the condition names is mended, and until then the kit skips the type's inbound entries where the pending write is a create with no link, so a reader that moves a cursor past what it reads loses them: hold the read back, as for any unanswered create.
+- **`context.pendingOutbound()`**, in the reader, returns detached snapshots, so inbound admission can withhold identities still being created. An intent the run kept without replaying it (the raised condition `outbound-pending:<id>` says why) carries `suspended: true`. Nothing answers it until what the condition names is mended, and until then, where the pending write is a create with no link, the kit skips each of the type's inbound entries except one whose row is already agreed under its link. A reader that moves a cursor past what it reads loses the rest: [read only the edited rows](#a-run-that-cant-read-everything), as for any unanswered create.
 
 #### A create or remake that a trash or purge overtakes
 
@@ -658,7 +668,7 @@ inbound: {
 
 - **`run` reads `context.hints`.** It is `undefined` on a scheduled run, which reads the vendor whole, on a run whose deliveries asked for everything, and on a run for a change in Marfa where the connector answers `true` from [`readsOnCarry`](#readsoncarry). Otherwise it is, by type, the IDs the deliveries named, beside the links of rows with a change waiting to be sent, which may be empty. The run fetches those, since a change is sent only for a row the run read, and leaves any cursor into the vendor, such as a sync token, where it was, since the rest was not read. `checkpoint` throws on such a run. Both paths write through `upsert` and `archive`, so a delivery and the schedule reach a row the same way.
 - **A run the deliveries started** clears no condition, having checked only part, and reports those that stand.
-- **A connector with `onChange`** is handed, beside what the deliveries named, the links of rows with a change in Marfa still to carry, so the run reads what it will write over. A field changed in Marfa is carried only over a row whose entry the run read; the rest wait for the next run that reads them, and the scheduled run reads the vendor whole. A run for deliveries archives only what it was handed, since the rest of the vendor was not read, and with more than two hundred rows waiting it reads the vendor whole.
+- **A connector with `onChange`** is handed, beside what the deliveries named, the links of rows with a change in Marfa still to carry, so the run reads what it will write over. A field changed in Marfa is carried only over a row the run handed over ([A run that can't read everything](#a-run-that-cant-read-everything)); the rest wait for the next run that reads them, and the scheduled run reads the vendor whole. A run for deliveries archives only what it was handed, since the rest of the vendor was not read, and with more than two hundred rows waiting it reads the vendor whole.
 
 ### How deliveries are taken
 
@@ -715,7 +725,9 @@ A run cut short by SIGTERM or SIGINT is not reported, since a run's outcome is o
 
 A run that a look starts for a change in Marfa reads only the rows it carries, so a change made at the vendor shortly before it waits for `changed` or the schedule. A connector whose read asks the vendor only for what changed since the last one, such as with a sync token, declares `readsOnCarry()`. Where it answers `true`, that run gets `context.hints` `undefined` and reads as a scheduled run does, before it sends anything, so both sides are in step after one run.
 
-- **What it costs.** A person's edits can start such a run at every look, every ten seconds, so answer `true` only where the read is a few requests. It is asked at each run, so a connector whose read grows with the account, such as one request for each list, can answer by what its last run found.
+- **When to answer `true`.** Where reading what changed takes a small, fixed number of requests, whatever the account holds. A person's edits can start such a run at every look, every ten seconds. It is asked at each run, so a connector whose read grows with the account, such as one request for each list and more for a long one, can answer by what its last run counted.
+- **When to answer `false`.** Where the read can cover the whole library. Leaving `readsOnCarry` out does the same.
+- **Work for the schedule.** `context.scheduled` is `false` on this run, so leave out what grows with the account ([A run that can't read everything](#a-run-that-cant-read-everything)).
 - **What stays with the schedule.** The run clears no condition and doesn't move the next scheduled run, as for any run a look started.
 - **With `inbound`.** It isn't asked: the deliveries name what to read.
 

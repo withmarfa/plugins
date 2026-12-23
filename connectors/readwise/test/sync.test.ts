@@ -64,7 +64,7 @@ function fixture() {
     },
     upsert: (type, entries) => {
       onUpsert(type, entries);
-      written.push({ type, entries });
+      if (entries.length > 0) written.push({ type, entries });
       return Promise.resolve();
     },
     archive: (type, keys) => {
@@ -100,6 +100,7 @@ function fixture() {
     signal: new AbortController().signal,
     waitUntil: () => Promise.resolve(),
     hints: undefined,
+    unread: vi.fn(),
     inspect: (type, { links = [] }) =>
       Promise.resolve({
         items: written
@@ -197,6 +198,9 @@ describe("Readwise export checkpoints", () => {
     );
     await f.run(1);
     expect(f.kept().completed).toBeUndefined();
+    expect(f.context.unread).toHaveBeenCalledWith("readwise.source");
+    expect(f.context.unread).toHaveBeenCalledWith("readwise.highlight");
+    vi.mocked(f.context.unread).mockClear();
     expect(f.kept().walk).toMatchObject({
       lower: null,
       start: new Date(start).toISOString(),
@@ -206,6 +210,7 @@ describe("Readwise export checkpoints", () => {
     f.setNow(start + 60_000);
     await f.run();
     expect(f.requests[1]).toEqual({ cursor: "next" });
+    expect(f.context.unread).not.toHaveBeenCalled();
     expect(f.kept().completed).toBe(new Date(start).toISOString());
     expect(f.kept().walk).toBeUndefined();
     await f.run();

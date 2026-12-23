@@ -184,6 +184,9 @@ export function connector() {
         default: defaultTimeoutMs,
       },
     ],
+    // One request lists every item. Answer `false` where the read grows with the
+    // library, and read only what `hints` names.
+    readsOnCarry: () => true,
     // Refuses settings that can be told wrong on sight, naming the setting and
     // never its value. The process exits 4.
     checkEnv(env) {
@@ -224,6 +227,8 @@ export function connector() {
           occurred_at: item.created,
           changed_at: item.updated,
         }));
+      // Called even with no entries: the kit sends no edit of a type the run
+      // hands nothing of.
       await upsert(exampleItem.id, entries);
 
       // Archives what the vendor marks deleted, and what it no longer lists and

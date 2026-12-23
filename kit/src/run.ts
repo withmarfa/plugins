@@ -249,6 +249,8 @@ export interface RunResult {
   // Whether it changed a row, connection, tag or table row in Marfa, or
   // carried a change to the vendor.
   readonly moved: boolean;
+  // Whether an edit waits for a run that reads its row.
+  readonly owes: boolean;
   readonly failure?: unknown;
 }
 
@@ -2837,7 +2839,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     link === undefined
       ? undefined
       : (agreement?.link ?? change.item.properties[link]);
-  // While one is unanswered, any entry of its type may be what it made.
   const unidentified = (kind: Spec, record: OutboundRecord): boolean =>
     record.change.kind === "created" && linkSent(kind, record) === undefined;
   // An uncertain write must keep its local row until it can be recovered.
@@ -2868,7 +2869,10 @@ export async function runOnce<E extends SettingsDeclaration>(
             (original.link !== undefined &&
               typeof link === "string" &&
               entry.properties[original.link] === link) ||
-            unidentified(original, one)
+            // Any entry may be what the create made, but one the vendor and a row
+            // already agree on.
+            (unidentified(original, one) &&
+              (item === undefined || store.get(item.id)?.link === undefined))
           );
         });
       },
@@ -3507,6 +3511,28 @@ export async function runOnce<E extends SettingsDeclaration>(
     replace: (...args) => run(() => tableWriter.replace(...args)),
     read: (...args) => run(() => tableWriter.read(...args)),
   });
+  const handed = new Set<string>();
+  const partlyRead = new Set<string>();
+  const unread = (type: string): void => {
+    partlyRead.add(lane(type).spec.type);
+  };
+  const waitingRows = async (): Promise<
+    ReadonlyMap<string, ReadonlySet<string>>
+  > =>
+    linksOf(
+      carrying
+        .filter((id) => {
+          const { state, waiting } = store.get(id) ?? {};
+          return (
+            state === "active" &&
+            waiting?.[stateKey] === undefined &&
+            waiting?.[createKey] === undefined &&
+            carriable(waiting) &&
+            !outbound.has(id)
+          );
+        })
+        .slice(0, wholeAbove),
+    );
   const context: RunContext<E> = {
     waitUntil,
     accessToken,
@@ -3519,6 +3545,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     get hints() {
       return hints;
     },
+    scheduled: trigger === "schedule",
+    waiting: () => unscoped(waitingRows),
+    unread,
     forScope: (name, options) => {
       if (name.length === 0) throw new Error("a scope needs a name");
       if (
@@ -3564,6 +3593,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         get hints() {
           return hints;
         },
+        scheduled: trigger === "schedule",
+        waiting: () => serial(scope, waitingRows),
+        unread,
         state: {
           get: (key) =>
             Object.hasOwn(acknowledged.state, key)
@@ -3639,6 +3671,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     refusedAlike?: (refusal: Refusal) => void,
   ) => {
     const { rows, spec } = lane(type);
+    handed.add(type);
     if (holds.holdsArchives(type)) {
       const archived = sentArchived.get(type) ?? new Set<string>();
       sentArchived.set(type, archived);
@@ -3668,6 +3701,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     options?: ArchiveOptions,
   ) => {
     const { rows, spec } = lane(type);
+    handed.add(type);
     if (!holds.holdsArchives(type) || options?.confirmed === true)
       return rows.archive(keys);
     const named = [...new Set(keys)];
@@ -3710,6 +3744,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   // has read the vendor; a run for deliveries purges only what it read.
   const purgeRows = async (type: string, keys: readonly string[]) => {
     const { rows } = lane(type);
+    handed.add(type);
     if (!holds.holdsArchives(type)) return rows.purge(keys);
     const named = [...new Set(keys)];
     const unread = named.filter(
@@ -4229,6 +4264,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   let waitingIds: string[] = [];
   // The rows the run carries changes to, once the log is read.
   let carrying: readonly string[] = [];
+  let overUnread = 0;
   let pushed = 0;
   let own = 0;
   let collected: Collected | undefined;
@@ -5308,22 +5344,29 @@ export async function runOnce<E extends SettingsDeclaration>(
       });
     }
   };
-  const withWaiting = async (
-    named: ReadonlyMap<string, ReadonlySet<string>>,
-    ids: ReadonlySet<string>,
-  ): Promise<ReadonlyMap<string, ReadonlySet<string>> | undefined> => {
-    if (ids.size > wholeAbove) return undefined;
-    const merged = new Map(
+  const linksOf = async (
+    ids: Iterable<string>,
+    named: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+  ): Promise<Map<string, Set<string>>> => {
+    const links = new Map(
       [...named].map(([type, values]) => [type, new Set(values)]),
     );
     for (const id of ids) {
       const link = store.get(id)?.link;
       const found = link === undefined ? undefined : await find(id);
       if (link === undefined || found === undefined) continue;
-      const values = merged.get(found.spec.type) ?? new Set<string>();
+      const values = links.get(found.spec.type) ?? new Set<string>();
       values.add(link);
-      merged.set(found.spec.type, values);
+      links.set(found.spec.type, values);
     }
+    return links;
+  };
+  const withWaiting = async (
+    named: ReadonlyMap<string, ReadonlySet<string>>,
+    ids: ReadonlySet<string>,
+  ): Promise<ReadonlyMap<string, ReadonlySet<string>> | undefined> => {
+    if (ids.size > wholeAbove) return undefined;
+    const merged = await linksOf(ids, named);
     for (const [type, values] of merged) {
       lane(type).rows.archivable = values;
     }
@@ -6631,11 +6674,15 @@ export async function runOnce<E extends SettingsDeclaration>(
       return;
     }
     if (
-      hints !== undefined &&
       changeKind !== "created" &&
       (changed.length > 0 || connected) &&
-      !rows.reached.has(current.id)
+      !rows.reached.has(current.id) &&
+      (hints !== undefined ||
+        // What is left of a create goes before the vendor is read.
+        (agreement.waiting?.[createKey] === undefined &&
+          (partlyRead.has(kind.type) || !handed.has(kind.type))))
     ) {
+      if (hints === undefined) overUnread += 1;
       return;
     }
     const change = await changeOf(
@@ -8423,6 +8470,10 @@ export async function runOnce<E extends SettingsDeclaration>(
           continue;
         if ((await carry(found.item, agreement)) === "unplaced") heldBack(id);
       }
+      if (overUnread > 0)
+        logger.info(
+          `${String(overUnread)} ${overUnread === 1 ? "change waits" : "changes wait"} in Marfa, since this run did not read what the vendor holds of ${overUnread === 1 ? "its row" : "their rows"}`,
+        );
       await answeredBack();
       let unsent = 0;
       for (const purge of purged.values()) {
@@ -8849,6 +8900,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           : retryAfterOf(failure),
     settled,
     moved: given.marfa.writes > writesBefore || pushed > 0,
+    owes: overUnread > 0,
     cursor: pastLog && saved ? read?.cursor : acknowledged.cursor,
     ...(failure !== undefined && !stopped && { failure }),
   };
