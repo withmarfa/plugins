@@ -459,7 +459,35 @@ async function readNamed(
     );
   };
   const named = new Set(rows.map(({ key }) => key));
-  const read = new Set<number>();
+  const linkOf = (kind: Kind, id: number) => identity(account, kind, id);
+  /** The rows named that a source still has, itself included. */
+  const readSource = async (sourceId: number): Promise<Set<string>> => {
+    const there = new Set<string>();
+    for await (const page of pagesOf(client, sourceId)) {
+      const results = page.results.map((source) => ({
+        ...source,
+        highlights: source.highlights.filter(({ id }) =>
+          named.has(linkOf("highlight", id)),
+        ),
+      }));
+      for (const source of results) {
+        if (source.is_deleted === true) continue;
+        there.add(linkOf("source", source.user_book_id));
+        for (const { id, is_deleted: deleted } of source.highlights)
+          if (deleted !== true) there.add(linkOf("highlight", id));
+      }
+      await write(
+        scope,
+        { ...page, results },
+        account,
+        reading,
+        saved,
+        context,
+      );
+    }
+    return there;
+  };
+  const read = new Map<number, Set<string>>();
   for (const { type, key } of rows) {
     asked(key);
     const [, kind = "", id = ""] = key.startsWith(`${account}:`)
@@ -490,27 +518,14 @@ async function readNamed(
       waits(key, "Readwise did not return this highlight");
       continue;
     }
-    if (read.has(sourceId)) continue;
-    read.add(sourceId);
-    for await (const page of pagesOf(client, sourceId)) {
-      const results = page.results.map((source) => ({
-        ...source,
-        highlights: source.highlights.filter(({ id }) =>
-          named.has(identity(account, "highlight", id)),
-        ),
-      }));
-      await write(
-        scope,
-        { ...page, results },
-        account,
-        reading,
-        saved,
-        context,
-      );
-    }
+    const there = read.get(sourceId) ?? (await readSource(sourceId));
+    read.set(sourceId, there);
+    if (!there.has(key)) waits(key, `Readwise no longer has this ${kind}`);
   }
 }
-/** Answers whether this run read the export from its start to its end. */
+/** How much of the export a run read: all of it, all that Readwise lists as changed, or less. */
+export type ExportRead = "all" | "changed" | "part";
+
 export async function sync(
   context: ReadContext,
   options: {
@@ -525,7 +540,7 @@ export async function sync(
     keepMine?: boolean;
     asking?: Asking;
   } = {},
-): Promise<boolean> {
+): Promise<ExportRead> {
   const hinted = context.hints !== undefined;
   const now = options.now ?? Date.now;
   const account = context.env.readwise_account;
@@ -584,7 +599,7 @@ export async function sync(
       "readwise:rate-limit",
       `Readwise export waits until ${saved.retryUntil}`,
     );
-    return false;
+    return "part";
   }
   const client =
     options.client ??
@@ -619,7 +634,7 @@ export async function sync(
       if (!(error instanceof RateLimited)) throw error;
       context.log.condition("readwise:rate-limit", error.message);
     }
-    return false;
+    return "part";
   }
   const reachedContent = new Set<string>();
   const preserve = async () => {
@@ -748,14 +763,14 @@ export async function sync(
       saved = next;
       if (saved.walk === undefined) {
         await preserve();
-        return !resumed;
+        return resumed ? "part" : walk.full ? "all" : "changed";
       }
     }
     context.log.condition(
       "readwise:unfinished",
       "Readwise export has more pages; the next scheduled run resumes its saved cursor",
     );
-    return false;
+    return "part";
   } catch (error) {
     if (!(error instanceof RateLimited)) throw error;
     // Per-record GETs can throttle after writes; retain only acknowledged progress.
@@ -768,7 +783,7 @@ export async function sync(
     await checkpoint(scope, { ...acknowledged, retryUntil: error.until });
     context.log.unreached({ prefixes: ["readwise:"] });
     context.log.condition("readwise:rate-limit", error.message);
-    return false;
+    return "part";
   } finally {
     returns.report(saved);
     const waiting = new Set([

@@ -227,3 +227,27 @@ it("names no row whose refusal stands or that the run handed over, and goes on s
   expect(unsent).toEqual([new Map([[type, new Set(["v3"])]])]);
   expect(harness.problems()).toHaveProperty(`change-refused:${one}`);
 });
+
+it("names a row whose tags a person changed when the log is read from its start again, and only that one", async () => {
+  const held = vendor(
+    [1, 2].map((id) => ({ ...entry(id, "Agreed"), tags: ["both"] })),
+  );
+  held.tagKind = { tags: true };
+  await harness.twoWay(held);
+  harness.server.setTags(harness.server.row("a:1").id, ["both", "mine"]);
+  harness.server.tooOld = true;
+  const unsent: unknown[] = [];
+  held.twoWayRead = async (context) => {
+    const named = await context.unsent();
+    unsent.push(named);
+    context.unread(type, named.get(type));
+  };
+  await harness.twoWay(held);
+  expect(unsent).toEqual([new Map([[type, new Set(["v1"])]])]);
+  expect(held.changes).toEqual([]);
+
+  harness.server.tooOld = false;
+  held.twoWayRead = ({ upsert }) => upsert(type, held.entries);
+  await harness.twoWay(held);
+  expect(held.changes.map(({ tags }) => tags?.added)).toEqual([["mine"]]);
+});

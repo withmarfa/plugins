@@ -362,6 +362,48 @@ class Writer {
   }
 }
 
+/** Reads the lists changed in Marfa, and nothing else of Books, where the owner keeps lists without books. */
+export async function syncEditedLists(
+  context: BooksContext,
+  config: ReaderConfig,
+): Promise<void> {
+  const { hints, log, unread } = context;
+  const { account, booksBase } = config;
+  const asked = (hints ?? (await context.unsent())).get(listType.id);
+  if (hints !== undefined) log.unreached({ prefixes: ["readwise:books"] });
+  if (asked === undefined || asked.size === 0) return;
+  unread(listType.id);
+  const scope = context.forScope("books");
+  if (moved(scope.state.get(stateKey), config)) {
+    log.condition("readwise:books-moved", movedMessage);
+    return;
+  }
+  const lists = await answered(context, () =>
+    new BooksClient(
+      booksBase,
+      context.env.readwise_access_token,
+      context.signal,
+    ).lists(),
+  );
+  if (lists === undefined) return;
+  const found = new Map(
+    lists.map((list) => [listLink(account, list.id), list]),
+  );
+  await scope.upsert(
+    listType.id,
+    [...asked].flatMap((link) => {
+      const list = found.get(link);
+      return list === undefined ? [] : [mapList(account, list)];
+    }),
+  );
+  for (const link of asked)
+    if (!found.has(link))
+      log.condition(
+        `readwise:books-list-missing:${link}`,
+        "Readwise Books no longer has this list, so the change made to it in Marfa waits",
+      );
+}
+
 /** Reads Readwise Books into Marfa. What goes wrong at Readwise ends it with a condition and no error, so Highlights and Reader go on. */
 export async function syncBooks(
   context: BooksContext,

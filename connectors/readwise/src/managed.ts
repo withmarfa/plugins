@@ -571,14 +571,20 @@ export class SharedRows {
     await this.listing(rows);
     let complete = true;
     const leave = (left: typeof rows): void => {
-      for (const { type, row } of left)
-        this.context.unread(type, [String(row.properties["canonical_key"])]);
-    };
-    for (const [at, { type, row }] of rows.entries()) {
-      if (typeof cursor === "string" && row.id.localeCompare(cursor) <= 0) {
-        leave([{ type, row }]);
-        continue;
+      for (const type of Object.values(kinds)) {
+        const keys = left.flatMap((one) =>
+          one.type === type
+            ? [String(one.row.properties["canonical_key"])]
+            : [],
+        );
+        if (keys.length > 0) this.context.unread(type, keys);
       }
+    };
+    const readBefore = ({ row }: (typeof rows)[number]): boolean =>
+      typeof cursor === "string" && row.id.localeCompare(cursor) <= 0;
+    leave(rows.filter(readBefore));
+    for (const [at, { type, row }] of rows.entries()) {
+      if (readBefore({ type, row })) continue;
       let entry: Entry | undefined;
       if (!this.refreshed.has(row.id) && !this.held.key(row.id)) {
         try {

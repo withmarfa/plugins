@@ -57,7 +57,13 @@ export async function readUnsent<C extends Context>(
         .map((row) => [row.key, row]),
     );
     if (rows.size === 0) continue;
-    for (const { type, key } of rows.values()) context.unread(type, [key]);
+    for (const type of [sourceType.id, highlightType.id])
+      context.unread(
+        type,
+        [...rows.values()].flatMap((row) =>
+          row.type === type ? [row.key] : [],
+        ),
+      );
     const cursor = `unsent_${name}`;
     const turns = takeTurns(rows.keys(), context.state.get(cursor));
     const asking: Asking = {

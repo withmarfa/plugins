@@ -18,9 +18,13 @@ import {
   type ThumbnailRows,
 } from "./thumbnails.js";
 import { bookId } from "./books/mapping.js";
-import { syncBooks } from "./books/sync.js";
+import { syncBooks, syncEditedLists } from "./books/sync.js";
 import { parseConfig } from "./reader/config.js";
-import { sync as exportSync, type ReadContext } from "./export-sync.js";
+import {
+  sync as exportSync,
+  type ExportRead,
+  type ReadContext,
+} from "./export-sync.js";
 import { sync as readerSync, type ReaderContext } from "./reader/sync.js";
 import { readUnsent, type Part } from "./unsent.js";
 
@@ -68,7 +72,11 @@ export async function sync(context: Context): Promise<void> {
       );
     },
     async () => {
-      if (!config.books || context.written(bookType.id).length === 0) return;
+      if (!config.books) return;
+      if (context.written(bookType.id).length === 0) {
+        await syncEditedLists(context, config);
+        return;
+      }
       const { hints } = context;
       if (hints && !hints.has(bookType.id) && !hints.has(listType.id)) return;
       const { rows } = await context.held(bookType.id, {
@@ -159,41 +167,46 @@ async function read(
       ? pictureListing(context.forScope("reader-pictures").state)
       : undefined;
   // What stops short of the end, or goes on in silence after progress was not saved, is not whole.
-  const whole = { export: false, reader: !readerListing };
+  const got: { export: ExportRead; reader: boolean } = {
+    export: "part",
+    reader: !readerListing,
+  };
   await inTurn(
     context,
     async () => {
-      whole.export = await exportSync(context, {
+      got.export = await exportSync(context, {
         ...options,
         readerListing,
         ...(pictures !== undefined && { pictures }),
       }).catch(explain);
     },
     async () => {
-      if (readerListing)
-        whole.reader = await readerSync(context).catch(explain);
+      if (readerListing) got.reader = await readerSync(context).catch(explain);
     },
   );
   if (context.hints !== undefined) return;
   const parts: Part<Context>[] = [];
-  if (!whole.export)
+  if (got.export !== "all")
     parts.push({
       name: "export",
       limit: exportRowsPerRun,
+      // Readwise documents `updatedAfter` for highlights alone, so a source whose title changed may not be listed.
       leaves: (kind) =>
-        ["source", "highlight"].includes(kind) ||
-        (!readerListing && kind.startsWith("reader-")),
+        kind === "source" ||
+        (got.export === "part" &&
+          (kind === "highlight" ||
+            (!readerListing && kind.startsWith("reader-")))),
       read: (inner, asking) =>
         exportSync(inner, { ...options, readerListing, asking }),
     });
-  if (readerListing && !(whole.export && whole.reader))
+  if (readerListing && (got.export === "part" || !got.reader))
     parts.push({
       name: "reader",
       limit: readerRowsPerRun,
       // The color of a highlight Reader manages is in the export alone.
       leaves: (kind) =>
         kind === "reader-highlight" ||
-        (!whole.reader && kind === "reader-document"),
+        (!got.reader && kind === "reader-document"),
       read: (inner, asking) => readerSync(inner, { asking }),
     });
   await readUnsent(context, config.account, parts);

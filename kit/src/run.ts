@@ -3450,15 +3450,18 @@ export async function runOnce<E extends SettingsDeclaration>(
     replace: (...args) => run(() => tableWriter.replace(...args)),
     read: (...args) => run(() => tableWriter.read(...args)),
   });
-  const unreadRows = new Map<string, "all" | ReadonlySet<string>>();
+  const unreadRows = new Map<string, "all" | Set<string>>();
   const unread: RunContext<E>["unread"] = (type, keys) => {
     const { spec } = lane(type);
     const before = unreadRows.get(spec.type);
     if (before === "all") return;
-    unreadRows.set(
-      spec.type,
-      keys === undefined ? "all" : new Set([...(before ?? []), ...keys]),
-    );
+    if (keys === undefined) {
+      unreadRows.set(spec.type, "all");
+      return;
+    }
+    const left = before ?? new Set();
+    unreadRows.set(spec.type, left);
+    for (const key of keys) left.add(key);
   };
   const leftUnread = (type: string, id: string): boolean => {
     const left = unreadRows.get(type);
@@ -3469,10 +3472,8 @@ export async function runOnce<E extends SettingsDeclaration>(
   const unsentRows = async (): Promise<
     ReadonlyMap<string, ReadonlySet<string>>
   > => {
-    // A resync names every row, so there a changed tag waits as due for the next run.
-    const logged = read?.resync === true ? [] : loggedTags().keys();
     const tagged = new Set([
-      ...logged,
+      ...loggedTags().keys(),
       ...waitingIds.filter((id) => store.get(id)?.tags?.due === true),
     ]);
     await store.fetch(tagged);

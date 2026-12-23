@@ -118,6 +118,27 @@ describe("an export of more pages than a run reads", () => {
     expect(conditions(run)).toHaveProperty(`readwise:missing:${linkOf(1_000)}`);
   });
 
+  it("waits, and says so, where Readwise deleted the source or the highlight", async () => {
+    const run = await begun({}, 101);
+    await run.walk();
+    run.nextDay();
+    await run.once();
+    const source = run.marfa.row("primary:source:100");
+    run.marfa.edit(source.id, { title: "Mine" });
+    run.marfa.edit(run.row(1_001).id, { note: "Mine" });
+    const [first, second] = run.vendor.sources;
+    Object.assign(first ?? {}, { is_deleted: true });
+    Object.assign(second?.highlights[0] ?? {}, { is_deleted: true });
+    await run.once();
+    expect(run.vendor.writes).toEqual([]);
+    expect(conditions(run)).toMatchObject({
+      "readwise:missing:primary:source:100": expect.stringContaining(
+        "no longer has this source",
+      ) as string,
+      [`readwise:missing:${linkOf(1_001)}`]: expect.any(String) as string,
+    });
+  });
+
   it("goes on past a highlight that Readwise fails to answer for, and starts after it next", async () => {
     const run = await begun({}, 151);
     for (const id of [1_000, 1_001, 1_002])
@@ -165,6 +186,42 @@ describe("an export of more pages than a run reads", () => {
     expect(ids.map((id) => run.live(id)?.note)).toEqual(
       ids.map((id) => (id < 1_100 ? undefined : "Mine")),
     );
+  });
+});
+
+describe("a read of what changed in the export", () => {
+  const before = "2026-09-01T09:00:00Z";
+  async function settled() {
+    const run = await library({ incremental: true });
+    together(run);
+    await run.once();
+    const { id } = run.marfa.row("primary:source:101");
+    run.marfa.edit(id, { title: "Mine" });
+    const [, source] = run.vendor.sources;
+    expect(source?.updated_at).toBe(before);
+    const from = run.vendor.requests.length;
+    const byId = () =>
+      run.vendor.requests.slice(from).filter((line) => line.includes("ids="));
+    return { ...run, id, source, byId };
+  }
+
+  it("says that an edit of a title replaces one Readwise later changed, though it lists no source for its title", async () => {
+    const run = await settled();
+    Object.assign(run.source ?? {}, { title: "Theirs" });
+    await run.once();
+    expect(run.byId()[0]).toContain("ids=101");
+    expect(conditions(run)).toHaveProperty(`conflict-kept:${run.id}`);
+    expect(run.source?.title).toBe("Mine");
+  });
+
+  it("asks once for each source edited, and for no highlight", async () => {
+    const run = await settled();
+    run.marfa.edit(run.row(1_000).id, { note: "Mine" });
+    await run.once();
+    expect(run.byId()).toHaveLength(1);
+    expect(run.source?.title).toBe("Mine");
+    expect(run.live(1_000)?.note).toBe("Mine");
+    expect(conditions(run)).toEqual({});
   });
 });
 
@@ -363,6 +420,60 @@ describe("Readwise Books that a run did not read", () => {
     expect(run.problems()).toHaveProperty("readwise:books");
     await run.once();
     expect(rated(run, id)?.review).toBe("Mine");
+  });
+
+  describe("where only lists are kept", () => {
+    async function listsOnly() {
+      const run = await shelves();
+      const [one, two] = [run.books.list("One"), run.books.list("Two")];
+      await run.once();
+      const { mapping } = run.marfa;
+      mapping.version += 1;
+      mapping.kinds["book"] = { enabled: false } as never;
+      await run.once();
+      run.asked();
+      return { ...run, one, two };
+    }
+
+    it("keeps a later name in Readwise, sends the edit of a list it left alone, and otherwise asks nothing", async () => {
+      const run = await listsOnly();
+      const [one, two] = [run.listRow(run.one.id), run.listRow(run.two.id)];
+      run.marfa.edit(one.id, { title: "Mine" });
+      run.marfa.edit(two.id, { title: "Mine too" });
+      Object.assign(run.one, { name: "Theirs", updated: later(run) });
+      const other = run.books.list("Never brought");
+      await run.once();
+      expect(run.one.name).toBe("Theirs");
+      expect(run.marfa.byId(one.id).properties["title"]).toBe("Theirs");
+      expect(run.two.name).toBe("Mine too");
+      expect(
+        run.asked().filter((line) => line.startsWith("GET lists")),
+      ).toHaveLength(1);
+      expect(() => run.listRow(other.id)).toThrow("no row");
+      await run.once();
+      expect(run.asked()).toEqual([]);
+    });
+
+    it("holds the edit while Books can't be read or no longer has the list, and says so", async () => {
+      const run = await listsOnly();
+      run.marfa.edit(run.listRow(run.one.id).id, { title: "Mine" });
+      run.vendor.fail("down", /^GET \/books\/api\/v1\/lists/);
+      await run.once();
+      expect(run.sent()).toEqual([]);
+      expect(run.problems()).toHaveProperty("readwise:books");
+      const at = run.books.lists.indexOf(run.one);
+      run.books.lists.splice(at, 1);
+      await run.once();
+      expect(run.sent()).toEqual([]);
+      expect(run.problems()).toHaveProperty(
+        `readwise:books-list-missing:primary:list:${run.one.id}`,
+      );
+      expect(run.problems()).not.toHaveProperty("readwise:books");
+      run.books.lists.push(run.one);
+      await run.once();
+      expect(run.one.name).toBe("Mine");
+      expect(run.problems()).toEqual({});
+    });
   });
 
   it("reads the books changed in Marfa in one request, in the hour after a read of a library of many pages", async () => {
