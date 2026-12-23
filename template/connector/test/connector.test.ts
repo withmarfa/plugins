@@ -682,11 +682,11 @@ describe("the template, run as a process", () => {
     expect(marfa.runs.at(-1)?.summary).toMatch(/pushed 1, /);
   });
 
-  it("stops the run without its vendor's address, naming the setting, exits 4 and writes nothing", async () => {
+  it("stops the run without its token, naming the setting, exits 4 and writes nothing", async () => {
     items = [{ id: "1", title: "One", created: "2026-09-01T10:00:00.000Z" }];
-    const { code, output } = await once({ example_url: undefined });
+    const { code, output } = await once({ example_token: undefined });
     expect(code).toBe(4);
-    expect(output).toContain("Address of the example vendor (example_url)");
+    expect(output).toContain("Access token (example_token)");
     expect(marfa.rows).toEqual([]);
     expect(vendorCalls).toBe(0);
     expect((await once()).code).toBe(0);
@@ -761,16 +761,8 @@ describe("the template, run as a process", () => {
   it.each([
     ["an address that is not one", { example_url: "not an address" }],
     [
-      "an address that is not http",
-      { example_url: "ftp://vendor.example.com" },
-    ],
-    [
-      "an address that carries credentials",
-      { example_url: "https://user:secret@vendor.example.com" },
-    ],
-    [
-      "an http address on another machine",
-      { example_url: "http://vendor.example.com" },
+      "an address that is not the vendor's",
+      { example_url: "https://api.example.com.vendor.example" },
     ],
     ["a time limit that is not a number", { example_timeout_ms: "soon" }],
     ["a time limit of zero", { example_timeout_ms: 0 }],

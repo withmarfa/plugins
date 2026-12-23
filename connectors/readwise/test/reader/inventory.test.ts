@@ -81,7 +81,7 @@ function fixture(count: number) {
       retryAfter = guidance;
     },
     reader: (signal = new AbortController().signal) =>
-      new ReaderClient("https://example.com/api/v3/", token, signal),
+      new ReaderClient("https://readwise.io/api/v3/", token, signal),
   };
 }
 

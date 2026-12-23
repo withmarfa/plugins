@@ -251,6 +251,17 @@ describe("setup", () => {
     expect(finished.output).toContain("its webhook is off");
   });
 
+  it("serves no page for a github_api_url that is not GitHub's, naming the setting", async () => {
+    const { code, output, printed } = await setup(
+      { github_api_url: "https://github.example" },
+      () => undefined,
+    );
+    expect(code).not.toBe(0);
+    expect(output).toContain("github_api_url must be an address at");
+    expect(output).not.toContain("in a browser");
+    expect(printed).toBe("");
+  });
+
   it("uses no code GitHub sent back with another state, and prints nothing", async () => {
     let visited: Promise<void> | undefined;
     const finished = await setup({}, (line) => {

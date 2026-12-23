@@ -28,9 +28,15 @@ const longestTimer = 2_147_483_647;
  * - `credentials`: the address or a redirect carries a user name or password.
  * - `redirect`: the answer is a redirect and `redirect` is `"error"`.
  * - `too_many_redirects`: more redirects than `maxRedirects`.
+ * - `body`: a redirect would take the request's body to another origin.
  */
 export type FetchRefusal =
-  "not_https" | "not_web" | "credentials" | "redirect" | "too_many_redirects";
+  | "not_https"
+  | "not_web"
+  | "credentials"
+  | "redirect"
+  | "too_many_redirects"
+  | "body";
 
 const refusalText: Record<FetchRefusal, string> = {
   not_https: "the address is not https",
@@ -38,6 +44,7 @@ const refusalText: Record<FetchRefusal, string> = {
   credentials: "the address carries a user name or password",
   redirect: "the answer is a redirect",
   too_many_redirects: "the answer redirected too many times",
+  body: "a redirect would take the request's body to another origin",
 };
 
 /** A request `guardedFetch` would not send. Its message holds no address. */
@@ -498,6 +505,9 @@ export function guardedFetcher(
           body = undefined;
           for (const name of bodyHeaders) headers.delete(name);
         }
+        if (body !== undefined && next.origin !== url.origin) {
+          throw new FetchRefused("body", hop + 1);
+        }
         url = next;
         redirected = true;
       }
@@ -611,7 +621,8 @@ function bodyOf(
  *
  * Unless `allowHttp`, it sends only `https`, a redirect to `http` included. It
  * sends `Authorization` and `Cookie` only until a redirect leaves the first
- * address's origin, and caps the body and the time as `GuardedRequest` says.
+ * address's origin, refuses a redirect that would take the request's body to
+ * another, and caps the answer and the time as `GuardedRequest` says.
  *
  * A connection to a loopback address that the operating system refused rejects
  * with `SandboxRefused`; any other failed connection with a `TypeError` whose
@@ -626,8 +637,8 @@ export const guardedFetch = guardedFetcher({
 export interface ProviderAddress {
   readonly url: URL;
   /**
-   * The `guardedFetch` options that reach it: its host allowed even where it
-   * is private, and `http` where the address is `http` on this machine.
+   * The `guardedFetch` options that reach it: for an address on this machine,
+   * its host allowed, and `http` where the address is `http`.
    */
   readonly reach: {
     readonly privateHosts: PrivateHosts;
@@ -638,38 +649,45 @@ export interface ProviderAddress {
 const thisMachine = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /**
- * Reads the setting that names a vendor's address, such as a self-hosted
- * server's: an `https` address, or `http` on this machine for a stand-in, with
- * no credentials, query or fragment. Throws `SettingsRefused`, naming
- * `setting`, for anything else.
+ * Reads the setting that names a vendor's address: one at `origin`, or `http`
+ * or `https` on this machine for a stand-in, with no credentials, query or
+ * fragment. Throws `SettingsRefused`, naming `setting` and `origin`, for
+ * anything else.
  *
- * Only the owner sets it (a key with `connectors.manage`), so the kit allows
- * its host even where it is private. Spread `reach` into each `guardedFetch`
- * to it. Where the connector host's sandbox keeps a connector off this
- * machine, a request to an address there fails with `SandboxRefused`.
+ * `origin` is a constant in the connector's code, such as
+ * `https://api.example.com`, never a value read from Marfa.
+ *
+ * Spread `reach` into each `guardedFetch` to the address. Where the connector
+ * host's sandbox keeps a connector off this machine, a request to an address
+ * there fails with `SandboxRefused`.
  */
 export function providerAddress(
   value: string,
   setting: string,
+  origin: string,
 ): ProviderAddress {
+  const vendor = new URL(origin).origin;
   const url = URL.parse(value);
-  if (url === null) throw new SettingsRefused(`${setting} is not an address`);
+  const local =
+    url !== null &&
+    (url.protocol === "https:" || url.protocol === "http:") &&
+    thisMachine.has(url.hostname);
   if (
+    url === null ||
+    !(local || url.origin === vendor) ||
     url.username !== "" ||
     url.password !== "" ||
     url.search !== "" ||
-    url.hash !== "" ||
-    (url.protocol !== "https:" &&
-      !(url.protocol === "http:" && thisMachine.has(url.hostname)))
+    url.hash !== ""
   ) {
     throw new SettingsRefused(
-      `${setting} must be an https address (http only on this machine), without credentials, a query or a fragment`,
+      `${setting} must be an address at ${vendor} or on this machine, without credentials, a query or a fragment`,
     );
   }
   return {
     url,
     reach: {
-      privateHosts: issued([hostOf(url)]),
+      privateHosts: issued(local ? [hostOf(url)] : []),
       allowHttp: url.protocol === "http:",
     },
   };

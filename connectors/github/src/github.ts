@@ -15,6 +15,7 @@ import {
   providerAddress,
   SandboxRefused,
   type GuardedRequest,
+  type ProviderAddress,
 } from "@withmarfa/connector/fetch";
 import { RefusedAddress } from "@withmarfa/connector/network";
 import Bottleneck from "bottleneck";
@@ -22,7 +23,18 @@ import githubAppJwt from "universal-github-app-jwt";
 
 export const defaultBase = "https://api.github.com";
 
+export function apiAddress(value: string): ProviderAddress {
+  return providerAddress(value, "github_api_url", defaultBase);
+}
+
 export const apiVersion = "2026-03-10";
+
+class OtherOrigin extends Error {
+  override name = "OtherOrigin";
+  constructor() {
+    super("GitHub named a page at another address, which is not asked");
+  }
+}
 
 // @octokit/request 10 turns a failed fetch into a RequestError with status 500,
 // which plugin-retry retries; a refusal of the guarded fetch is final. Its hook
@@ -35,7 +47,8 @@ function refusedOnce(octokit: Octokit): void {
       cause instanceof FetchRefused ||
       cause instanceof FetchTimedOut ||
       cause instanceof BodyTooLarge ||
-      cause instanceof SandboxRefused
+      cause instanceof SandboxRefused ||
+      cause instanceof OtherOrigin
     )
       throw cause;
     throw error;
@@ -89,7 +102,7 @@ export function spacingOf(values: {
   if (value === undefined) return undefined;
   if (
     values.github_api_url === undefined ||
-    values.github_api_url === defaultBase
+    apiAddress(values.github_api_url).url.origin === defaultBase
   )
     throw new Error(
       "github_request_spacing_ms is for a stub of the API, so it needs github_api_url set to the stub",
@@ -122,13 +135,16 @@ function spacing(ms: number | undefined) {
 }
 
 function client(origin: Origin, signal: AbortSignal, auth?: object): Client {
-  const { reach } = providerAddress(origin.base, "github_api_url");
+  const { url: api, reach } = apiAddress(origin.base);
   const octokit = new Client({
-    baseUrl: origin.base,
+    baseUrl: api.href.replace(/\/$/, ""),
     request: {
       signal,
-      fetch: (url: string, init: GuardedRequest) =>
-        whole(url, { ...init, ...reach }),
+      // Octokit follows a listing's `Link` header with the credential.
+      fetch: (url: string, init: GuardedRequest) => {
+        if (new URL(url).origin !== api.origin) throw new OtherOrigin();
+        return whole(url, { ...init, ...reach });
+      },
     },
     ...auth,
     throttle: {

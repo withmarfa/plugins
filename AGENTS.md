@@ -33,7 +33,7 @@ Use Node 22.13 or later, which pnpm 11 needs. No Marfa checkout is needed.
 - **A definition declares every type the connector can ever write, in its widest shape,** and reads no `process.env`. A host-minted key writes only the types the plugin declares.
 - **A connector names no tier when it creates an item.** The server gives the item the tier the owner's mapping chose, `feed` by default. Moving an item between tiers otherwise is a person's or an app's act.
 - **A connector writes to its vendor only through the kit's watch phase,** and only where its brief says it carries changes back.
-- **A connector reaches its vendor only through `guardedFetch`** (`@withmarfa/connector/fetch`), which refuses private and loopback addresses that the host's sandbox cannot. It reads a setting that names the vendor's address with `providerAddress`. Lint refuses other ways to the network, but cannot see inside a library: hand a library that sends its own requests `guardedFetch`, as Octokit is.
+- **A connector reaches its vendor only through `guardedFetch`** (`@withmarfa/connector/fetch`), which refuses private and loopback addresses that the host's sandbox cannot. It reads a setting that names the vendor's address with `providerAddress`, given the vendor's origin as a constant in its code, so a credential goes only there or to this machine. Lint refuses other ways to the network, but cannot see inside a library: hand a library that sends its own requests `guardedFetch`, as Octokit is.
 - **The transport to Marfa is `@withmarfa/client`** and nothing else.
 - TypeScript, strict. The connector runtime supports Node 22.12 or later, and the host carries the Node that `host/node.json` pins.
 - Removed means gone: no shims, no aliases, no compatibility paths.

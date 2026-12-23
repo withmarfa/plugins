@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { SettingsDeclaration, SetupContext } from "@withmarfa/connector";
 import {
   anonymous,
+  apiAddress,
   asApp,
   defaultBase,
   spacingOf,
@@ -174,6 +175,7 @@ export async function setUp<E extends SettingsDeclaration>(
     return {};
   }
   const base = env.github_api_url ?? defaultBase;
+  const { origin } = apiAddress(base).url;
   const spacingMs = spacingOf(env);
   const made = await endpoint({
     label: "github",
@@ -204,7 +206,7 @@ export async function setUp<E extends SettingsDeclaration>(
   }
 
   const state = randomUUID();
-  const web = base === defaultBase ? "https://github.com" : base;
+  const web = origin === defaultBase ? "https://github.com" : origin;
   const owner = env.github_organization;
   const target = `${web}${owner === undefined ? "" : `/organizations/${encodeURIComponent(owner)}`}/settings/apps/new?state=${state}`;
   const local = await listen((callback) =>
