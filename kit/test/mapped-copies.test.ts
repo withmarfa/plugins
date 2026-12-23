@@ -511,8 +511,7 @@ describe("a rewrite of the kind while a copy stands", () => {
     rewriteTo(linkedType.id);
     expect(await run(held)).toEqual([]);
     expect(harness.problems()).not.toHaveProperty("rewrite:4");
-    for (const row of harness.server.rows)
-      expect(row.type).toBe(linkedType.id);
+    for (const row of harness.server.rows) expect(row.type).toBe(linkedType.id);
     expect(harness.server.byId(copy.id).properties).not.toHaveProperty(
       "vendor_id",
     );

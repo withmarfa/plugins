@@ -1156,7 +1156,8 @@ async function takeUpAgain<E extends SettingsDeclaration>(
       last === undefined ||
       planned.target === own ||
       planned.target === last.target ||
-      kept.landed?.[own]?.includes(planned.target) !== true
+      (kept.onTypes?.[own]?.[planned.target] === undefined &&
+        kept.landed?.[own]?.includes(planned.target) !== true)
     )
       continue;
     kept.rejoined = rejoining(kept, own);
@@ -1594,14 +1595,14 @@ function saysFormer(
 ): string {
   const where = former.flatMap(([type, { live, binned }]) => [
     ...(live === undefined
-      ? [`rows on ${type}`]
+      ? [`any on ${type}`]
       : live > 0
         ? [`${rowsOf(live)} on ${type}`]
         : []),
     ...(binned > 0 ? [`${String(binned)} in the bin on ${type}`] : []),
   ]);
   const binned = former.some(([, count]) => count.binned > 0);
-  return `the kind ${kind} now lands on ${target}, and an earlier mapping left ${where.join(" and ")}. They don't sync: Marfa closes a former type to the connector. To move them, run \`marfa plugins mapping rewrite ${plugin} --kind ${kind}\`${binned ? "; restore a row in the bin first, or purge it to end this notice" : ""}`;
+  return `the rows of the kind ${kind} that an earlier mapping put on another type don't sync, because Marfa now closes that type to the connector. To move them onto ${target}, run \`marfa plugins mapping rewrite ${plugin} --kind ${kind}\`${binned ? ", after you restore those in the bin or purge them" : ""}: ${where.join(", ")}`;
 }
 
 function landedUnderAfter<E extends SettingsDeclaration>(
@@ -1669,6 +1670,10 @@ async function keepLanding(
     kept.landedUnder = {
       ...kept.landedUnder,
       [own]: { ...kept.landedUnder?.[own], [target]: mapped },
+    };
+    kept.onTypes = {
+      ...kept.onTypes,
+      [own]: { ...kept.onTypes?.[own], [target]: { binned: 0 } },
     };
   }
   await store.save(kept);
@@ -1915,16 +1920,18 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         }[] = [];
         for (const row of rows) {
           if (setup.signal.aborted) throw new Stopped();
-          if (kept?.statusReturns?.some((intent) => intent.id === row.id)) {
-            left = true;
-            continue;
-          }
+          const lastReturn = kept?.statusReturns?.find(
+            (intent) => intent.id === row.id,
+          );
+          // Its move never landed.
+          if (kept !== undefined && lastReturn?.from === former)
+            kept.statusReturns = kept.statusReturns?.filter(
+              (intent) => intent !== lastReturn,
+            );
           const stored = store.get(row.id);
           if (back && !stored && !reading && statusName !== undefined) {
             left = true;
-            unfinished.push(
-              unreadOn(row),
-            );
+            unfinished.push(unreadOn(row));
             continue;
           }
           const liveStatus =
@@ -1977,7 +1984,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               );
               continue;
             }
-            const trace = statusHistory(
+            const seen = statusHistory(
               history,
               stamped,
               sourceField,
@@ -1986,6 +1993,21 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               savedAt.get(row.id),
               kept?.statusWriters,
             );
+            const carriedOver =
+              lastReturn?.to === former &&
+              lastReturn.word === live &&
+              seen.origin === "move"
+                ? lastReturn
+                : undefined;
+            const trace =
+              carriedOver?.editAt === undefined
+                ? seen
+                : {
+                    ...seen,
+                    base: carriedOver.base,
+                    edited: true,
+                    editAt: carriedOver.editAt,
+                  };
             const sameStatus =
               history.length > 0 &&
               history.every((version) => {
@@ -2001,9 +2023,10 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               const fallback =
                 (trace.origin === "move" || trace.origin === "connector") &&
                 live === trace.base &&
-                (live === null
-                  ? !reading?.fields?.statusIdentity()
-                  : !liveDeclared || !reading?.fields?.exactLiteral(live));
+                (carriedOver?.restore === true ||
+                  (live === null
+                    ? !reading?.fields?.statusIdentity()
+                    : !liveDeclared || !reading?.fields?.exactLiteral(live)));
               const own = history.findLast((v) => v.type === planned.own);
               const raw =
                 own === undefined && live !== null
@@ -2330,7 +2353,10 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             for (const [field, message] of wanted.faults)
               conditions.set(field, message);
             if (receipt && kept) {
-              kept.statusReturns = [...(kept.statusReturns ?? []), receipt];
+              kept.statusReturns = [
+                ...(kept.statusReturns ?? []).filter(({ id }) => id !== row.id),
+                receipt,
+              ];
               await store.save(kept);
             }
             const { movedRow, landing } = await enter(row, wanted);
@@ -3034,21 +3060,19 @@ export async function runOnce<E extends SettingsDeclaration>(
   const formerOn = (type: string): (readonly [string, RowCount])[] =>
     specs.get(type)?.off === undefined
       ? Object.entries(onTypes[type] ?? {}).filter(
-          ([held]) => held !== applied.plan?.kinds.get(type)?.target,
+          ([held, { live, binned }]) =>
+            held !== applied.plan?.kinds.get(type)?.target &&
+            (live !== 0 || binned > 0),
         )
       : [];
   for (const [type, spec] of specs) {
     const former = formerOn(type);
-    if (former.length === 0) continue;
-    specs.set(type, {
-      ...spec,
-      formerTypes: new Set(former.map(([held]) => held)),
-      formerRows: former.some(
-        ([, { live, binned }]) => live !== 0 || binned > 0,
-      ),
-    });
+    if (former.length > 0)
+      specs.set(type, {
+        ...spec,
+        formerTypes: new Set(former.map(([held]) => held)),
+      });
   }
-  const waitedOnFormer = new Set<string>();
   const keptOnTypes = (): Pick<Kept, "onTypes" | "rejoined"> => ({
     ...(Object.keys(onTypes).length > 0 && { onTypes }),
     ...(stored.rejoined !== undefined && { rejoined: stored.rejoined }),
@@ -3199,9 +3223,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         `Marfa refused more rows than can be set aside at once (128 rows and 64 KiB), so ${activeScope === undefined ? "the connector" : activeScope.name} is read again from where it was until some of them land or are archived`,
       );
       return false;
-    },
-    onFormer: (type: string): void => {
-      waitedOnFormer.add(type);
     },
     dealtWith: (type: string, entry: Entry): void => {
       aside.letGo({ type, entry, link: linkIn(type, entry) });
@@ -9386,26 +9407,22 @@ export async function runOnce<E extends SettingsDeclaration>(
     );
   }
   await countOnTargets();
-  for (const kind of connector.types) {
-    const { id } = kind.type;
-    if (kind.name === undefined || applied.unmoved?.has(id) === true) continue;
-    let former = formerOn(id);
-    const empty = former.every(
-      ([, { live, binned }]) => live === 0 && binned === 0,
-    );
-    if (empty && waitedOnFormer.has(id)) {
-      former = former.map(([type]) => [type, { binned: 0 }]);
-      onTypes[id] = { ...onTypes[id], ...Object.fromEntries(former) };
-    } else if (empty) continue;
-    raised.set(
-      `mapping-former:${kind.name}`,
-      saysFormer(
-        kind.name,
-        setup.plugin ?? connector.name,
-        applied.plan?.kinds.get(id)?.target ?? id,
-        former,
-      ),
-    );
+  for (const { name, type } of connector.types) {
+    const former = formerOn(type.id);
+    if (
+      name !== undefined &&
+      former.length > 0 &&
+      applied.unmoved?.has(type.id) !== true
+    )
+      raised.set(
+        `mapping-former:${name}`,
+        saysFormer(
+          name,
+          setup.plugin ?? connector.name,
+          applied.plan?.kinds.get(type.id)?.target ?? type.id,
+          former,
+        ),
+      );
   }
   let waitingRows = aside.list();
   // A full journal stands until its scope commits, whether or not this run

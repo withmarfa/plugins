@@ -179,11 +179,9 @@ export interface Spec {
   readonly positioned?: ReadonlySet<string>;
   readonly unfit?: ReadonlySet<string>;
   readonly off?: string;
-  // The types an earlier mapping put the kind's rows on, which the key can no
-  // longer write and may not see.
+  // The types that may hold rows an earlier mapping put there, which the key can
+  // no longer write and may not see.
   readonly formerTypes?: ReadonlySet<string>;
-  // Whether any may still hold one, by the last count.
-  readonly formerRows?: boolean;
   readonly fieldMap?: FieldMap;
   readonly tags?: TagChoice;
   readonly statusField?: string;
@@ -554,7 +552,6 @@ export interface Hooks {
   inboundRefused?(): void;
   // Sets the entry aside, as the vendor gave it, unless there is no room.
   setAside?(type: string, given: Entry, error: Refusal): boolean;
-  onFormer?(type: string): void;
   dealtWith?(type: string, entry: Entry): void;
   omitted?(): void;
   // A connection is not as the vendor has it, and nothing is kept to mend it.
@@ -1051,7 +1048,7 @@ export class Rows {
       }
       // Its row may be on a former target under the key it had before, and a
       // create would make a second.
-      if (this.kind.formerRows === true && earlier(entry).length > 0) {
+      if (this.kind.formerTypes !== undefined && earlier(entry).length > 0) {
         this.waitsOnFormer(entry);
         continue;
       }
@@ -3371,7 +3368,6 @@ export class Rows {
 
   private waitsOnFormer(entry: Entry): void {
     this.counts.skipped += 1;
-    this.hooks.onFormer?.(this.kind.type);
     this.hooks.dealtWith?.(this.kind.type, entry);
   }
 

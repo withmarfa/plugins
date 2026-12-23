@@ -184,6 +184,28 @@ describe("a second change of target with no rewrite", () => {
     ]);
   });
 
+  it("succeeds where a rewrite cut short had moved rows onto a type that held none before", async () => {
+    await ran();
+    carry(task);
+    await ran();
+    expect([row(1).type, row(2).type]).toEqual([own, own]);
+    ask();
+    harness.server.refuseWhere(
+      "POST /connectors/connector-1/agreements",
+      () => row(2).type === task,
+      503,
+      "unavailable",
+    );
+    expect(await run()).not.toBe(0);
+    harness.server.stopRefusing();
+    harness.server.mapping.rewrites = [];
+    carry(bug);
+    await ran();
+    expect([row(1).type, row(2).type]).toEqual([task, task]);
+    expect(refusals()).toEqual([]);
+    expect(said()).toContain(`any on ${task}`);
+  });
+
   it("holds back an entry the vendor moved, whose row may be the one there", async () => {
     carry(task);
     await ran();
@@ -496,12 +518,30 @@ describe("a rewrite that leaves rows in the bin", () => {
     harness.server.transition(row(2).id, "active");
     await ran();
     expect(refusals()).toEqual([]);
+    expect(row(2).type).toBe(task);
     expect(said()).toContain(task);
     ask();
     await ran();
     expect(row(2).type).toBe(bug);
     expect(harness.problems()).toEqual({});
   });
+});
+
+it("sends nothing for the layout a restored row was left in, where the kind comes back to its type", async () => {
+  carry(task, {
+    fields: { title: { from: "note" }, note: { from: "title" } },
+  });
+  await ran();
+  harness.server.trash(row(2).id);
+  await ran();
+  carry(bug);
+  ask();
+  await ran();
+  harness.server.transition(row(2).id, "active");
+  carry(task);
+  await ran();
+  expect(held.changes.map(({ kind }) => kind)).toEqual(["restored"]);
+  expect(row(2).properties).toMatchObject({ title: "Entry 2", note: "first" });
 });
 
 describe("a status on a former target", () => {
@@ -592,6 +632,66 @@ describe("a status on a former target", () => {
     expect(row(2).type).toBe(plan);
     expect(Object.values(harness.problems()).join()).toContain("backlog");
     expect(refusals()).toEqual([]);
+  });
+
+  it.each([
+    ["made on the former type", true],
+    ["on the kind's own type before", false],
+  ])(
+    "sends an edit of it once, where a rewrite of rows %s stops after moving one and the kind is mapped on",
+    async (_, made) => {
+      if (made) carry(task);
+      await ran();
+      held.entries = [];
+      harness.server.edit(row(1).id, { status: "done" });
+      carry(bug);
+      ask();
+      harness.server.refuseWhere(
+        "POST /connectors/connector-1/agreements",
+        () => row(1).type === bug,
+        503,
+        "unavailable",
+      );
+      expect(await run()).not.toBe(0);
+      expect(row(1).type).toBe(bug);
+      expect(held.changes).toEqual([]);
+      harness.server.stopRefusing();
+      carry(plan);
+      ask();
+      await ran();
+      expect([row(1).type, row(2).type]).toEqual([plan, plan]);
+      expect([status(1), status(2)]).toEqual(["done", "done"]);
+      expect(held.changes.map((change) => [...change.changed])).toEqual([
+        ["status"],
+      ]);
+      await ran();
+      expect(held.changes).toEqual([]);
+      expect(harness.problems()).toEqual({});
+    },
+  );
+
+  it("still syncs a row that a rewrite cut short never moved, once the kind is mapped back", async () => {
+    carry(task);
+    await ran();
+    held.entries = [];
+    harness.server.edit(row(1).id, { title: "Mine" });
+    carry(bug);
+    ask();
+    harness.server.refuseWhere(
+      `PATCH /items/${row(1).id}`,
+      () => true,
+      503,
+      "unavailable",
+    );
+    expect(await run()).not.toBe(0);
+    harness.server.stopRefusing();
+    carry(task);
+    ask();
+    await ran();
+    expect([row(1).type, row(2).type]).toEqual([task, task]);
+    expect(held.changes.map((change) => [...change.changed])).toEqual([
+      ["title"],
+    ]);
   });
 
   it("comes back with a row that a rewrite cut short had moved, once the kind is mapped back", async () => {
