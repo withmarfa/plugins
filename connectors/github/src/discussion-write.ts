@@ -12,7 +12,6 @@ import {
   discussionCommentEntry,
   discussionEntry,
   discussionType,
-  inRepository,
   commentsOn,
   unmarked,
   type Discussion,
@@ -35,6 +34,7 @@ import {
   updateDiscussionComment,
 } from "./discussions.js";
 import { status, type App, type Client } from "./github.js";
+import { whereOf } from "./placed.js";
 import {
   allKept,
   binnedUnanswered,
@@ -50,6 +50,7 @@ import {
   refusedApp,
   refusedOrWaits,
   repositoryAt,
+  repositoryFor,
   text,
   unlisted,
   waiting,
@@ -323,16 +324,12 @@ async function createRow(
   app: App,
 ): Promise<Entry | undefined> {
   const { item } = change;
-  const repository = change.connections?.[inRepository]?.added[0];
-  const node =
-    repository === undefined ? undefined : text(repository, "github_id");
-  if (node === undefined) {
-    context.log.condition(
-      `discussion-unplaced:${item.id}`,
-      `${item.id} names no repository the App reads, so it is not sent to GitHub; connect it to one with ${inRepository}`,
-    );
+  const repository = repositoryFor(change, context);
+  if ("why" in repository) {
+    context.log.condition(`discussion-unplaced:${item.id}`, repository.why);
     return undefined;
   }
+  const { node } = repository;
   const title = text(item, "title") ?? "";
   if (title === "") {
     throw new Refused(`${item.id} has no title, which GitHub requires`);
@@ -532,7 +529,7 @@ async function createComment(
       app,
       change,
       "discussions",
-      thread === undefined ? undefined : text(thread, "repository"),
+      thread === undefined ? undefined : whereOf(thread).repository,
     );
     return undefined;
   }

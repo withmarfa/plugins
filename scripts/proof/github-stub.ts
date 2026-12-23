@@ -1175,7 +1175,12 @@ export class GitHubStub {
             )
           ? "discussions"
           : "issues";
+      // GitHub judges each node of this query by itself.
+      const isHomes = /^\s*query\s+Homes\b/.test(
+        String((body as { query?: unknown } | undefined)?.query),
+      );
       if (
+        !isHomes &&
         (path === "/graphql" || /^\/repos\/[^/]+\/[^/]+\/./.test(path)) &&
         !this.allows(req, wanted, scope)
       ) {
@@ -2981,6 +2986,52 @@ export class GitHubStub {
         }),
       };
       send(200, { data, ...(errors.length > 0 && { errors }) });
+      return;
+    }
+    if (operation === "Homes") {
+      const discussed = this.allows(req, "read", "discussions");
+      const homes = (body.variables["ids"] as string[]).map((id, at) => {
+        const discussion =
+          this.discussion(id) ??
+          this.discussion(
+            this.discussionComments.find(
+              (one) => one.node === id && one.deleted !== true,
+            )?.discussion ?? "",
+          );
+        const found =
+          discussion ??
+          this.issue(id) ??
+          this.pulls.find((one) => one.node === id) ??
+          this.issue(
+            this.comments.find((one) => one.node === id && !one.deleted)
+              ?.issue ?? "",
+          );
+        const home =
+          found?.deleted === true || found === undefined
+            ? undefined
+            : this.repositoryByNode(found.repository);
+        const isRefused =
+          discussion !== undefined && home?.private === true && !discussed;
+        if (
+          home !== undefined &&
+          !isRefused &&
+          (!home.private || this.visible(req, home.node))
+        ) {
+          const repository = { id: home.node };
+          return this.discussionComments.some((one) => one.node === id)
+            ? { discussion: { repository } }
+            : { repository };
+        }
+        errors.push({
+          type: isRefused ? "FORBIDDEN" : "NOT_FOUND",
+          message: isRefused
+            ? "Resource not accessible by integration"
+            : `Could not resolve to a node with the global id of '${id}'`,
+          path: ["nodes", at],
+        });
+        return null;
+      });
+      answer({ nodes: homes });
       return;
     }
     if (operation === "Repositories") {

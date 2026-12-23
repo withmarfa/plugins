@@ -10,6 +10,7 @@ import type {
 } from "@withmarfa/connector";
 import { assetsIn, openAsset, type Asset } from "./assets.js";
 import { batches, query, type Client } from "./github.js";
+import { rowsIn } from "./placed.js";
 
 export const fileFields = [
   "github_id",
@@ -70,7 +71,9 @@ type Context = Pick<
   | "upsert"
   | "known"
   | "inspect"
+  | "drops"
   | "linked"
+  | "linkedEach"
   | "signal"
   | "log"
   | "secret"
@@ -329,9 +332,9 @@ export async function preserveFiles(
   for (const type of ["github.issue", "github.comment"]) {
     const connected = new Set(
       (
-        await context.linked(type, "github.in-repository", {
-          type: "github.repository",
-          id: repository.id,
+        await rowsIn(context, type, {
+          node: repository.id,
+          name: repository.name,
         })
       ).map((row) => row.id),
     );

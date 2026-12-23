@@ -57,7 +57,7 @@ class Session {
   uncounted = false;
   private books: Promise<Book[]> | undefined;
   private listed: Promise<List[]> | undefined;
-  private readonly connected = new Map<string, Promise<Item[]>>();
+  private readonly connected = new Map<string, Promise<Item[] | undefined>>();
 
   constructor({ env, signal, state }: OutboundContext) {
     const config = parseConfig(env);
@@ -75,7 +75,11 @@ class Session {
 
   readonly lists = (): Promise<List[]> => (this.listed ??= this.client.lists());
 
-  members(list: string, { linked }: OutboundContext): Promise<Item[]> {
+  /** `undefined` where the owner's mapping keeps no books on lists. */
+  members(
+    list: string,
+    { linked }: OutboundContext,
+  ): Promise<Item[] | undefined> {
     const members =
       this.connected.get(list) ??
       linked(
@@ -268,6 +272,13 @@ async function rejoin(
   for (const list of await session.lists()) {
     if (on?.includes(list.id) === true) continue;
     const members = await session.members(list.id, context);
+    if (members === undefined) {
+      context.log.condition(
+        `readwise:books-members:${item.id}`,
+        `"${text(item, "title")}" was restored in Readwise Books without its lists, since your mapping keeps no record of them. Add it to them in Readwise`,
+      );
+      return;
+    }
     if (members.some((row) => row.id === item.id))
       await session.client.join(list.id, [id]);
   }
@@ -489,10 +500,16 @@ async function refill(
   session: Session,
 ): Promise<void> {
   const { account, client } = session;
+  const connected = await session.members(id, context);
+  if (connected === undefined) {
+    context.log.condition(
+      `readwise:books-members:${item.id}`,
+      `"${text(item, "title")}" was made again in Readwise Books without its books, since your mapping keeps no record of them. Add them to it in Readwise`,
+    );
+    return;
+  }
   const members = new Set(
-    (await session.members(id, context)).flatMap(
-      (row) => bookId(row, account) ?? [],
-    ),
+    connected.flatMap((row) => bookId(row, account) ?? []),
   );
   if (members.size === 0) return;
   const there = (await session.library()).filter((book) =>

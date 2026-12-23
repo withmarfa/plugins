@@ -7,7 +7,7 @@ import {
   type PreflightContext,
 } from "@withmarfa/connector";
 import { isLabel, type Contact } from "./api.js";
-import { personType, type Settings } from "./config.js";
+import { inCollection, personType, type Settings } from "./config.js";
 import {
   holdsMore,
   isSame,
@@ -55,6 +55,14 @@ export async function removePerson(
   };
 }
 
+async function labelsOf(contact: Contact, session: Session): Promise<string[]> {
+  const listed = await session.groups();
+  return contact.groups.filter((id) => {
+    const group = listed.get(id);
+    return group !== undefined && isLabel(group);
+  });
+}
+
 /** Whether the contact got a label in Google since Marfa read it. */
 async function gotLabel(
   item: Item,
@@ -63,12 +71,9 @@ async function gotLabel(
   session: Session,
 ): Promise<boolean> {
   if (isAsRead(item, contact)) return false;
-  const listed = await session.groups();
-  const ids = contact.groups.filter((id) => {
-    const group = listed.get(id);
-    return group !== undefined && isLabel(group);
-  });
-  return (await heldOf(item, ids, context)).length < ids.length;
+  const labels = await labelsOf(contact, session);
+  const held = await heldOf(item, labels, context);
+  return held === undefined || held.length < labels.length;
 }
 
 async function mustBringBack(
@@ -88,7 +93,9 @@ async function mustBringBack(
       Object.fromEntries(
         Object.entries(inGoogle).filter(([field]) => isMapped(field)),
       ),
-    )
+    ) ||
+    (context.drops(personType, inCollection) &&
+      (await labelsOf(contact, session)).length > 0)
   )
     throw new Declined(
       `Marfa doesn't delete ${named(item)} in Google Contacts. Your mapping leaves out some of what Google holds of it, so Marfa couldn't bring it back whole. Delete it in Google Contacts if you don't want it.`,

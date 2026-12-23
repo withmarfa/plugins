@@ -2764,6 +2764,16 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     return found;
   };
+  const drops: RunContext<E>["drops"] = (type, connection) => {
+    const { spec } = lane(type);
+    if (spec.unfit?.has(connection) === true) return true;
+    if (!spec.connections.has(connection))
+      throw new Error(`${type} declares no connection ${connection}`);
+    const ends =
+      connector.connections?.find((kind) => kind.id === connection)
+        ?.to_type_constraints ?? [];
+    return off(type) || (ends.length > 0 && ends.every(off));
+  };
   const inLane = (
     id: string,
   ): { item: Item; spec: Spec; rows: Rows } | undefined => {
@@ -3058,6 +3068,7 @@ export async function runOnce<E extends SettingsDeclaration>(
               ),
         linked: (...args) => serial(scope, () => linked(...args)),
         linkedEach: (...args) => serial(scope, () => linkedEach(...args)),
+        drops,
         known: (type, keys) => serial(scope, () => known(type, keys)),
         held: (type, options) => serial(scope, () => heldRows(type, options)),
         inspect: (type, by) => serial(scope, () => inspect(type, by)),
@@ -3080,6 +3091,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         : unscoped(() => lane(type).rows.derive(keys, values, options?.when)),
     linked: (...args) => unscoped(() => linked(...args)),
     linkedEach: (...args) => unscoped(() => linkedEach(...args)),
+    drops,
     known: (type, keys) => unscoped(() => known(type, keys)),
     held: (type, options) => unscoped(() => heldRows(type, options)),
     inspect: (type, by) => unscoped(() => inspect(type, by)),
@@ -3198,11 +3210,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     options,
   ) => {
     const { rows } = lane(type);
-    if (!specs.get(type)?.connections.has(connection)) {
-      throw new Error(`${type} declares no connection ${connection}`);
-    }
+    if (drops(type, connection) || off(targets.type)) return undefined;
     const answer = new Map<string, Item[]>(targets.ids.map((id) => [id, []]));
-    if (off(type) || off(targets.type)) return answer;
     const { found: held } = await lane(targets.type).rows.named([
       ...answer.keys(),
     ]);
@@ -3257,14 +3266,20 @@ export async function runOnce<E extends SettingsDeclaration>(
         { type: target.type, ids: [target.id] },
         options,
       )
-    ).get(target.id) ?? [];
+    )?.get(target.id);
   const members: PreflightContext<E>["members"] = async (
     connection,
     target,
   ) => {
     if (!connector.connections?.some((kind) => kind.id === connection))
       throw new Error(`the connector declares no connection ${connection}`);
-    if (off(target.type)) return [];
+    if (
+      [...lanes.values()].some(
+        ({ spec }) => spec.unfit?.has(connection) === true,
+      )
+    )
+      return undefined;
+    if (off(target.type)) return undefined;
     const host = (await lane(target.type).rows.named([target.id])).found.get(
       target.id,
     );
@@ -3366,7 +3381,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     return listed.filter(owned).map((row) => structuredClone(row));
   };
   const heldRows: RunContext<E>["held"] = (type, options) =>
-    listHeld(type, options);
+    listHeld(type, options, options?.most);
   const callChange = (change: Change) => {
     if (connector.onChange === undefined)
       throw new Error("no outbound handler");
@@ -3416,6 +3431,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     waitUntil,
     accessToken,
     linked,
+    drops,
     members,
     inspect,
     written,

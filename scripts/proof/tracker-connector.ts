@@ -116,7 +116,7 @@ export const connector = defineConnector({
         type: "proof.issue",
         id: issue.id,
       });
-      if (parents.length > 0) {
+      if (parents !== undefined && parents.length > 0) {
         log.info(
           `the parents of ${issue.id} are ${parents.map((row) => String(row.properties["issue_id"])).join(", ")}`,
         );

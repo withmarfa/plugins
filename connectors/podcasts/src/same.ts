@@ -12,7 +12,7 @@ import type { Podcast } from "./read.js";
 
 type Context = Pick<
   RunContext<SettingsDeclaration>,
-  "inspect" | "linked" | "signal"
+  "held" | "inspect" | "linked" | "signal"
 >;
 
 // Episodes compared to tell whether two feeds are one show.
@@ -143,19 +143,19 @@ export async function sameShow(
   return !any && held.length === 0 ? "empty" : "different";
 }
 
-// One show's episodes, read by its collection rather than the whole type.
+// One show's episodes, read by its collection, or from every episode where the mapping dropped that connection.
 export async function episodesOf(
-  context: Pick<Context, "linked">,
+  context: Pick<Context, "held" | "linked">,
   show: string,
 ): Promise<Dated[]> {
   const prefix = `${show}:`;
   return (
-    await context.linked(
+    (await context.linked(
       episodeType.id,
       "in-collection",
       { type: showType.id, id: `show:${show}` },
       { rows: "all" },
-    )
+    )) ?? (await context.held(episodeType.id))
   ).flatMap((item) => {
     const title = item.properties["title"];
     const published = item.properties["published_at"];
