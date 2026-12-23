@@ -35,7 +35,9 @@ export function readerPolicy(
     owned: true,
     firstAgreement: "hold",
     // A row the export held keeps what was done to it then, such as an archive in Marfa, without carrying it to Reader.
-    ...(incoming && item !== undefined && !managed && { adopt: true }),
+    ...(incoming &&
+      item !== undefined &&
+      (!managed || explicit) && { adopt: true }),
     fields: {
       ...(inboundOnly &&
         Object.fromEntries(

@@ -12,8 +12,8 @@ import { createHighlight, remakeHighlight } from "./highlight-create.js";
 import { deleteHighlight, highlightDeletes } from "./highlight-delete.js";
 import { updateHighlight } from "./highlight-outbound.js";
 import { RateLimited, ReadFailed, ReadwiseAuthorizationError } from "./http.js";
-import { text, vendorOf, type OutboundContext } from "./outbound-vendor.js";
-import { ofAnotherAccount } from "./mapping.js";
+import { vendorOf, type OutboundContext } from "./outbound-vendor.js";
+import { accountOf, ofAnotherAccount } from "./mapping.js";
 import { isReaderManaged } from "./reader.js";
 import { parseConfig } from "./reader/config.js";
 import {
@@ -67,7 +67,7 @@ export function onChange(
       ofAnotherAccount(item, account)
     )
       throw new Unreachable(
-        `The ${called(change)} names the account ${text(item, "account")} and this connector's is ${account}, so it stays in Marfa until that is corrected or cleared`,
+        `The ${called(change)} names the account ${String(accountOf(item))} and this connector's is ${account}, so it stays in Marfa until that is corrected or cleared`,
       );
     if (books.inBooks(change)) return books.onChange(change, context);
     if (isHighlight(change)) {

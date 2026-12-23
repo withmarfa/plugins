@@ -321,15 +321,9 @@ export function watchedFields(kind: Spec): string[] {
   return kind.fields.filter((field) => !kind.observed?.has(field));
 }
 
-// Marfa names it from 0.0.166, which the pinned client's types do not have. An
-// item in the bin without it does not say who put it there.
-function trashedByServer(item: Item): boolean | undefined {
-  return (item as Item & { trashed_by_server?: boolean }).trashed_by_server;
-}
-
 /** Whether Marfa's own clean-up put the item in the bin, as at the end of a feed window. */
 export function trashedByMarfa(item: Item): boolean {
-  return trashedByServer(item) === true;
+  return item.trashed_by_server === true;
 }
 
 /** Whether the item is in the bin though nobody chose to delete it itself. */
@@ -339,7 +333,7 @@ export function unchosenTrash(item: Item): boolean {
 
 /** Whether a person, an app or a key is known to have binned the item itself. */
 export function chosenTrash(item: Item): boolean {
-  return trashedByServer(item) === false && !unchosenTrash(item);
+  return item.trashed_by_server === false && !unchosenTrash(item);
 }
 
 const fileFields = ["blob_ref", "mime_type"];

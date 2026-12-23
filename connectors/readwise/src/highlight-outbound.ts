@@ -24,6 +24,7 @@ import {
   mapReaderHighlight,
   type ReaderDocument,
 } from "./reader.js";
+import { exportIdOf } from "./reader/identity.js";
 import type { ReaderBody } from "./reader/reader-write-client.js";
 import { digestOf, replacedWith, written, type Written } from "./replaced.js";
 
@@ -245,6 +246,7 @@ export const colorWaits = () =>
 async function updateInReader(
   change: Change,
   id: string,
+  { state }: OutboundContext,
   vendor: Vendor,
 ): Promise<Entry | undefined> {
   const { item } = change;
@@ -252,7 +254,7 @@ async function updateInReader(
   const before = await readerHighlight(id, vendor);
   if (before === undefined) throw gone("Reader");
   const document = await sendToReader(before, wanted.note, change, vendor);
-  const known = readwiseId(item);
+  const known = readwiseId(item) ?? exportIdOf(item, state);
   let detail: HighlightDetail | undefined;
   if (wanted.color !== undefined) {
     detail =
@@ -312,7 +314,8 @@ export async function updateHighlight(
     return undefined;
   refuseLongTags(change);
   const { reader, highlights } = identitiesOf(change);
-  if (reader !== undefined) return updateInReader(change, reader, vendor);
+  if (reader !== undefined)
+    return updateInReader(change, reader, context, vendor);
   if (highlights === undefined)
     throw new Refused("This highlight names nothing at Readwise to change");
   return updateInReadwise(change, highlights, context, vendor);

@@ -888,10 +888,11 @@ function setOf(
     if (notes !== (current.notes === "" ? null : current.notes))
       set["notes"] = notes;
   }
+  // A due date the row leaves out, and nobody cleared, stands when its precision or timezone changes.
   if (
     changed.has("due_at") ||
-    changed.has("precision") ||
-    changed.has("timezone")
+    (textOf(item, "due_at") !== undefined &&
+      (changed.has("precision") || changed.has("timezone")))
   ) {
     // An unchanged zone keeps Reminders' form, so a floating time stays floating.
     const due = dueOfFields(
