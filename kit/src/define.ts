@@ -602,6 +602,8 @@ export interface WatchContext<E extends SettingsDeclaration> {
   ) => Promise<{ readonly item: Item; readonly position: number | null }[]>;
   /** As `RunContext.inspect` does, such as to tell the rows a trash took with it. */
   readonly inspect: RunContext<E>["inspect"];
+  /** As `RunContext.written` does: a field the row lacks is empty only if named here, and otherwise not the row's to say. */
+  readonly written: RunContext<E>["written"];
 }
 
 export interface ArchiveOptions {

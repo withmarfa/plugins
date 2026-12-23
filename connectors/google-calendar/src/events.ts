@@ -89,6 +89,8 @@ export function calendarEntry(account: string, calendar: CalendarInfo): Entry {
   };
 }
 
+export const untitled = "(No title)";
+
 // The calendar is part of the link: one event id can sit on two calendars.
 export function linkOf(calendarId: string, eventId: string): string {
   return `${calendarId}/${eventId}`;
@@ -281,7 +283,7 @@ function conferenceUrlOf(raw: Json): string | undefined {
   return httpsUrl(text(raw, "hangoutLink"));
 }
 
-function timesOf(event: GoogleEvent, calendar: CalendarInfo) {
+export function timesOf(event: GoogleEvent, calendar: CalendarInfo) {
   const start = momentOf(object(event.raw, "start"));
   const end = momentOf(object(event.raw, "end"));
   if (start === undefined) return undefined;
@@ -379,7 +381,7 @@ export function eventEntry(
     entry: {
       source_id: `${account}:${link}`,
       properties: {
-        title: text(raw, "summary") ?? "(No title)",
+        title: text(raw, "summary") ?? untitled,
         description: descriptionOf(text(raw, "description")),
         starts_at: iso(times.first),
         ends_at: iso(times.last),
