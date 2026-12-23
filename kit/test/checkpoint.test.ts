@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { Harness, testFields, testType, vendor } from "./harness.js";
+import { Harness, testType, vendor } from "./harness.js";
 
 let harness: Harness;
 beforeEach(async () => {
@@ -425,45 +425,52 @@ it("keeps unfinished ownership after agreements land but state is definitely ref
   expect(harness.kept()["state"]).toEqual({});
 });
 
-it("accepts the complete 512 KiB checkpoint envelope and blocks one byte over", async () => {
-  const held = vendor();
-  held.read = async (context) => {
-    const a = context.forScope("A");
-    // The envelope also keeps the mapping the run read, which kinds are off and
-    // the fields each kind carries.
-    const overhead = Buffer.byteLength(
-      JSON.stringify({
-        ownKeys: ["key-1"],
-        state: { A: "" },
-        carried: { [testType.id]: { on: false } },
-        carrying: {
-          [testType.id]: [
-            {
-              id: 0,
-              target: testType.id,
-              fields: Object.fromEntries(
-                testFields.map((field) => [field, [field]]),
-              ),
-            },
-          ],
-        },
-        mapping: harness.server.mapping,
-      }),
-    );
-    const candidate = "x".repeat(512 * 1024 - overhead);
-    expect(await a.state.checkpoint("A", candidate)).toEqual({
-      committed: true,
-    });
+it.each([
+  ["no mapping", undefined],
+  ["a mapping that leaves fields out", { title: { from: "title" } }],
+])(
+  "accepts the complete 512 KiB checkpoint envelope and blocks one byte over, with %s",
+  async (_what, fields) => {
+    const held = vendor();
+    if (fields !== undefined)
+      harness.server.mapping.kinds["entry"] = {
+        enabled: true,
+        target_type: testType.id,
+        fields,
+      };
+    held.read = async (context) => {
+      const a = context.forScope("A");
+      // The envelope also keeps the mapping the run read and which kinds are off.
+      const overhead = Buffer.byteLength(
+        JSON.stringify({
+          ownKeys: ["key-1"],
+          state: { A: "" },
+          carried: { [testType.id]: { on: false } },
+          mapping: harness.server.mapping,
+        }),
+      );
+      const candidate = "x".repeat(512 * 1024 - overhead);
+      expect(await a.state.checkpoint("A", candidate)).toEqual({
+        committed: true,
+      });
+      expect(Buffer.byteLength(JSON.stringify(harness.kept()))).toBe(
+        512 * 1024,
+      );
+      expect(await a.state.checkpoint("A", candidate + "x")).toEqual({
+        committed: false,
+        reason: "state-oversized",
+      });
+      throw new Error("end");
+    };
+    expect(await harness.once(held), harness.lines.join("\n")).toBe(1);
     expect(Buffer.byteLength(JSON.stringify(harness.kept()))).toBe(512 * 1024);
-    expect(await a.state.checkpoint("A", candidate + "x")).toEqual({
-      committed: false,
-      reason: "state-oversized",
-    });
-    throw new Error("end");
-  };
-  expect(await harness.once(held), harness.lines.join("\n")).toBe(1);
-  expect(Buffer.byteLength(JSON.stringify(harness.kept()))).toBe(512 * 1024);
-});
+    // The next run also keeps its cursor and the types it watched, 38 bytes.
+    const state = harness.kept()["state"] as Record<string, string>;
+    state["A"] = state["A"]?.slice(38) ?? "";
+    Reflect.deleteProperty(held, "read");
+    expect(await harness.once(held), harness.lines.join("\n")).toBe(0);
+  },
+);
 
 it("blocks full missing-target identities that grow past the agreement cap during drain", async () => {
   harness.server.grants = {

@@ -175,6 +175,24 @@ export function stateBytes(kept: Kept): number {
   return Buffer.byteLength(JSON.stringify(stateOf(kept)));
 }
 
+// The instance's cap on a connector's state.
+const stateCap = 512 * 1024;
+
+// The state without what a run can do without, where all of it has no room.
+export function fittedState(kept: Kept): Kept {
+  if (stateBytes(kept) <= stateCap) return kept;
+  const { moving, leftOut, carrying, ...rest } = kept;
+  let fitted: Kept = rest;
+  for (const more of [
+    moving && { moving },
+    leftOut && { leftOut },
+    carrying && { carrying },
+  ])
+    if (more && stateBytes({ ...fitted, ...more }) <= stateCap)
+      fitted = { ...fitted, ...more };
+  return fitted;
+}
+
 const perRequest = 500;
 
 // The instance's cap on one agreement, serialized.
@@ -245,13 +263,20 @@ function carryingIn(value: unknown): Record<string, Carrying[]> | undefined {
       entry[1].every(
         (one) =>
           isRecord(one) &&
-          Number.isSafeInteger(one["id"]) &&
+          typeof one["id"] === "string" &&
           typeof one["target"] === "string" &&
           isPlaces(one["fields"]),
       ),
   );
   return kinds.length > 0 ? Object.fromEntries(kinds) : undefined;
 }
+
+const isLanded = (value: unknown): boolean =>
+  isRecord(value) &&
+  isRecord(value["marks"]) &&
+  isTexts(Object.values(value["marks"])) &&
+  ["string", "undefined"].includes(typeof (value["status"] ?? undefined)) &&
+  isTexts(value["tags"] ?? []);
 
 function movingOf(value: unknown): Moving | undefined {
   return isRecord(value) &&
@@ -263,7 +288,9 @@ function movingOf(value: unknown): Moving | undefined {
     isRecord(value["was"]) &&
     Object.values(value["was"]).every(
       (marks) => isRecord(marks) && isTexts(Object.values(marks)),
-    )
+    ) &&
+    isRecord(value["landed"]) &&
+    Object.values(value["landed"]).every(isLanded)
     ? (value as unknown as Moving)
     : undefined;
 }
@@ -505,10 +532,10 @@ export class Store {
   save(kept: Kept): Promise<string> {
     if (kept.inbound !== undefined) readJournal(kept.inbound);
     if (kept.outbound !== undefined) readOutbound(kept.outbound);
-    const state = stateOf(kept);
+    const state = stateOf(fittedState(kept));
     if (
       (kept.inbound !== undefined || kept.outbound !== undefined) &&
-      Buffer.byteLength(JSON.stringify(state)) > 512 * 1024
+      Buffer.byteLength(JSON.stringify(state)) > stateCap
     )
       throw new Error("inbound or outbound retry envelope exceeds 512 KiB");
     if (

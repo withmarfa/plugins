@@ -9,6 +9,7 @@ import {
   type Agreement,
 } from "./agreement.js";
 import type { Item } from "./define.js";
+import type { Plan } from "./mapping.js";
 import { carriable, sayRows, type RowTally, type Spec } from "./rows.js";
 import { literalOf, statusTypeKey } from "./status.js";
 import { fits } from "./store.js";
@@ -23,9 +24,10 @@ export const tagsKey = "@tags";
 
 // Where the target keeps each field a kind carries, by the kind's own name.
 export interface Carrying {
-  // Never used again for the kind, so an agreement names the one it was
-  // settled for whatever the mapping goes back to.
-  readonly id: number;
+  // The mapping's version, then a count within it. Never used again for the
+  // kind, so an agreement names the one it was settled for whatever the mapping
+  // goes back to, and whether or not the state kept the last.
+  readonly id: string;
   readonly target: string;
   readonly fields: Places;
 }
@@ -48,6 +50,43 @@ export interface Moving {
   // The marks of what each row held and does not carry along, by place, but for
   // what its agreement said the connector wrote.
   readonly was: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  // What each move leaves, so an edit made to the row since stands out.
+  readonly landed: Record<string, Landed>;
+}
+
+// What a row holds of the kind's fields, by the kind's own names.
+export interface Landed {
+  readonly marks: Readonly<Record<string, string>>;
+  readonly status?: string | null;
+  // The mark of each, where the row keeps them in a field.
+  readonly tags?: readonly string[];
+}
+
+const textsIn = (value: unknown): string[] =>
+  Array.isArray(value)
+    ? value.filter((one): one is string => typeof one === "string").sort()
+    : [];
+
+export function landedIn(
+  kind: Spec,
+  properties: Readonly<Record<string, unknown>>,
+  raw: Readonly<Record<string, unknown>>,
+): Landed {
+  const unread = textsIn(properties[unreadKey]);
+  const status = statusOf(kind);
+  const place = kind.tags === undefined ? undefined : fieldOf(kind.tags);
+  const tags = place === undefined ? undefined : held(raw, place);
+  return {
+    marks: {
+      ...sideOf(
+        kind.fields.filter((field) => !unread.includes(field)),
+        properties,
+      ),
+      ...(mark(tags) !== "" && { [tagsKey]: mark(tags) }),
+    },
+    ...(status !== undefined && { status: literalOf(properties, status) }),
+    ...(place !== undefined && { tags: textsIn(tags).map((tag) => mark(tag)) }),
+  };
 }
 
 export interface LeftOut extends RowTally {
@@ -80,6 +119,7 @@ export function carryingNow(
   kept: readonly Carrying[] | undefined,
   spec: Spec,
   target: string,
+  version: number,
 ): Carrying[] {
   const now = {
     target,
@@ -89,10 +129,34 @@ export function carryingNow(
     ),
   };
   const last = kept?.at(-1);
-  if (kept === undefined || last === undefined) return [{ id: 0, ...now }];
-  return isDeepStrictEqual({ id: last.id, ...now }, last)
-    ? [...kept]
-    : [...kept, { id: last.id + 1, ...now }];
+  if (kept === undefined || last === undefined)
+    return [{ id: `${String(version)}.0`, ...now }];
+  if (isDeepStrictEqual({ id: last.id, ...now }, last)) return [...kept];
+  const [at, count] = last.id.split(".").map(Number);
+  const next = at === version ? (count ?? 0) + 1 : 0;
+  return [...kept, { id: `${String(version)}.${String(next)}`, ...now }];
+}
+
+// What the state keeps: nothing of a kind that lands on its own type with every
+// field in its place, once its rows are settled, since the mapping says it.
+export function carryingKept(
+  by: Readonly<Record<string, readonly Carrying[]>>,
+  plan: Plan,
+): Record<string, Carrying[]> | undefined {
+  const kept = Object.entries(by).filter(([type, of]) => {
+    const planned = plan.kinds.get(type);
+    return (
+      of.length > 1 ||
+      planned?.off !== undefined ||
+      planned?.target !== type ||
+      planned.fields !== undefined ||
+      planned.omitted.length > 0 ||
+      of[0]?.fields[tagsKey] !== undefined
+    );
+  });
+  return kept.length === 0
+    ? undefined
+    : Object.fromEntries(kept.map(([type, of]) => [type, [...of]]));
 }
 
 // A row that waits on another type for its move goes by the kind's own names.
@@ -221,30 +285,35 @@ function without<T>(
   return left.length === 0 ? undefined : Object.fromEntries(left);
 }
 
-// Agrees what the row holds of these fields, so nothing of it is sent, a value
-// of the vendor's that differs is the vendor's change, and an edit made from now
-// on is a person's. Only Marfa's side is agreed of a value of a person's.
+// Agrees what `landed` says the row holds of these fields, so nothing of it is
+// sent, a value of the vendor's that differs is the vendor's change, and any
+// other value the row holds is a person's edit. Only Marfa's side is agreed of a
+// value of a person's.
 export function settleFields(
   kind: Spec,
   item: Item,
   raw: Readonly<Record<string, unknown>>,
   agreement: Agreement,
   { quiet, byHand, wrote }: Fresh,
-  id: number,
+  id: string,
   condition: (key: string, message: string) => void,
+  landed = landedIn(kind, item.properties, raw),
 ): Agreement {
   const settled = new Set([...quiet, ...byHand]);
-  const unread = item.properties[unreadKey];
-  const read = (field: string): boolean =>
-    field !== tagsKey && !(Array.isArray(unread) && unread.includes(field));
-  const quietly = sideOf(quiet.filter(read), item.properties);
+  const marksOf = (fields: readonly string[]): Record<string, string> =>
+    Object.fromEntries(
+      Object.entries(landed.marks).filter(
+        ([field]) => field !== tagsKey && fields.includes(field),
+      ),
+    );
+  const quietly = marksOf(quiet);
   const next: Agreement = {
     ...agreement,
     vendor: { ...without(agreement.vendor, settled), ...quietly },
     marfa: {
       ...without(agreement.marfa, settled),
       ...quietly,
-      ...sideOf(byHand.filter(read), item.properties),
+      ...marksOf(byHand),
     },
     carriedAs: { id, fields: [...settled] },
     byHand: [
@@ -262,7 +331,7 @@ export function settleFields(
   }
   const status = statusOf(kind);
   if (status !== undefined && settled.has(status)) {
-    const word = literalOf(item.properties, status);
+    const word = landed.status ?? null;
     const type = item.properties[statusTypeKey];
     next.paired = {
       ...(byHand.includes(status) && { vendor: null }),
@@ -274,10 +343,10 @@ export function settleFields(
   }
   const place = kind.tags === undefined ? undefined : fieldOf(kind.tags);
   if (kind.tags !== undefined && place !== undefined && settled.has(tagsKey)) {
-    const value = held(raw, place);
-    const tags = Array.isArray(value)
-      ? value.filter((tag): tag is string => typeof tag === "string").sort()
-      : [];
+    const marks = [...(landed.tags ?? [])].sort();
+    const tags = textsIn(held(raw, place)).filter((tag) =>
+      marks.includes(mark(tag)),
+    );
     next.tags = byHand.includes(tagsKey)
       ? apartTags(
           kind.tags,
@@ -285,7 +354,10 @@ export function settleFields(
           { tags: new Set(tags), favorite: false },
           ["tags"],
         )
-      : { epoch: epochOf(kind.tags), held: tags };
+      : {
+          epoch: epochOf(kind.tags),
+          ...(tags.length === marks.length ? { held: tags } : { marks }),
+        };
   }
   if (!carriable(next.waiting)) {
     for (const key of ["refused", "declined", "made"] as const)

@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Entry } from "../src/define.js";
-import { Harness, linkedType, vendor, type Vendor } from "./harness.js";
+import type { Change, Entry } from "../src/define.js";
+import {
+  Harness,
+  linkedType,
+  testFields,
+  vendor,
+  type Vendor,
+} from "./harness.js";
 import type { Row } from "./scripted-server.js";
 
 const own = linkedType.id;
@@ -51,13 +57,18 @@ const row = (of = "a:1"): Row => harness.server.row(of);
 
 type Fields = Record<string, { from: string }>;
 
-function carry(type: string, fields?: Fields): void {
+function carry(
+  type: string,
+  fields?: Fields,
+  more: Record<string, unknown> = {},
+): void {
   const { mapping } = harness.server;
   mapping.version += 1;
   mapping.kinds["entry"] = {
     enabled: true,
     target_type: type,
     ...(fields !== undefined && { fields }),
+    ...more,
   };
   harness.server.saveMapping();
 }
@@ -74,8 +85,8 @@ function askRewrite(): void {
   ];
 }
 
-function rewriteOnto(type: string, fields?: Fields): void {
-  carry(type, fields);
+function rewriteOnto(...args: Parameters<typeof carry>): void {
+  carry(...args);
   askRewrite();
 }
 
@@ -300,6 +311,93 @@ it("keeps the owner's fields, and names what it left out, where a rewrite is cut
   await ran();
   expect(row("a:2").type).toBe(bare);
   expect(left("assignee")).toBeDefined();
+});
+
+describe("an edit made to a row that a rewrite has moved", () => {
+  const status = {
+    type: "status" as const,
+    status_values: ["open", "done"].map((value) => ({ value, group: value })),
+  };
+  const edits: [string, Record<string, unknown>, Partial<Change>][] = [
+    ["text", { note: "mine" }, { changed: new Set(["note"]) }],
+    ["the status", { status: "done" }, { changed: new Set(["status"]) }],
+    [
+      "the tags",
+      { labels: ["a", "mine"] },
+      { tags: { added: ["mine"], removed: [] } },
+    ],
+    [
+      "a field, now empty,",
+      { note: undefined },
+      { changed: new Set(["note"]) },
+    ],
+  ];
+  beforeEach(async () => {
+    const fields = { ...linkedType.fields, status };
+    harness.server.types.set(own, {
+      ...linkedType,
+      fields: { ...fields, labels: { type: "array", items_type: "string" } },
+    });
+    held.kindType = { ...linkedType, fields } as never;
+    held.kindFields = [...testFields, "status"];
+    held.tagKind = { tags: true };
+    held.entries = ["a:1", "a:2"].map((source_id) => ({
+      source_id,
+      tags: ["a"],
+      properties: {
+        title: "One",
+        note: "first",
+        status: "open",
+        vendor_id: source_id,
+      },
+    }));
+    carry(own, undefined, { tags: { field: "labels" } });
+    await ran();
+    await movedOnto(bare);
+    rewriteOnto(own, undefined, { tags: { field: "labels" } });
+  });
+
+  const isSent = async (
+    edit: Record<string, unknown>,
+    change: Partial<Change>,
+  ): Promise<void> => {
+    held.changes.length = 0;
+    await ran();
+    expect(held.changes).toMatchObject([change]);
+    for (const [field, value] of Object.entries(edit))
+      expect(row().properties[field] ?? undefined).toEqual(value);
+    expect(harness.problems()).toEqual({});
+  };
+
+  it.each(edits)(
+    "is sent where the rewrite stopped before the edit of %s",
+    async (_what, edit, change) => {
+      harness.server.refuseNext(
+        `PATCH /items/${row("a:2").id}`,
+        500,
+        "internal",
+      );
+      expect(await harness.twoWay(held)).toBe(1);
+      expect([row("a:1").type, row("a:2").type]).toEqual([own, bare]);
+      harness.server.edit(row().id, edit);
+      await isSent(edit, change);
+    },
+  );
+
+  it("is sent where the rewrite was still moving others", async () => {
+    const edit = { note: "mine" };
+    harness.server.refuseWhere(
+      `PATCH /items/${row("a:2").id}`,
+      () => {
+        harness.server.stopRefusing();
+        harness.server.edit(row().id, edit);
+        return false;
+      },
+      409,
+      "version_conflict",
+    );
+    await isSent(edit, { changed: new Set(["note"]) });
+  });
 });
 
 it("names what it left out on many rows in one condition a field", async () => {

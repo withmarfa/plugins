@@ -97,9 +97,11 @@ import { OwnerLinks } from "./owner-links.js";
 import { statusHistory } from "./status-history.js";
 import { finishStatusReturn, type StatusReturn } from "./status-return.js";
 import {
+  carryingKept,
   carryingNow,
   freshOn,
   keepCarrying,
+  landedIn,
   leftOutSaid,
   markOf,
   placeIn,
@@ -110,6 +112,7 @@ import {
   tagsKey,
   writtenIn,
   type Carrying,
+  type Landed,
   type Places,
 } from "./carrying.js";
 import {
@@ -154,6 +157,7 @@ import {
   purgeRefusalLimit,
   purgesPerRun,
   withdrawnBytes,
+  fittedState,
   stateBytes,
   type Purge,
 } from "./store.js";
@@ -973,27 +977,61 @@ function carryingBy(
         kept?.[type],
         spec,
         plan.kinds.get(type)?.target ?? type,
+        plan.version,
       );
   return by;
 }
 
-// A state an earlier version kept says only what the mapping was.
+// Where the state holds no record of a kind, the mapping it holds says what the
+// kind carried. Only a kind mapped another way since has its types read.
 async function carriedBefore<E extends SettingsDeclaration>(
   { connector, marfa, values, narrowed }: RunSetup<E>,
-  { carrying, mapping }: Pick<Kept, "carrying" | "mapping">,
-): Promise<Readonly<Record<string, Carrying[]>> | undefined> {
-  if (carrying !== undefined || mapping === undefined) return carrying;
-  const plan = await planKinds(
+  { carrying, carried, mapping }: Kept,
+  specs: ReadonlyMap<string, Spec>,
+  plan: Plan,
+): Promise<Record<string, Carrying[]>> {
+  if (mapping === undefined && carried === undefined) return { ...carrying };
+  const { version, kinds } = mapping ?? defaultMapping();
+  const placing = (kind: Kind, mapped: KindMapping | undefined): unknown => [
+    mapped?.target_type ?? kind.type.id,
+    mapped?.fields,
+    mapped?.status_overrides,
+    tagsFieldOf(kind, mapped),
+  ];
+  const known = new Map<string, Spec>();
+  const others: Record<string, KindMapping> = {};
+  for (const kind of connector.types) {
+    const type = kind.type.id;
+    const spec = specs.get(type);
+    const was = kind.name === undefined ? undefined : kinds[kind.name];
+    const same = isDeepStrictEqual(
+      placing(kind, was),
+      placing(kind, plan.kinds.get(type)?.mapped),
+    );
+    if (spec !== undefined && (same || carrying?.[type] !== undefined))
+      known.set(type, spec);
+    // A kind the owner turned off still holds the rows it wrote.
+    if (kind.name !== undefined)
+      others[kind.name] = { ...was, enabled: !known.has(type) };
+  }
+  const before = {
+    ...carryingBy(undefined, known, { ...plan, version }),
+    ...carrying,
+  };
+  if (known.size === specs.size) return before;
+  const former = await planKinds(
     connector,
-    mapping,
+    { version, kinds: others, rewrites: [] },
     (type) => marfa.resolvedType(type),
     () => marfa.edgeTypes(),
   );
-  return carryingBy(
-    undefined,
-    specsOf(connector, values, narrowedBy(plan, narrowed), plan),
-    plan,
+  const formerly = specsOf(
+    connector,
+    values,
+    narrowedBy(former, narrowed),
+    former,
   );
+  return { ...carryingBy(undefined, formerly, former), ...before };
 }
 
 // The kind's fields as an own-type row holds them, by the kind's names.
@@ -1024,6 +1062,7 @@ const movedAtOnce = 100;
 async function settleMoved(
   { marfa, connectorId, process, logger }: RunSetup<SettingsDeclaration>,
   kept: Kept,
+  carried: Readonly<Record<string, readonly Carrying[]>>,
   specs: ReadonlyMap<string, Spec>,
   plan: Plan,
   conditions: Map<string, string>,
@@ -1033,7 +1072,7 @@ async function settleMoved(
   if (moving === undefined || spec === undefined || spec.off !== undefined)
     return;
   const store = new Store(marfa, connectorId, process);
-  const carrying = kept.carrying?.[moving.type] ?? [];
+  const carrying = carried[moving.type] ?? [];
   const now = carrying.at(-1);
   const since = kept.tagChoices?.[moving.type]?.since;
   const kind =
@@ -1080,13 +1119,16 @@ async function settleMoved(
       (kind.link !== undefined && agreement.link === undefined)
     )
       continue;
+    const item = plan.map.item(row);
+    const landed =
+      moving.landed[id] ?? landedIn(kind, item.properties, properties);
     const fresh = freshOn(kind, properties, agreement, before, now.fields);
     const people = new Set(byPeople.map(([, value]) => value));
     const quiet: string[] = [];
     const byHand: string[] = [];
     for (const field of [...fresh.quiet, ...fresh.byHand]) {
       const place = placeIn(now.fields, field) ?? field;
-      const value = markOf(properties, place);
+      const value = at(landed.marks, field);
       // The move took the value along, except where the row held none.
       if (
         field !== tagsKey &&
@@ -1096,20 +1138,23 @@ async function settleMoved(
           value === at(agreement.marfa, field))
       )
         continue;
-      (fresh.byHand.includes(field) && people.has(value) ? byHand : quiet).push(
-        field,
-      );
+      const theirs =
+        value !== "" &&
+        value !== written?.(place, held(properties, place)) &&
+        people.has(value);
+      (theirs ? byHand : quiet).push(field);
     }
     store.set(
       id,
       settleFields(
         kind,
-        plan.map.item(row),
+        item,
         properties,
         agreement,
         { quiet, byHand, wrote: fresh.wrote },
         now.id,
         (key, message) => conditions.set(key, message),
+        landed,
       ),
     );
   }
@@ -1424,6 +1469,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
   mapping: Mapping,
   plan: Plan,
   kept: Kept | undefined,
+  carried: Readonly<Record<string, readonly Carrying[]>>,
   specs: ReadonlyMap<string, Spec>,
   conditions: Map<string, string>,
 ): Promise<Rewritten> {
@@ -1520,7 +1566,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         );
         const destination = await marfa.resolvedType(planned.target);
         const formerType = await marfa.resolvedType(former);
-        const carrying = kept?.carrying?.[planned.own] ?? [];
+        const carrying = carried[planned.own] ?? [];
         const now = carrying.at(-1);
         const first = carrying[0];
         // Where no mapping says what the connector wrote on a type, its kind's
@@ -1959,8 +2005,18 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         const settleMoves = async (): Promise<void> => {
           if (remembered.length > 0) await store.flush(remembered.splice(0));
           if (kept !== undefined)
-            await settleMoved(setup, kept, specs, plan, conditions);
+            await settleMoved(setup, kept, carried, specs, plan, conditions);
         };
+        const landedAs = (
+          row: Item,
+          properties: Readonly<Record<string, unknown>>,
+        ): Landed =>
+          landedIn(
+            spec,
+            plan.map.item({ ...row, type: planned.target, properties })
+              .properties,
+            properties,
+          );
         // A field of the owner's that Marfa refuses on the new type is left out.
         const enter = async (
           row: Item,
@@ -1980,6 +2036,13 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               const refused = refusedFields(error, landing.kept);
               if (refused.length === 0) throw error;
               landing = leavingOut(landing, refused);
+              if (kept?.moving !== undefined) {
+                kept.moving.landed[row.id] = landedAs(
+                  row,
+                  landedOn(row, landing),
+                );
+                await store.save(kept);
+              }
             }
           }
         };
@@ -2001,6 +2064,12 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                 was: Object.fromEntries(
                   moving.map(({ row, was }) => [row.id, was]),
                 ),
+                landed: Object.fromEntries(
+                  moving.map(({ row, landing }) => [
+                    row.id,
+                    landedAs(row, landedOn(row, landing)),
+                  ]),
+                ),
               };
               await store.save(kept);
             }
@@ -2014,6 +2083,8 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             }
             const { movedRow, landing } = await enter(row, wanted);
             moved += 1;
+            if (kept?.moving !== undefined)
+              kept.moving.landed[row.id] = landedAs(row, movedRow.properties);
             if (receipt && kept) {
               const properties =
                 planned.fields?.read(movedRow.properties) ??
@@ -2243,16 +2314,15 @@ async function applyMapping<E extends SettingsDeclaration>(
         narrowedBy(plan, setup.narrowed),
         plan,
       );
-      await settleMoved(setup, kept, specs, plan, conditions);
+      const before = await carriedBefore(setup, kept, specs, plan);
+      await settleMoved(setup, kept, before, specs, plan, conditions);
       // Kept before a row moves, so an agreement never names one a later run
       // gives to another mapping.
-      const carrying = carryingBy(
-        await carriedBefore(setup, kept),
-        specs,
-        plan,
-      );
+      const carried = carryingBy(before, specs, plan);
+      const carrying = carryingKept(carried, plan);
       if (!isDeepStrictEqual(carrying, kept.carrying)) {
-        kept.carrying = carrying;
+        if (carrying === undefined) Reflect.deleteProperty(kept, "carrying");
+        else kept.carrying = carrying;
         await store.save(kept);
       }
       const rewritten = await carryOutRewrites(
@@ -2261,6 +2331,7 @@ async function applyMapping<E extends SettingsDeclaration>(
         mapping,
         plan,
         kept,
+        carried,
         specs,
         conditions,
       );
@@ -2498,6 +2569,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   const startedAt = clock.now();
   let failure: unknown = applied.failure;
   let loaded: Kept | undefined;
+  let carriedUnder: Record<string, Carrying[]> = {};
   if (failure === undefined) {
     try {
       loaded = await store.load();
@@ -2510,6 +2582,12 @@ export async function runOnce<E extends SettingsDeclaration>(
           intent,
           applied.plan,
           raised,
+        );
+      if (applied.plan !== undefined)
+        carriedUnder = carryingBy(
+          await carriedBefore(given, loaded, specs, applied.plan),
+          specs,
+          applied.plan,
         );
     } catch (error) {
       failure = error;
@@ -2633,10 +2711,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     raised.set(key, message);
   const { moving, leftOut } = stored;
   const keptMapping = applied.mapping ?? stored.mapping;
-  const carriedUnder =
-    applied.plan === undefined
-      ? { ...stored.carrying }
-      : carryingBy(await carriedBefore(given, stored), specs, applied.plan);
   // A kind the kit stopped, not its owner: its record, its queued purges and
   // its waiting changes stand until the fault is gone.
   const faulted = new Set<string>();
@@ -4226,11 +4300,19 @@ export async function runOnce<E extends SettingsDeclaration>(
     const { ownerLinks: kept } = ownerLinks.kept(stateBytes(rest));
     return kept === undefined ? rest : { ...rest, ownerLinks: kept };
   };
+  const keptCarrying = (): Pick<Kept, "carrying" | "moving"> => {
+    const carrying =
+      applied.plan && carryingKept(structuredClone(carriedUnder), applied.plan);
+    return {
+      ...(carrying !== undefined && { carrying }),
+      ...(moving !== undefined && { moving }),
+    };
+  };
   const envelope = (
     vendorState: Record<string, unknown>,
     inbound = acknowledged.inbound ?? [],
-  ): Kept =>
-    withOwnerLinks(
+  ): Kept => ({
+    ...withOwnerLinks(
       withPurges({
         ...statusRecovery,
         ...holds.kept(),
@@ -4266,9 +4348,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         ...(keptLanded !== undefined && { landed: keptLanded }),
         ...(keptLandedUnder !== undefined && { landedUnder: keptLandedUnder }),
         ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
-        carrying: structuredClone(carriedUnder),
-        ...(moving !== undefined && { moving }),
-        ...(leftOut !== undefined && { leftOut }),
         ...(acknowledged.carried !== undefined && {
           carried: acknowledged.carried,
         }),
@@ -4279,7 +4358,10 @@ export async function runOnce<E extends SettingsDeclaration>(
           },
         }),
       }),
-    );
+    ),
+    ...keptCarrying(),
+    ...(leftOut !== undefined && { leftOut }),
+  });
   const saveOutbound = async (): Promise<string> => {
     check();
     if (outboundBusy)
@@ -4522,7 +4604,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const fitsState = (): boolean =>
       Buffer.byteLength(
         JSON.stringify({
-          ...envelope(vendorState, inbound),
+          ...fittedState(envelope(vendorState, inbound)),
           conditions: undefined,
         }),
       ) <=
@@ -8392,9 +8474,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       landedUnder: keptLandedUnder,
     }),
     ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
-    carrying: carriedUnder,
-    ...(moving !== undefined && { moving }),
-    ...(leftOut !== undefined && failure !== undefined && { leftOut }),
     ...((relinked.size > 0 || overflowed) && {
       relinked: {
         rows: Object.fromEntries(relinked),
@@ -8482,6 +8561,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     try {
       await store.save({
         ...closing,
+        ...keptCarrying(),
+        ...(leftOut !== undefined && failure !== undefined && { leftOut }),
         ...(linksKept.ownerLinks !== undefined && {
           ownerLinks: linksKept.ownerLinks,
         }),

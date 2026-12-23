@@ -118,7 +118,7 @@ export interface Agreement {
   // The `since` of the beginning of its kind the row was settled for.
   settled?: string;
   // The `Carrying` the row was last settled for, and the fields that settled.
-  carriedAs?: { id: number; fields: string[] };
+  carriedAs?: { id: string; fields: string[] };
   // The carried fields whose agreed value a person wrote before the mapping
   // carried them, until one side changes it.
   byHand?: string[];

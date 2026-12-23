@@ -453,6 +453,65 @@ it("finds a field carried anew where an earlier version kept only the mapping", 
   expect(row().properties["summary"]).toBe("a person's");
 });
 
+it("finds a field carried anew once a kind turned off is on again", async () => {
+  carry(from("title", "vendor_id"), own);
+  await ran(held.entries);
+  harness.server.edit(row().id, { note: "a person's" });
+  const fields = from("title", "vendor_id", "note");
+  carry(fields, own, { enabled: false });
+  await ran();
+  carry(fields, own);
+  await ran();
+  expect(sent()).toEqual([]);
+  await ran([entry({ note: "second" })]);
+  const notes = harness.server.rows.map(({ properties }) => properties["note"]);
+  expect(notes).toEqual(["second", "a person's"]);
+});
+
+const typesRead = (): string[] =>
+  harness.server.requests
+    .filter(({ method, path }) => method === "GET" && path.includes("/types/"))
+    .map(({ path }) => path);
+
+it("reads no type again where an earlier version kept the same mapping", async () => {
+  carry(from("title"));
+  await ran(held.entries);
+  harness.server.requests.length = 0;
+  await ran();
+  const usual = typesRead();
+  expect(usual).not.toEqual([]);
+  Reflect.deleteProperty(harness.server.connectorState ?? {}, "carrying");
+  harness.server.requests.length = 0;
+  await ran();
+  expect(typesRead()).toEqual(usual);
+});
+
+it("records a failed run where the type an earlier version kept cannot be read", async () => {
+  carry(from("title"));
+  await ran(held.entries);
+  Reflect.deleteProperty(harness.server.connectorState ?? {}, "carrying");
+  const was = harness.server.runs.length;
+  carry(from("title"), bare);
+  harness.server.refuseNext(`GET /types/${target}`, 500, "internal");
+  expect(await harness.twoWay(held)).toBe(1);
+  expect(harness.server.runs.slice(was).map(({ outcome }) => outcome)).toEqual([
+    "failed",
+  ]);
+  await ran();
+});
+
+it("keeps nothing of what is carried for a kind with no mapping of its own", async () => {
+  await ran(held.entries);
+  expect(harness.kept()).not.toHaveProperty("carrying");
+  carry(from("title"));
+  await ran();
+  expect(harness.kept()).toHaveProperty("carrying");
+  carry(undefined, own);
+  await ran();
+  await ran();
+  expect(harness.kept()).not.toHaveProperty("carrying");
+});
+
 it("takes the vendor's status word where the mapping carries the status again", async () => {
   harness.server.types.set(own, { ...kindType });
   Object.assign(held, { kindType, kindFields: [...testFields, "status"] });

@@ -106,7 +106,6 @@ describe("a row a person purged", () => {
     expect(harness.problems()).toEqual({});
     expect(Object.keys(kept).sort()).toEqual([
       "carried",
-      "carrying",
       "cursor",
       "mapping",
       "ownKeys",
