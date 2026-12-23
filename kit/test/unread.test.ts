@@ -71,7 +71,7 @@ it("an edit waits for a run that reads its row, though a change Marfa refused is
   });
   expect(held.changes).toEqual([]);
 
-  held.twoWayRead = undefined;
+  held.twoWayRead = ({ upsert }) => upsert(type, held.entries);
   await harness.twoWay(held);
   expect(held.changes.map(({ changed }) => [...changed])).toEqual([["title"]]);
 });

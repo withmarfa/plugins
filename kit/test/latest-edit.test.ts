@@ -128,9 +128,9 @@ it.each([
     held.twoWayRead = () => Promise.resolve();
     await harness.twoWay(held);
     expect(harness.kept()["outbound"]).toHaveLength(1);
-    held.journaled = undefined;
+    held.journaled = false;
     held.unreachable = undefined;
-    held.twoWayRead = undefined;
+    held.twoWayRead = (context) => context.upsert("test.entry", held.entries);
     harness.server.advance(10_000);
     const restored = harness.server.restore(id).updated_at;
     if ("note" in edit) {
