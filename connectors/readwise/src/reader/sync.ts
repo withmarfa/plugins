@@ -41,6 +41,7 @@ import type { settings } from "../settings.js";
 import { ReaderIdentities } from "./identity.js";
 import { packIdentities, unpackIdentities } from "./checkpoint.js";
 import { heldRows, ProgressNotSaved } from "../held.js";
+import { upsertPage, waitingText } from "../page.js";
 import { refuseMoved } from "../saved-account.js";
 export const readerArchived = (
   properties: Readonly<Record<string, unknown>>,
@@ -390,7 +391,7 @@ export async function sync(
       }
       combined.set(parent.id, parent);
     }
-    const entries: { type: string; entry: Entry; id: string }[] = [];
+    const entries: { type: string; entry: Entry }[] = [];
     const jobs: ContentJob[] = [];
     const sorted = [...combined.values()].sort(
       (a, b) =>
@@ -466,6 +467,7 @@ export async function sync(
               mapped.entry.connections = { "excerpt-of": [], references: [] };
               mapped.conditions.push("purged-parent");
             } else if (!combined.has(parent.id)) {
+              combined.set(parent.id, parent);
               const parentMapped = mapReaderSource(
                 config.account,
                 parent,
@@ -474,7 +476,6 @@ export async function sync(
               entries.push({
                 type: parentIdentity.type,
                 entry: parentMapped.entry,
-                id: parent.id,
               });
               jobs.push({
                 id: parent.id,
@@ -554,7 +555,6 @@ export async function sync(
         entries.push({
           type: resolved.type,
           entry: mapped.entry,
-          id: document.id,
         });
         pending.delete(document.id);
         for (const note of notes.get(document.id) ?? [])
@@ -592,13 +592,21 @@ export async function sync(
       }
       if (pictures) await admitPictures(pictureScope.state, jobs, context.log);
     }
-    for (const { type, entry } of entries) {
-      await scope.upsert(type, [entry]);
-      // Reader's archive is Marfa's archived state. Highlights and pictures
-      // keep their own state, and the missing-document guard never sees it.
-      if (type === sourceType.id && readerArchived(entry.properties))
-        await scope.archive(type, [String(entry.properties["canonical_key"])]);
-    }
+    const entriesOf = (type: string) =>
+      entries.filter((one) => one.type === type).map(({ entry }) => entry);
+    const sources = entriesOf(sourceType.id);
+    await upsertPage(scope, sourceType.id, sources);
+    // Reader's archive is Marfa's archived state. Highlights and pictures
+    // keep their own state, and the missing-document guard never sees it.
+    const archived = sources.filter(({ properties }) =>
+      readerArchived(properties),
+    );
+    if (archived.length > 0)
+      await scope.archive(
+        sourceType.id,
+        archived.map(({ properties }) => String(properties["canonical_key"])),
+      );
+    await upsertPage(scope, highlightType.id, entriesOf(highlightType.id));
     if (!hinted) saved.pending = [...pending];
     return true;
   };
@@ -892,6 +900,11 @@ export async function sync(
       return;
     }
     await list();
+    if (saved.pending.length > 0)
+      context.log.condition(
+        "readwise:reader-waiting",
+        waitingText("Reader document", saved.pending),
+      );
     // Picture work has its own queue and limits, after the listing and content work.
     if (pictures)
       await drainPictures(context, reader, pictureScope.state, {

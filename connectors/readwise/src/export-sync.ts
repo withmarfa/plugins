@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type {
+  Entry,
   SettingValues,
   RunContext,
   ScopedRunContext,
@@ -20,18 +21,20 @@ import {
   readerFileType,
   contentMaxBytes,
 } from "./readwise.js";
-import type { ExportPage } from "./readwise.js";
+import type { ExportPage, Highlight, Source } from "./readwise.js";
 import { identity, ReaderClient, type ReaderReader } from "./readwise.js";
 import {
   HeldRow,
   kinds,
   type Kind,
+  type Prepared,
   PreservationQueueFull,
   SharedRows,
   type SharedContext,
 } from "./managed.js";
 import { ProgressNotSaved, type Held } from "./held.js";
 import { ownSourceType } from "./own-source.js";
+import { upsertPage, waitingText } from "./page.js";
 import { Returns, type ReturnedState } from "./returned.js";
 import { refuseMoved } from "./saved-account.js";
 import { settings } from "./settings.js";
@@ -213,69 +216,124 @@ async function write(
   await returns.prepare(page.results, saved, scheduled);
   const pending = new Set(saved.pendingSources ?? []);
   const own = new Set(saved.ownSources ?? []);
-  for (const source of page.results) {
-    const failures: unknown[] = [];
-    async function prepare<T>(
-      operation: () => Promise<T>,
-    ): Promise<T | undefined> {
-      try {
-        return await operation();
-      } catch (error) {
-        // The row is held for an unsettled Reader write, so the export reads it again next run.
-        if (error instanceof HeldRow) {
-          failures.push(error);
-          return undefined;
-        }
-        if (
-          error instanceof ReadwiseThrottleError ||
-          error instanceof ReadwiseAuthorizationError
-        )
-          throw error;
-        context.signal.throwIfAborted();
-        failures.push(error);
+  const failed = new Set<Source>();
+  async function prepare<T>(
+    source: Source,
+    operation: () => T | Promise<T>,
+  ): Promise<T | undefined> {
+    try {
+      return await operation();
+    } catch (error) {
+      if (
+        error instanceof ReadwiseThrottleError ||
+        error instanceof ReadwiseAuthorizationError
+      )
+        throw error;
+      context.signal.throwIfAborted();
+      failed.add(source);
+      // The row is held for an unsettled Reader write, so the export reads it again next run.
+      if (!(error instanceof HeldRow))
         context.log.condition(
           `readwise:coexistence:${String(source.user_book_id)}`,
           error instanceof Error
             ? error.message
             : "Readwise identity reconciliation failed",
         );
-        return undefined;
-      }
+      return undefined;
     }
-    const placement =
-      source.source === ownSourceType && source.is_deleted !== true
-        ? await prepare(() => shared.placement(source, allRead))
-        : { bring: true };
-    own.delete(source.user_book_id);
-    if (placement === undefined) {
-      (failures.length > 0 ? pending : own).add(source.user_book_id);
-      continue;
-    }
-    if (source.is_deleted !== true && placement.bring) {
-      const needed =
-        saved.completed === undefined ||
-        returns.needs(source) ||
-        refused.has(identity(account, "source", source.user_book_id));
-      const entry = await prepare(() => shared.source(source, needed));
-      if (entry !== undefined) await scope.upsert(sourceType.id, [entry]);
-    }
-    for (const highlight of source.highlights) {
-      const fate = returns.fate(highlight.id);
-      if (highlight.is_deleted === true || fate === "aside") continue;
-      const entry = await prepare(() =>
-        shared.highlight(source, highlight, {
-          ...fate,
-          ...(placement.under !== undefined && { under: placement.under }),
-        }),
-      );
-      if (entry === undefined) continue;
-      await scope.upsert(highlightType.id, [entry]);
-      returns.settled(highlight.id, saved);
-      if (fate === undefined) returns.noticed(highlight.id, entry, saved);
-    }
-    if (failures.length > 0) pending.add(source.user_book_id);
-    else pending.delete(source.user_book_id);
   }
+  async function put(
+    type: string,
+    rows: readonly {
+      source: Source;
+      entry: () => Prepared | undefined;
+      landed?: (entry: Entry) => void;
+    }[],
+  ): Promise<void> {
+    const together: {
+      entry: Entry;
+      landed: (typeof rows)[number]["landed"];
+    }[] = [];
+    const alone: (() => Promise<void>)[] = [];
+    for (const { source, entry: made, landed } of rows) {
+      const entry = await prepare(source, made);
+      if (typeof entry === "function")
+        // Asking Reader can take minutes, so what each copies is read and written before the next is asked for.
+        alone.push(async () => {
+          const copied = await prepare(source, entry);
+          if (copied === undefined) return;
+          await scope.upsert(type, [copied]);
+          landed?.(copied);
+        });
+      else if (entry !== undefined) together.push({ entry, landed });
+    }
+    await upsertPage(
+      scope,
+      type,
+      together.map(({ entry }) => entry),
+    );
+    for (const { entry, landed } of together) landed?.(entry);
+    for (const one of alone) await one();
+  }
+  const sources = await shared.findSources(page.results);
+  const isOwn = (source: Source): boolean =>
+    source.source === ownSourceType && source.is_deleted !== true;
+  const { rows: highlights } = await shared.findHighlights(
+    page.results.filter(isOwn),
+  );
+  const placed: { source: Source; under?: string; bring: boolean }[] = [];
+  for (const source of page.results) {
+    const id = source.user_book_id;
+    const placement = isOwn(source)
+      ? await prepare(source, () =>
+          shared.placement(source, allRead, { sources, highlights }),
+        )
+      : { bring: true };
+    own.delete(id);
+    if (placement !== undefined) placed.push({ source, ...placement });
+    else if (!failed.has(source)) own.add(id);
+  }
+  await put(
+    sourceType.id,
+    placed
+      .filter(({ source, bring }) => source.is_deleted !== true && bring)
+      .map(({ source }) => ({
+        source,
+        entry: () =>
+          shared.source(
+            source,
+            sources,
+            saved.completed === undefined ||
+              returns.needs(source) ||
+              refused.has(identity(account, "source", source.user_book_id)),
+          ),
+      })),
+  );
+  const found = await shared.findHighlights(placed.map(({ source }) => source));
+  const wanted = ({ id, is_deleted: deleted }: Highlight): boolean =>
+    deleted !== true && returns.fate(id) !== "aside";
+  await put(
+    highlightType.id,
+    placed.flatMap(({ source, under }) =>
+      source.highlights.filter(wanted).map((highlight) => {
+        const fate = returns.fate(highlight.id);
+        return {
+          source,
+          entry: () =>
+            shared.highlight(source, highlight, found, {
+              ...(typeof fate === "object" && fate),
+              ...(under !== undefined && { under }),
+            }),
+          landed: (entry: Entry) => {
+            returns.settled(highlight.id, saved);
+            if (fate === undefined) returns.noticed(highlight.id, entry, saved);
+          },
+        };
+      }),
+    ),
+  );
+  for (const { source } of placed) pending.delete(source.user_book_id);
+  for (const source of failed) pending.add(source.user_book_id);
   if (pending.size > 1000 || own.size > 1000)
     throw new Error(
       "Readwise pending identity reconciliation is full; page progress is retained",
@@ -702,6 +760,11 @@ export async function sync(
     context.log.condition("readwise:rate-limit", error.message);
   } finally {
     returns.report(saved);
+    if ((saved.pendingSources?.length ?? 0) > 0)
+      context.log.condition(
+        "readwise:sources-waiting",
+        waitingText("Readwise source", saved.pendingSources ?? []),
+      );
     if (context.known !== undefined)
       await drainContent(
         {

@@ -12,6 +12,7 @@ import {
   type Query,
 } from "../src/readwise.js";
 import type { ExportPage } from "../src/readwise.js";
+import { nothingHeld } from "../src/held.js";
 import { sync, type ReadContext, type ReadScope } from "../src/export-sync.js";
 
 const start = Date.parse("2026-10-14T00:00:00Z");
@@ -38,6 +39,8 @@ function fixture() {
   const conditions = new Map<string, string>();
   const requests: Query[] = [];
   let pending: { record: PendingInbound; due: boolean }[] = [];
+  let onUpsert: (type: string, entries: readonly Entry[]) => void = () =>
+    undefined;
   let answer: (query: Query) => Promise<ExportPage> = () =>
     Promise.resolve(page());
   const scope: ReadScope = {
@@ -60,6 +63,7 @@ function fixture() {
       },
     },
     upsert: (type, entries) => {
+      onUpsert(type, entries);
       written.push({ type, entries });
       return Promise.resolve();
     },
@@ -145,6 +149,9 @@ function fixture() {
     },
     setAnswer: (value: typeof answer) => {
       answer = value;
+    },
+    setOnUpsert: (value: typeof onUpsert) => {
+      onUpsert = value;
     },
     setRefused: (value: boolean) => {
       refused = value;
@@ -484,6 +491,147 @@ describe("Readwise export checkpoints", () => {
     ]);
     expect(f.kept()).not.toHaveProperty("ownSources");
     expect(f.kept().completed).toBeDefined();
+  });
+  it("fails the run, with no source set aside, where a page's rows cannot be looked up", async () => {
+    const f = fixture();
+    const inspect = f.context.inspect.bind(f.context);
+    f.context.inspect = (type, query) =>
+      query.source_ids === undefined
+        ? inspect(type, query)
+        : Promise.reject(new Error("rate_limited"));
+    await expect(f.run()).rejects.toThrow("rate_limited");
+    expect(f.kept()).not.toHaveProperty("pendingSources");
+    expect(f.kept().completed).toBeUndefined();
+  });
+  it("says which source waits while a write of its row is unsettled", async () => {
+    const f = fixture();
+    await f.run();
+    const held = {
+      ...nothingHeld,
+      key: (key: string) => key === "primary:source:1",
+    };
+    const waiting = () => f.conditions.get("readwise:sources-waiting");
+    await sync(f.context, { client: f.client, now: () => start, held });
+    expect(f.kept()).toMatchObject({ pendingSources: [1] });
+    expect(waiting()).toContain("1 Readwise source waits");
+    f.conditions.clear();
+    await f.run();
+    expect(f.kept()).toMatchObject({ pendingSources: [] });
+    expect(waiting()).toBeUndefined();
+  });
+  it("puts a highlight under its Reader document where the row became Reader's as the page was written", async () => {
+    const f = fixture();
+    let managed = false;
+    f.setAnswer(() =>
+      Promise.resolve({
+        ...page(),
+        results: page().results.map((source) => ({
+          ...source,
+          source: "reader",
+          external_id: "doc",
+        })),
+      }),
+    );
+    f.setOnUpsert((type) => {
+      if (type === sourceType.id) managed = true;
+    });
+    const link = "primary:reader-document:doc";
+    f.context.inspect = (type, { links = [] }) =>
+      Promise.resolve({
+        items: (managed && type === sourceType.id && links.includes(link)
+          ? [
+              {
+                id: "held",
+                type,
+                source_id: "primary:source:1",
+                state: "active",
+                properties: {
+                  account: "primary",
+                  canonical_key: link,
+                  reader_id: "doc",
+                  reader_managed: true,
+                },
+              },
+            ]
+          : []) as unknown as Item[],
+        tombstones: [],
+      });
+    await f.run();
+    expect(
+      f.written.find(({ type }) => type === highlightType.id)?.entries[0]
+        ?.connections?.["excerpt-of"],
+    ).toEqual([{ type: sourceType.id, id: link }]);
+  });
+  it("writes each row Reader manages before it asks Reader for the next", async () => {
+    const f = fixture();
+    const order: string[] = [];
+    const row = (id: string, number: number) => ({
+      id,
+      type: highlightType.id,
+      source_id: `primary:highlight:${String(number)}`,
+      state: "active",
+      properties: {
+        account: "primary",
+        canonical_key: `primary:reader-highlight:${id}`,
+        reader_id: id,
+        reader_managed: true,
+        text: "Passage",
+      },
+    });
+    const rows = [row("one", 1), row("two", 2)];
+    f.context.inspect = (type, { links = [] }) =>
+      Promise.resolve({
+        items: rows.filter(
+          (held) =>
+            held.type === type && links.includes(held.properties.canonical_key),
+        ) as unknown as Item[],
+        tombstones: [],
+      });
+    f.context.written = () => ["readwise_text", "readwise_color"];
+    f.setAnswer(() =>
+      Promise.resolve({
+        ...page(),
+        results: [
+          {
+            user_book_id: 1,
+            source: "reader",
+            external_id: "doc",
+            highlights: rows.map(({ id }, at) => ({
+              id: at + 1,
+              external_id: id,
+              text: "Passage",
+            })),
+          },
+        ],
+      }),
+    );
+    f.setOnUpsert((type, entries) => {
+      if (type === highlightType.id)
+        order.push(...entries.map(({ source_id }) => `write ${source_id}`));
+    });
+    await sync(f.context, {
+      client: f.client,
+      now: () => start,
+      readerListing: true,
+      reader: {
+        page: () => Promise.reject(new Error("no listing is due")),
+        document: (id) => {
+          order.push(`ask ${id}`);
+          return Promise.resolve({
+            id,
+            category: "highlight",
+            parent_id: "doc",
+            content: "Passage",
+          });
+        },
+      },
+    });
+    expect(order).toEqual([
+      "ask one",
+      "write primary:highlight:1",
+      "ask two",
+      "write primary:highlight:2",
+    ]);
   });
   it("does not call the vendor or alter checkpoints during watch-only runs", async () => {
     const f = fixture();

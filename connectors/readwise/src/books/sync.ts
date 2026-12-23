@@ -161,7 +161,7 @@ class Writer {
   /**
    * Writes the books that are on a shelf, and answers which have their lists
    * agreed. `library` is every book, given only where the whole was read. The
-   * kit reads a row twice to agree its lists, so a large library can meet
+   * kit writes each list a book is on by itself, so a large library can meet
    * Marfa's rate limit: each part is saved, and the next run goes on from it.
    */
   async putBooks(
