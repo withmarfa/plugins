@@ -9,6 +9,7 @@ import {
   sideOf,
   stateKey,
   unchangedAtVendor,
+  unwrittenIn,
   unwrittenKey,
   type Adopt,
   type Agreement,
@@ -36,9 +37,20 @@ import {
   type NewRow,
   type Tombstone,
 } from "./marfa.js";
-import { AgreementBlocked, fits, theirsBytes, type Store } from "./store.js";
+import {
+  AgreementBlocked,
+  fits,
+  theirsBytes,
+  type Purge,
+  type Store,
+} from "./store.js";
 import type { OwnerLinks } from "./owner-links.js";
-import { notedTags, withOriginalTags, type TagChoice } from "./tags.js";
+import {
+  notedTags,
+  sameTags,
+  withOriginalTags,
+  type TagChoice,
+} from "./tags.js";
 import { cleaned, instant, uuidV7 } from "./values.js";
 
 export interface Counts {
@@ -144,6 +156,7 @@ export interface Spec {
   readonly omitted: ReadonlySet<string>;
   readonly readOnly: ReadonlySet<string>;
   readonly derived: ReadonlySet<string>;
+  readonly incidental?: ReadonlySet<string>;
   readonly retired: readonly string[];
   readonly twoWay: boolean;
   readonly revive: boolean;
@@ -464,6 +477,7 @@ export interface Hooks {
   archived?(type: string, key: string, absent?: boolean): void;
   suppressed?(type: string, entry: Entry): boolean;
   omitted?(): void;
+  waitingPurge?(type: string, link: string): Purge | undefined;
   condition(key: string, message: string): void;
   fenced(): boolean;
   withdrawn?: Withdrawn;
@@ -688,6 +702,41 @@ export class Rows {
     };
   }
 
+  edited(purged: Purge, given: Entry): boolean {
+    return this.differs(
+      purged,
+      withOriginalTags(this.narrowed(given), this.kind),
+    );
+  }
+
+  private differs(purged: Purge, entry: Entry): boolean {
+    const kind = forRow(this.kind, purged, entry);
+    const theirs = cleaned(entry.properties);
+    const unwritten = unwrittenIn(entry.properties);
+    const fields = kind.fields.filter(
+      (field) =>
+        field !== kind.link &&
+        !kind.derived.has(field) &&
+        kind.incidental?.has(field) !== true &&
+        kind.finerNow?.has(field) !== true &&
+        !unwritten.has(field),
+    );
+    const { tags } = purged;
+    const raw = {
+      ...purged,
+      properties: kind.fieldMap?.write(purged.properties) ?? purged.properties,
+    };
+    return (
+      fields.length === 0 ||
+      fields.some(
+        (field) =>
+          mark(held(theirs, field)) !== mark(held(purged.properties, field)),
+      ) ||
+      (kind.tags !== undefined &&
+        (tags === undefined || !sameTags({ raw, tags }, entry, kind.tags)))
+    );
+  }
+
   async upsert(entries: readonly Entry[]): Promise<void> {
     this.batch = batch();
     // The last of a repeated key wins, as the vendor's latest word on it.
@@ -835,18 +884,19 @@ export class Rows {
       );
       const buried = found
         .map(([, tombstone]) => tombstone)
-        .filter((tombstone) => !own.has(Date.parse(tombstone.purged_at)));
-      // One purge leaves a tombstone by link and one by key, and on a mapped
-      // type only the one by key is ever settled.
+        .find((tombstone) => !own.has(Date.parse(tombstone.purged_at)));
+      const purge =
+        value === undefined
+          ? undefined
+          : this.hooks.waitingPurge?.(this.kind.type, value);
       if (
-        buried.some(
-          (tombstone) =>
-            tombstone.purged_at === buried[0]?.purged_at &&
-            !laterThan(entry.changed_at, tombstone.settled_at),
-        )
+        buried !== undefined &&
+        (!laterThan(entry.changed_at, buried.settled_at) ||
+          (purge !== undefined && !this.differs(purge, entry)))
       ) {
         // A person purged the row: it comes back only once the vendor
-        // changes it after that.
+        // changes it after that. The connector's own write moves the time too,
+        // but leaves the content the purge holds.
         this.counts.skipped += 1;
         this.remembered += 1;
         continue;
@@ -968,7 +1018,7 @@ export class Rows {
       this.counts.skipped += 1;
       return;
     }
-    if (found.state === "trashed" && !this.revives(entry, agreement)) {
+    if (found.state === "trashed" && !this.revives(entry, found, agreement)) {
       this.counts.skipped += 1;
       return;
     }
@@ -1204,13 +1254,20 @@ export class Rows {
     return this.isOwn(item.state_writer);
   }
 
-  private revives(entry: Entry, agreement: Agreement | undefined): boolean {
+  private revives(
+    entry: Entry,
+    found: Item,
+    agreement: Agreement | undefined,
+  ): boolean {
     return (
       this.kind.revive &&
       agreement?.state === "trashed" &&
-      // Neither trash reached the vendor.
-      agreement.stateBy !== "cascade" &&
-      agreement.stateBy !== "unsent" &&
+      (agreement.stateBy === "vendor" ||
+        (agreement.delivered !== undefined &&
+          agreement.delivered === found.trashed_at)) &&
+      // A list may lag behind the delete.
+      (entry.changed_at === undefined ||
+        laterThan(entry.changed_at, agreement.changedAt)) &&
       agreement.waiting?.[stateKey] === undefined &&
       !unchangedAtVendor(agreement, this.activity(), entry.properties)
     );

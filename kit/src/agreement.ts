@@ -29,6 +29,10 @@ function named(
   );
 }
 
+export const unwrittenIn = (
+  properties: Readonly<Record<string, unknown>>,
+): ReadonlySet<string> => named(properties, unwrittenKey);
+
 export type AgreedState = "active" | "archived" | "trashed";
 
 export interface PairedStatus {
@@ -45,10 +49,12 @@ export interface Agreement {
   vendor: Record<string, string>;
   marfa: Record<string, string>;
   state: AgreedState;
-  // `unsent` is a trash the vendor never took.
-  stateBy?: "vendor" | "cascade" | "unsent";
+  stateBy?: "vendor" | "cascade";
   // When that happened, so a replayed frame from before it cannot undo it.
   stateAt?: string;
+  // The `trashed_at` of the trash the vendor took. Only that trash is undone by
+  // what the vendor does since.
+  delivered?: string;
   // A trash of the row may have landed at the vendor, unanswered, so a restore
   // is offered to `remake`. Gone once no state change waits.
   doubted?: true;
@@ -389,7 +395,7 @@ export function merge(input: MergeInput): Merged {
     }
   };
 
-  const unwritten = named(entry.properties, unwrittenKey);
+  const unwritten = unwrittenIn(entry.properties);
   const unread = named(row.properties, unreadKey);
   for (const field of fields) {
     if (unwritten.has(field)) {

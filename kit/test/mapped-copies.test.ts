@@ -645,6 +645,7 @@ describe("a purge that waits, whose item came back in a run that stopped after i
     harness.server.purgeById(row.id);
     held.entries[0] = {
       ...plan,
+      properties: { ...plan.properties, title: "Edited there" },
       changed_at: new Date(
         Date.parse(row.updated_at) + 3_600_000,
       ).toISOString(),

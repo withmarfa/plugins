@@ -151,9 +151,6 @@ export interface Vendor {
   journaled?: boolean;
   duringRemake?: (() => void) | undefined;
   duringChange?: ((change: Change) => void) | undefined;
-  // The items the vendor changes as it takes the change.
-  touches?:
-    ((change: Change) => { links: string[]; source_ids: string[] }) | undefined;
   failAfter?: Error | undefined;
   pushFail?: { id: string; error: Error } | undefined;
   // Thrown once the row is linked, as a step after the create fails.
@@ -189,6 +186,7 @@ export interface Vendor {
   readOnly?: string[];
   unreadable?: (field: string, value: unknown) => boolean;
   derived?: string[];
+  incidental?: string[];
   derive?: {
     keys: string[];
     values: Record<string, unknown>;
@@ -306,6 +304,7 @@ export function twoWayConnector(held: Vendor) {
         ...(held.readOnly !== undefined && { readOnly: held.readOnly }),
         ...(held.unreadable !== undefined && { unreadable: held.unreadable }),
         ...(held.derived !== undefined && { derived: held.derived }),
+        ...(held.incidental !== undefined && { incidental: held.incidental }),
         ...(held.policy !== undefined && { policy: held.policy }),
         ...(held.finer !== undefined && { finer: held.finer }),
         ...(held.merges !== undefined && { merges: held.merges }),
@@ -399,8 +398,6 @@ export function twoWayConnector(held: Vendor) {
     },
     async onChange(change, context) {
       held.changes.push(change);
-      if (held.touches !== undefined)
-        await context.willChange(testType.id, held.touches(change));
       held.duringChange?.(change);
       if (held.askMembers !== undefined) {
         const found = await context.members(
@@ -451,7 +448,12 @@ export function twoWayConnector(held: Vendor) {
         held.failAfterLink = undefined;
         throw error;
       }
-      const answer = held.answer?.(change);
+      const answer =
+        held.answer === undefined && held.revive && change.kind === "trashed"
+          ? held.entries.find(
+              (entry) => entry.source_id === change.item.source_id,
+            )
+          : held.answer?.(change);
       if (intent !== undefined)
         await context.outbound.acknowledge(
           change.item.id,

@@ -231,6 +231,11 @@ describe("a kind that revives", () => {
     properties: { ...one.properties, note: "closed" },
     changed_at: closedAt,
   };
+  const reopened: Entry = {
+    ...one,
+    properties: { ...one.properties, note: "reopened" },
+    changed_at: "2026-10-02T00:00:00.000Z",
+  };
 
   it("brings a row back when the vendor changes it after its trash reached the vendor, and never on its own close", async () => {
     const held = vendor([one]);
@@ -284,6 +289,83 @@ describe("a kind that revives", () => {
     expect(await harness.twoWay(held)).toBe(0);
     expect(harness.server.row("a:1").state).toBe("trashed");
     expect(harness.server.row("a:2").state).toBe("active");
+  });
+
+  it("leaves a row in the bin where the vendor had nothing to delete, though its item comes back later", async () => {
+    const held = vendor([one]);
+    held.revive = true;
+    held.answer = () => undefined;
+    await harness.twoWay(held);
+    harness.server.trash(harness.server.row("a:1").id);
+    await harness.twoWay(held);
+    held.entries = [reopened];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.row("a:1").state).toBe("trashed");
+  });
+
+  it("leaves a row in the bin where a late list still gives the version that was deleted", async () => {
+    const held = vendor([one]);
+    held.revive = true;
+    held.answer = (change) =>
+      change.kind === "trashed" ? { ...one, changed_at: closedAt } : undefined;
+    await harness.twoWay(held);
+    harness.server.trash(harness.server.row("a:1").id);
+    held.entries = [];
+    await harness.twoWay(held);
+    const late = { ...one.properties, note: "never read before the delete" };
+    held.entries = [{ ...one, properties: late, changed_at: closedAt }];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.row("a:1").state).toBe("trashed");
+    held.entries = [reopened];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.row("a:1").state).toBe("active");
+  });
+
+  it.each(["before the run", "as the run reads"])(
+    "carries a person's second trash, made %s, though the vendor brought the item back after the first",
+    async (when) => {
+      const held = vendor([one]);
+      held.revive = true;
+      await harness.twoWay(held);
+      const { id } = harness.server.row("a:1");
+      harness.server.trash(id);
+      await harness.twoWay(held);
+      const again = () => {
+        harness.server.restore(id);
+        harness.server.trash(id);
+      };
+      if (when === "before the run") again();
+      else
+        harness.server.beforeAnswer = ({ path }) => {
+          if (path !== "/items/lookup") return;
+          harness.server.beforeAnswer = undefined;
+          again();
+        };
+      held.entries = [reopened];
+      held.changes.length = 0;
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(harness.server.row("a:1").state).toBe("trashed");
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(harness.server.row("a:1").state).toBe("trashed");
+      expect(kinds(held.changes)).toEqual(["trashed a:1"]);
+    },
+  );
+
+  it("asks a declined second trash once, though it reads the log from the start", async () => {
+    const held = vendor([one]);
+    held.revive = true;
+    await harness.twoWay(held);
+    const { id } = harness.server.row("a:1");
+    harness.server.trash(id);
+    await harness.twoWay(held);
+    held.declined = new Set([id]);
+    harness.server.restore(id);
+    harness.server.trash(id);
+    await harness.twoWay(held);
+    held.changes.length = 0;
+    harness.server.tooOld = true;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
   });
 
   it("never takes a derived field for the vendor's activity, and gives it to the row once the row comes back", async () => {

@@ -328,6 +328,19 @@ function agreedTest(agreed: AgreedTags): (tag: string) => boolean {
   return (tag) => marks.has(mark(tag));
 }
 
+export function sameTags(
+  read: Parameters<typeof carriedTags>[0],
+  entry: Entry,
+  choice: TagChoice,
+): boolean {
+  const held = {
+    epoch: epochOf(choice),
+    held: carriedTags(read, choice),
+    favorite: read.tags.includes(favoriteTag),
+  };
+  return statesAgreed(held, choice, vendorTagsOf(entry, choice) ?? {});
+}
+
 function statesAgreed(
   agreed: AgreedTags | undefined,
   choice: TagChoice,

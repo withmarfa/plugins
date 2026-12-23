@@ -29,6 +29,8 @@ export interface RefusedPurge {
 export type Purge = Item & {
   refused?: RefusedPurge;
   logged?: LoggedAt;
+  // Every tag on the row when it was purged.
+  tags?: readonly string[];
 };
 
 // A refused purge is asked again a day later, so this is about a week.
@@ -43,17 +45,15 @@ export const purgeRefusalLimit = 7;
 export const purgesPerRun = 1_000;
 export const withdrawnBytes = 96 * 1024;
 
-// A purge carries the row's own fields and its link, never the rest of its
-// properties, edges or extensions, unless a row policy needs its properties to
-// decide ownership when the purge is retried. Without a link it carries none,
-// not even the row's own.
+// A purge carries the row's properties, never its edges or extensions: a policy
+// decides ownership by them when the purge is retried, and the vendor's item is
+// compared with them. Without a link it goes by none, not even the row's own.
 export function purgeOf(
   item: Item,
   linkField: string | undefined,
   link: string | undefined,
-  keepProperties = false,
 ): Purge {
-  const properties = { ...(keepProperties ? item.properties : {}) };
+  const properties = { ...item.properties };
   if (linkField !== undefined) {
     Reflect.deleteProperty(properties, linkField);
     if (link !== undefined) properties[linkField] = link;

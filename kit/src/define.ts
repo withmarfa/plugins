@@ -566,21 +566,14 @@ export interface WatchContext<E extends SettingsDeclaration> {
   /** Writes the vendor's id onto the link property at the change's version, retrying once if the row moved. A value another row carries is refused, naming both. */
   readonly setLink: (item: Item, value: string) => Promise<void>;
   /**
-   * Names other items the next vendor call changes, such as the members of a
-   * list it deletes, so that change doesn't bring back a row a person purged.
-   * Await it just before each such call: an answer is too late, since the call
-   * may land and its answer be lost.
+   * Whether the vendor's entry differs from a purged row, so a person edited it
+   * there: in a field carried under the mapping, except `derived` and
+   * `incidental` ones, or in its tags or favorite. An edit is assumed where the
+   * mapping carries no such field or the row's values were not kept.
    *
-   * A person's edit to a named item in the minute that follows isn't told
-   * apart, so a purge that waits still goes ahead.
+   * A change time alone says nothing: the connector's own writes move it too.
    */
-  readonly willChange: (
-    type: string,
-    by: {
-      readonly links: readonly string[];
-      readonly source_ids: readonly string[];
-    },
-  ) => Promise<void>;
+  readonly isEdited: (purged: Item, entry: Entry) => boolean;
   /**
    * Whether the row left the bin because the vendor brought it back, or the
    * row whose trash took it, and not because a person restored it.
@@ -853,6 +846,12 @@ export interface Kind<K extends string = string> {
    * on return.
    */
   readonly derived?: readonly string[];
+  /**
+   * Read-only fields, beside the derived ones, saying where the vendor keeps an
+   * item or when it changed: one that changes alone is no edit that stops a
+   * purge.
+   */
+  readonly incidental?: readonly string[];
   /**
    * Properties an earlier version wrote: the next write of a row on the kind's
    * own type removes them, except one the owner's mapping fills or keeps tags in.

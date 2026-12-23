@@ -1417,34 +1417,30 @@ export class Marfa {
     by:
       | { links: readonly string[] }
       | { source: string; source_ids: readonly string[] },
-    until: string,
+    at: string,
   ): Promise<void> {
     if (this.types !== undefined) {
       for (const read of this.types.reads(type)) {
         // A link's tombstone names no source, so a target that is not the
         // connector's own type settles none by link: its natural key does.
         if ("links" in by && read !== type) continue;
-        await this.raw.settleTombstones(read, by, until);
+        await this.raw.settleTombstones(read, by, at);
       }
       return;
     }
-    const keys = "links" in by ? by.links : by.source_ids;
-    for (let at = 0; at < keys.length; at += lookupCap) {
-      const page = keys.slice(at, at + lookupCap);
-      const { data, error, response } = await this.client.POST(
-        "/items/tombstones",
-        {
-          body: {
-            type,
-            settled_at: until,
-            ...("links" in by
-              ? { links: page }
-              : { source: by.source, source_ids: page }),
-          },
+    const { data, error, response } = await this.client.POST(
+      "/items/tombstones",
+      {
+        body: {
+          type,
+          settled_at: at,
+          ...("links" in by
+            ? { links: [...by.links] }
+            : { source: by.source, source_ids: [...by.source_ids] }),
         },
-      );
-      if (data === undefined) throw refusal(response, error);
-    }
+      },
+    );
+    if (data === undefined) throw refusal(response, error);
   }
 
   async transition(

@@ -220,7 +220,9 @@ describe("the definition", () => {
       types: [{ type: linkedType, fields: testFields, derived: ["title"] }],
     });
     expect(await start(derived, harness.runtime(["--once"]))).toBe(2);
-    expect(harness.lines.join("\n")).toContain("derived fields among");
+    expect(harness.lines.join("\n")).toContain(
+      "derived and incidental fields among",
+    );
     const twice = defineConnector({
       ...base,
       types: [

@@ -342,10 +342,6 @@ function sending(change: Change): string {
 
 const purgeAgainMs = 24 * 3_600_000;
 
-// Covers the request a connector is about to send, and a vendor's clock that
-// runs ahead of this machine's.
-const ownChangeMs = 60_000;
-
 // A connector may journal each purge with its whole row, so a run starts no
 // more of them while the unanswered ones take this much of the state.
 const unansweredBytes = 96 * 1024;
@@ -424,6 +420,7 @@ export function specsOf<E extends SettingsDeclaration>(
           omitted,
           readOnly,
           derived: new Set(kept(kind.derived ?? [])),
+          incidental: new Set(kind.incidental),
           retired: retiredOf(kind, planned),
           twoWay,
           revive: kind.revive === true,
@@ -600,6 +597,17 @@ export function observe(
   ) {
     state = state === "trashed" ? "active" : "trashed";
     stateSince = last.updated_at;
+  }
+  // Restored and binned again since the vendor took the last trash.
+  if (
+    agreement.delivered !== undefined &&
+    state === "trashed" &&
+    stateBy === undefined &&
+    stateSince === undefined &&
+    last?.trashed_at !== agreement.delivered
+  ) {
+    state = "active";
+    stateSince = last?.updated_at;
   }
   if (stateSince !== undefined) waiting[stateKey] = stateSince;
   const next: Agreement = { ...agreement, state };
@@ -2674,6 +2682,12 @@ export async function runOnce<E extends SettingsDeclaration>(
         for (const key of keys) ownTombstones.delete(`${type}\n${key}`);
       },
     },
+    waitingPurge: (type: string, link: string) =>
+      [...purged.values()].findLast(
+        (purge) =>
+          purge.type === type &&
+          lane(type).rows.linkOf(purge.properties) === link,
+      ),
     parts: async (host: Item) => {
       const ids = new Set<string>();
       const types = new Set<string>();
@@ -2828,19 +2842,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         until,
       );
     }
-  };
-  const willChange: PreflightContext<E>["willChange"] = async (type, by) => {
-    const { spec } = lane(type);
-    if (spec.off !== undefined) return;
-    const until = new Date(clock.now().getTime() + ownChangeMs).toISOString();
-    if (by.links.length > 0)
-      await setup.marfa.settleTombstones(type, { links: by.links }, until);
-    if (by.source_ids.length > 0)
-      await setup.marfa.settleTombstones(
-        type,
-        { source: spec.source, source_ids: by.source_ids },
-        until,
-      );
   };
   const isRevived = async (item: Item): Promise<boolean> => {
     const writer = (await setup.marfa.item(item.id, true))?.state_writer;
@@ -3613,7 +3614,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     log,
     secret,
     setLink: (item, value) => lane(item.type).rows.setLink(item, value),
-    willChange,
+    isEdited: (item, entry) => lane(item.type).rows.edited(item, entry),
     isRevived,
     holdDeletes: (batch) => {
       if (!preflighting)
@@ -3686,8 +3687,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       stored.carried?.[spec.type],
       carriedKinds[spec.type]?.key,
     );
-  const keepsProperties = (kind: Spec): boolean =>
-    kind.policy !== undefined || connector.preflight !== undefined;
   const linkOn = ({ change, agreement }: OutboundRecord): string | undefined =>
     change.kind === "purged"
       ? lane(change.item.type).rows.linkOf(change.item.properties)
@@ -3703,7 +3702,6 @@ export async function runOnce<E extends SettingsDeclaration>(
             item,
             spec.link,
             link === undefined ? linkOn(record) : (link ?? undefined),
-            change.kind === "purged" || keepsProperties(spec),
           )),
       ...(refused !== undefined && { refused }),
     };
@@ -4251,7 +4249,6 @@ export async function runOnce<E extends SettingsDeclaration>(
             item,
             kind.link,
             named === undefined ? own : (named ?? undefined),
-            keepsProperties(kind),
           ),
           logged: { position, ...(named !== undefined && { link: named }) },
           ...(refused !== undefined && { refused }),
@@ -4572,21 +4569,31 @@ export async function runOnce<E extends SettingsDeclaration>(
       });
     }
   };
+  const asksLater = ({ refused }: Purge): boolean =>
+    refused !== undefined &&
+    clock.now().getTime() - Date.parse(refused.at) < purgeAgainMs;
   const withWaiting = async (
     named: ReadonlyMap<string, ReadonlySet<string>>,
     ids: ReadonlySet<string>,
   ): Promise<ReadonlyMap<string, ReadonlySet<string>> | undefined> => {
-    if (ids.size > wholeAbove) return undefined;
+    const purges = [...purged.values()].filter((purge) => !asksLater(purge));
+    if (ids.size + purges.length > wholeAbove) return undefined;
     const merged = new Map(
       [...named].map(([type, values]) => [type, new Set(values)]),
     );
+    const read = (type: string, link: string): void => {
+      merged.set(type, (merged.get(type) ?? new Set()).add(link));
+    };
     for (const id of ids) {
       const link = store.get(id)?.link;
       const found = link === undefined ? undefined : await find(id);
       if (link === undefined || found === undefined) continue;
-      const values = merged.get(found.spec.type) ?? new Set<string>();
-      values.add(link);
-      merged.set(found.spec.type, values);
+      read(found.spec.type, link);
+    }
+    // Read before it is sent, since a person may have edited its item.
+    for (const { type, properties } of purges) {
+      const link = lanes.get(type)?.rows.linkOf(properties);
+      if (link !== undefined) read(type, link);
     }
     for (const [type, values] of merged) {
       lane(type).rows.archivable = values;
@@ -4758,9 +4765,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     };
     Reflect.deleteProperty(next, "attempted");
     Reflect.deleteProperty(next, "declined");
-    if (change.kind === "trashed") next.stateBy = "unsent";
-    else if (next.stateBy === "unsent" && next.state !== "trashed")
-      Reflect.deleteProperty(next, "stateBy");
+    Reflect.deleteProperty(next, "delivered");
     if (Object.keys(waiting).length > 0) next.waiting = waiting;
     const marked = unagreed
       ? withRefusal(
@@ -6127,6 +6132,14 @@ export async function runOnce<E extends SettingsDeclaration>(
       answered,
     });
     if (base?.paired !== undefined) next.paired = { ...base.paired };
+    // No answer says the vendor had nothing left to take, perhaps since it took
+    // an earlier trash of the row.
+    if (
+      next.state === "trashed" &&
+      typeof item.trashed_at === "string" &&
+      (answered !== undefined || base?.delivered !== undefined)
+    )
+      next.delivered = item.trashed_at;
     const field = kind.fieldMap?.statusField() ?? kind.statusField;
     if (field !== undefined && base?.paired !== undefined) {
       const previous = base.paired;
@@ -6751,7 +6764,6 @@ export async function runOnce<E extends SettingsDeclaration>(
             last.trashed_at ?? last.updated_at,
             carriedKinds[last.type],
           );
-        const keep = keepsProperties(kind);
         if (kind.twoWay && pending !== undefined && making(pending)) {
           // Settles the unanswered create or remake it overtakes, by the link
           // its journal agreed: the row's own may be one a person typed.
@@ -6776,7 +6788,7 @@ export async function runOnce<E extends SettingsDeclaration>(
               `the purge of ${id} is not carried, since its link may have been changed in Marfa since the vendor last had it`,
             );
           } else {
-            purged.set(id, placed(purgeOf(last, kind.link, link, keep)));
+            purged.set(id, placed(purgeOf(last, kind.link, link)));
           }
         }
         continue;
@@ -7666,10 +7678,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (setup.fenced?.() === true || setup.signal.aborted) {
           throw new Stopped();
         }
-        if (
-          refused !== undefined &&
-          clock.now().getTime() - Date.parse(refused.at) < purgeAgainMs
-        ) {
+        if (refused !== undefined && asksLater(purge)) {
           purgeRefusedOf(item.id, refused.reason);
           continue;
         }

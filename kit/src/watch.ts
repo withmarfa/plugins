@@ -47,6 +47,10 @@ function tagsOf(data: Record<string, unknown>): string[] {
   return Array.isArray(metadata?.tags) ? (metadata.tags as string[]) : [];
 }
 
+// Marfa holds no tags for a purged row but these.
+const purgedItem = (item: Item, data: Record<string, unknown>): Item =>
+  Object.assign({ ...item }, { tags: tagsOf(data) });
+
 const edgeEvents = new Set(["edge.created", "edge.updated", "edge.deleted"]);
 
 const itemEvents = new Set([
@@ -247,7 +251,7 @@ export class Watch {
         const item =
           read === undefined ? undefined : this.marfa.seen(read, tagsOf(frame));
         if (item !== undefined && this.types.has(item.type))
-          items.set(Number(id), item);
+          items.set(Number(id), purgedItem(item, frame));
       }
       return { items, after };
     }
@@ -387,12 +391,16 @@ export class Watch {
     // this connector's.
     if (item === undefined || !this.types.has(item.type)) return;
     const seen = rows.get(item.id) ?? { frames: [], purged: false };
-    seen.frames.push({ item, event: frame.event });
+    const purged = frame.event === "item.purged";
+    seen.frames.push({
+      item: purged ? purgedItem(item, data) : item,
+      event: frame.event,
+    });
     const position = Number(frame.id);
     rows.delete(item.id);
     rows.set(item.id, {
       frames: seen.frames,
-      purged: frame.event === "item.purged",
+      purged,
       ...(Number.isSafeInteger(position) && { position }),
     });
   }

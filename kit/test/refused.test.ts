@@ -306,9 +306,9 @@ describe("a purge the vendor refuses", () => {
     expect(conditions()).toEqual({});
   });
 
-  it("keeps only what carrying it needs, not the whole row", async () => {
-    const note = "x".repeat(2_000);
-    const held = vendor([{ ...one, properties: { ...one.properties, note } }]);
+  it("keeps the row's properties, to compare the vendor's item with", async () => {
+    const properties = { ...one.properties, note: "Kept" };
+    const held = vendor([{ ...one, properties }]);
     await harness.twoWay(held);
     const row = harness.server.row("a:1");
     harness.server.trash(row.id);
@@ -323,9 +323,8 @@ describe("a purge the vendor refuses", () => {
       id: row.id,
       type: "test.entry",
       source_id: "a:1",
-      properties: { vendor_id: "v1" },
+      properties,
     });
-    expect(JSON.stringify(purges)).not.toContain(note);
   });
 
   it("is given up after the vendor has refused it seven times, with a condition saying so", async () => {
