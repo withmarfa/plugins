@@ -3645,11 +3645,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       const { entry, carried = [] } = row;
       if (entry === undefined) return [];
       const held = values.get(keyOf(row));
-      const back = carried.map((field) => [field, held?.[field]]);
-      return {
-        ...entry,
-        properties: { ...entry.properties, ...Object.fromEntries(back) },
-      };
+      const properties: Record<string, unknown> = { ...entry.properties };
+      for (const field of carried) properties[field] = held?.[field];
+      return { ...entry, properties };
     });
   };
   // Run once the vendor is read, so what it says now goes before what waits. A

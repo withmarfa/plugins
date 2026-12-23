@@ -117,7 +117,7 @@ const mostRows = 128;
 const mostBytes = 64 * 1024;
 
 const bytesOf = (value: unknown): number =>
-  Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
+  Buffer.byteLength(JSON.stringify(value), "utf8");
 
 // `carried` is not counted, so taking a field out always makes room.
 export function fitsJournal(rows: readonly WaitingRow[]): boolean {
