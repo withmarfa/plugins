@@ -764,7 +764,7 @@ One process runs a connector at a time. Each run is made under a hold on the con
 
 Setup registers a connector with its vendor, once, by hand. It is handed:
 
-- **`listen(page)`**, which serves the page at an unguessable local address the log names, for the person to open in a browser, and waits for the vendor's redirect to its `callback`. A page that must name that address, such as a GitHub App manifest's `redirect_url`, is given as a function of it. The browser the vendor sends back is held at the callback, which answers once, until setup ends and it is told whether setup succeeded, or until the listen's `onward(address)`, called once the redirect has arrived, sends it on, such as to the page where the vendor asks for the next step.
+- **`listen(page)`**, which serves the page at an unguessable local address the log names, for the person to open in a browser, and waits for the vendor's redirect to its `callback`, or for a form on the page to go there, such as one that asks the person to confirm a step. A page that must name that address, such as a GitHub App manifest's `redirect_url`, is given as a function of it. The browser the vendor sends back is held at the callback, which answers once, until setup ends and it is told whether setup succeeded, or until the listen's `onward(address)`, called once the redirect has arrived, sends it on, such as to the page where the vendor asks for the next step.
 - **`endpoint()`**, which makes the connector's own inbound endpoint and answers its address this once.
 - **`secret`**.
 
@@ -834,13 +834,15 @@ A connector runs under the connector host. A release of this repository installs
 - **What it sends.** `Accept: */*` and `User-Agent: node`, as Node's `fetch` does, and `Accept-Encoding: gzip, deflate, br`, unless the connector names its own. It decompresses the body as Node's `fetch` does, unless `decompress: false`: gzip, deflate with or without its zlib header, Brotli and, on Node 22.15 or later, zstd, with a list of codings undone in reverse order and more than five refused. A body in an encoding it does not know, or in zstd on an older Node, is handed over as sent.
 - **Failures.** A connection to a loopback address that the operating system refuses rejects with `SandboxRefused`, so where the connector host's sandbox keeps a connector off this machine, on macOS and Linux, a connection there fails with it. Its message names the connector host's sandbox on macOS and Linux, and the operating system elsewhere. Any other connection that fails, one a firewall or content filter refuses to another machine included, rejects with a `TypeError` whose `cause` is the error, as `fetch` does.
 
-`providerAddress(value, setting, origin)` reads a setting that names the vendor's address. Define `origin` as a constant in the connector, such as `https://api.example.com`. Build the setting's `default` from that constant. Never read `origin` from Marfa.
+`providerAddress(value, setting, origin)` reads a setting that names the vendor's address. Define `origin` as a constant in the connector, such as `https://api.example.com`. Build the setting's `default` from that constant. Never read `origin` from Marfa, and never build part of a host from a setting, such as the customer's name in `https://<shop>.vendor.com`.
 
-The address must use the vendor's origin or point to a stand-in on this machine (`localhost`, `127.0.0.1` or `[::1]` over `http` or `https`). It must have no credentials, query or fragment. Otherwise, `providerAddress` throws `SettingsRefused` with the setting name and the expected origin. The error omits the value.
+The address must use the vendor's origin. It must have no credentials, query or fragment. Otherwise, `providerAddress` throws `SettingsRefused` with the setting name and the expected origin. The error omits the value.
 
-Call `providerAddress` in `checkEnv` so an invalid address stops the connector at startup. Spread `reach` into each request. Only a stand-in on this machine can use a private address. If the vendor's host resolves to a private address, `guardedFetch` refuses the request. If the connector host's sandbox blocks a connection to this machine, the request fails with `SandboxRefused`.
+To run a connector against a stand-in for its vendor, set `MARFA_CONNECTOR_STAND_INS=1` in the connector's own environment. `providerAddress` then also takes `http` or `https` on this machine (`localhost`, `127.0.0.1` or `[::1]`), under `--setup` too. No setting can allow a stand-in, and the connector host never sets the variable or passes it on.
 
-`scripts/test/provider-address.test.ts` checks the startup rules for settings whose defaults start with `https://`.
+Call `providerAddress` in `checkEnv` so an invalid address stops the connector at startup. Spread `reach` into each request. It allows a private address only for a stand-in. If the vendor's host resolves to a private address, `guardedFetch` refuses the request.
+
+`scripts/test/provider-address.test.ts` checks every connector. A text setting whose default is a web address, or whose name ends in a word such as `_url`, `_address`, `_host` or `_server`, must refuse any other origin at startup, or be in the test's list of exceptions with a reason. Each `origin` must be a constant.
 
 ## Fetching pictures
 
@@ -913,4 +915,4 @@ A connector is a process with the key its connector host mints: it registers its
 
 ## Where settings and secrets live
 
-A connector's settings and secrets are held in Marfa, set by the owner with `marfa plugins settings <name> --set` and `marfa plugins secret <name>`, and read by the kit at the start of every run through `GET /connectors/{id}/settings`, which opens a secret only to the key its connector host minted. The environment holds only `MARFA_API_URL`, `MARFA_API_KEY` and the telemetry settings. The kit redacts every secret from the log, conditions, run reports, errors and telemetry as soon as it reads it. `--setup` prints the commands that set what it made, and writes no file. Nothing here holds a value.
+A connector's settings and secrets are held in Marfa, set by the owner with `marfa plugins settings <name> --set` and `marfa plugins secret <name>`, and read by the kit at the start of every run through `GET /connectors/{id}/settings`, which opens a secret only to the key its connector host minted. The environment holds only `MARFA_API_URL`, `MARFA_API_KEY` and the telemetry settings, and in a test `MARFA_CONNECTOR_STAND_INS` ([Fetching from the vendor](#fetching-from-the-vendor)). The kit redacts every secret from the log, conditions, run reports, errors and telemetry as soon as it reads it. `--setup` prints the commands that set what it made, and writes no file. Nothing here holds a value.

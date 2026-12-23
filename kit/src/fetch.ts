@@ -649,17 +649,17 @@ export interface ProviderAddress {
 const thisMachine = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /**
- * Reads the setting that names a vendor's address: one at `origin`, or `http`
- * or `https` on this machine for a stand-in, with no credentials, query or
- * fragment. Throws `SettingsRefused`, naming `setting` and `origin`, for
- * anything else.
+ * Reads the setting that names a vendor's address: one at `origin`, with no
+ * credentials, query or fragment. Throws `SettingsRefused`, naming `setting`
+ * and `origin`, for anything else.
+ *
+ * Where `MARFA_CONNECTOR_STAND_INS=1` is in the process's environment, it also
+ * takes `http` or `https` on this machine, for a test's stand-in.
  *
  * `origin` is a constant in the connector's code, such as
  * `https://api.example.com`, never a value read from Marfa.
  *
- * Spread `reach` into each `guardedFetch` to the address. Where the connector
- * host's sandbox keeps a connector off this machine, a request to an address
- * there fails with `SandboxRefused`.
+ * Spread `reach` into each `guardedFetch` to the address.
  */
 export function providerAddress(
   value: string,
@@ -669,19 +669,19 @@ export function providerAddress(
   const vendor = new URL(origin).origin;
   const url = URL.parse(value);
   const local =
+    process.env["MARFA_CONNECTOR_STAND_INS"] === "1" &&
     url !== null &&
     (url.protocol === "https:" || url.protocol === "http:") &&
     thisMachine.has(url.hostname);
   if (
     url === null ||
-    !(local || url.origin === vendor) ||
+    !(local || (url.protocol === "https:" && url.origin === vendor)) ||
     url.username !== "" ||
     url.password !== "" ||
-    url.search !== "" ||
-    url.hash !== ""
+    /[?#]/.test(url.href)
   ) {
     throw new SettingsRefused(
-      `${setting} must be an address at ${vendor} or on this machine, without credentials, a query or a fragment`,
+      `${setting} must be an address at ${vendor}, without credentials, a query or a fragment`,
     );
   }
   return {

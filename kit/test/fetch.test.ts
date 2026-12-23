@@ -20,7 +20,15 @@ import {
   deflateSync,
   gzipSync,
 } from "node:zlib";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { SettingsRefused } from "../src/environment.js";
 import {
   BodyTooLarge,
@@ -883,6 +891,12 @@ describe("providerAddress", () => {
   const origin = "https://api.example.com";
   const read = (value: string) =>
     providerAddress(value, "vendor_api_url", origin);
+  const refused = new SettingsRefused(
+    "vendor_api_url must be an address at https://api.example.com, without credentials, a query or a fragment",
+  );
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
 
   it.each([
     ["another host", "https://other.example/"],
@@ -896,13 +910,24 @@ describe("providerAddress", () => {
     ["a query", "https://api.example.com/?token=x"],
     ["a fragment", "https://api.example.com/#x"],
     ["another scheme", "ftp://127.0.0.1/"],
+    ["an empty query", "https://api.example.com/?"],
+    ["an empty fragment", "https://api.example.com/#"],
+    ["a blob at the vendor's origin", "blob:https://api.example.com/x"],
     ["no address at all", "not an address"],
   ])("refuses %s, naming the setting and the origin", (_name, value) => {
-    expect(() => read(value)).toThrow(
-      new SettingsRefused(
-        "vendor_api_url must be an address at https://api.example.com or on this machine, without credentials, a query or a fragment",
-      ),
-    );
+    expect(() => read(value)).toThrow(refused);
+  });
+
+  it.each([
+    ["localhost", "http://localhost:8080/"],
+    ["127.0.0.1", "https://127.0.0.1:8443/"],
+    ["::1", "http://[::1]:8080/"],
+  ])("refuses %s in a process that allows no stand-ins", (_name, value) => {
+    expect(() => read(value)).not.toThrow();
+    for (const unset of [undefined, "", "0"]) {
+      vi.stubEnv("MARFA_CONNECTOR_STAND_INS", unset);
+      expect(() => read(value)).toThrow(refused);
+    }
   });
 
   it.each([

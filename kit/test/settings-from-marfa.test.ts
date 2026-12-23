@@ -629,7 +629,7 @@ describe("settings the connector's carries refuses", () => {
     const run = harness.lastRun();
     expect(run.outcome).toBe("failed");
     expect(run.error).toContain(
-      "test_address must be an address at https://vendor.example or on this machine",
+      "test_address must be an address at https://vendor.example,",
     );
     const log = harness.lines.join("\n");
     expect(log).toContain("test_address must be an address at");
