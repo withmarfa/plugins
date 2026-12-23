@@ -1,7 +1,7 @@
 import { at, held, stateKey, type Agreement } from "./agreement.js";
 import { readStatusReturn, type StatusReturn } from "./status-return.js";
 import { readHolds, unpacked, type KeptHolds } from "./holds.js";
-import { readJournal } from "./inbound-retry.js";
+import { readJournal, type WaitingRow } from "./inbound-retry.js";
 import {
   readLoggedPurges,
   type LoggedAt,
@@ -12,7 +12,7 @@ import {
   retryDeadline,
   type OutboundRecord,
 } from "./outbound.js";
-import type { JsonValue, PendingInbound, Item } from "./define.js";
+import type { JsonValue, Item } from "./define.js";
 import type { Marfa } from "./marfa.js";
 import { isMapping, type KindMapping, type Mapping } from "./mapping.js";
 import type { Carrying, LeftOut, Moving, Places } from "./carrying.js";
@@ -90,7 +90,7 @@ export interface Kept extends KeptHolds {
   ownKeys?: string[];
   outboundRetryAt?: string;
   outbound?: OutboundRecord[];
-  inbound?: PendingInbound[];
+  waitingRows?: WaitingRow[];
   state: Record<string, unknown>;
   conditions: Record<string, string>;
   cursor?: string;
@@ -144,7 +144,7 @@ export function stateOf(kept: Kept): Record<string, unknown> {
       outboundRetryAt: retryDeadline(kept.outboundRetryAt),
     }),
     ...(kept.outbound !== undefined && { outbound: kept.outbound }),
-    ...(kept.inbound !== undefined && { inbound: kept.inbound }),
+    ...(kept.waitingRows !== undefined && { waitingRows: kept.waitingRows }),
     state: kept.state,
     ...(kept.cursor !== undefined && { cursor: kept.cursor }),
     ...(kept.purges !== undefined && { purges: kept.purges }),
@@ -184,7 +184,7 @@ export function stateBytes(kept: Kept): number {
 }
 
 // The instance's cap on a connector's state.
-const stateCap = 512 * 1024;
+export const stateCap = 512 * 1024;
 
 // The state without what a run can do without, where all of it has no room.
 export function fittedState(kept: Kept): Kept {
@@ -454,8 +454,8 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...(kept["outbound"] !== undefined && {
       outbound: readOutbound(kept["outbound"]),
     }),
-    ...(kept["inbound"] !== undefined && {
-      inbound: readJournal(kept["inbound"]),
+    ...(kept["waitingRows"] !== undefined && {
+      waitingRows: readJournal(kept["waitingRows"]),
     }),
     ...(typeof cursor === "string" && { cursor }),
     ...(isMapping(mapping) && { mapping }),
@@ -578,11 +578,11 @@ export class Store {
 
   // When the instance kept it, by its own clock.
   save(kept: Kept): Promise<string> {
-    if (kept.inbound !== undefined) readJournal(kept.inbound);
+    if (kept.waitingRows !== undefined) readJournal(kept.waitingRows);
     if (kept.outbound !== undefined) readOutbound(kept.outbound);
     const state = stateOf(fittedState(kept));
     if (
-      (kept.inbound !== undefined || kept.outbound !== undefined) &&
+      (kept.waitingRows !== undefined || kept.outbound !== undefined) &&
       Buffer.byteLength(JSON.stringify(state)) > stateCap
     )
       throw new Error("inbound or outbound retry envelope exceeds 512 KiB");

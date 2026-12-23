@@ -174,7 +174,7 @@ export async function heldOf(
       { rows: "all", state: "any" },
     );
     if (people === undefined) return undefined;
-    if (people.some((one) => one.id === item.id)) found.push(id);
+    if (people.rows.some((one) => one.id === item.id)) found.push(id);
   }
   return found;
 }

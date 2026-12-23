@@ -422,16 +422,17 @@ async function readHinted(
   const highlights = hints.get(highlightType.id) ?? new Set<string>();
   let bookmarks: Item[] | undefined;
   if (highlights.size > 0) {
-    bookmarks = await scope.held(bookmarkType.id, { state: "any" });
+    bookmarks = (await scope.held(bookmarkType.id, { state: "any" })).rows;
     const linkOf = new Map<string, string>();
     for (const row of bookmarks) {
       const id = row.properties["raindrop_id"];
       if (typeof id === "string") linkOf.set(row.id, id);
     }
-    for (const row of await scope.held(highlightType.id, {
+    const { rows } = await scope.held(highlightType.id, {
       state: "any",
       edges: true,
-    })) {
+    });
+    for (const row of rows) {
       const id = row.properties["highlight_id"];
       if (typeof id !== "string" || !highlights.has(id)) continue;
       const target = row.edges?.[excerptOf]?.data[0]?.to_id;
@@ -512,8 +513,11 @@ async function readCollections(
   const gone: string[] = [];
   const found: Entry[] = [];
   let failed: Error | undefined;
-  for (const row of await scope.held(collectionType.id)) {
-    const id = row.properties["collection_id"];
+  const { rows, waiting } = await scope.held(collectionType.id);
+  const held = new Set(
+    [...rows, ...waiting].map((row) => row.properties["collection_id"]),
+  );
+  for (const id of held) {
     if (typeof id !== "string" || present.has(Number(id))) continue;
     try {
       const collection = await client.collection(id);
@@ -669,19 +673,12 @@ async function settleHighlights(
   if (listed.size === 0 && gone.size === 0) return;
   const linkOf = new Map<string, string>();
   for (const row of bookmarks ??
-    (await scope.held(bookmarkType.id, { state: "any" }))) {
+    (await scope.held(bookmarkType.id, { state: "any" })).rows) {
     const id = row.properties["raindrop_id"];
     if (typeof id === "string") linkOf.set(row.id, id);
   }
   const archive: string[] = [];
-  for (const row of await scope.held(highlightType.id, {
-    state: "active",
-    edges: true,
-  })) {
-    const id = row.properties["highlight_id"];
-    const target = row.edges?.[excerptOf]?.data[0]?.to_id;
-    const bookmark = target === undefined ? undefined : linkOf.get(target);
-    if (typeof id !== "string" || bookmark === undefined) continue;
+  for (const { id, bookmark } of await heldHighlights(scope, linkOf)) {
     const kept = listed.get(bookmark);
     if (gone.has(bookmark) || (kept !== undefined && !kept.has(id))) {
       archive.push(id);
@@ -722,38 +719,58 @@ interface Ledger {
   readonly highlights: Map<string, Set<string>>;
 }
 
+// Each highlight Marfa holds or may hold yet, with its bookmark's ID. `linkOf` has
+// that ID by the bookmark's row.
+async function heldHighlights(
+  scope: Scope,
+  linkOf: ReadonlyMap<string, string>,
+): Promise<{ id: string; bookmark: string }[]> {
+  const { rows, waiting } = await scope.held(highlightType.id, {
+    state: "active",
+    edges: true,
+  });
+  return [
+    ...rows.map((row) => ({
+      row,
+      bookmark: linkOf.get(row.edges?.[excerptOf]?.data[0]?.to_id ?? ""),
+    })),
+    ...waiting.map((row) => ({
+      row,
+      bookmark: row.connections?.[excerptOf]?.[0]?.id,
+    })),
+  ].flatMap(({ row, bookmark }) => {
+    const id = row.properties["highlight_id"];
+    return typeof id === "string" && bookmark !== undefined
+      ? [{ id, bookmark }]
+      : [];
+  });
+}
+
 async function ledgerOf(scope: Scope): Promise<Ledger> {
-  const rows = await scope.held(bookmarkType.id, { state: "any" });
+  const { rows, waiting } = await scope.held(bookmarkType.id, { state: "any" });
   const linkOf = new Map<string, string>();
   const spaces = new Map<number, HeldBookmark[]>([
     [everything, []],
     [trash, []],
   ]);
-  for (const row of rows) {
+  for (const row of [...rows, ...waiting]) {
     const id = row.properties["raindrop_id"];
     if (typeof id !== "string") continue;
-    linkOf.set(row.id, id);
+    if ("id" in row) linkOf.set(row.id, id);
     const savedAt = row.properties["saved_at"];
     const saved =
       typeof savedAt === "string" ? Date.parse(savedAt) : Number.NaN;
     const space = row.properties["in_trash"] === true ? trash : everything;
     spaces.get(space)?.push({
       id,
-      active: row.state === "active",
+      active: !("state" in row) || row.state === "active",
       space,
       saved: Number.isNaN(saved) ? Number.POSITIVE_INFINITY : saved,
     });
   }
   for (const list of spaces.values()) list.sort((a, b) => a.saved - b.saved);
   const highlights = new Map<string, Set<string>>();
-  for (const row of await scope.held(highlightType.id, {
-    state: "active",
-    edges: true,
-  })) {
-    const id = row.properties["highlight_id"];
-    const target = row.edges?.[excerptOf]?.data[0]?.to_id;
-    const bookmark = target === undefined ? undefined : linkOf.get(target);
-    if (typeof id !== "string" || bookmark === undefined) continue;
+  for (const { id, bookmark } of await heldHighlights(scope, linkOf)) {
     const kept = highlights.get(bookmark) ?? new Set<string>();
     kept.add(id);
     highlights.set(bookmark, kept);

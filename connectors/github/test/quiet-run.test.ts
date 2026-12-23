@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { quietRun } from "../../../kit/test/quiet-run.js";
+import { backdate, quietRun } from "../../../kit/test/quiet-run.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import { appKey, GitHubStub } from "../../../scripts/proof/github-stub.js";
 
@@ -17,6 +17,7 @@ quietRun({
   },
   // The plain types hold nothing that says where an item is on GitHub.
   conditions: ["unplaced"],
+  undeleted: { pull_request: "GitHub deletes no pull request" },
   sizes: [20, 420],
   async hold(size, mapped) {
     const marfa = await new ScriptedServer("github", {
@@ -82,6 +83,22 @@ quietRun({
     });
     return {
       marfa,
+      remove(kind, id) {
+        for (const one of [
+          ...github.issues,
+          ...github.comments,
+          ...github.discussions,
+          ...github.discussionComments,
+          ...github.releases,
+        ])
+          if (one.node === id) one.deleted = true;
+        if (kind === "repository") github.repositories = [];
+        if (kind === "repository_file" || kind === "directory")
+          repository.files = new Map([["docs/other.txt", "Other"]]);
+        for (const thread of github.notifications.threads)
+          if (thread.id === id) github.notifications.remove(thread);
+        backdate(marfa, "checked", "polled");
+      },
       async run() {
         await run("node", [built, "--once"], {
           env: marfa.processEnv({

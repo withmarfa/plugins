@@ -362,6 +362,8 @@ export interface MergeInput {
   // row's present word.
   readonly readBack?: string | undefined;
   readonly merges?: readonly string[] | undefined;
+  // Fields for which the entry says what was last agreed.
+  readonly asAgreed?: ReadonlySet<string> | undefined;
   readonly agreement: Agreement | undefined;
   readonly row: Row;
   readonly entry: Entry;
@@ -405,6 +407,10 @@ export function merge(input: MergeInput): Merged {
     if (value === undefined) Reflect.deleteProperty(properties, field);
     else properties[field] = value;
   };
+  const vendorMark = (field: string): string =>
+    agreement !== undefined && input.asAgreed?.has(field) === true
+      ? at(agreement.vendor, field)
+      : mark(held(theirs, field));
   const keep = (field: string, since: string | undefined): void => {
     if (agreement === undefined) return;
     const agreed = at(agreement.marfa, field);
@@ -420,8 +426,7 @@ export function merge(input: MergeInput): Merged {
       const last = at(agreement.vendor, field);
       // Nothing was agreed for the fields of a create whose answer was lost.
       const agreedNone = last === "" && agreement.made !== undefined;
-      if (mark(held(theirs, field)) !== last && !agreedNone)
-        moved[field] ??= last;
+      if (vendorMark(field) !== last && !agreedNone) moved[field] ??= last;
     }
   };
 
@@ -433,7 +438,7 @@ export function merge(input: MergeInput): Merged {
       keep(field, undefined);
       continue;
     }
-    const vendorNow = mark(held(theirs, field));
+    const vendorNow = vendorMark(field);
     const marfaNow =
       unread.has(field) && agreement !== undefined
         ? at(agreement.marfa, field)
@@ -589,6 +594,12 @@ export function merge(input: MergeInput): Merged {
   for (const field of unwritten) {
     const agreed = agreement === undefined ? "" : at(agreement.vendor, field);
     if (agreed !== "") vendor[field] = agreed;
+  }
+  for (const field of input.asAgreed ?? []) {
+    if (agreement === undefined || !fields.includes(field)) continue;
+    const agreed = vendorMark(field);
+    if (agreed === "") Reflect.deleteProperty(vendor, field);
+    else vendor[field] = agreed;
   }
   if (occurredMark !== "") vendor[occurredKey] = occurredMark;
   else if (agreement?.vendor[occurredKey] !== undefined) {

@@ -87,7 +87,7 @@ class Session {
         "in-collection",
         { type: listType.id, id: listLink(this.account, list) },
         { rows: "all" },
-      );
+      ).then((held) => held?.rows);
     this.connected.set(list, members);
     return members;
   }

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Entry, TypeDefinition } from "../src/define.js";
 import { mark, type PairedStatus } from "../src/agreement.js";
-import { intentOf } from "../src/inbound-retry.js";
+import { keptEntry } from "../src/inbound-retry.js";
 import { FieldMap, type StatusField } from "../src/mapping.js";
 import {
   narrowStatus,
@@ -1313,17 +1313,17 @@ describe("a one-way status", () => {
     }).entry;
     expect(first.properties[statusVendorKey]).toBe("open");
     expect(first.properties[statusLiteralKey]).toBe("doing");
-    const saved = intentOf("test.entry", first);
-    expect(saved.entry.properties[statusVendorKey]).toBe("open");
-    const again = mapped({ open: "done" }).entry(saved.entry).entry;
+    const saved = keptEntry(first);
+    expect(saved.properties[statusVendorKey]).toBe("open");
+    const again = mapped({ open: "done" }).entry(saved).entry;
     expect(again.properties[statusLiteralKey]).toBe("done");
     expect(again.properties[statusVendorKey]).toBe("open");
-    const cleared = intentOf("test.entry", {
+    const cleared = keptEntry({
       source_id: "a:1",
       properties: { title: "One", [statusVendorKey]: null },
     });
-    expect(cleared.entry.properties[statusVendorKey]).toBeNull();
-    expect(Object.hasOwn(cleared.entry.properties, statusVendorKey)).toBe(true);
+    expect(cleared.properties[statusVendorKey]).toBeNull();
+    expect(Object.hasOwn(cleared.properties, statusVendorKey)).toBe(true);
   });
 
   it("sends an exact word a collision elsewhere does not disqualify", async () => {
@@ -1647,13 +1647,8 @@ describe("status observations across writes and mapping changes", () => {
         },
         heldLink: undefined,
       });
-    const saved = intentOf(
-      "test.entry",
-      mapped(false).entry(entry("done")).entry,
-    );
-    expect(mapped(true).entry(saved.entry).entry.properties["status"]).toBe(
-      "done",
-    );
+    const saved = keptEntry(mapped(false).entry(entry("done")).entry);
+    expect(mapped(true).entry(saved).entry.properties["status"]).toBe("done");
   });
   it("the owner's edit to a differently named source status survives return", async () => {
     const there = structuredClone(collapseTarget);

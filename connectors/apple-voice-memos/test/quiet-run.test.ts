@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { quietRun } from "../../../kit/test/quiet-run.js";
+import { lastPart, quietRun } from "../../../kit/test/quiet-run.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import { stubKey } from "../../../scripts/proof/apple-bridge-stub.js";
 import { connector } from "../src/definition.js";
@@ -30,6 +30,16 @@ quietRun({
       });
     return {
       marfa,
+      remove(kind, id) {
+        const named = lastPart(id);
+        if (kind === "recording") {
+          bridge.trash(named);
+          return;
+        }
+        bridge.folders.delete(named);
+        for (const one of bridge.recordings.values())
+          if (one.folder === named) one.folder = null;
+      },
       async run() {
         await run("node", [built, "--once"], {
           env: marfa.processEnv({

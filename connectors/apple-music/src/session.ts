@@ -35,7 +35,7 @@ export interface Memory {
   revision: string | undefined;
   // Each album's entry as last written, and the artwork its thumbnail shows.
   albums: Map<string, AlbumMemo> | undefined;
-  // Matches the state's only while every write of the run that set it landed.
+  // A matching token means the run saved its progress, including any rows set aside.
   albumsToken: string | undefined;
 }
 

@@ -590,6 +590,27 @@ describe("notifications", () => {
     expect(held()).toHaveLength(3);
   });
 
+  it("leaves a waiting thread out once github_repositories leaves its repository out", async () => {
+    github.addRepository("someone/tracker");
+    const { id } = github.notifications.add(
+      github.addRepository("someone/other"),
+      { type: "Issue", title: "Outside", number: 1 },
+    );
+    marfa.entryRefusals.set(id, {
+      status: 400,
+      code: "invalid_properties",
+      message: "too long",
+    });
+    await ok();
+    expect(marfa.connectorState?.["waitingRows"]).toHaveLength(1);
+    marfa.entryRefusals.clear();
+    await ok({ github_repositories: "someone/tracker" });
+    expect(held()).toEqual([]);
+    expect(marfa.connectorState?.["waitingRows"]).toBeUndefined();
+    await ok();
+    expect(held()).toHaveLength(1);
+  });
+
   it("reads nothing and reports nothing without the token", async () => {
     const repo = github.addRepository("someone/tracker");
     github.addIssue(repo);

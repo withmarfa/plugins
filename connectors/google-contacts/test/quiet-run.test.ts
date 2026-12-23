@@ -1,4 +1,4 @@
-import { quietRun } from "../../../kit/test/quiet-run.js";
+import { lastPart, quietRun } from "../../../kit/test/quiet-run.js";
 import { named, World } from "./world.js";
 
 quietRun({
@@ -15,6 +15,13 @@ quietRun({
         if (code !== 0) throw new Error(`the run exited ${String(code)}`);
       },
       stop: () => world.close(),
+      remove(kind, id) {
+        const { people } = world;
+        if (kind === "group") people.dropGroup(people.group(lastPart(id)));
+        const person = people.people.get(lastPart(id));
+        if (person !== undefined) people.bin(person);
+        world.later();
+      },
     };
   },
 });

@@ -95,7 +95,7 @@ async function answered(): Promise<Record<string, unknown>[]> {
   let found: Item[] = [];
   await succeeds(async (context) => {
     found = [
-      ...(await context.held(own.id)),
+      ...(await context.held(own.id)).rows,
       ...(await context.inspect(own.id, { source_ids: ["a:1"] })).items,
     ];
   });
@@ -149,12 +149,14 @@ it("keeps what a derive sets, and answers it on a row a connection finds", async
   );
   let found: Item[] | undefined;
   await succeeds(async (context) => {
-    found = await context.linked(
-      own.id,
-      "in-collection",
-      { type: own.id, id: "a:1" },
-      { rows: "all" },
-    );
+    found = (
+      await context.linked(
+        own.id,
+        "in-collection",
+        { type: own.id, id: "a:1" },
+        { rows: "all" },
+      )
+    )?.rows;
   });
   expect(found?.[0]?.properties).toMatchObject({
     origin: "https://a.test",
@@ -295,7 +297,7 @@ it("answers the row where the agreement keeps no values, but only what the conne
     harness.server.edit(harness.server.row("a:1").id, {
       origin: "http://localhost",
     });
-    found = await context.held(own.id);
+    found = (await context.held(own.id)).rows;
   });
   expect(found[0]?.properties["origin"]).toBeUndefined();
   expect(found[0]?.properties["file_url"]).toBe(both.file_url);

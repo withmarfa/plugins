@@ -170,7 +170,7 @@ export interface Entry {
 
 export interface State {
   get(key: string): unknown;
-  /** Kept only if every write in the run lands. */
+  /** Kept only if every write in the run lands or is set aside, as `upsert` says. */
   set(key: string, value: unknown): void;
   /**
    * Kept at the end of the run even where a write did not land or the run
@@ -203,11 +203,6 @@ export interface CheckpointState {
   checkpoint(key: string, value: unknown): Promise<CheckpointResult>;
 }
 
-export interface InboundRetryCapability {
-  mode: "refetch" | "replay";
-  /** Full SHA-256 of caller-owned nonsecret retry context. */
-  context: string;
-}
 export type JsonValue =
   | null
   | string
@@ -219,25 +214,21 @@ export type InboundEntry = Omit<Entry, "file" | "properties"> & {
   readonly properties: Readonly<Record<string, JsonValue>>;
 };
 
-export type PendingInbound = {
-  identity: { type: string; sourceId: string; link?: string };
-  scope: string;
-  operation: "upsert";
-  /** An individual invalid-properties refusal resolved no existing item. */
-  refusedInsert?: true;
-  fingerprint: string;
-  context: string;
-  code: "invalid_properties" | "request_too_large";
-  reason: string;
-  attemptedAt: string;
-  dueAt: string;
-} & (
-  | { mode: "refetch" }
-  | {
-      mode: "replay";
-      intent: { operation: "upsert"; type: string; entry: InboundEntry };
-    }
-);
+/** A row Marfa refused and the kit set aside, as the connector last gave it. */
+export interface Waiting extends InboundEntry {
+  /** What `archive` takes: the link value, or the `source_id` for a type with no link. */
+  readonly key: string;
+  readonly type: string;
+  /** False where the kit kept no more than the key: the connector must send the row again before it can land. */
+  readonly whole: boolean;
+}
+
+/** What Marfa holds, with what it may hold later. Compare both with what the vendor lists, and `archive` what it deleted. */
+export interface HeldRows {
+  readonly rows: Item[];
+  /** The rows of the type that Marfa refused, whether or not it holds an earlier version. */
+  readonly waiting: readonly Waiting[];
+}
 
 export interface ScopedUpsertOptions {
   /** The entries are one page of the scope's read: Marfa refusing every row alike stops the scope's checkpoints and does not throw. */
@@ -254,9 +245,6 @@ export type ScopedRunContext<E extends SettingsDeclaration> = Omit<
     entries: readonly Entry[],
     options?: ScopedUpsertOptions,
   ) => Promise<void>;
-  readonly refusals: {
-    pending(): readonly { record: PendingInbound; due: boolean }[];
-  };
 };
 
 export interface Log {
@@ -301,10 +289,7 @@ export interface RunContext<E extends SettingsDeclaration> {
   readonly signal: AbortSignal;
   readonly state: State;
   /** Binds a serial read scope; unfinished scopes sharing an item cannot checkpoint. */
-  readonly forScope: (
-    scope: string,
-    options?: { retry: InboundRetryCapability },
-  ) => ScopedRunContext<E>;
+  readonly forScope: (scope: string) => ScopedRunContext<E>;
   readonly log: Log;
   readonly secret: Secret;
   /**
@@ -313,7 +298,13 @@ export interface RunContext<E extends SettingsDeclaration> {
    * `undefined` means everything, as on the schedule.
    */
   readonly hints: ReadonlyMap<string, ReadonlySet<string>> | undefined;
+  /**
+   * A row Marfa refuses for its values is set aside with a condition that names
+   * it, so `state` and `checkpoint` still move past it.
+   */
   readonly upsert: (type: string, entries: readonly Entry[]) => Promise<void>;
+  /** The rows of the type that are set aside, as `held` answers them, without a read of Marfa. */
+  readonly waiting: (type: string) => readonly Waiting[];
   /** A trashed row is left alone; one archived here returns when the vendor sends it again. */
   readonly archive: (
     type: string,
@@ -342,10 +333,12 @@ export interface RunContext<E extends SettingsDeclaration> {
     options?: { readonly when?: Readonly<Record<string, unknown>> },
   ) => Promise<void>;
   /**
-   * Rows connected to the target that the vendor has been told about; empty
-   * where Marfa lacks the target; a binned target still answers. `rows: "all"`
+   * `rows` lists connected rows the vendor has been told about. It is empty
+   * for a missing target. A target in the bin still answers. `rows: "all"`
    * answers every active connected row, whoever wrote it and whether or not this
    * process holds an agreement for it.
+   *
+   * `waiting` lists refused entries that name the target, even if it is missing.
    *
    * `state: "any"` adds archived and trashed rows.
    *
@@ -361,14 +354,14 @@ export interface RunContext<E extends SettingsDeclaration> {
     connection: string,
     target: Target,
     options?: { rows?: "told" | "all"; state?: "active" | "any" },
-  ) => Promise<Item[] | undefined>;
+  ) => Promise<HeldRows | undefined>;
   /** `linked` for many targets of one type, keyed by id (empty where none), in a few requests. */
   readonly linkedEach: (
     type: string,
     connection: string,
     targets: { type: string; ids: readonly string[] },
     options?: { rows?: "told" | "all"; state?: "active" | "any" },
-  ) => Promise<ReadonlyMap<string, Item[]> | undefined>;
+  ) => Promise<ReadonlyMap<string, HeldRows> | undefined>;
   /**
    * Whether the owner's mapping dropped this connection of the type, because
    * the edge type does not take the type one of its ends lands on, or turned off
@@ -408,7 +401,7 @@ export interface RunContext<E extends SettingsDeclaration> {
       edges?: boolean;
       most?: number;
     },
-  ) => Promise<Item[]>;
+  ) => Promise<HeldRows>;
   /** Fresh identity evidence, no agreement needed, every item state and purge tombstones. A failed read throws and never proves absence. */
   readonly inspect: (
     type: string,

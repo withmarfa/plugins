@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { Entry, PendingInbound, Item } from "@withmarfa/connector";
+import type { Entry, Item } from "@withmarfa/connector";
 import { describe, expect, it, vi } from "vitest";
 import {
   InvalidCursor,
@@ -38,7 +38,6 @@ function fixture() {
   const checkpoints: unknown[] = [];
   const conditions = new Map<string, string>();
   const requests: Query[] = [];
-  let pending: { record: PendingInbound; due: boolean }[] = [];
   let onUpsert: (type: string, entries: readonly Entry[]) => void = () =>
     undefined;
   let answer: (query: Query) => Promise<ExportPage> = () =>
@@ -71,7 +70,7 @@ function fixture() {
       archived.push({ type, keys });
       return Promise.resolve();
     },
-    refusals: { pending: () => pending },
+    waiting: () => [],
   };
   const client: ExportClient = {
     page: (query) => {
@@ -115,7 +114,7 @@ function fixture() {
           })) as unknown as Item[],
         tombstones: [],
       }),
-    held: () => Promise.resolve([]),
+    held: () => Promise.resolve({ rows: [], waiting: [] }),
     forScope: (name) =>
       name === "reader-refresh"
         ? {
@@ -161,9 +160,6 @@ function fixture() {
     },
     setUncertain: () => {
       uncertainSave = true;
-    },
-    setPending: (value: typeof pending) => {
-      pending = value;
     },
     kept: () =>
       kept as {
@@ -383,62 +379,6 @@ describe("Readwise export checkpoints", () => {
         .some((entry) => entry.source_id === "primary:highlight:1"),
     ).toBe(true);
   });
-  it("refetches due rejected highlights through their full source and never a narrowed incremental export", async () => {
-    const f = fixture();
-    await f.run();
-    f.setPending([
-      {
-        due: true,
-        record: {
-          identity: {
-            type: "readwise.highlight",
-            sourceId: "primary:highlight:1",
-          },
-          scope: "export",
-          mode: "refetch",
-          operation: "upsert",
-          fingerprint: "a".repeat(64),
-          context: "a".repeat(64),
-          code: "invalid_properties",
-          reason: "bad",
-          attemptedAt: new Date(start).toISOString(),
-          dueAt: new Date(start).toISOString(),
-        },
-      },
-    ]);
-    await f.run();
-    expect(f.requests[1]).toEqual({ sourceId: 1 });
-  });
-  it("leaves missing retry records pending and does not treat 404 as deletion", async () => {
-    const f = fixture();
-    await f.run();
-    f.setPending([
-      {
-        due: true,
-        record: {
-          identity: {
-            type: "readwise.highlight",
-            sourceId: "primary:highlight:1",
-          },
-          scope: "export",
-          mode: "refetch",
-          operation: "upsert",
-          fingerprint: "a".repeat(64),
-          context: "a".repeat(64),
-          code: "invalid_properties",
-          reason: "bad",
-          attemptedAt: new Date(start).toISOString(),
-          dueAt: new Date(start).toISOString(),
-        },
-      },
-    ]);
-    f.client.sourceForHighlight = () => Promise.resolve(undefined);
-    await f.run();
-    expect(f.archived).toEqual([]);
-    expect(f.conditions.has("readwise:retry-missing:primary:highlight:1")).toBe(
-      true,
-    );
-  });
   it("places a highlight from a source of Marfa's own only once every other source is read, over more than one run", async () => {
     const f = fixture();
     const source = (id: number, service: string) => {
@@ -462,16 +402,18 @@ describe("Readwise export checkpoints", () => {
     expect(f.conditions.get("readwise:sources-waiting")).toContain(": 1");
     f.conditions.clear();
     f.context.held = () =>
-      Promise.resolve([
-        {
-          properties: {
-            account: "primary",
-            title: "Source",
-            readwise_source: "kindle",
-            canonical_key: "primary:source:2",
-          },
-        } as unknown as Item,
-      ]);
+      Promise.resolve({
+        rows: [
+          {
+            properties: {
+              account: "primary",
+              title: "Source",
+              readwise_source: "kindle",
+              canonical_key: "primary:source:2",
+            },
+          } as unknown as Item,
+        ],
+      });
     await f.run(1);
     expect(
       f.written.flatMap(({ entries }) =>
@@ -684,13 +626,13 @@ it.each(["refresh", "source", "export"] as const)(
       },
     };
     f.context.held = (type) =>
-      Promise.resolve(
-        mode === "refresh" && type === managed.type ? [managed] : [],
-      );
+      Promise.resolve({
+        rows: mode === "refresh" && type === managed.type ? [managed] : [],
+      });
     f.context.inspect = () =>
       Promise.resolve({ items: [managed], tombstones: [] });
     const forScope = f.context.forScope;
-    f.context.forScope = (name, options) =>
+    f.context.forScope = (name) =>
       name === "reader-refresh"
         ? {
             ...f.scope,
@@ -702,7 +644,7 @@ it.each(["refresh", "source", "export"] as const)(
               },
             },
           }
-        : forScope(name, options);
+        : forScope(name);
     const http = createServer((request, response) => {
       response.setHeader("Content-Type", "application/json");
       response.setHeader("X-Content-Type-Options", "nosniff");

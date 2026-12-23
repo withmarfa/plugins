@@ -1,7 +1,6 @@
 import type {
   Entry,
   SettingsDeclaration,
-  Item,
   RunContext,
   State,
 } from "@withmarfa/connector";
@@ -11,6 +10,8 @@ import {
   inRepository,
   repositoryType,
   type RestRepository,
+  everyRow,
+  type Row,
 } from "./entries.js";
 import {
   PermissionRequired,
@@ -19,7 +20,7 @@ import {
   unlessUnchanged,
   type Client,
 } from "./github.js";
-import { rowsIn, type Home, type Placing } from "./placed.js";
+import type { Home } from "./placed.js";
 
 export const repositoryFileType = "github.repository_file";
 export const directoryType = "github.directory";
@@ -172,12 +173,12 @@ function refusal(error: unknown): string | undefined {
 }
 
 function heldUnder(
-  rows: readonly Item[],
+  rows: readonly Row[],
   node: string,
   directory: boolean,
-): Map<string, Item> {
+): Map<string, Row> {
   const prefix = `${node}:`;
-  const found = new Map<string, Item>();
+  const found = new Map<string, Row>();
   for (const row of rows) {
     const key = row.source_id;
     if (key?.startsWith(prefix) !== true) continue;
@@ -219,11 +220,15 @@ export async function syncFiles(
 ): Promise<void> {
   if (entries.length === 0) return;
   const saved = savedOf(state);
-  let files: Item[] | undefined;
-  let directories: Item[] | undefined;
+  let files: Row[] | undefined;
+  let directories: Row[] | undefined;
   const rows = async () => {
-    files ??= await context.held(repositoryFileType, { state: "any" });
-    directories ??= await context.held(directoryType, { state: "any" });
+    files ??= everyRow(
+      await context.held(repositoryFileType, { state: "any" }),
+    );
+    directories ??= everyRow(
+      await context.held(directoryType, { state: "any" }),
+    );
     return { files, directories };
   };
   for (const entry of entries) {
@@ -270,7 +275,7 @@ async function syncRepositoryFiles(
   repository: RestRepository,
   paths: readonly string[],
   before: Saved | undefined,
-  rows: () => Promise<{ files: Item[]; directories: Item[] }>,
+  rows: () => Promise<{ files: Row[]; directories: Row[] }>,
   reached: (...keys: string[]) => void,
 ): Promise<Saved | undefined> {
   const node = repository.node_id;
@@ -353,7 +358,7 @@ async function syncRepositoryFiles(
   const held = await rows();
   const everyFile = heldUnder(held.files, node, false);
   const everyDirectory = heldUnder(held.directories, node, true);
-  const active = (byPath: Map<string, Item>) =>
+  const active = (byPath: Map<string, Row>) =>
     new Map([...byPath].filter(([, row]) => row.state === "active"));
   const heldFiles = active(everyFile);
   const heldDirectories = active(everyDirectory);
@@ -590,12 +595,13 @@ function pairDirectoryMoves(
 }
 
 export async function takeOutFiles(
-  context: Pick<Context, "archive"> & Placing,
-  repository: Home,
+  context: Pick<Context, "archive" | "held">,
+  { node }: Pick<Home, "node">,
 ): Promise<void> {
   for (const type of [repositoryFileType, directoryType]) {
-    const keys = (await rowsIn(context, type, repository)).flatMap((row) =>
-      row.source_id === undefined ? [] : [row.source_id],
+    // By key, since none is connected to a repository whose row Marfa refused.
+    const keys = everyRow(await context.held(type)).flatMap((row) =>
+      row.source_id?.startsWith(`${node}:`) === true ? [row.source_id] : [],
     );
     if (keys.length > 0) await context.archive(type, keys);
   }

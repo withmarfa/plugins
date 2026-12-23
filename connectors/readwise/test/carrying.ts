@@ -135,7 +135,7 @@ export async function carrying(env: Record<string, unknown> = {}) {
       links.set(link, item.id);
       return Promise.resolve();
     },
-    linked: () => Promise.resolve(members),
+    linked: () => Promise.resolve({ rows: members, waiting: [] }),
     written: (type: string) => [
       ...(type === highlightType.id ? highlightFields : sourceFields),
       "@tags",

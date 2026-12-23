@@ -248,7 +248,7 @@ async function fill(
   await session.settling(() =>
     session.api.join(
       id,
-      people.flatMap((one) => linkOf(one) ?? []),
+      people.rows.flatMap((one) => linkOf(one) ?? []),
     ),
   );
   return heard(held, context);

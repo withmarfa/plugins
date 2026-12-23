@@ -384,8 +384,8 @@ describe("sweeping the shows", () => {
         ) => {
           asked.push(target.id);
           const show = target.id.slice("show:".length);
-          return Promise.resolve(
-            Array.from(
+          return Promise.resolve({
+            rows: Array.from(
               { length: size },
               (_, at) =>
                 ({
@@ -402,7 +402,8 @@ describe("sweeping the shows", () => {
               source_id: "other:1",
               properties: {},
             } as unknown as Item),
-          );
+            waiting: [],
+          });
         },
       },
     };
@@ -439,8 +440,8 @@ describe("sweeping the shows", () => {
       linked: () => Promise.resolve(undefined),
       held: (_type: string, options?: { most?: number }) => {
         listed.push(options?.most);
-        return Promise.resolve(
-          ["a:1", "a:2", "c:1", "other:1"].map(
+        return Promise.resolve({
+          rows: ["a:1", "a:2", "c:1", "other:1"].map(
             (source_id) =>
               ({
                 id: source_id,
@@ -450,7 +451,8 @@ describe("sweeping the shows", () => {
                 properties: {},
               }) as unknown as Item,
           ),
-        );
+          waiting: [],
+        });
       },
     };
     const done = await sweep(
@@ -514,8 +516,8 @@ describe("sweeping the shows", () => {
       ) => {
         asked.push(target.id);
         const show = target.id.slice("show:".length);
-        return Promise.resolve(
-          Array.from(
+        return Promise.resolve({
+          rows: Array.from(
             { length: written.has(target.id) ? 2_000 : 3 },
             (_, at) =>
               ({
@@ -526,7 +528,8 @@ describe("sweeping the shows", () => {
                 properties: {},
               }) as unknown as Item,
           ),
-        );
+          waiting: [],
+        });
       },
     };
     let cursor: string | undefined;
@@ -592,7 +595,7 @@ describe("sweeping the shows", () => {
         _type: string,
         _connection: string,
         target: { type: string; id: string },
-      ) => Promise.resolve(answer(target)),
+      ) => Promise.resolve({ rows: answer(target), waiting: [] }),
     };
     const saving: string[] = [];
     const audio: Pass = {

@@ -346,6 +346,30 @@ describe("deliveries a scheduled run takes", () => {
 });
 
 describe("between scheduled runs", () => {
+  it("tries again only the refused rows that a delivery named", async () => {
+    const refused = ["a:1", "a:2"];
+    for (const id of refused)
+      harness.server.entryRefusals.set(id, {
+        status: 400,
+        code: "invalid_properties",
+        message: "title is too long",
+      });
+    const held = vendor(refused.map((id) => ({ ...one, source_id: id })));
+    const exit = harness.inbound(held, ["--every", "15m"]);
+    await harness.clock.sleeping(10_000);
+    held.entries = [];
+    harness.server.entryRefusals.clear();
+
+    const said = signed({ ids: ["a:1"] });
+    harness.server.deliver(said.body, said.headers);
+    await harness.clock.wake(10_000);
+    await until(() => held.runs === 2);
+    await harness.clock.sleeping(10_000);
+    expect(harness.server.rows.map((row) => row.source_id)).toEqual(["a:1"]);
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
   it("starts a run for a waiting delivery that reads only what it named", async () => {
     const held = vendor([one]);
     const exit = harness.inbound(held, ["--every", "15m"]);
@@ -482,7 +506,7 @@ describe("between scheduled runs", () => {
     await harness.clock.sleeping(10_000);
     harness.server.entryRefusals.set("a:2", {
       status: 400,
-      code: "invalid_properties",
+      code: "validation_error",
       message: "title is over its length cap",
     });
     held.entries = [one, { source_id: "a:2", properties: { title: "Two" } }];

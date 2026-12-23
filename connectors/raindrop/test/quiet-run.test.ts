@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { quietRun } from "../../../kit/test/quiet-run.js";
+import { backdate, lastPart, quietRun } from "../../../kit/test/quiet-run.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import { RaindropStub } from "../../../scripts/proof/raindrop-stub.js";
 import { connector } from "../src/definition.js";
@@ -28,11 +28,23 @@ quietRun({
       if (at % 4 === 0)
         raindrop.highlight(bookmark._id, `Passage ${String(at)}`);
       if (at === 0) raindrop.copy(bookmark._id, Buffer.from("<p>Page</p>"));
-      if (at === 1)
+      if (at === Math.min(1, size - 1))
         raindrop.upload(bookmark._id, "file.pdf", Buffer.from("A file"));
     }
     return {
       marfa,
+      remove(kind, id) {
+        const named = lastPart(id);
+        if (kind === "collection") raindrop.removeCollection(Number(named));
+        else if (kind === "highlight") {
+          for (const one of raindrop.bookmarks.values())
+            if (one.highlights.some(({ _id }) => _id === named))
+              raindrop.edit(one._id, {
+                highlights: one.highlights.filter(({ _id }) => _id !== named),
+              });
+        } else raindrop.remove(Number(named));
+        backdate(marfa, "swept");
+      },
       async run() {
         await run("node", [built, "--once"], {
           env: marfa.processEnv({

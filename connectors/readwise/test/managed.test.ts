@@ -76,7 +76,10 @@ function setup(
         tombstones: [],
       }),
     held: (type: string) =>
-      Promise.resolve(items.filter((item) => item.type === type)),
+      Promise.resolve({
+        rows: items.filter((item) => item.type === type),
+        waiting: [],
+      }),
     written: (type: string) =>
       type === "readwise.highlight" ? highlightFields : sourceFields,
     log: { condition: () => undefined },

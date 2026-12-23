@@ -23,7 +23,7 @@ import type { settings } from "../settings.js";
 import { ProgressNotSaved } from "../held.js";
 export type IdentityContext = Pick<
   RunContext<typeof settings>,
-  "inspect" | "held" | "pendingOutbound" | "log"
+  "inspect" | "held" | "pendingOutbound" | "log" | "waiting"
 > &
   Partial<Pick<RunContext<typeof settings>, "hints">>;
 interface Alias {
@@ -279,10 +279,11 @@ export class ReaderIdentities {
     );
     const readerParents = new Map<string, string>();
     for (const type of ["readwise.source", "readwise.highlight"]) {
-      for (const row of await context.held(type, {
+      const { rows } = await context.held(type, {
         state: "any",
         includeUnlinked: true,
-      })) {
+      });
+      for (const row of rows) {
         if (ofAnotherAccount(row, account)) continue;
         result.addPendingCreate(row);
         const managed = readerIdOf(type, row.properties);
@@ -906,12 +907,23 @@ export class ReaderIdentities {
           }
         : {}),
     };
+    // The export's row that Marfa refused is this same row, so Reader's goes
+    // under its key and takes its place.
+    const waiting = this.context
+      .waiting(type)
+      .find(
+        ({ key }) =>
+          key === canonical || aliases.some((one) => one.natural === key),
+      );
     return {
       canonical,
       type,
       purged,
       ...(row ? { previousProperties: row.properties } : {}),
-      enrichment: { sourceId: natural ?? canonical, properties },
+      enrichment: {
+        sourceId: natural ?? waiting?.source_id ?? canonical,
+        properties,
+      },
     };
   }
 }

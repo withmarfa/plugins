@@ -379,7 +379,7 @@ export function twoWayConnector(held: Vendor) {
           held.ask,
         );
         (held.answers ??= []).push(
-          (rows ?? []).map((row) => String(row.properties["vendor_id"])),
+          (rows?.rows ?? []).map((row) => String(row.properties["vendor_id"])),
         );
       }
       if (held.askEach !== undefined) {
@@ -391,7 +391,7 @@ export function twoWayConnector(held: Vendor) {
         );
         (held.eachAnswers ??= []).push(
           Object.fromEntries(
-            [...(found ?? [])].map(([id, rows]) => [
+            [...(found ?? [])].map(([id, { rows }]) => [
               id,
               rows.map((row) => String(row.properties["vendor_id"])).sort(),
             ]),
@@ -399,7 +399,7 @@ export function twoWayConnector(held: Vendor) {
         );
       }
       if (held.askHeld === true) {
-        const rows = await context.held(testType.id);
+        const { rows } = await context.held(testType.id);
         (held.heldAnswers ??= []).push(
           rows.map((row) => String(row.properties["vendor_id"])).sort(),
         );
@@ -476,7 +476,9 @@ export function twoWayConnector(held: Vendor) {
           id: String(change.item.properties["vendor_id"]),
         });
         (held.answers ??= []).push(
-          (rows ?? []).map((row) => String(row.properties["vendor_id"])).sort(),
+          (rows?.rows ?? [])
+            .map((row) => String(row.properties["vendor_id"]))
+            .sort(),
         );
       }
       const intent =

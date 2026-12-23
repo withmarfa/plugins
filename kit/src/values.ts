@@ -10,6 +10,20 @@ export function cleaned(
   );
 }
 
+// A copy that shares its strings, which can be most of an entry.
+export function copied<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(copied) as T;
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    Object.getPrototypeOf(value) !== Object.prototype
+  )
+    return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, held]) => [key, copied(held as unknown)]),
+  ) as T;
+}
+
 export function fingerprint(value: unknown): string {
   return createHash("sha1").update(canonical(value)).digest("hex");
 }

@@ -409,7 +409,7 @@ describe("writing again the episodes a feed changed", () => {
       `PATCH /items/${episode("Episode 50")?.id ?? ""}`,
       () => true,
       400,
-      "invalid_properties",
+      "validation_error",
     );
     churn(noted(200, { "Episode 50": "Refused once", "Episode 120": "Taken" }));
     await once(back);

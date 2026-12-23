@@ -272,12 +272,16 @@ export function connector() {
       // A run a change started, with the state lost, archives only what it was
       // handed: the next scheduled run syncs in full again.
       if (hints !== undefined) return;
+      const rows = async () => {
+        const { rows: landed, waiting } = await held(taskType);
+        return [...landed, ...waiting.map((row) => ({ ...row, source }))];
+      };
       const inUseNow = view.inUse;
       if (inUseNow !== undefined && (view.gone.size > 0 || view.firstList)) {
         const upserted = new Set(upserting.map((item) => item.id));
         await archive(
           taskType,
-          (await held(taskType)).flatMap((row) => {
+          (await rows()).flatMap((row) => {
             const id = row.properties["todoist_id"];
             const project = row.properties["project_id"];
             if (
@@ -307,7 +311,7 @@ export function connector() {
       const open =
         fullSync || keptUnasked.length > 0 || keptUnanswered.length > 0
           ? new Set(
-              (await held(taskType)).flatMap((row) => {
+              (await rows()).flatMap((row) => {
                 const id = row.properties["todoist_id"];
                 const project = row.properties["project_id"];
                 // A row whose project is gone is not asked about: Todoist

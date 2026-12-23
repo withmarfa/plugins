@@ -118,7 +118,7 @@ export async function sessionFor(
 }
 
 export function textOf(
-  item: Item | undefined,
+  item: Pick<Item, "properties"> | undefined,
   key: string,
 ): string | undefined {
   const value = item?.properties[key];

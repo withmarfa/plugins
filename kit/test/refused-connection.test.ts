@@ -47,7 +47,7 @@ function connecting(entries: Entry[]): Vendor {
 }
 
 // Set as the connections are written, since a start checks the edge type.
-function refusing(on: boolean): void {
+function refusing(on: boolean, ...also: string[]): void {
   const take = (type: string) => {
     for (const { id } of [blocks, inList]) {
       const kind = harness.server.edgeTypes.get(id);
@@ -57,7 +57,11 @@ function refusing(on: boolean): void {
   take("test.entry");
   harness.server.beforeAnswer = on
     ? (request) => {
-        take(request.path.startsWith("/edges") ? "test.other" : "test.entry");
+        take(
+          request.path.startsWith("/edges") || also.includes(request.path)
+            ? "test.other"
+            : "test.entry",
+        );
       }
     : undefined;
 }
@@ -110,6 +114,30 @@ describe("a connection that Marfa refuses", () => {
     refusing(false);
     expect(await harness.once(held)).toBe(0);
     expect(targets()).toEqual([idOf(3)]);
+  });
+
+  it("waits on where its row waited too, and Marfa takes the row alone", async () => {
+    const held = connecting([entry(1, [2]), entry(2)]);
+    harness.server.entryRefusals.set("a:1", {
+      status: 400,
+      code: "invalid_properties",
+      message: "title is too long",
+    });
+    expect(await harness.once(held)).toBe(0);
+    expect(Object.keys(harness.problems())).toEqual(["refused:a:1"]);
+
+    held.entries = [];
+    harness.server.entryRefusals.clear();
+    refusing(true, "/items/bulk");
+    expect(await harness.once(held)).toBe(0);
+    expect(harness.kept()).not.toHaveProperty("waitingRows");
+    expect(targets()).toEqual([]);
+    expect(Object.keys(harness.problems())).toEqual([refusalOf(1, "a:2")]);
+
+    refusing(false);
+    expect(await harness.once(held)).toBe(0);
+    expect(targets()).toEqual([idOf(2)]);
+    expect(harness.problems()).toEqual({});
   });
 
   it("lets its scope save its progress", async () => {

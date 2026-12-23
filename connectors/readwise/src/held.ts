@@ -22,7 +22,8 @@ export class ProgressNotSaved extends Error {
   constructor(
     what: string,
     readonly reason: string,
-    refusal?: string,
+    /** Marfa's reason, where it refused every row of a page alike. */
+    readonly refusal?: string,
   ) {
     super(
       `${what} was not saved: ${reason}${refusal === undefined ? "" : `, ${refusal}`}`,

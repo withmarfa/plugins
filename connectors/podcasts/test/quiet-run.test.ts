@@ -14,6 +14,10 @@ const run = promisify(execFile);
 const built = resolve(import.meta.dirname, "../dist/main.js");
 
 quietRun({
+  undeleted: {
+    transcript: "A transcript stays while Marfa holds its episode",
+    audio: "Audio stays while Marfa holds its episode",
+  },
   sizes: [20, 420],
   async hold(size) {
     const marfa = await scriptedMarfa();
@@ -40,15 +44,29 @@ quietRun({
       ),
       type: "text/vtt",
     };
+    let feed = "/show.xml";
     return {
       marfa,
+      // An episode that leaves its feed stays, so the show leaves the list.
+      remove() {
+        feed = "/other.xml";
+        feeds.served[feed] = {
+          body: feedOf({ title: "Another show", guid: "another" }, [
+            {
+              guid: "another-1",
+              title: "Another",
+              date: "2026-12-03T09:00:00Z",
+            },
+          ]),
+        };
+      },
       async run() {
         await run("node", [built, "--once"], {
           env: marfa.processEnv({
             PATH: process.env["PATH"],
             MARFA_API_URL: marfa.url,
             MARFA_API_KEY: marfa.key,
-            podcasts_feeds: `${feeds.base}/show.xml`,
+            podcasts_feeds: `${feeds.base}${feed}`,
             podcasts_private_hosts: "127.0.0.1",
             podcasts_back_catalogue: true,
           }),

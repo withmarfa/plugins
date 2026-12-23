@@ -210,12 +210,14 @@ export async function heldPictures(
   const attached = new Set<string>();
   if (context.linked !== undefined)
     for (const type of new Set([...candidates.values()].map((row) => row.type)))
-      for (const row of (await context.linked(
-        type,
-        "attached-to",
-        { type: job.type, id: job.canonical },
-        { rows: "all" },
-      )) ?? [])
+      for (const row of (
+        await context.linked(
+          type,
+          "attached-to",
+          { type: job.type, id: job.canonical },
+          { rows: "all" },
+        )
+      )?.rows ?? [])
         attached.add(row.id);
   for (const [key, row] of candidates)
     if (attached.has(row.id)) held.kept.add(key);

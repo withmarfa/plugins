@@ -91,7 +91,7 @@ export async function upsertAlbums(
   );
   let rows = new Map<string, Item>();
   if (!trusted) {
-    for (const row of await context.held(albumType.id)) {
+    for (const row of (await context.held(albumType.id)).rows) {
       const id = row.properties["album_id"];
       if (typeof id === "string") rows.set(id, row);
     }

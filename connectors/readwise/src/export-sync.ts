@@ -42,7 +42,7 @@ import { highlightType, sourceType, stockCover } from "./readwise.js";
 
 export type ReadScope = Pick<
   ScopedRunContext<typeof settings>,
-  "state" | "upsert" | "archive" | "refusals"
+  "state" | "upsert" | "archive" | "waiting"
 >;
 export interface ReadContext extends SharedContext {
   env: SettingValues<typeof settings>;
@@ -53,10 +53,7 @@ export interface ReadContext extends SharedContext {
   written: RunContext<typeof settings>["written"];
   known?: RunContext<typeof settings>["known"];
   linked?: RunContext<typeof settings>["linked"];
-  forScope: (
-    name: string,
-    options?: { retry: { mode: "refetch"; context: string } },
-  ) => ReadScope;
+  forScope: (name: string) => ReadScope;
 }
 interface Walk {
   lower: string | null;
@@ -150,9 +147,9 @@ interface Reading {
 }
 const refusedIn = (scope: ReadScope): Set<string> =>
   new Set(
-    scope.refusals
-      .pending()
-      .map(({ record: { identity: of } }) => of.link ?? of.sourceId),
+    [sourceType.id, highlightType.id].flatMap((type) =>
+      scope.waiting(type).map(({ key }) => key),
+    ),
   );
 /** Adds what a page deletes while a row holds it; past the limit, the next whole read finds the rest. */
 async function gather(
@@ -197,11 +194,14 @@ async function archiveGone(
       saved.gone?.[kind] ?? [],
       refusedIn(scope),
     );
-    if (archive.length > 0)
+    if (archive.length > 0) {
+      // A highlight sent again keeps the row of its old ID, so one whose write was refused stops here.
+      await checkpoint(scope, saved);
       await scope.archive(
         kinds[kind],
         archive.map((id) => identity(saved.account, kind, id)),
       );
+    }
     saved.gone = { ...saved.gone, [kind]: waiting };
   }
 }
@@ -357,67 +357,6 @@ function nextSeen(seen: string[], cursor: string | null): string[] {
       "Readwise export exceeds the bounded cursor history; progress is retained",
     );
   return [...seen, digest];
-}
-function vendorId(
-  account: string,
-  kind: "source" | "highlight",
-  key: string,
-): number {
-  const prefix = `${account}:${kind}:`;
-  const raw = key.startsWith(prefix) ? key.slice(prefix.length) : "";
-  const id = Number(raw);
-  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(id) || id <= 0)
-    throw new Error("Readwise retry identity does not match this account");
-  return id;
-}
-async function refetch(
-  scope: ReadScope,
-  client: ExportClient,
-  saved: Progress,
-  context: ReadContext,
-  reading: Reading,
-): Promise<void> {
-  const sources = new Set<number>(saved.pendingSources ?? []);
-  for (const { record, due } of scope.refusals.pending()) {
-    if (!due) {
-      context.log.unreached({
-        keys: [`readwise:retry-missing:${record.identity.sourceId}`],
-      });
-      continue;
-    }
-    if (record.identity.sourceId.startsWith(`${saved.account}:reader-`)) {
-      await reading.shared.retry(scope, record.identity.type, {
-        source_ids: [record.identity.sourceId],
-      });
-      continue;
-    }
-    if (record.identity.type === sourceType.id)
-      sources.add(vendorId(saved.account, "source", record.identity.sourceId));
-    else if (record.identity.type === highlightType.id) {
-      const sourceId = await client.sourceForHighlight(
-        vendorId(
-          saved.account,
-          "highlight",
-          record.identity.link ?? record.identity.sourceId,
-        ),
-      );
-      if (sourceId === undefined) {
-        context.log.condition(
-          `readwise:retry-missing:${record.identity.sourceId}`,
-          "Readwise did not answer a pending highlight; only an explicit export tombstone can settle its deletion",
-        );
-      } else sources.add(sourceId);
-    } else throw new Error("Readwise retry record has an unknown type");
-  }
-  await readSources(
-    [...sources],
-    false,
-    scope,
-    client,
-    saved,
-    context,
-    reading,
-  );
 }
 async function readSources(
   ids: readonly number[],
@@ -590,9 +529,7 @@ export async function sync(
     // A change to the rule reads every source again, so rows saved under the old one are rewritten.
     stockCover,
   ]);
-  const scope = context.forScope("export", {
-    retry: { mode: "refetch", context: hash([account, base, shape]) },
-  });
+  const scope = context.forScope("export");
   let saved = progress(scope.state.get(stateKey), account, base, shape);
   if (saved.retryUntil !== undefined && Date.parse(saved.retryUntil) > now()) {
     context.log.unreached({ prefixes: ["readwise:"] });
@@ -666,11 +603,17 @@ export async function sync(
       delete saved.retryUntil;
       await checkpoint(scope, saved);
     }
-    await refetch(scope, client, saved, context, reading);
+    await readSources(
+      saved.pendingSources ?? [],
+      false,
+      scope,
+      client,
+      saved,
+      context,
+      reading,
+    );
     if (options.readerListing !== true) {
-      const refreshScope = context.forScope("reader-refresh", {
-        retry: { mode: "refetch", context: hash([account, readerBase, shape]) },
-      });
+      const refreshScope = context.forScope("reader-refresh");
       if (await shared.refresh(refreshScope)) {
         const refreshed = await refreshScope.state.checkpoint(
           "refresh",

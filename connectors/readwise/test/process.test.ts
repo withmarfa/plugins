@@ -199,12 +199,7 @@ const progress = () =>
     "export"
   ] ?? {}) as { completed?: string; walk?: { cursor: string | null } };
 const pending = () =>
-  marfa.connectorState?.["inbound"] as
-    { identity: { sourceId: string }; dueAt: string }[] | undefined;
-function due() {
-  for (const record of pending() ?? [])
-    record.dueAt = "2000-01-01T00:00:00.000Z";
-}
+  marfa.connectorState?.["waitingRows"] as { sourceId: string }[] | undefined;
 
 describe("Readwise process on the kit", () => {
   it("keeps canonical adoption and local notes when the export's existing agreement observes Reader", async () => {
@@ -288,7 +283,7 @@ describe("Readwise process on the kit", () => {
     expect(marfa.rows).toHaveLength(4);
     expect(marfa.edges).toHaveLength(2);
   });
-  it("retains isolated row refusals and refetches the complete source when due", async () => {
+  it("sets a refused highlight aside, and lands it once Marfa takes it", async () => {
     marfa.entryRefusals.set("primary:highlight:1", {
       status: 400,
       code: "invalid_properties",
@@ -297,19 +292,10 @@ describe("Readwise process on the kit", () => {
     const result = await once();
     expect(result.code, result.output).toBe(0);
     expect(progress().completed).toBeDefined();
-    expect(pending()?.[0]?.identity.sourceId).toBe("primary:highlight:1");
+    expect(pending()?.[0]?.sourceId).toBe("primary:highlight:1");
     marfa.entryRefusals.clear();
-    due();
-    asked = [];
     const retry = await once();
     expect(retry.code, retry.output).toBe(0);
-    expect(
-      asked.some(
-        (url) =>
-          url.searchParams.get("ids") === "1" &&
-          !url.searchParams.has("updatedAfter"),
-      ),
-    ).toBe(true);
     expect(pending()).toBeUndefined();
     expect(marfa.rows).toHaveLength(4);
     expect(marfa.edges).toHaveLength(2);
@@ -328,7 +314,6 @@ describe("Readwise process on the kit", () => {
       });
     expect((await once()).code).toBe(0);
     expect(pending()).toHaveLength(2);
-    due();
     const page = pages[0];
     if (page === undefined) throw new Error("missing fixture");
     page.results.push(source(4));
@@ -354,7 +339,6 @@ describe("Readwise process on the kit", () => {
     expect((await once()).code).toBe(0);
     expect(pending()).toHaveLength(1);
     marfa.entryRefusals.clear();
-    due();
     const first = pages[0]?.results[0]?.highlights[0];
     if (first === undefined) throw new Error("missing fixture");
     first.is_deleted = true;
