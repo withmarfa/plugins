@@ -8512,6 +8512,12 @@ export async function runOnce<E extends SettingsDeclaration>(
   const all = [...lanes.values()].map(({ rows }) => rows);
   const seeded = all.reduce((sum, rows) => sum + rows.seeded, 0);
   const held = all.reduce((sum, rows) => sum + rows.held, 0);
+  // A run that read only the rows named to it says nothing of the rest.
+  const refusedWhole =
+    hints === undefined
+      ? all.find((rows) => rows.refusedWhole !== undefined)?.refusedWhole
+      : undefined;
+  failure ??= refusedWhole;
   for (const id of store.oversized) {
     raised.set(
       `oversized:${id}`,
@@ -8731,6 +8737,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     (collected?.unverified ?? 0) === 0;
   const finishedAt = clock.now();
   const counts = tallied(processed);
+  // A connector often fails for the progress the refusals kept it from saving.
+  const why = [failure, refusedWhole]
+    .filter((one, at) => one !== undefined && (at === 0 || one !== failure))
+    .map(describe)
+    .join("; ");
   // The contract knows only succeeded and failed; a stop is neither.
   const stopped = failure !== undefined && setup.stopping?.() === true;
   if (stopped) {
@@ -8741,7 +8752,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (failure === undefined) {
       logger.info(`run succeeded: ${counts}`);
     } else {
-      logger.error(`run failed: ${describe(failure)}; ${counts}`);
+      logger.error(`run failed: ${why}; ${counts}`);
     }
     try {
       await setup.marfa.report(setup.connectorId, {
@@ -8753,7 +8764,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           run_requested_at: setup.requested,
         }),
         ...(failure !== undefined && {
-          error: cap(logger.redact(describe(failure))),
+          error: cap(logger.redact(why)),
         }),
       });
     } catch (error) {

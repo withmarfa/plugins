@@ -570,6 +570,7 @@ export class Rows {
   private readonly lostSaid = new Map<string, string>();
   private readonly replacing = new Map<string, RowTally>();
   private readonly vendorSaid = new Map<string, Entry>();
+  private refusedAlike: Refusal | undefined;
   readonly reached = new Set<string>();
   readonly tagged = new Map<string, Entry>();
   private readonly files = new WeakMap<
@@ -3029,8 +3030,7 @@ export class Rows {
     this.batch.codes.set(error.code, error);
   }
 
-  // Refusals the retry journal took are contained by its own capacity. If every
-  // other write fails with one code, fail the run as systemic.
+  // Refusals the retry journal took are contained by its own capacity.
   private judge(): void {
     const { tried, refused, journaled, codes } = this.batch;
     const [only] = codes.values();
@@ -3042,12 +3042,18 @@ export class Rows {
     ) {
       return;
     }
-    throw new Refusal(
+    this.refusedAlike ??= new Refusal(
       only.status,
       only.code,
       `every one of the ${String(tried + journaled)} rows written was refused: ${only.detail}`,
       only.details,
     );
+  }
+
+  // Judged at the run's end, over every call: one call may hold only the few
+  // rows that changed, and throwing there would stop the rest of the run.
+  get refusedWhole(): Refusal | undefined {
+    return this.counted.size === 0 ? this.refusedAlike : undefined;
   }
 
   private checkStopped(): void {

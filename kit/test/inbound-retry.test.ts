@@ -169,7 +169,7 @@ it.each(["undeclared", "file"])(
     expect(harness.kept()["state"]).toEqual({});
   },
 );
-it("keeps systemic same-code failures and excludes A speculation from B's shared map", async () => {
+it("fails a run Marfa refused every row of, and excludes A speculation from B's shared map", async () => {
   for (const id of ["bad", "second"])
     harness.server.entryRefusals.set(id, {
       status: 400,
@@ -179,9 +179,7 @@ it("keeps systemic same-code failures and excludes A speculation from B's shared
   const held = vendor();
   held.read = async (context) => {
     const a = context.forScope("A", { retry });
-    await expect(
-      a.upsert(testType.id, [bad, { ...bad, source_id: "second" }]),
-    ).rejects.toThrow("every one");
+    await a.upsert(testType.id, [bad, { ...bad, source_id: "second" }]);
     expect(await a.state.checkpoint("vendors", { A: 1 })).toEqual({
       committed: false,
       reason: "row-refused",
@@ -195,7 +193,8 @@ it("keeps systemic same-code failures and excludes A speculation from B's shared
     ).toEqual({ committed: true });
     expect(b.refusals.pending()).toEqual([]);
   };
-  expect(await harness.once(held)).toBe(0);
+  expect(await harness.once(held)).toBe(1);
+  expect(harness.lastRun().error).toContain("every one of the 2 rows");
   expect(inbound()).toBeUndefined();
   expect(harness.kept()["state"]).toEqual({ vendors: { B: 1 } });
 });

@@ -476,30 +476,40 @@ describe("between scheduled runs", () => {
     expect(held.runs).toBe(0);
   });
 
-  it("marks what a run took processed though a write was held, and does not run again at the next look", async () => {
-    const held = vendor([one]);
-    const exit = harness.inbound(held, ["--every", "15m"]);
-    await harness.clock.sleeping(10_000);
-    harness.server.entryRefusals.set("a:2", {
-      status: 400,
-      code: "invalid_properties",
-      message: "title is over its length cap",
-    });
-    held.entries = [one, { source_id: "a:2", properties: { title: "Two" } }];
-    const said = signed({ ids: ["a:2"] });
-    harness.server.deliver(said.body, said.headers);
-    await harness.clock.wake(10_000);
-    await until(() => held.runs === 2);
-    await harness.clock.sleeping(10_000);
-    expect(outcomes()).toEqual(["processed"]);
-    expect(harness.lastRun().summary).toContain("the state is held");
+  it.each([
+    ["a write was held", ["a:2"]],
+    ["every write was refused alike", ["a:2", "a:3"]],
+  ])(
+    "marks what a run took processed though %s, and does not run again at the next look",
+    async (_what, ids) => {
+      const held = vendor([one]);
+      const exit = harness.inbound(held, ["--every", "15m"]);
+      await harness.clock.sleeping(10_000);
+      for (const id of ids)
+        harness.server.entryRefusals.set(id, {
+          status: 400,
+          code: "invalid_properties",
+          message: "title is over its length cap",
+        });
+      held.entries = ids.map((id) => ({
+        source_id: id,
+        properties: { title: id },
+      }));
+      const said = signed({ ids });
+      harness.server.deliver(said.body, said.headers);
+      await harness.clock.wake(10_000);
+      await until(() => held.runs === 2);
+      await harness.clock.sleeping(10_000);
+      expect(outcomes()).toEqual(["processed"]);
+      expect(harness.lastRun().summary).toContain("the state is held");
 
-    await harness.clock.wake(10_000);
-    await harness.clock.sleeping(10_000);
-    expect(held.runs).toBe(2);
-    harness.stop();
-    expect(await exit).toBe(0);
-  });
+      await harness.clock.wake(10_000);
+      await harness.clock.sleeping(10_000);
+      expect(held.runs).toBe(2);
+      harness.stop();
+      expect(await exit).toBe(0);
+    },
+  );
 
   it("waits for the schedule when what a run took could not be marked", async () => {
     const held = vendor([one]);
