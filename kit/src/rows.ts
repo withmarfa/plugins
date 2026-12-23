@@ -11,6 +11,7 @@ import {
   stateKey,
   unchangedAtVendor,
   unwrittenKey,
+  withConnections,
   type Adopt,
   type Agreement,
   type AgreedTags,
@@ -41,6 +42,8 @@ import {
 import { AgreementBlocked, fits, theirsBytes, type Store } from "./store.js";
 import type { OwnerLinks } from "./owner-links.js";
 import {
+  agreedOfNew,
+  fitTags,
   notedTags,
   tagsOfNew,
   withOriginalTags,
@@ -1506,6 +1509,26 @@ export class Rows {
         ...(file !== undefined && { file: { ...file } }),
       });
     }
+  }
+
+  // What the create put on the row beside its content is agreed at once. The
+  // run may name the row again with less, and what is gone from the entry would
+  // otherwise read as added by a person: kept, and carried to the vendor.
+  private agreeMade(
+    id: string,
+    agreement: Agreement,
+    { tags, edges }: NewRow,
+    entry: Entry,
+  ): void {
+    const choice = this.kind.tags;
+    let made = agreement;
+    for (const [type, ids] of Object.entries(edges ?? {}))
+      made = withConnections(made, type, ids, ids);
+    if (tags !== undefined && choice !== undefined)
+      made =
+        fitTags(id, made, agreedOfNew(entry, choice, tags), () => undefined) ??
+        made;
+    if (made !== agreement) this.store.set(id, made);
   }
 
   private theirsOf(
@@ -3043,6 +3066,7 @@ export class Rows {
           entry,
         }),
       );
+      this.agreeMade(result.id, merged.agreement, created, entry);
       this.agree(result.id, merged.agreement, entry);
       this.count(result.id, "created");
       return;

@@ -127,6 +127,7 @@ describe("a create", () => {
           kind("test.under", "many-to-one"),
           kind("test.holds", "one-to-many"),
           kind("in-collection"),
+          kind("references"),
         ],
         [row("hub"), row("other"), row("binned")],
         [],
@@ -165,20 +166,30 @@ describe("a create", () => {
             { tags: ["favorite", "..", "x".repeat(129)], favorite: false },
           ),
           row("six", undefined, { tags: [] }),
+          row(
+            "seven",
+            { references: ["hub"], "test.about": ["hub"] },
+            { tags: ["x", "y"], favorite: true },
+          ),
+        ],
+        // The vendor's last word on a row in the run is the one that stands.
+        [
+          row(
+            "seven",
+            { references: ["other"], "test.about": [] },
+            { tags: ["y"], favorite: false },
+          ),
         ],
       ];
-      await run(held);
-      const problems = harness.problems();
-      const { summary } = harness.lastRun();
-      await run(held);
       const { server } = harness;
-      const carried = pages().some((page) =>
-        page.some(({ tags, edges }) => tags ?? edges),
-      );
-      const said = JSON.stringify({
-        problems,
-        summary,
-        after: harness.lastRun().summary,
+      const now = () => ({
+        problems: harness.problems(),
+        summary: harness.lastRun().summary,
+        sent: held.changes.map(({ item, tags, favorite }) => [
+          item.source_id,
+          tags,
+          favorite,
+        ]),
         rows: server.rows.map(({ id, source_id, properties, version }) => ({
           source_id,
           properties,
@@ -194,6 +205,13 @@ describe("a create", () => {
           agreement: server.agreements.get(id)?.record,
         })),
       });
+      await run(held);
+      const first = now();
+      await run(held);
+      const said = JSON.stringify([first, now()]);
+      const carried = pages().some((page) =>
+        page.some(({ tags, edges }) => tags ?? edges),
+      );
       // The IDs and times of one run are its own.
       return {
         carried,
@@ -348,12 +366,18 @@ describe("a create", () => {
         kinds: { entry: { tags } },
         rewrites: [],
       };
-      await run(
-        reads([], [row("a", undefined, { tags: ["a", "b"], favorite: true })]),
+      const held = reads(
+        [],
+        [row("a", undefined, { tags: ["a", "b"], favorite: true })],
+        [row("b", undefined, { tags: ["a"], favorite: true })],
+        [row("b", undefined, { tags: ["a"], favorite: false })],
       );
+      await run(held);
       expect(pages()[0]?.[0]?.tags).toEqual(sent);
       expect(tagsOf("a")).toEqual(sent);
       expect(harness.server.row("a").properties["note"]).toEqual(note);
+      expect(tagsOf("b")).toEqual([]);
+      expect(held.changes).toEqual([]);
     },
   );
 

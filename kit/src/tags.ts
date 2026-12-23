@@ -291,6 +291,26 @@ export function tagsOfNew(entry: Entry, choice: TagChoice): string[] {
   ].slice(0, tagCount);
 }
 
+// What both sides hold of an item made with these tags, still to be settled.
+export function agreedOfNew(
+  entry: Entry,
+  choice: TagChoice,
+  made: readonly string[],
+): AgreedTags {
+  const vendor = vendorTagsOf(entry, choice);
+  return {
+    epoch: epochOf(choice),
+    ...(vendor?.tags !== undefined &&
+      fieldOf(choice) === undefined && {
+        held: made.filter((tag) => tag !== favoriteTag).sort(),
+      }),
+    ...(vendor?.favorite === made.includes(favoriteTag) && {
+      favorite: vendor.favorite,
+    }),
+    due: true,
+  };
+}
+
 export function shownTags(vendor: VendorTags): string[] {
   return [...(vendor.tags?.landable ?? [])].slice(0, tagCount);
 }
