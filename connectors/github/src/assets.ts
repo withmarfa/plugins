@@ -157,7 +157,11 @@ export async function openAsset(
     maxBytes?: number;
     timeoutMs?: number;
   } = {},
-): Promise<{ bytes: ReadableStream<Uint8Array>; mime_type: string }> {
+): Promise<{
+  bytes: ReadableStream<Uint8Array>;
+  mime_type: string;
+  expired: () => boolean;
+}> {
   const limit = options.maxBytes ?? maxAssetBytes;
   if (!Number.isSafeInteger(limit) || limit <= 0)
     throw new Error("Invalid GitHub asset byte limit");
@@ -275,7 +279,7 @@ export async function openAsset(
       },
       cancel: () => reader.cancel(),
     });
-    return { bytes, mime_type };
+    return { bytes, mime_type, expired: () => bounded.aborted };
   } catch {
     await reader.cancel().catch(() => undefined);
     throw new Error("GitHub asset bytes could not be kept");

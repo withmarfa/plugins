@@ -537,8 +537,8 @@ describe("a run that failed because Marfa was unreachable", () => {
     await harness.clock.sleeping(10 * minute);
     harness.server.refuseNext(
       "GET /connectors/connector-1/state",
-      429,
-      "rate_limited",
+      503,
+      "unavailable",
       "slow down",
       "120",
     );

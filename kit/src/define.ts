@@ -61,7 +61,7 @@ export interface Target {
 
 export interface FileSource {
   readonly key: string;
-  /** A stream is uploaded as it is read, never held whole. */
+  /** A stream is uploaded as it is read, never held whole. Open a new one each time: a refused upload loads it again. */
   readonly load: (signal: AbortSignal) => Promise<{
     bytes: Uint8Array | ReadableStream<Uint8Array>;
     mime_type: string;
@@ -199,7 +199,7 @@ export type CheckpointResult =
 export interface CheckpointState {
   /** A detached value from the last acknowledged state. */
   get(key: string): unknown;
-  /** Await before starting dependent work. Only during a full read. */
+  /** Await before starting dependent work. Only during a full read. Throws once a request of the run has given up on Marfa's limit. */
   checkpoint(key: string, value: unknown): Promise<CheckpointResult>;
 }
 

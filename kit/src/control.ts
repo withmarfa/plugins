@@ -16,6 +16,11 @@ export class Wake {
     else this.napping.abort();
   }
 
+  // A run that starts now answers every request made before it.
+  answered(): void {
+    this.asked = false;
+  }
+
   async sleep(ms: number, signal: AbortSignal): Promise<boolean> {
     if (this.asked) {
       this.asked = false;
