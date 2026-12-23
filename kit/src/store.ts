@@ -17,6 +17,7 @@ import type { Marfa } from "./marfa.js";
 import { isMapping, type KindMapping, type Mapping } from "./mapping.js";
 import type { Carrying, LeftOut, Moving, Places } from "./carrying.js";
 import type { ChoiceSeen } from "./tags.js";
+import { readUnanswered, type KeptUnanswered } from "./unanswered.js";
 
 export interface RefusedPurge {
   at: string;
@@ -129,6 +130,8 @@ export interface Kept extends KeptHolds {
   // As `OwnTombstones` keeps them: the type, then the tombstone's key, to its
   // `purged_at`.
   ownTombstones?: Record<string, string>;
+  // As `Unanswered` keeps them.
+  unanswered?: KeptUnanswered;
 }
 
 // The state document as the instance keeps it, without the conditions.
@@ -172,6 +175,7 @@ export function stateOf(kept: Kept): Record<string, unknown> {
       Object.keys(kept.ownTombstones).length > 0 && {
         ownTombstones: kept.ownTombstones,
       }),
+    ...(kept.unanswered !== undefined && { unanswered: kept.unanswered }),
   };
 }
 
@@ -387,6 +391,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
     : [];
   const loggedPurges = readLoggedPurges(kept["loggedPurges"]);
   const held = isRecord(kept["relinked"]) ? kept["relinked"] : {};
+  const unanswered = readUnanswered(kept["unanswered"]);
   const relinked: Relinked = {
     rows: Object.fromEntries(
       Object.entries(isRecord(held["rows"]) ? held["rows"] : {}).flatMap(
@@ -475,6 +480,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
     }),
     ...((Object.keys(relinked.rows).length > 0 ||
       relinked.overflowed === true) && { relinked }),
+    ...(unanswered !== undefined && { unanswered }),
   };
 }
 
@@ -527,8 +533,17 @@ export function withRefusal(
 }
 
 export class AgreementBlocked extends Error {
-  constructor(readonly reason: "agreement-skipped" | "agreement-oversized") {
-    super(reason);
+  constructor(
+    readonly reason: "agreement-skipped" | "agreement-oversized",
+    ids: readonly string[],
+  ) {
+    const named = ids.slice(0, 3).join(", ");
+    const more = ids.length > 3 ? ` and ${String(ids.length - 3)} more` : "";
+    super(
+      reason === "agreement-skipped"
+        ? `${reason}: Marfa did not keep what was agreed for ${named}${more}, since each is purged or of a type the connector's key cannot read`
+        : `${reason}: what was agreed for ${named}${more} is larger than Marfa keeps`,
+    );
   }
 }
 
@@ -689,6 +704,14 @@ export class Store {
     return [...found];
   }
 
+  // Those this run read or wrote.
+  *agreements(): Iterable<[string, Agreement]> {
+    for (const id of new Set([...this.read.keys(), ...this.pending.keys()])) {
+      const agreement = this.get(id);
+      if (agreement !== undefined) yield [id, agreement];
+    }
+  }
+
   get(id: string): Agreement | undefined {
     const pending = this.pending.get(id);
     if (pending !== undefined) return pending ?? undefined;
@@ -760,16 +783,17 @@ export class Store {
     );
     // Preflight all prerequisites before writing any batch. An oversized
     // intention remains pending; replacing it with a clear loses recovery.
-    let oversized = false;
+    const oversized: string[] = [];
     for (const [id, agreement] of snapshot) {
       if (agreement !== null && !fits(agreement)) {
         this.oversized.add(id);
-        oversized = true;
+        oversized.push(id);
       } else {
         this.oversized.delete(id);
       }
     }
-    if (oversized) throw new AgreementBlocked("agreement-oversized");
+    if (oversized.length > 0)
+      throw new AgreementBlocked("agreement-oversized", oversized);
     const set = [...snapshot].flatMap(([id, agreement]) =>
       agreement === null
         ? []
@@ -788,7 +812,7 @@ export class Store {
     const clear = [...snapshot].flatMap(([id, agreement]) =>
       agreement === null ? [id] : [],
     );
-    let skippedAny = false;
+    const allSkipped: string[] = [];
     for (
       let at = 0;
       at < Math.max(set.length, clear.length);
@@ -834,7 +858,7 @@ export class Store {
       ) {
         throw new Error("invalid agreement acknowledgment counts");
       }
-      skippedAny ||= skipped.size > 0;
+      allSkipped.push(...skipped);
       for (const id of ids) {
         if (skipped.has(id)) continue;
         const agreement = snapshot.get(id);
@@ -845,6 +869,7 @@ export class Store {
         this.hooks?.acknowledged(id);
       }
     }
-    if (skippedAny) throw new AgreementBlocked("agreement-skipped");
+    if (allSkipped.length > 0)
+      throw new AgreementBlocked("agreement-skipped", allSkipped);
   }
 }
