@@ -80,16 +80,16 @@ The connector keeps the account it first read. A token for another Raindrop acco
 
 ## Settings
 
-| Setting                        | Default                            | What it does                                                              |
-| ------------------------------ | ---------------------------------- | ------------------------------------------------------------------------- |
-| `raindrop_token`               | None                               | The app's test token. Required.                                           |
-| `raindrop_api_url`             | `https://api.raindrop.io/rest/v1/` | The API address: `https://api.raindrop.io` or a stand-in on this machine. |
-| `raindrop_requests_per_minute` | `60`                               | The maximum number of requests to the Raindrop API per minute.            |
-| `raindrop_file_max_bytes`      | `314572800`                        | The largest copy or uploaded file to keep, in bytes.                      |
-| `raindrop_confirm_archives`    | None                               | Confirms one large batch of archives, for one run.                        |
-| `raindrop_read_only`           | Off                                | Sends Raindrop nothing.                                                   |
-| `raindrop_purge_deletes`       | Off                                | Deletes for good in Raindrop a bookmark purged in Marfa.                  |
-| `raindrop_confirm_deletes`     | None                               | Confirms one large batch of deletes, for one run.                         |
+| Setting                        | Default                            | What it does                                                     |
+| ------------------------------ | ---------------------------------- | ---------------------------------------------------------------- |
+| `raindrop_token`               | None                               | The app's test token. Required.                                  |
+| `raindrop_api_url`             | `https://api.raindrop.io/rest/v1/` | Use `https://api.raindrop.io` as the origin or a local stand-in. |
+| `raindrop_requests_per_minute` | `60`                               | The maximum number of requests to the Raindrop API per minute.   |
+| `raindrop_file_max_bytes`      | `314572800`                        | The largest copy or uploaded file to keep, in bytes.             |
+| `raindrop_confirm_archives`    | None                               | Confirms one large batch of archives, for one run.               |
+| `raindrop_read_only`           | Off                                | Sends Raindrop nothing.                                          |
+| `raindrop_purge_deletes`       | Off                                | Deletes for good in Raindrop a bookmark purged in Marfa.         |
+| `raindrop_confirm_deletes`     | None                               | Confirms one large batch of deletes, for one run.                |
 
 The connector keeps to `raindrop_requests_per_minute`, reads Raindrop's `x-ratelimit-remaining` and `x-ratelimit-reset` headers to spread what is left over the time to the reset, and waits as long as Raindrop says when it answers that the connector has asked too often.
 

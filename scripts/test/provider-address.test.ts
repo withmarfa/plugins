@@ -20,7 +20,6 @@ interface Address {
   refusal: (value: string) => Promise<string>;
 }
 
-// A setting whose default is a web address names the vendor.
 async function addressesIn(folder: string): Promise<Address[]> {
   const built = pathToFileURL(join(root, folder, "dist", "definition.js")).href;
   const { connector } = (await import(built)) as {

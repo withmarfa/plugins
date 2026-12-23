@@ -21,7 +21,6 @@ interface VendorItem {
 
 const defaultTimeoutMs = 30_000;
 
-// The one origin the token goes to. Replace it with your vendor's.
 const vendorOrigin = "https://api.example.com";
 
 function endpoint(value: string) {

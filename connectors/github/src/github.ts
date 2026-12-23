@@ -32,7 +32,7 @@ export const apiVersion = "2026-03-10";
 class OtherOrigin extends Error {
   override name = "OtherOrigin";
   constructor() {
-    super("GitHub named a page at another address, which is not asked");
+    super("GitHub named a page at another address. Pagination stopped.");
   }
 }
 
@@ -140,7 +140,7 @@ function client(origin: Origin, signal: AbortSignal, auth?: object): Client {
     baseUrl: api.href.replace(/\/$/, ""),
     request: {
       signal,
-      // Octokit follows a listing's `Link` header with the credential.
+      // @octokit/plugin-paginate-rest 16 uses the next URL from the Link header.
       fetch: (url: string, init: GuardedRequest) => {
         if (new URL(url).origin !== api.origin) throw new OtherOrigin();
         return whole(url, { ...init, ...reach });
