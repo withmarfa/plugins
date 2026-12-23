@@ -361,7 +361,7 @@ export async function proveTodoistMapping(
           /task g stays in Todoist[^;]*deadline[^;]* of task h/,
           /task i stays in Todoist[^;]*completion[^;]* of task j/,
         ];
-        for (const _run of [1, 2]) {
+        for (let runs = 0; runs < 2; runs += 1) {
           await runOnce();
           for (const one of stay) assert.match(await said(), one);
         }
