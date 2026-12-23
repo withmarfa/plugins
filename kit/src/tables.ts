@@ -7,6 +7,7 @@ import {
   type RowBatchResult,
   type TableRowOperation,
 } from "./marfa.js";
+import { pointerNames } from "./pointer.js";
 
 export type TableValues = Readonly<Record<string, unknown>>;
 
@@ -171,14 +172,13 @@ function columnOf(error: Refusal): { column?: string; reason: string } {
   const first = record(
     Array.isArray(error.details["errors"]) ? error.details["errors"][0] : {},
   );
-  const path = typeof first["path"] === "string" ? first["path"] : "";
-  const marker = path.indexOf(".values.");
+  const [, , part, column] = pointerNames(first["path"]);
   const named =
     typeof error.details["column"] === "string"
       ? error.details["column"]
-      : marker === -1
-        ? undefined
-        : path.slice(marker + ".values.".length).split(".")[0];
+      : part === "values"
+        ? column
+        : undefined;
   const message =
     typeof first["message"] === "string" ? first["message"] : error.detail;
   return { ...(named !== undefined && { column: named }), reason: message };

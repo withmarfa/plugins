@@ -246,7 +246,7 @@ describe("a move of an edge's end", () => {
       expect(refusal(() => server.updateEdge(many.id, { [end]: c }))).toEqual({
         status: 400,
         code: "validation_error",
-        errors: [{ path: end }],
+        errors: [{ path: `/${end}` }],
       });
     }
     const parent = server.drawEdge(a, c, "parent-of");

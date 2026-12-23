@@ -258,7 +258,11 @@ it("leaves out and names only the field of the owner's that the new type refuses
     "invalid_properties",
     "labels.0 is not one of the words",
     undefined,
-    { errors: [{ field: "labels.0", message: "is not one of the words" }] },
+    {
+      errors: [
+        { path: "/properties/labels/0", message: "is not one of the words" },
+      ],
+    },
   );
   await movedOnto(bug);
   expect(row().properties).toMatchObject({ assignee: "Sam" });
