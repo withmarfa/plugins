@@ -429,9 +429,9 @@ export interface NewRow {
   properties: Record<string, unknown>;
   occurred_at?: string;
   read_only_reason?: string;
-  tags?: readonly string[];
+  tags?: string[];
   // The ids at the other end, by edge type.
-  edges?: Readonly<Record<string, readonly string[]>>;
+  edges?: Record<string, string[]>;
 }
 
 const reportMs = 15_000;
@@ -1738,12 +1738,8 @@ export class Marfa {
       ...(row.read_only_reason !== undefined && {
         read_only_reason: row.read_only_reason,
       }),
-      ...(row.tags !== undefined && { tags: [...row.tags] }),
-      ...(row.edges !== undefined && {
-        edges: Object.fromEntries(
-          Object.entries(row.edges).map(([type, ids]) => [type, [...ids]]),
-        ),
-      }),
+      ...(row.tags !== undefined && { tags: row.tags }),
+      ...(row.edges !== undefined && { edges: row.edges }),
       version: 0,
     }));
     const { data, error, response } = await this.client.POST("/items/bulk", {

@@ -274,9 +274,10 @@ export class Connections {
     return readEdges(this.marfa, type, ids, this.kinds.values());
   }
 
-  // What a row's create can carry of its connections, which `connect` then finds
-  // drawn. Left to `connect` is each it may refuse, order or make room for, and
-  // each a create can't name: one with a position, or that runs into the row.
+  // The connections a new row's create draws, which `connect` then finds. Left
+  // to `connect`: a target that holds one of the type, which another row may
+  // have to let go first, several for a row that holds one, and what a create
+  // can't name, a position or an edge that runs into the row.
   ofNew(named: Entry["connections"]): Record<string, string[]> {
     const carried: Record<string, string[]> = {};
     for (const [type, targets] of Object.entries(named ?? {})) {
