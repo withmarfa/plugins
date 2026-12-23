@@ -228,32 +228,34 @@ describe("an edit not sent before the mapping moved its field", () => {
     await ran(held.entries);
     harness.server.edit(row().id, { summary: "by a person" });
   });
-  const move = (): void => {
+  const staysAndIsNamed = async (remark?: string): Promise<void> => {
     carry({ ...from("title"), remark: { from: "note" } });
-  };
-
-  it("goes with the field and is sent", async () => {
-    move();
-    await ran();
-    expect(row().properties["remark"]).toBe("by a person");
-    expect(sent()).toEqual([["note"]]);
     await ran();
     expect(sent()).toEqual([]);
+    expect(row().properties["summary"]).toBe("by a person");
+    expect(row().properties["remark"]).toBe(remark);
+    expect(harness.problems()[`edit-left:${row().id}`]).toContain(
+      "still in summary",
+    );
+    await ran();
+    expect(sent()).toEqual([]);
+    expect(harness.problems()).toEqual({});
+  };
+
+  it("stays where it is and is named", async () => {
+    await staysAndIsNamed();
   });
 
-  it("goes with the field where the vendor set a value while it waited", async () => {
+  it("stays where the vendor set a value while it waited", async () => {
     held.unreachable = new Set([row().id]);
     await ran([
       { ...entry({ note: "by the vendor" }), changed_at: "2026-01-01" },
     ]);
     held.unreachable = undefined;
-    move();
-    await ran();
-    expect(row().properties["remark"]).toBe("by a person");
-    expect(sent()).toEqual([["note"]]);
+    await staysAndIsNamed();
   });
 
-  it("is written over the last agreed value where the mapping kept both fields", async () => {
+  it("stays where the mapping kept both fields", async () => {
     carry({
       ...from("title"),
       summary: { from: "note" },
@@ -262,25 +264,12 @@ describe("an edit not sent before the mapping moved its field", () => {
     await ran();
     await ran([entry({ note: "second" })]);
     harness.server.edit(row().id, { summary: "by a person" });
-    move();
-    await ran();
-    expect(row().properties["remark"]).toBe("by a person");
-    expect(sent()).toEqual([["note"]]);
-    expect(harness.problems()).toEqual({});
+    await staysAndIsNamed("second");
   });
 
-  it("stays where it is and is named where the new field holds a value", async () => {
+  it("stays where the new field holds the owner's value", async () => {
     harness.server.edit(row().id, { remark: "the owner's" });
-    move();
-    await ran();
-    expect(sent()).toEqual([]);
-    expect(row().properties).toMatchObject({
-      summary: "by a person",
-      remark: "the owner's",
-    });
-    expect(harness.problems()[`edit-left:${row().id}`]).toContain(
-      "still in summary",
-    );
+    await staysAndIsNamed("the owner's");
   });
 });
 
@@ -555,4 +544,49 @@ it("sends nothing old once a write sent before the field was carried is answered
   expect(
     harness.server.rows.map(({ properties }) => properties["remark"]),
   ).toEqual(["first", "the owner's"]);
+});
+
+it.each<[string, Fields, Fields]>([
+  [
+    "the link",
+    { ...from("title"), remark: { from: "vendor_id" } },
+    { ...from("title"), remark: { from: "note" } },
+  ],
+  [
+    "a value kept in two fields",
+    { ...from("title"), summary: { from: "note" }, remark: { from: "note" } },
+    { ...from("title"), summary: { from: "note" }, remark: { from: "link" } },
+  ],
+])(
+  "replaces %s quietly where the mapping fills its field from another",
+  async (_what, before, after) => {
+    const link = "https://example.com/one";
+    carry(before);
+    await ran([entry({ note: "first", link })]);
+    carry(after);
+    await ran([entry({ note: "second", link })]);
+    expect(row().properties["remark"]).toBe(
+      "summary" in after ? link : "second",
+    );
+    expect(harness.server.rows).toHaveLength(1);
+    expect(harness.problems()).toEqual({});
+    expect(sent()).toEqual([]);
+  },
+);
+
+it("keeps a person's text in a row that the vendor brings back from the bin", async () => {
+  held.revive = true;
+  carry(from("title"));
+  await ran([entry({})]);
+  harness.server.edit(row().id, { summary: "a person's" });
+  carry({ ...from("title"), summary: { from: "note" } });
+  await ran([entry({})]);
+  harness.server.trash(row().id);
+  await ran();
+  await ran([entry({ title: "Two" })]);
+  expect(row()).toMatchObject({
+    state: "active",
+    properties: { title: "Two", summary: "a person's" },
+  });
+  expect(harness.server.rows).toHaveLength(1);
 });

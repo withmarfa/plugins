@@ -1,5 +1,6 @@
 import {
   agreedState,
+  at,
   createKey,
   held,
   laterThan,
@@ -303,26 +304,23 @@ export function unreadableIn(
   return kind.unreadable?.(field, held(properties, field)) === true;
 }
 
-// One condition for every row a problem is found on, since the state keeps few.
-export class RowConditions {
-  private readonly rows = new Map<string, Set<string>>();
+export interface RowTally {
+  readonly rows: number;
+  readonly first: readonly string[];
+}
 
-  constructor(private readonly raise: (key: string, message: string) => void) {}
+export function tallied(tally: RowTally | undefined, id: string): RowTally {
+  return {
+    rows: (tally?.rows ?? 0) + 1,
+    first: [...(tally?.first ?? []), id].slice(0, 3),
+  };
+}
 
-  add(key: string, id: string, say: (rows: string) => string): void {
-    const ids = this.rows.get(key) ?? new Set();
-    this.rows.set(key, ids.add(id));
-    const first = [...ids].slice(0, 3);
-    const more = ids.size - first.length;
-    this.raise(
-      key,
-      say(
-        ids.size === 1
-          ? id
-          : `${String(ids.size)} rows (${first.join(", ")}${more > 0 ? ` and ${String(more)} more` : ""})`,
-      ),
-    );
-  }
+export function sayRows({ rows, first }: RowTally): string {
+  const more = rows - first.length;
+  return rows === 1
+    ? first.join()
+    : `${String(rows)} rows (${first.join(", ")}${more > 0 ? ` and ${String(more)} more` : ""})`;
 }
 
 // A field the vendor's value replaces whatever Marfa holds: a change made to it
@@ -559,7 +557,7 @@ export class Rows {
   // Rows whose copy Marfa may take later: nothing of them is carried this run.
   readonly awaitingCopy = new Set<string>();
   private readonly lostSaid = new Map<string, string>();
-  private readonly replacing: RowConditions;
+  private readonly replacing = new Map<string, RowTally>();
   private readonly vendorSaid = new Map<string, Entry>();
   readonly reached = new Set<string>();
   readonly tagged = new Map<string, Entry>();
@@ -588,11 +586,7 @@ export class Rows {
     private readonly keyId: string,
     private readonly ownKeys: readonly string[],
     private readonly ownerLinks?: OwnerLinks,
-  ) {
-    this.replacing = new RowConditions((key, message) => {
-      hooks.condition(key, message);
-    });
-  }
+  ) {}
 
   private count(id: string, state: Counted): void {
     const before = this.counted.get(id);
@@ -1033,13 +1027,10 @@ export class Rows {
         // Back from the bin, it takes the vendor's fields as they now are,
         // its close among them, where Marfa has not changed them since.
         if (found.state === "trashed") {
-          agreement = {
-            ...agreement,
-            vendor: {
-              ...agreement.marfa,
-              [occurredKey]: agreement.vendor[occurredKey] ?? "",
-            },
-          };
+          const vendor = { ...agreement.marfa };
+          for (const field of [occurredKey, ...(agreement.byHand ?? [])])
+            vendor[field] = at(agreement.vendor, field);
+          agreement = { ...agreement, vendor };
         }
         Reflect.deleteProperty(agreement, "stateBy");
         Reflect.deleteProperty(agreement, "stateAt");
@@ -1366,11 +1357,11 @@ export class Rows {
   private raiseReplaced(id: string, fields: readonly string[]): void {
     for (const field of fields) {
       const place = this.kind.fieldMap?.placeOf(field) ?? field;
-      this.replacing.add(
+      const tally = tallied(this.replacing.get(place), id);
+      this.replacing.set(place, tally);
+      this.hooks.condition(
         `replaced:${this.kind.type}:${place}`,
-        id,
-        (rows) =>
-          `the mapping now fills ${place}, so what was in it before on ${rows} is replaced; the earlier versions of each item still hold it`,
+        `the mapping now fills ${place}, so what was in it before on ${sayRows(tally)} is replaced; the earlier versions of each item still hold it`,
       );
     }
   }

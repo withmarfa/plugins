@@ -9,7 +9,7 @@ import {
   type Agreement,
 } from "./agreement.js";
 import type { Item } from "./define.js";
-import { carriable, type Spec } from "./rows.js";
+import { carriable, sayRows, type RowTally, type Spec } from "./rows.js";
 import { literalOf, statusTypeKey } from "./status.js";
 import { fits } from "./store.js";
 import { apartTags, epochOf, fieldOf, fitTags } from "./tags.js";
@@ -30,8 +30,12 @@ export interface Carrying {
   readonly fields: Places;
 }
 
-// Where a row holds each field, by the kind's own name.
-export type Places = Readonly<Record<string, string>>;
+// Where a row holds each field, by the kind's own name: the place it is read
+// from, then any other the mapping fills from it.
+export type Places = Readonly<Record<string, readonly string[]>>;
+
+export const placeIn = (places: Places, field: string): string | undefined =>
+  Object.hasOwn(places, field) ? places[field]?.[0] : undefined;
 
 // Rows a rewrite is moving, kept before the first one moves: a row that has
 // moved does not say what its former type held.
@@ -41,19 +45,32 @@ export interface Moving {
   readonly to: string;
   readonly places: Places;
   readonly ids: readonly string[];
-  // The marks of what each row held and does not carry along, by place.
+  // The marks of what each row held and does not carry along, by place, but for
+  // what its agreement said the connector wrote.
   readonly was: Readonly<Record<string, Readonly<Record<string, string>>>>;
 }
 
+export interface LeftOut extends RowTally {
+  readonly place: string;
+}
+
+export const leftOutSaid = (
+  leftOut: Readonly<Record<string, LeftOut>> | undefined,
+): [string, string][] =>
+  Object.entries(leftOut ?? {}).map(([key, left]) => [
+    key,
+    `the rewrite left out what was in ${left.place} on ${sayRows(left)}, since the new type does not take it or the mapping fills ${left.place}; the earlier versions of each item still hold it`,
+  ]);
+
 export function placesOf(
-  { fields, link, fieldMap }: Pick<Spec, "fields" | "link" | "fieldMap">,
+  { fields, fieldMap }: Pick<Spec, "fields" | "fieldMap">,
   tagsField: string | undefined,
 ): Places {
-  return Object.fromEntries([
-    ...fields
-      .filter((field) => field !== link)
-      .map((field) => [field, fieldMap?.placeOf(field) ?? field] as const),
-    ...(tagsField === undefined ? [] : [[tagsKey, tagsField] as const]),
+  return Object.fromEntries<readonly string[]>([
+    ...fields.map(
+      (field) => [field, fieldMap?.placesOf(field) ?? [field]] as const,
+    ),
+    ...(tagsField === undefined ? [] : [[tagsKey, [tagsField]] as const]),
   ]);
 }
 
@@ -85,7 +102,7 @@ export function placesOn({ target, fields }: Carrying, type: string): Places {
     : Object.fromEntries(
         Object.entries(fields)
           .filter(([field]) => field === tagsKey || !field.startsWith("@"))
-          .map(([field, place]) => [field, field === tagsKey ? place : field]),
+          .map(([field, held]) => [field, field === tagsKey ? held : [field]]),
       );
 }
 
@@ -95,18 +112,6 @@ function settledFor(
 ): Carrying | undefined {
   const id = agreement?.carriedAs?.id;
   return carrying.find((one) => one.id === id);
-}
-
-// Whether the row waited on its own type under a kit that kept no note of it,
-// so its agreement does not say what the mapping before wrote there.
-export function unnoted(
-  agreement: Agreement | undefined,
-  carrying: readonly Carrying[],
-  own: string,
-): boolean {
-  return (
-    settledFor(agreement, carrying) === undefined && carrying[0]?.target !== own
-  );
 }
 
 // Where the row held each field under the mapping its agreement was settled for,
@@ -151,11 +156,14 @@ export function writtenIn(
   places: Places,
 ): (place: string, value?: unknown) => string {
   const fields = new Map(
-    Object.entries(places).map(([field, place]) => [place, field]),
+    Object.entries(places).flatMap(([field, held]) =>
+      held.map((place) => [place, field] as const),
+    ),
   );
   return (place, value) => {
     const field = fields.get(place);
     if (field === undefined) return at(agreement.wrote ?? {}, place);
+    if (field === kind.link) return mark(agreement.link);
     if (agreement.byHand?.includes(field) === true) return "";
     if (field === tagsKey)
       return tagsAgreed(agreement.tags, value) ? mark(value) : "";
@@ -169,9 +177,6 @@ export interface Fresh {
   readonly quiet: readonly string[];
   // Carried anew over a person's value.
   readonly byHand: readonly string[];
-  // Carried before in another field of the row, and whether the new one is
-  // free to take the value.
-  readonly replaced: ReadonlyMap<string, { from: string; free: boolean }>;
   // As the agreement keeps it.
   readonly wrote: Readonly<Record<string, string>>;
 }
@@ -184,7 +189,7 @@ export function freshOn(
   after: Places,
 ): Fresh {
   const written = writtenIn(kind, agreement, before);
-  const filled = new Set(Object.values(after));
+  const filled = new Set(Object.values(after).flat());
   const wrote: Record<string, string> = {};
   for (const [place, value] of Object.entries(properties)) {
     const last = written(place, value);
@@ -193,18 +198,19 @@ export function freshOn(
   }
   const quiet: string[] = [];
   const byHand: string[] = [];
-  const replaced = new Map<string, { from: string; free: boolean }>();
-  for (const [field, place] of Object.entries(after)) {
-    if (field !== tagsKey && !kind.fields.includes(field)) continue;
-    const from = Object.hasOwn(before, field) ? before[field] : undefined;
-    if (from === place) continue;
+  for (const field of Object.keys(after)) {
+    if (
+      field === kind.link ||
+      (field !== tagsKey && !kind.fields.includes(field))
+    )
+      continue;
+    const place = placeIn(after, field);
+    if (place === undefined || placeIn(before, field) === place) continue;
     const value = held(properties, place);
     const free = ["", written(place, value)].includes(mark(value));
-    if (from !== undefined && field !== tagsKey)
-      replaced.set(field, { from, free });
-    else (free ? quiet : byHand).push(field);
+    (free ? quiet : byHand).push(field);
   }
-  return { quiet, byHand, replaced, wrote };
+  return { quiet, byHand, wrote };
 }
 
 function without<T>(
@@ -223,7 +229,7 @@ export function settleFields(
   item: Item,
   raw: Readonly<Record<string, unknown>>,
   agreement: Agreement,
-  { quiet, byHand, wrote }: Omit<Fresh, "replaced">,
+  { quiet, byHand, wrote }: Fresh,
   id: number,
   condition: (key: string, message: string) => void,
 ): Agreement {
@@ -294,4 +300,33 @@ export function settleFields(
   return (
     [fitted, { ...fitted, wrote: {} }].find((one) => fits(one)) ?? agreement
   );
+}
+
+// Marfa's side of a field settled since a write was sent stays as it was
+// settled, and the vendor's too where the write did not carry it.
+export function keepCarrying(
+  before: Agreement | undefined,
+  answered: Agreement,
+  sent: ReadonlySet<string>,
+): Agreement {
+  if (before?.carriedAs === undefined) return answered;
+  const settled = before.carriedAs.fields;
+  const side = (
+    of: "marfa" | "vendor",
+    fields: readonly string[],
+  ): Record<string, string> => ({
+    ...without(answered[of], new Set(fields)),
+    ...Object.fromEntries(
+      Object.entries(before[of]).filter(([field]) => fields.includes(field)),
+    ),
+  });
+  return {
+    ...answered,
+    marfa: side("marfa", settled),
+    vendor: side(
+      "vendor",
+      settled.filter((field) => !sent.has(field)),
+    ),
+    byHand: before.byHand ?? [],
+  };
 }

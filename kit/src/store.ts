@@ -15,7 +15,7 @@ import {
 import type { PendingInbound, Item } from "./define.js";
 import type { Marfa } from "./marfa.js";
 import { isMapping, type KindMapping, type Mapping } from "./mapping.js";
-import type { Carrying, Moving } from "./carrying.js";
+import type { Carrying, LeftOut, Moving, Places } from "./carrying.js";
 import type { ChoiceSeen } from "./tags.js";
 
 export interface RefusedPurge {
@@ -114,6 +114,8 @@ export interface Kept extends KeptHolds {
   // For each kind's own type, as `carryingNow` lists them.
   carrying?: Record<string, Carrying[]>;
   moving?: Moving;
+  // What rewrites left out, by condition, until a run that ends well says it.
+  leftOut?: Record<string, LeftOut>;
   carried?: Record<string, CarriedKind>;
   // As `OwnerLinks` packs them.
   ownerLinks?: string;
@@ -154,6 +156,7 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     ...(kept.tagChoices !== undefined && { tagChoices: kept.tagChoices }),
     ...(kept.carrying !== undefined && { carrying: kept.carrying }),
     ...(kept.moving !== undefined && { moving: kept.moving }),
+    ...(kept.leftOut !== undefined && { leftOut: kept.leftOut }),
     ...(kept.carried !== undefined && { carried: kept.carried }),
     ...(kept.ownerLinks !== undefined && { ownerLinks: kept.ownerLinks }),
     ...(kept.releasing !== undefined && { releasing: kept.releasing }),
@@ -209,11 +212,22 @@ function carriedOf(value: unknown): Record<string, CarriedKind> | undefined {
   return kinds.length > 0 ? Object.fromEntries(kinds) : undefined;
 }
 
-function isPlaces(value: unknown): value is Record<string, string> {
-  return (
-    isRecord(value) &&
-    Object.values(value).every((place) => typeof place === "string")
+const isTexts = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((one) => typeof one === "string");
+
+const isPlaces = (value: unknown): value is Places =>
+  isRecord(value) && Object.values(value).every(isTexts);
+
+function leftOutOf(value: unknown): Record<string, LeftOut> | undefined {
+  if (!isRecord(value)) return undefined;
+  const left = Object.entries(value).filter(
+    (entry): entry is [string, LeftOut] =>
+      isRecord(entry[1]) &&
+      typeof entry[1]["place"] === "string" &&
+      Number.isSafeInteger(entry[1]["rows"]) &&
+      isTexts(entry[1]["first"]),
   );
+  return left.length > 0 ? Object.fromEntries(left) : undefined;
 }
 
 function carryingIn(value: unknown): Record<string, Carrying[]> | undefined {
@@ -239,10 +253,11 @@ function movingOf(value: unknown): Moving | undefined {
     typeof value["to"] === "string" &&
     typeof value["from"] === "string" &&
     isPlaces(value["places"]) &&
-    Array.isArray(value["ids"]) &&
-    value["ids"].every((id) => typeof id === "string") &&
+    isTexts(value["ids"]) &&
     isRecord(value["was"]) &&
-    Object.values(value["was"]).every(isPlaces)
+    Object.values(value["was"]).every(
+      (marks) => isRecord(marks) && isTexts(Object.values(marks)),
+    )
     ? (value as unknown as Moving)
     : undefined;
 }
@@ -304,6 +319,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
   const carried = carriedOf(kept["carried"]);
   const carrying = carryingIn(kept["carrying"]);
   const moving = movingOf(kept["moving"]);
+  const leftOut = leftOutOf(kept["leftOut"]);
   const ownerLinks =
     unpacked(kept["ownerLinks"]) === undefined
       ? undefined
@@ -389,6 +405,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...(tagChoices !== undefined && { tagChoices }),
     ...(carrying !== undefined && { carrying }),
     ...(moving !== undefined && { moving }),
+    ...(leftOut !== undefined && { leftOut }),
     ...(carried !== undefined && { carried }),
     ...(ownerLinks !== undefined && { ownerLinks }),
     ...(purges.length > 0 && { purges }),

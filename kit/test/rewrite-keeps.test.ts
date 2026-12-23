@@ -172,11 +172,10 @@ describe.each(moves)("a row that leaves the kind's own type %s", (_, moved) => {
     expect(harness.problems()).toEqual({});
   });
 
-  it("takes along a field the mapping kept under another name", async () => {
+  it("fills a field the mapping kept under another name, and sends nothing", async () => {
     carry(own, { ...ownFields, extra: { from: "note" } });
     await ran();
     expect(row().properties).not.toHaveProperty("note");
-    held.entries = [];
     await moved({ ...onTask, assignee: { from: "note" } });
     expect(row().properties).toEqual({
       title: "One",
@@ -347,3 +346,47 @@ it("moves a row with an edit the owner made during the rewrite on the next run",
   });
   expect(held.changes.map(({ changed }) => [...changed])).toEqual([["title"]]);
 });
+
+it("names every row that lost a field where a rewrite stops after moving many, and until a run ends well", async () => {
+  held.entries = Array.from({ length: 250 }, (_, at) => ({
+    source_id: `a:${String(at)}`,
+    properties: { title: "One", vendor_id: `v${String(at)}` },
+  }));
+  await ran();
+  await movedOnto(task);
+  const ids = held.entries.map(({ source_id }) => row(source_id).id);
+  for (const id of ids) harness.server.edit(id, { assignee: "Sam" });
+  held.entries = [];
+  rewriteOnto(bare);
+  harness.server.refuseNext(`PATCH /items/${ids[220] ?? ""}`, 500, "internal");
+  expect(await harness.twoWay(held)).toBe(1);
+  held.fail = new Error("the vendor is away");
+  expect(await harness.twoWay(held)).toBe(1);
+  held.fail = undefined;
+  await ran();
+  expect(left("assignee")).toContain("on 250 rows (");
+  const said = harness.lines.filter((line) => line.includes("left out"));
+  for (const id of ids)
+    expect(said.some((line) => line.includes(`assignee on ${id}`))).toBe(true);
+  await ran();
+  expect(harness.problems()).toEqual({});
+});
+
+it.each([own, task])(
+  "names what the rows that moved lost where the owner maps the kind back to %s after a rewrite stopped",
+  async (former) => {
+    held.entries = [one, two];
+    await ran();
+    if (former !== own) await movedOnto(former);
+    for (const of of ["a:1", "a:2"])
+      harness.server.edit(row(of).id, { labels: ["mine"] });
+    rewriteOnto(bare);
+    harness.server.refuseNext(`PATCH /items/${row("a:2").id}`, 500, "internal");
+    expect(await harness.twoWay(held)).toBe(1);
+    expect([row("a:1").type, row("a:2").type]).toEqual([bare, former]);
+    carry(former);
+    await ran();
+    expect(left("labels")).toContain(`what was in labels on ${row().id}`);
+    expect(row("a:2").properties["labels"]).toEqual(["mine"]);
+  },
+);

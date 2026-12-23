@@ -442,7 +442,7 @@ it("accepts the complete 512 KiB checkpoint envelope and blocks one byte over", 
               id: 0,
               target: testType.id,
               fields: Object.fromEntries(
-                testFields.map((field) => [field, field]),
+                testFields.map((field) => [field, [field]]),
               ),
             },
           ],
