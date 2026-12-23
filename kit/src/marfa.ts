@@ -431,6 +431,9 @@ export interface NewRow {
   properties: Record<string, unknown>;
   occurred_at?: string;
   read_only_reason?: string;
+  tags?: string[];
+  // The ids at the other end, by edge type.
+  edges?: Record<string, string[]>;
 }
 
 const reportMs = 15_000;
@@ -1641,7 +1644,10 @@ export class Marfa {
     };
   }
 
-  async taggedMany(ids: readonly string[]): Promise<Map<string, TaggedRow>> {
+  async taggedMany(
+    ids: readonly string[],
+    includeWriter = false,
+  ): Promise<Map<string, TaggedRow>> {
     const found = new Map<string, TaggedRow>();
     for (let at = 0; at < ids.length; at += bulkGetIds) {
       const { data, error, response } = await this.client.POST(
@@ -1649,7 +1655,10 @@ export class Marfa {
         {
           body: {
             ids: ids.slice(at, at + bulkGetIds),
-            include: ["metadata"],
+            include: [
+              "metadata",
+              ...(includeWriter ? ["writer" as const] : []),
+            ],
           },
         },
       );
@@ -1818,6 +1827,8 @@ export class Marfa {
       ...(row.read_only_reason !== undefined && {
         read_only_reason: row.read_only_reason,
       }),
+      ...(row.tags !== undefined && { tags: row.tags }),
+      ...(row.edges !== undefined && { edges: row.edges }),
       version: 0,
     }));
     const { data, error, response } = await this.client.POST("/items/bulk", {

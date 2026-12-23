@@ -239,6 +239,25 @@ function organizationsIn(row: Properties): Organizations {
 const isSameWork = (a: RowEntry | undefined, b: RowEntry | undefined) =>
   isSame({ ...a, label: undefined }, { ...b, label: undefined });
 
+// Without the unmapped fields, clearing one field can look like removing the organization.
+export function withHeldWork(
+  google: Json,
+  row: Properties,
+  written: readonly string[],
+): Properties {
+  const shown = showContact(google);
+  const left = Object.keys(work).filter((field) => !written.includes(field));
+  return {
+    ...row,
+    ...Object.fromEntries(left.map((field) => [field, shown[field]])),
+  };
+}
+
+function holdsBeyondWork(raw: Json): boolean {
+  const said = [...Object.values(work), "type", "current", ...workedOut];
+  return Object.keys(raw).some((key) => !said.includes(key));
+}
+
 /** The main organization and the others as one list, as Google keeps them. */
 function oneList(
   { main, others }: Organizations,
@@ -295,6 +314,26 @@ function editOrganizations(
     held.length === now.others.length &&
     held.every((one, at) => isSame(one, now.others[at]));
   const wasTwice = isTwice(before);
+  const likeMain = ({ others }: Organizations): number =>
+    others.filter((one) => isSameWork(one, before.main)).length;
+  const emptied =
+    before.main === undefined ||
+    now.main !== undefined ||
+    wasTwice ||
+    likeMain(now) > likeMain(before)
+      ? undefined
+      : all.find(
+          (raw) =>
+            isSameWork(showEntry(organizations, raw), before.main) &&
+            holdsBeyondWork(raw),
+        );
+  if (emptied !== undefined) {
+    const rest = all.filter((raw) => raw !== emptied);
+    const next = mergeList(organizations, before.others, now.others, rest);
+    const left = setMembers(emptied, work, row, new Set(Object.keys(work)));
+    next.splice(all.indexOf(emptied), 0, left);
+    return next;
+  }
   const was = oneList(
     wasTwice ? { ...before, main: undefined } : before,
     held,

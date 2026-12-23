@@ -17,6 +17,9 @@ export const unwrittenKey = "@unwritten";
 // status word whose group the kind lacks: they count as unchanged in Marfa.
 export const unreadKey = "@unread";
 
+// Where an entry carries the values of the fields of `readsBack`.
+export const besideKey = "@beside";
+
 function named(
   properties: Readonly<Record<string, unknown>>,
   key: string,
@@ -128,6 +131,9 @@ export interface Agreement {
   // The marks of what the connector last wrote where the mapping has since
   // stopped writing and the row still holds a value, by the row's own fields.
   wrote?: Record<string, string>;
+  // What the connector last wrote of the fields of `readsBack`, `null` for a
+  // cleared one. One with no room is not named.
+  beside?: Record<string, JsonValue>;
 }
 
 export function vendorConnections(
@@ -340,6 +346,9 @@ export interface MergeInput {
   readonly firstHold?: boolean;
   readonly adopt?: Adopt | undefined;
   readonly finer?: ReadonlySet<string> | undefined;
+  // The status field, where the entry is what the vendor reads back for the
+  // row's present word.
+  readonly readBack?: string | undefined;
   readonly merges?: readonly string[] | undefined;
   readonly agreement: Agreement | undefined;
   readonly row: Row;
@@ -458,8 +467,9 @@ export function merge(input: MergeInput): Merged {
       input.finer?.has(field) === true &&
       (agreement === undefined ||
         (vendorNow !== before &&
-          !marfaChanged &&
-          ["", marfaNow].includes(before)))
+          (marfaChanged
+            ? input.readBack === field && !readOnly(field)
+            : ["", marfaNow].includes(before))))
     ) {
       finerKept.push(field);
       if (marfaNow !== "") marfa[field] = marfaNow;

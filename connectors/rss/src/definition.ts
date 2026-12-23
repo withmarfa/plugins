@@ -33,6 +33,7 @@ import { readDocument, TooBig } from "./parse.js";
 import {
   attachedTo,
   carrying,
+  naming,
   keptBy,
   wrote,
   manifestField,
@@ -118,6 +119,7 @@ export function connector() {
         fields: [...entryFields, manifestField, thumbnailField],
         readOnly: [manifestField, thumbnailField],
         derived: [manifestField, thumbnailField],
+        readsBack: ["feed_origin", "image_url", manifestField],
       },
       pictureKind,
     ],
@@ -146,6 +148,7 @@ export function connector() {
       // the manifest and the thumbnail its row holds.
       const rows = await keptBy(context);
       const thumbnails = context.written(rssEntry.id).includes(thumbnailField);
+      const keepsText = context.written(rssEntry.id).includes("body");
       const known = (state.get("feeds") ?? {}) as Record<string, FeedState>;
       const configured = new Set(feeds.map((feed) => feed.key));
       const claimed = new Set<string>();
@@ -425,7 +428,7 @@ export function connector() {
         raise(feed, now);
         signal.throwIfAborted();
         // Each feed is a scope of its own, so a refused entry in one feed holds back that feed alone.
-        const written = carrying(
+        const filled = carrying(
           was.length === 0
             ? parsed.entries
             : parsed.entries.map((entry) => {
@@ -438,6 +441,9 @@ export function connector() {
           rows,
           thumbnails,
         );
+        // Named with the picture kind off too: an entry that has left its feed
+        // is not written again when the kind is turned on.
+        const written = keepsText ? filled : naming(filled);
         await forScope(feed.key).upsert(rssEntry.id, written);
         wrote(rows, written);
         const progress = await checkpointed(feed, id, now);
@@ -485,6 +491,7 @@ export function connector() {
       try {
         const done = await savePictures(context, {
           privateHosts: allowed,
+          keepsText,
         });
         log.info(
           `pictures: ${String(done.saved)} saved, ${String(done.notKept)} not kept, ${String(done.left)} left for the next run, ${String(done.swept)} archived with their entries, ${String(done.revived)} brought back with theirs`,

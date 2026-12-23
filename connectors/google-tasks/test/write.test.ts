@@ -131,6 +131,87 @@ describe.each([
   });
 });
 
+test("a run killed after four of six tasks were canceled leaves all six canceled, with no copy", async () => {
+  const six = [1, 2, 3, 4, 5, 6].map((n) => w.tasks.add(`Task ${String(n)}`));
+  await w.once();
+  for (const one of six) w.marfa.edit(w.row(one).id, { status: "canceled" });
+  w.later();
+  let patched = 0;
+  w.tasks.onCall = (call) => {
+    if (call.startsWith("PATCH ") && (patched += 1) === 5)
+      w.tasks.arm(/^PATCH /, { kind: "hung" });
+  };
+  expect(await w.killedAt(/^never$/)).toBe("killed");
+  w.tasks.onCall = undefined;
+  expect(six.filter((one) => one.status === "completed")).toHaveLength(4);
+  await w.settled();
+  expect(six.map((one) => w.row(one).properties["status"])).toEqual(
+    six.map(() => "canceled"),
+  );
+  expect(six.every((one) => one.status === "completed")).toBe(true);
+  expect(w.marfa.rows).toHaveLength(7);
+  expect(w.harness.problems()).toEqual({});
+});
+
+describe("a task on a ticket", () => {
+  beforeEach(() => {
+    w.marfa.mapOntoTickets("task");
+  });
+  const set = async (task: StubTask, status: string): Promise<unknown> => {
+    w.later();
+    w.marfa.edit(w.row(task).id, { status });
+    await w.once();
+    return w.row(task).properties["status"];
+  };
+
+  test("reopens in Google when it's set to not_started, from the backlog too", async () => {
+    const task = w.tasks.add("Done", { status: "completed" });
+    await w.once();
+    expect(await set(task, "backlog")).toBe("backlog");
+    expect(task.status).toBe("completed");
+    expect(await set(task, "not_started")).toBe("not_started");
+    expect(task.status).toBe("needsAction");
+  });
+
+  test("stays in the backlog after it was canceled, until Google changes", async () => {
+    const task = w.tasks.add("One");
+    await w.once();
+    expect(await set(task, "canceled")).toBe("canceled");
+    await w.once();
+    expect(await set(task, "backlog")).toBe("backlog");
+    await w.settled();
+    expect(w.row(task).properties["status"]).toBe("backlog");
+    expect(task.status).toBe("completed");
+
+    w.tasks.edit(task, { status: "needsAction", completed: undefined });
+    await w.settled();
+    expect(w.row(task).properties["status"]).toBe("not_started");
+  });
+
+  test("keeps the backlog where the agreement says that Google called it canceled", async () => {
+    const task = w.tasks.add("One");
+    await w.once();
+    await set(task, "canceled");
+    const { id } = w.row(task);
+    const agreed = w.harness.agreement(id) as {
+      vendor: Record<string, string>;
+      marfa: Record<string, string>;
+      paired: Record<string, unknown>;
+    };
+    agreed.vendor["status"] = agreed.marfa["status"] ?? "";
+    agreed.paired["vendor"] = "canceled";
+    w.later();
+    w.marfa.edit(id, { status: "backlog" });
+    w.tasks.edit(task, { title: "Edited" });
+    await w.settled();
+    expect(w.row(task).properties).toMatchObject({
+      status: "backlog",
+      title: "Edited",
+    });
+    expect(task.status).toBe("completed");
+  });
+});
+
 const target = "common.ticket.task";
 
 function ontoTickets(): void {

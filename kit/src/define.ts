@@ -854,6 +854,12 @@ export interface Kind<K extends string = string> {
       ) => readonly string[])
     | undefined;
   /**
+   * What the vendor reads back for each status word it holds more coarsely, such
+   * as `completed` for `canceled`. The row keeps its word over that one, even
+   * where an answer was lost or a person's change waits.
+   */
+  readonly readBack?: Readonly<Record<string, string>> | undefined;
+  /**
    * Fields `onChange` merges, such as a list both sides add to. One changed in
    * Marfa and at the vendor is carried whichever side was later, and is no
    * conflict: merge `change.agreed`, `change.item` and the vendor's object.
@@ -901,6 +907,17 @@ export interface Kind<K extends string = string> {
    * on return.
    */
   readonly derived?: readonly string[];
+  /**
+   * Fields the connector reads off its own rows in a later run, such as a
+   * file's address, the most needed first. `held`, `linked`, `linkedEach` and
+   * `inspect` answer the value the last entry or `derive` gave, whatever type
+   * the row is on and whoever changed it since.
+   *
+   * Together the values take at most 8 KiB a row, or none where its agreement
+   * is nearly full. One with no room is answered only where the row still holds
+   * it, so name no field that is often long.
+   */
+  readonly readsBack?: readonly string[];
   /**
    * Properties an earlier version wrote: the next write of a row on the kind's
    * own type removes them, except one the owner's mapping fills or keeps tags in.
