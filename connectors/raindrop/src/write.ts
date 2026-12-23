@@ -247,7 +247,7 @@ async function carried(
     case "collection":
       return carriedCollection(change, link, session);
     case "highlight":
-      return carriedHighlight(change, link, session);
+      return carriedHighlight(change, link, context, session);
   }
 }
 
@@ -271,7 +271,7 @@ async function remade(
   switch (what) {
     case "bookmark": {
       if ((await client.bookmark(link)) !== undefined) return false;
-      const target = await restoredTo(change, item, session);
+      const target = await restoredTo(change, context, session);
       await make(
         change,
         await bookmarkMaking(item, target, session, change),
@@ -304,7 +304,7 @@ async function remade(
       }
       await make(
         change,
-        highlightMaking(item, bookmark, found),
+        highlightMaking(item, bookmark, found, change),
         context,
         session,
       );
@@ -672,7 +672,7 @@ async function create(
       await viewOnly(item, spaceOf(found), session);
       return make(
         change,
-        highlightMaking(item, bookmark, found),
+        highlightMaking(item, bookmark, found, change),
         context,
         session,
       );
@@ -803,23 +803,53 @@ async function viewOnly(
   );
 }
 
+function beforeTrashOf(
+  change: Change,
+): Readonly<Record<string, JsonValue | undefined>> {
+  const kept = change.beforeTrash;
+  return typeof kept === "object" && kept !== null && !Array.isArray(kept)
+    ? (kept as Readonly<Record<string, JsonValue>>)
+    : {};
+}
+
+// The collection a bookmark now in Trash was in, `unsorted` for none.
+function collectionBefore(change: Change): number | undefined {
+  const was = Number(
+    beforeTrashOf(change)["collection"] ??
+      textOf(change.item, "raindrop_collection"),
+  );
+  return Number.isSafeInteger(was) ? was : undefined;
+}
+
 async function restoredTo(
   change: Change,
-  item: Item,
+  context: WriteContext,
   session: Session,
 ): Promise<number> {
-  const drawn = linksOf(
-    change.connections?.[inCollection]?.added,
+  const moves = change.connections?.[inCollection];
+  const drawn = linksOf(moves?.added, "collection_id")[0];
+  const was = collectionBefore(change);
+  // A collection in the bin leaves the row's connections without a person taking the bookmark out of it.
+  const takenOut = linksOf(
+    moves?.removed.filter((one) => one.state === "active"),
     "collection_id",
-  )[0];
-  const was = Number(textOf(item, "raindrop_collection"));
-  const wanted =
-    drawn ?? (Number.isSafeInteger(was) && was > 0 ? was : undefined);
-  if (wanted === undefined) return unsorted;
-  const present = (await session.collections()).some(
-    (one) => one._id === wanted,
   );
-  return present ? wanted : unsorted;
+  if (drawn === undefined && was !== undefined && takenOut.includes(was))
+    return unsorted;
+  const wanted = drawn ?? was;
+  if (wanted === unsorted) return unsorted;
+  if (
+    wanted !== undefined &&
+    (await session.collections()).some((one) => one._id === wanted)
+  )
+    return wanted;
+  context.log.condition(
+    `raindrop-restored-unsorted:${change.item.id}`,
+    wanted === undefined
+      ? `Which collection ${named(change.item)} was in before Raindrop's Trash isn't known, so it was restored to Unsorted`
+      : `Raindrop no longer has the collection ${String(wanted)}, which ${named(change.item)} goes in, so it was restored to Unsorted`,
+  );
+  return unsorted;
 }
 
 async function viewOnlyIn(
@@ -933,8 +963,13 @@ async function carriedBookmark(
   const current = await client.bookmark(link);
   if (kind === "trashed" || kind === "purged") {
     if (current === undefined) return undefined;
-    const was = spaceOf(current);
-    if (was !== trash) await viewOnly(item, was, session);
+    const space = spaceOf(current);
+    const was = space === trash ? collectionBefore(change) : space;
+    if (space !== trash) {
+      await viewOnly(item, space, session);
+      if (kind === "trashed")
+        await context.keepBeforeTrash(item, { collection: space });
+    }
     const after = await toTrash(
       link,
       current,
@@ -943,12 +978,7 @@ async function carriedBookmark(
       session,
     );
     if (after === undefined) return undefined;
-    return bookmarkEntry(
-      after,
-      account,
-      session,
-      was === trash ? Number(textOf(item, "raindrop_collection")) : was,
-    );
+    return bookmarkEntry(after, account, session, was);
   }
   if (current === undefined) throw gone(item);
   const space = spaceOf(current);
@@ -960,7 +990,7 @@ async function carriedBookmark(
     // A bookmark leaves Raindrop's Trash only on a restore in Marfa; a move
     // made while it is there is where the restore puts it.
     if (kind === "restored") {
-      body["collection"] = { $id: await restoredTo(change, item, session) };
+      body["collection"] = { $id: await restoredTo(change, context, session) };
     } else if (change.connections?.[inCollection] !== undefined) {
       wasIn = movedTo(
         change,
@@ -1182,7 +1212,11 @@ function bookmarkOfHighlight(change: Change): string | undefined {
     const id = one.properties["raindrop_id"];
     if (typeof id === "string" && id !== "") return id;
   }
-  return textOf(change.item, "raindrop_bookmark");
+  const kept = beforeTrashOf(change)["bookmark"];
+  return (
+    textOf(change.item, "raindrop_bookmark") ??
+    (typeof kept === "string" ? kept : undefined)
+  );
 }
 
 function colorOf(item: Item, fields: ReadonlySet<string>): string | undefined {
@@ -1206,15 +1240,26 @@ function highlightMaking(
   item: Item,
   bookmark: string,
   found: RaindropBookmark,
+  change: Change,
 ): Making {
-  const text = textOf(item, "text");
+  const kept = beforeTrashOf(change);
+  // A field the row lacks and nobody cleared is one the mapping leaves out.
+  const keptOf = (field: string): string | undefined => {
+    const value = kept[field];
+    return typeof value === "string" && !change.changed.has(field)
+      ? value
+      : undefined;
+  };
+  const text = textOf(item, "text") ?? keptOf("text");
   if (text === undefined) {
     throw new Refused(
       `${named(item)} has no text, which every Raindrop highlight needs`,
     );
   }
-  const note = textOf(item, "note");
-  const color = colorOf(item, new Set(["color", "raindrop_color"]));
+  const note = textOf(item, "note") ?? keptOf("note");
+  const color =
+    colorOf(item, new Set(["color", "raindrop_color"])) ??
+    (change.changed.has("color") ? undefined : keptOf("raindrop_color"));
   return {
     op: "create",
     kind: "highlight",
@@ -1231,6 +1276,7 @@ function highlightMaking(
 async function carriedHighlight(
   change: Change,
   link: string,
+  context: WriteContext,
   session: Session,
 ): Promise<Entry | undefined> {
   const { item, kind } = change;
@@ -1244,6 +1290,28 @@ async function carriedHighlight(
   if (kind === "trashed" || kind === "purged") {
     if (found === undefined || held === undefined) return undefined;
     await viewOnly(item, spaceOf(found), session);
+    if (kind === "trashed") {
+      const lost = Object.entries({
+        text: held.text,
+        note: held.note,
+        raindrop_color:
+          textOf(item, "color") === held.color ? undefined : held.color,
+      }).filter(
+        ([field, value]) =>
+          typeof value === "string" &&
+          value !== "" &&
+          textOf(item, field) === undefined,
+      );
+      const kept = await context.keepBeforeTrash(item, {
+        bookmark,
+        ...(Object.fromEntries(lost) as Record<string, string>),
+      });
+      if (!kept && lost.length > 0)
+        throw decline(
+          item,
+          `the mapping leaves out its ${lost.map(([field]) => (field === "raindrop_color" ? "color" : field)).join(" and ")}, which is too long to keep for a restore, so it stays in Raindrop`,
+        );
+    }
     await client.updateBookmark(bookmark, {
       highlights: [{ _id: link, text: "" }],
     });

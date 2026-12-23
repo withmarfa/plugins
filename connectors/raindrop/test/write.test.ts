@@ -656,6 +656,142 @@ describe("a trash, purge and restore made in Marfa", () => {
     expect(w.marfa.byId(row.id).state).toBe("active");
   });
 
+  function mapped(kind: "bookmark" | "highlight", target: string): void {
+    w.marfa.mapping.version += 1;
+    w.marfa.mapping.kinds[kind] = {
+      enabled: true,
+      target_type: target,
+      tier: "feed",
+    };
+    w.marfa.saveMapping();
+  }
+
+  const restoredUnsorted = (id: string): string | undefined =>
+    problems()[`raindrop-restored-unsorted:${id}`];
+
+  async function readingAndTwo() {
+    mapped("bookmark", "core.bookmark");
+    const reading = w.raindrop.collection("Reading");
+    const two = w.raindrop.bookmark("Two", {
+      collection: { $id: reading._id },
+    });
+    await ok();
+    return { reading, two, id: bookmarkRow(two._id).id };
+  }
+
+  const collectionsOf = (id: string): string[] =>
+    w.marfa.edges
+      .filter((one) => one.from_id === id && one.edge_type === "in-collection")
+      .map((one) => one.to_id);
+
+  it("restores a mapped bookmark to the collection it was in", async () => {
+    const { reading, two, id } = await readingAndTwo();
+    w.marfa.trash(id);
+    await ok();
+    w.marfa.restore(id);
+    await ok();
+    expect(two.collection.$id).toBe(reading._id);
+    await ok();
+    expect(collectionsOf(id)).toEqual([collectionRow(reading._id).id]);
+    expect(problems()).toEqual({});
+  });
+
+  it("restores a mapped bookmark whose trash lost its answer to the collection it was in", async () => {
+    const { reading, two, id } = await readingAndTwo();
+    w.raindrop.lose(/^PUT raindrop\//);
+    w.marfa.trash(id);
+    await run();
+    expect(two.collection.$id).toBe(-99);
+    w.marfa.restore(id);
+    await ok();
+    expect(two.collection.$id).toBe(reading._id);
+  });
+
+  it("restores a bookmark whose kind was mapped elsewhere, its rows rewritten, while it was in the bin", async () => {
+    const reading = w.raindrop.collection("Reading");
+    const two = w.raindrop.bookmark("Two", {
+      collection: { $id: reading._id },
+    });
+    await ok();
+    const { id } = bookmarkRow(two._id);
+    w.marfa.trash(id);
+    await ok();
+    mapped("bookmark", "core.bookmark");
+    w.marfa.mapping.rewrites = [
+      {
+        number: 1,
+        version: w.marfa.mapping.version,
+        kinds: ["bookmark"],
+        requested_at: w.harness.clock.now().toISOString(),
+      },
+    ];
+    await ok();
+    expect(w.marfa.agreements.get(id)?.record).toHaveProperty("beforeTrash");
+    w.marfa.restore(id);
+    await ok();
+    await ok();
+    expect(two.collection.$id).toBe(reading._id);
+  });
+
+  it("puts a mapped bookmark in the collection a person chose while it was in the bin", async () => {
+    const { reading, two, id } = await readingAndTwo();
+    const later = w.raindrop.collection("Later");
+    await ok();
+    w.marfa.trash(id);
+    await ok();
+    w.marfa.drawEdge(id, collectionRow(later._id).id, "in-collection");
+    w.marfa.restore(id);
+    await ok();
+    expect(two.collection.$id).toBe(later._id);
+    expect(reading._id).not.toBe(later._id);
+  });
+
+  it("restores to Unsorted, and says so, where the collection is gone or was never kept", async () => {
+    const { reading, two, id } = await readingAndTwo();
+    const three = w.raindrop.bookmark("Three", {
+      collection: { $id: w.raindrop.collection("Stays")._id },
+    });
+    await ok();
+    const other = bookmarkRow(three._id).id;
+    w.marfa.trash(id);
+    w.marfa.trash(other);
+    await ok();
+    w.raindrop.collections.delete(reading._id);
+    Reflect.deleteProperty(w.harness.agreement(other) ?? {}, "beforeTrash");
+    w.marfa.restore(id);
+    w.marfa.restore(other);
+    await ok();
+    expect([two.collection.$id, three.collection.$id]).toEqual([-1, -1]);
+    expect(restoredUnsorted(id)).toContain(
+      `no longer has the collection ${String(reading._id)}`,
+    );
+    expect(restoredUnsorted(other)).toContain("isn't known");
+  });
+
+  it.each([
+    ["Raindrop still has it", false],
+    ["Raindrop deleted it for good", true],
+  ])(
+    "keeps a bookmark out of the collection it was taken out of before its trash, where %s",
+    async (_, deleted) => {
+      const a = w.raindrop.collection("A");
+      const one = w.raindrop.bookmark("One", { collection: { $id: a._id } });
+      await ok();
+      const { id } = bookmarkRow(one._id);
+      w.marfa.removeEdge(edgeOf(id, "in-collection"));
+      w.marfa.trash(id);
+      await ok();
+      if (deleted) w.raindrop.remove(one._id);
+      w.marfa.restore(id);
+      await ok();
+      await ok();
+      const [now] = [...w.raindrop.bookmarks.values()];
+      expect(now?.collection.$id).toBe(-1);
+      expect(collectionsOf(id)).toEqual([]);
+      expect(restoredUnsorted(id)).toBeUndefined();
+    },
+  );
+
   it("makes a bookmark again after Raindrop deleted it for good", async () => {
     const a = w.raindrop.collection("A");
     const one = w.raindrop.bookmark("One", { collection: { $id: a._id } });
@@ -1063,6 +1199,55 @@ describe("a highlight", () => {
     const made = w.raindrop.bookmarks.get(one._id)?.highlights[0];
     expect(made?.text).toBe("A passage");
     expect(w.marfa.byId(row.id).properties["highlight_id"]).toBe(made?._id);
+  });
+
+  // A target that holds the passage alone.
+  function quoted(): void {
+    w.marfa.types.set("my.quote", {
+      id: "my.quote",
+      fields: { text: { type: "string" } },
+    });
+    w.marfa.mapping.version = 1;
+    w.marfa.mapping.kinds["highlight"] = {
+      enabled: true,
+      target_type: "my.quote",
+      tier: "feed",
+    };
+    w.marfa.saveMapping();
+  }
+
+  it("restored is made again with the note and color its mapping leaves out", async () => {
+    quoted();
+    const one = w.raindrop.bookmark("One");
+    const h = w.raindrop.highlight(one._id, "A passage", "teal");
+    h.note = "Mine";
+    await ok();
+    const row = rowOf(`highlight:${h._id}`);
+    w.marfa.trash(row.id);
+    await ok();
+    expect(w.raindrop.bookmarks.get(one._id)?.highlights).toEqual([]);
+    w.marfa.restore(row.id);
+    await ok();
+    expect(w.raindrop.bookmarks.get(one._id)?.highlights[0]).toMatchObject({
+      text: "A passage",
+      note: "Mine",
+      color: "teal",
+    });
+  });
+
+  it("trashed stays in Raindrop where its mapping leaves out a note too long to keep", async () => {
+    quoted();
+    const one = w.raindrop.bookmark("One");
+    const h = w.raindrop.highlight(one._id, "A passage");
+    h.note = "n".repeat(9_000);
+    await ok();
+    const row = rowOf(`highlight:${h._id}`);
+    w.marfa.trash(row.id);
+    await ok();
+    expect(w.raindrop.bookmarks.get(one._id)?.highlights).toHaveLength(1);
+    expect(problems()[`declined:${row.id}`]).toContain(
+      "the mapping leaves out its note",
+    );
   });
 
   it("restored is made again on its bookmark as Raindrop made it again", async () => {

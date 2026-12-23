@@ -128,6 +128,8 @@ import {
   fits,
   reasonBytes,
   Store,
+  beforeTrashBytes,
+  restoreBytes,
   withRefusal,
   purgeOf,
   purgeRefusalLimit,
@@ -172,6 +174,7 @@ import { checkedJson, intentOf as checkedEntry } from "./inbound-retry.js";
 import { accessTokenOf } from "./access-token.js";
 import {
   captureChange,
+  withoutKept,
   restoreChange,
   publicIntent,
   outboundToken,
@@ -3456,7 +3459,9 @@ export async function runOnce<E extends SettingsDeclaration>(
           request: intent.request,
           baseline: intent.baseline,
           operation: activeOutbound.operation,
-          ...(agreement !== undefined && { agreement }),
+          ...(agreement !== undefined && {
+            agreement: withoutKept(agreement),
+          }),
           ...(activeOutbound.moved !== undefined && {
             moved: activeOutbound.moved,
           }),
@@ -3591,7 +3596,9 @@ export async function runOnce<E extends SettingsDeclaration>(
           acknowledged: true,
           ...(entry !== undefined && { answer: entry }),
           ...(confirmationAgreement !== undefined && {
-            confirmationAgreement: structuredClone(confirmationAgreement),
+            confirmationAgreement: structuredClone(
+              withoutKept(confirmationAgreement),
+            ),
           }),
           ...(activeOutbound.supersedes === true && {
             superseding: captureChange(activeOutbound.change),
@@ -3606,6 +3613,46 @@ export async function runOnce<E extends SettingsDeclaration>(
     log,
     secret,
     setLink: (item, value) => lane(item.type).rows.setLink(item, value),
+    keepBeforeTrash: async (item, value) => {
+      check();
+      if (activeOutbound?.change.kind !== "trashed")
+        throw new Error("keepBeforeTrash is called only while a trash is sent");
+      if (outboundBusy)
+        throw new Error("outbound journal operations must be awaited");
+      const kept = checkedJson(value) as JsonValue;
+      if (Buffer.byteLength(JSON.stringify(kept)) > beforeTrashBytes)
+        return false;
+      outboundBusy = true;
+      try {
+        await store.fetch([item.id]);
+        const agreement = store.get(item.id);
+        if (agreement === undefined) return false;
+        const trashing = agreement.state !== "trashed";
+        if (trashing && agreement.waiting?.[stateKey] === undefined)
+          throw new Unreachable(
+            `${item.id} went to the bin after this run read Marfa, so the trash waits for the next run`,
+          );
+        const next: Agreement = {
+          ...agreement,
+          beforeTrash: kept,
+          // Sent next, so it may land unanswered.
+          ...(trashing && { doubted: true as const }),
+        };
+        if (!fits(next, restoreBytes)) Reflect.deleteProperty(next, "theirs");
+        if (!fits(next, restoreBytes)) return false;
+        store.set(item.id, next);
+        try {
+          await store.flush([item.id], check);
+        } catch (error) {
+          if (!(error instanceof AgreementBlocked)) throw error;
+          store.set(item.id, agreement);
+          return false;
+        }
+        return true;
+      } finally {
+        outboundBusy = false;
+      }
+    },
     holdDeletes: (batch) => {
       if (!preflighting)
         throw new Error("holdDeletes is called only from preflight");
@@ -3955,6 +4002,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     await saveOutbound();
     return true;
   };
+  const journaled = ({ change }: OutboundRecord): Change =>
+    restoreChange(change, store.get(change.item.id)?.beforeTrash);
   const finishOutbound = async (id: string): Promise<void> => {
     if (!outbound.has(id)) return;
     check();
@@ -4926,6 +4975,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         (agreement.state === "trashed" || agreement.state === "archived") && {
           was: agreement.state,
         }),
+      ...(agreement.beforeTrash !== undefined && {
+        beforeTrash: agreement.beforeTrash,
+      }),
       ...(moved !== undefined && { connections: moved.connections }),
       ...(agreement.refused !== undefined && {
         refused: agreement.refused.change,
@@ -6111,8 +6163,12 @@ export async function runOnce<E extends SettingsDeclaration>(
           (!changed.includes(field) && item.state !== "trashed"))
       ) {
         // Adoption compares the reported value with the agreement before the
-        // answer.
-        const known = base.vendor[field];
+        // answer, which after a trash holds the word the trash gave, one the
+        // row never took: the row's own is the one from before it.
+        const known =
+          (base.state === "trashed" && item.state !== "trashed"
+            ? base.marfa[field]
+            : undefined) ?? base.vendor[field];
         if (known === undefined) Reflect.deleteProperty(next.vendor, field);
         else next.vendor[field] = known;
       }
@@ -6602,7 +6658,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (!connected.has(id)) connected.set(id, since);
     }
     for (const record of outbound.values()) {
-      const change = restoreChange(record.change);
+      const change = journaled(record);
       if (record.rejected !== undefined)
         refusedOutbound.set(change.item.id, {
           change,
@@ -6937,7 +6993,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         const found = live.get(id);
         const over = making(record)
           ? await overtaken(record, found)
-          : restoreChange(record.change);
+          : journaled(record);
         if (over === undefined) await madeAgain(record, found);
         if (typeof over !== "object" || over.kind !== "trashed") continue;
         if (replayUnproven(over, found) !== undefined) continue;
@@ -7042,7 +7098,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       await finishOutbound(id);
     };
     const replay = async (record: OutboundRecord): Promise<void> => {
-      const captured = restoreChange(record.change);
+      const captured = journaled(record);
       const id = captured.item.id;
       recovered.add(id);
       const suspend = (reason: string): void => {
@@ -7286,6 +7342,9 @@ export async function runOnce<E extends SettingsDeclaration>(
             ...(cascade
               ? { was: "trashed" as const }
               : agreement.state !== "active" && { was: agreement.state }),
+            ...(agreement.beforeTrash !== undefined && {
+              beforeTrash: agreement.beforeTrash,
+            }),
             ...(agreement.attempted !== undefined && {
               attempted: agreement.attempted,
             }),
