@@ -1,4 +1,3 @@
-import { providerAddress } from "@withmarfa/connector/fetch";
 import {
   defineConnector,
   verifyHmac,
@@ -28,7 +27,7 @@ import {
   subIssueOf,
 } from "./entries.js";
 import { carryDiscussions, remakeDiscussions } from "./discussion-write.js";
-import { defaultBase, spacingOf, type App } from "./github.js";
+import { apiAddress, defaultBase, spacingOf, type App } from "./github.js";
 import { eventHeader, hints } from "./hooks.js";
 import { notificationType } from "./notifications.js";
 import { read } from "./read.js";
@@ -608,7 +607,7 @@ export function connector(settings: Settings = {}) {
               !readOnly(values.github_read_only, kind.slice("github.".length)),
           ),
     checkEnv(values) {
-      providerAddress(values.github_api_url, "github_api_url");
+      apiAddress(values.github_api_url);
       scopeOf(values.github_repositories);
       filesOf(values.github_files);
       readOnly(values.github_read_only);

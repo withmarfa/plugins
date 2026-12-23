@@ -56,6 +56,7 @@ afterEach(async () => {
 function setup(
   env: Record<string, unknown>,
   seen: (line: string) => void,
+  stop?: AbortSignal,
 ): Promise<{ code: number | null; output: string; printed: string }> {
   const child = spawn("node", [built, "--setup"], {
     env: marfa.processEnv({
@@ -66,6 +67,7 @@ function setup(
       ...env,
     }),
   });
+  stop?.addEventListener("abort", () => child.kill("SIGTERM"));
   let output = "";
   let printed = "";
   child.stdout.setEncoding("utf8");
@@ -92,12 +94,18 @@ function decoded(text: string): string {
     .replaceAll("&amp;", "&");
 }
 
+function confirmedOrigin(html = ""): string | undefined {
+  return /<input type="checkbox" required>[^<]*<strong>([^<]*)<\/strong>/.exec(
+    html,
+  )?.[1];
+}
+
 describe("the webhook's address", () => {
   it("keeps the public address's own path before the endpoint's", () => {
-    expect(hookUrl("https://marfa.example", "/inbound/in_1")).toBe(
+    expect(hookUrl("https://marfa.example", "/inbound/in_1").href).toBe(
       "https://marfa.example/inbound/in_1",
     );
-    expect(hookUrl("https://marfa.example/a/b/", "/inbound/in_1")).toBe(
+    expect(hookUrl("https://marfa.example/a/b/", "/inbound/in_1").href).toBe(
       "https://marfa.example/a/b/inbound/in_1",
     );
   });
@@ -131,6 +139,7 @@ describe("setup", () => {
   it("registers the App from a manifest, with its webhook at the instance's public address, and prints the commands that set its settings in Marfa", async () => {
     let visited: Promise<void> | undefined;
     const seenPage: {
+      html?: string;
       action?: string;
       manifest?: Record<string, unknown>;
       onward?: string | undefined;
@@ -142,6 +151,7 @@ describe("setup", () => {
         if (opened === undefined) return;
         visited = (async () => {
           const html = await (await fetch(opened)).text();
+          seenPage.html = html;
           seenPage.action = decoded(/action="([^"]+)"/.exec(html)?.[1] ?? "");
           seenPage.manifest = JSON.parse(
             decoded(/name="manifest" value="([^"]+)"/.exec(html)?.[1] ?? ""),
@@ -157,6 +167,11 @@ describe("setup", () => {
     );
     await visited;
     expect(finished.code).toBe(0);
+    expect(confirmedOrigin(seenPage.html)).toBe("https://marfa.example");
+    expect(finished.output).toContain(
+      "GitHub is to deliver to https://marfa.example,",
+    );
+    expect(finished.output).not.toContain("behind/a/prefix");
     expect(seenPage.action).toMatch(
       new RegExp(`^${github.url}/settings/apps/new\\?state=[0-9a-f-]{36}$`),
     );
@@ -225,6 +240,7 @@ describe("setup", () => {
       if (opened === undefined) return;
       visited = (async () => {
         const html = await (await fetch(opened)).text();
+        expect(html).not.toContain("checkbox");
         manifest = JSON.parse(
           decoded(/name="manifest" value="([^"]+)"/.exec(html)?.[1] ?? ""),
         ) as Record<string, unknown>;
@@ -251,6 +267,23 @@ describe("setup", () => {
     expect(finished.output).toContain("its webhook is off");
   });
 
+  it.each([
+    [
+      "a github_api_url that is not GitHub's",
+      { github_api_url: "https://github.example" },
+    ],
+    [
+      "a stand-in where the process allows none",
+      { MARFA_CONNECTOR_STAND_INS: undefined },
+    ],
+  ])("serves no page for %s, naming the setting", async (_, env) => {
+    const { code, output, printed } = await setup(env, () => undefined);
+    expect(code).not.toBe(0);
+    expect(output).toContain("github_api_url must be an address at");
+    expect(output).not.toContain("in a browser");
+    expect(printed).toBe("");
+  });
+
   it("uses no code GitHub sent back with another state, and prints nothing", async () => {
     let visited: Promise<void> | undefined;
     const finished = await setup({}, (line) => {
@@ -273,28 +306,81 @@ describe("setup", () => {
     expect(github.manifestCode).toBe("manifest-code");
   });
 
-  it("points an App already in its settings at this instance, with a new secret", async () => {
+  it("points an App already in its settings at this instance, with a new secret, once the person confirms the origin", async () => {
+    let visited: Promise<void> | undefined;
+    let html = "";
+    let before: unknown;
     const finished = await setup(
       {
         github_app_id: "424242",
         github_private_key: github.appPem,
-        github_public_url: "https://marfa.example",
+        github_public_url: "https://user:word@marfa.example.com/prefix",
       },
-      () => undefined,
+      (line) => {
+        const opened = / open (\S+) in a browser/.exec(line)?.[1];
+        if (opened === undefined) return;
+        visited = (async () => {
+          html = await (await fetch(opened)).text();
+          before = github.hook;
+          await fetch(decoded(/action="([^"]+)"/.exec(html)?.[1] ?? ""));
+        })();
+      },
     );
+    await visited;
     expect(finished.code).toBe(0);
+    expect(confirmedOrigin(html)).toBe("https://marfa.example.com");
+    expect(html).not.toContain("prefix");
+    expect(before).toBeUndefined();
+    expect(finished.output).toContain(
+      "GitHub is to deliver to https://marfa.example.com,",
+    );
+    expect(finished.output).not.toMatch(/prefix|user:word/);
     const secret =
       /^printf '%s' (\S+) \| marfa plugins secret github github_webhook_secret\n$/.exec(
         finished.printed,
       )?.[1];
     expect(secret).toMatch(/^[0-9a-f]{64}$/);
     expect(String(github.hook?.["url"])).toMatch(
-      /^https:\/\/marfa\.example\/inbound\/in_/,
+      /^https:\/\/user:word@marfa\.example\.com\/prefix\/inbound\/in_/,
     );
     expect(github.hook?.["content_type"]).toBe("json");
     expect(github.hook?.["secret"]).toBe(secret);
     expect(finished.output).not.toContain(secret);
   });
+
+  it("moves no webhook while the person has not confirmed", async () => {
+    const stopped = new AbortController();
+    const finished = await setup(
+      {
+        github_app_id: "424242",
+        github_private_key: github.appPem,
+        github_public_url: "https://marfa.example",
+      },
+      (line) => {
+        if (line.includes("in a browser")) stopped.abort();
+      },
+      stopped.signal,
+    );
+    expect(finished.code).toBe(1);
+    expect(finished.printed).toBe("");
+    expect(github.hook).toBeUndefined();
+    expect(marfa.endpoints.at(-1)?.retired_at).not.toBeNull();
+  });
+
+  it.each(["marfa.example", "blob:https://marfa.example/x"])(
+    "refuses %s as github_public_url, naming the setting",
+    async (address) => {
+      const finished = await setup(
+        { github_public_url: address },
+        () => undefined,
+      );
+      expect(finished.code).toBe(1);
+      expect(finished.output).toContain(
+        "github_public_url must be an http or https address",
+      );
+      expect(finished.output).not.toContain("in a browser");
+    },
+  );
 
   it("with a personal token set, requires no setup and exits cleanly", async () => {
     const finished = await setup(

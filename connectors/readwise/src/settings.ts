@@ -1,5 +1,7 @@
 import type { SettingsDeclaration } from "@withmarfa/connector";
 
+export const apiOrigin = "https://readwise.io";
+
 // Defaults are what the code falls back to where a setting is unset. The Reader API address also refreshes a row Reader managed before the setting was turned off.
 export const settings = [
   {
@@ -19,7 +21,7 @@ export const settings = [
     name: "readwise_api_url",
     label: "Readwise API address",
     kind: "text",
-    default: "https://readwise.io/api/v2/",
+    default: `${apiOrigin}/api/v2/`,
   },
   {
     name: "readwise_content_max_bytes",
@@ -37,7 +39,7 @@ export const settings = [
     name: "readwise_reader_api_url",
     label: "Reader API address",
     kind: "text",
-    default: "https://readwise.io/api/v3/",
+    default: `${apiOrigin}/api/v3/`,
   },
   {
     name: "readwise_reader_include_feed",
@@ -68,7 +70,7 @@ export const settings = [
     name: "readwise_books_api_url",
     label: "Books API address",
     kind: "text",
-    default: "https://readwise.io/books/api/v1/",
+    default: `${apiOrigin}/books/api/v1/`,
   },
   {
     name: "readwise_returned_highlights",

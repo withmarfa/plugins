@@ -43,6 +43,7 @@ export default defineConfig({
     // and outlast the 5 s default on a loaded CI runner; a test that truly
     // hangs still fails.
     testTimeout: 30_000,
+    env: { MARFA_CONNECTOR_STAND_INS: "1" },
     // A failing test runs once more in CI, and RetriedTests reports each one
     // that then passed. Locally a failure stays a failure.
     retry: process.env["CI"] === undefined ? 0 : 1,

@@ -385,23 +385,24 @@ interface Workflow {
 }
 
 describe("which unit tests a change runs", () => {
-  const tree = "scripts/test/tree.test.ts";
+  const always =
+    "scripts/test/provider-address.test.ts scripts/test/tree.test.ts";
 
   it.each<[string, string[], string]>([
     [
       "one connector's source",
       ["connectors/github/src/main.ts"],
-      `connectors/github/ ${tree}`,
+      `connectors/github/ ${always}`,
     ],
     [
       "one connector's tests",
       ["connectors/github/test/read.test.ts"],
-      `connectors/github/ ${tree}`,
+      `connectors/github/ ${always}`,
     ],
     [
       "two connectors",
       ["connectors/todoist/src/main.ts", "connectors/github/src/main.ts"],
-      `connectors/github/ connectors/todoist/ ${tree}`,
+      `connectors/github/ connectors/todoist/ ${always}`,
     ],
     ["the kit", ["kit/src/main.ts"], "all"],
     [
@@ -422,7 +423,7 @@ describe("which unit tests a change runs", () => {
     [
       "a connector and the proof, which the tests do not read",
       ["connectors/rss/src/main.ts", "scripts/proof/rss.ts"],
-      `connectors/rss/ ${tree}`,
+      `connectors/rss/ ${always}`,
     ],
     [
       "a connector and a stub the tests import",
@@ -432,7 +433,7 @@ describe("which unit tests a change runs", () => {
     [
       "a connector beside documentation",
       ["connectors/rss/src/main.ts", "README.md"],
-      `connectors/rss/ ${tree}`,
+      `connectors/rss/ ${always}`,
     ],
   ])("%s", (_, paths, scope) => {
     expect(classify(paths).scope).toBe(scope);

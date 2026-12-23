@@ -7,6 +7,7 @@ import {
   type ProviderAddress,
 } from "@withmarfa/connector/fetch";
 import type { Pacer } from "@withmarfa/connector/pacer";
+import { apiOrigin } from "./settings.js";
 
 // Raindrop's own collection ids: 0 all but Trash, -1 Unsorted, -99 Trash.
 export const everything = 0;
@@ -102,7 +103,7 @@ export interface WriteOptions {
 }
 
 export function endpoint(value: string): ProviderAddress {
-  const address = providerAddress(value, "raindrop_api_url");
+  const address = providerAddress(value, "raindrop_api_url", apiOrigin);
   if (!address.url.pathname.endsWith("/")) address.url.pathname += "/";
   return address;
 }
