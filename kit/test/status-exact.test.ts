@@ -1383,6 +1383,146 @@ describe("a one-way status", () => {
   });
 });
 
+describe("a status set again", () => {
+  const start = async (word: string, there = identityTarget) => {
+    use(identityOwn, there);
+    mapFields(plain);
+    const given = held(identityOwn, [entry(word)]);
+    expect(await harness.twoWay(given)).toBe(0);
+    given.entries = [];
+    return { given, id: harness.server.row("a:1").id };
+  };
+
+  it.each(["refused", "unreachable", "declined", "left"])(
+    "is sent after the first try was %s and undone",
+    async (how) => {
+      const { given, id } = await start("open");
+      harness.server.edit(id, { status: "doing" });
+      if (how === "refused") given.refused = new Map([[id, "not now"]]);
+      else if (how === "unreachable") given.unreachable = new Set([id]);
+      else {
+        given.declined = new Set([id]);
+        given.leave = how === "left";
+      }
+      await quiet(given);
+      expect(sent(given)).toEqual([["status"]]);
+      given.refused = given.unreachable = given.declined = undefined;
+      if (how !== "declined") harness.server.edit(id, { status: "open" });
+      expect(harness.server.byId(id).properties["status"]).toBe("open");
+      expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+      expect(sent(given)).toEqual([]);
+
+      harness.server.edit(id, { status: "doing" });
+      expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+      expect(sent(given)).toEqual([["status"]]);
+    },
+  );
+
+  it("is sent after a refused try gave way to a word the vendor lacks", async () => {
+    const { given, id } = await start("done", mixedTarget);
+    harness.server.edit(id, { status: "open" });
+    given.refused = new Map([[id, "not now"]]);
+    await quiet(given);
+    given.refused = undefined;
+    harness.server.edit(id, { status: "later" });
+    expect(await quiet(given)).toBe(0);
+    expect(sent(given)).toEqual([]);
+
+    harness.server.edit(id, { status: "open" });
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(sent(given)).toEqual([["status"]]);
+  });
+});
+
+describe("the vendor's word after a send it answered with nothing", () => {
+  const listed = [
+    ["open", "not_started"],
+    ["done", "completed"],
+    ["dropped", "canceled"],
+  ] as const;
+  const own = statusType("test.entry", "Entry", listed);
+  const readsBack: Partial<Vendor> = { readBack: { dropped: "done" } };
+  const isFiner: Partial<Vendor> = {
+    finer: (row, read) =>
+      row["status"] === "dropped" && read["status"] === "done"
+        ? ["status"]
+        : [],
+  };
+  const sentAs = async (word: string, options: Partial<Vendor> = {}) => {
+    use(
+      own,
+      statusType(
+        target,
+        "Task",
+        [...listed, ["soon", "not_started"]],
+        {},
+        false,
+      ),
+    );
+    mapFields(plain);
+    const given = { ...held(own, [entry("open")]), ...options };
+    expect(await harness.twoWay(given)).toBe(0);
+    given.entries = [];
+    const { id } = harness.server.row("a:1");
+    harness.server.edit(id, { status: word });
+    expect(await quiet(given)).toBe(0);
+    expect(sent(given)).toEqual([["status"]]);
+    return { given, id };
+  };
+
+  it("is the word sent, so its change back lands", async () => {
+    const { given, id } = await sentAs("done");
+    given.entries = [entry("open")];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(sent(given)).toEqual([]);
+    expect(harness.server.byId(id).properties["status"]).toBe("open");
+  });
+
+  it.each([
+    ["as it was sent", "done", {}],
+    ["as `readBack` names", "dropped", readsBack],
+    ["as `finer` names", "dropped", isFiner],
+  ])(
+    "is no change when read back %s, so an edit made since stays",
+    async (_how, word, options) => {
+      const { given, id } = await sentAs(word, options);
+      harness.server.edit(id, { status: "soon" });
+      given.entries = [entry("done")];
+      expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+      expect(harness.server.byId(id).properties["status"]).toBe("soon");
+    },
+  );
+
+  it("replaces an edit that lost to it", async () => {
+    const { given, id } = await sentAs("dropped", isFiner);
+    harness.server.edit(id, { status: "open" });
+    given.entries = [
+      { ...entry("done"), changed_at: "2099-01-01T00:00:00.000Z" },
+    ];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.lastRun().summary).toMatch(/conflicts 1/);
+    expect(sent(given)).toEqual([]);
+    expect(harness.server.byId(id).properties["status"]).toBe("done");
+  });
+
+  it("is the word a remake sent", async () => {
+    const { given, id } = await sentAs("dropped", readsBack);
+    harness.server.trash(id);
+    expect(await quiet(given)).toBe(0);
+    harness.server.restore(id);
+    harness.server.edit(id, { status: "open" });
+    given.gone = new Map([[id, "v1-again"]]);
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(given.remakes?.at(-1)?.change.changed.has("status")).toBe(true);
+    const read = entry("done");
+    given.entries = [
+      { ...read, properties: { ...read.properties, vendor_id: "v1-again" } },
+    ];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.byId(id).properties["status"]).toBe("done");
+  });
+});
+
 describe("status observations across writes and mapping changes", () => {
   it("an owner withdrawing status during replay journal persistence prevents the stale send", async () => {
     use(identityOwn, identityTarget);

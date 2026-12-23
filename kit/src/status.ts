@@ -105,6 +105,19 @@ function keeping(
   return paired === undefined ? agreement : { ...agreement, paired };
 }
 
+// A send the vendor took and answered with no status left it at the word sent.
+export function lastVendorWord(
+  paired: PairedStatus,
+): string | null | undefined {
+  return paired.sent !== undefined ? paired.sent : paired.vendor;
+}
+
+function atWord(paired: PairedStatus, row: string | null): PairedStatus {
+  const next = { ...paired, row, choice: row };
+  if (row === paired.base) Reflect.deleteProperty(next, "choice");
+  return next;
+}
+
 // The view keeps the lossy reading so marks stay still; `@status` keeps the
 // literal a later replace must write back.
 export function settleInbound(input: {
@@ -120,6 +133,8 @@ export function settleInbound(input: {
   readonly adopted?: boolean;
   // The merge kept the row's finer literal over the vendor's word.
   readonly finer?: boolean;
+  // The vendor reads its last word back as the entry's.
+  readonly coarser?: boolean;
   // The word is the one the trash gave, so `paired` keeps the word from before
   // it, which the restore's answer is compared with.
   readonly fromTrash?: boolean;
@@ -171,7 +186,9 @@ export function settleInbound(input: {
   const localEdit = previous !== undefined && physical !== previous.base;
   const repeat =
     previous !== undefined &&
-    (previous.vendor === vendorWord || input.fromTrash === true);
+    (lastVendorWord(previous) === vendorWord ||
+      input.coarser === true ||
+      input.fromTrash === true);
   // The vendor's word moved while an edit, since undone, waited.
   const undone = !localEdit && input.agreement?.moved?.[field] !== undefined;
   const keepEdit =
@@ -190,7 +207,9 @@ export function settleInbound(input: {
       ? !keepFirst
       : undone
         ? input.merged.taken.includes(field)
-        : input.merged.putBack.includes(field) || (!repeat && !keepEdit));
+        : input.merged.putBack.includes(field) ||
+          (exact && input.merged.lost.includes(field)) ||
+          (!repeat && !keepEdit));
 
   const literal = take ? landing : physical;
   const baseline = take
@@ -205,19 +224,14 @@ export function settleInbound(input: {
         : physical;
   const choice = literal === baseline ? undefined : literal;
   const next = pairedOf(
-    input.fromTrash === true && !take ? previous?.vendor : vendorWord,
+    input.fromTrash === true && !take
+      ? previous && lastVendorWord(previous)
+      : vendorWord,
     literal,
     physicalType,
     baseline,
     choice,
   );
-  if (
-    !take &&
-    repeat &&
-    previous.sent !== undefined &&
-    previous.sent !== vendorWord
-  )
-    next.sent = previous.sent;
   const quiet = choice === undefined || !exact || input.preserveLocal === true;
   properties[statusLiteralKey] = literal;
   const view =
@@ -295,21 +309,38 @@ export function statusAsRead(
   const said = new Map(
     Object.entries(readBack).map(([word, one]) => [mark(word), mark(one)]),
   );
-  const { moved, paired, vendor } = agreement;
+  const { moved, vendor } = agreement;
   const asSaid = (side: Record<string, string>): Record<string, string> => {
     const one = said.get(at(side, field));
     return one === undefined ? side : { ...side, [field]: one };
   };
-  const word = paired?.vendor;
   return {
     ...agreement,
     vendor: asSaid(vendor),
     ...(moved !== undefined && { moved: asSaid(moved) }),
-    ...(paired !== undefined &&
-      typeof word === "string" &&
-      Object.hasOwn(readBack, word) && {
-        paired: { ...paired, vendor: readBack[word] ?? word },
-      }),
+  };
+}
+
+// `narrowStatus` puts an edit in `paired.row` before it is sent. One undone or
+// put back unsent must leave it, or `statusAsSeen` takes the same edit made
+// again for no change.
+export function statusUnsent(
+  map: StatusMap | undefined,
+  before: Agreement,
+  after: Agreement,
+  properties: Readonly<Record<string, unknown>>,
+): Agreement {
+  const field = map?.statusField();
+  if (
+    field === undefined ||
+    after.paired === undefined ||
+    before.waiting?.[field] === undefined ||
+    after.waiting?.[field] !== undefined
+  )
+    return after;
+  return {
+    ...after,
+    paired: atWord(after.paired, literalOf(properties, field)),
   };
 }
 
@@ -331,14 +362,11 @@ export function narrowStatus(input: {
   const literal = literalOf(input.properties, field);
   let agreement = input.agreement;
   let paired = agreement.paired;
-  if (paired?.base === literal) {
-    if (paired.choice !== undefined) {
-      paired = { ...paired, row: literal };
-      delete paired.choice;
-      agreement = { ...agreement, paired };
-    }
-  } else if (paired !== undefined && literal !== paired.choice) {
-    paired = { ...paired, row: literal, choice: literal };
+  if (
+    paired !== undefined &&
+    paired.choice !== (literal === paired.base ? undefined : literal)
+  ) {
+    paired = atWord(paired, literal);
     agreement = { ...agreement, paired };
   }
   // A title-only edit never asks whether the vocabulary is exact.

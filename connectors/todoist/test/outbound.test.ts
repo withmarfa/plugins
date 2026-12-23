@@ -1313,6 +1313,18 @@ describe("a row Todoist knows", () => {
     expect(todoist.tasks.get("a")?.checked).toBe(false);
   });
 
+  it("reopens the ticket that completed it, where it's reopened in Todoist before the next read", async () => {
+    marfa.mapOntoTickets("task");
+    const { id } = await synced("a");
+    marfa.edit(id, { status: "completed" });
+    await landed();
+    expect(todoist.tasks.get("a")?.checked).toBe(true);
+    todoist.reopen("a");
+    await landed();
+    expect(marfa.byId(id).properties["status"]).toBe("not_started");
+    expect(todoist.tasks.get("a")?.checked).toBe(false);
+  });
+
   it("keeps in_progress and canceled while the task is open, after the connector's state is cleared", async () => {
     const doing = await synced("a");
     const dropped = await synced("b");

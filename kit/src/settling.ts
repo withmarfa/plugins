@@ -20,7 +20,7 @@ import {
   watchedFields,
   type Spec,
 } from "./rows.js";
-import { literalOf } from "./status.js";
+import { lastVendorWord, literalOf } from "./status.js";
 import type { CarriedKind } from "./store.js";
 import { apartTags, carriedTags, favoriteTag, fitTags } from "./tags.js";
 
@@ -101,7 +101,8 @@ export function settleRow(
   }
   const status = kind.fieldMap?.statusField() ?? kind.statusField;
   if (agreement.paired !== undefined && status !== undefined) {
-    const { vendor, type } = agreement.paired;
+    const { type } = agreement.paired;
+    const vendor = lastVendorWord(agreement.paired);
     const word = literalOf(item.properties, status);
     next.paired = {
       ...(vendor !== undefined && { vendor }),

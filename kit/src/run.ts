@@ -122,6 +122,8 @@ import {
   narrowStatus,
   statusAsSeen,
   statusBeforeMove,
+  statusUnsent,
+  lastVendorWord,
   rememberMove,
   statusLiteralKey,
   literalOf,
@@ -670,7 +672,13 @@ export function observe(
     Reflect.deleteProperty(next, "made");
     if (next.tags?.due !== true) Reflect.deleteProperty(next, "copying");
   }
-  return { next, own };
+  return {
+    next:
+      latest === undefined
+        ? next
+        : statusUnsent(kind.fieldMap, agreement, next, latest.properties),
+    own,
+  };
 }
 
 function sumOf(counts: readonly Counts[]): Counts {
@@ -1354,8 +1362,7 @@ function returning(
       // Projected marks and former own versions cannot identify a collapsed
       // word.
       const paired = agreement.paired;
-      const original =
-        paired?.sent !== undefined ? paired.sent : paired?.vendor;
+      const original = paired && lastVendorWord(paired);
       if (paired?.choice !== undefined) edited.add(field);
       let word: string | null | undefined;
       if (
@@ -1911,14 +1918,15 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                 trace.base,
               );
             if (trace.origin === "connector") {
+              const vendor =
+                stored?.paired?.base === trace.base
+                  ? lastVendorWord(stored.paired)
+                  : undefined;
               current = {
                 type: row.type,
                 row: live,
                 base: trace.base,
-                ...(stored?.paired?.base === trace.base &&
-                  stored.paired.vendor !== undefined && {
-                    vendor: stored.paired.vendor,
-                  }),
+                ...(vendor !== undefined && { vendor }),
               };
             } else if (
               trace.edited &&
@@ -5498,7 +5506,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (change.kind === "created" && !carriable(waiting))
         waiting[createKey] ??= item.updated_at;
     }
-    const next: Agreement = {
+    let next: Agreement = {
       ...withoutWaiting(agreement),
       state: agreedState(item.state),
     };
@@ -5506,6 +5514,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     Reflect.deleteProperty(next, "declined");
     Reflect.deleteProperty(next, "delivered");
     if (Object.keys(waiting).length > 0) next.waiting = waiting;
+    next = statusUnsent(
+      kind.fieldMap,
+      agreement,
+      next,
+      (rows.known(item.id) ?? item).properties,
+    );
     const marked = unagreed
       ? withRefusal(
           next,
@@ -8160,7 +8174,12 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (status !== undefined && paired !== undefined) {
           if (change.changed.has(status)) {
             const literal = literalOf(change.item.properties, status);
-            paired = { ...paired, row: literal, base: literal };
+            paired = {
+              ...paired,
+              row: literal,
+              base: literal,
+              ...(change.statusAsAgreed !== true && { sent: literal }),
+            };
             Reflect.deleteProperty(paired, "choice");
           } else {
             const prior = agreement.vendor[status];

@@ -19,6 +19,7 @@ import {
 import { namedField, stampStatus, type FieldMap } from "./mapping.js";
 import {
   literalOf,
+  lastVendorWord,
   settleInbound,
   statusAsRead,
   statusAsSeen,
@@ -286,7 +287,7 @@ function adoptOf(kind: Spec, adopt: true | readonly string[]): Adopt {
 
 function finerOf(
   kind: Spec,
-  item: Item | undefined,
+  item: Pick<Item, "properties"> | undefined,
   entry: Entry | undefined,
 ): ReadonlySet<string> | undefined {
   if (item === undefined || entry === undefined) return undefined;
@@ -304,7 +305,11 @@ function finerOf(
 
 // The status field, where the entry says what the vendor reads back for the
 // row's own word.
-function readBackIn(kind: Spec, item: Item, entry: Entry): string | undefined {
+function readBackIn(
+  kind: Spec,
+  item: Pick<Item, "properties">,
+  entry: Entry,
+): string | undefined {
   const field = kind.fieldMap?.statusField() ?? kind.statusField;
   if (field === undefined || kind.readBack === undefined) return undefined;
   const word = held(item.properties, field);
@@ -1354,6 +1359,7 @@ export class Rows {
       };
     }
     const field = map.statusField();
+    const last = agreement?.paired && lastVendorWord(agreement.paired);
     const settled = settleInbound({
       map,
       entry,
@@ -1371,6 +1377,14 @@ export class Rows {
         kind.adopt instanceof Set &&
         kind.adopt.has(field),
       finer: field !== undefined && merged.finerKept.includes(field),
+      coarser:
+        field !== undefined &&
+        last !== undefined &&
+        finerOf(
+          this.kind,
+          { properties: { ...rowProperties, [field]: last } },
+          entry,
+        )?.has(field) === true,
       fromTrash:
         field !== undefined &&
         agreement?.state === "trashed" &&
@@ -2597,8 +2611,10 @@ export class Rows {
           if (
             paired !== undefined &&
             (original === null || typeof original === "string")
-          )
+          ) {
             paired = { ...paired, vendor: original };
+            Reflect.deleteProperty(paired, "sent");
+          }
         } else {
           const settled = this.merged(shaped.entry, row, previous, [status]);
           paired = settled.agreement.paired;
