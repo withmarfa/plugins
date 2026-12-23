@@ -99,19 +99,19 @@ Run `marfa plugins settings readwise --set readwise_books=true`. The default is 
 
 ### What goes back
 
-| In Marfa                                                  | In Readwise                                                                              |
-| --------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| You change the shelf, dates, rating or review             | Changed                                                                                  |
-| You change `manual_total_pages` or `manual_total_seconds` | Changed. Readwise can't clear them                                                       |
-| You edit the private note (`notes`)                       | Stays in Marfa. From then on, `readwise_note` holds Readwise's note where the two differ |
-| You put a book in the bin, or delete it for good          | Moved to the deleted shelf                                                               |
-| You restore a book from the bin                           | Put back on its shelf, with its rating, dates and lists                                  |
-| You make a book                                           | Added, or connected to the one already there                                             |
-| You make, rename or describe a list                       | The same                                                                                 |
-| You connect a book to a list, or remove it                | Put on the list, or taken off it                                                         |
-| You put a list in the bin, or delete it for good          | Deleted for good. Its books stay                                                         |
-| You restore a list from the bin                           | Made again as a new list, with the books connected to it in Marfa                        |
-| You archive a book or a list                              | Nothing is sent                                                                          |
+| In Marfa                                                  | In Readwise                                                                                                                    |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| You change the shelf, dates, rating or review             | Changed                                                                                                                        |
+| You change `manual_total_pages` or `manual_total_seconds` | Changed. Readwise can't clear them                                                                                             |
+| You edit the private note (`notes`)                       | Stays in Marfa. From then on, `readwise_note` holds Readwise's note where the two differ                                       |
+| You put a book in the bin, or delete it for good          | Moved to the deleted shelf                                                                                                     |
+| You restore a book from the bin                           | Put back on its shelf, with its rating, dates and lists. If its shelf isn't known, it goes to `want_to_read`, with a condition |
+| You make a book                                           | Added, or connected to the one already there                                                                                   |
+| You make, rename or describe a list                       | The same                                                                                                                       |
+| You connect a book to a list, or remove it                | Put on the list, or taken off it                                                                                               |
+| You put a list in the bin, or delete it for good          | Deleted for good. Its books stay                                                                                               |
+| You restore a list from the bin                           | Made again as a new list, with the books connected to it in Marfa                                                              |
+| You archive a book or a list                              | Nothing is sent                                                                                                                |
 
 To make a book, add a `readwise.book` with an `isbn`, an `asin`, or a `title` and an `author`. To make a list, add a `readwise.list` with a `title`. Leave `account` empty, and the connector fills in its own. If Readwise has several books like the one you make, the book stays in Marfa, with a condition that asks for the `isbn` or the `asin`.
 
@@ -144,7 +144,7 @@ A shelf and a rating each have two fields in Marfa: an exact one that's the same
 - **Refused fields.** If Readwise refuses one field of a change, the connector sends the rest, and a condition says which field and why. A book can't be finished before it was started. Readwise takes `interested` and `paused` only if you turned that shelf on in its app, and never takes `unsorted`.
 - **Lengths.** A review takes up to 10,000 characters, a list's title 60, and its description 300.
 - **Books that disappear.** Merging two books, or disconnecting Kindle, Audible or Goodreads, removes books from Readwise without a record. The connector archives a book or list only when it's still missing six hours or more after the first read without it, and an empty answer archives nothing. `readwise_confirm_archives` and `readwise_confirm_deletes` hold large batches as they do for highlights.
-- **A book in the bin.** If you put a book in the bin while its changes weren't being sent, it stays on its shelf in Readwise. It comes back to Marfa only when you move it to another shelf there, whatever else changes.
+- **A book in the bin.** If you put a book in the bin while its changes weren't being sent, it stays on its shelf in Readwise. It comes back to Marfa only when you move it to another shelf there, whatever else changes. A book that you moved to another shelf in Readwise before you restored it stays on that shelf.
 - **A list in the bin.** While a list is in Marfa's bin, a change in Readwise to which lists its books are on doesn't come in. It does once you restore the list or delete it for good. Everything else about those books still comes in.
 - **Lists mapped onto a type that isn't a collection.** Marfa then doesn't keep which books are on a list. A list you restore is made again without its books, a book you restore goes back on its shelf and on none of its lists, and a condition says so each time.
 - **Large libraries.** A library of more than 1,000 books is read at most once an hour. If the first read of several thousand books meets Marfa's own request limit, the run stops with an error and the next one goes on from there.
