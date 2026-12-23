@@ -337,6 +337,7 @@ export interface RunContext<E extends SettingsDeclaration> {
    * for a missing target. A target in the bin still answers. `rows: "all"`
    * answers every active connected row, whoever wrote it and whether or not this
    * process holds an agreement for it.
+   *
    * `waiting` lists refused entries that name the target, even if it is missing.
    *
    * `state: "any"` adds archived and trashed rows.
