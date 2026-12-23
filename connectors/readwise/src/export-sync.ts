@@ -413,7 +413,11 @@ async function readNamed(
         : [];
       if (kind.startsWith("reader-") && !readerListing)
         try {
-          await reading.shared.retry(scope, type, { links: [key] });
+          if (!(await reading.shared.retry(scope, type, { links: [key] })))
+            waits(
+              key,
+              "The type this highlight is on lacks readwise_text or readwise_color",
+            );
         } catch (error) {
           if (
             error instanceof ReadwiseThrottleError ||

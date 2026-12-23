@@ -440,7 +440,7 @@ export async function sync(
         if (
           document.category !== "highlight" &&
           initial !== undefined &&
-          initial["reader_managed"] !== true &&
+          !isReaderManaged(resolved.type, initial) &&
           readerMutableSourceFields.some(
             (field) =>
               JSON.stringify(initial[field] ?? null) !==
@@ -541,7 +541,7 @@ export async function sync(
             const previous =
               resolved.previousProperties[file.field] ??
               (file.field === "readwise_text" &&
-              resolved.previousProperties["reader_managed"] !== true
+              !isReaderManaged(resolved.type, resolved.previousProperties)
                 ? resolved.previousProperties["text"]
                 : undefined);
             if (previous !== undefined) values[file.field] = previous;

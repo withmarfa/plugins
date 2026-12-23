@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { start } from "./installed.js";
 import type { ChangedContext } from "../src/define.js";
+import { Refused } from "../src/rows.js";
 import { createClient } from "@withmarfa/client";
 import { accessTokenRefused } from "../src/access-token.js";
 import { Early } from "../src/early.js";
@@ -8,6 +9,7 @@ import { Logger } from "../src/log.js";
 import { Marfa } from "../src/marfa.js";
 import {
   Harness,
+  linkedType,
   ManualClock,
   secretToken,
   testConnector,
@@ -766,4 +768,148 @@ describe("the limit on an answer", () => {
       "could not say whether its vendor changed",
     );
   });
+});
+
+describe("the fields a change names, where the vendor holds a value Marfa never took", () => {
+  const bare = {
+    source_id: "a:1",
+    properties: { title: "One", vendor_id: "v1" },
+  };
+  const theirs = {
+    ...bare,
+    properties: { ...bare.properties, note: "by the vendor" },
+  };
+  const named = (held: Vendor): string[][] =>
+    held.changes.map(({ changed }) => [...changed].sort());
+  const id = (): string => harness.server.row("a:1").id;
+
+  // Both sides fill a note neither held, and the vendor can't be reached.
+  async function conflicted(): Promise<Vendor> {
+    const held = vendor([bare]);
+    await harness.twoWay(held);
+    harness.server.edit(id(), { note: "by a person" });
+    held.entries = [theirs];
+    held.unreachable = new Set([id()]);
+    expect(await harness.twoWay(held)).toBe(0);
+    held.unreachable = undefined;
+    held.changes.length = 0;
+    return held;
+  }
+
+  const note = (): unknown =>
+    harness.server.row("a:1").properties["note"] ?? null;
+
+  it("leave out one a person cleared after a conflict, whose value lands when the vendor sends the item again", async () => {
+    const held = await conflicted();
+    harness.server.edit(id(), { note: null });
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(named(held)).toEqual([]);
+    expect(note()).toBe("by the vendor");
+    harness.server.edit(id(), { note: null });
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(named(held)).toEqual([["note"]]);
+  });
+
+  it("leave out one emptied to withdraw an edit the vendor refused", async () => {
+    const held = vendor([bare]);
+    await harness.twoWay(held);
+    harness.server.edit(id(), { note: "by a person" });
+    held.refused = new Map([[id(), "not that note"]]);
+    expect(await harness.twoWay(held)).toBe(0);
+    held.entries = [theirs];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(note()).toBe("by a person");
+    held.refused = undefined;
+    held.changes.length = 0;
+    harness.server.edit(id(), { note: null });
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(named(held)).toEqual([]);
+    expect(note()).toBe("by the vendor");
+  });
+
+  it("hold one a person cleared after a create that stopped once it was linked, and none the person never set", async () => {
+    const held = vendor([]);
+    held.finer = () => ["link"];
+    await harness.twoWay(held);
+    const row = harness.server.insert(
+      undefined,
+      { title: "One", note: "by a person" },
+      linkedType.id,
+      "person",
+    );
+    held.vendorIdFor = () => "v1";
+    held.failAfterLink = { id: row.id, error: new Refused("not that note") };
+    expect(await harness.twoWay(held)).toBe(0);
+    held.failAfterLink = undefined;
+    held.refused = new Map([[row.id, "not that note"]]);
+    held.entries = [
+      {
+        ...theirs,
+        properties: { ...theirs.properties, link: "https://a.test" },
+      },
+    ];
+    expect(await harness.twoWay(held)).toBe(0);
+    held.refused = undefined;
+    held.changes.length = 0;
+    harness.server.edit(row.id, { note: null });
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(named(held)).toEqual([["note"]]);
+  });
+
+  it("leave out one cleared before the kind was settled as it stood", async () => {
+    const held = await conflicted();
+    harness.server.edit(id(), { note: null });
+    held.carriesFrom = "second";
+    held.entries = [];
+    expect(await harness.twoWay(held)).toBe(0);
+    harness.server.edit(id(), { title: "Two" });
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(named(held)).toEqual([["title"]]);
+  });
+
+  it.each([
+    ["left out", {}],
+    ["fixed", { summary: { fixed: "always" } }],
+    ["filled from a template", { summary: { template: "{{ title }}!" } }],
+  ])(
+    "leave out one the mapping has since %s, and one it carries again",
+    async (_how, filled) => {
+      const map = (version: number, fields: object): void => {
+        harness.server.mapping.version = version;
+        harness.server.mapping.kinds["entry"] = {
+          enabled: true,
+          target_type: "common.item",
+          tier: "feed",
+          fields: { title: { from: "title" }, ...fields },
+        };
+      };
+      harness.server.installType({
+        id: "common.item",
+        label: "Item",
+        fields: {
+          title: { type: "string" },
+          summary: { type: "string" },
+          remark: { type: "string" },
+        },
+        display_hints: { title_field: "title" },
+      });
+      map(1, { summary: { from: "note" } });
+      const held = vendor([bare]);
+      await harness.twoWay(held);
+      harness.server.edit(id(), { summary: "by a person" });
+      held.entries = [theirs];
+      held.unreachable = new Set([id()]);
+      expect(await harness.twoWay(held)).toBe(0);
+      held.unreachable = undefined;
+      held.changes.length = 0;
+
+      map(2, filled);
+      harness.server.edit(id(), { title: "Two" });
+      expect(await harness.twoWay(held)).toBe(0);
+      map(3, { remark: { from: "note" } });
+      harness.server.edit(id(), { title: "Three" });
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(named(held)).toEqual([["title"], ["title"]]);
+    },
+  );
 });

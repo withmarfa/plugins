@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { ConnectionDefinition, Entry } from "../src/define.js";
+import {
+  defineConnector,
+  type ConnectionDefinition,
+  type Entry,
+  type RunContext,
+} from "../src/define.js";
 import { start } from "./installed.js";
 import {
   Harness,
   linkedType,
   noteType,
   testConnector,
+  testFields,
   testType,
   vendor,
   type Vendor,
@@ -107,6 +113,32 @@ describe("a kind mapped onto another type", () => {
     // keeps what it wrote before the mapping until a rewrite moves it.
     for (const request of harness.server.requestsTo("GET", "/events"))
       expect(request.query.get("type")).toBe(`${target},${linkedType.id}`);
+  });
+
+  it("is found by its link right after it is made, in a run that looked before", async () => {
+    mapTo(target);
+    const found: unknown[] = [];
+    const look = async (context: Pick<RunContext<[]>, "inspect">) => {
+      const { items } = await context.inspect(linkedType.id, { links: ["v1"] });
+      found.push(items[0]?.properties["title"]);
+    };
+    const connector = defineConnector({
+      name: "test",
+      description: "A look by link before and after a create.",
+      source: "test",
+      types: [{ name: "entry", type: linkedType, fields: testFields }],
+      settings: [],
+      async run(context) {
+        await look(context);
+        await context.upsert(linkedType.id, [one]);
+        await look(context);
+      },
+    });
+    expect(
+      await start(connector, harness.runtime(["--once"])),
+      harness.lines.join("\n"),
+    ).toBe(0);
+    expect(found).toEqual([undefined, "One"]);
   });
 
   it("keeps writing a row it wrote before the mapping where it is, and makes no twin of it on the target", async () => {

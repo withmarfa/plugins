@@ -4,16 +4,17 @@ import {
   type Change,
   type DeletingFrom,
   type Entry,
+  type Item,
   type JsonValue,
   type OutboundIntent,
   type WatchContext,
 } from "@withmarfa/connector";
 import {
   RateLimited,
-  isReaderManaged,
   mapReaderSource,
   properties,
   readerIdentity,
+  readerIdOf,
   readingStatus,
   type ReaderDocument,
   type ReaderPage,
@@ -171,7 +172,7 @@ function plan(value: unknown, config: ReaderConfig, change: Change): Plan {
   } else if (
     !["update", "delete"].includes(result.kind) ||
     !id(result.id) ||
-    result.id !== change.item.properties["reader_id"] ||
+    result.id !== readerIdOf(change.item.type, change.item.properties) ||
     (result.kind === "delete") !== (change.kind === "purged")
   )
     throw new Refused("Reader intent no longer matches its captured change");
@@ -273,6 +274,12 @@ export async function completeInventory(
     "Reader inventory exceeds the complete traversal limit",
   );
 }
+// A link alone can be typed onto any row, so it is no proof that the connector read the document.
+function deletable(item: Item, account: string): string | undefined {
+  const id = readerIdOf(item.type, item.properties, account);
+  const made = item.source === "readwise" && item.source_id != null;
+  return made || item.properties["reader_id"] === id ? id : undefined;
+}
 // Reader deletes a document's highlights with it, so each purge counts what the complete listing shows under it.
 export async function documentDeletes(
   changes: readonly Change[],
@@ -288,9 +295,10 @@ export async function documentDeletes(
   const purges = new Set<string>();
   let from: DeletingFrom | undefined;
   if (config.reader && !config.inboundOnly && config.propagatePurge) {
-    for (const { item } of changes)
-      if (isReaderManaged(item.type, item.properties, config.account))
-        purges.add(String(item.properties["reader_id"]));
+    for (const { item } of changes) {
+      const id = deletable(item, config.account);
+      if (id !== undefined) purges.add(id);
+    }
     if (purges.size > 0) {
       const rows = await completeInventory(client, context);
       from = {
@@ -421,12 +429,16 @@ function leftToSend(
   }
   return { send, overtaken };
 }
-function fractionFor(change: Change, held: number): number | undefined {
+function fractionFor(
+  change: Change,
+  before?: ReaderDocument,
+): number | undefined {
+  const held = before?.reading_progress ?? 0;
   const { properties: row } = change.item;
   if (
     !change.changed.has("progress") ||
     change.changed.has("reader_reading_progress") ||
-    row["category"] === "pdf"
+    (before?.category ?? row["category"]) === "pdf"
   )
     return undefined;
   if (row["progress"] === "finished" && readingStatus(held) !== "finished")
@@ -570,6 +582,7 @@ async function performChange(
   if (change.kind === "trashed") return;
   const create = change.kind === "created";
   const props = change.item.properties;
+  const managed = readerIdOf(change.item.type, props, config.account);
   // Reader's archive is Marfa's archived state; a restore from the bin is not an archive move.
   if (change.kind === "restored" && change.was !== "archived") return;
   if (
@@ -577,12 +590,17 @@ async function performChange(
       ? props["reader_create"] !== true ||
         props["reader_id"] != null ||
         props["canonical_key"] != null
-      : !isReaderManaged(change.item.type, props, config.account)
+      : managed === undefined
   )
     throw new Refused(
       "Reader does not own this row or its explicit create request",
     );
-  if (change.kind === "purged" && !config.propagatePurge) return;
+  if (
+    change.kind === "purged" &&
+    (!config.propagatePurge ||
+      deletable(change.item, config.account) === undefined)
+  )
+    return;
   // A change of tags alone comes outside a batch, so it has no preflight; it purges nothing, so a client with no purge approved serves.
   if (
     approved.get(context) === undefined &&
@@ -610,7 +628,7 @@ async function performChange(
     let operation: Plan;
     let baseline: JsonValue;
     if (create) {
-      const fraction = fractionFor(change, 0);
+      const fraction = fractionFor(change);
       if (fraction !== undefined) updates["reading_progress"] = fraction;
       const request: ReaderBody = { url: text(change.item, "url") };
       validateBody(request, "source-create");
@@ -660,7 +678,7 @@ async function performChange(
         };
       }
     } else {
-      const readerId = String(props["reader_id"]);
+      const readerId = String(managed);
       if (change.kind === "purged" && !gate.purges.has(readerId))
         throw new Refused(
           "Reader purge was absent from the approved preflight",
@@ -683,12 +701,16 @@ async function performChange(
           ? tagsAfter(before, change)
           : undefined;
       if (tags !== undefined) updates["tags"] = [...tags];
-      const fraction = fractionFor(change, before?.reading_progress ?? 0);
+      if (before?.category === "pdf")
+        Reflect.deleteProperty(updates, "reading_progress");
+      const fraction = fractionFor(change, before);
       if (fraction !== undefined) updates["reading_progress"] = fraction;
       // Nothing to send. A change of tags or progress is answered with what Reader holds, so the kit does not take it for done.
       if (change.kind !== "purged" && Object.keys(updates).length === 0)
         return before !== undefined &&
-          (change.tags !== undefined || change.changed.has("progress"))
+          (change.tags !== undefined ||
+            change.changed.has("progress") ||
+            change.changed.has("reader_reading_progress"))
           ? answer(change, before, config)
           : undefined;
       baseline =
