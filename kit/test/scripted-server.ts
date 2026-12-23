@@ -1774,7 +1774,9 @@ export class ScriptedServer {
   ): Promise<void> {
     const url = new URL(req.url ?? "/", this.url);
     if (this.resetUploads && url.pathname === "/blobs") {
+      this.uploads += 1;
       req.once("data", () => req.socket.destroy());
+      return;
     }
     const chunks: Buffer[] = [];
     try {
@@ -3094,10 +3096,18 @@ export class ScriptedServer {
     const state = query.get("state") ?? "active";
     const type = query.get("type");
     // The edge terms a filter takes, joined by OR, up to the server's caps
-    // of 10 conditions and 2,048 characters.
+    // of 10 conditions and 2,048 characters, or one property and up to 50 texts.
     const text = query.get("filter");
+    const property = /^properties\.(\w+) in (\[.*\])$/.exec(text ?? "");
+    let values = new Set<unknown>();
+    try {
+      values = new Set<unknown>(JSON.parse(property?.[2] ?? "[]") as unknown[]);
+    } catch {
+      send(400, { error: { code: "validation_error" } });
+      return;
+    }
     const terms =
-      text === null
+      text === null || property !== null
         ? undefined
         : text
             .split(" OR ")
@@ -3106,10 +3116,10 @@ export class ScriptedServer {
             );
     if (
       text !== null &&
-      (terms === undefined ||
-        terms.length > 10 ||
-        text.length > 2048 ||
-        terms.some((term) => term === null))
+      (text.length > 2048 ||
+        (property !== null && (values.size === 0 || values.size > 50)) ||
+        (terms !== undefined &&
+          (terms.length > 10 || terms.some((term) => term === null))))
     ) {
       send(400, { error: { code: "validation_error" } });
       return;
@@ -3146,6 +3156,7 @@ export class ScriptedServer {
             (tag) =>
               tag === "" || this.tags.get(row.id)?.includes(tag) === true,
           ) &&
+        (property === null || values.has(row.properties[property[1] ?? ""])) &&
         (terms === undefined ||
           terms.some(
             (term) =>
@@ -4343,9 +4354,7 @@ export class ScriptedServer {
     });
   }
 
-  /** `PATCH /items/{id}` with only `edges`: each type named is set to the
-   *  targets listed (a still-listed edge is kept), all or nothing. Edges do not
-   *  count toward the version. */
+  // Edges don't count toward the item's version (`edges/inline-read-stale`).
   private setEdgesOf(
     row: Row,
     version: number,
@@ -4371,6 +4380,27 @@ export class ScriptedServer {
           refuse(404, "item_not_found");
           return;
         }
+      }
+    }
+    const read = (input["read_edges"] ?? {}) as Record<
+      string,
+      { id: string; version: number }[]
+    >;
+    for (const [type, named] of Object.entries(read)) {
+      if (!Object.hasOwn(edgeSets, type)) {
+        refuse(400, "validation_error", "read_edges", {
+          field: `read_edges.${type}`,
+        });
+        return;
+      }
+      const keys = (listed: readonly { id: string; version: number }[]) =>
+        new Set(listed.map(({ id, version }) => `${id}@${String(version)}`));
+      const held = this.edges.filter(
+        (edge) => edge.from_id === row.id && edge.edge_type === type,
+      );
+      if (!isDeepStrictEqual(keys(named), keys(held))) {
+        refuse(409, "version_conflict");
+        return;
       }
     }
     const edges = [...this.edges];

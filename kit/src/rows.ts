@@ -38,6 +38,7 @@ import {
   MarfaUnreachable,
   Refusal,
   type BulkResult,
+  type Fresh,
   type Marfa,
   type NewRow,
   type Tombstone,
@@ -2138,6 +2139,7 @@ export class Rows {
     const rows = purging.map(([, row]) => row);
     const admitted = new Set((await this.hooks.withdrawn?.admit(rows)) ?? rows);
     this.counts.skipped += rows.length - admitted.size;
+    await this.store.fetch([...admitted].map(({ id }) => id));
     const gone: Purged[] = [];
     try {
       for (const [key, row] of purging) {
@@ -3116,8 +3118,8 @@ export class Rows {
   private async know(named: {
     links?: readonly string[];
     keys?: readonly string[];
-    // Asks even where a row of the connector already holds the link.
-    always?: boolean;
+    // Asks though this run has asked before or a row already holds the link.
+    fresh?: Fresh;
   }): Promise<void> {
     // An owner's item may hold a link a row of the connector also holds.
     const fresh = (
@@ -3127,17 +3129,18 @@ export class Rows {
     ) =>
       [...new Set(values)].filter(
         (value) =>
-          !this.asked.has(`${prefix}${value}`) &&
-          (named.always === true ||
-            !held.has(value) ||
-            this.ownersHold(held.get(value))),
+          named.fresh !== undefined ||
+          (!this.asked.has(`${prefix}${value}`) &&
+            (!held.has(value) || this.ownersHold(held.get(value)))),
       );
     const learn = (
       prefix: string,
       values: readonly string[],
       found: { data: Item[]; tombstones: Tombstone[] },
     ): void => {
-      for (const value of values) this.asked.add(`${prefix}${value}`);
+      // The target alone says nothing of the kind's own type.
+      if (named.fresh !== "target")
+        for (const value of values) this.asked.add(`${prefix}${value}`);
       for (const item of found.data) this.adopt(item);
       for (const tombstone of found.tombstones) {
         this.buried.set(`${prefix}${tombstone.key}`, tombstone);
@@ -3148,7 +3151,14 @@ export class Rows {
         ? []
         : fresh("link:", named.links, this.byLink);
     if (links.length > 0) {
-      learn("link:", links, await this.marfa.lookup(this.kind.type, { links }));
+      learn(
+        "link:",
+        links,
+        await this.marfa.lookup(this.kind.type, {
+          links,
+          ...(named.fresh !== undefined && { fresh: named.fresh }),
+        }),
+      );
     }
     const keys = fresh("key:", named.keys, this.byKey);
     if (keys.length > 0) {
@@ -3230,17 +3240,37 @@ export class Rows {
     );
   }
 
-  async ownerNaming(id: string, link: string): Promise<string | undefined> {
+  // Which other row names each row's link in Marfa now, by row. For a row of
+  // the connector only an owner's item counts.
+  async linkSharers(
+    named: readonly { readonly item: Item; readonly link: string }[],
+  ): Promise<Map<string, string>> {
     const shared = this.kind.ownerItems;
-    if (shared?.sync !== true) return undefined;
-    await this.know({ links: [link], always: true });
-    const holder = this.byLink.get(link);
-    if (holder !== undefined && holder !== id && this.ownersHold(holder))
-      return holder;
-    for (const owner of shared.linkHeld.keys()) {
-      if (owner !== id && this.linkByRow.get(owner) === link) return owner;
+    const asked = named.filter(
+      ({ item }) => shared?.sync === true || ownersItem(this.kind, item),
+    );
+    if (asked.length === 0) return new Map();
+    await this.know({
+      links: asked.map(({ link }) => link),
+      fresh: asked.some(({ item }) => ownersItem(this.kind, item))
+        ? "all"
+        : "target",
+    });
+    const sharers = new Map<string, string>();
+    for (const { item, link } of asked) {
+      const holder = this.byLink.get(link);
+      const other = holder === item.id ? undefined : holder;
+      const sharer = ownersItem(this.kind, item)
+        ? (shared?.linkHeld.get(item.id) ?? other)
+        : this.ownersHold(other)
+          ? other
+          : [...(shared?.linkHeld.keys() ?? [])].find(
+              (owner) =>
+                owner !== item.id && this.linkByRow.get(owner) === link,
+            );
+      if (sharer !== undefined) sharers.set(item.id, sharer);
     }
-    return undefined;
+    return sharers;
   }
 
   async vetOwners(items: readonly Item[]): Promise<void> {

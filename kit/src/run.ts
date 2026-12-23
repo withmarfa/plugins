@@ -2879,6 +2879,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     record !== undefined &&
     !record.acknowledged &&
     (record.change.kind === "created" || record.operation === "remake");
+  const deleting = (record: OutboundRecord | undefined): boolean =>
+    record !== undefined &&
+    !record.acknowledged &&
+    record.rejected === undefined &&
+    record.change.kind === "trashed" &&
+    !making(record);
   let outboundBusy = false;
   let outboundRetryAt = stored.outboundRetryAt;
   const checkVendorRetry = (): void => {
@@ -3277,9 +3283,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
     }
   };
+  const movedByKit = ({ state_writer: writer }: Item): boolean =>
+    writer?.kind === "key" && ownKeys.includes(writer.id);
   const isRevived = async (item: Item): Promise<boolean> => {
-    const writer = (await setup.marfa.item(item.id, true))?.state_writer;
-    return writer?.kind === "key" && ownKeys.includes(writer.id);
+    const found = await setup.marfa.item(item.id, true);
+    return found !== undefined && movedByKit(found);
   };
   const fromRead = new Map<string, unknown>();
   const state: State = {
@@ -4259,13 +4267,10 @@ export async function runOnce<E extends SettingsDeclaration>(
           );
         confirming.set(item, one);
       }
-      // A journaled trash outlives its row's restore.
       holds.confirmDeletes(
         {
           ...batch,
-          deletes: batch.deletes.filter(
-            ({ item }) => offered.get(item)?.state === "trashed",
-          ),
+          deletes: batch.deletes.filter(({ item }) => offered.has(item)),
         },
         (item) => offered.get(item)?.trashed_at ?? null,
       );
@@ -4963,6 +4968,126 @@ export async function runOnce<E extends SettingsDeclaration>(
         `${String(remapped)} ${remapped === 1 ? "purge" : "purges"} that waited ${remapped === 1 ? "is" : "are"} not sent, since ${remapped === 1 ? "its" : "their"} kind was mapped elsewhere first, so the vendor may still hold ${remapped === 1 ? "that row" : "those rows"}`,
       );
   };
+  // Whether the purge of a row last seen so is sent in its unanswered write's
+  // place. What a create or remake may have made is deleted though another
+  // row's trash took the row.
+  const settles = (record: OutboundRecord, last: Item | undefined): boolean =>
+    making(record)
+      ? last === undefined || !trashedByMarfa(last)
+      : deleting(record) && (last === undefined || !unchosenTrash(last));
+  const settlesPending = (id: string): boolean => {
+    const pending = outbound.get(id);
+    return making(pending) || deleting(pending);
+  };
+  // An unanswered trash stands for its row's newest one, which says what went
+  // with the row.
+  const trashedAgain = async (
+    record: OutboundRecord,
+    last: Item | undefined,
+  ): Promise<OutboundRecord> => {
+    const { item } = record.change;
+    if (
+      !deleting(record) ||
+      last === undefined ||
+      last.trashed_at === item.trashed_at
+    )
+      return record;
+    await commitReplay({
+      ...journaled(record),
+      item: { ...item, trashed_at: last.trashed_at },
+    });
+    return outbound.get(item.id) ?? record;
+  };
+  // The main read of the log does not follow a kind that is off.
+  const keepPurgesWhileOff = async (): Promise<void> => {
+    const types = new Set(
+      [...outbound.values()].flatMap((record) => {
+        const { type } = record.change.item;
+        return (making(record) || deleting(record)) &&
+          specs.get(type)?.off !== undefined
+          ? [applied.plan?.kinds.get(type)?.target ?? type, type]
+          : [];
+      }),
+    );
+    if (stored.cursor === undefined) return;
+    for (const type of types) {
+      let logged: LogRead;
+      try {
+        logged = await new Watch(
+          setup.marfa,
+          [type],
+          stored.cursor,
+          setup.signal,
+        ).read();
+      } catch (error) {
+        // The type its owner mapped it onto may be gone from Marfa, and its
+        // rows with it.
+        if (error instanceof Refusal && error.code === "unknown_type") continue;
+        throw error;
+      }
+      // The cursor would pass a purge this read did not reach.
+      if (logged.incomplete !== undefined) throw new Error(logged.incomplete);
+      for (const [id, { frames, purged: gone }] of logged.rows) {
+        const record = outbound.get(id);
+        const last = frames.at(-1)?.item;
+        if (!gone || record === undefined) continue;
+        if (settles(record, last))
+          purged.set(id, purgeOn(await trashedAgain(record, last)));
+        else if (making(record) || deleting(record)) await finishOutbound(id);
+      }
+    }
+  };
+  // Those whose link another row names too, asked of Marfa in batches.
+  const linksShared = async (
+    named: Iterable<Pick<PurgedWith, "type" | "item" | "link">>,
+  ): Promise<ReadonlySet<string>> => {
+    const byType = new Map<string, { item: Item; link: string }[]>();
+    for (const { type, item, link } of named) {
+      const held = byType.get(type);
+      if (held === undefined) byType.set(type, [{ item, link }]);
+      else held.push({ item, link });
+    }
+    const shared = new Set<string>();
+    for (const [type, items] of byType) {
+      const { spec, rows } = lane(type);
+      const sharers = await rows.linkSharers(items);
+      for (const { item, link } of items) {
+        const owner = sharers.get(item.id);
+        if (owner === undefined) continue;
+        shared.add(item.id);
+        if (!ownersItem(spec, item))
+          raised.set(
+            `purge-owner-link:${item.id}`,
+            `the purge of ${item.id} is not carried, since ${owner}, one of the owner's items, also names the link ${link}; the vendor's item is kept and ${owner} syncs with it`,
+          );
+      }
+    }
+    return shared;
+  };
+  // Answers whether any was dropped.
+  const dropShared = async (purges: readonly Item[]): Promise<boolean> => {
+    const shared = await linksShared(
+      purges.flatMap((item) => {
+        const link = lane(item.type).rows.linkOf(item.properties);
+        return link === undefined ? [] : [{ type: item.type, item, link }];
+      }),
+    );
+    for (const id of shared) {
+      purged.delete(id);
+      await finishOutbound(id);
+    }
+    return shared.size > 0;
+  };
+  // A purge kept while its kind was off could not be asked about then.
+  const dropSharedPurges = async (): Promise<void> => {
+    await dropShared(
+      [...purged.values()].filter(
+        ({ id, type }) =>
+          outbound.get(id)?.acknowledged === false &&
+          specs.get(type)?.twoWay === true,
+      ),
+    );
+  };
   // Notes the purge of a row that another row's trash took.
   const notePurgedWith = (
     type: string,
@@ -4972,8 +5097,13 @@ export async function runOnce<E extends SettingsDeclaration>(
   ): void => {
     const { trashed_with: host, trashed_at: at } = item;
     if (typeof host === "string" && typeof at === "string")
-      purgedWith.set(item.id, { type, position, host, at, link });
+      purgedWith.set(item.id, { type, item, position, host, at, link });
   };
+  const dropSharedPurgedWith = async (): Promise<void> => {
+    for (const id of await linksShared(purgedWith.values()))
+      purgedWith.delete(id);
+  };
+  const shownWith = new Map<string, readonly PurgedWith[]>();
   const readPurgedWith = async (): Promise<void> => {
     const left: typeof unreadPurgedWith = [];
     for (const [type, packed] of unreadPurgedWith) {
@@ -5005,13 +5135,24 @@ export async function runOnce<E extends SettingsDeclaration>(
       [...changes].map((change) => {
         const { id, trashed_at } = change.item;
         // What an earlier trash of the row took did not go with this one.
-        const links = (byHost.get(id) ?? [])
-          .filter(({ at }) => Date.parse(at) >= Date.parse(trashed_at ?? ""))
-          .map(({ link }) => link);
-        return links.length === 0 ? change : { ...change, purgedWith: links };
+        const taken = (byHost.get(id) ?? []).filter(
+          ({ at }) => Date.parse(at) >= Date.parse(trashed_at ?? ""),
+        );
+        if (taken.length === 0) return change;
+        shownWith.set(id, taken);
+        return { ...change, purgedWith: taken.map(({ link }) => link) };
       }),
     );
   };
+  // Whether the links preflight was shown as purged with the row are still no
+  // owner's item's. This can take many requests, so it goes before the last look
+  // at what is deleted: a person can change Marfa during it.
+  const purgedWithStands = async (id: string): Promise<boolean> =>
+    (await linksShared(shownWith.get(id) ?? [])).size === 0;
+  const trashedAsShown = (id: string, live: Item | undefined): boolean =>
+    live?.state === "trashed" &&
+    (connector.preflight === undefined ||
+      (offered.has(id) && offered.get(id)?.trashed_at === live.trashed_at));
   const unagreedOf = (
     kind: Spec,
     item: Item,
@@ -5284,13 +5425,59 @@ export async function runOnce<E extends SettingsDeclaration>(
     return changed;
   };
   let recorded = false;
-  let previewed: ReadonlySet<string> | undefined;
   let unagreed = 0;
 
   const withoutWaiting = (agreement: Agreement): Agreement => {
     const next = { ...agreement };
     Reflect.deleteProperty(next, "waiting");
     return next;
+  };
+  // A move the kit made on the vendor's word is agreed though the run that made
+  // it ended before it saved that. One that came with another row's move waits
+  // for `remake`, whoever moved it. Answers the rows agreed.
+  const agreeOwnMoves = async (ids: Iterable<string>): Promise<string[]> => {
+    const moved = [...ids].filter((id) => {
+      const agreement = store.get(id);
+      return (
+        agreement?.waiting?.[stateKey] !== undefined &&
+        agreement.stateBy !== "cascade"
+      );
+    });
+    // The kit names each row it bins in its state first.
+    const binned = moved.filter(
+      (id) => withdrawnIds.has(id) || trashing.has(id),
+    );
+    const agreed: string[] = [];
+    for (const item of await setup.marfa.movers(
+      moved.filter((id) => !binned.includes(id)),
+      binned,
+    )) {
+      const agreement = store.get(item.id);
+      if (agreement === undefined || !movedByKit(item)) continue;
+      const waiting = { ...agreement.waiting };
+      Reflect.deleteProperty(waiting, stateKey);
+      const next: Agreement = {
+        ...withoutWaiting(agreement),
+        state: agreedState(item.state),
+        ...(Object.keys(waiting).length > 0 && { waiting }),
+      };
+      for (const key of [
+        "doubted",
+        "stateBy",
+        "stateAt",
+        ...(carriable(waiting)
+          ? []
+          : (["refused", "declined", "made"] as const)),
+      ] as const)
+        Reflect.deleteProperty(next, key);
+      if (item.state !== "active") {
+        next.stateBy = "vendor";
+        next.stateAt = item.updated_at;
+      }
+      store.set(item.id, next);
+      agreed.push(item.id);
+    }
+    return agreed;
   };
   // A row's link and read-only fields put back; its mirrored connections and
   // waiting marks are left for `putBack` to finish across every row at once.
@@ -6029,7 +6216,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   const sentEarlier = new Set(
     (stored.outbound ?? [])
-      .filter(({ change }) => change.kind === "purged")
+      .filter((record) => record.change.kind === "purged" || deleting(record))
       .map(({ change }) => change.item.id),
   );
   // A refusal answers a purge this run first journaled, so its intent goes and
@@ -6113,18 +6300,20 @@ export async function runOnce<E extends SettingsDeclaration>(
     return held?.settled === record.agreement?.settled ? undefined : held;
   };
   // What replaying a journaled write sends where a trash or purge overtook its
-  // create or remake: that trash or purge, or why it waits. A refused create
-  // whose row is in the bin is carried as any refused change is.
+  // create or remake, or a purge its trash: that trash or purge, or why it
+  // waits. A refused create whose row is in the bin is carried as any refused
+  // change is.
   const overtaken = async (
     record: OutboundRecord,
     live: Item | undefined,
   ): Promise<Change | string | undefined> => {
-    if (!making(record)) return undefined;
+    if (!making(record) && !deleting(record)) return undefined;
     const { id, type } = record.change.item;
     if (live === undefined) {
       const purge = purged.get(id);
       return purge === undefined ? undefined : purgeChange(purge);
     }
+    if (!making(record)) return undefined;
     if (
       live.type !== type ||
       live.state !== "trashed" ||
@@ -6135,6 +6324,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       return "its row is in the bin, though nobody chose to delete it";
     return trashOver(record, live);
   };
+  // A row that Marfa does not answer proves nothing, so it is not taken back.
+  const takenBack = (
+    { change: { item } }: OutboundRecord,
+    live: Item | undefined,
+  ): boolean => live?.type === item.type && live.state !== "trashed";
   // A row restored before the overtaking trash or purge was answered gets its
   // create or remake back with its own request, never the trash's journaled
   // step.
@@ -6146,8 +6340,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (
       original === undefined ||
       record.acknowledged ||
-      live?.type !== record.change.item.type ||
-      live.state === "trashed"
+      !takenBack(record, live)
     )
       return;
     const back: OutboundRecord = {
@@ -6757,13 +6950,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (!(await releaseRefused(change))) return;
     if (refusedBefore(current.id, agreement, change)) return;
     if (declinedBefore(current.id, agreement, change)) return;
-    // A trash preflight did not see waits for the next run's.
-    if (
-      changeKind === "trashed" &&
-      previewed !== undefined &&
-      !previewed.has(current.id)
-    )
-      return;
     if (changeKind === "created") {
       // Kept before the vendor is asked, so a run that dies between its
       // answer and the link says so to the next.
@@ -6774,14 +6960,15 @@ export async function runOnce<E extends SettingsDeclaration>(
       });
       await store.flush([current.id]);
     }
-    if (changeKind === "trashed" && spec.policy !== undefined) {
+    if (changeKind === "trashed") {
+      if (!(await purgedWithStands(current.id))) return;
       const fresh = await currentItem(kind.type, current.id);
       if (fresh?.type !== kind.type) return;
       rows.adopt(fresh);
       // Preparation can yield while a person restores, adopts, or edits it.
       // Keep the observation waiting rather than send an obsolete trash.
       if (
-        fresh.state !== "trashed" ||
+        !trashedAsShown(current.id, fresh) ||
         fresh.version !== current.version ||
         !forRow(spec, fresh).twoWay
       )
@@ -7601,13 +7788,32 @@ export async function runOnce<E extends SettingsDeclaration>(
       withdrawnIds.delete(id);
       trashing.delete(id);
     }
+    const shared = await linksShared(
+      [...read.rows].flatMap(([id, { frames, purged: gone }]) => {
+        const item = frames.at(-1)?.item;
+        if (!gone || item === undefined || ownPurges.has(id) || purged.has(id))
+          return [];
+        const { spec, rows } = lane(item.type);
+        const link = rows.linkOf(item.properties);
+        // `dropSharedPurges` asks for one that settles, by its own link.
+        const asks = settlesPending(id)
+          ? ownersItem(spec, item)
+          : forRow(spec, item).owned !== false;
+        return link !== undefined && asks
+          ? [{ type: item.type, item, link }]
+          : [];
+      }),
+    );
     for (const [id, seen] of read.rows) {
       if (ownPurges.has(id)) continue;
       const last = seen.frames.at(-1)?.item;
       if (last === undefined) continue;
       const { spec, rows } = lane(last.type);
       const kind = forRow(spec, last);
-      if (kind.owned === false) continue;
+      const pending = outbound.get(id);
+      // The purge settles what is unanswered, though its kind stopped syncing.
+      const settling = seen.purged && settlesPending(id);
+      if (kind.owned === false && !settling) continue;
       let agreement = store.get(id);
       if (seen.purged) {
         // The instance drops a purged row's agreement and keeps its
@@ -7636,28 +7842,29 @@ export async function runOnce<E extends SettingsDeclaration>(
           if (known.logged === undefined) purged.set(id, placed(known));
           continue;
         }
-        if (ownersItem(spec, last) && own !== undefined) {
-          if (await rows.heldElsewhere(id, own)) continue;
+        const overtakes = pending !== undefined && settles(pending, last);
+        if (own !== undefined) {
+          if (!settling && shared.has(id)) continue;
           // Kept the newest, so the vendor's copy is known as the owner's
           // whatever was given up before.
-          ownerLinks.add(spec.type, own);
-        } else if (own !== undefined) {
-          const owner = await rows.ownerNaming(id, own);
-          if (owner !== undefined) {
-            raised.set(
-              `purge-owner-link:${id}`,
-              `the purge of ${id} is not carried, since ${owner}, one of the owner's items, also names the link ${own}; the vendor's item is kept and ${owner} syncs with it`,
-            );
-            continue;
-          }
+          if (ownersItem(spec, last) && !shared.has(id))
+            ownerLinks.add(spec.type, own);
         }
-        if (kind.twoWay && trashedByMarfa(last)) {
+        if ((kind.twoWay || making(pending)) && trashedByMarfa(last)) {
           // Nobody asked for it, so what waits to be sent goes with the row.
           refusedOutbound.delete(id);
           await finishOutbound(id);
           continue;
         }
-        const pending = outbound.get(id);
+        if (
+          unchosenTrash(last) &&
+          pending?.change.kind === "trashed" &&
+          !pending.acknowledged &&
+          !making(pending)
+        ) {
+          refusedOutbound.delete(id);
+          await finishOutbound(id);
+        }
         const before =
           last.state === "trashed" &&
           fromBefore(
@@ -7665,10 +7872,11 @@ export async function runOnce<E extends SettingsDeclaration>(
             carriedKinds[last.type],
           );
         const keep = keepsProperties(kind);
-        if (kind.twoWay && pending !== undefined && making(pending)) {
-          // Settles the unanswered create or remake it overtakes, by the link
-          // its journal agreed: the row's own may be one a person typed.
-          purged.set(id, purgeOn(pending));
+        if (overtakes) {
+          // Settles the unanswered write it overtakes, by the link its journal
+          // agreed: the row's own may be one a person typed. It is kept while
+          // its kind is off, since nothing else would settle that write.
+          purged.set(id, purgeOn(await trashedAgain(pending, last)));
         } else if (before) {
           purgedBefore.add(id);
         } else if (
@@ -7779,7 +7987,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       store.set(id, next);
       if (carriable(next.waiting)) order.add(id);
     }
+    await keepPurgesWhileOff();
     await dropCopiesPurges(read.rows);
+    await dropSharedPurges();
     // Every row is in hand after a whole read of the log: past the cap only
     // where this one's rows overflowed it again.
     if (read.resync && read.incomplete === undefined) overflowed = overflowing;
@@ -7843,6 +8053,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     for (const id of waitingIds) {
       if (carriable(store.get(id)?.waiting)) order.add(id);
     }
+    for (const id of await agreeOwnMoves(order))
+      if (!carriable(store.get(id)?.waiting)) order.delete(id);
     carrying = [...order];
     for (const id of await keptCopies(copying)) order.add(id);
     if (unagreed > 0) {
@@ -7905,14 +8117,16 @@ export async function runOnce<E extends SettingsDeclaration>(
       for (const record of replayed) {
         const { id } = record.change.item;
         const found = live.get(id);
-        const over = making(record)
+        let over = making(record)
           ? await overtaken(record, found)
           : journaled(record);
         if (over === undefined) await madeAgain(record, found);
         if (typeof over !== "object" || over.kind !== "trashed") continue;
+        if (takenBack(record, found)) continue;
         if (replayUnproven(over, found) !== undefined) continue;
-        if (making(record) && store.get(id)?.refused?.change === sending(over))
-          continue;
+        if (making(record)) {
+          if (store.get(id)?.refused?.change === sending(over)) continue;
+        } else over = journaled(await trashedAgain(record, found));
         trashes.set(id, over);
         offered.set(id, found ?? over.item);
       }
@@ -7934,9 +8148,11 @@ export async function runOnce<E extends SettingsDeclaration>(
         trashes.set(id, trash);
         offered.set(id, trash.item);
       }
-      previewed = new Set(trashes.keys());
       for (const id of inventory.keys()) offeredPurges.add(id);
-      if (inventory.size + trashes.size > 0) await readPurgedWith();
+      if (inventory.size + trashes.size > 0) {
+        await readPurgedWith();
+        await dropSharedPurgedWith();
+      }
       check();
       preflighting = true;
       try {
@@ -8012,7 +8228,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       await finishOutbound(id);
     };
-    const replay = async (record: OutboundRecord): Promise<void> => {
+    const replay = async (
+      record: OutboundRecord,
+      looked?: { readonly stands: boolean; readonly live: Item },
+    ): Promise<void> => {
       const captured = journaled(record);
       const id = captured.item.id;
       recovered.add(id);
@@ -8028,9 +8247,11 @@ export async function runOnce<E extends SettingsDeclaration>(
         suspend(held);
         return;
       }
+      const stands =
+        record.acknowledged || (looked?.stands ?? (await purgedWithStands(id)));
       const live = record.acknowledged
         ? undefined
-        : await currentItem(captured.item.type, id);
+        : (looked?.live ?? (await currentItem(captured.item.type, id)));
       const over = record.acknowledged
         ? undefined
         : await overtaken(record, live);
@@ -8039,7 +8260,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         return;
       }
       if (over === undefined) await madeAgain(record, live);
-      // The person's trash or purge since, sent in the create's place.
       const change = over ?? captured;
       if (over === undefined && refusedOutbound.has(id)) {
         if (live?.type === captured.item.type) {
@@ -8073,13 +8293,44 @@ export async function runOnce<E extends SettingsDeclaration>(
             suspend(unproven);
             return;
           }
-          // Its row may have changed since preflight left it out.
           if (
+            live !== undefined &&
             change.kind === "trashed" &&
-            previewed !== undefined &&
-            !previewed.has(id)
+            takenBack(record, live)
           ) {
-            suspend("preflight has not seen it");
+            // The vendor may have taken it all the same: a restore that waits
+            // has `remake` ask it.
+            const held = agreement ?? record.agreement;
+            if (held !== undefined) {
+              const next: Agreement = {
+                ...held,
+                state: "trashed",
+                doubted: true,
+                waiting: { ...held.waiting, [stateKey]: live.updated_at },
+              };
+              Reflect.deleteProperty(next, "stateBy");
+              Reflect.deleteProperty(next, "stateAt");
+              store.set(id, next);
+            }
+            await finishOutbound(id);
+            lane(live.type).rows.adopt(live);
+            recovered.delete(id);
+            order.add(id);
+            return;
+          }
+          if (change.kind === "purged" && (await dropShared([change.item])))
+            return;
+          // Making the trash that overtook a create reads what is above it.
+          const last =
+            over?.kind === "trashed"
+              ? await currentItem(over.item.type, id)
+              : live;
+          if (
+            !stands ||
+            (change.kind === "trashed" &&
+              (!trashedAsShown(id, last) || last?.version !== live?.version))
+          ) {
+            suspend("preflight has not seen it as it stands now");
             return;
           }
           if (over !== undefined) {
@@ -8184,27 +8435,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     };
     for (const record of [...outbound.values()]) {
       const { id } = record.change.item;
-      const live = offered.get(id);
       if (holds.asksFor(id)) {
         recovered.add(id);
         suspendedOutbound.add(id);
-      } else if (live !== undefined && confirming.has(id)) {
-        // Restored, but the vendor may have taken the trash: a restore that
-        // waits has `remake` ask it.
-        const agreement = store.get(id) ?? record.agreement;
-        if (agreement !== undefined) {
-          const next: Agreement = {
-            ...agreement,
-            state: "trashed",
-            doubted: true,
-            waiting: { ...agreement.waiting, [stateKey]: live.updated_at },
-          };
-          Reflect.deleteProperty(next, "stateBy");
-          Reflect.deleteProperty(next, "stateAt");
-          store.set(id, next);
-          order.add(id);
-        }
-        await finishOutbound(id);
       } else await replay(record);
     }
     await putBack(order);
@@ -8613,6 +8846,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         // The refusal answered the row's edit or trash, whose record holds the
         // purge until it is sent.
         if (refusedOutbound.delete(item.id)) await finishOutbound(item.id);
+        if (!(await purgedWithStands(item.id)) || (await dropShared([item])))
+          continue;
         let answered: Entry | undefined;
         try {
           answered = await invoke(change, "change", () => callChange(change));
@@ -8664,14 +8899,15 @@ export async function runOnce<E extends SettingsDeclaration>(
         continue;
       }
       check();
+      const record = outbound.get(id);
+      const stands = record === undefined || (await purgedWithStands(id));
       // A row restored since, or restored and trashed again, is the next run's.
       const now = await currentItem(binned.type, id);
       if (now?.state !== "trashed" || now.trashed_at !== binned.trashed_at)
         continue;
       recovered.delete(id);
       suspendedOutbound.delete(id);
-      const record = outbound.get(id);
-      if (record !== undefined) await replay(record);
+      if (record !== undefined) await replay(record, { stands, live: now });
       const agreement = store.get(id);
       const row = await find(id);
       if (!recovered.has(id) && agreement !== undefined && row !== undefined)

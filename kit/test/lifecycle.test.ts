@@ -766,6 +766,113 @@ describe("an archive and the sign-in that made it", () => {
   });
 });
 
+describe("the kit's own move of a row, its agreement never saved", () => {
+  const otherKey = { kind: "key" as const, id: "other-key", name: "other" };
+  const newer: Entry = {
+    ...one,
+    properties: { ...one.properties, note: "reopened" },
+    changed_at: "2026-10-02T00:00:00.000Z",
+  };
+  const loseAgreementAfter = (move: string): void => {
+    harness.server.beforeAnswer = ({ method, path }) => {
+      if (`${method} ${path}` !== move) return;
+      harness.server.beforeAnswer = undefined;
+      harness.server.refuseWhere(
+        "POST /connectors/connector-1/agreements",
+        () => true,
+        503,
+        "unavailable",
+      );
+    };
+  };
+  async function archived(held: Vendor): Promise<string> {
+    await harness.twoWay(held);
+    const { id } = harness.server.row("a:1");
+    held.entries = [two];
+    held.archived = ["v1"];
+    loseAgreementAfter(`POST /items/${id}/transition`);
+    expect(await harness.twoWay(held)).toBe(1);
+    expect(harness.server.row("a:1").state).toBe("archived");
+    expect(harness.agreement(id)?.["state"]).toBe("active");
+    harness.server.stopRefusing();
+    return id;
+  }
+
+  it("is not sent as an archive, and the row comes back when the vendor sends it again", async () => {
+    const held = vendor([one, two]);
+    const id = await archived(held);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+    expect(harness.problems()).toEqual({});
+    expect(harness.agreement(id)).toMatchObject({
+      state: "archived",
+      stateBy: "vendor",
+    });
+    held.entries = [one, two];
+    held.archived = [];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.row("a:1").state).toBe("active");
+    expect(held.changes).toEqual([]);
+  });
+
+  it.each([
+    ["a person", undefined],
+    ["another key", otherKey],
+  ])("is told from an archive by %s, which is sent", async (_, by) => {
+    const held = vendor([one, two]);
+    const id = await archived(held);
+    harness.server.transition(id, "active", by);
+    harness.server.transition(id, "archived", by);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(kinds(held.changes)).toEqual(["archived a:1"]);
+  });
+
+  it("is not sent as a restore, nor offered to remake", async () => {
+    const held = vendor([one, two]);
+    held.revive = true;
+    held.answer = () => one;
+    await harness.twoWay(held);
+    const { id } = harness.server.row("a:1");
+    harness.server.trash(id);
+    await harness.twoWay(held);
+    held.changes.length = 0;
+    held.entries = [newer, two];
+    loseAgreementAfter(`POST /items/${id}/transition`);
+    expect(await harness.twoWay(held)).toBe(1);
+    expect(harness.server.row("a:1").state).toBe("active");
+    expect(harness.agreement(id)?.["state"]).toBe("trashed");
+    harness.server.stopRefusing();
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.remakes ?? []).toEqual([]);
+    expect(kinds(held.changes)).not.toContain("restored a:1");
+    expect(harness.agreement(id)?.["state"]).toBe("active");
+  });
+
+  it("is not sent as a trash, where the purge after it was refused", async () => {
+    const held = vendor([one, two]);
+    await harness.twoWay(held);
+    const { id } = harness.server.row("a:1");
+    harness.server.edit(id, { note: "a person's" });
+    await harness.twoWay(held);
+    held.changes.length = 0;
+    held.twoWayRead = (context) => context.purge(linkedType.id, ["v1"]);
+    loseAgreementAfter(`DELETE /items/${id}`);
+    expect(await harness.twoWay(held)).toBe(1);
+    expect(harness.server.row("a:1").state).toBe("trashed");
+    expect(harness.agreement(id)?.["state"]).toBe("active");
+    harness.server.stopRefusing();
+    delete held.twoWayRead;
+    held.entries = [two];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+    // The witness: a person's trash of the other row is sent.
+    harness.server.trash(harness.server.row("a:2").id);
+    held.entries = [];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(kinds(held.changes)).toEqual(["trashed a:2"]);
+  });
+});
+
 describe("a row the vendor holds archived", () => {
   const kept = {
     source_id: "a:1",
