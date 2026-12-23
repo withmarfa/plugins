@@ -1,18 +1,10 @@
 import { Unreachable, type Change, type Deleting } from "@withmarfa/connector";
 import { plainPassage } from "./display.js";
-import { text, type OutboundContext, type Vendor } from "./outbound-vendor.js";
+import type { OutboundContext, Vendor } from "./outbound-vendor.js";
 import { ownSourceType } from "./own-source.js";
-import {
-  identitiesOf,
-  readerHighlight,
-  type Identities,
-} from "./highlight-outbound.js";
-import {
-  dropPassage,
-  remember,
-  remembered,
-  savePassage,
-} from "./highlight-memory.js";
+import { keepHeld } from "./before-trash.js";
+import { identitiesOf, type Identities } from "./highlight-outbound.js";
+import { remember, remembered } from "./highlight-memory.js";
 import {
   stepOf,
   passageOf,
@@ -21,26 +13,6 @@ import {
   type Create,
   type Step,
 } from "./highlight-create.js";
-
-// Reader marks a document only by a passage it holds, which a row edited in Marfa may not have.
-async function keepPassage(
-  { item }: Change,
-  { reader, highlights }: Identities,
-  context: OutboundContext,
-  vendor: Vendor,
-): Promise<void> {
-  if (reader === undefined || text(item, "reader_passage") !== "") return;
-  const standing =
-    highlights === undefined
-      ? (await readerHighlight(reader, vendor))?.content
-      : (await vendor.highlights.highlight(highlights))?.text;
-  const passage = plainPassage(standing ?? "");
-  const held = ["readwise_text", "text"].map((field) =>
-    plainPassage(text(item, field)),
-  );
-  if (passage === "" || held.includes(passage)) return;
-  savePassage(item.id, passage, context);
-}
 
 function pendingStep(
   change: Change,
@@ -119,14 +91,14 @@ export async function deleteHighlight(
   const id = doomedId({ reader, highlights });
   const pending = context.outbound.get(change.item.id);
   if (id !== undefined && !remembered("deleted", context).includes(id)) {
-    if (change.kind === "trashed")
-      await keepPassage(change, { reader, highlights }, context, vendor);
+    // A highlight whose remake is unfinished holds less than its earlier trash kept.
+    if (change.kind === "trashed" && step === undefined)
+      await keepHeld(change, { reader, highlights }, context, vendor);
     if (reader !== undefined) await vendor.reader.delete(reader);
     else if (highlights !== undefined)
       await vendor.highlights.remove(highlights);
     remember("deleted", id, context);
   }
-  if (change.kind === "purged") dropPassage(change.item.id, context);
   if (pending?.acknowledged === false)
     await context.outbound.acknowledge(change.item.id, pending.token);
 }

@@ -7,6 +7,7 @@ import {
   type JsonValue,
   type OutboundIntent,
 } from "@withmarfa/connector";
+import { sayWhatIsUnknown, withHeld } from "./before-trash.js";
 import { plainPassage, readwisePassageLimit } from "./display.js";
 import type { Query } from "./export-client.js";
 import type { Highlight } from "./export.js";
@@ -38,7 +39,7 @@ import {
   colorWaits,
   readerAnswer,
 } from "./highlight-outbound.js";
-import { passagesIn, dropPassage, remember } from "./highlight-memory.js";
+import { remember } from "./highlight-memory.js";
 
 type Try =
   | { api: "Reader"; body: { parent_id: string; content: string } }
@@ -102,7 +103,7 @@ function documentOf(source: Item): string {
 }
 
 /** Where the highlight can be made, in the order to try: in Reader under its document, then in a source of Marfa's own. */
-function triesFor(change: Change, kept: string | undefined): Try[] {
+function triesFor(change: Change): Try[] {
   const { item } = change;
   refuseLong(item, "note");
   refuseLongTags(change);
@@ -121,7 +122,7 @@ function triesFor(change: Change, kept: string | undefined): Try[] {
     text(item, "reader_parent_id") || (source ? documentOf(source) : "");
   if (parent !== "" && (row["readwise_source"] ?? "reader") === "reader") {
     const passages = new Set([
-      text(item, "reader_passage") || (kept ?? ""),
+      text(item, "reader_passage"),
       // Ahead of the text, which an edit can have cut to another passage Reader would find.
       plainPassage(text(item, "readwise_text")),
       passage,
@@ -411,8 +412,9 @@ export async function createHighlight(
   change: Change,
   context: OutboundContext,
   vendor: Vendor,
-  remake = false,
+  remade?: Change,
 ): Promise<Entry | undefined> {
+  const making = remade ?? change;
   const { id } = change.item;
   const journal = (
     from: OutboundIntent | undefined,
@@ -428,7 +430,7 @@ export async function createHighlight(
   let step: Step = saved ?? {
     op: "create",
     since: new Date().toISOString(),
-    tries: triesFor(change, passagesIn(context).get(id)),
+    tries: triesFor(making),
   };
   let held =
     found === undefined || saved === undefined
@@ -442,7 +444,7 @@ export async function createHighlight(
       throw new Refused("Readwise did not take this highlight");
     let next: Step;
     try {
-      next = await send(attempt, change, context, vendor);
+      next = await send(attempt, making, context, vendor);
     } catch (error) {
       if (!(error instanceof WriteRefused) || rest.length === 0) throw error;
       next = { ...step, tries: rest };
@@ -453,12 +455,12 @@ export async function createHighlight(
   }
   const answer =
     step.api === "Reader"
-      ? await fillInReader(step, change, context, vendor)
-      : await fillInReadwise(step.id, change, context, vendor);
+      ? await fillInReader(step, making, context, vendor)
+      : await fillInReadwise(step.id, making, context, vendor);
   await context.outbound.acknowledge(
     id,
     held.token,
-    remake && answer !== undefined ? remadeAnswer(change.item, answer) : answer,
+    remade && answer ? remadeAnswer(change.item, answer) : answer,
   );
   return answer;
 }
@@ -482,8 +484,8 @@ export async function remakeHighlight(
   context: OutboundContext,
   vendor: Vendor,
 ): Promise<boolean> {
+  const { reader, highlights } = identitiesOf(change);
   if (context.outbound.get(change.item.id) === undefined) {
-    const { reader, highlights } = identitiesOf(change);
     const standing =
       reader !== undefined
         ? await readerHighlight(reader, vendor)
@@ -498,7 +500,14 @@ export async function remakeHighlight(
       return false;
     }
   }
-  await createHighlight(change, context, vendor, true);
-  dropPassage(change.item.id, context);
+  try {
+    await createHighlight(change, context, vendor, withHeld(change, context));
+  } catch (error) {
+    if (!(error instanceof Refused)) throw error;
+    throw new Refused(
+      `${error.message}; the highlight itself is gone from ${reader === undefined ? "Readwise" : "Reader"}`,
+    );
+  }
+  sayWhatIsUnknown(change, context);
   return true;
 }

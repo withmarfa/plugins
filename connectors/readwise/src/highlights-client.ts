@@ -27,6 +27,8 @@ export interface HighlightDetail {
   note: string;
   color: string;
   url: string | null;
+  location?: number;
+  location_type?: string;
 }
 /** A source as Readwise shows it, the original title or author where none is set over it. */
 export interface SourceDetail {
@@ -226,5 +228,10 @@ function detail(value: unknown, id: number): HighlightDetail {
     note: (value["note"] as string | null | undefined) ?? "",
     color: (value["color"] as string | null | undefined) ?? "",
     url: (value["url"] as string | null | undefined) ?? null,
+    ...(typeof value["location"] === "number" &&
+      typeof value["location_type"] === "string" && {
+        location: value["location"],
+        location_type: value["location_type"],
+      }),
   };
 }
