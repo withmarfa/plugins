@@ -267,11 +267,17 @@ describe("setup", () => {
     expect(finished.output).toContain("its webhook is off");
   });
 
-  it("serves no page for a github_api_url that is not GitHub's, naming the setting", async () => {
-    const { code, output, printed } = await setup(
+  it.each([
+    [
+      "a github_api_url that is not GitHub's",
       { github_api_url: "https://github.example" },
-      () => undefined,
-    );
+    ],
+    [
+      "a stand-in where the process allows none",
+      { MARFA_CONNECTOR_STAND_INS: undefined },
+    ],
+  ])("serves no page for %s, naming the setting", async (_, env) => {
+    const { code, output, printed } = await setup(env, () => undefined);
     expect(code).not.toBe(0);
     expect(output).toContain("github_api_url must be an address at");
     expect(output).not.toContain("in a browser");
