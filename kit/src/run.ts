@@ -140,9 +140,11 @@ import {
 } from "./store.js";
 import {
   keptPurges,
+  packPositions,
   purgeRoom,
   unpackPositions,
   type LoggedPurges,
+  type PurgedWith,
 } from "./purges.js";
 import {
   digest,
@@ -3758,10 +3760,35 @@ export async function runOnce<E extends SettingsDeclaration>(
       "purges-let-go",
       `${String(letGo)} ${letGo === 1 ? "purge" : "purges"} made before ${letGo === 1 ? "its kind was" : "their kinds were"} turned off ${letGo === 1 ? "is" : "are"} not sent, so the vendor still holds ${letGo === 1 ? "that row" : "those rows"}`,
     );
+  // Kept as they are, too, until a run has a delete to send.
+  let unreadPurgedWith = Object.entries(stored.purgedWith ?? {}).filter(
+    ([type]) => !turnedOff(type),
+  );
+  const purgedWith = new Map<string, PurgedWith>();
+  const keptPurgedWith = (): Record<string, string> => {
+    const positions = new Map(
+      unreadPurgedWith.map(([type, at]) => [type, unpackPositions(at)]),
+    );
+    for (const { type, position, host } of purgedWith.values()) {
+      if (
+        !purged.has(host) &&
+        store.get(host)?.waiting?.[stateKey] === undefined
+      )
+        continue;
+      positions.set(type, [...(positions.get(type) ?? []), position]);
+    }
+    return Object.fromEntries(
+      [...positions].map(([type, at]) => [
+        type,
+        packPositions([...new Set(at)]),
+      ]),
+    );
+  };
   let roomForPurges = 0;
   const withPurges = (others: Kept): Kept => {
     const rest: Kept = {
       ...others,
+      purgedWith: keptPurgedWith(),
       ...(outbound.size > 0 && {
         outbound: [...outbound.values()].map(withPurge),
       }),
@@ -4270,6 +4297,55 @@ export async function runOnce<E extends SettingsDeclaration>(
         "purges-let-go:mapped",
         `${String(remapped)} ${remapped === 1 ? "purge" : "purges"} that waited ${remapped === 1 ? "is" : "are"} not sent, since ${remapped === 1 ? "its" : "their"} kind was mapped elsewhere first, so the vendor may still hold ${remapped === 1 ? "that row" : "those rows"}`,
       );
+  };
+  // Notes the purge of a row that another row's trash took.
+  const notePurgedWith = (
+    type: string,
+    item: Item,
+    link: string,
+    position: number,
+  ): void => {
+    const { trashed_with: host, trashed_at: at } = item;
+    if (typeof host === "string" && typeof at === "string")
+      purgedWith.set(item.id, { type, position, host, at, link });
+  };
+  const readPurgedWith = async (): Promise<void> => {
+    const left: typeof unreadPurgedWith = [];
+    for (const [type, packed] of unreadPurgedWith) {
+      if (specs.get(type)?.twoWay !== true) {
+        left.push([type, packed]);
+        continue;
+      }
+      const { items } = await new Watch(
+        setup.marfa,
+        [type],
+        undefined,
+        setup.signal,
+      ).purgesAt(unpackPositions(packed));
+      for (const [position, item] of items) {
+        const link = lane(type).rows.linkOf(item.properties);
+        if (link !== undefined) notePurgedWith(type, item, link, position);
+      }
+    }
+    unreadPurgedWith = left;
+  };
+  const withPurgedWith = (changes: Iterable<Change>): Change[] => {
+    const byHost = new Map<string, PurgedWith[]>();
+    for (const one of purgedWith.values()) {
+      const held = byHost.get(one.host);
+      if (held === undefined) byHost.set(one.host, [one]);
+      else held.push(one);
+    }
+    return structuredClone(
+      [...changes].map((change) => {
+        const { id, trashed_at } = change.item;
+        // What an earlier trash of the row took did not go with this one.
+        const links = (byHost.get(id) ?? [])
+          .filter(({ at }) => Date.parse(at) >= Date.parse(trashed_at ?? ""))
+          .map(({ link }) => link);
+        return links.length === 0 ? change : { ...change, purgedWith: links };
+      }),
+    );
   };
   const unagreedOf = (
     kind: Spec,
@@ -5634,15 +5710,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
   };
   // Keeps on the instance everything read from the log, and moves the cursor
-  // past it with the next save of the state, which holds what preflight kept
-  // of the rows the log names.
+  // past it with the next save of the state.
   const passLog = async (cursor: string | undefined): Promise<void> => {
     await keepTagsDue();
     await store.flush(undefined, check);
     acknowledged = {
       ...acknowledged,
       ...(cursor !== undefined && { cursor, watched }),
-      state: { ...acknowledged.state, ...Object.fromEntries(fromRead) },
       carried: carriedKinds,
     };
   };
@@ -6744,8 +6818,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         } else if (
           kind.twoWay &&
           kind.link !== undefined &&
-          own !== undefined &&
-          !unchosenTrash(last)
+          own !== undefined
         ) {
           const link =
             agreed !== undefined
@@ -6753,7 +6826,14 @@ export async function runOnce<E extends SettingsDeclaration>(
               : overflowed
                 ? undefined
                 : vouched(kind, seen);
-          if (link === undefined) {
+          if (unchosenTrash(last)) {
+            if (
+              connector.preflight !== undefined &&
+              link === own &&
+              position !== undefined
+            )
+              notePurgedWith(last.type, last, own, position);
+          } else if (link === undefined) {
             raised.set(
               `purge-unvouched:${id}`,
               `the purge of ${id} is not carried, since its link may have been changed in Marfa since the vendor last had it`,
@@ -6995,13 +7075,14 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       previewed = new Set(trashes.keys());
       for (const id of inventory.keys()) offeredPurges.add(id);
+      if (inventory.size + trashes.size > 0) await readPurgedWith();
       check();
       preflighting = true;
       try {
         await connector.preflight(
           {
-            purges: structuredClone([...inventory.values()]),
-            trashes: structuredClone([...trashes.values()]),
+            purges: withPurgedWith(inventory.values()),
+            trashes: withPurgedWith(trashes.values()),
           },
           watchContext,
         );

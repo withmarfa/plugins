@@ -95,6 +95,9 @@ export interface Kept extends KeptHolds {
   purges?: Purge[];
   // The purges past what `purges` has room for, by where the log holds them.
   loggedPurges?: LoggedPurges[];
+  // By type, where the log holds the purges of rows that went to the bin with
+  // one whose own delete is not sent yet, as `packPositions` packs them.
+  purgedWith?: Record<string, string>;
   // Past what is kept, `overflowed` says so.
   relinked?: Relinked;
   // A run applies it when Marfa does not answer its own read.
@@ -139,6 +142,10 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     ...(kept.loggedPurges !== undefined && {
       loggedPurges: kept.loggedPurges,
     }),
+    ...(kept.purgedWith !== undefined &&
+      Object.keys(kept.purgedWith).length > 0 && {
+        purgedWith: kept.purgedWith,
+      }),
     ...(kept.relinked !== undefined && { relinked: kept.relinked }),
     ...(kept.mapping !== undefined && { mapping: kept.mapping }),
     ...(kept.watched !== undefined && { watched: kept.watched }),
@@ -345,6 +352,13 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...(ownerLinks !== undefined && { ownerLinks }),
     ...(purges.length > 0 && { purges }),
     ...(loggedPurges.length > 0 && { loggedPurges }),
+    ...(isRecord(kept["purgedWith"]) && {
+      purgedWith: Object.fromEntries(
+        Object.entries(kept["purgedWith"]).filter(
+          (entry): entry is [string, string] => typeof entry[1] === "string",
+        ),
+      ),
+    }),
     ...((Object.keys(relinked.rows).length > 0 ||
       relinked.overflowed === true) && { relinked }),
   };

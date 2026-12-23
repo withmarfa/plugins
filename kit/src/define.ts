@@ -175,9 +175,7 @@ export interface State {
   /**
    * Kept at the end of the run even where a write did not land or the run
    * failed later. Only for a value worked out from a whole read of the vendor,
-   * never one that holds only once this run's writes land. Set in
-   * `preflight`, it is kept no later than the place in the log, so it can hold
-   * what a later run no longer sees there.
+   * never one that holds only once this run's writes land.
    */
   setFromRead(key: string, value: unknown): void;
 }
@@ -466,6 +464,8 @@ export interface Change {
   readonly kind: ChangeKind;
   /** Where the owner's items sync, one of them, whose `source` and `source_id` are not the connector's. */
   readonly item: Item;
+  /** Set in `preflight` only: the links of the rows that went to the bin with this one and were purged since, less any whose purge Marfa's log no longer shows. */
+  readonly purgedWith?: readonly string[];
   /** Fields changed in Marfa and not yet carried, read-only fields and the link excluded; empty for a trash or purge. */
   readonly changed: ReadonlySet<string>;
   /**

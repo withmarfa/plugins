@@ -11,7 +11,7 @@ import { listType, type Settings } from "./config.js";
 import { UnsendableDate } from "./dates.js";
 import { create, overtaken, settle } from "./outbound.js";
 import { isRefusal, nest, parentAfter, place, placeOf } from "./place.js";
-import { deleteList, deleteTask, holdDeletes, takenKey } from "./remove.js";
+import { deleteList, deleteTask, holdDeletes } from "./remove.js";
 import {
   changedSince,
   named,
@@ -235,10 +235,7 @@ export async function preflight(
   context: PreflightContext<Settings>,
   writing: Writing,
 ): Promise<void> {
-  if (changes.length === 0) {
-    context.state.setFromRead(takenKey, {});
-    return;
-  }
+  if (changes.length === 0) return;
   try {
     await holdDeletes(changes, context, await sessionFor(context, writing));
   } catch (error) {
