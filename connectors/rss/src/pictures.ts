@@ -274,6 +274,48 @@ export function carrying(
   });
 }
 
+// Where the row keeps no text to read them from later, each entry carries the addresses its pictures are at.
+export function naming(entries: readonly Entry[]): Entry[] {
+  return entries.map((entry) => {
+    const { body, image_url: image } = entry.properties;
+    const text = textHash(body, image);
+    const { addresses, over } = addressesOf(body, image);
+    const held = manifestOf(entry.properties[manifestField]);
+    if (held?.text === text) return entry;
+    if (held === undefined && addresses.length === 0) return entry;
+    const manifest: Manifest = {
+      text,
+      saved: [],
+      pending: addresses,
+      not_kept: {},
+      ...(over > 0 && { over }),
+    };
+    return {
+      ...entry,
+      properties: { ...entry.properties, [manifestField]: manifest },
+    };
+  });
+}
+
+function namedBy(
+  { properties }: Item,
+  prior: Manifest | undefined,
+  keepsText: boolean,
+): { text: string; addresses: string[]; over: number } {
+  const { body, image_url: image } = properties;
+  return keepsText || prior === undefined
+    ? { text: textHash(body, image), ...addressesOf(body, image) }
+    : {
+        text: prior.text,
+        addresses: [
+          ...prior.saved,
+          ...prior.pending,
+          ...Object.keys(prior.not_kept),
+        ],
+        over: prior.over ?? 0,
+      };
+}
+
 export interface Saved {
   fetched: number;
   saved: number;
@@ -287,6 +329,7 @@ export async function savePictures(
   context: Context,
   options: {
     privateHosts: PrivateHosts;
+    keepsText?: boolean;
     now?: () => number;
     fetch?: typeof fetchPicture;
   },
@@ -338,15 +381,12 @@ export async function savePictures(
   for (const entry of entries) {
     const entryId = entry.source_id;
     if (entryId === undefined || entry.state !== "active") continue;
-    const text = textHash(
-      entry.properties["body"],
-      entry.properties["image_url"],
-    );
-    const { addresses, over } = addressesOf(
-      entry.properties["body"],
-      entry.properties["image_url"],
-    );
     const prior = manifestOf(entry.properties[manifestField]);
+    const { text, addresses, over } = namedBy(
+      entry,
+      prior,
+      options.keepsText !== false,
+    );
     if (prior === undefined && addresses.length === 0) continue;
     const same = prior?.text === text ? prior : undefined;
 

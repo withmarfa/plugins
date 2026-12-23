@@ -135,6 +135,59 @@ describe("the connector's transcripts and audio, run as a process", () => {
     expect(transcripts()).toHaveLength(2);
   });
 
+  const onType = (fields: Record<string, { type: string }>): void => {
+    marfa.types.set("my.episode", { id: "my.episode", fields });
+    marfa.mapping.kinds["episode"] = {
+      enabled: true,
+      target_type: "my.episode",
+      tier: "library",
+    };
+    marfa.saveMapping();
+  };
+
+  it("saves the files of episodes mapped onto another type from a feed that has not changed since", async () => {
+    onType({ title: { type: "string" } });
+    marfa.mapping.kinds["transcript"] = { enabled: false };
+    serve(withFiles(1));
+    serveFiles(1);
+    must(feeds.served["/show.xml"]).etag = '"1"';
+    await once();
+    expect(transcripts()).toHaveLength(0);
+    marfa.mapping.kinds["transcript"] = { enabled: true };
+    audioKind(true);
+    await once();
+    expect(
+      feeds.asked
+        .filter(({ path }) => path === "/show.xml")
+        .map(({ answered }) => answered),
+    ).toEqual([200, 304]);
+    expect(transcripts()).toHaveLength(1);
+    expect(rowsOf("podcast.audio")).toHaveLength(1);
+    expect(rowsOf("my.episode").map(({ properties }) => properties)).toEqual([
+      { title: "Episode 1" },
+    ]);
+  });
+
+  it("reads the chapters of an episode mapped onto a type that has no field for their address", async () => {
+    onType({
+      title: { type: "string" },
+      chapters: { type: "array" },
+    });
+    feeds.served["/chapters.json"] = {
+      bytes: Buffer.from('{"chapters":[{"startTime":0,"title":"Start"}]}'),
+      type: "application/json+chapters",
+    };
+    serve(withFiles(1));
+    const show = must(feeds.served["/show.xml"]);
+    show.body = must(show.body).replace(
+      "</item>",
+      `<podcast:chapters url="${feeds.base}/chapters.json" type="application/json+chapters"/></item>`,
+    );
+    await once();
+    const [episode] = rowsOf("my.episode");
+    expect(episode?.properties["chapters"]).toMatchObject([{ title: "Start" }]);
+  });
+
   it("never makes a transcript again that its owner put in the bin", async () => {
     serve(withFiles(1));
     serveFiles(1);

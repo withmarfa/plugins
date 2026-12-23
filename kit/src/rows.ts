@@ -1,6 +1,7 @@
 import {
   agreedState,
   at,
+  besideKey,
   createKey,
   held,
   laterThan,
@@ -37,7 +38,13 @@ import {
   type NewRow,
   type Tombstone,
 } from "./marfa.js";
-import { AgreementBlocked, fits, theirsBytes, type Store } from "./store.js";
+import {
+  AgreementBlocked,
+  besideOf,
+  fits,
+  theirsBytes,
+  type Store,
+} from "./store.js";
 import type { OwnerLinks } from "./owner-links.js";
 import { notedTags, withOriginalTags, type TagChoice } from "./tags.js";
 import { cleaned, instant, uuidV7 } from "./values.js";
@@ -143,6 +150,8 @@ export interface Spec {
   readonly link: string | undefined;
   readonly fields: readonly string[];
   readonly omitted: ReadonlySet<string>;
+  // The fields of `readsBack` among the omitted.
+  readonly beside?: readonly string[];
   readonly readOnly: ReadonlySet<string>;
   readonly derived: ReadonlySet<string>;
   readonly retired: readonly string[];
@@ -720,6 +729,41 @@ export class Rows {
     };
   }
 
+  private withBeside(given: Entry, narrowed: Entry): Entry {
+    const fields = this.kind.beside;
+    if (fields === undefined) return narrowed;
+    const beside =
+      given.properties[besideKey] ??
+      besideOf(fields, cleaned(given.properties));
+    return {
+      ...narrowed,
+      properties: { ...narrowed.properties, [besideKey]: beside },
+    };
+  }
+
+  // Never what a write starts from: a row has no place for what this adds.
+  async answered(rows: readonly Item[]): Promise<Item[]> {
+    const fields = this.kind.beside;
+    if (fields === undefined) return [...rows];
+    await this.store.fetch(rows.map(({ id }) => id));
+    return rows.map((row) => {
+      if (row.type !== this.kind.type) return row;
+      const kept = this.store.get(row.id)?.beside ?? {};
+      // On the kind's target, a field of the same name is someone else's.
+      const unmoved =
+        this.kind.ownerItems === undefined ||
+        this.kind.ownerItems.servedAs(row.id) === this.kind.type;
+      const properties = { ...row.properties };
+      for (const field of fields) {
+        const value =
+          held(kept, field) ?? (unmoved ? held(properties, field) : undefined);
+        if (value === undefined) Reflect.deleteProperty(properties, field);
+        else properties[field] = value;
+      }
+      return { ...row, properties };
+    });
+  }
+
   async upsert(entries: readonly Entry[]): Promise<void> {
     this.batch = batch();
     // The last of a repeated key wins, as the vendor's latest word on it.
@@ -727,7 +771,10 @@ export class Rows {
       entries.map((given) => {
         // Narrowed first, so the fingerprint, the saved retry intent and
         // the suppression check all describe the entry as it is written.
-        const without = withOriginalTags(this.narrowed(given), this.kind);
+        const without = withOriginalTags(
+          this.withBeside(given, this.narrowed(given)),
+          this.kind,
+        );
         const captured = this.hooks.captureUpsert?.(this.kind.type, without);
         const entry: Entry = captured?.intent.entry ?? without;
         if (captured !== undefined) this.attempts.set(entry, captured);
@@ -1437,6 +1484,10 @@ export class Rows {
           copying: was.copying,
         }),
       ...(was?.copy !== undefined && { copy: was.copy }),
+      beside: (held(entry.properties, besideKey) ?? {}) as Record<
+        string,
+        JsonValue
+      >,
     });
     if (carriable(agreement.waiting)) this.marked.add(id);
     if (entry.connections !== undefined) {
@@ -1564,6 +1615,8 @@ export class Rows {
     const values = Object.fromEntries(
       Object.entries(given).filter(([field]) => !this.kind.omitted.has(field)),
     );
+    const beside = this.kind.beside ?? [];
+    const kept = beside.some((field) => Object.hasOwn(given, field));
     const fields = Object.keys(values);
     const undeclared = fields.filter((field) => !this.kind.derived.has(field));
     if (undeclared.length > 0) {
@@ -1605,6 +1658,12 @@ export class Rows {
         this.hooks.omitted?.();
         continue;
       }
+      const agreed = kept && holds(first) && this.store.get(first.id);
+      if (agreed)
+        this.store.set(first.id, {
+          ...agreed,
+          beside: besideOf(beside, { ...agreed.beside, ...given }),
+        });
       let row: Item | undefined = first;
       let written: { item: Item; unchanged: boolean } | undefined;
       let changed: string[] = [];

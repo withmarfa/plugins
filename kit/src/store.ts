@@ -1,4 +1,4 @@
-import { at, stateKey, type Agreement } from "./agreement.js";
+import { at, held, stateKey, type Agreement } from "./agreement.js";
 import { readStatusReturn, type StatusReturn } from "./status-return.js";
 import { readHolds, unpacked, type KeptHolds } from "./holds.js";
 import { readJournal } from "./inbound-retry.js";
@@ -12,7 +12,7 @@ import {
   retryDeadline,
   type OutboundRecord,
 } from "./outbound.js";
-import type { PendingInbound, Item } from "./define.js";
+import type { JsonValue, PendingInbound, Item } from "./define.js";
 import type { Marfa } from "./marfa.js";
 import { isMapping, type KindMapping, type Mapping } from "./mapping.js";
 import type { Carrying, LeftOut, Moving, Places } from "./carrying.js";
@@ -211,6 +211,25 @@ export const theirsBytes = recordBytes / 2;
 // refusal with its reason.
 export const beforeTrashBytes = recordBytes / 2;
 export const restoreBytes = recordBytes / 4;
+
+// The same half, for the values kept of fields a row has no place for.
+const besideBytes = recordBytes / 2;
+
+// The values of these fields that fit together, the first named first.
+export function besideOf(
+  fields: readonly string[],
+  values: Readonly<Record<string, unknown>>,
+): Record<string, JsonValue> {
+  const kept: Record<string, JsonValue> = {};
+  for (const field of fields) {
+    const value = held(values, field);
+    if (value === undefined || value === null) continue;
+    const next = { ...kept, [field]: value };
+    if (Buffer.byteLength(JSON.stringify(next)) <= besideBytes)
+      kept[field] = value as JsonValue;
+  }
+  return kept;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -675,7 +694,8 @@ export class Store {
   set(id: string, agreement: Agreement): void {
     this.hooks?.changed(id);
     // An agreement rebuilt for its fields keeps the row's agreed tags, when it
-    // was settled, who wrote what, and what the vendor held before its trash.
+    // was settled, who wrote what, what the vendor held before its trash, and
+    // what the row has no place for.
     const was = this.get(id);
     const next: Agreement = { ...agreement };
     for (const key of [
@@ -685,10 +705,11 @@ export class Store {
       "byHand",
       "wrote",
       "beforeTrash",
+      "beside",
     ] as const)
       if (next[key] === undefined && was?.[key] !== undefined)
         Object.assign(next, { [key]: was[key] });
-    for (const key of ["byHand", "wrote"] as const)
+    for (const key of ["byHand", "wrote", "beside"] as const)
       if (Object.keys(next[key] ?? {}).length === 0)
         Reflect.deleteProperty(next, key);
     if (next.state !== "trashed" && next.waiting?.[stateKey] === undefined)
@@ -702,7 +723,7 @@ export class Store {
     );
     Reflect.deleteProperty(next, "moved");
     if (moved.length > 0) next.moved = Object.fromEntries(moved);
-    for (const key of ["theirs", "moved"] as const)
+    for (const key of ["theirs", "moved", "beside"] as const)
       if (next[key] !== undefined && !fits(next))
         Reflect.deleteProperty(next, key);
     this.pending.set(id, next);

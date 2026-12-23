@@ -152,6 +152,7 @@ import {
   capBytes,
   fits,
   reasonBytes,
+  besideOf,
   Store,
   beforeTrashBytes,
   restoreBytes,
@@ -423,6 +424,7 @@ export function specsOf<E extends SettingsDeclaration>(
       const omitted = new Set(narrowed?.fields.get(kind.type.id) ?? []);
       const kept = (names: readonly string[]): string[] =>
         names.filter((name) => !omitted.has(name));
+      const beside = (kind.readsBack ?? []).filter((name) => omitted.has(name));
       const mapped = off === undefined ? planned?.fields : undefined;
       // The fields the mapping fills are the vendor's to say, so a change
       // made to one in Marfa is put back, never carried.
@@ -449,6 +451,7 @@ export function specsOf<E extends SettingsDeclaration>(
           link,
           fields,
           omitted,
+          ...(off === undefined && beside.length > 0 && { beside }),
           readOnly,
           derived: new Set(kept(kind.derived ?? [])),
           retired: retiredOf(kind, planned),
@@ -1182,13 +1185,29 @@ async function settleMoved(
         people.has(value);
       (theirs ? byHand : quiet).push(field);
     }
+    // A row that left its own type had these agreed before it moved.
+    const former =
+      kind.beside === undefined || moving.from === moving.type
+        ? undefined
+        : (await marfa.versions(id)).findLast(
+            ({ type }) => type === moving.from,
+          )?.properties;
+    const beside = besideOf(kind.beside ?? [], {
+      ...Object.fromEntries(
+        Object.entries(before).map(([field, [place]]) => [
+          field,
+          held(former ?? {}, place ?? field),
+        ]),
+      ),
+      ...agreement.beside,
+    });
     store.set(
       id,
       settleFields(
         kind,
         item,
         properties,
-        agreement,
+        { ...agreement, beside },
         { quiet, byHand, wrote: fresh.wrote },
         now.id,
         (key, message) => conditions.set(key, message),
@@ -1955,6 +1974,12 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           };
           const { leaving, own, was } = leaves(row);
           if (!back) {
+            // In the agreement before the row moves and loses them.
+            if (agreed !== undefined && spec.beside !== undefined)
+              store.set(row.id, {
+                ...agreed,
+                beside: besideOf(spec.beside, { ...own, ...agreed.beside }),
+              });
             const baseline = agreed?.paired?.base;
             moves.push({
               row,
@@ -3699,13 +3724,16 @@ export async function runOnce<E extends SettingsDeclaration>(
     );
   };
   const inspect: RunContext<E>["inspect"] = async (type, by) => {
-    const { spec } = lane(type);
+    const { rows, spec } = lane(type);
     if (spec.off !== undefined) return { items: [], tombstones: [] };
     const found = await setup.marfa.lookup(
       type,
       "links" in by ? by : { source: spec.source, source_ids: by.source_ids },
     );
-    return structuredClone({ items: found.data, tombstones: found.tombstones });
+    return structuredClone({
+      items: await rows.answered(found.data),
+      tombstones: found.tombstones,
+    });
   };
   const known: RunContext<E>["known"] = async (type, keys) => {
     const { rows, spec } = lane(type);
@@ -3742,6 +3770,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       options?.rows === "all"
         ? new Set(every.map((row) => row.id))
         : await rows.told(every);
+    const shown = new Map(
+      (await rows.answered(every)).map((row) => [row.id, row]),
+    );
     for (const [targetRow, connected] of found) {
       const key = keyOf.get(targetRow);
       if (key === undefined) continue;
@@ -3760,7 +3791,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           })
           .map((row) => {
             rows.adopt(row);
-            return structuredClone(row);
+            return structuredClone(shown.get(row.id) ?? row);
           }),
       );
     }
@@ -3893,8 +3924,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     return listed.filter(owned).map((row) => structuredClone(row));
   };
-  const heldRows: RunContext<E>["held"] = (type, options) =>
-    listHeld(type, options, options?.most);
+  const heldRows: RunContext<E>["held"] = async (type, options) =>
+    lane(type).rows.answered(await listHeld(type, options, options?.most));
   const callChange = (change: Change) => {
     if (connector.onChange === undefined)
       throw new Error("no outbound handler");
