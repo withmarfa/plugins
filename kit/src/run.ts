@@ -5091,6 +5091,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     live: Item | undefined,
   ): string | undefined => {
     const declared = specs.get(item.type);
+    if (kind === "trashed" && live !== undefined && unchosenTrash(live))
+      return "its row is in the bin, though nobody chose to delete it";
     return (live === undefined && kind !== "purged") ||
       (live !== undefined &&
         (live.type !== item.type ||

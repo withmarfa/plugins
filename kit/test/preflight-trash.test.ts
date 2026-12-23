@@ -324,6 +324,31 @@ it("leaves out a journaled trash whose row is no longer the connector's", async 
   expect(harness.kept()["outbound"]).toBeUndefined();
 });
 
+it("sends no journaled trash again once a feed window has taken its row", async () => {
+  const f = fixture({ limit: 1 });
+  await f.once();
+  const { id } = harness.server.row("one");
+  trash("one");
+  f.journal({ lose: true });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  harness.server.restore(id);
+  harness.server.trash(id, null);
+  f.journal({ lose: false });
+  for (let run = 0; run < 2; run += 1) {
+    expect(await f.once(), harness.lines.join("\n")).toBe(0);
+    expect(f.seen.at(-1)?.trashes).toEqual([]);
+    expect(f.changes).toHaveLength(1);
+  }
+  expect(harness.problems()[`outbound-pending:${id}`]).toContain(
+    "nobody chose to delete it",
+  );
+  harness.server.purgeById(id);
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(f.seen.at(-1)).toEqual({ purges: [], trashes: [] });
+  expect(f.changes).toHaveLength(1);
+  expect(harness.kept()["outbound"]).toBeUndefined();
+});
+
 it("leaves out a journaled trash whose write handler is gone", async () => {
   const f = fixture({ limit: 1 });
   await f.once();
