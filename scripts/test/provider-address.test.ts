@@ -1,22 +1,32 @@
-import { readdir } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Connector } from "@withmarfa/connector";
-import { expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const root = resolve(import.meta.dirname, "../..");
 
-const folders = [
-  ...(await readdir(join(root, "connectors"))).map(
-    (name) => `connectors/${name}`,
-  ),
-  "template/connector",
-];
+async function foldersIn(name: string): Promise<string[]> {
+  return (await readdir(join(root, name))).map((one) => `${name}/${one}`);
+}
+
+const connectors = [...(await foldersIn("connectors")), "template/connector"];
+
+const notProviders: Readonly<Record<string, string>> = {
+  github_public_url:
+    "GitHub delivers to it, and setup has the owner confirm its origin",
+  rss_private_hosts: "allows hosts that the owner's own feeds name",
+  podcasts_private_hosts: "allows hosts that the owner's own feeds name",
+};
+
+const signIns: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  "connectors/github": { github_personal_token: "x" },
+};
 
 interface Address {
   folder: string;
   setting: string;
-  own: string;
+  own: string | undefined;
   refusal: (value: string) => Promise<string>;
 }
 
@@ -26,34 +36,43 @@ async function addressesIn(folder: string): Promise<Address[]> {
     connector: (settings: object) => Connector;
   };
   const { settings = [], checkEnv } = connector({});
-  const values = Object.fromEntries(
-    settings.map((one) => [
-      one.name,
-      one.default ?? (one.required === true ? "x" : undefined),
-    ]),
-  );
-  return settings.flatMap(({ name, default: own }) =>
-    typeof own === "string" && own.startsWith("https://")
-      ? [
-          {
-            folder,
-            setting: name,
-            own,
-            refusal: async (value: string) => {
-              try {
-                await checkEnv?.({ ...values, [name]: value });
-                return "";
-              } catch (error) {
-                return String(error);
-              }
-            },
-          },
-        ]
-      : [],
-  );
+  const values = {
+    ...Object.fromEntries(
+      settings.map((one) => [
+        one.name,
+        one.default ?? (one.required === true ? "x" : undefined),
+      ]),
+    ),
+    ...signIns[folder],
+  };
+  return settings
+    .filter(
+      ({ name, kind, default: own }) =>
+        kind === "text" &&
+        !(name in notProviders) &&
+        (/_(url|address|host|server|domain|origin|endpoint)s?$/.test(name) ||
+          (typeof own === "string" && /^https?:/.test(own))),
+    )
+    .map(({ name, default: own }) => ({
+      folder,
+      setting: name,
+      own: typeof own === "string" ? own : undefined,
+      refusal: async (value: string) => {
+        try {
+          await checkEnv?.({ ...values, [name]: value });
+          return "";
+        } catch (error) {
+          return String(error);
+        }
+      },
+    }));
 }
 
-const addresses = (await Promise.all(folders.map(addressesIn))).flat();
+const addresses = (await Promise.all(connectors.map(addressesIn))).flat();
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 it("finds each setting that names a vendor's address", () => {
   expect(addresses.map(({ setting }) => setting).sort()).toEqual([
@@ -70,22 +89,58 @@ it("finds each setting that names a vendor's address", () => {
 it.each(addresses)(
   "$folder stops at its start on a $setting that is not the vendor's",
   async ({ setting, own, refusal }) => {
-    const { origin, host, pathname } = new URL(own);
+    vi.stubEnv("MARFA_CONNECTOR_STAND_INS", undefined);
+    const vendor = /must be an address at (https:\/\/[^\s,/]+),/.exec(
+      await refusal("https://other.example/"),
+    )?.[1];
+    if (vendor === undefined)
+      throw new Error(
+        `${setting} is not read with providerAddress in checkEnv; if it names no vendor's address, add it to notProviders with the reason`,
+      );
+    const { origin, host, pathname } = new URL(own ?? vendor);
+    expect(origin).toBe(vendor);
+    const standIn = "http://127.0.0.1:8080/";
     for (const other of [
       `https://other.example${pathname}`,
       `${origin}.other.example${pathname}`,
       `https://${host}@other.example${pathname}`,
+      standIn,
     ]) {
       const refused = await refusal(other);
-      expect(refused).toContain(`${setting} must be an address at ${origin} `);
-      expect(refused).not.toContain("other.example");
+      expect(refused).toContain(`${setting} must be an address at ${origin},`);
+      expect(refused).not.toMatch(/other\.example|127\.0\.0\.1/);
     }
-    for (const taken of [
-      own,
-      own.replace(/\/$/, ""),
-      "http://127.0.0.1:8080/",
-    ]) {
-      expect(await refusal(taken)).not.toContain(setting);
-    }
+    for (const taken of [`${origin}${pathname}`, origin])
+      expect(await refusal(taken)).toBe("");
+    vi.stubEnv("MARFA_CONNECTOR_STAND_INS", "1");
+    expect(await refusal(standIn)).toBe("");
   },
 );
+
+describe("the origin a connector passes to providerAddress", async () => {
+  const folders = [...connectors, ...(await foldersIn("shared"))];
+
+  it.each(folders)("is a constant in %s", async (folder) => {
+    const src = join(root, folder, "src");
+    const files = (await readdir(src, { recursive: true })).filter((name) =>
+      name.endsWith(".ts"),
+    );
+    const code = (
+      await Promise.all(files.map((name) => readFile(join(src, name), "utf8")))
+    ).join("\n");
+    const calls = code.match(/\bproviderAddress\(/g) ?? [];
+    const read = [
+      ...code.matchAll(
+        /\bproviderAddress\(\s*[\w.]+,\s*(?:"(\w+)"|\w+),\s*(\w+),?\s*\)/g,
+      ),
+    ];
+    expect(read, "each call names its origin").toHaveLength(calls.length);
+    for (const [, setting, origin = ""] of read) {
+      expect(code).toMatch(
+        new RegExp(`\\bconst ${origin} =\\s*"https://[a-z0-9.-]+";`),
+      );
+      if (setting !== undefined)
+        expect(addresses.map((one) => one.setting)).toContain(setting);
+    }
+  });
+});
