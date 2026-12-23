@@ -465,6 +465,7 @@ function membershipOf(
   const reading = context
     .members(inCollection, { type: playlistType.id, id: playlist.id })
     .then((rows): Membership => {
+      if (rows === undefined) throw unconnected(playlist);
       const places = new Map<string, number | null>();
       const others: string[] = [];
       for (const { item, position } of rows) {
@@ -573,6 +574,12 @@ async function sent(
   return true;
 }
 
+const unconnected = (playlist: Playlist): Unreachable =>
+  new Unreachable(
+    `the change to the playlist ${playlistNamed(playlist)} waits, since your mapping keeps no songs in playlists in Marfa`,
+    { scope: `apple-music-playlist:${playlist.id}` },
+  );
+
 const removalsKey = "removals_confirmed";
 const confirmRemovals = "apple_music_confirm_removals";
 
@@ -587,18 +594,18 @@ async function holdRemovals(
   if (decided === null) return;
   if (decided !== undefined) throw decided;
   const songs = [...new Set(playlist.entries)];
+  const connected = await context.linked(
+    songType.id,
+    inCollection,
+    {
+      type: playlistType.id,
+      id: playlist.id,
+    },
+    { rows: "all" },
+  );
+  if (connected === undefined) throw unconnected(playlist);
   const members = new Set(
-    (
-      await context.linked(
-        songType.id,
-        inCollection,
-        {
-          type: playlistType.id,
-          id: playlist.id,
-        },
-        { rows: "all" },
-      )
-    )
+    connected
       .map((row) => textOf(row, "song_id"))
       .filter((one) => one !== undefined),
   );

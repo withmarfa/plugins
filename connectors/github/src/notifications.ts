@@ -19,6 +19,7 @@ import {
   type Client,
   type Origin,
 } from "./github.js";
+import { whereOf } from "./placed.js";
 import type { Scope } from "./scope.js";
 
 export const notificationType = "github.notification";
@@ -352,12 +353,11 @@ export async function readNotifications(
   for (const type of wanted) {
     for (const row of await scoped.held(type, { state: "active" })) {
       const id = row.properties["github_id"];
-      const repository = row.properties["repository"];
-      const number = row.properties["number"];
+      const { repository, number } = whereOf(row);
       if (
         typeof id === "string" &&
-        typeof repository === "string" &&
-        typeof number === "number"
+        repository !== undefined &&
+        number !== undefined
       )
         nodes.set(`${type} ${placeOf(repository, number)}`, id);
     }

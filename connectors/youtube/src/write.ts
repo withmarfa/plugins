@@ -196,8 +196,11 @@ export function build(
     (heldLike(id) ? !unliked(id) : reading.ratings.get(id) === "like");
 
   const wanted = new Set<string>(first.keys());
-  for (const key of reading.members.get(likes) ?? [])
-    if (stillLiked(idOf(key))) wanted.add(idOf(key));
+  for (const id of [
+    ...[...(reading.members.get(likes) ?? [])].map(idOf),
+    ...reading.ratings.keys(),
+  ])
+    if (stillLiked(id)) wanted.add(id);
   for (const list of reading.skipped)
     for (const key of reading.members.get(list) ?? []) wanted.add(idOf(key));
 

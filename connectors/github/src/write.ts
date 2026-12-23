@@ -18,6 +18,7 @@ import {
   commentEntry,
   commentType,
   commentsOn,
+  discussionType,
   inRepository,
   issueEntry,
   issueOfRest,
@@ -53,6 +54,7 @@ import {
   repositoryByNode,
   updateComment,
 } from "./graph.js";
+import { whereOf } from "./placed.js";
 import type { Kept } from "./read.js";
 import { everywhere, unsettle } from "./unsettled.js";
 
@@ -453,6 +455,33 @@ export async function repositoryAt(
   return placeIn(context, app, found, access);
 }
 
+function nodeNamed(context: Context, name: string): string | undefined {
+  return Object.entries(allKept(context)).find(
+    ([, one]) => one.name.toLowerCase() === name.toLowerCase(),
+  )?.[0];
+}
+
+// The repository a new row goes in: the one it is connected to, or, where the mapping dropped that connection, the one its `repository` names.
+export function repositoryFor(
+  { connections, item }: Change,
+  context: Context,
+): { node: string } | { why: string } {
+  const connected = connections?.[inRepository]?.added[0];
+  const dropped = context.drops(item.type, inRepository);
+  const name = dropped ? text(item, "repository") : undefined;
+  const node =
+    connected !== undefined
+      ? text(connected, "github_id")
+      : name === undefined
+        ? undefined
+        : nodeNamed(context, name);
+  return node === undefined
+    ? {
+        why: `${item.id} names no repository the App reads, so it is not sent to GitHub; ${dropped ? "your mapping keeps no connection to one, so make it on GitHub, or name one in `repository` where your mapping keeps that field" : `connect it to one with ${inRepository}`}`,
+      }
+    : { node };
+}
+
 // A node under no installation counts as gone only once every synced repository, asked by its own node, still reads; no row's text takes part.
 export async function goneOrWaits(
   context: Context,
@@ -497,17 +526,25 @@ export async function goneOrWaits(
     }
     for (const [node, one] of found) all.set(node, one);
   }
-  // Where the row sits as agreed, never as its text says. GitHub does not
-  // say whether it shows what is in a repository that turned its switch off.
+  // Where the row sits as agreed, never as its text says, unless the mapping
+  // dropped the connection. GitHub does not say whether it shows what is in a
+  // repository that turned its switch off, so one that may be the row's holds
+  // the change.
   const home = change.placement?.[inRepository]?.[0];
+  const name =
+    thread ??
+    (context.drops(item.type, inRepository)
+      ? whereOf(item).repository
+      : undefined);
+  const dropped = [
+    item.type,
+    kind === "issues" ? issueType : discussionType,
+  ].some((type) => context.drops(type, inRepository));
   const node =
-    home === undefined
-      ? thread === undefined
-        ? undefined
-        : Object.entries(kept).find(
-            ([, one]) => one.name.toLowerCase() === thread.toLowerCase(),
-          )?.[0]
-      : text(home, "github_id");
+    home !== undefined
+      ? text(home, "github_id")
+      : ((name === undefined ? undefined : nodeNamed(context, name)) ??
+        (dropped ? [...all].find(([, one]) => !one[kind])?.[0] : undefined));
   const off = node === undefined ? undefined : all.get(node);
   if (node !== undefined && off?.[kind] === false) {
     const switched = kind === "issues" ? "issues" : "Discussions";
@@ -986,16 +1023,12 @@ async function createIssue(
   app: App,
 ): Promise<Entry | undefined> {
   const { item } = change;
-  const repository = change.connections?.[inRepository]?.added[0];
-  const node =
-    repository === undefined ? undefined : text(repository, "github_id");
-  if (node === undefined) {
-    context.log.condition(
-      `issue-unplaced:${item.id}`,
-      `${item.id} names no repository the App reads, so it is not sent to GitHub; connect it to one with ${inRepository}`,
-    );
+  const repository = repositoryFor(change, context);
+  if ("why" in repository) {
+    context.log.condition(`issue-unplaced:${item.id}`, repository.why);
     return undefined;
   }
+  const { node } = repository;
   const title = text(item, "title") ?? "";
   if (title === "") {
     throw new Refused(`${item.id} has no title, which GitHub requires`);
@@ -1211,7 +1244,7 @@ async function createComment(
       app,
       change,
       "issues",
-      issue === undefined ? undefined : text(issue, "repository"),
+      issue === undefined ? undefined : whereOf(issue).repository,
     );
     return undefined;
   }

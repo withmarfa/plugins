@@ -233,6 +233,13 @@ async function fill(
     { type: groupType, id },
     { rows: "all", state: "any" },
   );
+  if (people === undefined) {
+    context.log.condition(
+      `google-contacts-label:${held.change.item.id}`,
+      `The label ${named(held.change.item)} was made again in Google Contacts without its people, since your mapping of labels keeps no record of who has them. Add it to them in Google Contacts.`,
+    );
+    return heard(held, context);
+  }
   const group =
     (await session.groups()).get(id) ?? (await session.api.group(id));
   // Deleted in Google before its people were back, so the read archives it.

@@ -773,6 +773,130 @@ describe("a connection after a mapping", () => {
     ).toContain("which the edge type test.blocks does not take");
   });
 
+  it("is told apart from one with no rows where the mapping dropped it, and an undeclared one still fails the run", async () => {
+    const held = vendor([
+      {
+        ...one,
+        connections: { "test.blocks": [{ type: "test.entry", id: "v2" }] },
+      },
+      two,
+    ]);
+    held.connections = [blocks];
+    harness.server.grants = {
+      type_permissions: { "test.entry": "write" },
+      edge_permissions: { "test.blocks": "write" },
+    };
+    const answers: unknown[] = [];
+    let connection = "test.blocks";
+    held.twoWayRead = async (context) => {
+      await context.upsert(testType.id, held.entries);
+      const to = { type: "test.entry", id: "v2" };
+      answers.push([
+        context.drops("test.entry", connection),
+        (await context.linked("test.entry", connection, to))?.length,
+        (
+          await context.forScope("s").linkedEach("test.entry", connection, {
+            type: to.type,
+            ids: [to.id],
+          })
+        )?.size,
+      ]);
+    };
+    held.askMembers = {
+      connection: "test.blocks",
+      target: { type: "test.entry", id: "v2" },
+    };
+    const edited = (title: string) => {
+      const row = harness.server.row("a:1");
+      harness.server.edit(row.id, { ...row.properties, title });
+    };
+    expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    edited("Mine");
+    expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    mapTo(target);
+    edited("Mine too");
+    expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    expect(answers).toEqual([
+      [false, 0, 1],
+      [false, 1, 1],
+      [true, undefined, undefined],
+    ]);
+    expect(held.memberAnswers?.map((rows) => rows?.length)).toEqual([
+      1,
+      undefined,
+    ]);
+    connection = "test.other";
+    expect(await harness.twoWay(held)).toBe(1);
+    expect(harness.lines.join("\n")).toContain(
+      "test.entry declares no connection test.other",
+    );
+  });
+
+  it("is not known where the kind at either end is off", async () => {
+    const about: ConnectionDefinition = {
+      id: "test.about",
+      cardinality: "many-to-many",
+      from_type_constraints: ["test.entry"],
+      to_type_constraints: ["test.note"],
+    };
+    const held = vendor();
+    held.notes = [];
+    held.connections = [about];
+    harness.server.types.set(noteType.id, { ...noteType });
+    harness.server.grants = {
+      type_permissions: { "test.entry": "write", "test.note": "write" },
+      edge_permissions: { "test.about": "write" },
+    };
+    const answers: unknown[] = [];
+    held.twoWayRead = async (context) => {
+      const to = { type: "test.note", id: "v2" };
+      answers.push([
+        context.drops("test.entry", "test.about"),
+        await context.linked("test.entry", "test.about", to),
+      ]);
+    };
+    for (const off of [undefined, "note", "entry"]) {
+      harness.server.mapping.version += 1;
+      harness.server.mapping.kinds = {
+        ...(off !== undefined && { [off]: { enabled: false } }),
+      };
+      expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    }
+    expect(answers).toEqual([
+      [false, []],
+      [true, undefined],
+      [true, undefined],
+    ]);
+  });
+
+  it.each([
+    ["is drawn while the mapping keeps it", false, 1],
+    ["is not tried once the mapping dropped it", true, 0],
+  ])("that waited for its target %s", async (_, mapped, drawn) => {
+    const held = vendor([
+      {
+        ...one,
+        connections: { "test.blocks": [{ type: "test.entry", id: "v2" }] },
+      },
+    ]);
+    held.connections = [blocks];
+    harness.server.grants = {
+      type_permissions: { "test.entry": "write" },
+      edge_permissions: { "test.blocks": "write" },
+    };
+    expect(await harness.twoWay(held)).toBe(0);
+    if (mapped) mapTo(target);
+    held.entries = [two];
+    expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.edges).toHaveLength(drawn);
+    expect(harness.server.requestsTo("POST", "/edges/bulk")).toHaveLength(
+      drawn,
+    );
+    expect(Object.keys(harness.problems())).toEqual(
+      mapped ? ["mapping-connection:entry:test.blocks"] : [],
+    );
+  });
+
   it.each([
     ["the target itself holds", { roles: ["container"] }, 1],
     ["a type above the target holds", { parent: "test.holder" }, 1],

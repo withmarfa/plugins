@@ -338,7 +338,7 @@ export function chaptersPass(
   };
 }
 
-type Swept = Pick<RunContext<SettingsDeclaration>, "linked">;
+type Swept = Pick<RunContext<SettingsDeclaration>, "held" | "linked">;
 
 // Episodes a sweep reads in one run, so the rows the kit keeps of them stay within the heap.
 export const maxSweptEpisodes = 5_000;
@@ -384,6 +384,27 @@ export async function sweep(
     return { whole, ...(at !== undefined && { cursor: at }) };
   };
   let read = 0;
+  // The newest episodes of every show, read once, where the mapping keeps no connection that names a show's.
+  let newest: Map<string, Row> | undefined;
+  const episodesOf = async (id: string): Promise<Map<string, Row>> => {
+    const prefix = `${showIdOfRow(id)}:`;
+    const connected = await context.linked(
+      episodeType.id,
+      "in-collection",
+      { type: showType.id, id },
+      { rows: "all" },
+    );
+    const rows =
+      connected === undefined
+        ? (newest ??= rowsOf(
+            await context.held(episodeType.id, {
+              state: "active",
+              most: maxSweptEpisodes,
+            }),
+          ))
+        : rowsOf(connected);
+    return new Map([...rows].filter(([key]) => key.startsWith(prefix)));
+  };
   for (const [at, id] of turns.entries()) {
     const spent = passes.every((pass) => pass.spent);
     if (spent || read >= maxSweptEpisodes) {
@@ -394,17 +415,7 @@ export async function sweep(
         spent,
       );
     }
-    const prefix = `${showIdOfRow(id)}:`;
-    const episodes = rowsOf(
-      (
-        await context.linked(
-          episodeType.id,
-          "in-collection",
-          { type: showType.id, id },
-          { rows: "all" },
-        )
-      ).filter((item) => item.source_id?.startsWith(prefix) === true),
-    );
+    const episodes = await episodesOf(id);
     read += episodes.size;
     const before = left();
     for (const pass of passes)
