@@ -1,9 +1,13 @@
 import {
   Declined,
+  isBackSince,
+  isDeleteIntent,
   LinkTaken,
   holdLimit,
   overHold,
   Refused,
+  sendDelete,
+  settleDelete,
   SettingsRefused,
   Unreachable,
   type Change,
@@ -230,7 +234,7 @@ async function carried(
   await session.checked();
   await sameAccount(item, session);
   const held = context.outbound.get(item.id);
-  if (held !== undefined) {
+  if (held !== undefined && !isDeleteIntent(held)) {
     return deleting
       ? overtaken(held, change, context, session)
       : settle(held, change, context, session);
@@ -572,7 +576,6 @@ async function overtaken(
     return undefined;
   }
   let undoing: Undoing | undefined;
-  let token = held.token;
   if (request.op === "delete") {
     undoing = request;
   } else {
@@ -584,33 +587,35 @@ async function overtaken(
         made: made.id,
         ...(request.kind === "highlight" && { bookmark: request.bookmark }),
       };
-      const next = await context.outbound.advance(item.id, token, {
-        request: undoing as unknown as JsonValue,
-        baseline: null,
-      });
-      token = next.token;
+      // A bookmark's goes with its version, which `undo` reads.
+      if (request.kind !== "bookmark")
+        await context.outbound.advance(item.id, held.token, {
+          request: undoing as unknown as JsonValue,
+          baseline: null,
+        });
     }
   }
-  if (undoing !== undefined) {
-    await undo(item, undoing, change.kind === "purged", context, session);
-  }
-  await context.outbound.acknowledge(item.id, token);
+  if (undoing !== undefined) await undo(change, undoing, context, session);
+  await settleDelete(change, context);
   return undefined;
 }
 
 async function undo(
-  item: Item,
+  change: Change,
   undoing: Undoing,
-  purging: boolean,
   context: WriteContext,
   session: Session,
 ): Promise<void> {
+  const { item } = change;
   const { client } = session;
   switch (undoing.kind) {
     case "bookmark": {
       const found = await client.bookmark(undoing.made);
       if (found === undefined) return;
-      await toTrash(undoing.made, found, purging, context, session);
+      if (isRestored(context.outbound.get(item.id), found))
+        throw decline(item, restoredSince);
+      const { kind, made } = undoing;
+      await sendTrash(change, made, found, { kind, made }, context, session);
       return;
     }
     case "collection": {
@@ -895,6 +900,48 @@ async function toTrash(
   return after;
 }
 
+const versionOf = ({ lastUpdate = "" }: RaindropBookmark): string => lastUpdate;
+
+const isRestored = (
+  held: OutboundIntent | undefined,
+  current: RaindropBookmark,
+): boolean =>
+  spaceOf(current) !== trash && isBackSince(held, versionOf(current));
+
+const restoredSince =
+  "Raindrop never answered whether it moved it to Trash, and it was restored or changed there since. Delete it in Raindrop if you don't want it";
+
+function sendTrash(
+  change: Change,
+  link: string,
+  current: RaindropBookmark,
+  more: Readonly<Record<string, JsonValue>>,
+  context: WriteContext,
+  session: Session,
+): Promise<RaindropBookmark | undefined> {
+  const purging = change.kind === "purged";
+  if (
+    spaceOf(current) === trash &&
+    !(purging && context.env.raindrop_purge_deletes)
+  )
+    return Promise.resolve(current);
+  return sendDelete(
+    change,
+    context,
+    { ...more, version: versionOf(current) },
+    {
+      send: () => toTrash(link, current, purging, context, session),
+      // A purge can be refused once its bookmark is in Trash.
+      isRefused: (error) =>
+        !purging &&
+        error instanceof RaindropFailed &&
+        error.status !== undefined &&
+        error.status >= 400 &&
+        error.status < 500,
+    },
+  );
+}
+
 function modifiedOf(answer: Record<string, unknown> | undefined): number {
   const modified = answer?.["modified"];
   return typeof modified === "number" ? modified : 0;
@@ -962,23 +1009,29 @@ async function carriedBookmark(
   const account = await session.account();
   const current = await client.bookmark(link);
   if (kind === "trashed" || kind === "purged") {
-    if (current === undefined) return undefined;
+    if (current === undefined) return settleDelete(change, context);
     const space = spaceOf(current);
     const was = space === trash ? collectionBefore(change) : space;
+    if (isRestored(context.outbound.get(item.id), current)) {
+      if (kind === "purged") throw decline(item, restoredSince);
+      const entry = await bookmarkEntry(current, account, session);
+      // Only the link, so that what Raindrop holds now reads as a change.
+      return settleDelete(change, context, {
+        ...entry,
+        properties: { raindrop_id: link },
+      });
+    }
     if (space !== trash) {
       await viewOnly(item, space, session);
       if (kind === "trashed")
         await context.keepBeforeTrash(item, { collection: space });
     }
-    const after = await toTrash(
-      link,
-      current,
-      kind === "purged",
+    const after = await sendTrash(change, link, current, {}, context, session);
+    return settleDelete(
+      change,
       context,
-      session,
+      after && (await bookmarkEntry(after, account, session, was)),
     );
-    if (after === undefined) return undefined;
-    return bookmarkEntry(after, account, session, was);
   }
   if (current === undefined) throw gone(item);
   const space = spaceOf(current);
@@ -1364,7 +1417,11 @@ function operationOf(
 
 interface Planned {
   readonly delete: Deleting;
-  readonly bookmark?: { readonly link: string; readonly purge: boolean };
+  readonly bookmark?: {
+    readonly link: string;
+    readonly purge: boolean;
+    readonly held: OutboundIntent | undefined;
+  };
 }
 
 async function counts(
@@ -1406,7 +1463,7 @@ export async function preflight(
     seen.add(item.id);
     const trashed = kind === "trashed";
     const held = context.outbound.get(item.id);
-    if (held !== undefined) {
+    if (held !== undefined && !isDeleteIntent(held)) {
       const request = requestOf(held.request);
       if (
         held.acknowledged ||
@@ -1444,7 +1501,7 @@ export async function preflight(
       case "bookmark":
         planned.push({
           delete: { id: `bookmark:${link}`, trashed, operation },
-          bookmark: { link, purge: !trashed },
+          bookmark: { link, purge: !trashed, held },
         });
         break;
       case "collection": {
@@ -1508,6 +1565,7 @@ export async function preflight(
     if (found === undefined) continue;
     const space = spaceOf(found);
     if (space === trash && !(one.bookmark.purge && purgeDeletes)) continue;
+    if (isRestored(one.bookmark.held, found)) continue;
     library.push(one.delete);
     const inSpace = bySpace.get(space) ?? [];
     inSpace.push(one.delete);

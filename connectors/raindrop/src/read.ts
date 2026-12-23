@@ -1,4 +1,5 @@
 import {
+  isDeleteIntent,
   SettingsRefused,
   type Entry,
   type Item,
@@ -67,6 +68,9 @@ interface Shared {
   readonly covers: Covers | undefined;
   readonly hinted: boolean;
   readonly unclaimed: Unclaimed;
+  // A bookmark whose move to Trash got no answer is read again by the run that
+  // finds out whether it was restored since.
+  readonly undecided: boolean;
 }
 
 export const scopeName = "library";
@@ -174,6 +178,9 @@ export async function read(
       : undefined,
     hinted: context.hints !== undefined,
     unclaimed: new Unclaimed(context.pendingOutbound()),
+    undecided: context
+      .pendingOutbound()
+      .some((one) => !one.acknowledged && isDeleteIntent(one)),
   };
   if (shared.files.copies && user.pro === false) {
     context.log.condition(
@@ -258,7 +265,9 @@ async function readLibrary(
       // Measured from the stats it began with, so a bookmark deleted for good while it read still makes the next run sweep. One Raindrop changed under every time leaves the last read where it was.
       await save(
         scope,
-        settled ? { ...progress, read: readOf(started, stats) } : progress,
+        settled && !shared.undecided
+          ? { ...progress, read: readOf(started, stats) }
+          : progress,
         shared,
       );
     }
