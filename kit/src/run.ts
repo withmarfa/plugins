@@ -255,6 +255,8 @@ export interface RunResult {
   // carried a change to the vendor.
   readonly moved: boolean;
   readonly failure?: unknown;
+  // It did not start, since whether the owner paused the connector is unknown.
+  readonly pauseUnread?: true;
 }
 
 const wholeAbove = 200;

@@ -180,6 +180,76 @@ describe("the owner's choices that cannot be read", () => {
     expect(said).toHaveLength(2);
   });
 
+  it.each([{}, { paused: null }])(
+    "count as unread where the answer is %j",
+    async (answer) => {
+      const held = vendor([entry]);
+      harness.server.beforeAnswer = () => {
+        Reflect.deleteProperty(harness.server.control, "paused");
+        Object.assign(harness.server.control, answer);
+      };
+      expect(await harness.once(held)).toBe(exitCode.failed);
+      expect(held.runs).toBe(0);
+    },
+  );
+
+  it.each([500, 400, 404])(
+    "fail a run that says so at the second scheduled try answered %i, and are asked for once an interval",
+    async (status) => {
+      const held = vendor([entry]);
+      harness.server.controlRefusal = { status, code: "unexpected" };
+      const exit = start(
+        testConnector(held),
+        harness.runtime(["--every", "15m"]),
+      );
+      const seconds = status === 500;
+      await harness.clock.sleeping(seconds ? 15_000 : 15 * minute);
+      expect(harness.server.runs).toEqual([]);
+      await harness.clock.wake(seconds ? 15_000 : 15 * minute);
+      for (let failures = 1; failures < 6; failures += 1) {
+        await harness.clock.sleeping(15 * minute);
+        expect(harness.server.runs).toHaveLength(failures);
+        expect(harness.lastRun()).toMatchObject({
+          outcome: "failed",
+          error: expect.stringContaining("paused") as string,
+        });
+        await harness.clock.wake(15 * minute);
+      }
+      harness.server.controlRefusal = undefined;
+      await harness.clock.wake(15 * minute);
+      await until(() => held.runs === 1);
+      harness.stop();
+      expect(await exit).toBe(exitCode.stopped);
+    },
+  );
+
+  it("start no run where a look's second read of them fails, and the next look asks again", async () => {
+    const held = vendor([
+      { source_id: "a:1", properties: { title: "One", vendor_id: "v1" } },
+    ]);
+    const exit = harness.twoWayRunning(held, ["--every", "15m"]);
+    await harness.clock.sleeping(10_000);
+    harness.server.edit(harness.server.row("a:1").id, { title: "Edited" });
+    const reads = harness.server.controlReads;
+    harness.server.beforeAnswer = () => {
+      harness.server.controlRefusal =
+        harness.server.controlReads === reads + 1
+          ? { status: 500, code: "internal_error" }
+          : undefined;
+    };
+    await harness.clock.wake(10_000);
+    await harness.clock.sleeping(10_000);
+    expect(harness.server.controlReads).toBe(reads + 2);
+    expect(held.changes).toEqual([]);
+    await harness.clock.wake(10_000);
+    await until(() => held.changes.length === 1);
+    harness.stop();
+    expect(await exit).toBe(exitCode.stopped);
+    expect(harness.server.runs.map(({ outcome }) => outcome)).not.toContain(
+      "failed",
+    );
+  });
+
   it("start no run from a look, and the next look asks again", async () => {
     const held = vendor([
       { source_id: "a:1", properties: { title: "One", vendor_id: "v1" } },
