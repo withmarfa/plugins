@@ -675,6 +675,21 @@ describe("a purge that waits, whose item came back in a run that stopped after i
   );
 });
 
+it("carries the purge of a row whose item is as it was, linked otherwise since", async () => {
+  const held = service();
+  await run(held);
+  const row = harness.server.row("a:1");
+  harness.server.trash(row.id);
+  harness.server.purgeById(row.id);
+  held.entries[0] = {
+    ...plan,
+    properties: { ...plan.properties, vendor_id: "v9" },
+    changed_at: "2027-01-01T00:00:00.000Z",
+  };
+  expect(kinds(await run(held))).toEqual([["purged", row.id]]);
+  expect(harness.server.rows).toEqual([]);
+});
+
 it("shows no link of a copy, and gives it none, where another field holds the link too", async () => {
   harness.server.installType({
     id: target,

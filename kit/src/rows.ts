@@ -477,7 +477,11 @@ export interface Hooks {
   archived?(type: string, key: string, absent?: boolean): void;
   suppressed?(type: string, entry: Entry): boolean;
   omitted?(): void;
-  waitingPurge?(type: string, link: string): Purge | undefined;
+  waitingPurge?(
+    type: string,
+    key: string,
+    links: ReadonlySet<string | undefined>,
+  ): Purge | undefined;
   condition(key: string, message: string): void;
   fenced(): boolean;
   withdrawn?: Withdrawn;
@@ -885,13 +889,18 @@ export class Rows {
       const buried = found
         .map(([, tombstone]) => tombstone)
         .find((tombstone) => !own.has(Date.parse(tombstone.purged_at)));
-      const purge =
-        value === undefined
-          ? undefined
-          : this.hooks.waitingPurge?.(this.kind.type, value);
+      const purge = this.hooks.waitingPurge?.(
+        this.kind.type,
+        entry.source_id,
+        new Set([value, ...earlier(entry)]),
+      );
+      // Marfa names a connector no tombstone of a mapped type, so the purge
+      // that waits stands in for it.
+      const since =
+        buried?.settled_at ?? purge?.trashed_at ?? purge?.updated_at;
       if (
-        buried !== undefined &&
-        (!laterThan(entry.changed_at, buried.settled_at) ||
+        since !== undefined &&
+        (!laterThan(entry.changed_at, since) ||
           (purge !== undefined && !this.differs(purge, entry)))
       ) {
         // A person purged the row: it comes back only once the vendor

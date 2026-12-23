@@ -2685,12 +2685,19 @@ export async function runOnce<E extends SettingsDeclaration>(
         for (const key of keys) ownTombstones.delete(`${type}\n${key}`);
       },
     },
-    waitingPurge: (type: string, link: string) =>
-      [...purged.values()].findLast(
-        (purge) =>
-          purge.type === type &&
-          lane(type).rows.linkOf(purge.properties) === link,
-      ),
+    waitingPurge: (
+      type: string,
+      key: string,
+      links: ReadonlySet<string | undefined>,
+    ) =>
+      [...purged.values()].findLast((purge) => {
+        if (purge.type !== type) return false;
+        const link = lane(type).rows.linkOf(purge.properties);
+        return (
+          (link !== undefined && links.has(link)) ||
+          (purge.source === connector.source && purge.source_id === key)
+        );
+      }),
     parts: async (host: Item) => {
       const ids = new Set<string>();
       const types = new Set<string>();
