@@ -8,13 +8,10 @@ import {
 } from "./contact.js";
 import type { Session } from "./session.js";
 
-export const sourceIdOf = (account: string, id: string): string =>
-  `${account}:${id}`;
-
 export function personEntry(account: string, contact: Contact): Entry {
   const { google, id, updated } = contact;
   return {
-    source_id: sourceIdOf(account, id),
+    source_id: `${account}:${id}`,
     changed_at: updated,
     properties: {
       contact_id: id,
@@ -29,7 +26,7 @@ export function personEntry(account: string, contact: Contact): Entry {
 export function groupEntry(account: string, group: Group): Entry {
   const { builtIn, id, title, updated } = group;
   return {
-    source_id: sourceIdOf(account, id),
+    source_id: `${account}:${id}`,
     ...(updated !== undefined && { changed_at: updated }),
     ...(builtIn && {
       readOnlyReason:

@@ -364,6 +364,51 @@ describe("a list", () => {
     expect(run.problems()).toEqual({});
   });
 
+  it("on a type that holds no books runs quietly, and comes back without them, with a condition", async () => {
+    const run = await shelves();
+    run.marfa.types.set("owner.list", {
+      id: "owner.list",
+      fields: { title: { type: "string" } },
+    });
+    run.marfa.mapping.version = 1;
+    run.marfa.mapping.kinds["list"] = {
+      enabled: true,
+      target_type: "owner.list",
+      tier: "feed",
+    };
+    const list = run.books.list("Winter");
+    const book = run.books.book({ status: "finished", list_ids: [list.id] });
+    for (let runs = 0; runs < 3; runs += 1) await run.once();
+    const [row] = run.rows("owner.list");
+    expect(row?.properties["title"]).toBe("Winter");
+    expect(run.joined(run.row(book.id).id, inCollection)).toEqual([]);
+    expect(run.sent()).toEqual([]);
+    expect(Object.keys(run.problems())).toEqual([
+      "mapping-connection:book:in-collection",
+    ]);
+    const id = String(row?.id);
+    run.marfa.trash(id);
+    await run.once();
+    expect(run.books.lists).toEqual([]);
+    run.marfa.restore(id);
+    await run.once();
+    expect(run.books.lists.map(({ name }) => name)).toEqual(["Winter"]);
+    expect(book.list_ids).toEqual([]);
+    expect(run.problems()[`readwise:books-members:${id}`]).toContain(
+      "made again in Readwise Books without its books",
+    );
+
+    const bookRow = run.row(book.id).id;
+    run.marfa.trash(bookRow);
+    await run.once();
+    run.marfa.restore(bookRow);
+    await run.once();
+    expect(book.status).toBe("finished");
+    expect(run.problems()[`readwise:books-members:${bookRow}`]).toContain(
+      "without its lists",
+    );
+  });
+
   it("of Readwise's fills beside the person's own collection and a list still to be made", async () => {
     const run = await shelves();
     const list = run.books.list("Winter");

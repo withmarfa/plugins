@@ -15,7 +15,7 @@ import {
   type Group,
 } from "./api.js";
 import { groupType, inCollection, personType } from "./config.js";
-import { groupEntry, sourceIdOf } from "./entry.js";
+import { groupEntry } from "./entry.js";
 import {
   changedSince,
   linkOf,
@@ -153,15 +153,18 @@ async function goneGroupsOf(
     throw new Unreachable(
       `${named(item)} waits until the labels in Google Contacts are read`,
     );
-  return heldOf(item, gone, context);
+  return (await heldOf(item, gone, context)) ?? [];
 }
 
-/** Those of the groups that Marfa connects the row to. */
+/**
+ * Those of the groups that Marfa connects the row to, or `undefined` where the
+ * owner's mapping dropped the connection, so Marfa holds nobody's groups.
+ */
 export async function heldOf(
   item: Item,
   groups: Iterable<string>,
   context: WriteContext,
-): Promise<string[]> {
+): Promise<string[] | undefined> {
   const found: string[] = [];
   for (const id of groups) {
     const people = await context.linked(
@@ -170,6 +173,7 @@ export async function heldOf(
       { type: groupType, id },
       { rows: "all", state: "any" },
     );
+    if (people === undefined) return undefined;
     if (people.some((one) => one.id === item.id)) found.push(id);
   }
   return found;
@@ -235,25 +239,13 @@ export async function renameGroup(
  */
 export async function deleteGroup(
   link: string,
-  context: WriteContext,
   session: Session,
 ): Promise<void> {
   const { api, memory, seen } = session;
-  // Joining a group and losing one both move a contact's `updateTime`.
-  const willChange = async (members: Iterable<string>): Promise<void> => {
-    const links = [...members].filter((one) => seen.purging.has(one));
-    if (links.length > 0)
-      await context.willChange(personType, {
-        links,
-        source_ids: links.map((one) => sourceIdOf(session.account, one)),
-      });
-  };
   // Taken before the members are read, so that nothing waits after.
   await api.permitToDelete();
   const safe = new Set<string>();
   for (let round = 0; ; round += 1) {
-    // For the delete, which nothing may delay once the members are read.
-    await willChange(safe);
     const members = await api.members(link);
     const fresh = members?.filter((one) => !safe.has(one)) ?? [];
     if (fresh.length === 0) break;
@@ -261,7 +253,6 @@ export async function deleteGroup(
       throw new Unreachable(
         "Contacts keep getting a label that is being deleted, so the next run tries again",
       );
-    await willChange(fresh);
     await api.join(myContacts, fresh);
     for (const one of fresh) safe.add(one);
   }
@@ -274,12 +265,11 @@ export async function deleteGroup(
 export async function removeGroup(
   item: Item,
   link: string,
-  context: WriteContext,
   session: Session,
 ): Promise<undefined> {
   const group = (await session.groups()).get(link);
   if (group?.builtIn === true)
     throw new Declined(`Marfa doesn't delete ${named(item)}: ${builtInStays}`);
-  await deleteGroup(link, context, session);
+  await deleteGroup(link, session);
   return undefined;
 }

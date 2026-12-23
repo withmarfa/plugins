@@ -233,6 +233,13 @@ async function fill(
     { type: groupType, id },
     { rows: "all", state: "any" },
   );
+  if (people === undefined) {
+    context.log.condition(
+      `google-contacts-label:${held.change.item.id}`,
+      `The label ${named(held.change.item)} was made again in Google Contacts without its people, since your mapping of labels keeps no record of who has them. Add it to them in Google Contacts.`,
+    );
+    return heard(held, context);
+  }
   const group =
     (await session.groups()).get(id) ?? (await session.api.group(id));
   // Deleted in Google before its people were back, so the read archives it.
@@ -255,11 +262,11 @@ export async function overtaken(
 ): Promise<undefined> {
   const step = stepOf(held);
   const { changed, item } = held.change;
-  if (step.op === "fill") await deleteGroup(step.group, context, session);
+  if (step.op === "fill") await deleteGroup(step.group, session);
   else if (held.requestNotApplied !== true) {
     if (item.type === groupType) {
       const group = await markedGroup(step.marker, session);
-      if (group !== undefined) await deleteGroup(group.id, context, session);
+      if (group !== undefined) await deleteGroup(group.id, session);
     } else {
       const sent = restoredContact(item.properties, changed);
       for (const id of await session.api.contactsMarked(step.marker)) {

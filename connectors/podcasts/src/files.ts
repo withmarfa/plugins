@@ -215,7 +215,7 @@ export async function connectedTo(
   edge: string,
   target: string,
   ids: readonly string[],
-): Promise<Map<string, Item[]>> {
+): Promise<Map<string, Item[]> | undefined> {
   const found = new Map<string, Item[]>();
   for (let at = 0; at < ids.length; at += batch) {
     const rows = await context.linkedEach(
@@ -224,6 +224,7 @@ export async function connectedTo(
       { type: target, ids: ids.slice(at, at + batch) },
       { rows: "all" },
     );
+    if (rows === undefined) return undefined;
     for (const [id, items] of rows) if (items.length > 0) found.set(id, items);
   }
   return found;
@@ -249,7 +250,7 @@ export async function movedByEdge(
     wanted.map(({ episode }) => episode),
   );
   const entries = wanted.flatMap(({ episode, address }) => {
-    const held = found.get(episode)?.[0];
+    const held = found?.get(episode)?.[0];
     return held?.source_id === undefined
       ? []
       : [{ ...entry(episode, held, address), movedFrom: held.source_id }];
