@@ -575,6 +575,10 @@ export class ScriptedServer {
    *  or none. */
   ttlAnswer: { value: unknown } | undefined;
   bodyCap: number | undefined;
+  // Marfa's limit on a key's requests, over windows on this server's clock.
+  limit: { requests: number; windowMs: number } | undefined;
+  readonly limitWindows: { taken: number; refused: number }[] = [];
+  private limitEnds = 0;
   // A page of `GET /edges` or `GET /items` holds at most these, below the
   // server's 500.
   edgeListCap = 500;
@@ -1776,6 +1780,23 @@ export class ScriptedServer {
       return;
     }
     await this.beforeAnswer?.(request);
+    if (this.limit !== undefined) {
+      if (this.wall >= this.limitEnds) {
+        this.limitEnds = this.wall + this.limit.windowMs;
+        this.limitWindows.push({ taken: 0, refused: 0 });
+      }
+      const window = this.limitWindows.at(-1);
+      if (window !== undefined && window.taken >= this.limit.requests) {
+        window.refused += 1;
+        const left = Math.ceil((this.limitEnds - this.wall) / 1000);
+        res.setHeader("Retry-After", String(left));
+        refuse(429, "rate_limited", "slow down", {
+          retry_after_seconds: left,
+        });
+        return;
+      }
+      if (window !== undefined) window.taken += 1;
+    }
     if (this.bodyCap !== undefined && Buffer.byteLength(text) > this.bodyCap) {
       refuse(413, "request_too_large");
       return;

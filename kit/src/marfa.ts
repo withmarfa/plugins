@@ -1,3 +1,4 @@
+import type { Gate, Open, Passage } from "./gate.js";
 import type { HeldSettings } from "./settings.js";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -226,45 +227,70 @@ function transportError(error: TypeError): Error {
 export type Timing = "whole" | "quiet";
 
 // A timeout is wrapped whoever's timer it was; a call its caller aborted is
-// left as it was.
+// left as it was. A `429` is the one answer sent again: Marfa's limiter, and a
+// proxy's, answer in place of the operation, where a `5xx`, a `408` or a lost
+// answer may follow a write that landed. A `quiet` call is never sent again
+// here, since its body may be read only once: its caller waits for the gate.
 export function marfaFetch(
   ms: number,
   signal?: AbortSignal,
   timing: Timing = "whole",
+  gate?: Gate,
+  passage: Passage = {},
 ): typeof fetch {
+  const limitMs = Math.min(ms, passage.limitMs ?? ms);
+  const send = (request: Request, ends: AbortSignal): Promise<Response> => {
+    let timer = AbortSignal.timeout(limitMs);
+    if (timing === "quiet" && request.body !== null) {
+      const quiet = new AbortController();
+      const expire = setTimeout(() => {
+        quiet.abort(new DOMException("no progress", "TimeoutError"));
+      }, limitMs);
+      expire.unref();
+      const body = request.body.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, controller) {
+            expire.refresh();
+            controller.enqueue(chunk);
+          },
+          flush() {
+            expire.refresh();
+          },
+        }),
+      );
+      request = new Request(request, { body, duplex: "half" });
+      timer = quiet.signal;
+    }
+    passage.sent?.();
+    // Handed to fetch as its own option: built into a copy of the request,
+    // the timer's signal is collected before it fires.
+    return fetch(request, { signal: AbortSignal.any([ends, timer]) });
+  };
   return async (input, init) => {
     try {
-      let request = new Request(input, init);
-      let timer = AbortSignal.timeout(ms);
-      if (timing === "quiet" && request.body !== null) {
-        const quiet = new AbortController();
-        const expire = setTimeout(() => {
-          quiet.abort(new DOMException("no progress", "TimeoutError"));
-        }, ms);
-        expire.unref();
-        const body = request.body.pipeThrough(
-          new TransformStream<Uint8Array, Uint8Array>({
-            transform(chunk, controller) {
-              expire.refresh();
-              controller.enqueue(chunk);
-            },
-            flush() {
-              expire.refresh();
-            },
-          }),
+      const request = new Request(input, init);
+      const ends =
+        signal === undefined
+          ? request.signal
+          : AbortSignal.any([request.signal, signal]);
+      const open = timing === "whole" ? gate?.turn(passage) : undefined;
+      for (;;) {
+        await open?.(ends);
+        if (open === undefined && gate !== undefined && gate.left > 0) {
+          await request.body?.cancel();
+          throw gate.refusal();
+        }
+        const response = await send(
+          open === undefined || request.body === null
+            ? request
+            : request.clone(),
+          ends,
         );
-        request = new Request(request, { body, duplex: "half" });
-        timer = quiet.signal;
+        if (response.status !== 429 || gate === undefined) return response;
+        gate.close(retryAfter(response));
+        if (open === undefined) return response;
+        await response.body?.cancel();
       }
-      // Handed to fetch as its own option: built into a copy of the request,
-      // the timer's signal is collected before it fires.
-      return await fetch(request, {
-        signal: AbortSignal.any([
-          request.signal,
-          timer,
-          ...(signal === undefined ? [] : [signal]),
-        ]),
-      });
     } catch (error) {
       if (error instanceof DOMException && error.name === "TimeoutError") {
         throw new MarfaUnreachable(error.message, { timedOut: true });
@@ -330,6 +356,18 @@ export function retryAfterOf(error: unknown): number | undefined {
     if (at instanceof Refusal) return at.retryAfterMs;
   }
   return undefined;
+}
+
+// Whether Marfa's limit on the key's requests is what an error comes from.
+export function limited(error: unknown): boolean {
+  for (
+    let at: unknown = error, depth = 0;
+    at instanceof Error && depth < 8;
+    at = at.cause, depth += 1
+  ) {
+    if (at instanceof Refusal) return at.status === 429;
+  }
+  return false;
 }
 
 function retryAfter(response: Response): number | undefined {
@@ -413,13 +451,16 @@ export class Marfa {
     private readonly clientFor: (
       signal?: AbortSignal,
       timing?: Timing,
+      passage?: Passage,
     ) => MarfaClient,
     private readonly signal?: AbortSignal,
     private readonly root: MarfaClient = clientFor(),
     private readonly types?: TypeMap,
     private readonly landed: { writes: number } = { writes: 0 },
+    private readonly gate?: Gate,
   ) {
-    this.client = signal === undefined ? root : clientFor(signal);
+    this.client =
+      signal === undefined ? root : clientFor(signal, "whole", { run: true });
     this.uploads = clientFor(signal, "quiet");
   }
 
@@ -430,6 +471,7 @@ export class Marfa {
       this.root,
       this.types,
       this.landed,
+      this.gate,
     );
   }
 
@@ -440,6 +482,7 @@ export class Marfa {
       this.root,
       types,
       this.landed,
+      this.gate,
     );
   }
 
@@ -500,7 +543,27 @@ export class Marfa {
       this.root,
       undefined,
       this.landed,
+      this.gate,
     ));
+  }
+
+  // The refusal by Marfa's limit that a request of the run gave up on.
+  get gaveUp(): Refusal | undefined {
+    return this.gate?.gaveUp;
+  }
+
+  // Work whose giving up on the limit leaves the run as it was.
+  spare<T>(work: () => Promise<T>): Promise<T> {
+    return this.gate === undefined ? work() : this.gate.spare(work);
+  }
+
+  // What an upload waits on before each time its bytes are loaded.
+  uploading(): Open | undefined {
+    return this.gate?.turn(this.signal === undefined ? {} : { run: true });
+  }
+
+  private within(limitMs: number): MarfaClient {
+    return this.clientFor(this.signal, "whole", { limitMs });
   }
 
   private async lookupMapped(
@@ -622,8 +685,13 @@ export class Marfa {
     return data;
   }
 
-  async control(plugin: string, signal?: AbortSignal): Promise<Control> {
-    const { data, error, response } = await this.client.GET(
+  async control(
+    plugin: string,
+    signal?: AbortSignal,
+    limitMs?: number,
+  ): Promise<Control> {
+    const client = limitMs === undefined ? this.client : this.within(limitMs);
+    const { data, error, response } = await client.GET(
       "/plugins/{name}/connector",
       {
         params: { path: { name: plugin } },
@@ -793,8 +861,12 @@ export class Marfa {
     return data;
   }
 
-  async heartbeat(id: string, signal: AbortSignal): Promise<void> {
-    const { data, error, response } = await this.client.POST(
+  async heartbeat(
+    id: string,
+    signal: AbortSignal,
+    limitMs: number,
+  ): Promise<void> {
+    const { data, error, response } = await this.within(limitMs).POST(
       "/connectors/{id}/heartbeat",
       { params: { path: { id } }, signal },
     );
@@ -803,14 +875,9 @@ export class Marfa {
 
   // Sent after a fence too, so it is not held to a run's signal.
   async report(id: string, run: RunReport): Promise<void> {
-    const { data, error, response } = await this.root.POST(
-      "/connectors/{id}/runs",
-      {
-        params: { path: { id } },
-        body: run,
-        signal: AbortSignal.timeout(reportMs),
-      },
-    );
+    const { data, error, response } = await this.clientFor(undefined, "whole", {
+      limitMs: reportMs,
+    }).POST("/connectors/{id}/runs", { params: { path: { id } }, body: run });
     if (data === undefined) throw refusal(response, error);
   }
 
@@ -1824,7 +1891,7 @@ export class Marfa {
   async hold(
     id: string,
     process: string,
-    signal: AbortSignal,
+    passage: Passage,
   ): Promise<
     | {
         elsewhere: false;
@@ -1834,10 +1901,14 @@ export class Marfa {
       }
     | { elsewhere: true; until: string }
   > {
-    const { data, error, response } = await this.client.POST(
-      "/connectors/{id}/hold",
-      { params: { path: { id } }, body: { process }, signal },
-    );
+    const { data, error, response } = await this.clientFor(
+      this.signal,
+      "whole",
+      passage,
+    ).POST("/connectors/{id}/hold", {
+      params: { path: { id } },
+      body: { process },
+    });
     if (data !== undefined) {
       // A window that is no positive number would never fence a run.
       if (!Number.isFinite(data.ttl_seconds) || data.ttl_seconds <= 0) {
@@ -1863,10 +1934,13 @@ export class Marfa {
   }
 
   async release(id: string, process: string): Promise<void> {
-    const { data, error, response } = await this.client.DELETE(
-      "/connectors/{id}/hold",
-      { params: { path: { id }, query: { process } } },
-    );
+    const { data, error, response } = await this.clientFor(
+      this.signal,
+      "whole",
+      { last: true },
+    ).DELETE("/connectors/{id}/hold", {
+      params: { path: { id }, query: { process } },
+    });
     if (data === undefined) throw refusal(response, error);
   }
 

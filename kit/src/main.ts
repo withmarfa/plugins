@@ -30,6 +30,7 @@ import { cap, Logger } from "./log.js";
 import {
   causeOf,
   faultOf,
+  limited,
   Marfa,
   marfaFetch,
   Refusal,
@@ -43,6 +44,7 @@ import {
 import { runWaiting } from "./inbound.js";
 import { kindEnabled } from "./mapping.js";
 import { answerPreviews } from "./preview.js";
+import { Gate } from "./gate.js";
 import { Hold, type Ended } from "./hold.js";
 import {
   describe,
@@ -641,6 +643,7 @@ interface Shared<E extends SettingsDeclaration> {
   readonly environment: Environment;
   readonly schedule: Exclude<Schedule, { mode: "help" }>;
   readonly marfa: Marfa;
+  readonly gate: Gate;
   readonly logger: Logger;
   readonly clock: Runtime["clock"];
   readonly random: () => number;
@@ -703,22 +706,37 @@ export async function start<E extends SettingsDeclaration>(
   runtime.onWake(() => {
     wake.request();
   });
+  const stop = new AbortController();
+  const gate = new Gate(clock, logger, stop.signal);
   const shared = (telemetry: Telemetry): Shared<E> => ({
     connector,
     build: (values) => build(values),
     environment,
     schedule,
-    marfa: new Marfa((signal, timing) =>
-      createClient({
-        baseUrl: environment.url,
-        credential: environment.key,
-        fetch: marfaFetch(runtime.requestTimeoutMs, signal, timing),
-      }),
+    marfa: new Marfa(
+      (signal, timing, passage) =>
+        createClient({
+          baseUrl: environment.url,
+          credential: environment.key,
+          fetch: marfaFetch(
+            runtime.requestTimeoutMs,
+            signal,
+            timing,
+            gate,
+            passage,
+          ),
+        }),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      gate,
     ),
+    gate,
     logger,
     clock,
     random: runtime.random,
-    stop: new AbortController(),
+    stop,
     wake,
     print: (text) => {
       (runtime.print ?? runtime.write)(text);
@@ -795,6 +813,7 @@ async function serve<E extends SettingsDeclaration>(
     environment,
     schedule,
     marfa,
+    gate,
     logger,
     clock,
     random,
@@ -803,6 +822,7 @@ async function serve<E extends SettingsDeclaration>(
     print,
     telemetry,
   } = shared;
+  gate.stopping = stop.signal;
   const stopped = (): boolean => stop.signal.aborted;
   const intervalMs = schedule.mode === "every" ? schedule.intervalMs : 0;
 
@@ -952,21 +972,24 @@ async function serve<E extends SettingsDeclaration>(
     cause === "key" || cause === "registration" || cause === "address";
   const lasting = AbortSignal.any([stop.signal, halt.signal]);
   const over = (): boolean => lasting.aborted;
+  gate.stopping = lasting;
 
   const hold = new Hold(marfa, connectorId, randomUUID(), logger, clock);
   const beating = new AbortController();
   const beat = AbortSignal.any([beating.signal, lasting]);
   const beatingEnded = (): boolean => beat.aborted;
+  gate.trustedUntil = () => hold.trustedUntil;
+  gate.first = () =>
+    hold.renewFirst(beat)?.then((lost) => {
+      if (lost !== undefined) end(lost);
+    });
   const heartbeat = (async () => {
     let failing = false;
     let beatBegan = Number.NEGATIVE_INFINITY;
     let beatInFlight: Promise<void> | undefined;
     const beating = async (): Promise<void> => {
       try {
-        await marfa.heartbeat(
-          connectorId,
-          AbortSignal.any([beat, AbortSignal.timeout(beatTimeoutMs)]),
-        );
+        await marfa.heartbeat(connectorId, beat, beatTimeoutMs);
         if (failing) logger.info("the heartbeat is answered again");
         failing = false;
       } catch (error) {
@@ -986,6 +1009,9 @@ async function serve<E extends SettingsDeclaration>(
       }
     };
     let renewBegan = Number.NEGATIVE_INFINITY;
+    // One made as Marfa's limit ended counts as well.
+    const renewDue = (): number =>
+      Math.max(renewBegan, hold.lastRenewed) + hold.renewEvery;
     while (!beatingEnded()) {
       const began = clock.now().getTime();
       // Not waited for, so a heartbeat that has not answered never holds up
@@ -996,9 +1022,9 @@ async function serve<E extends SettingsDeclaration>(
           beatInFlight = undefined;
         });
       }
-      if (began - renewBegan >= hold.renewEvery) {
+      if (began >= renewDue()) {
         renewBegan = began;
-        const lost = await hold.renew();
+        const lost = await hold.renew(beat);
         if (lost !== undefined) end(lost);
         if (beatingEnded()) break;
       }
@@ -1006,8 +1032,7 @@ async function serve<E extends SettingsDeclaration>(
       // counted from its own start, and never closer than half a renewal,
       // whatever the window.
       const left =
-        Math.min(renewBegan + hold.renewEvery, beatBegan + heartbeatMs) -
-        clock.now().getTime();
+        Math.min(renewDue(), beatBegan + heartbeatMs) - clock.now().getTime();
       await clock.sleep(
         Math.max(Math.min(minimumBeatGapMs, hold.renewEvery / 2), left),
         AbortSignal.any([beat, hold.rearmed]),
@@ -1036,6 +1061,7 @@ async function serve<E extends SettingsDeclaration>(
     succeeded: false,
     cause: causeOf(error),
     retryAfterMs: retryAfterOf(error),
+    limited: limited(error),
     settled: false,
     moved: false,
     cursor: undefined,
@@ -1170,7 +1196,8 @@ async function serve<E extends SettingsDeclaration>(
     try {
       const read = await marfa.control(
         setup.plugin ?? connector.name,
-        AbortSignal.any([lasting, AbortSignal.timeout(controlReadMs)]),
+        lasting,
+        controlReadMs,
       );
       if (controlFailing)
         logger.info("the connector's control door is answered again");
@@ -1216,6 +1243,7 @@ async function serve<E extends SettingsDeclaration>(
   };
   const held = async (trigger: Trigger): Promise<RunResult | undefined> => {
     heldUntil = undefined;
+    gate.begin();
     const control = await controlled();
     if (over()) return undefined;
     if (control?.paused === true) {
@@ -1298,10 +1326,7 @@ async function serve<E extends SettingsDeclaration>(
       await clock.sleep(wait, lasting);
       if (over()) return;
       try {
-        await marfa.heartbeat(
-          connectorId,
-          AbortSignal.any([lasting, AbortSignal.timeout(beatTimeoutMs)]),
-        );
+        await marfa.heartbeat(connectorId, lasting, beatTimeoutMs);
         break;
       } catch (error) {
         if (over()) return;
@@ -1411,6 +1436,20 @@ async function serve<E extends SettingsDeclaration>(
           );
           continue;
         }
+        setup.unfinished = !run.succeeded;
+        if (run.limited || run.reportAgain !== undefined) {
+          const { left } = gate;
+          if (left > 0) {
+            logger.info(
+              `Marfa's limit ends in ${describeDuration(left)}, and the connector goes on then`,
+            );
+            if (await wake.sleep(left, lasting)) gate.tryNow();
+          }
+          if (over()) break;
+          await run.reportAgain?.();
+        }
+        // Not a failure to back off from: each run gets further.
+        if (run.limited) continue;
         failures = run.succeeded ? 0 : failures + 1;
         if (run.succeeded) early.ran(run.moved, startedEarly);
         if (run.cause !== "marfa") hurried = false;

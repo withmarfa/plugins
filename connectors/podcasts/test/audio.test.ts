@@ -117,6 +117,22 @@ describe("saving audio", () => {
     );
   });
 
+  it("asks the host again where the file is loaded a second time, since the first stream was read", async () => {
+    const scope = new FakeScope();
+    scope.loadsEach = 2;
+    const files = serving({ "https://a.example/1.mp3": mp3 });
+    const done = await pass(
+      scope,
+      new Map([library("s:1", "https://a.example/1.mp3")]),
+      files.get,
+    );
+    expect(done.made).toBe(1);
+    expect(files.asked).toHaveLength(2);
+    expect(scope.rows.get(`${type} s:1#audio`)?.properties["bytes"]).toBe(
+      mp3.length,
+    );
+  });
+
   it("saves three files a run and goes on with the rest, in turn, next run", async () => {
     const scope = new FakeScope();
     const keys = ["s:1", "s:2", "s:3", "s:4", "s:5"];
