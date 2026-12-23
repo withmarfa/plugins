@@ -730,12 +730,36 @@ function oneForOne(
   );
 }
 
+type Fields = Readonly<Record<string, FieldSource>>;
+
+const fillsOver = (fields: Fields | undefined, link: string | undefined) => {
+  const source = link === undefined ? undefined : fields?.[link];
+  return source !== undefined && !("from" in source && source.from === link);
+};
+
+// The owner's fields with the kind's link in its own place, first, so the link
+// is read from there. A target that names another link holds it as `heldLink`.
+function keepingLink(
+  fields: Fields | undefined,
+  link: string | undefined,
+  heldLink: string | undefined,
+): Fields | undefined {
+  if (fields === undefined || link === undefined) return fields;
+  const rest = Object.fromEntries(
+    Object.entries(fields).filter(([field]) => field !== link),
+  );
+  return heldLink === undefined || (fields[link] && !fillsOver(fields, link))
+    ? { [link]: { from: link }, ...rest }
+    : rest;
+}
+
 function shapeFields(input: {
   label: string;
   own: string;
   target: string;
   kindFields: readonly string[];
   entry: KindMapping | undefined;
+  link: string | undefined;
   heldLink: string | undefined;
   ownType: ResolvedType | undefined;
   resolved: ResolvedType | undefined;
@@ -747,8 +771,8 @@ function shapeFields(input: {
     target !== undefined &&
     (input.target !== input.own ||
       Object.keys(entry?.status_overrides ?? {}).length > 0);
-  const fields: Readonly<Record<string, FieldSource>> | undefined =
-    entry?.fields ??
+  const fields: Fields | undefined =
+    keepingLink(entry?.fields, input.link, heldLink) ??
     (implicit
       ? Object.fromEntries(
           kindFields
@@ -874,6 +898,12 @@ export async function planKinds<E extends SettingsDeclaration>(
     }
     const entry =
       kind.name === undefined ? undefined : mapping.kinds[kind.name];
+    const link = kind.type.link_field;
+    if (fillsOver(entry?.fields, link))
+      conditions.set(
+        `mapping-link:${label}`,
+        `the mapping of the kind ${label} fills ${link ?? ""} on ${target}, which holds the vendor's id that the kind's items are found by, so the id is written there and not what the mapping gives`,
+      );
     const needsVocabulary = kind.fields.some(
       (name) =>
         kind.type.fields[name]?.type === "status" ||
@@ -890,6 +920,7 @@ export async function planKinds<E extends SettingsDeclaration>(
         target,
         kindFields: kind.fields,
         entry,
+        link,
         heldLink: undefined,
         ownType,
         resolved: undefined,
@@ -937,7 +968,6 @@ export async function planKinds<E extends SettingsDeclaration>(
       );
       continue;
     }
-    const link = kind.type.link_field;
     const heldLink =
       link !== undefined && resolved.link !== link ? link : undefined;
     const shaped = shapeFields({
@@ -946,6 +976,7 @@ export async function planKinds<E extends SettingsDeclaration>(
       target,
       kindFields: kind.fields,
       entry,
+      link,
       heldLink,
       ownType,
       resolved,
@@ -1068,7 +1099,7 @@ export function fieldMapOf(input: {
       ? link
       : undefined;
   const fields =
-    mapping.fields ??
+    keepingLink(mapping.fields, link, heldLink) ??
     Object.fromEntries(
       kind.fields
         .filter((field) => target.fields.has(field))
