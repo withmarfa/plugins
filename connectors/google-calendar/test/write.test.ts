@@ -1273,6 +1273,25 @@ describe("an event Marfa may not change", () => {
     expect(calendar.event(me, "locked")?.["status"]).toBe("confirmed");
     expect(conditions()[`declined:${one.id}`]).toContain("locked");
   });
+
+  it("leaves its row in the bin when a guest answers", async () => {
+    const answer = (responseStatus: string) =>
+      timed("guests", "Lunch", "2026-11-02T12:00:00Z", "2026-11-02T13:00:00Z", {
+        attendees: [
+          { email: me, self: true, organizer: true },
+          { email: "kim@example.com", responseStatus },
+        ],
+      });
+    calendar.put(me, answer("needsAction"));
+    await landed();
+    const one = row(`${me}/guests`);
+    server.trash(one.id);
+    await landed();
+    expect(conditions()[`declined:${one.id}`]).toContain("guests");
+    calendar.put(me, answer("accepted"));
+    await landed();
+    expect(server.byId(one.id).state).toBe("trashed");
+  });
 });
 
 describe("a trash, restore and purge", () => {
@@ -1315,6 +1334,77 @@ describe("a trash, restore and purge", () => {
     server.purgeById(one.id);
     await landed();
     expect(writes()).toHaveLength(sent);
+  });
+
+  describe("of an event restored in Google", () => {
+    let id: string;
+    const restore = () => {
+      calendar.put(me, { ...calendar.event(me, "e1"), status: "confirmed" });
+    };
+    beforeEach(async () => {
+      for (const one of ["e1", "e2"]) {
+        calendar.put(
+          me,
+          timed(one, "Lunch", "2026-11-02T12:00:00Z", "2026-11-02T13:00:00Z"),
+        );
+      }
+      await landed();
+      ({ id } = row(`${me}/e1`));
+      server.trash(id);
+      server.trash(row(`${me}/e2`).id);
+      await landed();
+    });
+
+    it("does not delete it when Marfa's bin empties", async () => {
+      restore();
+      await landed();
+      if (server.byId(id).state === "trashed") server.purgeById(id);
+      await landed();
+      expect(calendar.event(me, "e1")?.["status"]).toBe("confirmed");
+    });
+
+    it.each(["its changes", "the whole calendar"])(
+      "brings back its row alone, and says so, when Google gives %s",
+      async (given) => {
+        await landed();
+        const sent = writes().length;
+        restore();
+        if (given === "the whole calendar") calendar.expire(me);
+        await landed();
+        expect(row(`${me}/e1`)).toMatchObject({ id, state: "active" });
+        expect(row(`${me}/e2`).state).toBe("trashed");
+        expect(conditions()[`revived:${id}`]).toContain(
+          "so it was brought back",
+        );
+        await landed();
+        expect(writes()).toHaveLength(sent);
+        expect(conditions()).toEqual({});
+      },
+    );
+
+    it.each([true, false])(
+      "keeps it when its row was purged before a run saw it (the delete's record kept: %s)",
+      async (kept) => {
+        const sent = writes().length;
+        if (!kept) {
+          const { state } = server.connectorState as {
+            state: Record<string, unknown>;
+          };
+          Reflect.deleteProperty(state, "deletes");
+          calendar.advance(24 * 86_400);
+        }
+        restore();
+        server.advance(86_400_000);
+        server.purgeById(id);
+        await landed();
+        expect(Object.values(conditions()).join()).toContain(
+          "restored or changed in Google",
+        );
+        await landed();
+        expect(writes()).toHaveLength(sent);
+        expect(calendar.event(me, "e1")?.["status"]).toBe("confirmed");
+      },
+    );
   });
 
   it("brings an event back without sending its call", async () => {
@@ -3236,6 +3326,51 @@ describe("a series", () => {
       }),
     ]);
   });
+
+  it.each([
+    ["before", true],
+    ["before", false],
+    ["after", true],
+    ["after", false],
+  ])(
+    "comes back when Google restores it, without the occurrence cancelled there %s that (%s: Google still shows a cancelled event)",
+    async (when, getsCancelled) => {
+      calendar.getsCancelled = getsCancelled;
+      const changed = (day: string) =>
+        occurrence(`${day}T10:00:00Z`, {
+          summary: "Planning, changed",
+          start: { dateTime: `${day}T11:00:00Z`, timeZone: london },
+          end: { dateTime: `${day}T12:00:00Z`, timeZone: london },
+          organizer: { email: me, self: true },
+        });
+      const gone = changed("2026-10-26");
+      const kept = changed("2026-11-02");
+      for (const one of [series, gone, kept]) calendar.put(me, one);
+      await landed();
+      server.trash(row(`${me}/weekly`).id);
+      await landed();
+      const sent = writes().length;
+      const cancel = () => {
+        calendar.put(me, { ...gone, status: "cancelled" });
+      };
+      if (when === "before") {
+        cancel();
+        await landed();
+      }
+      calendar.put(me, {
+        ...calendar.event(me, "weekly"),
+        status: "confirmed",
+      });
+      if (when === "after") cancel();
+      await landed();
+      await landed();
+      expect(
+        ["weekly", kept.id, gone.id].map((id) => row(`${me}/${id}`).state),
+      ).toEqual(["active", "active", "archived"]);
+      expect(calendar.event(me, gone.id)?.["status"]).toBe("cancelled");
+      expect(writes()).toHaveLength(sent);
+    },
+  );
 
   it("declines to delete a series whose changed occurrence Marfa may not change, as Google holds it now", async () => {
     calendar.put(me, series);

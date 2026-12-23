@@ -5,6 +5,7 @@ import type {
   PendingInbound,
   RunContext,
   ScopedRunContext,
+  State,
 } from "@withmarfa/connector";
 import { GoogleError, type Access } from "@withmarfa/google";
 import {
@@ -76,6 +77,19 @@ function progressOf(value: unknown): Calendars {
     };
   }
   return out;
+}
+
+// Google's sync token lists an event once, so the next read is told to ask for it.
+export function lookAgain(
+  state: State,
+  calendarId: string,
+  eventId: string,
+): void {
+  const calendars = progressOf(state.get("calendars"));
+  const kept = calendars[calendarId];
+  if (kept === undefined) return;
+  kept.deferred = [...new Set([...(kept.deferred ?? []), eventId])];
+  state.setFromRead("calendars", calendars);
 }
 
 function linkIn(item: Item): string | undefined {

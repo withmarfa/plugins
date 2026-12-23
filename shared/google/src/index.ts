@@ -9,6 +9,7 @@ export {
   type GoogleLook,
   type GoogleNeeds,
 } from "./google.js";
+export { isBackInGoogle, noteDelete } from "./deletes.js";
 export {
   classify,
   GoogleError,

@@ -2842,6 +2842,10 @@ export async function runOnce<E extends SettingsDeclaration>(
         until,
       );
   };
+  const isRevived = async (item: Item): Promise<boolean> => {
+    const writer = (await setup.marfa.item(item.id, true))?.state_writer;
+    return writer?.kind === "key" && ownKeys.includes(writer.id);
+  };
   const fromRead = new Map<string, unknown>();
   const state: State = {
     get: (key) => draft[key],
@@ -3610,6 +3614,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     secret,
     setLink: (item, value) => lane(item.type).rows.setLink(item, value),
     willChange,
+    isRevived,
     holdDeletes: (batch) => {
       if (!preflighting)
         throw new Error("holdDeletes is called only from preflight");
@@ -4753,6 +4758,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     };
     Reflect.deleteProperty(next, "attempted");
     Reflect.deleteProperty(next, "declined");
+    if (change.kind === "trashed") next.stateBy = "unsent";
+    else if (next.stateBy === "unsent" && next.state !== "trashed")
+      Reflect.deleteProperty(next, "stateBy");
     if (Object.keys(waiting).length > 0) next.waiting = waiting;
     const marked = unagreed
       ? withRefusal(

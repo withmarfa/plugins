@@ -91,7 +91,7 @@ export function settleRow(
     if (state === "trashed" && cascaded(item)) {
       next.stateBy = "cascade";
       next.stateAt = item.updated_at;
-    }
+    } else if (state === "trashed") next.stateBy = "unsent";
   }
   const status = kind.fieldMap?.statusField() ?? kind.statusField;
   if (agreement.paired !== undefined && status !== undefined) {

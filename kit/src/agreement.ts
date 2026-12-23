@@ -45,7 +45,8 @@ export interface Agreement {
   vendor: Record<string, string>;
   marfa: Record<string, string>;
   state: AgreedState;
-  stateBy?: "vendor" | "cascade";
+  // `unsent` is a trash the vendor never took.
+  stateBy?: "vendor" | "cascade" | "unsent";
   // When that happened, so a replayed frame from before it cannot undo it.
   stateAt?: string;
   // A trash of the row may have landed at the vendor, unanswered, so a restore

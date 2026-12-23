@@ -582,6 +582,11 @@ export interface WatchContext<E extends SettingsDeclaration> {
     },
   ) => Promise<void>;
   /**
+   * Whether the row left the bin because the vendor brought it back, or the
+   * row whose trash took it, and not because a person restored it.
+   */
+  readonly isRevived: (item: Item) => Promise<boolean>;
+  /**
    * As `RunContext.linked` does, for the rows whose connection ends at the one
    * being carried, which `change.connections` does not name, such as a list's
    * members. Ask under the link the row holds now, before `setLink` gives it another.

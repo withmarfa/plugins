@@ -10,6 +10,7 @@ import {
   create,
   edit,
   hostMintedKey,
+  purge,
   registration,
   restore,
   rowsOf,
@@ -294,6 +295,75 @@ export async function proveGoogleCalendar(
         );
         assert.equal((await rowOf(later)).state, "active");
         return "a single event, an all-day one and a series with its changed occurrence";
+      },
+    );
+
+    await check(
+      "google-calendar: an event deleted from Marfa and restored in Google brings its row out of the bin, a series without the occurrence cancelled there, and one purged in Marfa before a run saw the restore stays in Google",
+      async () => {
+        const time = (day: string, hour: string) => ({
+          start: { dateTime: `${day}T${hour}:00:00Z`, timeZone: london },
+          end: { dateTime: `${day}T${hour}:30:00Z`, timeZone: london },
+        });
+        const occurrence = (day: string) => ({
+          id: `club_${day.replaceAll("-", "")}T180000Z`,
+          summary: "Club, later",
+          recurringEventId: "club",
+          originalStartTime: time(day, "18").start,
+          ...time(day, "19"),
+        });
+        const [skipped, moved] = [
+          occurrence("2031-06-09"),
+          occurrence("2031-06-16"),
+        ];
+        const events = [
+          { id: "tea", summary: "Tea", ...time("2031-06-02", "15") },
+          { id: "vet", summary: "Vet", ...time("2031-06-03", "15") },
+          {
+            id: "club",
+            summary: "Club",
+            recurrence: ["RRULE:FREQ=WEEKLY;COUNT=6"],
+            ...time("2031-06-02", "18"),
+          },
+          skipped,
+          moved,
+        ];
+        for (const { id, ...event } of events) put(id, event);
+        await settled();
+        const vet = await rowOf("vet");
+        for (const id of ["tea", "vet", "club"])
+          await trash(marfa, (await rowOf(id)).id);
+        await settled();
+        const sent = google.writes().length;
+        for (const { id } of [...events, { id: "tea" }])
+          put(id, { ...held(id), status: "confirmed" });
+        google.cancel(me, skipped.id, {
+          recurringEventId: "club",
+          originalStartTime: skipped.originalStartTime,
+        });
+        await purge(marfa, vet.id);
+        const saying = [
+          `revived:${(await rowOf("tea")).id}`,
+          `revived:${(await rowOf("club")).id}`,
+          `declined:${vet.id}`,
+          "remembered",
+        ];
+        await connector.once();
+        const { problems } = await registration(owner, key.id);
+        assert.deepEqual(Object.keys(problems).sort(), saying.sort());
+        assert.match(problems[`declined:${vet.id}`] ?? "", /changed in Google/);
+        await settled();
+        const states = [];
+        for (const id of ["tea", "club", moved.id, skipped.id])
+          states.push((await rowOf(id)).state);
+        assert.deepEqual(states, ["active", "active", "active", "archived"]);
+        assert.deepEqual(
+          [held(skipped.id)["status"], held("vet")["status"]],
+          ["cancelled", "confirmed"],
+        );
+        assert.equal(google.writes().length, sent);
+        google.cancel(me, "vet");
+        return "2 rows back, each with a condition, and nothing sent to Google";
       },
     );
 

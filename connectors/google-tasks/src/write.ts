@@ -86,7 +86,7 @@ export function carry(
         ? deleteList(change, link, context, session)
         : renameList(change, link, session);
     return deleting
-      ? deleteTask(item, link, session)
+      ? deleteTask(change, link, context, session)
       : changeTask(change, link, context, session);
   });
 }

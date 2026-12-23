@@ -1208,8 +1208,9 @@ export class Rows {
     return (
       this.kind.revive &&
       agreement?.state === "trashed" &&
-      // Another row's trash never reached the vendor.
+      // Neither trash reached the vendor.
       agreement.stateBy !== "cascade" &&
+      agreement.stateBy !== "unsent" &&
       agreement.waiting?.[stateKey] === undefined &&
       !unchangedAtVendor(agreement, this.activity(), entry.properties)
     );

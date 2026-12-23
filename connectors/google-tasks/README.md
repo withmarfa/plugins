@@ -25,6 +25,8 @@ Keeps the tasks and lists of one Google account in step with Marfa both ways. It
 
 A task deleted in Google Tasks is archived in Marfa. **Delete all completed tasks** in Google's app deletes them, so they're archived too.
 
+A task that you delete from Marfa and then restore in Google brings its row out of Marfa's bin on the next run, with a condition that says so. The subtasks that went to the bin with it come back too, in Google as well. If the row was purged before a run saw the restore, the connector leaves the task in Google Tasks, with a condition that names it. The same goes for a task that was changed in Google after its row went to the bin.
+
 Google sends no notice of a change, and an edit to a task's title, details or date doesn't show on its list. So each run asks every list what changed in it, and between runs the connector asks the same and starts a run when someone changed something in Google. It asks once a minute, or less often for an account with more than 12 lists, so a day of asking stays near 20,000 requests: about every 4 minutes with 50 lists. With more than about 200 lists, changes in Google arrive at the next scheduled run. Once a day, and before it deletes tasks you put in the bin, the connector reads every list whole.
 
 ## What goes back
@@ -79,6 +81,7 @@ These come from the Google Tasks API:
 - **No repeat rule.** A task that repeats shows as one task, at its next date.
 - **Two states**, open and completed.
 - **No star**, and no date a task was made.
+- **A subtask restored alone stays in Marfa's bin.** Where a subtask went to the bin with the task above it, restoring only the subtask in Google doesn't bring its row back. Restore the task above it, or restore the row in Marfa.
 - **A completed subtask stays behind.** Google hides a task completed in its app, and leaves a hidden subtask where it is when its parent moves to another list or is deleted. It stays in Marfa too, in its old list. Where you move the parent to the bin in Marfa, its hidden subtasks are deleted with it.
 
 The order of tasks isn't read. Google numbers a list's tasks by place, so one new task at the top would rewrite every other.

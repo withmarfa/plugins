@@ -16,6 +16,8 @@ import {
 import {
   connectGoogle,
   GoogleError,
+  isBackInGoogle,
+  noteDelete,
   toChangeError,
   type GoogleOptions,
 } from "@withmarfa/google";
@@ -50,6 +52,7 @@ import {
   type Making,
   type Replacing,
 } from "./events.js";
+import { lookAgain } from "./read.js";
 import {
   cancellationOf,
   carried as beyond,
@@ -247,10 +250,7 @@ async function carried(
   if (parts === undefined) {
     throw new Refused(`${named(item)} has a Google id that names no event`);
   }
-  if (gone) {
-    await remove(item, parts, await sessionFor(context, writing));
-    return undefined;
-  }
+  if (gone) return remove(change, parts, context, writing);
   if (
     change.changed.size === 0 &&
     change.connections?.[inCalendar] === undefined
@@ -1433,21 +1433,43 @@ async function applySeries(
 
 // Deleting a series deletes its changed occurrences with it, so Marfa must be able to change each.
 async function remove(
-  item: Item,
+  change: Change,
   parts: { calendarId: string; eventId: string },
-  session: Session,
-): Promise<void> {
+  context: WriteContext,
+  writing: Writing,
+): Promise<Entry> {
+  const { item, kind } = change;
   if (typeof item.read_only_reason === "string") {
     throw decline(item, item.read_only_reason);
   }
-  await deleteEvent(item, parts, session);
+  const session = await sessionFor(context, writing);
+  await deleteEvent(change, parts, context, session);
+  if (kind === "trashed") noteDelete(item, context.state);
+  const link = linkOf(parts.calendarId, parts.eventId);
+  // An event restored in Google brings its row back, and the delete itself must not read as a change that does.
+  return {
+    source_id: `${session.account}:${link}`,
+    properties: { google_id: link },
+  };
+}
+
+// With the etag its row holds, an event is as the connector last left it.
+function isBack(change: Change, raw: Json, { state }: WriteContext): boolean {
+  const asLeft = text(raw, "etag") === textOf(change.item, "etag");
+  return isBackInGoogle(
+    change,
+    asLeft ? undefined : text(raw, "updated"),
+    state,
+  );
 }
 
 async function deleteEvent(
-  item: Item,
+  change: Change,
   parts: { calendarId: string; eventId: string },
+  context: WriteContext,
   session: Session,
 ): Promise<void> {
+  const { item } = change;
   const calendar = await calendarFor(session, parts.calendarId);
   if (calendar === undefined) return;
   if (!owned.has(calendar.role)) {
@@ -1455,6 +1477,12 @@ async function deleteEvent(
   }
   const found = await session.api.event(parts.calendarId, parts.eventId);
   if (found === "gone" || found["status"] === "cancelled") return;
+  if (isBack(change, found, context)) {
+    throw decline(
+      item,
+      "it was deleted for good in Marfa, but restored or changed in Google after it went to the bin. Delete it in Google Calendar if you don't want it.",
+    );
+  }
   const event = eventOf(found);
   // The kit sends no delete of its own for a changed occurrence trashed with
   // its series, so the series' delete is the only place to check them.
@@ -1516,7 +1544,12 @@ async function overtaken(
     );
   }
   if (held.acknowledged) return undefined;
-  await deleteEvent(item, making, await sessionFor(context, writing));
+  await deleteEvent(
+    held.change,
+    making,
+    context,
+    await sessionFor(context, writing),
+  );
   await context.outbound.acknowledge(item.id, held.token);
   return undefined;
 }
@@ -1550,6 +1583,14 @@ async function remade(
   }
   const found = await session.api.event(parts.calendarId, parts.eventId);
   if (found !== "gone" && found["status"] !== "cancelled") return false;
+  if (
+    textOf(item, "recurring_event_id") !== undefined &&
+    (await context.isRevived(item))
+  ) {
+    // Google restored its series without this occurrence, which only a read may archive.
+    lookAgain(context.state, parts.calendarId, parts.eventId);
+    return false;
+  }
   const event = found === "gone" ? undefined : answered(item, found);
   if (event === undefined) {
     if (textOf(item, "recurring_event_id") !== undefined) {
@@ -1745,7 +1786,7 @@ interface Deleting {
  * - an event Google no longer holds, such as one a create that got no answer
  *   never made;
  * - an event `deleteEvent` would decline as Google holds it now, such as one
- *   that gained a guest since Marfa read it.
+ *   that gained a guest since Marfa read it, or a purged one restored there.
  *
  * A calendar one listing left out is counted while Google still has it, since
  * the delete is sent then. An event named by both a trash and a purge is one
@@ -1756,19 +1797,18 @@ async function deleting(
   context: WriteContext,
   writing: Writing,
 ): Promise<Deleting[]> {
-  const byCalendar = new Map<string, Map<string, boolean>>();
-  for (const { kind, item } of changes) {
-    const parts = deletedBy(item, context);
+  const byCalendar = new Map<string, Map<string, Change>>();
+  for (const change of changes) {
+    const parts = deletedBy(change.item, context);
     if (parts === undefined) continue;
-    const ids = byCalendar.get(parts.calendarId) ?? new Map<string, boolean>();
-    ids.set(
-      parts.eventId,
-      (ids.get(parts.eventId) ?? false) || kind === "trashed",
-    );
+    const ids = byCalendar.get(parts.calendarId) ?? new Map<string, Change>();
+    if (ids.get(parts.eventId)?.kind !== "trashed") {
+      ids.set(parts.eventId, change);
+    }
     byCalendar.set(parts.calendarId, ids);
   }
   const found: Deleting[] = [];
-  const large: [string, Map<string, boolean>][] = [];
+  const large: [string, Map<string, Change>][] = [];
   for (const [calendarId, ids] of byCalendar) {
     if (ids.size > deleteLimit) {
       large.push([calendarId, ids]);
@@ -1776,9 +1816,9 @@ async function deleting(
     }
     found.push({
       title: calendarId,
-      doomed: [...ids].map(([id, trashed]) => ({
+      doomed: [...ids].map(([id, { kind }]) => ({
         id: linkOf(calendarId, id),
-        trashed,
+        trashed: kind === "trashed",
       })),
       live: ids.size,
     });
@@ -1800,18 +1840,19 @@ async function deleting(
         changed.set(event.recurringEventId, of);
       }
     }
-    const doomed = [...ids].filter(([id]) => {
+    const doomed = [...ids].filter(([id, change]) => {
       const event = live.get(id);
       return (
         event !== undefined &&
+        !isBack(change, event.raw, context) &&
         deleteRefused(event, calendar, changed.get(id) ?? []) === undefined
       );
     });
     found.push({
       title: calendar.title,
-      doomed: doomed.map(([id, trashed]) => ({
+      doomed: doomed.map(([id, { kind }]) => ({
         id: linkOf(calendarId, id),
-        trashed,
+        trashed: kind === "trashed",
       })),
       live: live.size,
     });

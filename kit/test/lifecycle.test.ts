@@ -170,6 +170,30 @@ describe("a cascade", () => {
     expect(held.changes).toEqual([]);
   });
 
+  it.each(["the vendor", "a person"])(
+    "tells a remake whether %s brought back the row whose trash took it",
+    async (who) => {
+      const held = vendor([one, two]);
+      held.revive = true;
+      held.revived = [];
+      await harness.twoWay(held);
+      const root = harness.server.row("a:1").id;
+      harness.server.trash(root);
+      harness.server.cascadeTrash(harness.server.row("a:2").id, root);
+      await harness.twoWay(held);
+      if (who === "a person") harness.server.restore(root);
+      else
+        held.entries = [
+          { ...one, properties: { ...one.properties, note: "restored" } },
+          two,
+        ];
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(harness.server.row("a:2").state).toBe("active");
+      expect(new Set(held.revived)).toEqual(new Set([who === "the vendor"]));
+    },
+  );
+
   it("offers to remake a restored row whose own trash reached the vendor", async () => {
     const held = vendor([one]);
     await harness.twoWay(held);
@@ -241,6 +265,25 @@ describe("a kind that revives", () => {
     );
     expect(await harness.twoWay(held)).toBe(0);
     expect(held.changes).toEqual([]);
+  });
+
+  it("leaves a row in the bin where its trash was declined, whatever the vendor changes", async () => {
+    const held = vendor([one, two]);
+    held.revive = true;
+    await harness.twoWay(held);
+    const { id } = harness.server.row("a:1");
+    held.declined = new Set([id]);
+    harness.server.trash(id);
+    harness.server.trash(harness.server.row("a:2").id);
+    await harness.twoWay(held);
+    held.entries = [one, two].map((entry) => ({
+      ...entry,
+      properties: { ...entry.properties, note: "answered" },
+      changed_at: "2026-10-02T00:00:00.000Z",
+    }));
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.row("a:1").state).toBe("trashed");
+    expect(harness.server.row("a:2").state).toBe("active");
   });
 
   it("never takes a derived field for the vendor's activity, and gives it to the row once the row comes back", async () => {

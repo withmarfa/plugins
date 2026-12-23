@@ -1018,11 +1018,16 @@ export class ScriptedServer {
   ): Row {
     const row = this.byId(id);
     if (row.state !== state) this.moved(row.id, by);
+    const binned = row.state === "trashed";
     row.state = state;
     row.updated_at = this.now();
     if (state === "trashed") row.trashed_at = row.updated_at;
     else this.leaveBin(row);
     this.announce("item.state_changed", row);
+    if (binned && state !== "trashed") {
+      this.announce("item.restored", row);
+      this.restoreTaken(id, by);
+    }
     return row;
   }
 
@@ -1117,15 +1122,19 @@ export class ScriptedServer {
     this.leaveBin(row);
     row.updated_at = this.now();
     this.announce("item.restored", row);
+    this.restoreTaken(id, by);
+    return row;
+  }
+
+  private restoreTaken(root: string, by: StateWriter | null): void {
     for (const taken of this.rows.filter(
       (candidate) =>
         candidate.state === "trashed" &&
         candidate.trashed_by_cascade === true &&
-        candidate.trashed_with === id,
+        candidate.trashed_with === root,
     )) {
       this.restore(taken.id, by);
     }
-    return row;
   }
 
   private leaveBin(row: Row): void {

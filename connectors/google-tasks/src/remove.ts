@@ -5,9 +5,11 @@ import {
   type Change,
   type ConfirmedDelete,
   type Deleting,
+  type Entry,
   type Item,
   type PreflightContext,
 } from "@withmarfa/connector";
+import { isBackInGoogle, noteDelete } from "@withmarfa/google";
 import type { Task } from "./api.js";
 import { listType, taskType, type Settings } from "./config.js";
 import {
@@ -19,7 +21,7 @@ import {
   type Session,
   type WriteContext,
 } from "./session.js";
-import { untitledList } from "./tasks.js";
+import { taskSourceId, untitledList } from "./tasks.js";
 
 const live = (tasks: readonly Task[]): Task[] =>
   tasks.filter((one) => !one.deleted);
@@ -34,14 +36,50 @@ function declined(item: Item, why: string): Declined {
   );
 }
 
+function isBack(
+  change: Change,
+  task: Task,
+  { state }: PreflightContext<Settings> | WriteContext,
+  { memory }: Session,
+): boolean {
+  return isBackInGoogle(
+    change,
+    memory.isOwn(task) ? undefined : task.updated,
+    state,
+  );
+}
+
 export async function deleteTask(
+  change: Change,
+  link: string,
+  context: WriteContext,
+  session: Session,
+): Promise<Entry> {
+  const { item, kind } = change;
+  const found = await session.find(link, textOf(item, "list_id"));
+  if (found !== undefined && !found.task.deleted) {
+    if (isBack(change, found.task, context, session))
+      throw new Declined(
+        `Google Tasks still holds ${named(item)}, which was deleted for good in Marfa: it was restored or changed there after it went to the bin. Delete it in Google Tasks if you don't want it.`,
+      );
+    await deleteFound(item, link, found, session);
+  }
+  if (kind === "trashed") noteDelete(item, context.state);
+  // A task restored in Google brings its row back, and the delete itself must
+  // not read as a change that does.
+  return {
+    source_id: taskSourceId(session.account, link),
+    properties: { task_id: link },
+  };
+}
+
+async function deleteFound(
   item: Item,
   link: string,
+  found: Held,
   session: Session,
-): Promise<undefined> {
+): Promise<void> {
   const { api, seen } = session;
-  const found = await session.find(link, textOf(item, "list_id"));
-  if (found === undefined || found.task.deleted) return undefined;
   if (found.task.assigned !== undefined)
     throw declined(
       item,
@@ -85,7 +123,6 @@ export async function deleteTask(
     if (gone !== undefined)
       session.took({ ...gone.task, deleted: true }, gone.list);
   }
-  return undefined;
 }
 
 export async function deleteList(
@@ -132,7 +169,8 @@ async function takenWith(
   const below = new Set(
     ids.flatMap((id) => session.under(id).map((one) => one.task.id)),
   );
-  const links = [...below].filter((id) => !session.seen.deleting.has(id));
+  const { back, deleting } = session.seen;
+  const links = [...below].filter((id) => !deleting.has(id) && !back.has(id));
   if (links.length === 0) return [];
   const { items, tombstones } = await context.inspect(taskType, { links });
   const gone = new Set([
@@ -142,7 +180,7 @@ async function takenWith(
     ...tombstones.map((one) => one.key),
   ]);
   const taken = links.filter((id) => gone.has(id));
-  for (const id of taken) session.seen.deleting.add(id);
+  for (const id of taken) deleting.add(id);
   return [...taken, ...(await takenWith(taken, context, session))];
 }
 
@@ -160,7 +198,9 @@ export async function holdDeletes(
   };
   const asking: ConfirmedDelete[] = [];
   const trashed = new Map<string, boolean>();
-  for (const { item, kind } of changes) {
+  const purged = new Map<string, Change>();
+  for (const change of changes) {
+    const { item, kind } = change;
     if (context.outbound.get(item.id) !== undefined) continue;
     if (item.type === listType) {
       const link = textOf(item, "list_id");
@@ -192,11 +232,20 @@ export async function holdDeletes(
     if (link === undefined || seen.deleting.has(link)) continue;
     seen.deleting.add(link);
     trashed.set(link, kind === "trashed");
+    if (kind === "purged") purged.set(link, change);
   }
   if (asking.length > 0)
     context.confirmDeletes({ vendor: "Google Tasks", deletes: asking });
   if (trashed.size === 0) return;
   await session.everything();
+  for (const [link, change] of purged) {
+    const task = seen.tasks.get(link)?.task;
+    if (task?.deleted !== false || !isBack(change, task, context, session))
+      continue;
+    seen.back.add(link);
+    seen.deleting.delete(link);
+    trashed.delete(link);
+  }
   const byList = new Map<string, Deleting[]>();
   for (const [link, inBin] of [...trashed])
     for (const id of await takenWith([link], context, session))

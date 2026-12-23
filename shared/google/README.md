@@ -93,6 +93,13 @@ Put `account` in each `source_id`, as `<account>:<id>`, so that two accounts nev
 - It raises no condition, checks no account and reads and writes no state. A sign-in the owner must mend therefore throws, and the next run raises its condition.
 - It uses the process's token, so it costs no request to Marfa while the token lasts. A token it fetches is kept for the runs after it. A wait that Marfa asked for, which a run recorded, is honored; one that `readForChanged` met is not recorded, so the next run asks Marfa for itself.
 
+### `noteDelete` and `isBackInGoogle`
+
+They keep a purge from deleting what was restored in Google after the connector deleted it.
+
+- `noteDelete(item, state)` keeps in the connector's state, under `deletes`, that Google no longer holds what a trashed row stands for. Call it once the delete of a trash has landed. It keeps the last 1,000.
+- `isBackInGoogle(change, changedAt, state)` answers `true` for a purge of something Google holds, where that delete was noted, or where `changedAt` is later than the row's move to the bin. `changedAt` is Google's time of the last change, or `undefined` where the connector made that change. Throw `Declined` for such a purge, so that a condition names what stays.
+
 ## One account per instance
 
 A Marfa instance supports one Google account for its Google connectors. To use another Google account, use another Marfa instance.

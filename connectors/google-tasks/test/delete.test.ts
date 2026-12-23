@@ -3,7 +3,7 @@ import type {
   StubList,
   StubTask,
 } from "../../../scripts/proof/google-tasks-stub.js";
-import { World } from "./world.js";
+import { later, World } from "./world.js";
 
 let w: World;
 beforeEach(async () => {
@@ -117,6 +117,7 @@ test("a subtask restored under a parent ticked in Google's app since comes back 
 test("a task purged in Marfa is deleted in Google for good", async () => {
   const task = w.tasks.add("Task");
   await w.once();
+  w.marfa.advance(later);
   w.marfa.trash(w.row(task).id);
   w.marfa.purgeById(w.row(task).id);
   await w.settled();
@@ -470,4 +471,108 @@ describe("a list in the bin", () => {
     expect(w.problems).toContain("doesn't delete the default list");
     expect(w.problems).not.toContain("google_tasks_confirm_deletes");
   });
+});
+
+describe("a task binned in Marfa and restored in Google", () => {
+  let task: StubTask;
+  let id: string;
+  const restore = (one = task): void => {
+    w.later();
+    w.tasks.edit(one, { deleted: false });
+  };
+  beforeEach(async () => {
+    task = w.tasks.add("Task");
+    await w.once();
+    ({ id } = w.row(task));
+    w.marfa.advance(later);
+  });
+
+  test("is not deleted when Marfa's bin empties", async () => {
+    w.marfa.trash(id);
+    await w.settled();
+    restore();
+    await w.once();
+    if (w.marfa.byId(id).state === "trashed") w.marfa.purgeById(id);
+    await w.once();
+    expect(task.deleted).toBe(false);
+  });
+
+  test("brings its row out of the bin and says so, and not before", async () => {
+    w.marfa.trash(id);
+    await w.settled();
+    w.later();
+    await w.once();
+    expect(state(task)).toBe("trashed");
+    restore();
+    await w.once();
+    expect(state(task)).toBe("active");
+    expect(w.problems).toContain("so it was brought back");
+    await w.settled();
+    expect([task.deleted, state(task)]).toEqual([false, "active"]);
+    expect(w.harness.problems()).toEqual({});
+  });
+
+  test.each([
+    ["the delete's record lost", 0, false],
+    ["Marfa's clock ahead of Google's", 30 * later, true],
+  ])(
+    "stays when its row was purged before a run saw it, %s",
+    async (_, ahead, recorded) => {
+      w.marfa.advance(ahead);
+      w.marfa.trash(id);
+      await w.settled();
+      restore();
+      const { state } = w.marfa.connectorState as {
+        state: Record<string, unknown>;
+      };
+      if (!recorded) Reflect.deleteProperty(state, "deletes");
+      w.marfa.purgeById(id);
+      await w.once();
+      expect(task.deleted).toBe(false);
+      expect(w.problems).toContain('Google Tasks still holds \\"Task\\"');
+      await w.settled();
+      expect(task.deleted).toBe(false);
+    },
+  );
+
+  test("goes once its row, back from the bin, is binned and purged again", async () => {
+    w.marfa.trash(id);
+    await w.settled();
+    restore();
+    await w.settled();
+    w.later();
+    w.marfa.trash(id);
+    w.marfa.purgeById(id);
+    await w.settled();
+    expect(task.deleted).toBe(true);
+  });
+
+  test("as a subtask, stays when its parent is purged and goes", async () => {
+    const parent = w.tasks.add("Parent");
+    await w.once();
+    w.marfa.advance(later);
+    w.marfa.trash(id);
+    await w.settled();
+    restore();
+    task.parent = parent.id;
+    const above = w.row(parent).id;
+    w.marfa.trash(above);
+    w.marfa.purgeById(id);
+    w.marfa.purgeById(above);
+    await w.settled();
+    expect([parent.deleted, task.deleted]).toEqual([true, false]);
+  });
+});
+
+test("a task edited in Google after its purge comes back", async () => {
+  const task = w.tasks.add("Task");
+  await w.once();
+  w.marfa.advance(later);
+  w.marfa.trash(w.row(task).id);
+  w.marfa.purgeById(w.row(task).id);
+  w.harness.clock.advance(2 * later);
+  w.tasks.edit(task, { title: "Edited" });
+  await w.settled();
+  expect(task.deleted).toBe(false);
+  expect(w.row(task).properties["title"]).toBe("Edited");
 });
