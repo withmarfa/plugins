@@ -250,11 +250,11 @@ The private state envelope and the explicit problem snapshot must each fit 512 K
   - Ordinary row and edge writes are not a transaction and may already have landed when a checkpoint fails, so replay remains necessary.
   - Checkpoints require a successfully loaded state and an active full vendor read. A hinted read cannot advance whole-source progress.
 - **The result** is `{ committed: true }` or `{ committed: false, reason }`. The blocking reasons are `row-refused`, `agreement-skipped`, `agreement-oversized`, `connection-unresolved`, `scope-overlap` and `state-oversized`.
-  - A row refused for its values doesn't block ([Rows Marfa refuses](#rows-marfa-refuses)). Any other row refusal that can pass does, even if its usual final-only handling counts no held row.
+  - A row the kit [sets aside](#rows-marfa-refuses) lets the checkpoint proceed. Other row refusals block the checkpoint even when the run reports no held rows.
   - Skipped agreements block conservatively without querying whether the item was hidden or purged. Oversized agreement intentions remain pending rather than being cleared.
   - An unrelated scope can still checkpoint.
   - Non-JSON input, transport failures, malformed acknowledgments, lost holds and concurrent scoped use throw.
-- **A lost acknowledgment.** A clear acknowledgment counts agreements actually deleted, so an accepted clear of a readable item without an agreement correctly returns zero. If either member of a state acknowledgment is lost, different or ambiguous, every later mutation and final save stops, because the server may have committed it and sending an older envelope would roll progress back. The next process reloads authoritative state. The root `state.get/set` API still saves its draft only when the whole run's writes land; a later failure falls back to the latest acknowledged checkpoint.
+- **A lost acknowledgment.** A clear acknowledgment counts agreements actually deleted, so an accepted clear of a readable item without an agreement correctly returns zero. If either member of a state acknowledgment is lost, different or ambiguous, every later mutation and final save stops, because the server may have committed it and sending an older envelope would roll progress back. The next process reloads authoritative state. The kit saves the root `state.get/set` draft only when each write lands or is set aside. A later failure falls back to the latest acknowledged checkpoint.
 
 ### Rows Marfa refuses
 
@@ -267,7 +267,7 @@ A row that Marfa refuses for its values (`invalid_properties`) or its size (`req
 - **`waiting(type)`** lists the rows of a type that wait, each with its `key` as `archive` takes it, and its `entry`. Marfa doesn't hold a row that never landed, so `held` can't list it. A connector that finds what its vendor deleted by comparing `held` with a whole listing must also compare `waiting`, and archive what the listing lacks.
 - **Limits.** At most 128 rows and 64 KiB of JSON wait at once, across all scopes. Past that, a refused row holds the progress of its scope, or of the run where it has none, and the condition `retry-journal-full:<scope>`, or `retry-journal-full`, says so until there is room.
 - **A row too large to keep.** The kit keeps only the name of a row that takes more than 64 KiB alone, or that is too large for a request. The progress still moves, `waiting` lists the row without an `entry`, and the condition says that the row lands only once the connector sends it again.
-- **What still holds the progress.** An unknown refusal, a race, an entry with an undeclared field or no link, and a file that couldn't be fetched each hold the progress. A rate limit, a server error or a lost answer fails the run. A refused retry never holds it.
+- **What still holds the progress.** An unknown refusal or a race holds progress. An undeclared field, a missing required link, or a failed file fetch blocks the scope's checkpoint. A rate limit, a server error or a lost answer fails the run. A refused retry never holds it.
 
 ### Conditions
 

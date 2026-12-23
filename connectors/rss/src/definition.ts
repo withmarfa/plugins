@@ -424,7 +424,7 @@ export function connector() {
         kept[feed.key] = now;
         raise(feed, now);
         signal.throwIfAborted();
-        // Each feed is a scope of its own, so a refused entry in one feed holds back that feed alone.
+        // Each feed has its own scope so a blocked checkpoint affects only that feed.
         const written = carrying(
           was.length === 0
             ? parsed.entries

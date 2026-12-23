@@ -212,11 +212,11 @@ export type InboundEntry = Omit<Entry, "file" | "properties"> & {
   readonly properties: Readonly<Record<string, JsonValue>>;
 };
 
-/** A row Marfa refused for its values, which the kit sends again on each run. */
+/** A row Marfa refused and the kit set aside. */
 export interface Waiting {
   /** The link value, or the `source_id` for a type with no link. */
   readonly key: string;
-  /** Left out where the kit could not keep it, as when it is too large: the row lands only once the connector sends it again. */
+  /** If absent, the connector must send the row again before it can land. */
   readonly entry?: InboundEntry;
 }
 
