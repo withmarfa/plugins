@@ -4863,6 +4863,45 @@ export async function runOnce<E extends SettingsDeclaration>(
         `${String(remapped)} ${remapped === 1 ? "purge" : "purges"} that waited ${remapped === 1 ? "is" : "are"} not sent, since ${remapped === 1 ? "its" : "their"} kind was mapped elsewhere first, so the vendor may still hold ${remapped === 1 ? "that row" : "those rows"}`,
       );
   };
+  // A kind that is off is not followed, but nothing else would settle its
+  // unanswered create or remake once the row is purged.
+  const keepPurgesWhileOff = async (): Promise<void> => {
+    const types = new Set(
+      [...outbound.values()].flatMap((record) => {
+        const { type } = record.change.item;
+        return making(record) && specs.get(type)?.off !== undefined
+          ? [applied.plan?.kinds.get(type)?.target ?? type, type]
+          : [];
+      }),
+    );
+    if (stored.cursor === undefined) return;
+    for (const type of types) {
+      let logged: LogRead;
+      try {
+        logged = await new Watch(
+          setup.marfa,
+          [type],
+          stored.cursor,
+          setup.signal,
+        ).read();
+      } catch (error) {
+        // The type its owner mapped it onto may be gone from Marfa, and its
+        // rows with it.
+        if (error instanceof Refusal && error.code === "unknown_type") continue;
+        throw error;
+      }
+      // The cursor would pass a purge this read did not reach.
+      if (logged.incomplete !== undefined) throw new Error(logged.incomplete);
+      for (const [id, { frames, purged: gone }] of logged.rows) {
+        const record = outbound.get(id);
+        const last = frames.at(-1)?.item;
+        if (!gone || record === undefined || !making(record)) continue;
+        if (last !== undefined && trashedByMarfa(last))
+          await finishOutbound(id);
+        else purged.set(id, purgeOn(record));
+      }
+    }
+  };
   // Notes the purge of a row that another row's trash took.
   const notePurgedWith = (
     type: string,
@@ -7516,13 +7555,13 @@ export async function runOnce<E extends SettingsDeclaration>(
             continue;
           }
         }
-        if (kind.twoWay && trashedByMarfa(last)) {
+        const pending = outbound.get(id);
+        if ((kind.twoWay || making(pending)) && trashedByMarfa(last)) {
           // Nobody asked for it, so what waits to be sent goes with the row.
           refusedOutbound.delete(id);
           await finishOutbound(id);
           continue;
         }
-        const pending = outbound.get(id);
         const before =
           last.state === "trashed" &&
           fromBefore(
@@ -7530,9 +7569,10 @@ export async function runOnce<E extends SettingsDeclaration>(
             carriedKinds[last.type],
           );
         const keep = keepsProperties(kind);
-        if (kind.twoWay && pending !== undefined && making(pending)) {
-          // Settles the unanswered create or remake it overtakes, by the link
-          // its journal agreed: the row's own may be one a person typed.
+        if (pending !== undefined && making(pending)) {
+          // Settles the unanswered create or remake it overtakes, now or once
+          // its kind is carried again, by the link its journal agreed: the
+          // row's own may be one a person typed.
           purged.set(id, purgeOn(pending));
         } else if (before) {
           purgedBefore.add(id);
@@ -7639,6 +7679,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       store.set(id, next);
       if (carriable(next.waiting)) order.add(id);
     }
+    await keepPurgesWhileOff();
     await dropCopiesPurges(read.rows);
     // Every row is in hand after a whole read of the log: past the cap only
     // where this one's rows overflowed it again.

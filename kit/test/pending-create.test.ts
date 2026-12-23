@@ -1,12 +1,13 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   defineConnector,
   type Change,
+  type Entry,
   type WatchContext,
 } from "../src/define.js";
 import { start } from "./installed.js";
 import { Unreachable } from "../src/rows.js";
-import { Harness, linkedType } from "./harness.js";
+import { Harness, linkedType, noteType } from "./harness.js";
 
 let harness: Harness;
 beforeEach(async () => {
@@ -21,6 +22,9 @@ type Context = WatchContext<readonly []>;
 // A vendor that names what a create makes after the row it was for, as a vendor
 // taking a client-chosen id does, so a lost create can be found.
 function fixture() {
+  harness.server.grants = {
+    type_permissions: { [linkedType.id]: "write", [noteType.id]: "write" },
+  };
   const vendor = new Map<string, string>();
   const calls: string[] = [];
   const preflights: { purges: Change[]; trashes: Change[] }[] = [];
@@ -31,6 +35,8 @@ function fixture() {
   let advancing = false;
   let loseAcknowledgment = false;
   let seen: Change[] = [];
+  let carried = [linkedType.id, noteType.id];
+  let entries: Entry[] = [];
   // Each change `onChange` got, with the request the journal held for it.
   const requests: [string, unknown][] = [];
   const create = async (change: Change, context: Context) => {
@@ -55,9 +61,13 @@ function fixture() {
     name: "test",
     source: "test",
     settings: [],
-    types: [{ type: linkedType, fields: ["title", "vendor_id"] }],
-    async run() {
-      // The vendor is not read: these tests are about carrying.
+    types: [
+      { name: "entry", type: linkedType, fields: ["title", "vendor_id"] },
+      { name: "note", type: noteType, fields: ["title", "vendor_id"] },
+    ],
+    carries: () => carried,
+    async run(context) {
+      if (entries.length > 0) await context.upsert(linkedType.id, entries);
     },
     preflight(inventory) {
       preflights.push({
@@ -121,6 +131,12 @@ function fixture() {
       return all;
     },
     once: () => start(connector, harness.runtime(["--once"])),
+    carry: (types: string[]) => {
+      carried = types;
+    },
+    sends: (sent: Entry[]) => {
+      entries = sent;
+    },
     loseCreates: (count: number, beforeSending = false) => {
       losing = count;
       before = beforeSending;
@@ -470,6 +486,70 @@ it("hands a purge after another row's trash the pending create it overtakes", as
   ).toEqual(["purged"]);
   expect(f.calls).toContain(`delete made-${row.id}`);
   expect(harness.kept()["outbound"]).toBeUndefined();
+});
+
+describe("a purge over a pending create while its kind is off", () => {
+  const turn = (enabled: boolean): void => {
+    harness.server.mapping.version += 1;
+    harness.server.mapping.kinds["entry"] = { enabled, tier: "feed" };
+  };
+  const ways: [string, (f: ReturnType<typeof fixture>, on: boolean) => void][] =
+    [
+      [
+        "left out by carries",
+        (f, on) => {
+          f.carry(on ? [linkedType.id, noteType.id] : [noteType.id]);
+        },
+      ],
+      [
+        "turned off by the owner",
+        (_, on) => {
+          turn(on);
+        },
+      ],
+    ];
+
+  it.each(ways)(
+    "%s is sent once it is on again, and lets the kind's new entries in",
+    async (_, put) => {
+      const f = fixture();
+      const row = await uncertain(f);
+      put(f, false);
+      expect(await f.once()).toBe(0);
+      harness.server.trash(row.id);
+      harness.server.purgeById(row.id);
+      expect(await f.once()).toBe(0);
+      expect(await f.once()).toBe(0);
+      expect(f.seen()).toEqual([]);
+      expect(harness.kept()["outbound"]).toMatchObject([{ purged: {} }]);
+
+      put(f, true);
+      f.sends([
+        { source_id: "new", properties: { title: "New", vendor_id: "new" } },
+      ]);
+      expect(await f.once(), harness.lines.join("\n")).toBe(0);
+      expect(f.seen().map((change) => change.kind)).toEqual(["purged"]);
+      expect(f.vendor.size).toBe(0);
+      expect(harness.kept()["outbound"]).toBeUndefined();
+      expect(await f.once()).toBe(0);
+      expect(harness.server.row("new").state).toBe("active");
+      expect(harness.problems()).toEqual({});
+    },
+  );
+
+  it.each(ways)(
+    "%s lets the create go where the feed window took its row",
+    async (_, put) => {
+      const f = fixture();
+      const row = await uncertain(f);
+      put(f, false);
+      harness.server.trash(row.id, null);
+      harness.server.purgeById(row.id);
+      expect(await f.once()).toBe(0);
+      expect(harness.kept()["outbound"]).toBeUndefined();
+      expect(f.seen()).toEqual([]);
+    },
+  );
 });
 
 it("sends nothing for a pending create whose row the feed window took, and lets it go with the purge", async () => {
