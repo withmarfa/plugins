@@ -67,6 +67,31 @@ test("a subtask the feed window took is taken out from under a task that is dele
   expect(w.harness.problems()).toEqual({});
 });
 
+test.each(["binned", "purged"] as const)(
+  "a subtask purged with a %s task and edited in Google since is taken out from under it, and comes back",
+  async (parentIs) => {
+    const parent = w.tasks.add("Parent");
+    const [edited, other] = ["Edited", "Other"].map((title) =>
+      w.tasks.add(title, { parent: parent.id }),
+    ) as [StubTask, StubTask];
+    await w.once();
+    const above = w.row(parent).id;
+    w.later();
+    w.marfa.trash(above);
+    for (const one of [edited, other]) {
+      w.marfa.cascadeTrash(w.row(one).id, above);
+      w.marfa.purgeById(w.row(one).id);
+    }
+    if (parentIs === "purged") w.marfa.purgeById(above);
+    w.later();
+    w.tasks.edit(edited, { notes: "Since" });
+    await w.settled();
+    expect([parent.deleted, other.deleted]).toEqual([true, true]);
+    expect([edited.deleted, edited.parent]).toEqual([false, undefined]);
+    expect(state(edited)).toBe("active");
+  },
+);
+
 describe("a parent whose delete Google has not taken", () => {
   let parent: StubTask;
   let child: StubTask;
@@ -82,6 +107,11 @@ describe("a parent whose delete Google has not taken", () => {
   });
   const purge = (...tasks: StubTask[]): void => {
     for (const one of tasks) w.marfa.purgeById(w.row(one).id);
+  };
+  // Marfa's clock starts behind Google's.
+  const purgeSinceEdited = (...tasks: StubTask[]): void => {
+    w.marfa.advance(9 * 3_600_000);
+    purge(...tasks);
   };
   const refusedOnce = async (): Promise<void> => {
     w.tasks.arm(on, { kind: "down" });
@@ -106,7 +136,7 @@ describe("a parent whose delete Google has not taken", () => {
   test.each(["down", "quota", "rate"] as const)(
     "takes its purged subtasks with it later, after %s",
     async (kind) => {
-      purge(grandchild, child, parent);
+      purgeSinceEdited(grandchild, child, parent);
       w.tasks.arm(on, { kind });
       await w.once();
       expect(parent.deleted).toBe(false);
@@ -115,23 +145,23 @@ describe("a parent whose delete Google has not taken", () => {
   );
 
   test("takes its purged subtasks with it after the process ended there", async () => {
-    purge(grandchild, child, parent);
+    purgeSinceEdited(grandchild, child, parent);
     expect(await w.killedAt(on)).toBe("killed");
     await gone();
   });
 
   test("takes subtasks purged between two tries with it", async () => {
     await refusedOnce();
-    purge(grandchild, child);
+    purgeSinceEdited(grandchild, child);
     await refusedOnce();
     await gone();
   });
 
   test("takes subtasks purged between two tries with it, itself purged after another", async () => {
     await refusedOnce();
-    purge(grandchild, child);
+    purgeSinceEdited(grandchild, child);
     await refusedOnce();
-    purge(parent);
+    purgeSinceEdited(parent);
     await refusedOnce();
     await gone();
   });
@@ -143,7 +173,7 @@ describe("a parent whose delete Google has not taken", () => {
     w.marfa.mapping.kinds["list"] = { enabled: false };
     await w.once();
     w.marfa.trash(w.row(parent).id);
-    purge(grandchild, child, parent);
+    purgeSinceEdited(grandchild, child, parent);
     w.marfa.mapping.version += 1;
     w.marfa.mapping.kinds["list"] = { enabled: true };
     w.tasks.arm(/^GET /, { kind: "down" });
@@ -369,6 +399,8 @@ test.each([25, 400])(
     });
     await w.once();
     const [first] = pairs as [(typeof pairs)[number]];
+    // Marfa's clock starts behind Google's, and the purges came after.
+    w.marfa.advance(9 * 3_600_000);
     for (const { parent, child } of pairs) {
       w.marfa.trash(w.row(parent).id);
       if (child !== first.child) w.marfa.purgeById(w.row(child).id);

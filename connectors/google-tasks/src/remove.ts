@@ -22,7 +22,7 @@ import {
   type Session,
   type WriteContext,
 } from "./session.js";
-import { taskEntry, untitledList } from "./tasks.js";
+import { taskEntry, taskSourceId, untitledList } from "./tasks.js";
 
 const live = (tasks: readonly Task[]): Task[] =>
   tasks.filter((one) => !one.deleted);
@@ -178,6 +178,24 @@ async function takenWith(
         link,
         hosts.has(item.trashed_with ?? "") && !trashedByMarfa(item),
       );
+  }
+  const purges = new Map(
+    links.flatMap((id) =>
+      goes.get(id) === true && purged.has(id)
+        ? [[taskSourceId(session.account, id), id] as const]
+        : [],
+    ),
+  );
+  if (purges.size > 0) {
+    const { tombstones } = await context.inspect(taskType, {
+      source_ids: [...purges.keys()],
+    });
+    for (const { key, settled_at } of tombstones) {
+      const id = purges.get(key) ?? "";
+      const updated = session.seen.tasks.get(id)?.task.updated ?? "";
+      // Edited in Google since its purge, so it comes back to Marfa.
+      if (Date.parse(updated) > Date.parse(settled_at)) goes.set(id, false);
+    }
   }
   const taken = links.filter((id) => goes.get(id) === true);
   for (const id of taken) deleting.add(id);

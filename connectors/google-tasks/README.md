@@ -27,6 +27,8 @@ A task deleted in Google Tasks is archived in Marfa. **Delete all completed task
 
 A task that you delete from Marfa and then restore in Google brings its row out of Marfa's bin on the next run, with a condition that says so. The subtasks that went to the bin with it come back too, in Google as well. If the row was purged before a run saw the restore, the connector leaves the task in Google Tasks, with a condition that names it.
 
+When you delete a task for good in Marfa with its subtasks, a subtask that was edited in Google since stays. The connector takes it out from under the task before it deletes the task, and the subtask comes back to Marfa.
+
 Google sends no notice of a change, and an edit to a task's title, details or date doesn't show on its list. So each run asks every list what changed in it, and between runs the connector asks the same and starts a run when someone changed something in Google. It asks once a minute, or less often for an account with more than 12 lists, so a day of asking stays near 20,000 requests: about every 4 minutes with 50 lists. With more than about 200 lists, changes in Google arrive at the next scheduled run. Once a day, and before it deletes tasks you put in the bin, the connector reads every list whole.
 
 ## What goes back
