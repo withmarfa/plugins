@@ -1,4 +1,10 @@
-import type { Item, RunContext, Target, Waiting } from "@withmarfa/connector";
+import {
+  takeTurns,
+  type Item,
+  type RunContext,
+  type Target,
+  type Waiting,
+} from "@withmarfa/connector";
 import { ReadwiseAuthorizationError } from "../http.js";
 import { identity } from "../mapping.js";
 import type { ReaderConfig } from "../reader/config.js";
@@ -35,6 +41,9 @@ const wholeSessionsEveryMs = 24 * hourMs;
 const overlapMs = 5 * 60 * 1000;
 const missingLimit = 1_000;
 const booksAtOnce = 200;
+// As many as one request takes.
+export const editedBooksPerRun = 100;
+const editedKey = "unsent_books";
 
 const isoAt = (ms: number): string => new Date(ms).toISOString();
 
@@ -48,13 +57,15 @@ function reasonOf(error: unknown): string {
 
 /** Everything a run asks of Books, read whole before anything is written; none where any of it failed. */
 async function answered<T>(
-  { signal, log }: BooksContext,
+  context: BooksContext,
   read: () => Promise<T>,
 ): Promise<T | undefined> {
+  const { signal, log } = context;
   try {
     return await read();
   } catch (error) {
     signal.throwIfAborted();
+    leaveUnread(context);
     log.unreached({ prefixes: ["readwise:books-"] });
     log.condition(
       "readwise:books",
@@ -62,6 +73,29 @@ async function answered<T>(
     );
     return undefined;
   }
+}
+
+function leaveUnread({ unread }: BooksContext): void {
+  for (const type of [bookType.id, listType.id]) unread(type);
+}
+
+/** Some of the books changed in Marfa, in turn. */
+async function editedBooks(
+  { state, unsent }: BooksContext,
+  books: ReadonlyMap<number, Item>,
+): Promise<number[]> {
+  const edited = (await unsent()).get(bookType.id);
+  const ids = new Map(
+    [...books].flatMap(([id, row]) =>
+      edited?.has(linkOf(row)) === true ? [[linkOf(row), id]] : [],
+    ),
+  );
+  const turns = takeTurns(ids.keys(), state.get(editedKey)).slice(
+    0,
+    editedBooksPerRun,
+  );
+  if (turns.length > 0) state.set(editedKey, turns.at(-1));
+  return turns.flatMap((link) => ids.get(link) ?? []);
 }
 
 const active = ({ state }: Item): boolean => state === "active";
@@ -342,6 +376,7 @@ export async function syncBooks(
   if (moved(saved, config)) {
     log.unreached({ prefixes: ["readwise:books"] });
     log.condition("readwise:books-moved", movedMessage);
+    leaveUnread(context);
     return;
   }
   const progress = progressOf(saved, config);
@@ -385,6 +420,8 @@ export async function syncBooks(
   const { sessions: before } = progress;
   const rested =
     progress.readAt !== undefined && now - Date.parse(progress.readAt) < hourMs;
+  if (rested) context.unread(bookType.id);
+  const edited = rested ? await editedBooks(context, books) : [];
   const read = await answered(context, async () => {
     const found = await client.lists();
     const library = rested ? undefined : await client.library();
@@ -411,8 +448,11 @@ export async function syncBooks(
     return {
       library,
       lists: found,
-      // Those the library lacks that Books still knows by ID.
-      stillThere: await client.books(absent.slice(0, missingLimit)),
+      // Those the library lacks that Books still knows by ID, or without the library, those changed in Marfa.
+      stillThere: await client.books([
+        ...edited,
+        ...absent.slice(0, missingLimit),
+      ]),
       whole,
       sessions: await client.sessions(
         whole || before.after === undefined
@@ -428,12 +468,12 @@ export async function syncBooks(
   const broughtLists = bring.lists(read.lists);
   await writer.putLists(broughtLists);
   const connected =
-    library === undefined
+    everyBook.length === 0 && library === undefined
       ? progress.connected
       : await writer.putBooks(
           bring.books(everyBook, books),
           broughtLists,
-          everyBook,
+          library && everyBook,
         );
 
   const missing: Record<string, string> = {};

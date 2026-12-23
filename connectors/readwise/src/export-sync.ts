@@ -22,7 +22,13 @@ import {
   contentMaxBytes,
 } from "./readwise.js";
 import type { ExportPage, Highlight, Source } from "./readwise.js";
-import { identity, ReaderClient, type ReaderReader } from "./readwise.js";
+import {
+  identity,
+  ReaderClient,
+  readerIdentity,
+  validId,
+  type ReaderReader,
+} from "./readwise.js";
 import {
   HeldRow,
   kinds,
@@ -37,6 +43,7 @@ import { ownSourceType } from "./own-source.js";
 import { untilNextRun, upsertPage, waitingText, withValidIds } from "./page.js";
 import { Returns, type ReturnedState } from "./returned.js";
 import { refuseMoved } from "./saved-account.js";
+import { namedRows, type Asking } from "./unsent.js";
 import { settings } from "./settings.js";
 import { highlightType, sourceType, stockCover } from "./readwise.js";
 
@@ -346,6 +353,42 @@ async function write(
     );
   saved.pendingSources = [...pending];
   saved.ownSources = [...own];
+  if (scheduled)
+    leaveUnread(
+      context,
+      account,
+      page.results.filter((source) => failed.has(source.user_book_id)),
+    );
+}
+/** Holds back a change to a source that waits, or to a highlight of it, by either link its row can have. */
+function leaveUnread(
+  context: ReadContext,
+  account: string,
+  sources: readonly Source[],
+): void {
+  const links = (
+    kind: Kind,
+    id: number,
+    managed: "document" | "highlight",
+    external: string | null | undefined,
+  ): string[] => [
+    identity(account, kind, id),
+    ...(validId(external) ? [readerIdentity(account, managed, external)] : []),
+  ];
+  context.unread(
+    sourceType.id,
+    sources.flatMap((source) =>
+      links("source", source.user_book_id, "document", source.external_id),
+    ),
+  );
+  context.unread(
+    highlightType.id,
+    sources.flatMap(({ highlights }) =>
+      highlights.flatMap((one) =>
+        links("highlight", one.id, "highlight", one.external_id),
+      ),
+    ),
+  );
 }
 function nextSeen(seen: string[], cursor: string | null): string[] {
   if (cursor === null) return seen;
@@ -398,7 +441,7 @@ async function* pagesOf(
     cursor = page.nextPageCursor ?? undefined;
   } while (cursor !== undefined);
 }
-/** Reads the rows the kit named, so a change is sent over what Readwise holds. It saves no progress, which the kit refuses here. */
+/** Reads each row named, so a change is sent over what Readwise holds. It saves no progress: the kit refuses it on a run a change started, and what waits for its retry must go on waiting. */
 async function readNamed(
   scope: ReadScope,
   client: ExportClient,
@@ -406,6 +449,7 @@ async function readNamed(
   context: ReadContext,
   reading: Reading,
   readerListing: boolean,
+  { rows, asked }: Asking,
 ): Promise<void> {
   const { account } = saved;
   const waits = (key: string, why: string) => {
@@ -414,40 +458,40 @@ async function readNamed(
       `${why}, so a change waits for the next scheduled run`,
     );
   };
-  const named = new Set<string>();
-  const sources = new Set<number>();
-  for (const type of [sourceType.id, highlightType.id])
-    for (const key of context.hints?.get(type) ?? []) {
-      const [, kind = "", id = ""] = key.startsWith(`${account}:`)
-        ? key.slice(account.length).split(":")
-        : [];
-      if (kind.startsWith("reader-") && !readerListing)
-        try {
-          if (!(await reading.shared.retry(scope, type, { links: [key] })))
-            waits(
-              key,
-              "The type this highlight is on lacks readwise_text or readwise_color",
-            );
-        } catch (error) {
-          if (
-            error instanceof ReadwiseThrottleError ||
-            error instanceof ReadwiseAuthorizationError
-          )
-            throw error;
-          context.signal.throwIfAborted();
-          waits(key, error instanceof Error ? error.message : String(error));
-        }
-      if (kind !== "source" && kind !== "highlight") continue;
-      named.add(key);
-      const sourceId =
-        kind === "source"
-          ? Number(id)
-          : await client.sourceForHighlight(Number(id));
-      if (sourceId === undefined)
-        waits(key, "Readwise did not return this highlight");
-      else sources.add(sourceId);
+  const named = new Set(rows.map(({ key }) => key));
+  const read = new Set<number>();
+  for (const { type, key } of rows) {
+    asked(key);
+    const [, kind = "", id = ""] = key.startsWith(`${account}:`)
+      ? key.slice(account.length).split(":")
+      : [];
+    if (kind.startsWith("reader-") && !readerListing)
+      try {
+        if (!(await reading.shared.retry(scope, type, { links: [key] })))
+          waits(
+            key,
+            "The type this highlight is on lacks readwise_text or readwise_color",
+          );
+      } catch (error) {
+        if (
+          error instanceof ReadwiseThrottleError ||
+          error instanceof ReadwiseAuthorizationError
+        )
+          throw error;
+        context.signal.throwIfAborted();
+        waits(key, error instanceof Error ? error.message : String(error));
+      }
+    if (kind !== "source" && kind !== "highlight") continue;
+    const sourceId =
+      kind === "source"
+        ? Number(id)
+        : await client.sourceForHighlight(Number(id));
+    if (sourceId === undefined) {
+      waits(key, "Readwise did not return this highlight");
+      continue;
     }
-  for (const sourceId of sources)
+    if (read.has(sourceId)) continue;
+    read.add(sourceId);
     for await (const page of pagesOf(client, sourceId)) {
       const results = page.results.map((source) => ({
         ...source,
@@ -464,7 +508,9 @@ async function readNamed(
         context,
       );
     }
+  }
 }
+/** Answers whether this run read the export from its start to its end. */
 export async function sync(
   context: ReadContext,
   options: {
@@ -477,8 +523,9 @@ export async function sync(
     pictures?: PictureListing;
     held?: Held;
     keepMine?: boolean;
+    asking?: Asking;
   } = {},
-): Promise<void> {
+): Promise<boolean> {
   const hinted = context.hints !== undefined;
   const now = options.now ?? Date.now;
   const account = context.env.readwise_account;
@@ -537,7 +584,7 @@ export async function sync(
       "readwise:rate-limit",
       `Readwise export waits until ${saved.retryUntil}`,
     );
-    return;
+    return false;
   }
   const client =
     options.client ??
@@ -553,7 +600,8 @@ export async function sync(
   );
   const reading: Reading = { shared, returns };
   if (hinted) {
-    context.log.unreached({ prefixes: ["readwise:"] });
+    if (options.asking === undefined)
+      context.log.unreached({ prefixes: ["readwise:"] });
     try {
       await readNamed(
         scope,
@@ -562,12 +610,16 @@ export async function sync(
         context,
         reading,
         options.readerListing === true,
+        options.asking ?? {
+          rows: namedRows(context.hints),
+          asked: () => undefined,
+        },
       );
     } catch (error) {
       if (!(error instanceof RateLimited)) throw error;
       context.log.condition("readwise:rate-limit", error.message);
     }
-    return;
+    return false;
   }
   const reachedContent = new Set<string>();
   const preserve = async () => {
@@ -628,6 +680,7 @@ export async function sync(
       delete saved.walk;
       delete saved.fullAt;
     }
+    const resumed = (saved.walk?.cursor ?? null) !== null;
     if (saved.walk === undefined) {
       const full =
         saved.completed === undefined ||
@@ -695,13 +748,14 @@ export async function sync(
       saved = next;
       if (saved.walk === undefined) {
         await preserve();
-        return;
+        return !resumed;
       }
     }
     context.log.condition(
       "readwise:unfinished",
       "Readwise export has more pages; the next scheduled run resumes its saved cursor",
     );
+    return false;
   } catch (error) {
     if (!(error instanceof RateLimited)) throw error;
     // Per-record GETs can throttle after writes; retain only acknowledged progress.
@@ -714,6 +768,7 @@ export async function sync(
     await checkpoint(scope, { ...acknowledged, retryUntil: error.until });
     context.log.unreached({ prefixes: ["readwise:"] });
     context.log.condition("readwise:rate-limit", error.message);
+    return false;
   } finally {
     returns.report(saved);
     const waiting = new Set([

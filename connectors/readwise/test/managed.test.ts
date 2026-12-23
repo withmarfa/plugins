@@ -82,6 +82,7 @@ function setup(
       }),
     written: (type: string) =>
       type === "readwise.highlight" ? highlightFields : sourceFields,
+    unread: () => undefined,
     log: { condition: () => undefined },
   };
   const shared = new SharedRows("one", context, reader, preserve);
