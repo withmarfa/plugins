@@ -720,7 +720,10 @@ export class Rows {
     };
   }
 
-  async upsert(entries: readonly Entry[]): Promise<void> {
+  async upsert(
+    entries: readonly Entry[],
+    refusedAlike?: (refusal: Refusal) => void,
+  ): Promise<void> {
     this.batch = batch();
     // The last of a repeated key wins, as the vendor's latest word on it.
     const latest = new Map(
@@ -906,7 +909,7 @@ export class Rows {
     for (const page of paged([...made.keys()])) {
       await this.createPage(page, made);
     }
-    this.judge();
+    this.judge(refusedAlike);
   }
 
   private agreedFile(
@@ -3039,7 +3042,7 @@ export class Rows {
 
   // Refusals the retry journal took are contained by its own capacity. If every
   // other write fails with one code, fail the run as systemic.
-  private judge(): void {
+  private judge(refusedAlike?: (refusal: Refusal) => void): void {
     const { tried, refused, journaled, codes } = this.batch;
     const [only] = codes.values();
     if (
@@ -3050,12 +3053,14 @@ export class Rows {
     ) {
       return;
     }
-    throw new Refusal(
+    const refusal = new Refusal(
       only.status,
       only.code,
       `every one of the ${String(tried + journaled)} rows written was refused: ${only.detail}`,
       only.details,
     );
+    if (refusedAlike === undefined) throw refusal;
+    refusedAlike(refusal);
   }
 
   private checkStopped(): void {

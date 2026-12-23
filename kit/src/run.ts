@@ -2416,6 +2416,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     journal: Map<string, PendingInbound | null>;
     ids: Set<string>;
     blocked?: "row-refused" | "connection-unresolved";
+    refusal?: string;
   }
   const scopes = new Map<string, Scope>();
   const roomProven = new Set<string>();
@@ -3561,10 +3562,18 @@ export async function runOnce<E extends SettingsDeclaration>(
           checkpoint: (key, value) =>
             serial(scope, () => checkpoint(scope, key, value)),
         },
-        upsert: (type, entries) =>
+        upsert: (type, entries, options) =>
           off(type)
             ? Promise.resolve()
-            : serial(scope, () => upsertRows(type, entries)),
+            : serial(scope, () =>
+                upsertRows(
+                  type,
+                  entries,
+                  options?.page === true
+                    ? ({ message }) => (scope.refusal ??= message)
+                    : undefined,
+                ),
+              ),
         archive: (type, keys, options) =>
           off(type)
             ? Promise.resolve()
@@ -3614,7 +3623,11 @@ export async function runOnce<E extends SettingsDeclaration>(
   // A kind that holds its archives keeps them until the run has read the
   // vendor, and an entry the vendor sends again is not among them.
   const sentArchived = new Map<string, Set<string>>();
-  const upsertRows = (type: string, entries: readonly Entry[]) => {
+  const upsertRows = (
+    type: string,
+    entries: readonly Entry[],
+    refusedAlike?: (refusal: Refusal) => void,
+  ) => {
     const { rows, spec } = lane(type);
     if (holds.holdsArchives(type)) {
       const archived = sentArchived.get(type) ?? new Set<string>();
@@ -3632,7 +3645,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       holds.sent(type, sent);
     }
-    return rows.upsert(entries);
+    return rows.upsert(entries, refusedAlike);
   };
   // A kind that holds its archives counts every one this run reports, a retry's
   // included, among the rows a run for deliveries may archive. What goes to
@@ -4646,7 +4659,11 @@ export async function runOnce<E extends SettingsDeclaration>(
   const blocked = (scope: Scope): CheckpointResult | undefined =>
     scope.blocked === undefined
       ? undefined
-      : { committed: false, reason: scope.blocked };
+      : {
+          committed: false,
+          reason: scope.blocked,
+          ...(scope.refusal !== undefined && { refusal: scope.refusal }),
+        };
   const checkpointed = new Set<string>();
   const checkpoint = async (
     scope: Scope,

@@ -13,6 +13,7 @@ import {
   mapHighlight,
   ofAnotherAccount,
   parsePage,
+  validId,
   type ExportClient,
   type ReaderDocument,
   type Source,
@@ -286,7 +287,7 @@ export class ReaderIdentities {
         result.addPendingCreate(row);
         const managed = readerIdOf(type, row.properties);
         const id = managed ?? row.properties["external_id"];
-        if (typeof id !== "string" || id === "") continue;
+        if (!validId(id)) continue;
         if (
           type === "readwise.source" &&
           managed === undefined &&
@@ -529,6 +530,8 @@ export class ReaderIdentities {
         held.push(source);
         collected.set(source.user_book_id, held);
         if (source.source !== "reader") continue;
+        // Reader lists nothing under an ID that is not valid.
+        if (source.external_id && !validId(source.external_id)) continue;
         if (source.external_id) {
           const parent = readerIdentity(
             this.account,
@@ -545,7 +548,7 @@ export class ReaderIdentities {
           );
         }
         for (const highlight of source.highlights) {
-          if (!highlight.external_id) continue;
+          if (!validId(highlight.external_id)) continue;
           const key = readerIdentity(
             this.account,
             "highlight",

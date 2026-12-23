@@ -163,6 +163,8 @@ describe("with Reader on and sources on another type", () => {
     const first = await mapped();
     await first.once();
     const other = structuredClone(only(first, "primary:source:2"));
+    // Each scripted server numbers its rows from one.
+    other.id = "0190a000-0000-7000-8000-00000000ffff";
     other.properties["canonical_key"] = "primary:source:77";
     const made = await mapped();
     made.marfa.rows.push(other);
