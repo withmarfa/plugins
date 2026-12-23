@@ -1,5 +1,6 @@
+import type { Passage } from "./gate.js";
 import type { Logger } from "./log.js";
-import { causeOf, type Cause, type Marfa } from "./marfa.js";
+import { causeOf, limited, type Cause, type Marfa } from "./marfa.js";
 import { describe } from "./run.js";
 import { Stopped } from "./rows.js";
 import type { Clock } from "./runtime.js";
@@ -29,6 +30,7 @@ export class Hold {
   private fence = new AbortController();
   private holding = false;
   private renewedAt = 0;
+  private renewing: Promise<Ended | undefined> | undefined;
   private ttlMs = defaultTtlMs;
   private rearm = new AbortController();
   private lapse: NodeJS.Timeout | undefined;
@@ -48,8 +50,7 @@ export class Hold {
   }
 
   async take(): Promise<{ held: true } | { held: false; until: string }> {
-    const asked = this.clock.now().getTime();
-    const answer = await this.ask();
+    const { answer, asked } = await this.ask({});
     if (answer.elsewhere) return { held: false, until: answer.until };
     this.holding = true;
     if (this.fence.signal.aborted) {
@@ -60,15 +61,37 @@ export class Hold {
     return { held: true };
   }
 
+  // `ended` ends a renewal that waits for Marfa's limit, and never one already
+  // sent, which could land after the hold is released.
+  renew(ended?: AbortSignal): Promise<Ended | undefined> {
+    this.renewing ??= this.renewed(ended).finally(() => {
+      this.renewing = undefined;
+    });
+    return this.renewing;
+  }
+
+  // As Marfa's limit ends, ahead of the requests that can spend the next one.
+  renewFirst(ended?: AbortSignal): Promise<Ended | undefined> | undefined {
+    if (!this.holding || this.fence.signal.aborted) return undefined;
+    const age = this.clock.now().getTime() - this.renewedAt;
+    return this.renewing === undefined && age <= this.renewEvery / 2
+      ? undefined
+      : this.renew(ended);
+  }
+
   // Time since the last renewal landed, not a count of failures, decides when
   // to stop.
-  async renew(): Promise<Ended | undefined> {
+  private async renewed(ended?: AbortSignal): Promise<Ended | undefined> {
     if (!this.holding || this.fence.signal.aborted) return undefined;
-    const asked = this.clock.now().getTime();
     let answer;
+    let asked;
     try {
-      answer = await this.ask();
+      ({ answer, asked } = await this.ask({
+        leads: true,
+        ...(ended !== undefined && { ended }),
+      }));
     } catch (error) {
+      if (ended?.aborted === true && limited(error)) return undefined;
       this.logger.warn(`the hold could not be renewed: ${describe(error)}`);
       const cause = causeOf(error);
       this.failedBecause = cause;
@@ -96,6 +119,16 @@ export class Hold {
   get fencedBy(): "marfa" | undefined {
     return this.fencedFor === unrenewed && this.failedBecause === "marfa"
       ? "marfa"
+      : undefined;
+  }
+
+  get lastRenewed(): number {
+    return this.renewedAt;
+  }
+
+  get trustedUntil(): number | undefined {
+    return this.holding && !this.fence.signal.aborted
+      ? this.renewedAt + this.ttlMs * trustShare
       : undefined;
   }
 
@@ -147,6 +180,9 @@ export class Hold {
     clearTimeout(this.lapse);
     if (!this.holding) return;
     this.holding = false;
+    // One already sent would take the hold again if it landed after this.
+    await this.renewing;
+    clearTimeout(this.lapse);
     try {
       await this.marfa.release(this.connectorId, this.process);
     } catch (error) {
@@ -156,12 +192,18 @@ export class Hold {
     }
   }
 
-  private ask() {
-    return this.marfa.hold(
-      this.connectorId,
-      this.process,
-      AbortSignal.timeout(Math.floor(this.ttlMs / timeoutShare)),
-    );
+  // `asked` is when the request that Marfa answered was sent, whatever it
+  // waited before that.
+  private async ask(passage: Passage) {
+    let asked = this.clock.now().getTime();
+    const answer = await this.marfa.hold(this.connectorId, this.process, {
+      ...passage,
+      limitMs: Math.floor(this.ttlMs / timeoutShare),
+      sent: () => {
+        asked = this.clock.now().getTime();
+      },
+    });
+    return { answer, asked };
   }
 
   private stop(why: string): void {

@@ -30,6 +30,7 @@ import type { UpsertAttempt } from "./inbound-retry.js";
 import type { Archiving, Entry, Item, JsonValue, Target } from "./define.js";
 import {
   causeOf,
+  limited,
   KeyNarrowed,
   MarfaUnreachable,
   Refusal,
@@ -1005,23 +1006,32 @@ export class Rows {
         `the file for ${entry.source_id} could not be fetched from the vendor, so its row waits`,
       );
     };
-    let loaded;
-    try {
-      loaded = await source.load(this.signal);
-    } catch (error) {
-      if (this.signal.aborted) throw error;
-      unloaded();
-      return undefined;
-    }
-    const read = vendorRead(loaded.bytes);
+    const open = this.marfa.uploading();
+    let loaded: Awaited<ReturnType<typeof source.load>> | undefined;
     let stored;
-    try {
-      stored = await this.marfa.upload(read.body, loaded.mime_type);
-    } catch (error) {
-      if (this.signal.aborted) throw error;
-      if (read.failed(error)) unloaded();
-      else await this.absorb(error, entry.source_id, false, entry);
-      return undefined;
+    while (stored === undefined) {
+      // Before the bytes are asked for, since a vendor drops a stream nobody
+      // reads.
+      await open?.(this.signal);
+      if (loaded === undefined || !(loaded.bytes instanceof Uint8Array)) {
+        try {
+          loaded = await source.load(this.signal);
+        } catch (error) {
+          if (this.signal.aborted) throw error;
+          unloaded();
+          return undefined;
+        }
+      }
+      const read = vendorRead(loaded.bytes);
+      try {
+        stored = await this.marfa.upload(read.body, loaded.mime_type);
+      } catch (error) {
+        if (this.signal.aborted) throw error;
+        if (open !== undefined && limited(error)) continue;
+        if (read.failed(error)) unloaded();
+        else await this.absorb(error, entry.source_id, false, entry);
+        return undefined;
+      }
     }
     const withFile = {
       ...entry,

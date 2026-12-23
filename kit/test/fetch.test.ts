@@ -20,7 +20,15 @@ import {
   deflateSync,
   gzipSync,
 } from "node:zlib";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { SettingsRefused } from "../src/environment.js";
 import {
   BodyTooLarge,
@@ -367,6 +375,21 @@ describe("redirects", () => {
       expect(hop?.headers["x-kept"]).toBe("1");
     }
   });
+
+  it.each([
+    ["POST", 307],
+    ["PATCH", 302],
+  ])(
+    "refuses to take a %s body to another origin on a %i",
+    async (method, status) => {
+      route(ports.a, "/start", redirect(b("/away"), status));
+      route(ports.b, "/away", answer("away"));
+      await expect(
+        guardedFetch(a("/start"), { ...local, method, body: "payload" }),
+      ).rejects.toMatchObject({ reason: "body", hop: 1 });
+      expect(seen.map(({ path }) => path)).toEqual(["/start"]);
+    },
+  );
 
   it("turns a POST into a GET on a 303, and keeps it on a 307", async () => {
     route(ports.a, "/see", redirect("/end", 303));
@@ -865,44 +888,77 @@ describe("a connection the operating system refused", () => {
 });
 
 describe("providerAddress", () => {
+  const origin = "https://api.example.com";
+  const read = (value: string) =>
+    providerAddress(value, "vendor_api_url", origin);
+  const refused = new SettingsRefused(
+    "vendor_api_url must be an address at https://api.example.com, without credentials, a query or a fragment",
+  );
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it.each([
+    ["another host", "https://other.example/"],
+    ["a longer host", "https://api.example.com.other.example/"],
+    ["the origin as a user name", "https://api.example.com@example.org/"],
+    ["a trailing dot in the host", "https://api.example.com./"],
+    ["another port", "https://api.example.com:8443/"],
+    ["http to the vendor", "http://api.example.com/"],
+    ["a private address", "https://10.0.0.5/api/v3"],
     ["credentials", "https://user:pass@api.example.com/"],
-    ["http to another machine", "http://api.example/"],
-    ["a query", "https://api.example/?token=x"],
-    ["a fragment", "https://api.example/#x"],
-    ["another scheme", "ftp://api.example/"],
-  ])("refuses an address with %s, naming the setting", (_name, value) => {
-    expect(() => providerAddress(value, "vendor_api_url")).toThrow(
-      SettingsRefused,
-    );
-    expect(() => providerAddress(value, "vendor_api_url")).toThrow(
-      "vendor_api_url must be an https address (http only on this machine), without credentials, a query or a fragment",
-    );
+    ["a query", "https://api.example.com/?token=x"],
+    ["a fragment", "https://api.example.com/#x"],
+    ["another scheme", "ftp://127.0.0.1/"],
+    ["an empty query", "https://api.example.com/?"],
+    ["an empty fragment", "https://api.example.com/#"],
+    ["a blob at the vendor's origin", "blob:https://api.example.com/x"],
+    ["no address at all", "not an address"],
+  ])("refuses %s, naming the setting and the origin", (_name, value) => {
+    expect(() => read(value)).toThrow(refused);
   });
 
-  it("refuses a value that is not an address, naming the setting", () => {
-    expect(() => providerAddress("not an address", "vendor_api_url")).toThrow(
-      "vendor_api_url is not an address",
-    );
+  it.each([
+    ["localhost", "http://localhost:8080/"],
+    ["127.0.0.1", "https://127.0.0.1:8443/"],
+    ["::1", "http://[::1]:8080/"],
+  ])("refuses %s in a process that allows no stand-ins", (_name, value) => {
+    expect(() => read(value)).not.toThrow();
+    for (const unset of [undefined, "", "0"]) {
+      vi.stubEnv("MARFA_CONNECTOR_STAND_INS", unset);
+      expect(() => read(value)).toThrow(refused);
+    }
   });
 
-  it("allows a private https host the owner set, for that address alone", () => {
-    const address = providerAddress(
-      "https://10.0.0.5/api/v3",
-      "vendor_api_url",
-    );
-    expect(address.url.href).toBe("https://10.0.0.5/api/v3");
-    expect([...address.reach.privateHosts]).toEqual(["10.0.0.5"]);
-    expect(address.reach.allowHttp).toBe(false);
+  it.each([
+    ["as it is", "https://api.example.com", "/"],
+    ["with a path", "https://api.example.com/api/v3", "/api/v3"],
+    ["in upper case", "HTTPS://API.Example.COM/v3/", "/v3/"],
+    ["with its port", "https://api.example.com:443/v3", "/v3"],
+  ])(
+    "takes the vendor's origin %s, and allows it no private host",
+    (_name, value, path) => {
+      const { url, reach } = read(value);
+      expect(url.href).toBe(`${origin}${path}`);
+      expect([...reach.privateHosts]).toEqual([]);
+      expect(reach.allowHttp).toBe(false);
+    },
+  );
+
+  it.each([
+    ["http://localhost:8080/", "localhost", true],
+    ["https://127.0.0.1:8443/", "127.0.0.1", false],
+    ["http://[::1]:8080/", "::1", true],
+  ])("allows %s, on this machine", (value, host, allowHttp) => {
+    const { reach } = read(value);
+    expect([...reach.privateHosts]).toEqual([host]);
+    expect(reach.allowHttp).toBe(allowHttp);
   });
 
-  it("allows http on this machine, for a stand-in", async () => {
+  it("reaches a stand-in on this machine", async () => {
     route(ports.a, "/api/items", answer("[]"));
-    const address = providerAddress(a("/api/"), "vendor_api_url");
-    expect(address.reach.allowHttp).toBe(true);
-    const response = await guardedFetch(new URL("items", address.url), {
-      ...address.reach,
-    });
+    const { url, reach } = read(a("/api/"));
+    const response = await guardedFetch(new URL("items", url), { ...reach });
     expect(await response.text()).toBe("[]");
   });
 });

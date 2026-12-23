@@ -928,6 +928,7 @@ describe("the connector host's supervisor", () => {
       OTEL_SERVICE_NAME: "not-sent",
       MARFA_OTEL_SAMPLE_RATIO: "0.1",
       SECRET_OF_THE_HOST: "kept",
+      MARFA_CONNECTOR_STAND_INS: "1",
       NODE_OPTIONS: "--inspect",
     };
     const { api, server, step, starts } = supervised(env);

@@ -245,6 +245,18 @@ it("keeps bytes, accounts for unsigned links, preserves text, and does no work o
     f.h.server.rows.map((r) => ({ id: r.id, version: r.version })),
   ).toEqual(before);
 });
+it("opens the file again where Marfa's limit refused its upload, and keeps it whole", async () => {
+  const f = await fixture();
+  f.h.server.refuseNext("POST /blobs", 429, "rate_limited", "slow down", "42");
+  const exit = f.once();
+  await f.h.clock.wake(42_000);
+  expect(await exit, f.h.lines.join("\n")).toBe(0);
+  const file = f.h.server.rows.find((r) => r.type === "github.file.image");
+  expect(
+    f.h.server.blobs.get(String(file?.properties["blob_ref"]))?.bytes,
+  ).toEqual(Buffer.from(png));
+  expect(f.counts().loads).toBe(2);
+});
 it("retries a failed download from fresh HTML even with unchanged parent text", async () => {
   const f = await fixture();
   f.setStatus(403);

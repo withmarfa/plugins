@@ -120,12 +120,10 @@ describe("the look between runs, for a connector that carries changes back", () 
       { title: "Two", vendor_id: "v2" },
       "test.entry",
     );
-    await harness.clock.wake(10_000);
-    await until(() => held.runs === 2);
     harness.server.trash(harness.server.row("a:2").id);
     harness.server.purge("a:2");
     await harness.clock.wake(10_000);
-    await until(() => held.runs === 3);
+    await until(() => held.runs === 2);
     harness.stop();
     expect(await exit).toBe(0);
   });
@@ -220,16 +218,13 @@ describe("the look, for connections", () => {
       { title: "Three", vendor_id: "v3" },
       "test.entry",
     );
-    await harness.clock.wake(10_000);
-    await until(() => held.runs === 2);
-    await harness.clock.sleeping(10_000);
     harness.server.drawEdge(
       harness.server.row("a:1").id,
       harness.server.row("a:3").id,
       "test.blocks",
     );
     await harness.clock.wake(10_000);
-    await until(() => held.runs === 3);
+    await until(() => held.runs === 2);
     harness.stop();
     expect(await exit).toBe(0);
   });

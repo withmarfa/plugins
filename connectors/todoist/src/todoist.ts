@@ -5,6 +5,7 @@ import {
   guardedFetch,
   providerAddress,
   SandboxRefused,
+  type ProviderAddress,
 } from "@withmarfa/connector/fetch";
 
 // The Sync API sends every item whole, a delta included, so a field an item leaves out is one the task does not have, and is cleared.
@@ -95,6 +96,10 @@ function waitOf(value: string | number | null | undefined): number | undefined {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : undefined;
 }
 
+export function endpoint(value: string): ProviderAddress {
+  return providerAddress(value, "todoist_api_url", defaultBase);
+}
+
 async function request(
   base: string,
   token: string,
@@ -106,7 +111,7 @@ async function request(
   },
   signal: AbortSignal,
 ): Promise<Response> {
-  const address = providerAddress(base, "todoist_api_url");
+  const address = endpoint(base);
   let serverErrors = 0;
   let waits = 0;
   for (;;) {

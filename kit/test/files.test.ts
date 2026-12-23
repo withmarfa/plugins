@@ -373,6 +373,45 @@ describe("a file's upload", () => {
   );
 });
 
+describe("a file's upload that meets Marfa's limit", () => {
+  const limitUploads = (): void => {
+    harness.server.refuseNext(
+      "POST /blobs",
+      429,
+      "rate_limited",
+      "slow down",
+      "42",
+    );
+  };
+
+  it("loads a stream again, since the first was read, and lands it whole", async () => {
+    limitUploads();
+    const held: Held = { entries: [issue], files: [], loads: 0 };
+    held.files = [streamed(held, ["one ", "two"], 0)];
+    const exit = once(held);
+    await harness.clock.sleeping(42_000);
+    expect(held.loads).toBe(1);
+    await harness.clock.wake(42_000);
+    expect(await exit).toBe(0);
+    expect(held.loads).toBe(2);
+    const ref = harness.server.row("f:1").properties["blob_ref"];
+    expect(harness.server.blobs.get(String(ref))?.bytes.toString()).toBe(
+      "one two",
+    );
+  });
+
+  it("sends bytes held whole again without asking the vendor for them", async () => {
+    limitUploads();
+    const held: Held = { entries: [issue], files: [], loads: 0 };
+    held.files = [file(held, "etag-1", "hello")];
+    const exit = once(held);
+    await harness.clock.wake(42_000);
+    expect(await exit).toBe(0);
+    expect(held.loads).toBe(1);
+    expect(harness.server.row("f:1").properties["blob_ref"]).toBeDefined();
+  });
+});
+
 describe("a file's upload Marfa cuts off", () => {
   it("fails the run on Marfa, never blaming the vendor", async () => {
     harness.server.resetUploads = true;

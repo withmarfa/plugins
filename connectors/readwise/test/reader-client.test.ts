@@ -35,7 +35,7 @@ function respond(response: Response) {
 let tokens = 0;
 function client(options = {}) {
   return new ReaderClient(
-    "https://example.com/api/v3/",
+    "https://readwise.io/api/v3/",
     `secret-${String((tokens += 1))}`,
     new AbortController().signal,
     options,
@@ -58,7 +58,7 @@ describe("Reader GET transport", () => {
     );
     vendor.fetch = mock;
     const reader = new ReaderClient(
-      "https://example.com/api/v3/",
+      "https://readwise.io/api/v3/",
       "retry-budget",
       new AbortController().signal,
       {

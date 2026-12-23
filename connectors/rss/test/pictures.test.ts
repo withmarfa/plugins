@@ -992,12 +992,12 @@ describe("the pictures an entry points to", () => {
       { id: "e1", title: "One", content_html: img(at("/a.png")) },
       { id: "e2", title: "Two", content_html: img(at("/b.png")) },
     ];
-    // The server says to slow down when the connector reads its pictures.
+    // Marfa fails when the connector reads its pictures.
     marfa.refuseWhere(
       "GET /items",
       (request) => request.query.get("type") === "rss.picture",
-      429,
-      "rate_limited",
+      503,
+      "unavailable",
     );
     asked = [];
     const refused = await once();
@@ -1006,7 +1006,7 @@ describe("the pictures an entry points to", () => {
     expect(refused.output).toContain(
       "the pictures could not be saved this run",
     );
-    expect(refused.output).toContain("rate_limited");
+    expect(refused.output).toContain("unavailable");
     expect(entry("e2")).toBeDefined();
     expect(asked).toEqual(["/b.png"]);
     expect(filesOf("e1")).toHaveLength(1);
