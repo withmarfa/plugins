@@ -324,7 +324,7 @@ export async function proveTodoistMapping(
     );
 
     await check(
-      "todoist-mapping: mapped onto core.note, a task put in the bin and restored has its description, priority, due date, deadline and labels in Todoist again, one completed there since the last run is completed again, and one whose subtask holds a deadline stays in Todoist",
+      "todoist-mapping: mapped onto core.note, a task put in the bin and restored has its description, priority, due date, deadline and labels in Todoist again, one completed there since the last run is completed again, and one whose subtask holds a deadline or is completed stays in Todoist, with a condition on each run until it is restored",
       async () => {
         const held = {
           description: "Two bags",
@@ -339,27 +339,41 @@ export async function proveTodoistMapping(
           todoist.task("f", { content: "Fill the tank" }),
           todoist.task("g", { content: "Book the ferry" }),
           todoist.task("h", { parent_id: "g", deadline: held.deadline }),
+          todoist.task("i", { content: "Pay the toll" }),
+          todoist.task("j", {
+            parent_id: "i",
+            checked: true,
+            // Todoist lists completed tasks from the last 12 weeks only.
+            completed_at: new Date(Date.now() - 86_400_000).toISOString(),
+          }),
         );
         await runOnce();
         todoist.edit("f", { checked: true, completed_at: at });
         const notes = await rowsOf(marfa, "core.note", "todoist");
-        const rows = ["e", "f", "g"].map((id) => {
+        const rows = ["e", "f", "g", "i"].map((id) => {
           const note = notes.get(`${account}:${id}`);
           if (note === undefined) throw new Error(`${id} is not on core.note`);
           return note;
         });
         for (const { id } of rows) await trash(marfa, id);
-        await runOnce();
+        const said = async () => (await lastRun(manager, key.id)).summary ?? "";
+        const stay = [
+          /task g stays in Todoist[^;]*deadline[^;]* of task h/,
+          /task i stays in Todoist[^;]*completion[^;]* of task j/,
+        ];
+        for (const _run of [1, 2]) {
+          await runOnce();
+          for (const one of stay) assert.match(await said(), one);
+        }
         assert.deepEqual(
-          ["e", "f", "g", "h"].map((id) => todoist.tasks.get(id)?.is_deleted),
-          [true, true, false, false],
-        );
-        assert.match(
-          (await lastRun(manager, key.id)).summary ?? "",
-          /task g stays in Todoist.*its subtasks hold details that Marfa leaves out/s,
+          ["e", "f", "g", "h", "i", "j"].map(
+            (id) => todoist.tasks.get(id)?.is_deleted,
+          ),
+          [true, true, false, false, false, false],
         );
         for (const { id } of rows) await restore(marfa, id);
         await runOnce();
+        for (const one of stay) assert.doesNotMatch(await said(), one);
         const again = (content: string) =>
           [...todoist.tasks.values()].filter(
             (task) => task.content === content && !task.is_deleted,

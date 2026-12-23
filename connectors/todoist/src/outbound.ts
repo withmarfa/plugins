@@ -454,18 +454,12 @@ export async function preflight(
       going.set(link, going.get(link) === true || trashed);
   }
   if (going.size === 0 && unanswered.length === 0) return;
-  const { from, ...survey } = await delivering(() =>
-    deleting(
-      going,
-      unanswered,
-      new Door(base, context.env.todoist_api_token, context.signal),
-    ),
-  );
-  context.holdDeletes({ vendor: "Todoist", things: "tasks", from });
+  const todoist = new Door(base, context.env.todoist_api_token, context.signal);
+  const account = await delivering(() => reading(going, todoist));
   const links = new Set<string>();
   const walk = [...going].flatMap(([id, trashed]) => (trashed ? [id] : []));
   for (const id of walk) {
-    for (const child of survey.children.get(id) ?? []) {
+    for (const child of account.children.get(id) ?? []) {
       if (links.has(child)) continue;
       links.add(child);
       walk.push(child);
@@ -475,10 +469,25 @@ export async function preflight(
     links.size === 0
       ? []
       : (await context.inspect(todoistTask.id, { links: [...links] })).items;
-  surveys.set(context, {
-    ...survey,
+  const survey: Survey = {
+    ...account,
     rows: new Map(rows.map((row) => [linkOf(row) ?? "", row])),
+    uncounted: new Set(),
+  };
+  const purged = new Set(inventory.purges.map(({ item }) => linkOf(item)));
+  const counted = new Map(going);
+  for (const [id, trashed] of going) {
+    if (!trashed || purged.has(id)) continue;
+    if (await vouched(id, survey, context, todoist)) continue;
+    counted.delete(id);
+    survey.uncounted.add(id);
+  }
+  context.holdDeletes({
+    vendor: "Todoist",
+    things: "tasks",
+    from: deleting(counted, unanswered, account),
   });
+  surveys.set(context, survey);
 }
 
 // Every field a mapping can leave out, for what is not known of a task gone with nothing kept.
@@ -504,15 +513,21 @@ interface Survey {
   // Projects whose completed tasks Todoist refused to list.
   readonly unlisted: ReadonlySet<string>;
   readonly rows: ReadonlyMap<string, Item>;
+  // Tasks that would stay in Todoist, left out of what the owner confirms.
+  readonly uncounted: Set<string>;
+}
+
+interface Account extends Omit<Survey, "rows" | "uncounted"> {
+  readonly open: ReadonlyMap<string, TodoistItem>;
+  readonly named: ReadonlyMap<string, string>;
 }
 
 const surveys = new WeakMap<object, Survey>();
 
-async function deleting(
+async function reading(
   going: ReadonlyMap<string, boolean>,
-  unanswered: readonly Deleting[],
   todoist: Door,
-): Promise<{ from: DeletingFrom[] } & Omit<Survey, "rows">> {
+): Promise<Account> {
   const { items, projects } = await todoist.everything();
   const open = new Map(
     items
@@ -557,6 +572,14 @@ async function deleting(
     if (siblings === undefined) children.set(task.parent_id, [task.id]);
     else siblings.push(task.id);
   }
+  return { tasks: known, children, gone, unlisted, open, named };
+}
+
+function deleting(
+  going: ReadonlyMap<string, boolean>,
+  unanswered: readonly Deleting[],
+  { tasks, children, gone, open, named }: Account,
+): DeletingFrom[] {
   const sizes = new Map<string, number>();
   for (const task of open.values())
     if (typeof task.project_id === "string")
@@ -582,7 +605,7 @@ async function deleting(
     const one = { id, takes: takes(id), trashed };
     const closed = [id, ...one.takes].filter((each) => !open.has(each)).length;
     accountSize += closed;
-    const project = known.get(id)?.project_id;
+    const project = tasks.get(id)?.project_id;
     if (typeof project !== "string" || !named.has(project)) {
       inAccount.push(one);
       continue;
@@ -594,13 +617,9 @@ async function deleting(
   }
   const all = [...[...byProject.values()].flat(), ...inAccount];
   const count = all.reduce((sum, one) => sum + 1 + (one.takes?.length ?? 0), 0);
-  const read = { tasks: known, children, gone, unlisted };
   if (overHold(count, accountSize))
-    return {
-      ...read,
-      from: [{ where: "in the account", size: accountSize, deletes: all }],
-    };
-  const from = [
+    return [{ where: "in the account", size: accountSize, deletes: all }];
+  return [
     ...[...byProject].map(([project, deletes]) => ({
       where: `in ${named.get(project) ?? project}`,
       size: sizes.get(project) ?? 0,
@@ -610,7 +629,6 @@ async function deleting(
       ? [{ where: "in the account", size: accountSize, deletes: inAccount }]
       : []),
   ];
-  return { ...read, from };
 }
 
 // A create kept in the journal is settled once everything the row asked of the task has landed, so a run that stops half way sends the same create again.
@@ -730,16 +748,48 @@ async function keepHeld(
   // Gone since a trash whose answer was lost, which kept what it held.
   if (typeof task === "string") return;
   if (survey !== undefined) {
-    await vouchBelow(task, taskId, survey, context, todoist);
+    await vouchBelow(task, taskId, survey, context, todoist, (row, id) =>
+      keepHeld(row, id, context, todoist),
+    );
+    if (survey.uncounted.has(taskId)) {
+      throw new Unreachable(
+        `${staying(taskId)} until the next run, because its subtasks changed during this one`,
+      );
+    }
   }
   const written = context.written(todoistTask.id);
   const kept = jsonOf(beforeTrash(task, item, written));
   if (await context.keepBeforeTrash(item, kept)) return;
   const lost = leftOut(task, written);
   if (lost.length > 0) {
-    throw new Declined(
+    throw new Refused(
       `Marfa leaves out the ${listed.format(lost)} of task ${taskId}, which is too long to keep for a restore, so it stays in Todoist though it is in the bin in Marfa`,
     );
+  }
+}
+
+const staying = (taskId: string): string =>
+  `task ${taskId} stays in Todoist though it is in the bin in Marfa`;
+
+async function vouched(
+  taskId: string,
+  survey: Survey,
+  context: WatchContext<OutboundSettings>,
+  todoist: Door,
+): Promise<boolean> {
+  const vouch = async (id: string): Promise<void> => {
+    const task = survey.tasks.get(id);
+    if (task === undefined) return;
+    await vouchBelow(task, id, survey, context, todoist, (_row, child) =>
+      vouch(child),
+    );
+  };
+  try {
+    await vouch(taskId);
+    return true;
+  } catch (error) {
+    if (error instanceof Refused || error instanceof Unreachable) return false;
+    throw error;
   }
 }
 
@@ -750,33 +800,39 @@ async function vouchBelow(
   survey: Survey,
   context: WatchContext<OutboundSettings>,
   todoist: Door,
+  binned: (row: Item, id: string) => Promise<void>,
 ): Promise<void> {
-  const stays = `task ${taskId} stays in Todoist though it is in the bin in Marfa`;
+  const stays = staying(taskId);
   for (const id of survey.children.get(parent.id) ?? []) {
     const one = survey.tasks.get(id) ?? (await todoist.task(id));
     if (typeof one === "string" || one.parent_id !== parent.id) continue;
     if (survey.unlisted.has(parent.project_id ?? "")) {
-      throw new Declined(
+      throw new Refused(
         `${stays}: Todoist refused to list its completed subtasks, so Marfa couldn't bring them back; to delete it, delete it in Todoist`,
       );
     }
     const row = survey.rows.get(id);
     if (row?.state === "trashed") {
-      await keepHeld(row, id, context, todoist);
+      await binned(row, id);
       continue;
-    }
-    if (row === undefined || (one.checked === true && !isCompleted(row))) {
-      throw new Unreachable(
-        `${stays} until a run has read its subtask ${id}, which Marfa couldn't bring back yet; to delete it now, delete it in Todoist`,
-      );
     }
     const lost = leftOut(one, context.written(todoistTask.id));
     if (lost.length > 0) {
-      throw new Declined(
+      throw new Refused(
         `${stays}: its subtasks hold details that Marfa leaves out, such as the ${listed.format(lost)} of task ${id}, so Marfa couldn't bring them back; to delete it, delete it in Todoist`,
       );
     }
-    await vouchBelow(one, taskId, survey, context, todoist);
+    if (row === undefined) {
+      throw new Unreachable(
+        `${stays}: Marfa has no item for its subtask ${id}, so it couldn't bring it back; to delete it anyway, delete task ${taskId} in Todoist`,
+      );
+    }
+    if (one.checked === true && !isCompleted(row)) {
+      throw new Unreachable(
+        `${stays}: its subtask ${id} is completed in Todoist and not in Marfa, so Marfa couldn't bring it back as it is; to delete it anyway, complete the subtask in Marfa or delete task ${taskId} in Todoist`,
+      );
+    }
+    await vouchBelow(one, taskId, survey, context, todoist, binned);
   }
 }
 

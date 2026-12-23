@@ -147,12 +147,22 @@ describe("a highlight binned and restored under a mapping", () => {
   it("is still at Readwise when what the mapping leaves out is too long to keep", async () => {
     const run = await mapped({ ...full, note: "é".repeat(5000) });
     await run.once();
-    await binned(run, rowIn(run));
+    const id = rowIn(run);
+    const stays =
+      "Marfa leaves out the note, color, and location of this highlight, which is too long to keep for a restore, so it stays in Readwise though it is in the bin in Marfa";
+    await binned(run, id);
+    expect(conditions(run)).toContain(stays);
+    await run.once();
+    expect(conditions(run)).toContain(stays);
+    await restored(run, id);
     expect(standing(run)).toHaveLength(1);
     expect(run.vendor.writes).toEqual([]);
-    expect(conditions(run)).toContain(
-      "Marfa leaves out the note, color, and location of this highlight, which is too long to keep for a restore, so it stays in Readwise though it is in the bin in Marfa",
-    );
+    expect(conditions(run)).not.toContain(stays);
+    await binned(run, id);
+    expect(conditions(run)).toContain(stays);
+    run.marfa.purgeById(id);
+    await run.once();
+    expect(standing(run)).toEqual([]);
   });
 
   it("has all it had when the answer to the delete was lost and it was sent again", async () => {

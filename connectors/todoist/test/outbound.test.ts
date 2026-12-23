@@ -875,8 +875,38 @@ describe("a mapping that leaves fields out", () => {
         expect(summary()).toContain(
           `task 1 stays in Todoist though it is in the bin in Marfa: its subtasks hold details that Marfa leaves out, such as the ${word} of task 3, so Marfa couldn't bring them back; to delete it, delete it in Todoist`,
         );
+        await landed();
+        expect(summary()).toContain("task 1 stays in Todoist");
+        marfa.restore(id);
+        await landed();
+        expect(marfa.byId(id).state).toBe("active");
+        expect(todoist.commands()).toEqual([]);
+        expect(summary()).not.toContain("task 1 stays in Todoist");
+        await binned(id);
+        expect(summary()).toContain("task 1 stays in Todoist");
+        marfa.purgeById(id);
+        await landed();
+        expect(standing()).toEqual([]);
       },
     );
+
+    it("is still in Todoist, saying what would be lost, when the mapping leaves out the status of a completed subtask", async () => {
+      mapOnto();
+      todoist.put(
+        todoist.task("1"),
+        todoist.task("2", {
+          parent_id: "1",
+          checked: true,
+          completed_at: completedAt,
+        }),
+      );
+      await landed();
+      await binned(marfa.row(`${todoist.account}:1`).id);
+      expect(todoist.commands()).toEqual([]);
+      expect(summary()).toContain(
+        "the completion, project, and parent task of task 2",
+      );
+    });
 
     it("goes with its subtasks when their rows hold all of them, and each row brings its own back", async () => {
       const { id } = await placed("1", {});
@@ -910,11 +940,25 @@ describe("a mapping that leaves fields out", () => {
       await binned(id);
       expect(standing()).toHaveLength(2);
       expect(summary()).toContain(
-        "task 1 stays in Todoist though it is in the bin in Marfa until a run has read its subtask 2",
+        "task 1 stays in Todoist though it is in the bin in Marfa: its subtask 2 is completed in Todoist and not in Marfa, so Marfa couldn't bring it back as it is; to delete it anyway, complete the subtask in Marfa or delete task 1 in Todoist",
       );
       await landed();
       expect(standing()).toEqual([]);
       expect(marfa.byId(child.id).properties["status"]).toBe("completed");
+    });
+
+    it("is still in Todoist while Marfa has no item for its subtask, as after a purge that was never sent", async () => {
+      const { id } = await placed("1", {});
+      const child = await placed("2", { parent_id: "1" });
+      marfa.purgeById(child.id);
+      await once({ todoist_read_only: true });
+      await landed();
+      await binned(id);
+      await landed();
+      expect(todoist.commands()).toEqual([]);
+      expect(summary()).toContain(
+        "task 1 stays in Todoist though it is in the bin in Marfa: Marfa has no item for its subtask 2, so it couldn't bring it back; to delete it anyway, delete task 1 in Todoist",
+      );
     });
 
     it("is still in Todoist when Todoist refuses to list its completed subtasks", async () => {
@@ -2086,6 +2130,59 @@ describe("a large batch of deletes", () => {
   }
 
   const done = { checked: true, completed_at: completedAt };
+
+  it("asks once for a task whose subtask was completed since the last run", async () => {
+    todoist.put(todoist.task("parent", { project_id: "work" }));
+    const [first = ""] = subtasks(24, "parent");
+    await landed();
+    todoist.edit(first, done);
+    trash(["parent"]);
+
+    await landed();
+    expect(held()).toBeUndefined();
+    expect(summary()).toContain(`its subtask ${first} is completed in Todoist`);
+    expect((await once()).code).not.toBe(0);
+    const released = await once({ todoist_confirm_deletes: confirmation() });
+    expect(released.code, released.output).toBe(0);
+    expect(deleted()).toEqual(["parent"]);
+    await landed();
+    expect(held()).toBeUndefined();
+  });
+
+  it("leaves out of the count a task that stays in Todoist, and counts all that goes with it once it is purged", async () => {
+    const work = put(30, "work");
+    todoist.put(todoist.task("parent", { project_id: "work" }));
+    const [first = ""] = subtasks(3, "parent");
+    todoist.edit(first, { deadline: { date: "2027-01-02" } });
+    await landed();
+    const { id } = marfa.row(`${todoist.account}:parent`);
+    trash([...work.slice(0, 25), "parent"]);
+    expect((await once()).code).not.toBe(0);
+    expect(held()).toContain("25 of the 34 tasks");
+    marfa.purgeById(id);
+    expect((await once()).code).not.toBe(0);
+    expect(held()).toContain("29 of the 34 tasks");
+  });
+
+  it("deletes no task that it left out of the count, though a move sent since frees it", async () => {
+    const work = put(30, "work");
+    todoist.project("home");
+    todoist.put(todoist.task("parent", { project_id: "work" }));
+    const [first = ""] = subtasks(1, "parent");
+    todoist.edit(first, { deadline: { date: "2027-01-02" } });
+    await landed();
+    marfa.edit(marfa.row(`${todoist.account}:${first}`).id, {
+      project_id: "home",
+    });
+    trash([...work.slice(0, 20), "parent"]);
+    await landed();
+    expect(todoist.tasks.get(first)?.project_id).toBe("home");
+    expect(deleted()).toEqual(work.slice(0, 20).sort());
+    expect(held()).toBeUndefined();
+    await landed();
+    expect(deleted()).toContain("parent");
+    expect(todoist.tasks.get(first)?.is_deleted).toBe(false);
+  });
 
   it("counts the completed subtasks Todoist deletes with an open task", async () => {
     put(29, "work");

@@ -1,5 +1,5 @@
 import {
-  Declined,
+  Refused,
   Unreachable,
   type Change,
   type Item,
@@ -213,7 +213,7 @@ export async function keepHeld(
     kept.source !== undefined,
   );
   if (without !== "")
-    throw new Declined(
+    throw new Refused(
       `Marfa leaves out the ${without} of this highlight, which is too long to keep for a restore, so it stays in Readwise though it is in the bin in Marfa`,
     );
 }
