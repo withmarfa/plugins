@@ -662,8 +662,27 @@ describe("a mapping that leaves fields out", () => {
         due: { date: "2031-07-09T19:00:00Z" },
       });
       expect(note().properties["when"]).toBe("2031-07-09T19:00:00.000Z");
+      marfa.edit(note().id, { when: midnight });
+      await landed();
+      await landed();
+      expect(todoist.tasks.get("1")?.due).toMatchObject({ date: "2031-07-10" });
     },
   );
+
+  it("keeps the account's day of a time set to a whole day where it carries no timezone", async () => {
+    mapOnto({
+      title: { from: "title" },
+      when: { from: "due_at" },
+      precision: { from: "precision" },
+    });
+    todoist.timezone = "America/New_York";
+    todoist.put(todoist.task("1", { due: { date: "2031-01-10T20:30:00" } }));
+    await landed();
+    expect(note().properties["when"]).toBe("2031-01-11T01:30:00.000Z");
+    marfa.edit(note().id, { precision: "day" });
+    await landed();
+    expect(todoist.tasks.get("1")?.due).toMatchObject({ date: "2031-01-10" });
+  });
 
   it("never sends a field it fills from a template", async () => {
     mapOnto({
@@ -2004,6 +2023,22 @@ describe("Todoist's answers", () => {
     await landed();
     expect(todoist.tasks.get("a")?.content).toBe("Task a, renamed again");
     expect(marfa.problems.get("todoist")).toEqual({});
+  });
+
+  it("takes a completion in Todoist that follows a refused cancel", async () => {
+    const row = await synced("a");
+    marfa.edit(row.id, { status: "canceled", title: "Refused" });
+    todoist.scriptCommand("item_update", {
+      error_code: 20,
+      error: "Invalid argument value",
+      http_code: 400,
+    });
+    await landed();
+    expect(summary()).toContain("was refused");
+    todoist.now = "2026-09-26T12:00:00.000000Z";
+    todoist.complete("a");
+    await landed();
+    expect(marfa.byId(row.id).properties["status"]).toBe("completed");
   });
 
   it("keeps a trash Todoist refused, and deletes on the next run one it put off", async () => {

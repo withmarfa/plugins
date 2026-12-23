@@ -12,7 +12,7 @@ Reads the tasks of one Todoist account into Marfa through the Sync API, and carr
 
 A task's `timezone` names the zone its due date is read in. A time Todoist fixes in a zone names that zone. A floating time, which Todoist keeps at the same clock time wherever you are, and a whole-day date are read in the account's zone and name it; when the account's zone changes, the connector reads them again in the new one. A repeat Todoist's words state exactly is written as the core `recurrence` in that zone, so it keeps its clock time across a change of the clocks.
 
-A due date set in Marfa as a date is that day in Todoist. An instant with `precision` `day` is its day in the task's `timezone`, or in UTC without one. With no `precision`, an instant is a time, unless it starts a day by the task's clock, which makes it that whole day. Where your mapping leaves `timezone` out, the task's clock is the account's.
+A due date set in Marfa as a date is that day in Todoist. An instant with `precision` `day` is its day in the task's `timezone`, or in UTC without one. Where your mapping leaves `precision` out, an instant is a time, unless it starts a day in that zone, which makes it that whole day. Where your mapping leaves `timezone` out, both use the account's zone.
 
 Moving the due date in Marfa keeps the time floating, or fixed in its zone, as Todoist holds it. Changing the `timezone` in Marfa fixes the time in the new zone at the same moment. Clearing the `timezone` sends nothing.
 

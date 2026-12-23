@@ -171,11 +171,8 @@ function withHeldDue(
       held?.precision === "day" && !changed.has("precision")
         ? due?.date
         : held?.due_at,
-    // A day given a time says so by its date alone where the mapping leaves the precision out.
-    precision:
-      said && held?.precision !== "time"
-        ? undefined
-        : (held?.precision ?? p["precision"]),
+    // Without a mapped precision, the date alone says a time or a whole day.
+    precision: said ? undefined : (held?.precision ?? p["precision"]),
     recurrence_text: recurrenceTextOf(due),
   };
   return {
