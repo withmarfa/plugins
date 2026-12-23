@@ -4047,8 +4047,10 @@ export async function runOnce<E extends SettingsDeclaration>(
   const verifyStatus = async (change: Change): Promise<void> => {
     const spec = lane(change.item.type).spec;
     const field = spec.outboundStatusField;
+    const { laterRefused } = lane(change.item.type).rows;
     if (
       field === undefined ||
+      laterRefused.get(change.item.id)?.values.has(field) === true ||
       !(
         change.changed.has(field) ||
         (change.kind === "restored" &&
@@ -6171,6 +6173,36 @@ export async function runOnce<E extends SettingsDeclaration>(
       return undefined;
     return change;
   };
+  // What of a row's changes may go to the vendor. A handler may take a field it
+  // was not sent from the row, such as an event's start beside its end, so a
+  // field left behind holds the vendor's later value there.
+  const sendable = (
+    kind: Spec,
+    item: Item,
+    agreed: Agreement,
+  ): ReturnType<typeof changesOf> & { item: Item; behind: string[] } => {
+    const { changed, agreement } = changesOf(kind, item, agreed);
+    const later = lane(item.type).rows.laterRefused.get(item.id)?.values;
+    if (later === undefined) return { item, changed, agreement, behind: [] };
+    const properties = { ...item.properties };
+    for (const [field, value] of later)
+      if (value === undefined) Reflect.deleteProperty(properties, field);
+      else properties[field] = value;
+    return {
+      item: { ...item, properties },
+      changed: changed.filter((field) => !later.has(field)),
+      agreement,
+      behind: changed.filter((field) => later.has(field)),
+    };
+  };
+  const saidBehind = (item: Item, fields: readonly string[]): void => {
+    const named = fields.map(namedField).join(", ");
+    const why = lane(item.type).rows.laterRefused.get(item.id)?.why ?? "";
+    raised.set(
+      `conflict-held:${item.id}`,
+      `the change made in Marfa to ${named} on ${item.id} is not sent, since the vendor changed ${fields.length === 1 ? "it" : "them"} later and Marfa refuses the vendor's change. To send yours, edit ${named} again in Marfa; to take the vendor's, correct what Marfa refuses, at the vendor or in the item's type. Marfa's reason: ${why}`,
+    );
+  };
   // Whether the change `carry` would send for a row this run is one the vendor
   // refused or declined that still stands, built as `carry` builds it.
   const refusedStill = async (id: string): Promise<boolean> => {
@@ -6187,13 +6219,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     const vouched = vouch(forRow(found.spec, found.item), found.item, stored);
     const plan = planOf(found.spec, found.item, vouched);
     if (plan.skip !== undefined) return false;
-    const { kind, current, changeKind } = plan;
+    const { kind, changeKind } = plan;
     const agreement =
       changeKind === "created" ? withoutFields(kind, vouched) : vouched;
-    const changed =
+    const { item: current, changed } =
       changeKind === "trashed"
-        ? []
-        : changesOf(kind, current, agreement).changed;
+        ? { item: plan.current, changed: [] }
+        : sendable(kind, plan.current, agreement);
     const moved =
       current.state !== "trashed" &&
       kind.connections.size > 0 &&
@@ -6209,7 +6241,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           )
         : undefined;
     const change = await changeOf(
-      plan,
+      { ...plan, current },
       agreement,
       changed,
       Object.keys(moved?.connections ?? {}).length > 0 ? moved : undefined,
@@ -6950,7 +6982,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         });
       else store.clear(item.id);
     if (plan.skip !== undefined) return;
-    const { current, changeKind, unlinked } = plan;
+    const { changeKind, unlinked } = plan;
+    let { current } = plan;
     if (changeKind === "created") agreement = withoutFields(kind, agreement);
     if (
       changeKind === "created" &&
@@ -6960,9 +6993,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     )
       return;
     let changed: string[] = [];
+    let behind: string[] = [];
     if (changeKind !== "trashed") {
-      const changes = changesOf(kind, current, agreement);
-      changed = changes.changed;
+      const changes = sendable(kind, current, agreement);
+      ({ item: current, changed, behind } = changes);
+      if (behind.length > 0) saidBehind(current, behind);
       if (changes.agreement !== agreement) {
         agreement = changes.agreement;
         store.set(current.id, agreement);
@@ -7002,13 +7037,14 @@ export async function runOnce<E extends SettingsDeclaration>(
           ([key]) =>
             key === connectKey ||
             mirrors(kind, key, current.properties) ||
+            behind.includes(key) ||
             (binned && key === connectionsKey),
         ),
       );
       const next = withoutWaiting(agreement);
-      Reflect.deleteProperty(next, "refused");
-      Reflect.deleteProperty(next, "declined");
-      Reflect.deleteProperty(next, "made");
+      if (behind.length === 0)
+        for (const key of ["refused", "declined", "made"] as const)
+          Reflect.deleteProperty(next, key);
       if (Object.keys(left).length > 0) next.waiting = left;
       store.set(current.id, settledConnections(next, moved));
       return;
@@ -7317,6 +7353,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (base.stateAt !== undefined) next.stateAt = base.stateAt;
     }
     const waiting: Record<string, string> = {};
+    const edited: Record<string, string> = {};
+    let leftOut = false;
     if (later) waiting[stateKey] = item.updated_at;
     const pending = base?.waiting?.[connectKey];
     if (pending !== undefined) waiting[connectKey] = pending;
@@ -7327,9 +7365,17 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (item.state !== "trashed") {
       for (const field of changedInMarfa(next, kind.fields, item.properties)) {
         const since = base?.waiting?.[field];
-        if (mirrors(kind, field, item.properties) && since !== undefined) {
-          waiting[field] = since;
-        }
+        if (base === undefined || since === undefined) continue;
+        waiting[field] = since;
+        if (mirrors(kind, field, item.properties)) continue;
+        // An edit left out of the change: the next read must still find the
+        // vendor's value changed, and later than the edit.
+        leftOut = true;
+        const last = base.edited?.[field];
+        if (last !== undefined) edited[field] = last;
+        const known = base.vendor[field];
+        if (known === undefined) Reflect.deleteProperty(next.vendor, field);
+        else next.vendor[field] = known;
       }
     }
     store.set(
@@ -7346,7 +7392,9 @@ export async function runOnce<E extends SettingsDeclaration>(
           ...(base?.positions !== undefined && { positions: base.positions }),
           ...(base?.pendingAt !== undefined && { pendingAt: base.pendingAt }),
           ...(base?.file !== undefined && { file: base.file }),
-          ...(Object.keys(waiting).length > 0 && { waiting }),
+          ...(Object.keys(waiting).length > 0 && { waiting, edited }),
+          ...(leftOut &&
+            base?.copying !== undefined && { copying: base.copying }),
         },
         moved,
       ),
@@ -8875,13 +8923,13 @@ export async function runOnce<E extends SettingsDeclaration>(
       await carriedNow(),
     );
     if (twoWay) {
-      const behind = new Set<string>();
+      const awaitingCopy = new Set<string>();
       for (const { rows } of lanes.values()) {
         for (const id of rows.marked) order.add(id);
-        for (const id of rows.behind) behind.add(id);
+        for (const id of rows.awaitingCopy) awaitingCopy.add(id);
       }
       for (const id of order) {
-        if (done.has(id) || behind.has(id)) continue;
+        if (done.has(id) || awaitingCopy.has(id)) continue;
         const agreement = store.get(id);
         const found = await find(id);
         if (

@@ -484,7 +484,11 @@ export interface Change {
   readonly item: Item;
   /** Set in `preflight` only: the links of the rows that went to the bin with this one and were purged since, less any whose purge Marfa's log no longer shows. */
   readonly purgedWith?: readonly string[];
-  /** Fields changed in Marfa and not yet carried, read-only fields and the link excluded; empty for a trash or purge. */
+  /**
+   * Fields changed in Marfa and not yet carried, read-only fields and the link
+   * excluded; empty for a trash or purge. A field whose later value from the
+   * vendor Marfa refuses is left out, and `item` holds that value.
+   */
   readonly changed: ReadonlySet<string>;
   /**
    * For each field in `changed`, the value the vendor held when the two sides

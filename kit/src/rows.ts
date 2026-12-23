@@ -604,6 +604,11 @@ export interface OwnTombstone {
   readonly purgedAt: string;
 }
 
+export interface LaterRefused {
+  readonly values: ReadonlyMap<string, unknown>;
+  readonly why: string;
+}
+
 export class Rows {
   private given: ReadonlyMap<string, Entry> = new Map();
   // What the kit set aside and sends again, by source ID: the fields for which
@@ -628,9 +633,11 @@ export class Rows {
   private readonly buried = new Map<string, Tombstone>();
   private readonly asked = new Set<string>();
   readonly marked = new Set<string>();
-  // Rows a later change of the vendor's is not written to: nothing of them is
-  // carried this run, since an older edit would replace that change there.
-  readonly behind = new Set<string>();
+  // Rows whose copy Marfa may take later: nothing of them is carried this run.
+  readonly awaitingCopy = new Set<string>();
+  // Changes of the vendor's that Marfa refused, by row: the vendor's value of
+  // each field where sending an older edit would replace it there.
+  readonly laterRefused = new Map<string, LaterRefused>();
   private readonly lostSaid = new Map<string, string>();
   private readonly replacing = new Map<string, RowTally>();
   // What a create put on a row that an earlier run made and never agreed on.
@@ -1372,7 +1379,21 @@ export class Rows {
             continue;
           }
         }
-        if (merged.lost.length > 0) this.behind.add(row.id);
+        if (merged.lost.length > 0)
+          this.laterRefused.set(row.id, {
+            values: new Map(
+              [
+                ...merged.lost,
+                ...(field !== undefined && merged.lost.includes(field)
+                  ? [statusLiteralKey]
+                  : []),
+              ].map((key) => [key, held(merged.properties, key)]),
+            ),
+            why:
+              error instanceof Refusal
+                ? `${error.code}, ${error.detail}`
+                : String(error),
+          });
         await this.absorb(error, entry.source_id, false, entry, true);
         return;
       }
@@ -1595,6 +1616,7 @@ export class Rows {
     adopt?: Adopt,
   ): void {
     this.hooks.dealtWith?.(this.kind.type, entry);
+    this.laterRefused.delete(id);
     const value = this.linkOf(cleaned(entry.properties));
     const was = this.store.get(id);
     const file = this.files.get(entry) ?? was?.file;
@@ -2580,7 +2602,7 @@ export class Rows {
     losing: readonly string[],
     keeping: CopyKept,
   ): void {
-    this.behind.add(row.id);
+    this.awaitingCopy.add(row.id);
     this.counts.skipped += 1;
     this.counts.conflicts += 1;
     this.hooks.omitted?.();

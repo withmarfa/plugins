@@ -5,6 +5,7 @@ import type {
   Entry,
   RunContext,
   SettingsDeclaration,
+  TypeDefinition,
 } from "../src/define.js";
 import {
   fitsJournal,
@@ -726,6 +727,225 @@ describe("a waiting change to a row that syncs both ways", () => {
       });
     },
   );
+
+  describe("while the vendor's later change of a field is refused", () => {
+    const at = (time: string, ms: number): string =>
+      new Date(Date.parse(time) + ms).toISOString();
+    const row = () => harness.server.row("bad");
+    // The person's edit, then the vendor's later one, which Marfa refuses.
+    const refusedLater = async (
+      over: Partial<Vendor> = {},
+      more: Partial<Entry> = {},
+    ): Promise<Vendor> => {
+      harness.server.types.set(linkedType.id, { ...linkedType });
+      const held = Object.assign(vendor([{ ...linked("First"), ...more }]), {
+        ...over,
+      });
+      expect(await harness.twoWay(held)).toBe(0);
+      const { updated_at } = harness.server.edit(row().id, { title: "Draft" });
+      refuseTitle("Too long");
+      const changed_at = at(updated_at, 5_000);
+      held.entries = [{ ...linked("Too long"), ...more, changed_at }];
+      expect(await harness.twoWay(held)).toBe(0);
+      held.entries = [];
+      harness.server.advance(10_000);
+      expect(held.changes).toEqual([]);
+      return held;
+    };
+    const again = async (held: Vendor, runs = 1): Promise<void> => {
+      for (let one = 0; one < runs; one += 1)
+        expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    };
+    const holdsTitle = (): void => {
+      expect(harness.problems()[`conflict-held:${row().id}`]).toMatch(
+        /title on .* is not sent.*edit title again in Marfa.*invalid_properties/,
+      );
+    };
+    const landed = async (held: Vendor): Promise<void> => {
+      const sentBefore = held.changes.length;
+      harness.server.beforeAnswer = undefined;
+      await again(held);
+      expect(row().properties["title"]).toBe("Too long");
+      expect(harness.problems()).toMatchObject({
+        [`conflict-lost:${row().id}`]: expect.stringContaining(
+          "title",
+        ) as string,
+      });
+      expect(harness.problems()).not.toHaveProperty([
+        `conflict-held:${row().id}`,
+      ]);
+      await again(held);
+      expect(harness.problems()).toEqual({});
+      expect(held.changes).toHaveLength(sentBefore);
+    };
+
+    it.each<[string, Partial<Vendor>]>([
+      ["", {}],
+      [", journaled", { journaled: true }],
+      [
+        ", and the vendor answers with its own value",
+        { answer: () => linked("Too long", "Mine") },
+      ],
+    ])(
+      "sends an edit of another field, and not of that one%s",
+      async (_, over) => {
+        const held = await refusedLater(over);
+        holdsTitle();
+        await again(held, 2);
+        expect(held.changes).toEqual([]);
+
+        for (const note of ["Mine", "Mine again"]) {
+          harness.server.edit(row().id, { note });
+          await again(held, 2);
+          holdsTitle();
+        }
+        expect(sent(held)).toEqual([{ note: "Mine" }, { note: "Mine again" }]);
+        // A handler may read a field beside the one it is sent.
+        expect(held.changes[0]?.item.properties["title"]).toBe("Too long");
+        expect(row().properties["title"]).toBe("Draft");
+        await landed(held);
+      },
+    );
+
+    it("holds the field back after a send of another that got no answer", async () => {
+      const held = await refusedLater({ journaled: true });
+      harness.server.edit(row().id, { note: "Mine" });
+      held.unreachable = new Set([row().id]);
+      await again(held);
+      held.unreachable = undefined;
+      await again(held, 2);
+      expect(sent(held)).toEqual([{ note: "Mine" }, { note: "Mine" }]);
+      holdsTitle();
+      await landed(held);
+    });
+
+    it("sends an archive", async () => {
+      const held = await refusedLater();
+      harness.server.transition(row().id, "archived");
+      await again(held, 2);
+      expect(held.changes.map(({ kind }) => kind)).toEqual(["archived"]);
+      expect(sent(held)).toEqual([{}]);
+      holdsTitle();
+      await landed(held);
+      expect(row().state).toBe("archived");
+    });
+
+    it("sends a connection", async () => {
+      harness.server.grants = {
+        type_permissions: { [testType.id]: "write" },
+        edge_permissions: { "test.blocks": "write" },
+      };
+      const held = await refusedLater(
+        {
+          connections: [
+            {
+              id: "test.blocks",
+              cardinality: "many-to-many",
+              from_type_constraints: [testType.id],
+              to_type_constraints: [testType.id],
+            },
+          ],
+        },
+        { connections: { "test.blocks": [] } },
+      );
+      held.entries = [
+        { source_id: "other", properties: { title: "Other", vendor_id: "v2" } },
+      ];
+      await again(held);
+      held.entries = [];
+      const other = harness.server.row("other").id;
+      harness.server.drawEdge(row().id, other, "test.blocks");
+      await again(held, 2);
+      expect(
+        held.changes.map(({ changed, connections }) => [
+          [...changed],
+          connections?.["test.blocks"]?.added.map(({ id }) => id),
+        ]),
+      ).toEqual([[[], [other]]]);
+      holdsTitle();
+      await landed(held);
+    });
+
+    it("sends a newer edit of the field", async () => {
+      const held = await refusedLater();
+      harness.server.edit(row().id, { note: "Mine" });
+      await again(held);
+      harness.server.edit(row().id, { title: "Newest" });
+      await again(held, 2);
+      expect(sent(held)).toEqual([{ note: "Mine" }, { title: "Newest" }]);
+      expect(row().properties["title"]).toBe("Newest");
+      expect(waiting()).toBeUndefined();
+      expect(harness.problems()).toEqual({});
+    });
+
+    it("keeps one conflicted copy of the edit, whatever else is sent", async () => {
+      const held = await refusedLater({ conflictedCopy: { create: false } });
+      for (const note of ["Mine", "Mine again"]) {
+        harness.server.edit(row().id, { note });
+        await again(held);
+      }
+      expect(sent(held)).toEqual([{ note: "Mine" }, { note: "Mine again" }]);
+      harness.server.beforeAnswer = undefined;
+      await again(held, 2);
+      expect(row().properties["title"]).toBe("Too long");
+      expect(
+        harness.server.rows.filter(
+          (one) => one.properties["title"] === "Draft",
+        ),
+      ).toHaveLength(1);
+    });
+
+    it("restores the row with the vendor's status", async () => {
+      const status = (word: string): Entry => ({
+        source_id: "bad",
+        properties: { title: "First", vendor_id: "v1", status: word },
+      });
+      const kindType: TypeDefinition = {
+        ...linkedType,
+        fields: {
+          ...linkedType.fields,
+          status: {
+            type: "status",
+            status_values: [
+              { value: "open", group: "not_started" },
+              { value: "doing", group: "in_progress" },
+              { value: "done", group: "completed" },
+            ],
+          },
+        },
+      };
+      harness.server.types.set(linkedType.id, kindType);
+      const held = Object.assign(vendor([status("open")]), {
+        kindType,
+        kindFields: ["title", "vendor_id", "status"],
+      });
+      await again(held);
+      harness.server.transition(row().id, "archived");
+      await again(held);
+      held.changes.length = 0;
+      const { updated_at } = harness.server.edit(row().id, { status: "doing" });
+      harness.server.advance(10_000);
+      harness.server.transition(row().id, "active");
+      harness.server.beforeAnswer = ({ method, path, body }) => {
+        const { properties } = (body ?? {}) as Partial<Entry>;
+        if (method === "PATCH" && properties?.["status"] === "done")
+          harness.server.refuseNext(`PATCH ${path}`, 400, "invalid_properties");
+      };
+      held.entries = [{ ...status("done"), changed_at: at(updated_at, 5_000) }];
+      await again(held, 2);
+      expect(
+        held.changes.map(({ kind, changed, item }) => [
+          kind,
+          [...changed],
+          item.properties["status"],
+        ]),
+      ).toEqual([["restored", [], "done"]]);
+      harness.server.beforeAnswer = undefined;
+      await again(held);
+      expect(row().properties["status"]).toBe("done");
+      expect(held.changes).toHaveLength(1);
+    });
+  });
 
   it("never undoes an edit the vendor took, though the state is not saved after it", async () => {
     harness.server.types.set(linkedType.id, { ...linkedType });
