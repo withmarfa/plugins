@@ -51,8 +51,9 @@ export async function deleteTask(
     throw new Declined(
       `Google Tasks still holds ${named(item)}, which was deleted for good in Marfa: it was restored there after Marfa deleted it. Delete it in Google Tasks if you don't want it.`,
     );
-  if (!found.task.deleted) await deleteFound(item, link, found, session);
-  if (kind === "purged") return undefined;
+  const deleted =
+    found.task.deleted || (await deleteFound(item, link, found, session));
+  if (kind === "purged" || !deleted) return undefined;
   noteDelete(item, context.state);
   // Only the link: a task restored as it was still has to read as changed.
   return {
@@ -62,12 +63,13 @@ export async function deleteTask(
   };
 }
 
+/** Whether Google took the delete. */
 async function deleteFound(
   item: Item,
   link: string,
   found: Held,
   session: Session,
-): Promise<void> {
+): Promise<boolean> {
   const { api, seen } = session;
   if (found.task.assigned !== undefined)
     throw declined(
@@ -106,12 +108,13 @@ async function deleteFound(
     )
   )
     throw changedSince(item);
-  await api.deleteTask(found.list, found.task);
+  const took = await api.deleteTask(found.list, found.task);
   for (const id of going) {
     const gone = seen.tasks.get(id);
     if (gone !== undefined)
       session.took({ ...gone.task, deleted: true }, gone.list);
   }
+  return took;
 }
 
 export async function deleteList(

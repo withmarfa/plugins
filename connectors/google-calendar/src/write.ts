@@ -1460,6 +1460,7 @@ async function remove(
 const isBack = ({ item, kind }: Change, context: WriteContext): boolean =>
   kind === "purged" && wasDeleted(item, context.state);
 
+/** The event as it was, where Google has it deleted by the connector. */
 async function deleteEvent(
   change: Change,
   parts: { calendarId: string; eventId: string },
@@ -1472,10 +1473,11 @@ async function deleteEvent(
   if (!owned.has(calendar.role)) {
     throw decline(item, "the account can only read this calendar");
   }
-  const found = await session.api.event(parts.calendarId, parts.eventId);
-  if (found === "gone" || found["status"] === "cancelled") {
+  const found = await session.api.lookUp(parts.calendarId, parts.eventId);
+  if (found === "not found") return undefined;
+  if (found === "deleted" || found["status"] === "cancelled") {
     if (change.delivered !== true) return undefined;
-    return found === "gone" ? {} : found;
+    return found === "deleted" ? {} : found;
   }
   if (isBack(change, context)) {
     throw decline(
@@ -1495,12 +1497,12 @@ async function deleteEvent(
   const reason =
     event === undefined ? undefined : deleteRefused(event, calendar, changed);
   if (reason !== undefined) throw decline(item, reason);
-  await session.api.remove(
+  const took = await session.api.remove(
     parts.calendarId,
     parts.eventId,
     text(found, "etag"),
   );
-  return found;
+  return took ? found : undefined;
 }
 
 function deleteRefused(

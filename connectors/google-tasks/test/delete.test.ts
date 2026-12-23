@@ -826,3 +826,24 @@ test("a task edited, binned and purged before a run goes, though its time in Goo
   await w.settled();
   expect(task.deleted).toBe(true);
 });
+
+test("a task moved to another list just before its delete stays in the bin, and goes when its row is purged", async () => {
+  const other = w.tasks.addList("Other");
+  const task = w.tasks.add("Task");
+  await w.once();
+  const { id } = w.row(task);
+  w.marfa.trash(id);
+  w.tasks.onCall = (call) => {
+    if (!call.startsWith("DELETE ")) return;
+    w.tasks.onCall = undefined;
+    w.tasks.move(task, { list: other });
+  };
+  await w.once();
+  w.later();
+  expect(task.deleted).toBe(false);
+  await w.settled();
+  expect(state(task)).toBe("trashed");
+  w.marfa.purgeById(id);
+  await w.settled();
+  expect(task.deleted).toBe(true);
+});

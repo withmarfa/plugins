@@ -333,9 +333,14 @@ export class TasksApi {
     );
   }
 
-  async deleteTask(list: string, task: Task): Promise<void> {
-    await orGone(
-      this.send("DELETE", taskPath(list, task.id), undefined, task.etag),
-    );
+  /** `false` where this list no longer has it, which another one may. */
+  async deleteTask(list: string, task: Task): Promise<boolean> {
+    const took = this.send(
+      "DELETE",
+      taskPath(list, task.id),
+      undefined,
+      task.etag,
+    ).then(() => true);
+    return (await orGone(took)) ?? false;
   }
 }

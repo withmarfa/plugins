@@ -1428,6 +1428,23 @@ describe("a trash, restore and purge", () => {
       await landed();
       expect(calendar.event(me, "e1")?.["status"]).toBe("cancelled");
     });
+
+    it("leaves its row in the bin, and a purge deletes it, when Google didn't find it for a second trash made after that", async () => {
+      restore();
+      server.restore(id);
+      server.trash(id);
+      calendar.failNext(
+        (call) => call.method === "GET" && call.path === eventPath(me, "e1"),
+        404,
+      );
+      await landed();
+      calendar.put(me, { ...calendar.event(me, "e1"), summary: "Dinner" });
+      await landed();
+      expect(server.byId(id).state).toBe("trashed");
+      server.purgeById(id);
+      await landed();
+      expect(calendar.event(me, "e1")?.["status"]).toBe("cancelled");
+    });
   });
 
   describe("of an event the connector did not delete", () => {
@@ -1438,6 +1455,18 @@ describe("a trash, restore and purge", () => {
       calendar.put(me, lunch());
       await landed();
       ({ id } = row(`${me}/e1`));
+    });
+
+    it("leaves its row in the bin, and a purge deletes it, when Google didn't find it for the delete", async () => {
+      server.trash(id);
+      calendar.failNext((call) => call.method === "DELETE", 404);
+      await landed();
+      calendar.put(me, { ...calendar.event(me, "e1"), summary: "Dinner" });
+      await landed();
+      expect(server.byId(id).state).toBe("trashed");
+      server.purgeById(id);
+      await landed();
+      expect(calendar.event(me, "e1")?.["status"]).toBe("cancelled");
     });
 
     it("leaves its row in the bin when it was moved to another calendar in Google", async () => {

@@ -103,14 +103,25 @@ export class CalendarApi {
   }
 
   async event(calendarId: string, eventId: string): Promise<Json | "gone"> {
+    const found = await this.lookUp(calendarId, eventId);
+    return found === "deleted" || found === "not found" ? "gone" : found;
+  }
+
+  /**
+   * `event`, told apart where Google shows none: a 410 is a deleted event, and
+   * a 404 can also be one the account has lost access to.
+   */
+  async lookUp(
+    calendarId: string,
+    eventId: string,
+  ): Promise<Json | "deleted" | "not found"> {
     try {
-      return await this.get(
-        `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`,
-        {},
-      );
+      return await this.get(this.eventPath(calendarId, eventId), {});
     } catch (error) {
-      if (isGone(error)) return "gone";
-      throw error;
+      if (!isGone(error)) throw error;
+      return error instanceof GoogleError && error.status === 410
+        ? "deleted"
+        : "not found";
     }
   }
 
@@ -182,12 +193,12 @@ export class CalendarApi {
     return changed;
   }
 
-  // An event Google no longer has is already deleted.
+  // Whether Google took the delete: `false` where it shows no such event.
   async remove(
     calendarId: string,
     eventId: string,
     etag: string | undefined,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       await this.write(
         "DELETE",
@@ -196,8 +207,10 @@ export class CalendarApi {
         undefined,
         etag,
       );
+      return true;
     } catch (error) {
-      if (!isGone(error)) throw error;
+      if (isGone(error)) return false;
+      throw error;
     }
   }
 
