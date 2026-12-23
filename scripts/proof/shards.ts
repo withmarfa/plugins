@@ -39,7 +39,7 @@ export const GROUPS = [
   { name: "github-pulls", instance: "shared", statements: 3, seconds: 40 },
   { name: "parent-of", instance: "shared", statements: 1, seconds: 2 },
   { name: "positions", instance: "shared", statements: 1 },
-  { name: "checkpoint", instance: "shared", statements: 9, seconds: 20 },
+  { name: "checkpoint", instance: "shared", statements: 10, seconds: 20 },
   { name: "watch-checkpoint", instance: "shared", statements: 7, seconds: 19 },
   { name: "outbound", instance: "shared", statements: 1, seconds: 2 },
   { name: "inbound-retry", instance: "shared", statements: 6, seconds: 9 },

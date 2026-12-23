@@ -44,6 +44,12 @@ export const connector = defineConnector({
       ],
       to_type_constraints: ["proof.checkpoint.issue"],
     },
+    {
+      id: "proof.checkpoint.owns",
+      cardinality: "one-to-many",
+      from_type_constraints: ["proof.checkpoint.issue"],
+      to_type_constraints: ["proof.checkpoint.issue"],
+    },
   ],
   async run(context) {
     const actions = (await (

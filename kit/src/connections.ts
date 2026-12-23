@@ -24,7 +24,7 @@ import {
 } from "./rows.js";
 import type { JournaledCarried } from "./outbound.js";
 import { takesPosition, wireOf } from "./shipped.js";
-import type { Store } from "./store.js";
+import { fits, restoreBytes, type Store } from "./store.js";
 import type { Updated } from "./watch.js";
 
 export const connectionsKey = "@connections";
@@ -36,6 +36,16 @@ function keyOf(target: Target): string {
 function targetOf(key: string): Target {
   const at = key.indexOf(" ");
   return { type: key.slice(0, at), id: key.slice(at + 1) };
+}
+
+function placesOf(
+  waits: ReadonlyMap<string, number | undefined>,
+): Record<string, number> {
+  return Object.fromEntries(
+    [...waits].flatMap(([key, position]) =>
+      position === undefined ? [] : [[key, position]],
+    ),
+  );
 }
 
 function carriedKey(type: string, target: string): string {
@@ -58,6 +68,9 @@ const sharedWithPeople: ReadonlySet<string> = new Set([
 ]);
 
 const inboundReads = 8;
+
+// Of one connection type, beside the targets Marfa does not hold yet.
+const refusedKept = 100;
 
 const listedFrom = 8;
 
@@ -414,9 +427,11 @@ export class Connections {
       const plan = plans.find(
         ({ item, type }) => item.id === refused.id && type === refused.type,
       );
-      plan?.kept.delete(refused.target);
-      plan?.vendor?.delete(refused.target);
-      plan?.placed.delete(refused.target);
+      if (plan === undefined) continue;
+      plan.refused.set(refused.target, plan.placed.get(refused.target));
+      plan.kept.delete(refused.target);
+      plan.vendor?.delete(refused.target);
+      plan.placed.delete(refused.target);
     }
     const missed = await this.reposition(
       plans.flatMap((plan) =>
@@ -441,13 +456,18 @@ export class Connections {
         continue;
       const agreement = this.store.get(plan.item.id);
       if (agreement === undefined) continue;
-      const next = this.agreeOn(
-        agreement,
-        plan.type,
-        plan.kept,
-        plan.unresolved,
-        plan.vendor,
-        { at: plan.placed, pending: plan.pendingAt },
+      const next = this.keeping(plan.item, plan.type, plan.refused, (waits) =>
+        this.agreeOn(
+          agreement,
+          plan.type,
+          plan.kept,
+          [...plan.unresolved, ...waits.keys()],
+          plan.vendor,
+          {
+            at: plan.placed,
+            pending: { ...plan.pendingAt, ...placesOf(waits) },
+          },
+        ),
       );
       if (JSON.stringify(next) !== JSON.stringify(agreement)) {
         this.store.set(plan.item.id, next);
@@ -482,6 +502,7 @@ export class Connections {
         `connection-refused:${item.id}:${type}`,
         `the vendor names ${type} connections from ${item.id} that the connector does not declare for their ends, so they are not written`,
       );
+      this.hooks.unresolved?.();
       return undefined;
     }
     const agreedList = vendorConnections(agreement, type);
@@ -627,6 +648,7 @@ export class Connections {
       ),
       ...(settledApart && { vendor: new Set(wanted) }),
       unresolved,
+      refused: new Map(),
       placed,
       place,
       pendingAt,
@@ -804,6 +826,7 @@ export class Connections {
       remove: [string, string][];
       place: Edge[];
       kept: Set<string>;
+      refused: Map<string, number | undefined>;
       landed: boolean;
     }[] = [];
     for (const { item, spec, agreement, edges } of rows) {
@@ -837,6 +860,7 @@ export class Connections {
           remove,
           place,
           kept: new Set(agreed),
+          refused: new Map(),
           landed: false,
         });
       }
@@ -875,9 +899,10 @@ export class Connections {
             one.type === plan.type &&
             one.target === target,
         )
-      )
+      ) {
         plan.kept.delete(target);
-      else plan.landed = true;
+        plan.refused.set(target, at(plan, target));
+      } else plan.landed = true;
     }
     const missed = await this.reposition(
       plans.flatMap((plan) =>
@@ -911,11 +936,21 @@ export class Connections {
         if (plan.landed) this.putBackCondition(item.id, plan.type);
         next.set(
           item.id,
-          this.agreeOn(
-            agreement,
-            plan.type,
-            plan.kept,
-            agreement.pending?.[plan.type] ?? [],
+          this.keeping(item, plan.type, plan.refused, (waits) =>
+            this.agreeOn(
+              agreement,
+              plan.type,
+              plan.kept,
+              [...(agreement.pending?.[plan.type] ?? []), ...waits.keys()],
+              plan.kept,
+              {
+                at: new Map(),
+                pending: {
+                  ...agreement.pendingAt?.[plan.type],
+                  ...placesOf(waits),
+                },
+              },
+            ),
           ),
         );
       }
@@ -1234,6 +1269,45 @@ export class Connections {
     );
   }
 
+  // As many of the refused targets as fit wait with those Marfa does not hold
+  // yet, and are tried again with them.
+  private keeping(
+    item: Item,
+    type: string,
+    refused: ReadonlyMap<string, number | undefined>,
+    agree: (waits: ReadonlyMap<string, number | undefined>) => Agreement,
+  ): Agreement {
+    let waits = new Map<string, number | undefined>();
+    let next = agree(waits);
+    for (const [target, position] of refused) {
+      const key = this.keyOfRow(target);
+      if (key === undefined) continue;
+      const more = new Map(waits).set(key, position);
+      const tried = agree(more);
+      if (more.size > refusedKept || !fits(tried, restoreBytes)) break;
+      waits = more;
+      next = tried;
+    }
+    const left = refused.size - waits.size;
+    if (left > 0)
+      this.hooks.condition(
+        `connections-unkept:${item.id}:${type}`,
+        `${String(left)} of the ${type} connections from ${item.id} that Marfa refused are past the ${String(refusedKept)} of a type that the kit keeps for a row, or what its agreement has room for, so they are tried again only when the vendor next sends the row`,
+      );
+    return next;
+  }
+
+  private keyOfRow(id: string): string | undefined {
+    for (const { spec, rows } of this.lanes.values()) {
+      const row = rows.known(id);
+      if (row === undefined) continue;
+      const own =
+        spec.link === undefined ? row.source_id : rows.linkOf(row.properties);
+      return own === undefined ? undefined : keyOf({ type: row.type, id: own });
+    }
+    return undefined;
+  }
+
   private agreeOn(
     agreement: Agreement,
     type: string,
@@ -1444,6 +1518,7 @@ export class Connections {
       }
       if (causeOf(error) !== "refused") throw error;
       this.refused(item, type, target, `${error.code}, ${error.detail}`);
+      this.hooks.unresolved?.();
       return false;
     }
   }
@@ -1571,13 +1646,15 @@ export class Connections {
         if (
           error.code !== "version_conflict" &&
           error.code !== "edge_not_found"
-        )
+        ) {
           this.refused(
             write.item,
             write.type,
             write.edge.to_id,
             `${error.code}, ${error.detail}`,
           );
+          this.hooks.unresolved?.();
+        }
       }
       missed.add(write.edge.id);
     }
@@ -1602,6 +1679,8 @@ interface Plan {
   // What the vendor holds, where it is agreed to differ from `kept`.
   readonly vendor?: Set<string>;
   readonly unresolved: readonly string[];
+  // Each target Marfa refused to connect, with the position it was to have.
+  readonly refused: Map<string, number | undefined>;
   // The position to agree for each target, once its edge holds it.
   readonly placed: Map<string, number>;
   // The edges to give the position `placed` names.

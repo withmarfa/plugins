@@ -3096,11 +3096,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     inboundRefused: () => {
       if (activeScope !== undefined) activeScope.blocked = "row-refused";
     },
+    unresolved: () => {
+      if (activeScope !== undefined)
+        activeScope.blocked = "connection-unresolved";
+    },
     condition: (key: string, message: string) => {
       raised.set(key, message);
-      if (activeScope !== undefined && key.startsWith("connection-refused:")) {
-        activeScope.blocked = "connection-unresolved";
-      }
     },
     fenced: () =>
       phase.uncertainState ||

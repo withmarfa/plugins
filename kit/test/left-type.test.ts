@@ -35,7 +35,12 @@ function creating(): Vendor {
 
 it.each([
   ["changed type", () => undefined],
-  ["changed type and was purged", (id: string) => harness.server.purgeById(id)],
+  [
+    "changed type and was purged",
+    (id: string) => {
+      harness.server.purgeById(id);
+    },
+  ],
 ])("lets a new item go that %s before the run", async (_, then) => {
   const held = creating();
   expect(await harness.twoWay(held)).toBe(0);

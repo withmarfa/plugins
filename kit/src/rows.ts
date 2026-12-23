@@ -496,6 +496,8 @@ export interface Hooks {
   archived?(type: string, key: string, absent?: boolean): void;
   suppressed?(type: string, entry: Entry): boolean;
   omitted?(): void;
+  // A connection is not as the vendor has it, and nothing is kept to mend it.
+  unresolved?(): void;
   condition(key: string, message: string): void;
   fenced(): boolean;
   withdrawn?: Withdrawn;

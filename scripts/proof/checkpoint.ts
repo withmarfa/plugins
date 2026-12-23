@@ -22,7 +22,8 @@ import type { Action } from "./checkpoint-connector.js";
 
 const issue = "proof.checkpoint.issue",
   comment = "proof.checkpoint.comment",
-  related = "proof.checkpoint.related";
+  related = "proof.checkpoint.related",
+  owns = "proof.checkpoint.owns";
 const source = "proof-checkpoint";
 const entry = resolve(import.meta.dirname, "checkpoint-connector.js");
 async function body(req: IncomingMessage): Promise<string> {
@@ -236,13 +237,14 @@ async function setup(url: string, control: Control, proxy?: Proxy) {
     url,
   );
   const registered = async () => registration(own, minted.id);
-  const state = async () => {
+  const kept = async () => {
     const { data } = await own.GET("/connectors/{id}/state", {
       params: { path: { id: (await registered()).id } },
     });
     if (data === undefined) throw new Error("state refused");
-    return data.state;
+    return data;
   };
+  const state = async () => (await kept()).state;
   const agreements = async (ids: string[]) => {
     const { data } = await own.POST("/connectors/{id}/agreements/lookup", {
       params: { path: { id: (await registered()).id } },
@@ -251,7 +253,7 @@ async function setup(url: string, control: Control, proxy?: Proxy) {
     if (data === undefined) throw new Error("agreements refused");
     return data.data;
   };
-  return { own, connector, registered, state, agreements };
+  return { own, connector, registered, kept, state, agreements };
 }
 const row = (id: string, targets: string[] = []) => ({
   source_id: id,
@@ -352,6 +354,78 @@ export async function proveCheckpoint(
           undefined,
         );
         return "A page 1 and comment/issue intent inspected before deliberate failure; detached A survives restart; later target resolves without reseeding A";
+      },
+    );
+    await check(
+      "kit connections: one Marfa refuses holds back no progress, and is drawn once its cause is gone, with nothing more from the vendor",
+      async () => {
+        const made = await marfa.POST("/items", {
+          body: { type: issue, properties: { title: "A person's own" } },
+        });
+        const person = required(made.data).item.id;
+        control.actions = [{ scope: "C", entries: [row("owned")] }];
+        assert.equal((await test.connector.once()).code, 0);
+        const owned = required(
+          (await rowsOf(marfa, issue, source)).get("owned"),
+        );
+        const drawn = await marfa.POST("/edges", {
+          body: { from_id: person, to_id: owned.id, edge_type: owns },
+        });
+        const edge = required(drawn.data).edge.id;
+        control.actions = [
+          {
+            scope: "C",
+            entries: [
+              {
+                ...row("owner"),
+                connections: { [owns]: [{ type: issue, id: "owned" }] },
+              },
+            ],
+            key: "vendors",
+            mapEntry: "C",
+            value: { page: 1 },
+          },
+        ];
+        const refused = await test.connector.once();
+        assert.equal(refused.code, 0, refused.output);
+        assert.deepEqual(
+          (vendorState(await test.state()) as { vendors: { C: unknown } })
+            .vendors.C,
+          { page: 1 },
+        );
+        const owner = required(
+          (await rowsOf(marfa, issue, source)).get("owner"),
+        );
+        const condition = `connection-refused:${owner.id}:${owns}:${owned.id}`;
+        const problems = async () => Object.keys((await test.kept()).problems);
+        const held = async () =>
+          (await test.agreements([owner.id]))[0]?.record as Record<
+            string,
+            unknown
+          >;
+        const targets = async () => {
+          const edges = await marfa.GET("/items/{id}/edges", {
+            params: { path: { id: owner.id }, query: { edge_type: owns } },
+          });
+          return required(edges.data).data.map(({ to_id }) => to_id);
+        };
+        control.actions = [];
+        assert.equal((await test.connector.once()).code, 0);
+        assert.ok((await problems()).includes(condition));
+        assert.deepEqual((await held())["pending"], {
+          [owns]: [`${issue} owned`],
+        });
+        assert.deepEqual(await targets(), []);
+
+        const removed = await marfa.DELETE("/edges/{id}", {
+          params: { path: { id: edge } },
+        });
+        assert.ok(removed.response.ok);
+        assert.equal((await test.connector.once()).code, 0);
+        assert.deepEqual(await targets(), [owned.id]);
+        assert.ok(!(await problems()).includes(condition));
+        assert.equal((await held())["pending"], undefined);
+        return "a one-to-many target a person's edge already holds: the scope committed, the refusal stood through a run that read nothing, and the run after the person's edge went drew it and cleared the condition";
       },
     );
     await check(
