@@ -150,7 +150,10 @@ describe("a sweep taken up where an earlier run stopped", () => {
     await ok();
     expect(w.raindrop.bookmarks.get(at(0)._id)?.note).toBe("First");
     expect(w.raindrop.bookmarks.get(at(1)._id)?.note).toBe("Mine too");
+    const key = `unreadable:bookmark:${String(at(0)._id)}`;
+    expect(w.harness.problems()).toHaveProperty(key);
     await ok();
+    expect(w.harness.problems()).toEqual({});
     expect(w.raindrop.bookmarks.get(at(0)._id)?.note).toBe("Mine");
   });
 
@@ -255,6 +258,9 @@ describe("a complete read", () => {
     w.harness.clock.advance(day + 1000);
     await ok();
     expect(w.raindrop.writes()).toEqual([]);
+    expect(w.harness.problems()).toHaveProperty(
+      `unreadable:bookmark:${String(at(0)._id)}`,
+    );
   });
 });
 
@@ -265,12 +271,31 @@ it("holds the edit of a collection that Raindrop neither lists nor shows", async
     title: "Mine",
   });
   w.raindrop.unlisted = new Set([collection._id]);
-  w.raindrop.refuse(new RegExp(`^collection/${String(collection._id)}$`), 403);
-  await ok();
-  expect(w.raindrop.writes()).toEqual([]);
+  w.raindrop.refuse(
+    new RegExp(`^collection/${String(collection._id)}$`),
+    403,
+    undefined,
+    2,
+  );
+  const key = `unreadable:collection:${String(collection._id)}`;
+  for (let runs = 0; runs < 2; runs += 1) {
+    await ok();
+    expect(w.raindrop.writes()).toEqual([]);
+    expect(w.harness.problems()).toHaveProperty(key);
+  }
   w.raindrop.unlisted = new Set();
   await ok();
   expect(collection.title).toBe("Mine");
+  expect(w.harness.problems()).toEqual({});
+});
+
+it("raises nothing for a collection that Raindrop refuses to show and nobody edited", async () => {
+  const collection = w.raindrop.collection("First");
+  await ok();
+  w.raindrop.unlisted = new Set([collection._id]);
+  w.raindrop.refuse(new RegExp(`^collection/${String(collection._id)}$`), 403);
+  await ok();
+  expect(w.harness.problems()).toEqual({});
 });
 
 it("keeps what a run for a change in Marfa read before Raindrop failed to answer", async () => {
@@ -314,7 +339,14 @@ it("reaches every edit past the limit in later runs, though the first are always
   await ok();
   expect(asked(before)).toEqual(refused.map((one) => String(one._id)));
   expect(w.raindrop.writes()).toEqual([]);
+  const named = () =>
+    Object.keys(w.harness.problems()).filter((key) =>
+      key.startsWith("unreadable:"),
+    );
+  expect(named()).toHaveLength(editedPerRun);
   await ok();
+  // One not asked about again keeps its condition.
+  expect(named()).toHaveLength(editedPerRun);
   expect(all.map((one) => w.raindrop.bookmarks.get(one._id)?.note)).toEqual(
     all.map((_, n) => (n < editedPerRun ? "First" : "Mine")),
   );
