@@ -79,11 +79,17 @@ describe("each field both ways", () => {
   it("writes an all-day date as a calendar day, and a precision of day as all-day whatever the value's shape", async () => {
     const one = w.bridge.reminder("Day", w.inbox);
     const two = w.bridge.reminder("Shape", w.inbox);
+    const three = w.bridge.reminder("Zoned", w.inbox);
     await ok(w);
     w.marfa.edit(reminderRow(w, one.id).id, { due_at: "2031-07-04" });
     w.marfa.edit(reminderRow(w, two.id).id, {
       due_at: "2031-07-04T23:30:00.000Z",
       precision: "day",
+    });
+    w.marfa.edit(reminderRow(w, three.id).id, {
+      due_at: "2031-07-04T15:00:00.000Z",
+      precision: "day",
+      timezone: "Asia/Tokyo",
     });
     await ok(w);
     expect(w.bridge.reminders.get(one.id)?.due).toEqual({
@@ -91,8 +97,13 @@ describe("each field both ways", () => {
       time: null,
       timeZone: null,
     });
-    // The day that instant falls on in the Mac's zone, London, an hour ahead in July.
+    // The day in UTC, though the Mac is in London, an hour ahead in July.
     expect(w.bridge.reminders.get(two.id)?.due).toEqual({
+      date: "2031-07-04",
+      time: null,
+      timeZone: null,
+    });
+    expect(w.bridge.reminders.get(three.id)?.due).toEqual({
       date: "2031-07-05",
       time: null,
       timeZone: null,

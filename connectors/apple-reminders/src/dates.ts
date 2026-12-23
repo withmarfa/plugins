@@ -1,11 +1,13 @@
-import { instantOf, isZone, wallOf } from "@withmarfa/connector/zones";
+import {
+  dayOf,
+  instantOf,
+  isZone,
+  UnsendableDate,
+  wallOf,
+} from "@withmarfa/connector/zones";
 import type { Due } from "./library.js";
 
 const calendarDate = /^(\d{4})-(\d{2})-(\d{2})$/;
-
-export class UnsendableDate extends Error {
-  override name = "UnsendableDate";
-}
 
 export interface DueFields {
   readonly due_at: string | null;
@@ -39,8 +41,8 @@ function checkedDate(date: string): string {
 
 // The date to send for a task's `due_at`, `precision` and `timezone`. A
 // calendar date, or any `precision` coarser than a time, is all-day. A time
-// with no zone keeps the form `served` has (floating stays floating, a zone
-// stays), and is in the Mac's zone for a reminder with none.
+// keeps the form `served` has (floating stays floating, a zone stays), and is
+// in the task's zone, or the Mac's without one, where `served` has no time.
 export function dueOfFields(
   dueAt: unknown,
   precision: unknown,
@@ -58,20 +60,22 @@ export function dueOfFields(
   const at = isCalendar ? Number.NaN : Date.parse(dueAt);
   if (!isCalendar && Number.isNaN(at))
     throw new UnsendableDate(`${dueAt} is not a date Reminders can hold`);
-  if (allDay) {
+  const named =
+    typeof dueTimezone === "string" && dueTimezone !== ""
+      ? dueTimezone
+      : undefined;
+  if (allDay)
     return {
-      date: checkedDate(isCalendar ? dueAt : wallOf(at, macZone).date),
+      date: checkedDate(dayOf(dueAt, named)),
       time: null,
       timeZone: null,
     };
-  }
   let zone: string | null;
-  if (typeof dueTimezone === "string" && dueTimezone !== "") {
-    if (!isZone(dueTimezone))
-      throw new UnsendableDate(`${dueTimezone} is not a time zone`);
-    zone = dueTimezone;
-  } else if (served !== null && served !== undefined && served.time !== null) {
+  if (served !== null && served !== undefined && served.time !== null) {
     zone = served.timeZone;
+  } else if (named !== undefined) {
+    if (!isZone(named)) throw new UnsendableDate(`${named} is not a time zone`);
+    zone = named;
   } else {
     zone = macZone;
   }

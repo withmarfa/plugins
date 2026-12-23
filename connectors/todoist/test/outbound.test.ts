@@ -6,12 +6,12 @@ import { mark } from "../../../kit/src/agreement.js";
 import { ScriptedServer, type Row } from "../../../kit/test/scripted-server.js";
 import { TodoistStub } from "../../../scripts/proof/todoist-stub.js";
 import {
-  argsOf,
+  argsOf as argsWith,
   destination,
   differing,
   onlyChanged,
 } from "../src/outbound.js";
-import { dueFor, priorityFor, uuidFor } from "../src/todoist.js";
+import { dueFor, priorityFor, taskFields, uuidFor } from "../src/todoist.js";
 
 const run = promisify(execFile);
 const built = resolve(import.meta.dirname, "../dist/main.js");
@@ -137,20 +137,26 @@ describe("the mapping back", () => {
     ).toEqual([1, 2, 3, 4, 1]);
   });
 
-  it("writes a whole day as its date in the account's timezone, a time fixed in UTC, and none as null", () => {
-    expect(dueFor("2026-09-29T23:00:00.000Z", "day", "Europe/London")).toEqual({
-      date: "2026-09-30",
-    });
-    expect(dueFor("2026-09-29T23:00:00.000Z", "day", "UTC")).toEqual({
-      date: "2026-09-29",
-    });
-    expect(dueFor("2026-09-30T10:00:00.000Z", "time", "Europe/London")).toEqual(
-      {
-        date: "2026-09-30T10:00:00Z",
-      },
-    );
-    expect(dueFor(undefined, undefined, "UTC")).toBeNull();
-    expect(dueFor("not a date", "time", "UTC")).toBeNull();
+  const argsOf = (row: Parameters<typeof argsWith>[0], timeZone: string) =>
+    argsWith(row, timeZone, taskFields);
+
+  it.each([
+    ["2031-07-04", "day", "America/New_York", "2031-07-04"],
+    ["2031-07-04", "time", undefined, "2031-07-04"],
+    ["2031-07-04", undefined, "Asia/Tokyo", "2031-07-04"],
+    ["2031-07-03T15:00:00.000Z", "day", "Asia/Tokyo", "2031-07-04"],
+    ["2031-07-04T00:00:00.000Z", "day", undefined, "2031-07-04"],
+    ["2031-07-03T15:00:00.000Z", "time", "Asia/Tokyo", "2031-07-03T15:00:00Z"],
+  ])(
+    "sends a due_at of %s with the precision %s and the timezone %s as %s",
+    (due_at, precision, timezone, date) => {
+      const row = { due_at, precision, timezone };
+      expect(dueFor(row, "America/New_York", taskFields)).toEqual({ date });
+    },
+  );
+
+  it("sends no due_at as null", () => {
+    expect(dueFor({ precision: "day" }, "UTC", taskFields)).toBeNull();
   });
 
   it("sends only what differs, and reads a floating time Todoist holds as the fixed one the row names", () => {
@@ -365,6 +371,7 @@ describe("a row Todoist has not been told about", () => {
       priority: "urgent",
       due_at: "2026-09-29T23:00:00.000Z",
       precision: "day",
+      timezone: "Europe/London",
       status: "completed",
       completed_at: "2026-09-25T09:00:00.000Z",
     });
@@ -1174,6 +1181,7 @@ describe("a row Todoist knows", () => {
       priority: "urgent",
       due_at: "2026-09-30T23:00:00.000Z",
       precision: "day",
+      timezone: "Europe/London",
     });
     await landed();
     expect(todoist.commands("item_update").map((c) => c.args)).toEqual([
@@ -1503,6 +1511,31 @@ describe("a row Todoist knows", () => {
 });
 
 describe("a due date moved in Marfa", () => {
+  it.each(["America/New_York", "Pacific/Kiritimati", "Pacific/Pago_Pago"])(
+    "stays on the day it names in %s, whether a date or an instant in the task's own zone",
+    async (zone) => {
+      todoist.timezone = zone;
+      const plain = await synced("1");
+      const zoned = await synced("2");
+      marfa.edit(plain.id, { due_at: "2031-07-04" });
+      marfa.edit(zoned.id, {
+        due_at: "2031-07-04T15:00:00.000Z",
+        precision: "day",
+        timezone: "Asia/Tokyo",
+      });
+      await landed();
+      const sent = todoist.commands("item_update").map((c) => c.args);
+      expect(sent).toEqual([
+        { id: "1", due: { date: "2031-07-04" } },
+        { id: "2", due: { date: "2031-07-05" } },
+      ]);
+      marfa.edit(zoned.id, { timezone: "America/New_York" });
+      await landed();
+      await landed();
+      expect(todoist.commands("item_update")).toHaveLength(sent.length);
+    },
+  );
+
   it("keeps a fixed time in the task's own zone, recurring or not", async () => {
     const inZone = {
       date: "2026-10-01T14:00:00Z",
@@ -4250,6 +4283,7 @@ describe("the account's zone", () => {
       status: "not_started",
       due_at: "2026-09-29T23:00:00.000Z",
       precision: "day",
+      timezone: "Europe/London",
     });
     const before = todoist.received.length;
     await landed();
@@ -4276,6 +4310,7 @@ describe("the account's zone", () => {
       status: "not_started",
       due_at: "2026-09-29T23:00:00.000Z",
       precision: "day",
+      timezone: "Europe/London",
     });
     await landed();
     expect(todoist.commands("item_add").at(-1)?.args["due"]).toEqual({

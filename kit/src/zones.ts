@@ -90,3 +90,25 @@ export function instantOf(
     .sort((a, b) => a - b);
   return candidates[0] ?? wall - offsetAt(wall - day, timeZone);
 }
+
+/** A date no vendor can be sent, such as one `dayOf` can't read. */
+export class UnsendableDate extends Error {
+  override name = "UnsendableDate";
+}
+
+/**
+ * The day a task's `due_at` names: a date is itself, and an instant is its day
+ * in the task's `timezone`, or in UTC without one. Throws `UnsendableDate` for
+ * text that is no date and a time zone `isZone` refuses.
+ */
+export function dayOf(dueAt: string, timezone?: string | null): string {
+  if (calendarDate.test(dueAt)) return dueAt;
+  const at = Date.parse(dueAt);
+  if (Number.isNaN(at)) throw new UnsendableDate(`${dueAt} is not a date`);
+  const zone =
+    timezone === null || timezone === undefined || timezone === ""
+      ? "UTC"
+      : timezone;
+  if (!isZone(zone)) throw new UnsendableDate(`${zone} is not a time zone`);
+  return wallOf(at, zone).date;
+}

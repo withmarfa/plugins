@@ -1,14 +1,8 @@
 import type { Entry } from "@withmarfa/connector";
+import { dayOf, UnsendableDate } from "@withmarfa/connector/zones";
 import type { Json, Task, TaskList } from "./api.js";
 import { childOf, inCollection, listType, taskType } from "./config.js";
-import {
-  datedOf,
-  finerDate,
-  ownDay,
-  plain,
-  UnsendableDate,
-  type Dated,
-} from "./dates.js";
+import { datedOf, finerDate, plain, type Dated } from "./dates.js";
 
 type Properties = Readonly<Record<string, unknown>>;
 
@@ -146,7 +140,8 @@ export function bodyFor(
     (typeof row["due_at"] === "string" &&
       dateFields.some((field) => fields.has(field)))
   ) {
-    const day = ownDay(datedOf(row));
+    const { due_at, timezone } = datedOf(row);
+    const day = due_at === null ? undefined : dayOf(due_at, timezone);
     if (day !== held?.due)
       body["due"] = day === undefined ? null : `${day}T00:00:00.000Z`;
   }

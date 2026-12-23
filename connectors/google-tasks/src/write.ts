@@ -6,9 +6,9 @@ import {
   type Item,
   type PreflightContext,
 } from "@withmarfa/connector";
+import { UnsendableDate } from "@withmarfa/connector/zones";
 import { GoogleError, toChangeError } from "@withmarfa/google";
 import { listType, type Settings } from "./config.js";
-import { UnsendableDate } from "./dates.js";
 import { create, overtaken, settle } from "./outbound.js";
 import { isRefusal, nest, parentAfter, place, placeOf } from "./place.js";
 import { deleteList, deleteTask, holdDeletes } from "./remove.js";

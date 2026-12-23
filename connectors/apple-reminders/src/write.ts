@@ -24,8 +24,9 @@ import {
   type RunContext,
   type WatchContext,
 } from "@withmarfa/connector";
+import { UnsendableDate } from "@withmarfa/connector/zones";
 import { answerOf, uuidFor, type Answer, type NotApplied } from "./answers.js";
-import { dueOfFields, sameDue, UnsendableDate } from "./dates.js";
+import { dueOfFields, sameDue } from "./dates.js";
 import type { Due, Library, List, Reminder } from "./library.js";
 import { keptOccurrence, type Memory } from "./memory.js";
 import {
@@ -898,8 +899,10 @@ function setOf(
     const due = dueOfFields(
       p["due_at"],
       p["precision"],
-      changed.has("timezone") ? p["timezone"] : undefined,
-      current.due,
+      p["timezone"],
+      changed.has("timezone") && textOf(item, "timezone") !== undefined
+        ? undefined
+        : current.due,
       library.timeZone,
     );
     if (!sameDue(due, current.due))

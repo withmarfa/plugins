@@ -6,6 +6,7 @@ import {
   providerAddress,
   SandboxRefused,
 } from "@withmarfa/connector/fetch";
+import { dayOf } from "@withmarfa/connector/zones";
 
 // The Sync API sends every item whole, a delta included, so a field an item leaves out is one the task does not have, and is cleared.
 export interface TodoistItem {
@@ -448,28 +449,18 @@ export function priorityFor(priority: unknown): number {
 }
 
 export function dueFor(
-  dueAt: unknown,
-  precision: unknown,
+  row: Readonly<Record<string, unknown>>,
   timeZone: string,
+  written: readonly string[],
 ): { date: string } | null {
-  if (typeof dueAt !== "string") return null;
-  const at = new Date(dueAt);
-  if (Number.isNaN(at.getTime())) return null;
-  if (precision === "time") {
-    return { date: at.toISOString().replace(/\.\d{3}Z$/, "Z") };
-  }
-  const read: Record<string, string> = {};
-  for (const part of new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(at)) {
-    read[part.type] = part.value;
-  }
-  return {
-    date: `${read["year"] ?? ""}-${read["month"] ?? ""}-${read["day"] ?? ""}`,
-  };
+  const { due_at: dueAt, precision, timezone } = row;
+  if (typeof dueAt !== "string" || dueAt === "") return null;
+  if (precision === "time" && dayOf(dueAt) !== dueAt)
+    return { date: new Date(dueAt).toISOString().replace(/\.\d{3}Z$/, "Z") };
+  // Where the mapping leaves the zone out, the row's days are the account's.
+  const named = typeof timezone === "string" ? timezone : undefined;
+  const zone = (written.includes("timezone") ? named : timeZone) ?? "UTC";
+  return { date: dayOf(dueAt, zone) };
 }
 
 function wallTimeAt(at: number, timeZone: string): string {

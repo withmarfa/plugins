@@ -14,6 +14,7 @@ import {
   type Item,
   type WatchContext,
 } from "@withmarfa/connector";
+import { UnsendableDate } from "@withmarfa/connector/zones";
 import {
   asksPerRun,
   completed,
@@ -112,9 +113,13 @@ interface Due {
 // A recurrence sent alone is dated by Todoist.
 type SentDue = Omit<Due, "date"> & { date?: string };
 
-export function argsOf(item: Item, timeZone: string): TaskArgs {
+export function argsOf(
+  item: Item,
+  timeZone: string,
+  written: readonly string[],
+): TaskArgs {
   const p = item.properties;
-  const due = dueFor(p["due_at"], p["precision"], timeZone);
+  const due = dueFor(p, timeZone, written);
   const zone = zoneNamed(p["timezone"]);
   return {
     content: typeof p["title"] === "string" ? p["title"] : "",
@@ -160,7 +165,10 @@ function withHeldDue(
   const p = item.properties;
   const held = dueOf(due, timeZone);
   const theirs = {
-    due_at: held?.due_at,
+    due_at:
+      held?.precision === "day" && !changed.has("precision")
+        ? due?.date
+        : held?.due_at,
     precision: held?.precision ?? p["precision"],
     recurrence_text: recurrenceTextOf(due),
   };
@@ -388,6 +396,8 @@ async function delivering<T>(work: () => Promise<T>): Promise<T> {
       );
     }
     if (error instanceof LinkTaken) throw new Refused(error.message);
+    if (error instanceof UnsendableDate)
+      throw new Refused(`Todoist can't take the due date: ${error.message}`);
     throw error;
   }
 }
@@ -651,6 +661,7 @@ async function carried(
   const { env, signal } = context;
   const todoist = new Door(base, env.todoist_api_token, signal);
   const timeZone = await timeZoneFor(context, todoist);
+  const written = context.written(todoistTask.id);
   const lang = langFor(context, todoist);
   // A create kept in the journal is sent again as it was kept, whatever the row holds now.
   let taskId =
@@ -684,7 +695,7 @@ async function carried(
     if (deleting && context.outbound.get(item.id) === undefined) return;
     taskId = await add(
       change,
-      () => adding(change, timeZone, lang),
+      () => adding(change, timeZone, written, lang),
       todoist,
       context,
       { link: !deleting },
@@ -721,19 +732,13 @@ async function carried(
     taskId,
     task,
     timeZone,
+    written,
     lang,
     todoist,
     unfinished,
     statusChanged,
   );
-  await readBack(
-    item,
-    made ? undefined : changed,
-    taskId,
-    task.due,
-    timeZone,
-    todoist,
-  );
+  await readBack(item, made ? undefined : changed, taskId, task.due, todoist);
 }
 
 async function keepHeld(
@@ -909,9 +914,10 @@ async function remade(
     return false;
   }
   const timeZone = await timeZoneFor(context, todoist);
+  const written = context.written(todoistTask.id);
   const kept = beforeTrashOf(change.beforeTrash);
   const edited = kept
-    ? redated(item, kept, change.changed, context.written(todoistTask.id))
+    ? redated(item, kept, change.changed, written)
     : new Set<string>();
   const row = kept ? remakeRow(change, kept, edited, timeZone) : item;
   let made: string;
@@ -983,7 +989,7 @@ async function remade(
     }
   }
   placedElsewhere(row, change.changed, task, context);
-  await readBack(row, undefined, made, task.due, timeZone, todoist);
+  await readBack(row, undefined, made, task.due, todoist);
   return true;
 }
 
@@ -1112,6 +1118,7 @@ async function sync(
   taskId: string,
   task: TodoistItem,
   timeZone: string,
+  written: readonly string[],
   lang: Lang,
   todoist: Door,
   unfinished = false,
@@ -1120,6 +1127,7 @@ async function sync(
   const wanted = argsOf(
     withHeldDue(item, changed, task.due, timeZone),
     timeZone,
+    written,
   );
   const changes = onlyChanged(differing(wanted, task, timeZone), changed);
   // A due date the row leaves out, and nobody cleared, stands when its precision or timezone changes.
@@ -1198,11 +1206,10 @@ async function readBack(
   changed: ReadonlySet<string> | undefined,
   taskId: string,
   before: TodoistItem["due"],
-  timeZone: string,
   todoist: Door,
 ): Promise<void> {
-  const recurrence_text = argsOf(item, timeZone).recurrence_text;
-  if (typeof recurrence_text !== "string") return;
+  const { recurrence_text } = item.properties;
+  if (typeof recurrence_text !== "string" || recurrence_text === "") return;
   if (changed !== undefined && !changed.has("recurrence_text")) return;
   const task = await todoist.task(taskId);
   if (typeof task !== "object" || task.due?.is_recurring === true) return;
@@ -1303,6 +1310,7 @@ export function createUnanswered(intent: OutboundIntent): boolean {
 async function adding(
   change: Change,
   timeZone: string,
+  written: readonly string[],
   lang: Lang,
   replacing?: string,
 ): Promise<Adding> {
@@ -1316,7 +1324,7 @@ async function adding(
     ...(refused === undefined ? [] : [refused]),
   ];
   const p = item.properties;
-  const wanted = argsOf(item, timeZone);
+  const wanted = argsOf(item, timeZone, written);
   const args = sendable(
     wanted,
     wanted.recurrence_text === undefined ? undefined : await lang(),
@@ -1356,6 +1364,7 @@ async function addingAgain(
   const sending = await adding(
     change,
     timeZone,
+    context.written(todoistTask.id),
     typeof heldLang === "string" && !edited.has("recurrence_text")
       ? () => Promise.resolve(heldLang)
       : langFor(context, todoist),
