@@ -226,7 +226,7 @@ A connector often reads back from its own rows what it needs for later work, suc
 
 - **What is kept.** The kit keeps the values in the row's agreement, whatever the mapping: those in the last entry `upsert` wrote, or the ones `derive` set since. An entry without a field clears it. A mapping change, a rewrite or an edit in Marfa changes none of them, so an episode that its feed no longer lists still has its addresses. They go when the row is purged.
 - **What answers them.** `held`, `linked`, `linkedEach` and `inspect` answer the kept value in place of what the row holds, and a `when` of `derive` is checked against it.
-- **Where the agreement keeps no value.** A row that no entry was written for since the kind named the field, or a value with no room, has none kept. The kit then answers what the row holds, but only where the agreement says the connector wrote it there. Otherwise it leaves the field out.
+- **Where the agreement keeps no value.** A row that no entry was written for since the kind named the field, or a value with no room, has none kept. The kit then answers what the row holds, but only where the agreement says the connector wrote it there and no change to the mapping has settled the row since, setting it back to the default included. Otherwise it leaves the field out.
 - **The limit.** The values take at most 8 KiB together for each row. The fields named first are kept first. Where the agreement has no room beside them, they all give way before anything else in it. Don't name a field that is often long, such as a body.
 
 ### Tables

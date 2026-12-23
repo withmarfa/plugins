@@ -752,19 +752,13 @@ export class Rows {
     if (fields.length === 0 || row.type !== this.kind.type) return row;
     const agreement = this.store.get(row.id);
     const beside = agreement?.beside ?? {};
-    // A mapping put these where another field, or someone else, had written.
-    const unsure = new Set([
-      ...(agreement?.byHand ?? []),
-      ...(agreement?.carriedAs?.fields ?? []),
-    ]);
     const properties = { ...row.properties };
     for (const field of fields) {
       const found = held(properties, field);
+      // A changed mapping can have put another field's value here.
       const wrote =
-        !unsure.has(field) &&
-        [agreement?.marfa, agreement?.wrote].some(
-          (side) => at(side ?? {}, field) === mark(found),
-        );
+        agreement?.carriedAs === undefined &&
+        at(agreement?.marfa ?? {}, field) === mark(found);
       const value = Object.hasOwn(beside, field)
         ? beside[field]
         : wrote

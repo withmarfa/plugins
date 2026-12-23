@@ -285,18 +285,22 @@ function forget(): void {
   delete record["beside"];
 }
 
-it("answers the row where the agreement keeps no values, but only what the connector wrote there", async () => {
-  withPlaces();
+it("answers the row where the agreement keeps no values, but only what the connector wrote there and until a mapping changes", async () => {
   await succeeds(sends(both));
   forget();
   expect(await answered()).toEqual([both, both]);
-  mapped({ title });
-  expect(await answered()).toEqual([both, both]);
-  harness.server.edit(harness.server.row("a:1").id, {
-    origin: "http://localhost",
+  let found: Item[] = [];
+  await succeeds(async (context) => {
+    // During the run, since its start puts an earlier edit back.
+    harness.server.edit(harness.server.row("a:1").id, {
+      origin: "http://localhost",
+    });
+    found = await context.held(own.id);
   });
-  const own = { file_url: "https://a.test/1" };
-  expect(await answered()).toEqual([own, own]);
+  expect(found[0]?.properties["origin"]).toBeUndefined();
+  expect(found[0]?.properties["file_url"]).toBe(both.file_url);
+  mapped({ title });
+  expect(await answered()).toEqual([{}, {}]);
 });
 
 it("answers no value written for another field, or by someone else, where the agreement keeps none", async () => {
@@ -311,6 +315,17 @@ it("answers no value written for another field, or by someone else, where the ag
     { title, link: { from: "origin" }, home: { from: "file_url" } },
     "my.link",
   );
+  expect(await answered()).toEqual([{}, {}]);
+});
+
+it("answers no value of the field a place held before, however many mapping changes followed", async () => {
+  withPlaces();
+  mapped({ title, home: { from: "file_url" } }, "my.link");
+  await succeeds(sends({ file_url: "http://localhost/1" }));
+  forget();
+  mapped({ title, home: places.home }, "my.link");
+  expect(await answered()).toEqual([{}, {}]);
+  mapped({ title, home: places.home, link: { from: "title" } }, "my.link");
   expect(await answered()).toEqual([{}, {}]);
 });
 

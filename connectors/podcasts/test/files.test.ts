@@ -206,6 +206,39 @@ describe("the connector's transcripts and audio, run as a process", () => {
     expect(rowsOf("podcast.audio")).toHaveLength(1);
   });
 
+  it("asks no host for an address a mapping once put where the feed's origin goes", async () => {
+    marfa.mapping.kinds["episode"] = {
+      enabled: true,
+      target_type: "podcast.episode",
+      tier: "library",
+      fields: {
+        title: { from: "title" },
+        transcript_url: { from: "transcript_url" },
+        feed_origin: { from: "transcript_url" },
+      },
+    };
+    marfa.saveMapping();
+    marfa.mapping.kinds["transcript"] = { enabled: false };
+    const [episode] = withFiles(1);
+    const url = `${feeds.base.replace("127.0.0.1", "localhost")}/t-0.vtt`;
+    serve([{ ...must(episode), transcripts: [{ url, type: "text/vtt" }] }]);
+    serveFiles(1);
+    const listed = { podcasts_private_hosts: "127.0.0.1 localhost" };
+    await once(listed);
+    serve([]);
+    due();
+    for (const { record } of marfa.agreements.values() as Iterable<{
+      record: { beside?: unknown };
+    }>)
+      delete record.beside;
+    await once(listed);
+    onType({ title: { type: "string" } });
+    marfa.mapping.kinds["transcript"] = { enabled: true };
+    due();
+    await once(listed);
+    expect(asked("/t-0.vtt")).toBe(0);
+  });
+
   it("reads the chapters of an episode mapped onto a type that has no field for their address", async () => {
     onType({
       title: { type: "string" },
