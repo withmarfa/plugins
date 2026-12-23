@@ -320,6 +320,44 @@ test("25 tasks binned at once wait for a confirmation", async () => {
   expect(deleted()).toBe(25);
 });
 
+test("a confirmation doesn't cover a batch in which a subtask was since deleted for good", async () => {
+  const pairs = Array.from({ length: 13 }, (_, at) => {
+    const parent = w.tasks.add(`Task ${String(at)}`);
+    return {
+      parent,
+      child: w.tasks.add(`Under ${String(at)}`, { parent: parent.id }),
+    };
+  });
+  await w.once();
+  for (const { parent } of pairs) w.marfa.trash(w.row(parent).id);
+  await w.once();
+  const value = w.confirmation("google_tasks_confirm_deletes");
+  const [first] = pairs as [(typeof pairs)[number]];
+  w.marfa.purgeById(w.row(first.child).id);
+  await w.once({ google_tasks_confirm_deletes: value });
+  expect(w.confirmation("google_tasks_confirm_deletes")).not.toBe(value);
+  expect(pairs.some(({ parent }) => parent.deleted)).toBe(false);
+});
+
+test("many deleted tasks are looked under together", async () => {
+  const asked = async (count: number): Promise<number> => {
+    const parents = Array.from({ length: count }, (_, at) => {
+      const parent = w.tasks.add(`Task ${String(count)} ${String(at)}`);
+      w.tasks.add(`Under ${String(count)} ${String(at)}`, {
+        parent: parent.id,
+      });
+      return parent;
+    });
+    await w.once();
+    for (const parent of parents) w.marfa.trash(w.row(parent).id);
+    const before = w.marfa.requests.length;
+    await w.once();
+    return w.marfa.requests.length - before;
+  };
+  const few = await asked(13);
+  expect((await asked(40)) - few).toBeLessThan(13);
+});
+
 // 400 are more than the state keeps as whole rows.
 test.each([25, 400])(
   "%i tasks purged with a subtask each are deleted once confirmed, less the subtask that expired since",

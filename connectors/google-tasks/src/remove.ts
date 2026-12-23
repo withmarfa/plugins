@@ -216,9 +216,14 @@ export async function holdDeletes(
   if (trashed.size === 0) return;
   await session.everything();
   const byList = new Map<string, Deleting[]>();
-  for (const [link, inBin] of [...trashed])
-    for (const id of await takenWith([link], hosts, purged, context, session))
-      trashed.set(id, inBin);
+  const parents = [...trashed];
+  for (const inBin of [true, false]) {
+    const links = parents.flatMap(([link, one]) =>
+      one === inBin ? [link] : [],
+    );
+    for (const id of await takenWith(links, hosts, purged, context, session))
+      trashed.set(id, inBin && !purged.has(id));
+  }
   for (const [id, inBin] of trashed) {
     const held = seen.tasks.get(id);
     if (
