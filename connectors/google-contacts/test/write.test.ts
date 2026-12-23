@@ -165,6 +165,68 @@ describe.each([
   );
 });
 
+describe.each(["on its own type", "mapped alone"])(
+  "a company cleared where Google holds no title or department, %s",
+  (how) => {
+    const second = { name: "Second", title: "Host" };
+    const clear = async (organizations: Form[]) => {
+      if (how === "mapped alone") {
+        w.marfa.mapping.version += 1;
+        w.marfa.mapping.kinds["person"] = {
+          enabled: true,
+          target_type: "core.entity.person",
+          tier: "feed",
+          fields: {
+            name: { from: "name" },
+            organization: { from: "organization" },
+          },
+        };
+      }
+      const person = w.people.add({ ...named("Ada King"), organizations });
+      await w.once();
+      w.soon();
+      const { id } = w.row(person);
+      w.marfa.edit(id, { organization: null });
+      await w.once();
+      await w.settled();
+      expect(w.harness.problems()).toEqual({});
+      return { held: person.fields["organizations"], id };
+    };
+
+    test("keeps the organization with its location, and the next one", async () => {
+      const acme = { name: "Acme", type: "work", location: "B2" };
+      const { held, id } = await clear([acme, second]);
+      expect(held).toEqual([
+        { type: "work", formattedType: "WORK", location: "B2" },
+        second,
+      ]);
+      expect(w.marfa.byId(id).properties["organization"] ?? null).toBeNull();
+    });
+
+    test("takes away an organization that holds nothing else, and keeps the next one", async () => {
+      const { held } = await clear([{ name: "Acme", type: "work" }, second]);
+      expect(held).toEqual([second]);
+    });
+  },
+);
+
+test("a main organization moved among the others keeps its location", async () => {
+  const person = w.people.add({
+    ...named("Ada"),
+    organizations: [{ name: "Acme", type: "work", location: "B2" }],
+  });
+  await w.once();
+  w.soon();
+  w.marfa.edit(w.row(person).id, {
+    organization: null,
+    other_organizations: [{ name: "Acme", label: "work" }],
+  });
+  await w.settled();
+  expect(person.fields["organizations"]).toMatchObject([
+    { name: "Acme", type: "work", location: "B2" },
+  ]);
+});
+
 test("an organization that both sides changed keeps Google's beside Marfa's later one", async () => {
   const person = w.people.add({
     ...named("Ada"),
