@@ -569,7 +569,7 @@ it("sends tags and a favorite set just before a trash once the vendor brings the
   held.answer = (change) => {
     if (change.kind !== "trashed") return answer?.(change);
     held.entries = [];
-    return held.entry;
+    return undefined;
   };
   expect(await harness.twoWay(held)).toBe(0);
   const row = harness.server.row("one");

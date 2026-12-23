@@ -1473,7 +1473,10 @@ async function deleteEvent(
     throw decline(item, "the account can only read this calendar");
   }
   const found = await session.api.event(parts.calendarId, parts.eventId);
-  if (found === "gone" || found["status"] === "cancelled") return undefined;
+  if (found === "gone" || found["status"] === "cancelled") {
+    if (change.delivered !== true) return undefined;
+    return found === "gone" ? {} : found;
+  }
   if (isBack(change, context)) {
     throw decline(
       item,

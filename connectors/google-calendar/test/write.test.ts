@@ -1398,6 +1398,36 @@ describe("a trash, restore and purge", () => {
       expect(writes()).toHaveLength(sent);
       expect(calendar.event(me, "e1")?.["status"]).toBe("confirmed");
     });
+
+    it.each([true, false])(
+      "keeps it when a second trash of its row found it still deleted (%s: Google still shows a cancelled event)",
+      async (getsCancelled) => {
+        calendar.getsCancelled = getsCancelled;
+        server.restore(id);
+        server.trash(id);
+        await landed();
+        restore();
+        server.purgeById(id);
+        await landed();
+        expect(calendar.event(me, "e1")?.["status"]).toBe("confirmed");
+      },
+    );
+
+    it("leaves its row in the bin, and a purge deletes it, when its calendar was missing for a second trash made after that", async () => {
+      restore();
+      const [mine, ...rest] = calendar.calendars;
+      calendar.calendars = rest;
+      server.restore(id);
+      server.trash(id);
+      await landed();
+      calendar.calendars = [mine ?? {}, ...rest];
+      calendar.expire(me);
+      await landed();
+      expect(server.byId(id).state).toBe("trashed");
+      server.purgeById(id);
+      await landed();
+      expect(calendar.event(me, "e1")?.["status"]).toBe("cancelled");
+    });
   });
 
   describe("of an event the connector did not delete", () => {

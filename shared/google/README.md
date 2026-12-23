@@ -95,9 +95,9 @@ Put `account` in each `source_id`, as `<account>:<id>`, so that two accounts nev
 
 ### `noteDelete`, `wasDeleted` and `afterDelete`
 
-They're for a kind that declares `revive`, whose item can be restored in Google after the connector deleted it.
+They're for a kind that declares `revive: "delivered"`, whose item can be restored in Google after the connector deleted it.
 
-- `noteDelete(item, state)` keeps in the connector's state, under `deletes`, that the trash of a row deleted what it stands for. Call it once Google took the delete, and not where Google had nothing to delete. It keeps the last 1,000.
+- `noteDelete(item, state)` keeps in the connector's state, under `deletes`, that the trash of a row deleted what it stands for. Call it where the trash is answered with an entry: once Google took the delete, or where `change.delivered` is set and Google still has the item deleted. Don't call it otherwise. It keeps the last 1,000.
 - `wasDeleted(item, state)` answers whether the purged row's last trash was noted. If Google holds the item, someone restored it, so throw `Declined`: the purge deletes nothing, and a condition names what stays.
 - `afterDelete(updated)` is the `changed_at` to answer the trash with, from the deleted item's own time. A list that Google answers late, with the item as it was before the delete, then brings no row back.
 

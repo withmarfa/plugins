@@ -452,7 +452,7 @@ export function specsOf<E extends SettingsDeclaration>(
           derived: new Set(kept(kind.derived ?? [])),
           retired: retiredOf(kind, planned),
           twoWay,
-          revive: kind.revive === true,
+          revive: kind.revive ?? false,
           ...(kind.agreedBase === true && { agreedBase: true }),
           ...(kind.conflictedCopy !== undefined && {
             copies: kind.conflictedCopy,
@@ -5643,6 +5643,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         (agreement.state === "trashed" || agreement.state === "archived") && {
           was: agreement.state,
         }),
+      ...(changeKind === "trashed" &&
+        agreement.delivered !== undefined && { delivered: true }),
       ...(agreement.beforeTrash !== undefined && {
         beforeTrash: agreement.beforeTrash,
       }),
@@ -6812,14 +6814,14 @@ export async function runOnce<E extends SettingsDeclaration>(
       answered,
     });
     if (base?.paired !== undefined) next.paired = { ...base.paired };
-    // No answer says the vendor had nothing left to take, perhaps since it took
-    // an earlier trash of the row.
+    const taken = answered === undefined ? undefined : item.trashed_at;
+    const delivered = changeKind === "trashed" ? taken : base?.delivered;
     if (
+      kind.revive === "delivered" &&
       next.state === "trashed" &&
-      typeof item.trashed_at === "string" &&
-      (answered !== undefined || base?.delivered !== undefined)
+      typeof delivered === "string"
     )
-      next.delivered = item.trashed_at;
+      next.delivered = delivered;
     const field = kind.fieldMap?.statusField() ?? kind.statusField;
     if (field !== undefined && base?.paired !== undefined) {
       const previous = base.paired;

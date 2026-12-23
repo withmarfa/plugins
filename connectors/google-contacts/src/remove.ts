@@ -35,7 +35,7 @@ export async function removePerson(
   link: string,
   context: WriteContext,
   session: Session,
-): Promise<Entry | undefined> {
+): Promise<Entry> {
   const contact = await session.api.contact(link);
   if (contact !== undefined) {
     if (kind !== "purged") await mustBringBack(item, contact, context, session);
@@ -47,7 +47,6 @@ export async function removePerson(
     session.memory.deleted(link);
   }
   if (kind === "purged") session.answeredMain(item.id);
-  if (contact === undefined) return undefined;
   // A contact recovered from Google's Trash brings its row back, and the
   // delete itself must not read as a change that does.
   return {

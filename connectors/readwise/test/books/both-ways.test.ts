@@ -312,7 +312,7 @@ describe("a book both ways", () => {
   });
 });
 
-it("leaves a book binned with Books off in the bin, and on whichever shelf it is moved to", async () => {
+it("leaves a book binned with Books off in the bin until it is moved to a shelf there", async () => {
   const run = await shelves();
   const book = run.books.book();
   await run.once();
@@ -333,8 +333,11 @@ it("leaves a book binned with Books off in the bin, and on whichever shelf it is
   expect(run.problems()).toEqual({});
   run.books.shelve(book, "finished");
   await run.once();
-  expect(run.row(book.id)).toMatchObject({ id, state: "trashed" });
-  expect(book.status).toBe("finished");
+  expect(run.row(book.id)).toMatchObject({
+    id,
+    state: "active",
+    properties: { shelf: "finished", rating: 5 },
+  });
 });
 
 it("follows each reading session, deleted ones out, over pages and over days", async () => {

@@ -371,7 +371,7 @@ export async function proveGoogleCalendar(
     );
 
     await check(
-      "google-calendar: an event restored in Google and binned again in Marfa before a run is deleted again, and one that was already gone from Google stays in the bin when it is back there, renamed",
+      "google-calendar: an event restored in Google and binned again in Marfa before a run is deleted again, one still deleted there when it was binned again and restored only then stays when Marfa's bin empties, and one that was already gone from Google stays in the bin when it is back there, renamed",
       async () => {
         const day = (date: string) => ({
           start: { date, timeZone: london },
@@ -379,17 +379,24 @@ export async function proveGoogleCalendar(
         });
         const ids = ["again", "gone"];
         put("again", { summary: "Again", ...day("2031-07-01") });
+        put("still", { summary: "Still", ...day("2031-07-01") });
         put("gone", { summary: "Gone", ...day("2031-07-02") });
         await settled();
         const [again, gone] = [await rowOf("again"), await rowOf("gone")];
-        await trash(marfa, again.id);
+        const still = await rowOf("still");
+        for (const { id } of [again, still]) await trash(marfa, id);
         await settled();
         put("again", { ...held("again"), status: "confirmed" });
         google.cancel(me, "gone");
-        await restore(marfa, again.id);
-        await trash(marfa, again.id);
+        for (const { id } of [again, still]) {
+          await restore(marfa, id);
+          await trash(marfa, id);
+        }
         await trash(marfa, gone.id);
         await settled();
+        put("still", { ...held("still"), status: "confirmed" });
+        await purge(marfa, still.id);
+        await connector.once();
         put("gone", {
           summary: "Back",
           ...day("2031-07-02"),
@@ -397,12 +404,12 @@ export async function proveGoogleCalendar(
         });
         await settled();
         assert.deepEqual(
-          ids.map((id) => held(id)["status"]),
-          ["cancelled", "confirmed"],
+          ["again", "still", "gone"].map((id) => held(id)["status"]),
+          ["cancelled", "confirmed", "confirmed"],
         );
         for (const id of ids) assert.equal((await rowOf(id)).state, "trashed");
-        google.cancel(me, "gone");
-        return "both rows in the bin, the first deleted in Google twice";
+        for (const id of ["still", "gone"]) google.cancel(me, id);
+        return "the first deleted in Google twice, the second kept there, the third in the bin";
       },
     );
 

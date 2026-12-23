@@ -218,9 +218,10 @@ describe.each(begins)("when %s", (_how, before, begin) => {
     expect(asked(held.changes)).toEqual(["trashed", "purged"]);
   });
 
-  it("leaves a row in the bin before there, though the vendor changes it and the kind revives", async () => {
+  it("leaves a row in the bin before there, though the vendor changes it and the kind revives a delivered trash", async () => {
     const held = things();
-    held.revive = true;
+    held.revive = "delivered";
+    held.answer = ({ kind }) => (kind === "trashed" ? entry("two") : undefined);
     before(held);
     expect(await harness.twoWay(held)).toBe(0);
     harness.server.trash(id("one"));

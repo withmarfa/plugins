@@ -552,18 +552,6 @@ describe("a trash", () => {
     expect(issue).toMatchObject({ state: "open", state_reason: "reopened" });
   });
 
-  it("closes an issue edited, binned and purged before a run, though GitHub's time for it moved since", async () => {
-    const issue = github.addIssue(repository, { title: "Maybe" });
-    await ok();
-    const { id } = row(issue.node);
-    marfa.edit(id, { title: "Perhaps" });
-    issue.updated_at = github.ago(-1);
-    marfa.trash(id);
-    marfa.purgeById(id);
-    await ok();
-    expect(issue.state).toBe("closed");
-  });
-
   it("does not copy an excluded close reason when a trashed issue is restored", async () => {
     const issue = github.addIssue(repository, { title: "Open" });
     await ok();

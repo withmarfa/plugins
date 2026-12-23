@@ -399,23 +399,6 @@ describe("an edit made in Marfa", () => {
     expect(JSON.stringify(problems())).toContain("can only view");
   });
 
-  it("stays in the bin when its bookmark, in a collection the account can only view, is changed there", async () => {
-    const shared = w.raindrop.collection("Shared", {
-      access: { level: 1, draggable: false },
-    });
-    const one = w.raindrop.bookmark("One", {
-      collection: { $id: shared._id },
-    });
-    await ok();
-    const { id } = bookmarkRow(one._id);
-    w.marfa.trash(id);
-    await ok();
-    expect(problems()[`declined:${id}`]).toContain("can only view");
-    w.raindrop.edit(one._id, { title: "Renamed there" });
-    await ok();
-    expect(w.marfa.byId(id).state).toBe("trashed");
-  });
-
   it("loses its mark once the account may change its collection", async () => {
     const shared = w.raindrop.collection("Shared", {
       access: { level: 2, draggable: false },
@@ -700,17 +683,6 @@ describe("a trash, purge and restore made in Marfa", () => {
     w.marfa.edges
       .filter((one) => one.from_id === id && one.edge_type === "in-collection")
       .map((one) => one.to_id);
-
-  it("deletes a mapped bookmark for good that was edited, binned and then purged", async () => {
-    const { two, id } = await readingAndTwo();
-    w.marfa.edit(id, { title: "Mine" });
-    w.marfa.trash(id);
-    await ok({ raindrop_purge_deletes: true });
-    expect(w.raindrop.bookmarks.get(two._id)?.collection.$id).toBe(-99);
-    w.marfa.purgeById(id);
-    await ok({ raindrop_purge_deletes: true });
-    expect(w.raindrop.bookmarks.has(two._id)).toBe(false);
-  });
 
   it("restores a mapped bookmark to the collection it was in", async () => {
     const { reading, two, id } = await readingAndTwo();

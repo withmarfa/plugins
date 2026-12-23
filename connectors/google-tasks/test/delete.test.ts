@@ -782,6 +782,16 @@ describe("a task binned in Marfa and restored in Google", () => {
     expect(task.deleted).toBe(false);
   });
 
+  test("stays when a second trash of its row found it still deleted", async () => {
+    w.marfa.restore(id);
+    w.marfa.trash(id);
+    await w.settled();
+    restore();
+    w.marfa.purgeById(id);
+    await w.settled();
+    expect(task.deleted).toBe(false);
+  });
+
   test("goes once its row, back from the bin, is binned and purged again", async () => {
     restore();
     await w.settled();

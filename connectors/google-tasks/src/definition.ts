@@ -63,7 +63,7 @@ export function connectorWith(
         readOnly: taskReadOnly,
         derived: ["list_id"],
         finer: finerFields,
-        revive: true,
+        revive: "delivered",
         // A second task in Google Tasks would be a duplicate nobody asked for.
         conflictedCopy: { create: false, condition: copyCondition },
         holdArchives: true,

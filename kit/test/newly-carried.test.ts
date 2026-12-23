@@ -635,10 +635,6 @@ it.each<[string, Fields, Fields]>([
 
 it("keeps a person's text in a row that the vendor brings back from the bin", async () => {
   held.revive = true;
-  held.answer = ({ kind }) =>
-    kind === "trashed"
-      ? { ...entry({}), properties: { vendor_id: "v1" } }
-      : undefined;
   carry(from("title"));
   await ran([entry({})]);
   harness.server.edit(row().id, { summary: "a person's" });

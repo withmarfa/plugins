@@ -497,6 +497,12 @@ export interface Change {
    */
   readonly made?: string;
   readonly was?: "trashed" | "archived";
+  /**
+   * On a trash of a kind with `revive: "delivered"`, that the vendor took an
+   * earlier trash of the row. Where it still has the item deleted, answer an
+   * entry as that trash did, or the row can no longer come back.
+   */
+  readonly delivered?: true;
   /** On a remake, that nobody has changed the status in Marfa since the vendor last had it: `changed` names it all the same, for a vendor that starts from nothing. */
   readonly statusAsAgreed?: true;
   /**
@@ -892,12 +898,12 @@ export interface Kind<K extends string = string> {
    */
   readonly retired?: readonly string[];
   /**
-   * A binned row returns when the vendor changes it after taking its trash. Only
-   * a trash answered with an entry was taken, so answer nothing where the vendor
-   * had nothing left to delete. An answer without the vendor's entry as it then
-   * is lets the vendor's own close read as a change.
+   * A binned row returns when the vendor changes it after its trash reached the vendor; carrying that trash must answer the vendor's entry, or the vendor's own close reads as a change.
+   *
+   * With `"delivered"`, only a trash that `onChange` answered with an entry can
+   * be undone this way: answer nothing where the vendor took no delete.
    */
-  readonly revive?: boolean;
+  readonly revive?: boolean | "delivered";
   /**
    * Hands each change `onChange` is called with its agreed base in
    * `change.agreed`, read from the row's version history in Marfa, a request
