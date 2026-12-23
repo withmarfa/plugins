@@ -1197,6 +1197,18 @@ export class ScriptedServer {
     this.purgeById(row.id);
   }
 
+  /** Takes a backup of a row and its agreement, and answers its restore. */
+  backup(id: string): () => void {
+    const row = structuredClone(this.byId(id));
+    const agreement = structuredClone(this.agreements.get(id));
+    return () => {
+      this.rows.push(row);
+      this.reclaim(row);
+      if (agreement !== undefined) this.agreements.set(id, agreement);
+      this.announce("item.created", row);
+    };
+  }
+
   linkOf(row: Pick<Row, "type" | "properties">): string | undefined {
     const field = this.types.get(row.type)?.["link_field"];
     if (typeof field !== "string") return undefined;

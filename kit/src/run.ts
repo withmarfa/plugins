@@ -4377,7 +4377,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       ? lane(change.item.type).rows.linkOf(change.item.properties)
       : agreement?.link;
   const purgeOn = (record: OutboundRecord): Purge => {
-    const { change, purged: { link, refused } = {} } = record;
+    const { change, purged: { link, refused, checked } = {} } = record;
     const item: Item = { ...change.item, state: "trashed" };
     const spec = specs.get(item.type);
     return {
@@ -4390,6 +4390,11 @@ export async function runOnce<E extends SettingsDeclaration>(
             change.kind === "purged" || keepsProperties(spec),
           )),
       ...(refused !== undefined && { refused }),
+      // Once journaled, the delete may have been sent.
+      ...((checked === true ||
+        change.kind === "purged" ||
+        making(record) ||
+        deleting(record)) && { checked: true as const }),
     };
   };
   const purged = new Map<string, Purge>(
@@ -4412,12 +4417,13 @@ export async function runOnce<E extends SettingsDeclaration>(
       const goesBy = lane(type).rows.linkOf(purge.properties);
       link = goesBy === linkOn(record) ? undefined : (goesBy ?? null);
     }
-    const { refused } = purge;
+    const { refused, checked } = purge;
     return {
       ...rest,
       purged: {
         ...(link !== undefined && { link }),
         ...(refused !== undefined && { refused }),
+        ...(checked === true && { checked }),
       },
     };
   };
@@ -4978,7 +4984,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     let lost = 0;
     let remapped = 0;
     for (const group of unreadPurges) {
-      const { type, refused, links } = group;
+      const { type, refused, checked, links } = group;
       if (specs.get(type)?.twoWay !== true) {
         left.push(group);
         continue;
@@ -5011,6 +5017,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           ),
           logged: { position, ...(named !== undefined && { link: named }) },
           ...(refused !== undefined && { refused }),
+          ...(checked === true && { checked }),
         });
       }
     }
@@ -5145,6 +5152,79 @@ export async function runOnce<E extends SettingsDeclaration>(
           specs.get(type)?.twoWay === true,
       ),
     );
+  };
+  const cameBack: string[] = [];
+  const letGoOf = (purge: string, back: string): void => {
+    purged.delete(purge);
+    cameBack.push(back);
+    const one = cameBack.length === 1;
+    const more = cameBack.length - givenUpNamed;
+    raised.set(
+      "purges-let-go:returned",
+      `${String(cameBack.length)} ${one ? "purge is" : "purges are"} not sent, since ${one ? "its item" : "their items"} came back after it, changed at the vendor or restored from a backup: ${cameBack.slice(0, givenUpNamed).join(", ")}${more > 0 ? ` and ${String(more)} more` : ""}; to delete ${one ? "it" : "them"} at the vendor too, purge ${one ? "it" : "them"} again`,
+    );
+  };
+  // A restore from a backup gives the item its ID again.
+  const letGoOfRestored = (id: string): void => {
+    const record = outbound.get(id);
+    if (!purged.has(id) || record?.acknowledged === true) return;
+    letGoOf(id, id);
+    if (record?.change.kind !== "purged") return;
+    outbound.delete(id);
+    const agreement = store.get(id);
+    // The vendor may have deleted it all the same, so `remake` asks.
+    if (agreement?.state === "active")
+      store.set(id, { ...agreement, state: "trashed", doubted: true });
+  };
+  // Goes once the vendor is read and before this run deletes anything there.
+  const checkPurges = async (): Promise<void> => {
+    const due = [...purged.values()].filter((purge) => {
+      const spec = specs.get(purge.type);
+      return (
+        purge.checked !== true &&
+        spec !== undefined &&
+        forRow(spec, purge).twoWay
+      );
+    });
+    let settled = false;
+    for (const type of new Set(due.map((purge) => purge.type))) {
+      const { spec, rows } = lane(type);
+      const linked = due.flatMap((purge) => {
+        const link =
+          purge.type === type ? rows.linkOf(purge.properties) : undefined;
+        return link === undefined ? [] : [{ purge, link }];
+      });
+      const { data } = await setup.marfa.lookup(type, {
+        links: linked.map(({ link }) => link),
+        fresh: "all",
+      });
+      const back = new Map<string | undefined, string>(
+        aside
+          .list()
+          .filter((row) => row.type === type && row.entry !== undefined)
+          .map((row) => [row.link, row.sourceId]),
+      );
+      for (const row of data)
+        if (row.state !== "trashed" && !ownersItem(spec, row))
+          back.set(rows.linkOf(row.properties), row.id);
+      const unread = unreadRows.get(type);
+      for (const { purge, link } of linked) {
+        const by = back.get(link);
+        if (by !== undefined) {
+          letGoOf(purge.id, by);
+          outbound.delete(purge.id);
+          refusedOutbound.delete(purge.id);
+        } else if (
+          hints === undefined &&
+          unread !== "all" &&
+          unread?.has(link) !== true
+        )
+          purged.set(purge.id, { ...purge, checked: true });
+        else continue;
+        settled = true;
+      }
+    }
+    if (settled) await saveOutbound();
   };
   // Notes the purge of a row that another row's trash took.
   const notePurgedWith = (
@@ -6284,6 +6364,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     const declared = specs.get(item.type);
     if (kind === "trashed" && live !== undefined && unchosenTrash(live))
       return "its row is in the bin, though nobody chose to delete it";
+    if (kind === "purged" && live !== undefined)
+      return "its item is in Marfa again";
     return (live === undefined && kind !== "purged") ||
       (live !== undefined &&
         (live.type !== item.type ||
@@ -6298,6 +6380,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const item: Item = { ...purge };
     Reflect.deleteProperty(item, "refused");
     Reflect.deleteProperty(item, "logged");
+    Reflect.deleteProperty(item, "checked");
     const record = outbound.get(purge.id);
     const attempted = making(record) ? record?.agreement?.attempted : undefined;
     return {
@@ -6352,6 +6435,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       purged.set(id, {
         ...item,
         ...(held?.logged !== undefined && { logged: held.logged }),
+        ...(held?.checked === true && { checked: true }),
         refused: {
           at: clock.now().toISOString(),
           reason: capBytes(said, reasonBytes),
@@ -6924,6 +7008,20 @@ export async function runOnce<E extends SettingsDeclaration>(
     });
     await sync.settleAll(due);
   };
+  const answers = new Map<
+    string,
+    { kind: Spec; item: Item; answered: Entry }
+  >();
+  // A row purged while the vendor answered: the write is no change of the
+  // vendor's to bring it back for.
+  const settlePurged = async (error: unknown): Promise<void> => {
+    if (!(error instanceof AgreementBlocked)) return;
+    for (const id of error.ids) {
+      const sent = answers.get(id);
+      if (error.reason === "agreement-skipped" && sent !== undefined)
+        await settlePurge(sent.kind, sent.item, sent.answered);
+    }
+  };
   const carry = async (
     item: Item,
     agreement: Agreement,
@@ -7144,6 +7242,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       return;
     }
     settle(kind, current, changeKind, changed, answered, moved);
+    if (answered !== undefined)
+      answers.set(current.id, { kind, item: current, answered });
     if (changeKind === "created") {
       const made = store.get(current.id);
       if (made !== undefined)
@@ -7481,7 +7581,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         const agreed = store.get(id);
         if (agreed !== undefined && live.state !== agreed.state)
           store.set(id, stateEdited(agreed, live));
-      }
+      } else await settlePurge(kind, change.item, record.answer);
     } else {
       let live = await currentItem(change.item.type, id);
       if (live !== undefined) {
@@ -7589,7 +7689,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             ? madeAgreement(id, settled, change, record.answer)
             : settled,
         );
-      }
+      } else await settlePurge(kind, change.item, record.answer);
     }
     await finishOutbound(id);
     refusedOutbound.delete(id);
@@ -7940,6 +8040,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (ownPurges.has(id)) continue;
       const last = seen.frames.at(-1)?.item;
       if (last === undefined) continue;
+      if (!seen.purged) letGoOfRestored(id);
       const { spec, rows } = lane(last.type);
       const kind = forRow(spec, last);
       const pending = outbound.get(id);
@@ -8924,6 +9025,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       await carriedNow(),
     );
     if (twoWay) {
+      await checkPurges();
       const awaitingCopy = new Set<string>();
       for (const { rows } of lanes.values()) {
         for (const id of rows.marked) order.add(id);
@@ -9106,6 +9208,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     logger.warn(
       `what the two sides agreed on could not be kept: ${describe(error)}`,
     );
+    try {
+      await settlePurged(error);
+    } catch (unsettled) {
+      logger.warn(
+        `what was sent for a row purged meanwhile could not be settled: ${describe(unsettled)}`,
+      );
+    }
   }
   const pastLog = recorded && flushed && read?.cursor !== undefined;
   connections.sayRefused();
