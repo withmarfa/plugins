@@ -277,7 +277,7 @@ async function send(
 function remadeAnswer(item: Item, answer: Entry): Entry {
   const held = { ...item.properties };
   for (const field of [...written, "readwise_color"])
-    held[field] = answer.properties[field];
+    if (held[field] != null) held[field] = answer.properties[field];
   return { ...answer, properties: properties(held) };
 }
 
@@ -500,7 +500,7 @@ export async function remakeHighlight(
     }
   }
   try {
-    await createHighlight(change, context, vendor, withHeld(change, context));
+    await createHighlight(change, context, vendor, withHeld(change));
   } catch (error) {
     if (!(error instanceof Refused)) throw error;
     throw new Refused(

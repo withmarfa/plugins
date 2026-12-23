@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { fixture, readerOn } from "./support.js";
 
 type Run = Awaited<ReturnType<typeof fixture>>;
-type Fields = Run["marfa"]["mapping"]["kinds"][string]["fields"];
+type Fields = NonNullable<Run["marfa"]["mapping"]["kinds"][string]["fields"]>;
 
 const full = {
   id: 21,
@@ -16,9 +16,30 @@ const full = {
   highlighted_at: "2026-10-01T09:00:00.000Z",
 };
 
+interface Kind {
+  fields?: Fields;
+  tags?: "none";
+}
+
+function quotes({ marfa }: Run, kind: Kind = {}): void {
+  marfa.types.set("my.quote", {
+    id: "my.quote",
+    fields: { text: { type: "string" }, note: { type: "string" } },
+  });
+  marfa.mapping.version = 1;
+  marfa.mapping.kinds["highlight"] = {
+    enabled: true,
+    target_type: "my.quote",
+    tier: "feed",
+    fields: { text: { from: "text" } },
+    ...kind,
+  };
+  marfa.saveMapping();
+}
+
 async function mapped(
   highlight: Record<string, unknown> = full,
-  { fields, tags }: { fields?: Fields; tags?: "none" } = {},
+  kind?: Kind,
 ): Promise<Run> {
   const run = await fixture();
   run.vendor.sources.splice(0, Infinity, {
@@ -29,19 +50,7 @@ async function mapped(
     highlights: [structuredClone(highlight) as typeof full],
   });
   run.vendor.documents.clear();
-  run.marfa.types.set("my.quote", {
-    id: "my.quote",
-    fields: { text: { type: "string" }, note: { type: "string" } },
-  });
-  run.marfa.mapping.version = 1;
-  run.marfa.mapping.kinds["highlight"] = {
-    enabled: true,
-    target_type: "my.quote",
-    tier: "feed",
-    fields: fields ?? { text: { from: "text" } },
-    ...(tags !== undefined && { tags }),
-  };
-  run.marfa.saveMapping();
+  quotes(run, kind);
   return run;
 }
 
@@ -73,43 +82,6 @@ const standing = ({ vendor }: Run) =>
 const conditions = ({ marfa }: Run) => JSON.stringify([...marfa.problems]);
 
 describe("a highlight binned and restored under a mapping", () => {
-  it("makes a restored highlight again with its note when the mapping does not carry notes", async () => {
-    const run = await fixture();
-    run.vendor.sources.splice(0, Infinity, {
-      user_book_id: 2,
-      source: "kindle",
-      title: "Book",
-      highlights: [
-        { id: 21, text: "Kindle passage", note: "My thoughts", color: "blue" },
-      ],
-    });
-    run.vendor.documents.clear();
-    run.marfa.types.set("my.quote", {
-      id: "my.quote",
-      fields: { text: { type: "string" } },
-    });
-    run.marfa.mapping.version = 1;
-    run.marfa.mapping.kinds["highlight"] = {
-      enabled: true,
-      target_type: "my.quote",
-      tier: "feed",
-    };
-    run.marfa.saveMapping();
-    await run.once();
-    const row = run.marfa.rows.find(({ type }) => type === "my.quote");
-    if (row === undefined) throw new Error("no row");
-    run.marfa.trash(row.id);
-    await run.once();
-    run.marfa.restore(row.id);
-    await run.once();
-    const standing = run.vendor.sources
-      .flatMap(({ highlights }) => highlights)
-      .filter((one) => one.is_deleted !== true);
-    expect(standing.map((one) => [one.text, one.note, one.color])).toEqual([
-      ["Kindle passage", "My thoughts", "blue"],
-    ]);
-  });
-
   it.each([
     ["its text from a template", { text: { template: "> {{ text }}" } }],
     ["its text alone", { text: { from: "text" } }],
@@ -179,7 +151,7 @@ describe("a highlight binned and restored under a mapping", () => {
     expect(standing(run)).toHaveLength(1);
     expect(run.vendor.writes).toEqual([]);
     expect(conditions(run)).toContain(
-      "the mapping leaves out the note, color, and location of this highlight, which is too long to keep for a restore, so it stays in Readwise though it is in the bin in Marfa",
+      "Marfa leaves out the note, color, and location of this highlight, which is too long to keep for a restore, so it stays in Readwise though it is in the bin in Marfa",
     );
   });
 
@@ -197,6 +169,66 @@ describe("a highlight binned and restored under a mapping", () => {
       { note: "My thoughts", color: "blue" },
     ]);
   });
+
+  it("has a note that a mapping saved while it was in the bin carries for the first time", async () => {
+    const run = await mapped();
+    await run.once();
+    const id = rowIn(run);
+    await binned(run, id);
+    quotes(run, { fields: { text: { from: "text" }, note: { from: "note" } } });
+    await run.once();
+    await restored(run, id);
+    await run.once();
+    expect(standing(run)).toMatchObject([
+      { note: "My thoughts", color: "blue" },
+    ]);
+    expect(run.marfa.byId(id).properties["note"]).toBe("My thoughts");
+  });
+
+  it("is without a note that Readwise cleared between a failed delete and the next", async () => {
+    const run = await mapped({ id: 21, text: full.text, note: "Old" });
+    await run.once();
+    const id = rowIn(run);
+    run.vendor.fail("down", /^DELETE/);
+    await binned(run, id);
+    const [held] = run.vendor.sources[0]?.highlights ?? [];
+    if (held === undefined) throw new Error("no highlight");
+    expect(held.is_deleted).not.toBe(true);
+    held.note = "";
+    await run.once();
+    expect(standing(run)).toEqual([]);
+    await restored(run, id);
+    expect(standing(run)).toMatchObject([{ text: full.text, note: "" }]);
+    expect(conditions(run)).not.toContain("aren't known");
+  });
+
+  it.each([
+    ["is still in Reader when its text was edited", { text: "Mine" }, true],
+    ["is deleted when nothing was edited", undefined, false],
+  ])(
+    "%s and its passage is too long to keep, with nothing mapped",
+    async (_what, edit, stays) => {
+      const run = await fixture(readerOn);
+      const long = "é".repeat(5000);
+      const document = run.vendor.documents.get("hi-1");
+      const exported = run.vendor.sources[0]?.highlights[0];
+      if (!document || !exported) throw new Error("no highlight");
+      document.content = exported.text = long;
+      await run.once();
+      await run.once();
+      const row = run
+        .rows("readwise.highlight")
+        .find(({ properties }) => properties["text"] === long);
+      if (row === undefined) throw new Error("no row");
+      if (edit !== undefined) run.marfa.edit(row.id, edit);
+      await binned(run, row.id);
+      expect(run.vendor.documents.has("hi-1")).toBe(stays);
+      if (stays)
+        expect(conditions(run)).toContain(
+          "Marfa leaves out the original text of this highlight, which is too long to keep for a restore, so it stays in Readwise though it is in the bin in Marfa",
+        );
+    },
+  );
 
   it("has all it had when it went to the bin again before it was made again whole", async () => {
     const run = await mapped();
@@ -242,17 +274,7 @@ describe("a highlight binned and restored under a mapping", () => {
   it("stays in Reader until Readwise can say its color", async () => {
     const run = await fixture(readerOn);
     const passed = run.vendor.sources[0]?.highlights.splice(0) ?? [];
-    run.marfa.types.set("my.quote", {
-      id: "my.quote",
-      fields: { text: { type: "string" } },
-    });
-    run.marfa.mapping.version = 1;
-    run.marfa.mapping.kinds["highlight"] = {
-      enabled: true,
-      target_type: "my.quote",
-      tier: "feed",
-    };
-    run.marfa.saveMapping();
+    quotes(run);
     await run.once();
     const row = run
       .rows("my.quote")
@@ -269,50 +291,56 @@ describe("a highlight binned and restored under a mapping", () => {
     expect(run.vendor.documents.has("hi-1")).toBe(false);
   });
 
-  it("is marked in its document again with its note, tags and color, with Reader on", async () => {
-    const run = await fixture(readerOn);
-    const marked = run.vendor.sources[0]?.highlights[0];
-    const document = run.vendor.documents.get("hi-1");
-    const article = run.vendor.documents.get("doc-1");
-    if (!marked || !document || !article) throw new Error("no highlight");
-    marked.color = "pink";
-    article.html_content = "<p>Reader passage</p>";
-    document.tags = { Home: { name: "Home" } };
-    run.marfa.types.set("my.quote", {
-      id: "my.quote",
-      fields: { text: { type: "string" } },
-    });
-    run.marfa.mapping.version = 1;
-    run.marfa.mapping.kinds["highlight"] = {
-      enabled: true,
-      target_type: "my.quote",
-      tier: "feed",
-      fields: { text: { template: "> {{ text }}" } },
-      tags: "none",
-    };
-    run.marfa.mapping.kinds["source"] = { enabled: false };
-    run.marfa.saveMapping();
-    await run.once();
-    await run.once();
-    const row = run
-      .rows("my.quote")
-      .find(({ properties }) =>
-        String(properties["canonical_key"]).endsWith(":hi-1"),
+  it.each([
+    ["with", "Note"],
+    ["in a document of its own under", undefined],
+  ])(
+    "is marked in its document again with its note, tags and color, the note held %s it in Reader",
+    async (_where, held) => {
+      const run = await fixture(readerOn);
+      const marked = run.vendor.sources[0]?.highlights[0];
+      const document = run.vendor.documents.get("hi-1");
+      const article = run.vendor.documents.get("doc-1");
+      if (!marked || !document || !article) throw new Error("no highlight");
+      marked.color = "pink";
+      article.html_content = "<p>Reader passage</p>";
+      document.tags = { Home: { name: "Home" } };
+      if (held === undefined) {
+        delete document.notes;
+        run.vendor.documents.set("note-1", {
+          id: "note-1",
+          category: "note",
+          parent_id: "hi-1",
+          content: "Note",
+        });
+      }
+      run.marfa.mapping.kinds["source"] = { enabled: false };
+      quotes(run, {
+        fields: { text: { template: "> {{ text }}" } },
+        tags: "none",
+      });
+      await run.once();
+      await run.once();
+      const row = run
+        .rows("my.quote")
+        .find(({ properties }) =>
+          String(properties["canonical_key"]).endsWith(":hi-1"),
+        );
+      if (row === undefined) throw new Error("no row");
+      await binned(run, row.id);
+      expect(run.vendor.documents.has("hi-1")).toBe(false);
+      await restored(run, row.id);
+      expect([...run.vendor.documents.values()]).toContainEqual(
+        expect.objectContaining({
+          parent_id: "doc-1",
+          content: "Reader passage",
+          notes: "Note",
+          tags: { Home: { name: "Home" } },
+        }),
       );
-    if (row === undefined) throw new Error("no row");
-    await binned(run, row.id);
-    expect(run.vendor.documents.has("hi-1")).toBe(false);
-    await restored(run, row.id);
-    expect([...run.vendor.documents.values()]).toContainEqual(
-      expect.objectContaining({
-        parent_id: "doc-1",
-        content: "Reader passage",
-        notes: "Note",
-        tags: { Home: { name: "Home" } },
-      }),
-    );
-    expect(standing(run)).toContainEqual(
-      expect.objectContaining({ note: "Note", color: "pink" }),
-    );
-  });
+      expect(standing(run)).toContainEqual(
+        expect.objectContaining({ note: "Note", color: "pink" }),
+      );
+    },
+  );
 });

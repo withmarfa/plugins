@@ -5,7 +5,8 @@ import {
   type Item,
   type JsonValue,
 } from "@withmarfa/connector";
-import { plainPassage } from "./display.js";
+import { plainPassage, readwisePassageLimit } from "./display.js";
+import { everyPage } from "./highlight-create.js";
 import {
   readerHighlight,
   sourceOf,
@@ -14,6 +15,7 @@ import {
 import { ReadFailed } from "./http.js";
 import { colorFields, mapSource, properties, webUrl } from "./mapping.js";
 import { text, type OutboundContext, type Vendor } from "./outbound-vendor.js";
+import { foldReaderNotes, type ReaderDocument } from "./reader.js";
 import { exportIdOf } from "./reader/identity.js";
 import { highlightType, sourceType } from "./types.js";
 
@@ -34,6 +36,7 @@ const words = {
   location: "location",
   location_type: "location",
   reader_parent_id: "document",
+  reader_passage: "original text",
 } as const;
 
 const sourceFields = [
@@ -53,7 +56,11 @@ function unsaid(context: OutboundContext) {
   const written = context.written(highlightType.id);
   const source = new Set(context.written(sourceType.id));
   return {
-    fields: new Set(Object.keys(words).filter((one) => !written.includes(one))),
+    fields: new Set(
+      Object.keys(words).filter(
+        (one) => one !== "reader_passage" && !written.includes(one),
+      ),
+    ),
     tags: !written.some((name) => /^@tags(:|$)/.test(name)),
     source: new Set(sourceFields.filter((field) => !source.has(field))),
   };
@@ -103,8 +110,27 @@ async function sourceHeld(
   return held;
 }
 
+const childNotes = new WeakMap<OutboundContext, Promise<ReaderDocument[]>>();
+
+// Reader lists notes by category alone, never by the highlight they sit under (readwise.io/reader_api, read 2026-12-22).
+async function noteOf(
+  document: ReaderDocument,
+  context: OutboundContext,
+  { reader }: Vendor,
+): Promise<string | null | undefined> {
+  if (document.notes !== undefined) return document.notes;
+  const listing =
+    childNotes.get(context) ?? everyPage(reader, { category: "note" });
+  childNotes.set(context, listing);
+  const notes = await listing;
+  return foldReaderNotes(
+    document,
+    notes.filter(({ parent_id }) => parent_id === document.id),
+  ).note;
+}
+
 export async function keepHeld(
-  { item }: Change,
+  { item, beforeTrash }: Change,
   { reader, highlights }: Identities,
   context: OutboundContext,
   vendor: Vendor,
@@ -112,7 +138,9 @@ export async function keepHeld(
   const left = unsaid(context);
   // Reader marks a document only by a passage it holds, which a row edited in Marfa may not have.
   const marks = reader !== undefined && text(item, "reader_passage") === "";
-  if (nothing(left) && !marks) return;
+  // An earlier try can have kept what the vendor has changed since.
+  const again = beforeTrash !== undefined;
+  if (nothing(left) && !marks && !again) return;
   const known =
     highlights ??
     (reader === undefined ? undefined : exportIdOf(item, context.state));
@@ -133,7 +161,9 @@ export async function keepHeld(
   const theirs = document
     ? {
         text: document.content,
-        note: document.notes,
+        note: left.fields.has("note")
+          ? await noteOf(document, context, vendor)
+          : undefined,
         reader_parent_id: document.parent_id,
       }
     : { text: detail?.text, note: detail?.note };
@@ -152,6 +182,7 @@ export async function keepHeld(
   const lost =
     marks &&
     passage !== "" &&
+    passage.length <= readwisePassageLimit &&
     ![...said, fields["text"]].some(
       (one) => typeof one === "string" && plainPassage(one) === passage,
     );
@@ -168,13 +199,13 @@ export async function keepHeld(
     detail && left.source.size > 0
       ? only(await sourceHeld(detail.book_id, context, vendor), left.source)
       : {};
+  if (lost) fields["reader_passage"] = passage;
+  if (nothing(left) && !lost && !again) return;
   const kept: BeforeTrash = {
-    fields: { ...fields, ...(lost && { reader_passage: passage }) },
+    fields,
     ...(tags.length > 0 && { tags }),
     ...(Object.keys(source).length > 0 && { source }),
   };
-  if (Object.keys(kept.fields).length + tags.length === 0 && !kept.source)
-    return;
   if (await context.keepBeforeTrash(item, kept as unknown as JsonValue)) return;
   const without = inWords(
     Object.keys(fields),
@@ -183,7 +214,7 @@ export async function keepHeld(
   );
   if (without !== "")
     throw new Declined(
-      `the mapping leaves out the ${without} of this highlight, which is too long to keep for a restore, so it stays in Readwise though it is in the bin in Marfa`,
+      `Marfa leaves out the ${without} of this highlight, which is too long to keep for a restore, so it stays in Readwise though it is in the bin in Marfa`,
     );
 }
 
@@ -194,32 +225,41 @@ function beforeTrashOf(
   return typeof kept?.fields === "object" ? kept : undefined;
 }
 
-export function withHeld(change: Change, context: OutboundContext): Change {
+const filled = (
+  row: Readonly<Fields> | undefined,
+  kept: Fields,
+  changed?: ReadonlySet<string>,
+): Fields => ({
+  ...row,
+  ...Object.fromEntries(
+    Object.entries(kept).filter(
+      ([name]) =>
+        row?.[name] == null &&
+        changed?.has(name === "readwise_color" ? "color" : name) !== true,
+    ),
+  ),
+});
+
+export function withHeld(change: Change): Change {
   const kept = beforeTrashOf(change.beforeTrash);
   if (kept === undefined) return change;
   const { item } = change;
-  const left = unsaid(context);
   const { fields = {}, tags, source } = kept;
-  const passage = fields["reader_passage"];
   const row = sourceOf(change);
   const under: Item | undefined = source
     ? {
         ...(row ?? { ...item, type: sourceType.id }),
-        properties: { ...row?.properties, ...only(source, left.source) },
+        properties: filled(row?.properties, source),
       }
     : row;
+  const tagged = (change.tags?.added.length ?? 0) > 0;
   return {
     ...change,
     item: {
       ...item,
-      properties: {
-        ...item.properties,
-        ...only(fields, left.fields),
-        ...(text(item, "reader_passage") === "" &&
-          passage !== undefined && { reader_passage: passage }),
-      },
+      properties: filled(item.properties, fields, change.changed),
     },
-    ...(left.tags && tags && { tags: { added: tags, removed: [] } }),
+    ...(!tagged && tags && { tags: { added: tags, removed: [] } }),
     ...(under && {
       connections: {
         ...change.connections,
