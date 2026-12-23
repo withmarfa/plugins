@@ -488,3 +488,20 @@ it.each([own, task])(
     expect(row("a:2").properties["labels"]).toEqual(["mine"]);
   },
 );
+
+it.each([
+  ["names a tag the person added", ["a", "mine"], true],
+  ["says nothing of the vendor's own tags", ["a"], false],
+])(
+  "%s where the new type has no field for the tags",
+  async (_, labels, named) => {
+    held.tagKind = { tags: true };
+    held.entries = [{ ...one, tags: ["a"] }];
+    carry(own, undefined, { tags: { field: "labels" } });
+    await ran();
+    harness.server.edit(row().id, { labels });
+    await movedOnto(bare);
+    expect(row().properties).not.toHaveProperty("labels");
+    expect(left("labels") !== undefined).toBe(named);
+  },
+);

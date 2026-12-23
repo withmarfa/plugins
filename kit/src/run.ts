@@ -1614,7 +1614,6 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           const goes = (field: string, value: unknown): boolean => {
             const from = held.get(field);
             return (
-              from === tagsKey ||
               (from !== undefined && now?.fields[from] !== undefined) ||
               (wrote(field, value) && (!back || from === undefined))
             );
