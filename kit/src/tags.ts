@@ -96,7 +96,7 @@ function tagsOn(choice: TagChoice): boolean {
   return choice.tags !== undefined && choice.tags !== "none";
 }
 
-function fieldOf(choice: TagChoice): string | undefined {
+export function fieldOf(choice: TagChoice): string | undefined {
   return typeof choice.tags === "object" ? choice.tags.field : undefined;
 }
 
