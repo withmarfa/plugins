@@ -1,6 +1,16 @@
 export interface Clock {
   now(): Date;
+  // Milliseconds that a change to the time of day never moves.
+  steady(): number;
   sleep(ms: number, signal: AbortSignal): Promise<void>;
+}
+
+// Counts by whichever clock ran further: the time of day can be set back, and
+// the process's own time can stand still while the machine sleeps.
+export function stopwatch(clock: Clock): () => number {
+  const at = clock.now().getTime();
+  const from = clock.steady();
+  return () => Math.max(clock.now().getTime() - at, clock.steady() - from);
 }
 
 export interface Runtime {
@@ -16,14 +26,17 @@ export interface Runtime {
   onWake(listener: () => void): void;
 }
 
-// A longer delay fires after a millisecond (Node 26).
-const longestTimer = 2 ** 31 - 1;
+// A timer can stand still while the machine sleeps, so the time is read again
+// this often. One set for longer than 2 ** 31 - 1 fires after a millisecond
+// (Node 26).
+const rereadMs = 10_000;
 
 export const systemClock: Clock = {
   now: () => new Date(),
+  steady: () => performance.now(),
   sleep: (ms, signal) =>
     new Promise((resolve) => {
-      const until = Date.now() + ms;
+      const slept = stopwatch(systemClock);
       let timer: NodeJS.Timeout | undefined;
       const done = (): void => {
         clearTimeout(timer);
@@ -31,12 +44,12 @@ export const systemClock: Clock = {
         resolve();
       };
       const wait = (): void => {
-        const left = until - Date.now();
+        const left = ms - slept();
         if (left <= 0) {
           done();
           return;
         }
-        timer = setTimeout(wait, Math.min(left, longestTimer));
+        timer = setTimeout(wait, Math.min(left, rereadMs));
       };
       if (signal.aborted) {
         resolve();

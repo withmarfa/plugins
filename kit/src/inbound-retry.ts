@@ -243,6 +243,17 @@ export interface Told {
   ) => string | undefined;
 }
 
+// Whether every host the row goes with is one of these.
+export function hangsFrom(
+  { entry }: WaitingRow,
+  parts: ReadonlySet<string>,
+  is: (host: Target) => boolean,
+): boolean {
+  return Object.entries(entry?.connections ?? {}).some(
+    ([id, hosts]) => parts.has(id) && hosts.length > 0 && hosts.every(is),
+  );
+}
+
 export class WaitingRows {
   private readonly rows: Map<string, WaitingRow>;
 
@@ -306,17 +317,6 @@ export class WaitingRows {
     return "keys" in ending
       ? ending.keys.has(keyOf(row))
       : replaces(ending.entry, ending.link, row);
-  }
-
-  // Whether every host the row goes with is one of these.
-  hangsFrom(
-    { entry }: WaitingRow,
-    parts: ReadonlySet<string>,
-    is: (host: Target) => boolean,
-  ): boolean {
-    return Object.entries(entry?.connections ?? {}).some(
-      ([id, hosts]) => parts.has(id) && hosts.length > 0 && hosts.every(is),
-    );
   }
 
   // The service holds what the change carried, and the rest waits on.

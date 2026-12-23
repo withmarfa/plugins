@@ -863,7 +863,7 @@ describe("a connection after a mapping", () => {
       expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
     }
     expect(answers).toEqual([
-      [false, []],
+      [false, { rows: [], waiting: [] }],
       [true, undefined],
       [true, undefined],
     ]);

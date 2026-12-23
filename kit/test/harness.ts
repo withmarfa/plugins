@@ -38,9 +38,19 @@ export class ManualClock implements Clock {
   private readonly pending: Sleep[] = [];
   private readonly waiters: (() => void)[] = [];
   private time = Date.parse("2026-09-25T09:00:00.000Z");
+  private set = 0;
 
   now(): Date {
-    return new Date(this.time);
+    return new Date(this.time + this.set);
+  }
+
+  steady(): number {
+    return this.time;
+  }
+
+  // As a clock is set by hand, or by the network's time.
+  change(ms: number): void {
+    this.set += ms;
   }
 
   sleep(ms: number, signal: AbortSignal): Promise<void> {

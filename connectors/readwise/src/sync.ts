@@ -36,7 +36,10 @@ async function inTurn(
       await work();
     } catch (error) {
       signal.throwIfAborted();
-      if (error instanceof ProgressNotSaved) {
+      if (
+        error instanceof ProgressNotSaved &&
+        error.refusal === undefined
+      ) {
         // It stopped before the rest of its checks, so what they said stands.
         log.unreached({ prefixes: ["readwise:"] });
         log.condition(

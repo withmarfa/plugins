@@ -539,7 +539,6 @@ describe("a refusal that is not of the values", () => {
   );
 
   it.each([
-    [429, "rate_limited", 1],
     [503, "service_unavailable", 1],
     [401, "unauthorized", 3],
   ])("fails the run for a %i", async (status, code, exit) => {

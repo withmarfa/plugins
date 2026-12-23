@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { Harness, vendor } from "./harness.js";
+import { Harness, testType, vendor } from "./harness.js";
 
 let harness: Harness;
 beforeEach(async () => {
@@ -745,6 +745,41 @@ describe("a row the server refuses", () => {
       ),
     ).toBe(1);
     expect(harness.lastRun().error).toContain("validation_error");
+  });
+
+  it("lets a page whose rows are all refused alike stop only its scope's progress, and says why there", async () => {
+    for (const id of ["a:1", "a:2"])
+      harness.server.entryRefusals.set(id, {
+        status: 400,
+        code: "unknown",
+        message: "not this one",
+      });
+    const held = vendor();
+    held.read = async (context) => {
+      const scope = context.forScope("A");
+      await scope.upsert(testType.id, [one, two], { page: true });
+      await scope.upsert(testType.id, [
+        { source_id: "a:3", properties: { title: "Three" } },
+      ]);
+      expect(await scope.state.checkpoint("A", 1)).toEqual({
+        committed: false,
+        reason: "row-refused",
+        refusal: expect.stringContaining(
+          "every one of the 2 rows written was refused: not this one",
+        ) as string,
+      });
+      const other = context.forScope("B");
+      expect(await other.state.checkpoint("B", 1)).toEqual({ committed: true });
+      await expect(scope.upsert(testType.id, [one, two])).rejects.toThrow(
+        "every one of the 2 rows",
+      );
+    };
+    expect(await harness.once(held)).toBe(0);
+    expect(harness.server.rows.map((row) => row.source_id)).toEqual(["a:3"]);
+    expect(harness.kept()["state"]).toEqual({ B: 1 });
+    expect(Object.keys(harness.problems())).toEqual(
+      expect.arrayContaining(["refused:a:1", "refused:a:2"]),
+    );
   });
 
   it("is held when its own write is refused, and the run goes on", async () => {

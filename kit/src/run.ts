@@ -56,11 +56,13 @@ import { cap, keepSecret, reportCap, type Logger } from "./log.js";
 import {
   Refusal,
   causeOf,
+  limited,
   retryAfterOf,
   conflictedCopyTag,
   type Cause,
   type Edge,
   type Marfa,
+  type RunReport,
   type TaggedRow,
   type Version,
 } from "./marfa.js";
@@ -176,6 +178,7 @@ import {
 import {
   checkedJson,
   digest,
+  hangsFrom,
   keptEntry,
   keyOf,
   partsOf,
@@ -232,6 +235,8 @@ export interface RunSetup<E extends SettingsDeclaration> {
   plugin?: string;
   mapped?: Mapped;
   requested?: string | undefined;
+  // Whether the last scheduled run failed.
+  unfinished?: boolean;
 }
 
 export interface Mapped {
@@ -245,6 +250,10 @@ export interface RunResult {
   readonly succeeded: boolean;
   readonly cause: Cause | undefined;
   readonly retryAfterMs: number | undefined;
+  // Ended by Marfa's limit on the key's requests.
+  readonly limited: boolean;
+  // Sends the run's report again, where the limit refused it.
+  readonly reportAgain?: () => Promise<void>;
   readonly cursor: string | undefined;
   readonly settled: boolean;
   // Whether it changed a row, connection, tag or table row in Marfa, or
@@ -2418,6 +2427,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     name: string;
     ids: Set<string>;
     blocked?: Extract<CheckpointResult, { committed: false }>["reason"];
+    refusal?: string;
   }
   const scopes = new Map<string, Scope>();
   const roomProven = new Set<string>();
@@ -2449,6 +2459,11 @@ export async function runOnce<E extends SettingsDeclaration>(
   const check = (): void => {
     checkDurability();
     if (setup.signal.aborted) throw new Stopped();
+  };
+  // A connector may have caught the refusal and gone on without the row.
+  const checkLimit = (): void => {
+    const { gaveUp } = setup.marfa;
+    if (gaveUp !== undefined) throw gaveUp;
   };
   const store = new Store(setup.marfa, setup.connectorId, setup.process, {
     changed: (id) => {
@@ -3396,10 +3411,18 @@ export async function runOnce<E extends SettingsDeclaration>(
           checkpoint: (key, value) =>
             serial(scope, () => checkpoint(scope, key, value)),
         },
-        upsert: (type, entries) =>
+        upsert: (type, entries, options) =>
           off(type)
             ? Promise.resolve()
-            : serial(scope, () => upsertRows(type, entries)),
+            : serial(scope, () =>
+                upsertRows(
+                  type,
+                  entries,
+                  options?.page === true
+                    ? ({ message }) => (scope.refusal ??= message)
+                    : undefined,
+                ),
+              ),
         archive: (type, keys, options) =>
           off(type)
             ? Promise.resolve()
@@ -3449,7 +3472,11 @@ export async function runOnce<E extends SettingsDeclaration>(
   // A kind that holds its archives keeps them until the run has read the
   // vendor, and an entry the vendor sends again is not among them.
   const sentArchived = new Map<string, Set<string>>();
-  const upsertRows = (type: string, entries: readonly Entry[]) => {
+  const upsertRows = (
+    type: string,
+    entries: readonly Entry[],
+    refusedAlike?: (refusal: Refusal) => void,
+  ) => {
     const { rows, spec } = lane(type);
     if (!retrying)
       for (const entry of entries)
@@ -3471,7 +3498,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       holds.sent(type, sent);
     }
-    return rows.upsert(entries, retrying);
+    return rows.upsert(entries, {
+      again: retrying,
+      ...(refusedAlike !== undefined && { refusedAlike }),
+    });
   };
   const derive: RunContext<E>["derive"] = async (
     type,
@@ -3479,7 +3509,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     values,
     options,
   ) => {
-    await lane(type).rows.derive(keys, values, options?.when);
+    // Spared the limit's refusal: a run does not fail for a derived field, such
+    // as a thumbnail, that the connector makes again.
+    await setup.marfa.spare(() =>
+      lane(type).rows.derive(keys, values, options?.when),
+    );
     aside.derive(type, keys, values, options?.when);
   };
   // A vendor that no longer holds a row is done with it, whether or not it ever
@@ -3550,7 +3584,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         !handed.has(rowKey(row)) &&
         lane(row.type).rows.archivable?.has(keyOf(row)) !== false &&
         !holds.archives(row.type, keyOf(row)) &&
-        !aside.hangsFrom(row, parts.archived, (host) =>
+        !hangsFrom(row, parts.archived, (host) =>
           holds.archives(host.type, host.id),
         )
       )
@@ -4623,7 +4657,11 @@ export async function runOnce<E extends SettingsDeclaration>(
   const blocked = (scope: Scope): CheckpointResult | undefined =>
     scope.blocked === undefined
       ? undefined
-      : { committed: false, reason: scope.blocked };
+      : {
+          committed: false,
+          reason: scope.blocked,
+          ...(scope.refusal !== undefined && { refusal: scope.refusal }),
+        };
   const checkpointed = new Set<string>();
   const checkpoint = async (
     scope: Scope,
@@ -4634,6 +4672,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       throw new Error("checkpoint requires an active full vendor read");
     if (loaded === undefined)
       throw new Error("checkpoint requires acknowledged loaded state");
+    checkLimit();
     const candidate = jsonValue(value);
     const vendorState = { ...acknowledged.state, [key]: candidate };
     const fitsState = (): boolean =>
@@ -8479,6 +8518,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         blocked: [...blocked],
       });
     }
+    checkLimit();
   } catch (error) {
     failure = error;
     if (
@@ -8567,6 +8607,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     )
       raised.set(key, message);
   }
+  if (!whole && setup.unfinished === true)
+    raised.set(
+      "read-unfinished",
+      "the last scheduled run did not finish, so Marfa may lack rows that the vendor holds until the next scheduled run reads the vendor again",
+    );
   let landed = failure === undefined && held === 0;
   const close = (): Kept =>
     withPurges({
@@ -8749,6 +8794,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   const counts = tallied(processed);
   // The contract knows only succeeded and failed; a stop is neither.
   const stopped = failure !== undefined && setup.stopping?.() === true;
+  let reportAgain: RunResult["reportAgain"];
   if (stopped) {
     logger.info(
       `run stopped before it finished, so it is not reported: ${counts}`,
@@ -8759,22 +8805,31 @@ export async function runOnce<E extends SettingsDeclaration>(
     } else {
       logger.error(`run failed: ${describe(failure)}; ${counts}`);
     }
-    try {
-      await setup.marfa.report(setup.connectorId, {
-        outcome: failure === undefined ? "succeeded" : "failed",
-        started_at: startedAt.toISOString(),
-        finished_at: finishedAt.toISOString(),
-        summary: cap(logger.redact(summarize(counts, standing, shown))),
-        ...(setup.requested !== undefined && {
-          run_requested_at: setup.requested,
-        }),
-        ...(failure !== undefined && {
-          error: cap(logger.redact(describe(failure))),
-        }),
-      });
-    } catch (error) {
-      logger.warn(`the run could not be reported: ${describe(error)}`);
-    }
+    const body: RunReport = {
+      outcome: failure === undefined ? "succeeded" : "failed",
+      started_at: startedAt.toISOString(),
+      finished_at: finishedAt.toISOString(),
+      summary: cap(logger.redact(summarize(counts, standing, shown))),
+      ...(setup.requested !== undefined && {
+        run_requested_at: setup.requested,
+      }),
+      ...(failure !== undefined && {
+        error: cap(logger.redact(describe(failure))),
+      }),
+    };
+    const report = async (): Promise<boolean> => {
+      try {
+        await setup.marfa.report(setup.connectorId, body);
+      } catch (error) {
+        logger.warn(`the run could not be reported: ${describe(error)}`);
+        return limited(error);
+      }
+      return false;
+    };
+    if (await report())
+      reportAgain = async () => {
+        await report();
+      };
   }
   return {
     succeeded: failure === undefined,
@@ -8785,6 +8840,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         : failure === undefined
           ? undefined
           : retryAfterOf(failure),
+    limited: limited(failure),
+    ...(reportAgain !== undefined && { reportAgain }),
     settled,
     moved: given.marfa.writes > writesBefore || pushed > 0,
     cursor: pastLog && saved ? read?.cursor : acknowledged.cursor,
@@ -8838,18 +8895,22 @@ export async function waitingInMarfa<E extends SettingsDeclaration>(
     if (last === undefined || declared === undefined) return false;
     const spec = forRow(declared, last);
     if (spec.owned === false) return false;
+    const link =
+      spec.link === undefined ? undefined : last.properties[spec.link];
+    const linked = typeof link === "string" && link !== "";
     if (seen.purged) {
       if (
         !spec.twoWay ||
         (plan?.map.born.has(id) === true && plan.map.holdsLink(last.type))
       )
         return false;
-      const link =
-        spec.link === undefined ? undefined : last.properties[spec.link];
-      return !unchosenTrash(last) && typeof link === "string" && link !== "";
+      return !unchosenTrash(last) && linked;
     }
     const agreement = store.get(id);
-    if (agreement === undefined) return spec.twoWay && last.state === "active";
+    // A linked row with nothing agreed is one that a run made before it failed:
+    // only the next read of the vendor settles it.
+    if (agreement === undefined)
+      return spec.twoWay && last.state === "active" && !linked;
     return carriable(observe(spec, seen, agreement).next.waiting);
   });
   if (

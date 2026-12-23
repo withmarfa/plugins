@@ -28,6 +28,7 @@ import { retryDeadline } from "./outbound.js";
 import type { Archiving, Entry, Item, JsonValue, Target } from "./define.js";
 import {
   causeOf,
+  limited,
   KeyNarrowed,
   MarfaUnreachable,
   Refusal,
@@ -753,7 +754,13 @@ export class Rows {
   }
 
   // `again` for entries the kit set aside, all of which Marfa may refuse again.
-  async upsert(sent: readonly Entry[], again = false): Promise<void> {
+  async upsert(
+    sent: readonly Entry[],
+    {
+      again = false,
+      refusedAlike,
+    }: { again?: boolean; refusedAlike?: (refusal: Refusal) => void } = {},
+  ): Promise<void> {
     this.batch = batch();
     this.again = again;
     // Copied, since the connector may change its entry while Marfa answers.
@@ -938,7 +945,7 @@ export class Rows {
     }
     this.again = false;
     this.given = new Map();
-    if (!again) this.judge();
+    if (!again) this.judge(refusedAlike);
   }
 
   private agreedFile(
@@ -975,23 +982,32 @@ export class Rows {
         `the file for ${entry.source_id} could not be fetched from the vendor, so its row waits`,
       );
     };
-    let loaded;
-    try {
-      loaded = await source.load(this.signal);
-    } catch (error) {
-      if (this.signal.aborted) throw error;
-      unloaded();
-      return undefined;
-    }
-    const read = vendorRead(loaded.bytes);
+    const open = this.marfa.uploading();
+    let loaded: Awaited<ReturnType<typeof source.load>> | undefined;
     let stored;
-    try {
-      stored = await this.marfa.upload(read.body, loaded.mime_type);
-    } catch (error) {
-      if (this.signal.aborted) throw error;
-      if (read.failed(error)) unloaded();
-      else await this.absorb(error, entry.source_id, false, entry);
-      return undefined;
+    while (stored === undefined) {
+      // Before the bytes are asked for, since a vendor drops a stream nobody
+      // reads.
+      await open?.(this.signal);
+      if (loaded === undefined || !(loaded.bytes instanceof Uint8Array)) {
+        try {
+          loaded = await source.load(this.signal);
+        } catch (error) {
+          if (this.signal.aborted) throw error;
+          unloaded();
+          return undefined;
+        }
+      }
+      const read = vendorRead(loaded.bytes);
+      try {
+        stored = await this.marfa.upload(read.body, loaded.mime_type);
+      } catch (error) {
+        if (this.signal.aborted) throw error;
+        if (open !== undefined && limited(error)) continue;
+        if (read.failed(error)) unloaded();
+        else await this.absorb(error, entry.source_id, false, entry);
+        return undefined;
+      }
     }
     const withFile = {
       ...entry,
@@ -3080,7 +3096,7 @@ export class Rows {
 
   // The rows set aside are contained by the room there is for them. If every
   // other write fails with one code, fail the run as systemic.
-  private judge(): void {
+  private judge(refusedAlike?: (refusal: Refusal) => void): void {
     const { tried, refused, setAside, codes } = this.batch;
     const [only] = codes.values();
     if (
@@ -3091,12 +3107,14 @@ export class Rows {
     ) {
       return;
     }
-    throw new Refusal(
+    const refusal = new Refusal(
       only.status,
       only.code,
       `every one of the ${String(tried + setAside)} rows written was refused: ${only.detail}`,
       only.details,
     );
+    if (refusedAlike === undefined) throw refusal;
+    refusedAlike(refusal);
   }
 
   private checkStopped(): void {

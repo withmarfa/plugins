@@ -9,6 +9,8 @@ export class FakeScope {
   readonly rows = new Map<string, Held>();
   readonly gone = new Set<string>();
   readonly loads: string[] = [];
+  // The kit loads a file again where Marfa's limit refused its upload.
+  loadsEach = 1;
   // How many keys each `inspect` was asked for.
   readonly inspected: number[] = [];
   readonly controller = new AbortController();
@@ -75,13 +77,18 @@ export class FakeScope {
         if (entry.file !== undefined && entry.file.key !== was?.fileKey) {
           this.loads.push(entry.source_id);
           try {
-            const loaded = await entry.file.load(this.controller.signal);
-            const bytes =
+            let loaded = await entry.file.load(this.controller.signal);
+            const whole = async (): Promise<Uint8Array> =>
               loaded.bytes instanceof Uint8Array
                 ? loaded.bytes
                 : new Uint8Array(
                     await new Response(loaded.bytes).arrayBuffer(),
                   );
+            let bytes = await whole();
+            for (let again = 1; again < this.loadsEach; again += 1) {
+              loaded = await entry.file.load(this.controller.signal);
+              bytes = await whole();
+            }
             properties["blob_ref"] =
               `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
             properties["mime_type"] = loaded.mime_type;

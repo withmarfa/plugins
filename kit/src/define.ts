@@ -61,7 +61,7 @@ export interface Target {
 
 export interface FileSource {
   readonly key: string;
-  /** A stream is uploaded as it is read, never held whole. */
+  /** A stream is uploaded as it is read, never held whole. Open a new one each time: a refused upload loads it again. */
   readonly load: (signal: AbortSignal) => Promise<{
     bytes: Uint8Array | ReadableStream<Uint8Array>;
     mime_type: string;
@@ -192,12 +192,14 @@ export type CheckpointResult =
         | "connection-unresolved"
         | "scope-overlap"
         | "state-oversized";
+      /** Marfa's refusal, where it refused every row of an upsert with `page` alike. */
+      refusal?: string;
     };
 
 export interface CheckpointState {
   /** A detached value from the last acknowledged state. */
   get(key: string): unknown;
-  /** Await before starting dependent work. Only during a full read. */
+  /** Await before starting dependent work. Only during a full read. Throws once a request of the run has given up on Marfa's limit. */
   checkpoint(key: string, value: unknown): Promise<CheckpointResult>;
 }
 
@@ -228,11 +230,21 @@ export interface HeldRows {
   readonly waiting: readonly Waiting[];
 }
 
+export interface ScopedUpsertOptions {
+  /** The entries are one page of the scope's read: Marfa refusing every row alike stops the scope's checkpoints and does not throw. */
+  readonly page?: boolean;
+}
+
 export type ScopedRunContext<E extends SettingsDeclaration> = Omit<
   RunContext<E>,
-  "state" | "forScope"
+  "state" | "forScope" | "upsert"
 > & {
   readonly state: CheckpointState;
+  readonly upsert: (
+    type: string,
+    entries: readonly Entry[],
+    options?: ScopedUpsertOptions,
+  ) => Promise<void>;
 };
 
 export interface Log {

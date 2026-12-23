@@ -8,8 +8,14 @@ import {
   readerIdentity,
   type ReaderReader,
   type ContentJob,
+  type Highlight,
+  type Source,
 } from "../src/readwise.js";
-import { PreservationQueueFull, SharedRows } from "../src/managed.js";
+import {
+  PreservationQueueFull,
+  SharedRows,
+  type Prepared,
+} from "../src/managed.js";
 import { exportPolicy } from "../src/policy.js";
 const row = (sourceId = "one:source:7"): Item => ({
   id: "held",
@@ -78,8 +84,21 @@ function setup(
       type === "readwise.highlight" ? highlightFields : sourceFields,
     log: { condition: () => undefined },
   };
+  const shared = new SharedRows("one", context, reader, preserve);
+  const made = (entry: Prepared | undefined) =>
+    typeof entry === "function" ? entry() : entry;
   return {
-    shared: new SharedRows("one", context, reader, preserve),
+    shared,
+    source: async (source: Source) =>
+      made(shared.source(source, await shared.findSources([source]))),
+    highlight: async (source: Source, highlight: Highlight) =>
+      made(
+        shared.highlight(
+          source,
+          highlight,
+          await shared.findHighlights([{ ...source, highlights: [highlight] }]),
+        ),
+      ),
     context,
     reader,
     writes,
@@ -205,6 +224,23 @@ describe("export rows Reader manages", () => {
         );
     },
   );
+  it("copies what the row holds when it is written, not when its page was looked up", async () => {
+    const held = row();
+    const f = setup([held]);
+    const source: Source = {
+      user_book_id: 7,
+      source: "reader",
+      external_id: "doc",
+      highlights: [],
+    };
+    const prepared = f.shared.source(
+      source,
+      await f.shared.findSources([source]),
+    );
+    held.properties = { ...held.properties, progress: 0.5 };
+    if (typeof prepared !== "function") throw new Error("Reader manages it");
+    expect((await prepared()).properties["progress"]).toBe(0.5);
+  });
   it("keeps standalone export mapping without asking Reader", async () => {
     const f = setup();
     f.reader.document = () =>
@@ -216,12 +252,12 @@ describe("export rows Reader manages", () => {
       source: "reader",
       highlights: [],
     };
-    const result = await f.shared.source(source);
+    const result = await f.source(source);
     expect(result).toEqual(mapSource("one", source));
   });
   it("enriches Reader-first rows without changing their natural key or reading stale export text", async () => {
     const f = setup([row("one:reader-document:doc")]);
-    const result = await f.shared.source({
+    const result = await f.source({
       user_book_id: 7,
       title: "Stale export",
       external_id: "doc",
@@ -245,7 +281,7 @@ describe("export rows Reader manages", () => {
     const f = setup([row()]);
     f.reader.document = () => Promise.reject(new Error("Reader unavailable"));
     await expect(
-      f.shared.source({
+      f.source({
         user_book_id: 7,
         title: "Stale",
         source: "reader",
@@ -267,7 +303,7 @@ describe("export rows Reader manages", () => {
         title: "Reader title",
         notes: "n".repeat(100001),
       });
-    const result = await f.shared.source({
+    const result = await f.source({
       user_book_id: 7,
       title: "Export",
       source: "reader",
@@ -342,7 +378,7 @@ describe("export rows Reader manages", () => {
           return held.properties;
         },
         async highlights() {
-          const entry = await f.shared.highlight(
+          const entry = await f.highlight(
             {
               user_book_id: 7,
               ...(exportTitle !== undefined && { title: exportTitle }),
@@ -381,7 +417,7 @@ describe("export rows Reader manages", () => {
       const f = setup([held]);
       f.reader.document = (id) =>
         Promise.resolve(id === "hi" ? document : undefined);
-      const entry = await f.shared.highlight(
+      const entry = await f.highlight(
         {
           user_book_id: 7,
           external_id: "doc",

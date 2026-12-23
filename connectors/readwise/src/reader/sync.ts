@@ -41,6 +41,7 @@ import type { settings } from "../settings.js";
 import { ReaderIdentities } from "./identity.js";
 import { packIdentities, unpackIdentities } from "./checkpoint.js";
 import { heldRows, ProgressNotSaved } from "../held.js";
+import { untilNextRun, upsertPage, waitingText } from "../page.js";
 import { refuseMoved } from "../saved-account.js";
 export const readerArchived = (
   properties: Readonly<Record<string, unknown>>,
@@ -200,7 +201,11 @@ async function checkpoint(scope: ReaderScope, saved: Progress): Promise<void> {
     );
   const result = await scope.state.checkpoint("listing", stored);
   if (!result.committed)
-    throw new ProgressNotSaved("Reader listing progress", result.reason);
+    throw new ProgressNotSaved(
+      "Reader listing progress",
+      result.reason,
+      result.refusal,
+    );
 }
 function idFromKey(account: string, key: string): string {
   for (const kind of ["document", "highlight"]) {
@@ -346,12 +351,7 @@ export async function sync(
     )
       throw error;
     context.signal.throwIfAborted();
-    context.log.condition(
-      `readwise:reader-retry:${key}`,
-      error instanceof Error
-        ? error.message
-        : "Reader lookup remains pending for retry",
-    );
+    context.log.condition(`readwise:reader-retry:${key}`, untilNextRun(error));
   };
   const identities = await ReaderIdentities.load(
     config.account,
@@ -419,7 +419,11 @@ export async function sync(
       }
       combined.set(parent.id, parent);
     }
-    const entries: { type: string; entry: Entry; id: string }[] = [];
+    const settled = ({ id }: ReaderDocument): void => {
+      pending.delete(id);
+      for (const note of notes.get(id) ?? []) pending.delete(note.id);
+    };
+    const entries: { type: string; entry: Entry }[] = [];
     const jobs: ContentJob[] = [];
     const sorted = [...combined.values()].sort(
       (a, b) =>
@@ -429,12 +433,12 @@ export async function sync(
       context.signal.throwIfAborted();
       try {
         if (!(await inScope(document))) {
-          pending.delete(document.id);
+          settled(document);
           continue;
         }
         const resolved = await identities.resolve(document);
         if (resolved.purged) {
-          pending.delete(document.id);
+          settled(document);
           continue;
         }
         const parent =
@@ -495,6 +499,7 @@ export async function sync(
               mapped.entry.connections = { "excerpt-of": [], references: [] };
               mapped.conditions.push("purged-parent");
             } else if (!combined.has(parent.id)) {
+              combined.set(parent.id, parent);
               const parentMapped = mapReaderSource(
                 config.account,
                 parent,
@@ -503,7 +508,6 @@ export async function sync(
               entries.push({
                 type: parentIdentity.type,
                 entry: parentMapped.entry,
-                id: parent.id,
               });
               jobs.push({
                 id: parent.id,
@@ -583,11 +587,8 @@ export async function sync(
         entries.push({
           type: resolved.type,
           entry: mapped.entry,
-          id: document.id,
         });
-        pending.delete(document.id);
-        for (const note of notes.get(document.id) ?? [])
-          pending.delete(note.id);
+        settled(document);
       } catch (error) {
         if (
           error instanceof ReadwiseThrottleError ||
@@ -599,9 +600,7 @@ export async function sync(
         for (const note of notes.get(document.id) ?? []) pending.add(note.id);
         context.log.condition(
           `readwise:reader-import:${document.id}`,
-          error instanceof Error
-            ? error.message
-            : "Reader metadata could not be imported",
+          untilNextRun(error),
         );
       }
     }
@@ -621,13 +620,21 @@ export async function sync(
       }
       if (pictures) await admitPictures(pictureScope.state, jobs, context.log);
     }
-    for (const { type, entry } of entries) {
-      await scope.upsert(type, [entry]);
-      // Reader's archive is Marfa's archived state. Highlights and pictures
-      // keep their own state, and the missing-document guard never sees it.
-      if (type === sourceType.id && readerArchived(entry.properties))
-        await scope.archive(type, [String(entry.properties["canonical_key"])]);
-    }
+    const entriesOf = (type: string) =>
+      entries.filter((one) => one.type === type).map(({ entry }) => entry);
+    const sources = entriesOf(sourceType.id);
+    await upsertPage(scope, sourceType.id, sources);
+    // Reader's archive is Marfa's archived state. Highlights and pictures
+    // keep their own state, and the missing-document guard never sees it.
+    const archived = sources.filter(({ properties }) =>
+      readerArchived(properties),
+    );
+    if (archived.length > 0)
+      await scope.archive(
+        sourceType.id,
+        archived.map(({ properties }) => String(properties["canonical_key"])),
+      );
+    await upsertPage(scope, highlightType.id, entriesOf(highlightType.id));
     if (!hinted) saved.pending = [...pending];
     return true;
   };
@@ -929,5 +936,11 @@ export async function sync(
     await checkpoint(scope, { ...acknowledged, retryUntil: error.until });
     context.log.unreached({ prefixes: ["readwise:"] });
     context.log.condition("readwise:reader-rate-limit", error.message);
+  } finally {
+    if (!hinted && saved.pending.length > 0)
+      context.log.condition(
+        "readwise:reader-waiting",
+        waitingText("Reader document", saved.pending),
+      );
   }
 }

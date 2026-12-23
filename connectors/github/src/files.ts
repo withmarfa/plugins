@@ -228,6 +228,8 @@ async function existing(
     ),
   };
 }
+const kindOf = (mime: string): (typeof fileTypes)[number] =>
+  mime.startsWith("image/") ? fileTypes[1] : fileTypes[0];
 const unkept = {
   reason: "The signed asset could not be kept; retry waits for fresh HTML",
   pending: true,
@@ -270,9 +272,7 @@ async function keep(
   let opened: Awaited<ReturnType<typeof openAsset>> | undefined;
   try {
     opened = await openAsset(asset.url, context.signal, options);
-    const kind = opened.mime_type.startsWith("image/")
-      ? fileTypes[1]
-      : fileTypes[0];
+    const kind = kindOf(opened.mime_type);
     if (prior.row && prior.row.type !== kind)
       throw new Error("GitHub asset media type changed");
     const entry = fileEntry(
@@ -283,8 +283,22 @@ async function keep(
       },
       parents,
     );
-    const content = opened;
-    entry.file = { key: asset.id, load: () => Promise.resolve(content) };
+    let content = opened;
+    let read = false;
+    entry.file = {
+      key: asset.id,
+      load: async (signal) => {
+        if (read || content.expired()) {
+          if (!content.bytes.locked) await content.bytes.cancel();
+          content = await openAsset(asset.url, signal, options);
+          opened = content;
+          if (kindOf(content.mime_type) !== kind)
+            throw new Error("GitHub asset media type changed");
+        }
+        read = true;
+        return content;
+      },
+    };
     await context.upsert(kind, [entry]);
     const after = await existing(context, asset.id);
     if (
