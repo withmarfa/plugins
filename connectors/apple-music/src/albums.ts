@@ -6,7 +6,7 @@ import {
   type Bridge,
   type BridgeFile,
 } from "@withmarfa/apple-bridge";
-import type { Entry, Item, RunContext } from "@withmarfa/connector";
+import { takeTurns, type Entry, type Item, type RunContext } from "@withmarfa/connector";
 import { maxPictureBytes } from "@withmarfa/connector/pictures";
 import {
   forgetRefusals,
@@ -14,7 +14,6 @@ import {
   rowThumbnail,
   thumbnailKey,
   thumbnailRefused,
-  thumbnailTurns,
   type ThumbnailFromAddress,
   type ThumbnailRefusals,
 } from "@withmarfa/connector/thumbnails";
@@ -198,7 +197,7 @@ export async function makeThumbnails(
   const refusals = refusalsIn(context.state.get(refusalsKey));
   let cursor = context.state.get(cursorKey);
   let tried = 0;
-  for (const id of thumbnailTurns(wanting, cursor)) {
+  for (const id of takeTurns(wanting, cursor)) {
     const artwork = byId.get(id)?.artwork;
     if (artwork === null || artwork === undefined) continue;
     const address = artworkAddress(artwork);

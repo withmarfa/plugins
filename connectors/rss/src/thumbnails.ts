@@ -1,4 +1,4 @@
-import type { RunContext, SettingsDeclaration } from "@withmarfa/connector";
+import { takeTurns, type RunContext, type SettingsDeclaration } from "@withmarfa/connector";
 import type { PrivateHosts } from "@withmarfa/connector/network";
 import {
   forgetRefusals,
@@ -6,7 +6,6 @@ import {
   rowThumbnail,
   thumbnailFromAddress,
   thumbnailRefused,
-  thumbnailTurns,
   type ThumbnailRefusals,
 } from "@withmarfa/connector/thumbnails";
 import { privateHostsFor, type Kept } from "./pictures.js";
@@ -46,7 +45,7 @@ export async function makeThumbnails(
   const seen = new Set<string>();
   let attempted = 0;
   // Each run starts after the entry the last one ended on, so entries behind many refused still have their turn.
-  for (const id of thumbnailTurns(options.rows.keys(), options.cursor)) {
+  for (const id of takeTurns(options.rows.keys(), options.cursor)) {
     const held = options.rows.get(id);
     const image = held?.image;
     if (held === undefined || image === undefined) continue;

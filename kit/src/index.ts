@@ -87,4 +87,5 @@ export {
   type TableRowRead,
   type TableValues,
 } from "./tables.js";
+export { takeTurns } from "./turns.js";
 export { verifyHmac, type HmacCheck } from "./verify.js";
