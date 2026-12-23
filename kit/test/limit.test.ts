@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { defineConnector, type RunContext } from "../src/define.js";
+import {
+  defineConnector,
+  type Connector,
+  type RunContext,
+} from "../src/define.js";
 import { Gate, type Passage } from "../src/gate.js";
 import { Logger } from "../src/log.js";
 import { limited, marfaFetch, MarfaUnreachable } from "../src/marfa.js";
@@ -533,7 +537,8 @@ describe("a run that meets the limit", () => {
     harness.server.runs.map(({ outcome }) => outcome);
   // Runs the connector on a clock that jumps, and stops it after `forMs`.
   const running = (
-    run: (clock: JumpingClock) => Promise<number>,
+    connector: Connector<typeof testSettings>,
+    interval: string,
     forMs: number,
     events: readonly (readonly [ms: number, act: () => void])[] = [],
   ): Promise<number> => {
@@ -542,12 +547,10 @@ describe("a run that meets the limit", () => {
       harness.stop();
     });
     for (const [ms, act] of events) clock.after(ms, act);
-    return clock.through(run(clock));
+    return clock.through(
+      start(connector, { ...harness.runtime(["--every", interval]), clock }),
+    );
   };
-  const everyOn =
-    (connector: ReturnType<typeof testConnector>, interval: string) =>
-    (clock: JumpingClock): Promise<number> =>
-      start(connector, { ...harness.runtime(["--every", interval]), clock });
 
   it.each([
     [true, 2],
@@ -560,11 +563,18 @@ describe("a run that meets the limit", () => {
         from: ({ method, path }) => method === "POST" && path.endsWith("/runs"),
         ms: 900 * second,
       };
-      const code = await running(
-        everyOn(testConnector(held), "4h"),
-        20 * minute,
-        [...(asked ? [[minute, () => harness.wake()] as const] : [])],
-      );
+      const code = await running(testConnector(held), "4h", 20 * minute, [
+        ...(asked
+          ? [
+              [
+                minute,
+                () => {
+                  harness.wake();
+                },
+              ] as const,
+            ]
+          : []),
+      ]);
       expect(code).toBe(0);
       expect(held.runs).toBe(runs);
       expect(outcomes()).toEqual(Array(runs).fill("succeeded"));
@@ -579,7 +589,7 @@ describe("a run that meets the limit", () => {
       ]);
       const connector =
         cause === "a delivery" ? inboundConnector(held) : twoWayConnector(held);
-      const code = await running(everyOn(connector, "4h"), 10 * minute, [
+      const code = await running(connector, "4h", 10 * minute, [
         [
           15 * second,
           () => {
@@ -613,21 +623,17 @@ describe("a run that meets the limit", () => {
   it("asks again at least every five minutes, however long a wait Marfa named, and runs once the owner raised the limit", async () => {
     harness.server.shut = { from: lookup, ms: 30 * 24 * hour };
     let asked = 0;
-    const code = await running(
-      everyOn(testConnector(vendor([one])), "4h"),
-      hour,
+    const code = await running(testConnector(vendor([one])), "4h", hour, [
       [
-        [
-          17 * minute,
-          () => {
-            asked = harness.server.requests.filter(({ path }) =>
-              path.endsWith("/heartbeat"),
-            ).length;
-            harness.server.shut = undefined;
-          },
-        ],
+        17 * minute,
+        () => {
+          asked = harness.server.requests.filter(({ path }) =>
+            path.endsWith("/heartbeat"),
+          ).length;
+          harness.server.shut = undefined;
+        },
       ],
-    );
+    ]);
     expect(code).toBe(0);
     expect(asked).toBeGreaterThanOrEqual(3);
     expect(outcomes()).toEqual(["failed", "succeeded"]);
@@ -636,19 +642,15 @@ describe("a run that meets the limit", () => {
 
   it("asks again at least every five minutes before it has registered", async () => {
     harness.server.shut = { from: () => true, ms: 30 * 24 * hour };
-    const code = await running(
-      everyOn(testConnector(vendor([one])), "4h"),
-      hour,
+    const code = await running(testConnector(vendor([one])), "4h", hour, [
       [
-        [
-          17 * minute,
-          () => {
-            expect(harness.server.requests.length).toBeGreaterThanOrEqual(3);
-            harness.server.shut = undefined;
-          },
-        ],
+        17 * minute,
+        () => {
+          expect(harness.server.requests.length).toBeGreaterThanOrEqual(3);
+          harness.server.shut = undefined;
+        },
       ],
-    );
+    ]);
     expect(code).toBe(0);
     expect(outcomes()).toEqual(["succeeded"]);
   });
@@ -663,13 +665,7 @@ describe("a run that meets the limit", () => {
     const connector = caught((context) =>
       context.inspect(testType.id, { source_ids: ["a:9"] }),
     );
-    expect(
-      await running(
-        (clock) =>
-          start(connector, { ...harness.runtime(["--every", "15m"]), clock }),
-        3 * hour,
-      ),
-    ).toBe(0);
+    expect(await running(connector, "15m", 3 * hour)).toBe(0);
     expect(outcomes()).toEqual(["failed", "failed", "failed", "failed"]);
   });
 
@@ -683,7 +679,7 @@ describe("a run that meets the limit", () => {
       for (const row of rows) await context.upsert(testType.id, [row]);
     };
     harness.server.limit = { requests: 40, windowMs: 4 * minute };
-    expect(await running(everyOn(testConnector(held), "4h"), hour)).toBe(0);
+    expect(await running(testConnector(held), "4h", hour)).toBe(0);
     expect(harness.server.rows).toHaveLength(40);
     expect(outcomes().at(-1)).toBe("succeeded");
     expect(outcomes().filter((one) => one === "failed").length).toBeGreaterThan(
