@@ -13,7 +13,6 @@ import { wireOf } from "./shipped.js";
 import { statusVendorKey } from "./status.js";
 import { cleaned, instant } from "./values.js";
 
-// A row Marfa refused for its values, kept until it lands or is let go.
 export interface WaitingRow {
   type: string;
   sourceId: string;
@@ -203,7 +202,6 @@ export function readJournal(value: unknown): WaitingRow[] {
   return structuredClone(value as WaitingRow[]);
 }
 
-// The connections, by ID, whose target takes the row that names it along.
 export interface Parts {
   readonly archived: ReadonlySet<string>;
   readonly binned: ReadonlySet<string>;
@@ -226,15 +224,14 @@ export function partsOf(connections: readonly ConnectionDefinition[]): Parts {
   };
 }
 
-export type Ending =
+type Ending =
   // Marfa took the entry, or the service said it after what waits.
   | { type: string; entry: Entry; link: string | undefined }
   // Deleted at the service, or put in the bin or purged by a person.
   | { type: string; keys: ReadonlySet<string>; parts: ReadonlySet<string> }
   | { off: (type: string) => boolean };
 
-// What a change told the service: the change itself, with the service's answer.
-export interface Told {
+interface Told {
   readonly change: Change;
   readonly answer: Entry | undefined;
   readonly linkOf: (
@@ -243,7 +240,6 @@ export interface Told {
   ) => string | undefined;
 }
 
-// Whether every host the row goes with is one of these.
 export function hangsFrom(
   { entry }: WaitingRow,
   parts: ReadonlySet<string>,
@@ -393,7 +389,6 @@ export function shownWaiting(
   };
 }
 
-// The row without the hosts that went, or nothing where none is left.
 function apart(
   row: WaitingRow,
   { type, keys, parts }: Extract<Ending, { keys: unknown }>,

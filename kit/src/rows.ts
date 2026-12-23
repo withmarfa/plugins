@@ -485,7 +485,6 @@ export interface Hooks {
   inboundRefused?(): void;
   // Sets the entry aside, as the vendor gave it, unless there is no room.
   setAside?(type: string, given: Entry, error: Refusal): boolean;
-  // The entry is dealt with, so an earlier one of its row waits no more.
   dealtWith?(type: string, entry: Entry): void;
   omitted?(): void;
   condition(key: string, message: string): void;
@@ -631,7 +630,6 @@ export class Rows {
     return { found, purged };
   }
 
-  // Asks Marfa again about keys it held nothing under.
   askAgain(keys: Iterable<string>): void {
     const prefix = this.kind.link === undefined ? "key" : "link";
     for (const key of keys) this.asked.delete(`${prefix}:${key}`);
