@@ -5161,7 +5161,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const more = cameBack.length - givenUpNamed;
     raised.set(
       "purges-let-go:returned",
-      `${String(cameBack.length)} ${one ? "purge is" : "purges are"} not sent, since ${one ? "its item" : "their items"} came back after it, changed at the vendor or restored from a backup: ${cameBack.slice(0, givenUpNamed).join(", ")}${more > 0 ? ` and ${String(more)} more` : ""}; to delete ${one ? "it" : "them"} at the vendor too, purge ${one ? "it" : "them"} again`,
+      `${String(cameBack.length)} ${one ? "purge is" : "purges are"} not sent, since ${one ? "its item" : "their items"} came back in Marfa after the purge, changed at the vendor or restored from a backup: ${cameBack.slice(0, givenUpNamed).join(", ")}${more > 0 ? ` and ${String(more)} more` : ""}; to delete ${one ? "it" : "them"} at the vendor too, purge ${one ? "it" : "them"} again`,
     );
   };
   // A restore from a backup gives the item its ID again.
@@ -5178,24 +5178,23 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   // Goes once the vendor is read and before this run deletes anything there.
   const checkPurges = async (): Promise<void> => {
-    const due = [...purged.values()].filter((purge) => {
-      const spec = specs.get(purge.type);
-      return (
-        purge.checked !== true &&
-        spec !== undefined &&
-        forRow(spec, purge).twoWay
-      );
-    });
-    let settled = false;
-    for (const type of new Set(due.map((purge) => purge.type))) {
+    const byType = new Map<string, { purge: Purge; link: string }[]>();
+    for (const purge of purged.values()) {
+      const { type, checked } = purge;
+      const spec = specs.get(type);
+      if (checked === true || spec === undefined || !forRow(spec, purge).twoWay)
+        continue;
+      const link = lane(type).rows.linkOf(purge.properties);
+      if (link === undefined) continue;
+      const due = byType.get(type);
+      if (due === undefined) byType.set(type, [{ purge, link }]);
+      else due.push({ purge, link });
+    }
+    let changed = false;
+    for (const [type, due] of byType) {
       const { spec, rows } = lane(type);
-      const linked = due.flatMap((purge) => {
-        const link =
-          purge.type === type ? rows.linkOf(purge.properties) : undefined;
-        return link === undefined ? [] : [{ purge, link }];
-      });
       const { data } = await setup.marfa.lookup(type, {
-        links: linked.map(({ link }) => link),
+        links: due.map(({ link }) => link),
         fresh: "all",
       });
       const back = new Map<string | undefined, string>(
@@ -5208,23 +5207,24 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (row.state !== "trashed" && !ownersItem(spec, row))
           back.set(rows.linkOf(row.properties), row.id);
       const unread = unreadRows.get(type);
-      for (const { purge, link } of linked) {
-        const by = back.get(link);
-        if (by !== undefined) {
-          letGoOf(purge.id, by);
-          outbound.delete(purge.id);
-          refusedOutbound.delete(purge.id);
+      for (const { purge, link } of due) {
+        const { id } = purge;
+        const row = back.get(link);
+        if (row !== undefined) {
+          letGoOf(id, row);
+          outbound.delete(id);
+          refusedOutbound.delete(id);
         } else if (
           hints === undefined &&
           unread !== "all" &&
           unread?.has(link) !== true
         )
-          purged.set(purge.id, { ...purge, checked: true });
+          purged.set(id, { ...purge, checked: true });
         else continue;
-        settled = true;
+        changed = true;
       }
     }
-    if (settled) await saveOutbound();
+    if (changed) await saveOutbound();
   };
   // Notes the purge of a row that another row's trash took.
   const notePurgedWith = (
@@ -7012,16 +7012,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     string,
     { kind: Spec; item: Item; answered: Entry }
   >();
-  // A row purged while the vendor answered: the write is no change of the
-  // vendor's to bring it back for.
-  const settlePurged = async (error: unknown): Promise<void> => {
-    if (!(error instanceof AgreementBlocked)) return;
-    for (const id of error.ids) {
-      const sent = answers.get(id);
-      if (error.reason === "agreement-skipped" && sent !== undefined)
-        await settlePurge(sent.kind, sent.item, sent.answered);
-    }
-  };
   const carry = async (
     item: Item,
     agreement: Agreement,
@@ -9208,8 +9198,15 @@ export async function runOnce<E extends SettingsDeclaration>(
     logger.warn(
       `what the two sides agreed on could not be kept: ${describe(error)}`,
     );
+    // A skipped agreement is of a row purged while the vendor answered, whose
+    // change there is the connector's own.
     try {
-      await settlePurged(error);
+      if (error instanceof AgreementBlocked)
+        for (const id of error.ids) {
+          const sent = answers.get(id);
+          if (sent !== undefined)
+            await settlePurge(sent.kind, sent.item, sent.answered);
+        }
     } catch (unsettled) {
       logger.warn(
         `what was sent for a row purged meanwhile could not be settled: ${describe(unsettled)}`,

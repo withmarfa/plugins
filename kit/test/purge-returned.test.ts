@@ -18,10 +18,15 @@ const day = 24 * 3_600_000;
 const early = "2001-01-01T00:00:00.000Z";
 const late = "2030-01-01T00:00:00.000Z";
 
-const entry = (name: string, changed_at = early): Entry => ({
+const entry = (
+  name: string,
+  changed_at = early,
+  more: Record<string, unknown> = {},
+): Entry => ({
   source_id: name,
   changed_at,
   properties: {
+    ...more,
     title: changed_at === early ? name : `${name}, edited`,
     vendor_id: `v-${name}`,
   },
@@ -57,12 +62,10 @@ async function until(holds: () => boolean): Promise<void> {
 }
 
 const linkLookups = (): string[][] =>
-  harness.server
-    .requestsTo("POST", "/items/lookup")
-    .flatMap(({ body }) => {
-      const { links } = body as { links?: string[] };
-      return links === undefined ? [] : [links];
-    });
+  harness.server.requestsTo("POST", "/items/lookup").flatMap(({ body }) => {
+    const { links } = body as { links?: string[] };
+    return links === undefined ? [] : [links];
+  });
 
 describe("a purge whose item was changed at the vendor before a run could send it", () => {
   it("is let go, and says which row the item is now", async () => {
@@ -168,10 +171,13 @@ const settings = [
 ] as const satisfies SettingsDeclaration;
 
 function collection(members: number) {
+  const note = "n".repeat(3_000);
   const held = new Map(
-    ["root", ...names(members)].map((name) => [name, entry(name)]),
+    ["root", ...names(members)].map((name) => [
+      name,
+      entry(name, early, { note }),
+    ]),
   );
-  for (const one of held.values()) one.properties["note"] = "n".repeat(3_000);
   const deleted: string[] = [];
   const use = { hold: false, stopAfter: Infinity };
   const connector = defineConnector({
@@ -392,20 +398,23 @@ describe("an item restored from a backup while its purge waits", () => {
   };
 
   describe.each([false, true])("(journaled: %s)", (journaled) => {
-    it.each([false, true])("is not deleted (in the bin: %s)", async (binned) => {
-      const { held, id, restore } = await waiting(journaled, binned);
-      restore();
-      expect(await run(held)).toEqual([]);
-      expect(harness.server.byId(id).state).toBe(
-        binned ? "trashed" : "active",
-      );
-      expect(harness.problems()[letGo]).toContain(id);
-      expect(harness.kept()["purges"]).toBeUndefined();
-      expect(harness.kept()["outbound"]).toBeUndefined();
-      // Only a journaled delete may have landed.
-      expect(held.remakes).toHaveLength(journaled && !binned ? 1 : 0);
-      expect(await run(held)).toEqual([]);
-    });
+    it.each([false, true])(
+      "is not deleted (in the bin: %s)",
+      async (binned) => {
+        const { held, id, restore } = await waiting(journaled, binned);
+        restore();
+        expect(await run(held)).toEqual([]);
+        expect(harness.server.byId(id).state).toBe(
+          binned ? "trashed" : "active",
+        );
+        expect(harness.problems()[letGo]).toContain(id);
+        expect(harness.kept()["purges"]).toBeUndefined();
+        expect(harness.kept()["outbound"]).toBeUndefined();
+        // Only a journaled delete may have landed.
+        expect(held.remakes).toHaveLength(journaled && !binned ? 1 : 0);
+        expect(await run(held)).toEqual([]);
+      },
+    );
 
     it("is deleted where nothing was restored", async () => {
       const { held } = await waiting(journaled);
@@ -427,18 +436,20 @@ describe("an item restored from a backup while its purge waits", () => {
 });
 
 describe("the look for what came back", () => {
-  const purged = async (count: number): Promise<Vendor> => {
+  const purged = async (
+    count: number,
+  ): Promise<{ held: Vendor; last: string }> => {
     const held = vendor(names(count).map((name) => entry(name)));
     await run(held);
-    for (const name of names(count)) binAndPurge(name);
+    const ids = names(count).map(binAndPurge);
     held.entries = [];
     harness.server.requests.length = 0;
-    return held;
+    return { held, last: ids.at(-1) ?? "" };
   };
 
   it("asks in batches, and never again for a purge it checked", async () => {
-    const held = await purged(600);
-    held.refused = new Map([[harness.server.log.at(-1)?.item?.id ?? "", "no"]]);
+    const { held, last } = await purged(600);
+    held.refused = new Map([[last, "no"]]);
     expect(await run(held)).toHaveLength(600);
     expect(linkLookups().map(({ length }) => length)).toEqual([500, 100]);
     harness.server.requests.length = 0;
@@ -451,7 +462,7 @@ describe("the look for what came back", () => {
     ["fails", 1],
     ["answers in part", 501],
   ])("sends nothing where it %s", async (_, count) => {
-    const held = await purged(count);
+    const { held } = await purged(count);
     harness.server.refuseWhere(
       "POST /items/lookup",
       ({ body }) => (body as { links?: unknown[] }).links?.length === 1,

@@ -1135,8 +1135,9 @@ export interface Connector<
    *   own change to the field then keeps the edit as a conflicted copy where
    *   the kind declares one, and otherwise the edit is offered again.
    *
-   * Any other throw fails the run and the change waits. For a purge, the
-   * answer's `changed_at` keeps it remembered past the vendor's own change.
+   * Any other throw fails the run and the change waits. For a purge, and a
+   * change whose row was purged before the vendor answered, the answer's
+   * `changed_at` keeps the purge remembered past the vendor's own change.
    */
   onChange?(
     change: Change,
