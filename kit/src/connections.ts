@@ -1211,6 +1211,13 @@ export class Connections {
       return false;
     }
     const named = [...removing, ...drawing].join(", ");
+    // By edge, since a person may have drawn another to the same row since.
+    const undone = new Map(
+      removing.flatMap((target) => {
+        const edge = current.get(target);
+        return edge === undefined ? [] : [[edge.id, target] as const];
+      }),
+    );
     try {
       if (moved !== undefined && drawn !== undefined) {
         if ((await this.freshOwned(item.id)) === undefined) return false;
@@ -1226,7 +1233,7 @@ export class Connections {
         item,
         wire.edge,
         kind.id,
-        removing,
+        undone,
         drawing,
       );
       if (whole !== "unreadable") return whole;
@@ -1240,7 +1247,7 @@ export class Connections {
       this.refused(item, kind.id, named, `${error.code}, ${error.detail}`);
       return false;
     }
-    return await this.edgeByEdge(item, kind.id, removing, drawing);
+    return await this.edgeByEdge(item, kind.id, undone, drawing);
   }
 
   // A stop between leaves the row holding both, which the next run reads as the
@@ -1248,25 +1255,13 @@ export class Connections {
   private async edgeByEdge(
     item: Item,
     type: string,
-    removing: readonly string[],
+    removing: ReadonlyMap<string, string>,
     drawing: readonly string[],
   ): Promise<boolean> {
     if (!(await this.drawBack(item, type, drawing))) return false;
-    const edges = (await this.edgesOf([item.id])).get(item.id)?.edges ?? [];
     let done = true;
-    for (const target of removing) {
-      const edge = edges.find(
-        (one) =>
-          one.edge_type === type &&
-          one.from_id === item.id &&
-          one.to_id === target,
-      );
-      if (
-        edge !== undefined &&
-        !(await this.disconnect(edge.id, item, type, target))
-      )
-        done = false;
-    }
+    for (const [edge, target] of removing)
+      if (!(await this.disconnect(edge, item, type, target))) done = false;
     return done;
   }
 
@@ -1283,17 +1278,14 @@ export class Connections {
     return refused.length === 0;
   }
 
-  // Sets the row's edges of the type whole from those read just before the
-  // write, less the removed, with the drawn; each other edge of the type stays,
-  // such as one a person drew meanwhile. The write names the version read and
-  // is made once more where a field changed in between. Marfa refuses it where
-  // the key cannot read a target, such as the owner's own row, so it is not
-  // sent then and the answer is `unreadable`.
+  // The item's version doesn't cover its edges. Marfa checks the outbound
+  // edge IDs and versions separately (`edges/inline-read-stale`).
+  // A target the key can't read rules out a whole list, even for a kept edge.
   private async setWhole(
     item: Item,
     edgeType: string,
     type: string,
-    removing: readonly string[],
+    removing: ReadonlyMap<string, string>,
     drawing: readonly string[],
   ): Promise<boolean | "unreadable"> {
     for (let attempt = 0; ; attempt += 1) {
@@ -1305,11 +1297,11 @@ export class Connections {
           : found.item;
       if (fresh === undefined || fresh.state === "trashed") return false;
       const edges = (await this.edgesOf([item.id])).get(item.id)?.edges ?? [];
+      const read = edges.filter(
+        (edge) => edge.edge_type === type && edge.from_id === item.id,
+      );
       const targets = new Set(
-        edges
-          .filter((edge) => edge.edge_type === type && edge.from_id === item.id)
-          .map((edge) => edge.to_id)
-          .filter((target) => !removing.includes(target)),
+        read.filter(({ id }) => !removing.has(id)).map((edge) => edge.to_id),
       );
       for (const target of drawing) targets.add(target);
       for (const target of targets) {
@@ -1318,7 +1310,7 @@ export class Connections {
         if ((await this.marfa.item(target)) === undefined) return "unreadable";
       }
       try {
-        await this.marfa.setEdges(item.id, fresh.version, edgeType, [
+        await this.marfa.setEdges(item.id, fresh.version, edgeType, read, [
           ...targets,
         ]);
         return true;
