@@ -308,7 +308,7 @@ describe("setup", () => {
       {
         github_app_id: "424242",
         github_private_key: github.appPem,
-        github_public_url: "https://user:word@marfa.example/prefix",
+        github_public_url: "https://user:word@marfa.example.com/prefix",
       },
       (line) => {
         const opened = / open (\S+) in a browser/.exec(line)?.[1];
@@ -322,11 +322,11 @@ describe("setup", () => {
     );
     await visited;
     expect(finished.code).toBe(0);
-    expect(html).toMatch(confirms("https://marfa.example"));
+    expect(html).toMatch(confirms("https://marfa.example.com"));
     expect(html).not.toContain("prefix");
     expect(before).toBeUndefined();
     expect(finished.output).toContain(
-      "GitHub is to deliver to https://marfa.example,",
+      "GitHub is to deliver to https://marfa.example.com,",
     );
     expect(finished.output).not.toMatch(/prefix|user:word/);
     const secret =
@@ -335,7 +335,7 @@ describe("setup", () => {
       )?.[1];
     expect(secret).toMatch(/^[0-9a-f]{64}$/);
     expect(String(github.hook?.["url"])).toMatch(
-      /^https:\/\/user:word@marfa\.example\/prefix\/inbound\/in_/,
+      /^https:\/\/user:word@marfa\.example\.com\/prefix\/inbound\/in_/,
     );
     expect(github.hook?.["content_type"]).toBe("json");
     expect(github.hook?.["secret"]).toBe(secret);
