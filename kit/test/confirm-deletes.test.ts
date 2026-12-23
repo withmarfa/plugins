@@ -865,8 +865,8 @@ it("makes a restored row again where its unanswered delete landed and preflight 
   expect(await f.once(value()), output()).toBe(0);
   expect(f.calls()).toEqual(["delete list work"]);
   harness.server.restore(row("work").id);
-  for (let run = 0; run < 2; run += 1) expect(await f.once(), output()).toBe(0);
-  expect(f.calls()).toEqual(["delete list work", "remake list work"]);
+  expect(await f.once(), output()).toBe(0);
+  expect(f.calls()).toEqual(["remake list work"]);
   expect(row("work").properties["vendor_id"]).toBe("again-work");
   expect([...f.lists.keys()]).toEqual(["home", "again-work"]);
 });

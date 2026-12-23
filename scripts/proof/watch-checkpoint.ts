@@ -13,6 +13,7 @@ import { check } from "./check.js";
 import { Proxy } from "./checkpoint.js";
 import {
   ConnectorUnderProof,
+  item,
   registration,
   rowsOf,
   trash,
@@ -58,7 +59,8 @@ interface Event {
 class Control {
   entries: Entry[] = [one()];
   checkpoint = true;
-  mode: "accept" | "refused" | "unreachable" = "accept";
+  archived: string[] = [];
+  mode: "accept" | "refused" | "declined" | "unreachable" = "accept";
   pushes: Push[] = [];
   answerProperties: Record<string, unknown> = {};
   events: Event[] = [];
@@ -78,7 +80,11 @@ class Control {
     res.setHeader("X-Content-Type-Options", "nosniff");
     if (req.url === "/entries")
       res.end(
-        JSON.stringify({ entries: this.entries, checkpoint: this.checkpoint }),
+        JSON.stringify({
+          entries: this.entries,
+          archived: this.archived,
+          checkpoint: this.checkpoint,
+        }),
       );
     else if (req.url === "/observe") {
       const event = JSON.parse(text) as Event;
@@ -88,8 +94,12 @@ class Control {
     } else if (req.url === "/push") {
       const pushed = JSON.parse(text) as Push;
       this.pushes.push(pushed);
-      res.statusCode =
-        this.mode === "refused" ? 400 : this.mode === "unreachable" ? 503 : 200;
+      res.statusCode = {
+        accept: 200,
+        refused: 400,
+        declined: 409,
+        unreachable: 503,
+      }[this.mode];
       const found = this.entries.find(
         (value) =>
           value.properties["vendor_id"] === pushed.item.properties["vendor_id"],
@@ -697,6 +707,148 @@ export async function proveWatchCheckpoint(
         assert.deepEqual((await test.state())["state"], { page: 2 });
         assert.equal((await test.rows()).size, 501);
         return "true 500+1 watch prerequisite batches; every first500 exact ID/record/waiting value inspected after server ACK; second503 blocks reader/cursor; fresh rescan commits page2";
+      } finally {
+        await test.stop();
+      }
+    },
+  );
+
+  await check(
+    "own writes: an archive whose agreement was never saved is known by the key Marfa names, and a person's archive is still sent",
+    async () => {
+      const test = await Fixture.create(url, "proof-watch-archive");
+      try {
+        test.control.checkpoint = false;
+        const entries = ["one", "two"].map((id) =>
+          one(id, `${test.source}:${id}`),
+        );
+        test.control.entries = entries;
+        await test.succeeds();
+        const { id } = required((await test.rows()).get("one"));
+        test.control.entries = entries.slice(1);
+        test.control.archived = [`${test.source}:one`];
+        let archived = false;
+        test.proxy.before = (request) => {
+          archived ||= request.path.startsWith(`/items/${id}/transition`);
+          return archived && agreements(request) ? 503 : undefined;
+        };
+        assert.equal((await test.run()).code, 1);
+        assert.equal((await item(admin, id)).state, "archived");
+        assert.equal(
+          required((await test.held([id]))[0]).record["state"],
+          "active",
+        );
+        test.proxy.before = () => undefined;
+        test.reset();
+        await test.succeeds();
+        assert.equal(test.control.pushes.length, 0);
+        const { record } = required((await test.held([id]))[0]);
+        assert.equal(record["state"], "archived");
+        assert.equal(record["stateBy"], "vendor");
+
+        test.control.entries = entries;
+        test.control.archived = [];
+        await test.succeeds();
+        assert.equal((await item(admin, id)).state, "active");
+        assert.equal(test.control.pushes.length, 0);
+        const put = await admin.POST("/items/{id}/transition", {
+          params: { path: { id } },
+          body: { state: "archived" },
+        });
+        assert.ok(put.data, JSON.stringify(put.error));
+        await test.succeeds();
+        assert.deepEqual(
+          test.control.pushes.map((push) => [push.kind, push.item.id]),
+          [["archived", id]],
+        );
+        return "the agreements refused after the real transition; the next run agrees the archive as the vendor's and pushes nothing, the vendor's next entry brings the row back, and the owner's own archive is pushed";
+      } finally {
+        await test.stop();
+      }
+    },
+  );
+
+  await check(
+    "own writes: a declined change to connections is put back over none that a person drew since they were read",
+    async () => {
+      const test = await Fixture.create(url, "proof-watch-edges");
+      try {
+        test.control.checkpoint = false;
+        const related = `proof.${test.source}.related`;
+        const names = ["one", "two", "three", "four"];
+        const [first, ...others] = names.map((id) =>
+          one(id, `${test.source}:${id}`),
+        );
+        test.control.entries = [
+          {
+            ...required(first),
+            connections: {
+              [related]: [
+                {
+                  type: `proof.${test.source}.item`,
+                  id: `${test.source}:two`,
+                },
+              ],
+            },
+          },
+          ...others,
+        ];
+        await test.succeeds();
+        await test.succeeds();
+        const rows = await test.rows();
+        const [from, two, three, four] = names.map(
+          (name) => required(rows.get(name)).id,
+        ) as [string, string, string, string];
+        const edges = async () =>
+          required(
+            (
+              await admin.GET("/items/{id}/edges", {
+                params: { path: { id: from }, query: { edge_type: related } },
+              })
+            ).data,
+          ).data;
+        const draw = async (to: string) => {
+          const drawn = await admin.POST("/edges", {
+            body: { from_id: from, to_id: to, edge_type: related },
+          });
+          assert.ok(drawn.data, JSON.stringify(drawn.error));
+        };
+        assert.deepEqual(
+          (await edges()).map((edge) => edge.to_id),
+          [two],
+        );
+        const removed = await admin.DELETE("/edges/{id}", {
+          params: { path: { id: required((await edges())[0]).id } },
+        });
+        assert.ok(removed.response.ok);
+        await draw(three);
+        // An entry that says nothing of its connections leaves them as they are.
+        test.control.entries = [required(first), ...others];
+        test.control.mode = "declined";
+        const answers: number[] = [];
+        test.proxy.before = async (request) => {
+          if (
+            request.method === "PATCH" &&
+            request.path === `/items/${from}` &&
+            answers.length === 0
+          )
+            await draw(four);
+          return undefined;
+        };
+        test.proxy.after = (request, response) => {
+          if (request.method === "PATCH" && request.path === `/items/${from}`)
+            answers.push(response.status);
+          return false;
+        };
+        test.reset();
+        await test.succeeds();
+        assert.equal(test.control.pushes.length, 1);
+        assert.deepEqual(answers, [409, 200]);
+        assert.deepEqual(
+          (await edges()).map((edge) => edge.to_id).sort(),
+          [two, four].sort(),
+        );
+        return "Marfa refuses the first whole list with 409 for the connection drawn after the read, and the second, read again, puts back the declined one and keeps the new one";
       } finally {
         await test.stop();
       }

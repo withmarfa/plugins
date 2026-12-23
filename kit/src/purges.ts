@@ -1,4 +1,5 @@
 import { deflateRawSync, inflateRawSync } from "node:zlib";
+import type { Item } from "./define.js";
 import type { Purge, RefusedPurge } from "./store.js";
 
 // The most the state spends on purges kept as whole rows. The rest are kept as
@@ -30,6 +31,7 @@ export interface LoggedPurges {
 // A purged row that went to the bin at `at` with its `host`.
 export interface PurgedWith {
   readonly type: string;
+  readonly item: Item;
   readonly position: number;
   readonly host: string;
   readonly at: string;

@@ -509,6 +509,7 @@ describe("a two-way kind's own purge", () => {
     delete held.twoWayRead;
     expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
     expect(harness.server.byId(id).state).toBe("trashed");
+    expect(held.changes.map((change) => change.kind)).not.toContain("trashed");
     harness.server.purge("a");
     // The witness: a person's purge of a row the kit never put in the bin.
     harness.server.trash(harness.server.row("b").id);

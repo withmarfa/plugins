@@ -1382,6 +1382,76 @@ describe("connections a declined change did not carry", () => {
     );
   });
 
+  it("are set again from a new read where the person draws one just before the write", async () => {
+    const held = connected([entry(1, [2]), entry(2), entry(3), entry(4)]);
+    await harness.twoWay(held);
+    expect(await harness.twoWay(held)).toBe(0);
+    const one = harness.server.row("a:1");
+    const edge = harness.server.edges.find(
+      (candidate) => candidate.from_id === one.id,
+    );
+    if (edge === undefined) throw new Error("no edge");
+    harness.server.removeEdge(edge.id);
+    harness.server.drawEdge(
+      one.id,
+      harness.server.row("a:3").id,
+      "test.blocks",
+    );
+    held.declined = new Set([one.id]);
+    harness.server.beforeAnswer = ({ method, path }) => {
+      if (method !== "PATCH" || path !== `/items/${one.id}`) return;
+      harness.server.beforeAnswer = undefined;
+      harness.server.drawEdge(
+        one.id,
+        harness.server.row("a:4").id,
+        "test.blocks",
+      );
+    };
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(targets(1).sort()).toEqual(["a:2", "a:4"]);
+    expect(harness.server.edgeSets).toHaveLength(2);
+  });
+
+  it.each([
+    ["in one write", false],
+    ["edge by edge", true],
+  ])(
+    "are put back %s without one the person removes and draws again to the same row before the write",
+    async (_, unreadable) => {
+      const held = connected([entry(1, [2]), entry(2), entry(3)]);
+      await harness.twoWay(held);
+      expect(await harness.twoWay(held)).toBe(0);
+      const { server } = harness;
+      const [one, three] = [server.row("a:1"), server.row("a:3")];
+      const edgeTo = (target: string) =>
+        server.edges.find(
+          (candidate) =>
+            candidate.from_id === one.id && candidate.to_id === target,
+        )?.id ?? "";
+      server.removeEdge(edgeTo(server.row("a:2").id));
+      server.drawEdge(one.id, three.id, "test.blocks");
+      if (unreadable) {
+        const own = server.insert("own", {}, "core.note");
+        server.drawEdge(one.id, own.id, "test.blocks");
+        server.unreadable.add(own.id);
+      }
+      held.declined = new Set([one.id]);
+      server.beforeAnswer = ({ method, path }) => {
+        const first = unreadable
+          ? method === "POST" && path === "/edges/bulk"
+          : method === "PATCH" && path === `/items/${one.id}`;
+        if (!first) return;
+        server.beforeAnswer = undefined;
+        server.removeEdge(edgeTo(three.id));
+        server.drawEdge(one.id, three.id, "test.blocks");
+      };
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(targets(1)).toEqual(
+        expect.arrayContaining(["a:2", "a:3"]) as string[],
+      );
+    },
+  );
+
   it("are put back edge by edge where the row holds an edge to a row the key cannot read, which stays", async () => {
     const held = connected([entry(1, [2]), entry(2), entry(3)]);
     await harness.twoWay(held);
