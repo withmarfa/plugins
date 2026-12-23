@@ -4901,12 +4901,20 @@ export async function runOnce<E extends SettingsDeclaration>(
         `${String(remapped)} ${remapped === 1 ? "purge" : "purges"} that waited ${remapped === 1 ? "is" : "are"} not sent, since ${remapped === 1 ? "its" : "their"} kind was mapped elsewhere first, so the vendor may still hold ${remapped === 1 ? "that row" : "those rows"}`,
       );
   };
+  // Whether the purge of a row last seen so is sent in its unanswered write's
+  // place. What a create or remake may have made is deleted though another
+  // row's trash took the row.
+  const settles = (record: OutboundRecord, last: Item | undefined): boolean =>
+    making(record)
+      ? last === undefined || !trashedByMarfa(last)
+      : deleting(record) && (last === undefined || !unchosenTrash(last));
   // The main read of the log does not follow a kind that is off.
   const keepPurgesWhileOff = async (): Promise<void> => {
     const types = new Set(
       [...outbound.values()].flatMap((record) => {
         const { type } = record.change.item;
-        return making(record) && specs.get(type)?.off !== undefined
+        return (making(record) || deleting(record)) &&
+          specs.get(type)?.off !== undefined
           ? [applied.plan?.kinds.get(type)?.target ?? type, type]
           : [];
       }),
@@ -4932,11 +4940,40 @@ export async function runOnce<E extends SettingsDeclaration>(
       for (const [id, { frames, purged: gone }] of logged.rows) {
         const record = outbound.get(id);
         const last = frames.at(-1)?.item;
-        if (!gone || record === undefined || !making(record)) continue;
-        if (last !== undefined && trashedByMarfa(last))
-          await finishOutbound(id);
-        else purged.set(id, purgeOn(record));
+        if (!gone || record === undefined) continue;
+        if (settles(record, last)) purged.set(id, purgeOn(record));
+        else if (making(record) || deleting(record)) await finishOutbound(id);
       }
+    }
+  };
+  // Whether another row still names a purged row's link, so the vendor's item
+  // stays.
+  const linkShared = async (
+    spec: Spec,
+    item: Item,
+    link: string,
+  ): Promise<boolean> => {
+    const { rows } = lane(spec.type);
+    if (ownersItem(spec, item)) return rows.heldElsewhere(item.id, link);
+    const owner = await rows.ownerNaming(item.id, link);
+    if (owner === undefined) return false;
+    raised.set(
+      `purge-owner-link:${item.id}`,
+      `the purge of ${item.id} is not carried, since ${owner}, one of the owner's items, also names the link ${link}; the vendor's item is kept and ${owner} syncs with it`,
+    );
+    return true;
+  };
+  // A purge kept while its kind was off could not be asked about then.
+  const dropSharedPurges = async (): Promise<void> => {
+    for (const purge of [...purged.values()]) {
+      const { id, type } = purge;
+      const spec = specs.get(type);
+      if (!deleting(outbound.get(id)) || spec?.twoWay !== true) continue;
+      const link = lane(type).rows.linkOf(purge.properties);
+      if (link === undefined || !(await linkShared(spec, purge, link)))
+        continue;
+      purged.delete(id);
+      await finishOutbound(id);
     }
   };
   // Notes the purge of a row that another row's trash took.
@@ -7583,20 +7620,16 @@ export async function runOnce<E extends SettingsDeclaration>(
           if (known.logged === undefined) purged.set(id, placed(known));
           continue;
         }
-        if (ownersItem(spec, last) && own !== undefined) {
-          if (await rows.heldElsewhere(id, own)) continue;
+        if (own !== undefined) {
+          // `dropSharedPurges` asks for a journaled trash, by its own link.
+          if (
+            !deleting(outbound.get(id)) &&
+            (await linkShared(spec, last, own))
+          )
+            continue;
           // Kept the newest, so the vendor's copy is known as the owner's
           // whatever was given up before.
-          ownerLinks.add(spec.type, own);
-        } else if (own !== undefined) {
-          const owner = await rows.ownerNaming(id, own);
-          if (owner !== undefined) {
-            raised.set(
-              `purge-owner-link:${id}`,
-              `the purge of ${id} is not carried, since ${owner}, one of the owner's items, also names the link ${own}; the vendor's item is kept and ${owner} syncs with it`,
-            );
-            continue;
-          }
+          if (ownersItem(spec, last)) ownerLinks.add(spec.type, own);
         }
         const pending = outbound.get(id);
         if ((kind.twoWay || making(pending)) && trashedByMarfa(last)) {
@@ -7605,6 +7638,16 @@ export async function runOnce<E extends SettingsDeclaration>(
           await finishOutbound(id);
           continue;
         }
+        const overtakes = pending !== undefined && settles(pending, last);
+        if (
+          unchosenTrash(last) &&
+          pending?.change.kind === "trashed" &&
+          !pending.acknowledged &&
+          !making(pending)
+        ) {
+          refusedOutbound.delete(id);
+          await finishOutbound(id);
+        }
         const before =
           last.state === "trashed" &&
           fromBefore(
@@ -7612,14 +7655,10 @@ export async function runOnce<E extends SettingsDeclaration>(
             carriedKinds[last.type],
           );
         const keep = keepsProperties(kind);
-        if (
-          pending !== undefined &&
-          (making(pending) || (kind.twoWay && deleting(pending)))
-        ) {
+        if (overtakes) {
           // Settles the unanswered write it overtakes, by the link its journal
-          // agreed: the row's own may be one a person typed. That of a create
-          // or remake is kept while its kind is off, since nothing else would
-          // settle it.
+          // agreed: the row's own may be one a person typed. It is kept while
+          // its kind is off, since nothing else would settle that write.
           purged.set(id, purgeOn(pending));
         } else if (before) {
           purgedBefore.add(id);
@@ -7728,6 +7767,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     await keepPurgesWhileOff();
     await dropCopiesPurges(read.rows);
+    await dropSharedPurges();
     // Every row is in hand after a whole read of the log: past the cap only
     // where this one's rows overflowed it again.
     if (read.resync && read.incomplete === undefined) overflowed = overflowing;
