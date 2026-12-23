@@ -292,6 +292,60 @@ describe("a Reader listing of more pages than a run reads", () => {
   });
 });
 
+describe("the color of a highlight that Reader manages, which only the export has", () => {
+  /** An export that resumes past the highlight's page, while Reader lists only what changed. */
+  async function resumedWithReader() {
+    const run = await library({
+      settings: readerOn,
+      incremental: true,
+      sources: 53,
+      each: 1,
+      pageSize: 1,
+    });
+    const { marfa, vendor } = run;
+    together(run);
+    const highlight = vendor.sources[0]?.highlights[0];
+    if (highlight === undefined) throw new Error("no highlight");
+    const before = "2026-09-01T09:00:00Z";
+    Object.assign(highlight, { color: "yellow", updated_at: before });
+    for (const document of vendor.documents.values())
+      document.updated_at = before;
+    for (let runs = 0; runs < 6; runs++) await run.once();
+    run.nextDay();
+    await run.once();
+    expect(run.progress()?.["walk"]).toBeDefined();
+    const { id } = readerRow(run, "hi-1");
+    marfa.edit(id, { color: "blue" });
+    return { ...run, id, highlight };
+  }
+
+  it("stays as Readwise later changed it", async () => {
+    const run = await resumedWithReader();
+    const at = later(run);
+    Object.assign(run.highlight, { color: "green", updated_at: at });
+    inReader(run, "hi-1").updated_at = at;
+    await run.once();
+    expect(run.vendor.writes).toEqual([]);
+    expect(run.marfa.byId(run.id).properties["color"]).toBe("green");
+    expect(conditions(run)).toHaveProperty(`conflict-lost:${run.id}`);
+  });
+
+  it("is replaced with a condition where Reader's time of change did not move, as in a complete run", async () => {
+    const run = await resumedWithReader();
+    Object.assign(run.highlight, { color: "green", updated_at: later(run) });
+    await run.once();
+    expect(run.highlight.color).toBe("blue");
+    expect(conditions(run)).toHaveProperty(`conflict-kept:${run.id}`);
+  });
+
+  it("is sent where Readwise left it alone", async () => {
+    const run = await resumedWithReader();
+    await run.once();
+    expect(run.highlight.color).toBe("blue");
+    expect(conditions(run)).toEqual({});
+  });
+});
+
 describe("Readwise Books that a run did not read", () => {
   const rated = (run: Awaited<ReturnType<typeof shelves>>, id: number) =>
     run.books.books.find((one) => one.id === id);

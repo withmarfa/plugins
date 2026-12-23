@@ -894,9 +894,11 @@ export class ReaderIdentities {
       );
     const properties = {
       ...this.enriched.get(canonical),
-      // A mapped type can lack `readwise_color`, and Reader never says the color.
-      ...(exportColor && { readwise_color: exportColor }),
       ...row?.properties,
+      // Reader never says the color, so one a mapped type lacks or Readwise later changed is in the export alone.
+      ...(exportColor !== undefined && {
+        readwise_color: exportColor || undefined,
+      }),
       ...(exportText !== undefined ? { readwise_text: exportText } : {}),
       ...(alias
         ? {
