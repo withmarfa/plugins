@@ -4946,8 +4946,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
     }
   };
-  // Whether another row still names a purged row's link, so the vendor's item
-  // stays.
   const linkShared = async (
     spec: Spec,
     item: Item,
@@ -8033,7 +8031,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         return;
       }
       if (over === undefined) await madeAgain(record, live);
-      // The person's trash or purge since, sent in the create's place.
       const change = over ?? captured;
       if (over === undefined && refusedOutbound.has(id)) {
         if (live?.type === captured.item.type) {

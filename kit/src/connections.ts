@@ -1079,12 +1079,9 @@ export class Connections {
     return done;
   }
 
-  // Sets the row's edges of the type whole: those read just before the write,
-  // less the removed, with the drawn. The write names the version and the edges
-  // read, so Marfa refuses it where a field or an edge of the type changed
-  // since, and it is made once more from a new read. Marfa refuses it too where
-  // the key cannot read a target, such as the owner's own row, so it is not
-  // sent then and the answer is `unreadable`.
+  // The item's version doesn't cover its edges. Marfa checks the outbound
+  // edge IDs and versions separately (`edges/inline-read-stale`).
+  // A target the key can't read rules out a whole list, even for a kept edge.
   private async setWhole(
     item: Item,
     edgeType: string,

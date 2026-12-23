@@ -4258,10 +4258,7 @@ export class ScriptedServer {
     });
   }
 
-  /** `PATCH /items/{id}` with only `edges`: each type named is set to the
-   *  targets listed (a still-listed edge is kept), all or nothing. Edges do not
-   *  count toward the version, so `read_edges` guards them
-   *  (`edges/inline-read-stale`). */
+  // Edges don't count toward the item's version (`edges/inline-read-stale`).
   private setEdgesOf(
     row: Row,
     version: number,
