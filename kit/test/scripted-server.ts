@@ -3046,15 +3046,14 @@ export class ScriptedServer {
     // The edge terms a filter takes, joined by OR, up to the server's caps
     // of 10 conditions and 2,048 characters, or one property and up to 50 texts.
     const text = query.get("filter");
-    const property =
-      /^properties\.(\w+) in \[((?:"(?:[^"\\]|\\.)*",?){1,50})\]$/.exec(
-        text ?? "",
-      );
-    const values = new Set<unknown>(
-      [...(property?.[2] ?? "").matchAll(/"((?:[^"\\]|\\.)*)"/g)].map(
-        ([, value = ""]) => value.replace(/\\(["\\])/g, "$1"),
-      ),
-    );
+    const property = /^properties\.(\w+) in (\[.*\])$/.exec(text ?? "");
+    let values = new Set<unknown>();
+    try {
+      values = new Set<unknown>(JSON.parse(property?.[2] ?? "[]") as unknown[]);
+    } catch {
+      send(400, { error: { code: "validation_error" } });
+      return;
+    }
     const terms =
       text === null || property !== null
         ? undefined
@@ -3066,6 +3065,7 @@ export class ScriptedServer {
     if (
       text !== null &&
       (text.length > 2048 ||
+        (property !== null && (values.size === 0 || values.size > 50)) ||
         (terms !== undefined &&
           (terms.length > 10 || terms.some((term) => term === null))))
     ) {
