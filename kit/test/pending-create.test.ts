@@ -62,7 +62,12 @@ function fixture() {
     source: "test",
     settings: [],
     types: [
-      { name: "entry", type: linkedType, fields: ["title", "vendor_id"] },
+      {
+        name: "entry",
+        type: linkedType,
+        fields: ["title", "vendor_id"],
+        direction: "both",
+      },
       { name: "note", type: noteType, fields: ["title", "vendor_id"] },
     ],
     carries: () => carried,
@@ -155,9 +160,12 @@ function fixture() {
   };
 }
 
-async function uncertain(f: ReturnType<typeof fixture>) {
+async function uncertain(f: ReturnType<typeof fixture>, owners?: string) {
   expect(await f.once()).toBe(0);
-  const row = harness.server.insert("manual", { title: "Plan" }, linkedType.id);
+  const row =
+    owners === undefined
+      ? harness.server.insert("manual", { title: "Plan" }, linkedType.id)
+      : harness.server.insert(undefined, { title: "Plan" }, owners, "app");
   expect(await f.once()).toBe(0);
   expect(f.seen().map((change) => change.kind)).toEqual(["created"]);
   expect(harness.kept()["outbound"]).toHaveLength(1);
@@ -489,9 +497,15 @@ it("hands a purge after another row's trash the pending create it overtakes", as
 });
 
 describe("a purge over a pending create while its kind is off", () => {
+  const task = "common.ticket.task";
   const turn = (enabled: boolean): void => {
-    harness.server.mapping.version += 1;
-    harness.server.mapping.kinds["entry"] = { enabled, tier: "feed" };
+    const { mapping, types } = harness.server;
+    mapping.version += 1;
+    mapping.kinds["entry"] = {
+      enabled,
+      tier: "feed",
+      ...(types.has(task) && { target_type: task, owner_items: true }),
+    };
   };
   const ways: [string, (f: ReturnType<typeof fixture>, on: boolean) => void][] =
     [
@@ -509,11 +523,30 @@ describe("a purge over a pending create while its kind is off", () => {
       ],
     ];
 
-  it.each(ways)(
-    "%s is sent once it is on again, and lets the kind's new entries in",
-    async (_, put) => {
+  it.each([
+    ...ways.map(([way, put]) => [way, "a row", put, false] as const),
+    ...ways.map(([way, put]) => [way, "an owner's item", put, true] as const),
+  ])(
+    "%s is sent for %s once it is on again, and lets the kind's new entries in",
+    async (_, __, put, owners) => {
+      if (owners) {
+        const { server } = harness;
+        server.types.set(linkedType.id, { ...linkedType });
+        server.installType({
+          id: "common.ticket",
+          label: "Ticket",
+          fields: { title: { type: "string" } },
+        });
+        server.installType({
+          id: task,
+          label: "Task",
+          parent: "common.ticket",
+          fields: {},
+        });
+        turn(true);
+      }
       const f = fixture();
-      const row = await uncertain(f);
+      const row = await uncertain(f, owners ? task : undefined);
       put(f, false);
       expect(await f.once()).toBe(0);
       harness.server.trash(row.id);

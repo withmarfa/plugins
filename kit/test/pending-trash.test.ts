@@ -55,7 +55,8 @@ function fixture() {
     },
     preflight(inventory) {
       trashes.push(inventory.trashes.map(({ item }) => item.id));
-      purgedWith.push(...inventory.purges.map((purge) => purge.purgedWith));
+      for (const change of [...inventory.purges, ...inventory.trashes])
+        if (change.purgedWith !== undefined) purgedWith.push(change.purgedWith);
       use.preflighted?.();
       return Promise.resolve();
     },
@@ -91,6 +92,42 @@ function fixture() {
     calls: () => calls.splice(0),
     once: () => start(connector, harness.runtime(["--once"])),
   };
+}
+
+// Maps the kind onto a type whose items an app also makes, and syncs those.
+function ownersToo() {
+  const { server } = harness;
+  const target = "common.ticket.task";
+  server.types.set(linkedType.id, { ...linkedType });
+  server.installType({
+    id: "common.ticket",
+    label: "Ticket",
+    fields: { title: { type: "string" } },
+  });
+  server.installType({
+    id: target,
+    label: "Task",
+    parent: "common.ticket",
+    fields: {},
+  });
+  const map = (enabled: boolean) => {
+    server.mapping.version += 1;
+    server.mapping.kinds["entry"] = {
+      enabled,
+      target_type: target,
+      tier: "feed",
+      owner_items: true,
+    };
+  };
+  map(true);
+  const take = () =>
+    server.insert(
+      undefined,
+      { title: "one", vendor_id: "vendor-one" },
+      target,
+      "app",
+    );
+  return { map, take };
 }
 
 // The row's trash is journaled and got no answer, whether or not it landed.
@@ -241,39 +278,11 @@ it.each([
 ])(
   "is let go where its row is purged while its kind is %s and an owner's item names its link",
   async (_, off) => {
-    const { server } = harness;
-    const target = "common.ticket.task";
-    server.types.set(linkedType.id, { ...linkedType });
-    server.installType({
-      id: "common.ticket",
-      label: "Ticket",
-      fields: { title: { type: "string" } },
-    });
-    server.installType({
-      id: target,
-      label: "Task",
-      parent: "common.ticket",
-      fields: {},
-    });
-    const map = (enabled: boolean) => {
-      server.mapping.version += 1;
-      server.mapping.kinds["entry"] = {
-        enabled,
-        target_type: target,
-        tier: "feed",
-        owner_items: true,
-      };
-    };
-    map(true);
+    const { map, take } = ownersToo();
     const { f, id } = await unanswered();
-    const copy = server.insert(
-      undefined,
-      { title: "one", vendor_id: "vendor-one" },
-      target,
-      "app",
-    );
+    const copy = take();
     if (off) map(false);
-    server.purgeById(id);
+    harness.server.purgeById(id);
     expect(await f.once()).toBe(0);
     if (off) {
       map(true);
@@ -284,6 +293,130 @@ it.each([
     expect(await f.once()).toBe(0);
     expect(f.sent()).not.toContain("purged one");
     expect([...f.vendor]).toEqual(["vendor-one"]);
+    expect(harness.kept()["outbound"]).toBeUndefined();
+  },
+);
+
+it.each([
+  ["got no answer", true],
+  ["was never sent", false],
+])(
+  "sends no purge where an owner's item takes the link once preflight was shown it, where the trash %s",
+  async (_, sent) => {
+    const { take } = ownersToo();
+    let f: ReturnType<typeof fixture>;
+    if (sent) ({ f } = await unanswered());
+    else {
+      f = fixture();
+      expect(await f.once()).toBe(0);
+      harness.server.trash(harness.server.row("one").id);
+    }
+    const { id } = harness.server.row("one");
+    harness.server.purgeById(id);
+    let copy = "";
+    f.use.preflighted = () => {
+      f.use.preflighted = undefined;
+      copy = take().id;
+    };
+    expect(await f.once()).toBe(0);
+    expect(f.sent()).toEqual([]);
+    expect(harness.problems()[`purge-owner-link:${id}`]).toContain(copy);
+    expect(harness.kept()["outbound"]).toBeUndefined();
+    expect(await f.once()).toBe(0);
+    expect(f.sent()).not.toContain("purged one");
+    expect([...f.vendor]).toEqual(["vendor-one"]);
+  },
+);
+
+it.each([
+  ["before the run", false],
+  ["once preflight was shown it", true],
+])(
+  "names no row purged with the one above it where an owner's item takes its link %s",
+  async (_, during) => {
+    const { server } = harness;
+    const { take } = ownersToo();
+    const { f, id } = await unanswered();
+    const root = server.row("root").id;
+    server.restore(id);
+    server.trash(root);
+    server.cascadeTrash(id, root);
+    server.purgeById(id);
+    server.purgeById(root);
+    const taken = () => {
+      f.use.preflighted = undefined;
+      take();
+    };
+    if (during) f.use.preflighted = taken;
+    else taken();
+    expect(await f.once()).toBe(0);
+    expect(f.sent()).toEqual(during ? [] : ["purged root"]);
+    f.purgedWith.length = during ? 0 : f.purgedWith.length;
+    expect(await f.once()).toBe(0);
+    expect(f.sent()).toEqual(during ? ["purged root"] : []);
+    expect(f.purgedWith).not.toContainEqual(["vendor-one"]);
+  },
+);
+
+it.each([
+  ["still in the bin", false],
+  ["purged", true],
+])(
+  "names only what went with the newest trash of its row, now %s",
+  async (_, purged) => {
+    const { server } = harness;
+    const f = fixture();
+    expect(await f.once()).toBe(0);
+    const [one, root] = [server.row("one").id, server.row("root").id];
+    server.trash(one);
+    server.cascadeTrash(root, one);
+    f.use.answer = () => {
+      throw new Unreachable("no answer");
+    };
+    expect(await f.once()).toBe(0);
+    server.purgeById(root);
+    f.purgedWith.length = 0;
+    expect(await f.once()).toBe(0);
+    expect(f.purgedWith).toEqual([["vendor-root"]]);
+
+    f.use.answer = undefined;
+    server.restore(one);
+    server.trash(one);
+    if (purged) server.purgeById(one);
+    f.calls();
+    expect(await f.once()).toBe(0);
+    expect(f.calls()).toEqual([[purged ? "purged" : "trashed", request]]);
+    expect(f.purgedWith).toHaveLength(1);
+    expect(harness.kept()["outbound"]).toBeUndefined();
+  },
+);
+
+it.each([
+  ["restored", "got no answer", false, true],
+  ["restored", "was never sent", false, false],
+  ["restored and trashed again", "got no answer", true, true],
+  ["restored and trashed again", "was never sent", true, false],
+])(
+  "is not sent where its row is %s once preflight was shown it, where it %s",
+  async (_, __, again, sent) => {
+    let f: ReturnType<typeof fixture>;
+    if (sent) ({ f } = await unanswered());
+    else {
+      f = fixture();
+      expect(await f.once()).toBe(0);
+      harness.server.trash(harness.server.row("one").id);
+    }
+    const { id } = harness.server.row("one");
+    f.use.preflighted = () => {
+      f.use.preflighted = undefined;
+      harness.server.restore(id);
+      if (again) harness.server.trash(id);
+    };
+    expect(await f.once()).toBe(0);
+    expect(f.sent()).not.toContain("trashed one");
+    expect(await f.once()).toBe(0);
+    expect(f.sent()).toEqual(again ? ["trashed one"] : []);
+    expect([...f.vendor].includes("vendor-one")).toBe(!again);
     expect(harness.kept()["outbound"]).toBeUndefined();
   },
 );

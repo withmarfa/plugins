@@ -2794,7 +2794,7 @@ export class Rows {
   private async know(named: {
     links?: readonly string[];
     keys?: readonly string[];
-    // Asks even where a row of the connector already holds the link.
+    // Asks though this run has asked before or a row already holds the link.
     always?: boolean;
   }): Promise<void> {
     // An owner's item may hold a link a row of the connector also holds.
@@ -2805,10 +2805,9 @@ export class Rows {
     ) =>
       [...new Set(values)].filter(
         (value) =>
-          !this.asked.has(`${prefix}${value}`) &&
-          (named.always === true ||
-            !held.has(value) ||
-            this.ownersHold(held.get(value))),
+          named.always === true ||
+          (!this.asked.has(`${prefix}${value}`) &&
+            (!held.has(value) || this.ownersHold(held.get(value)))),
       );
     const learn = (
       prefix: string,
@@ -2826,7 +2825,14 @@ export class Rows {
         ? []
         : fresh("link:", named.links, this.byLink);
     if (links.length > 0) {
-      learn("link:", links, await this.marfa.lookup(this.kind.type, { links }));
+      learn(
+        "link:",
+        links,
+        await this.marfa.lookup(this.kind.type, {
+          links,
+          fresh: named.always === true,
+        }),
+      );
     }
     const keys = fresh("key:", named.keys, this.byKey);
     if (keys.length > 0) {
@@ -2900,7 +2906,7 @@ export class Rows {
   }
 
   async heldElsewhere(id: string, link: string): Promise<boolean> {
-    await this.know({ links: [link] });
+    await this.know({ links: [link], always: true });
     const holder = this.byLink.get(link);
     return (
       this.kind.ownerItems?.linkHeld.has(id) === true ||

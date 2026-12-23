@@ -528,7 +528,7 @@ export class Marfa {
       "any",
       "metadata",
       undefined,
-      conflictedCopyTag,
+      { tags: conflictedCopyTag },
     ))
       if (item.type === target) rows.push(this.seen(item, tags));
     return rows;
@@ -569,7 +569,7 @@ export class Marfa {
   private async lookupMapped(
     type: string,
     by:
-      | { links: readonly string[] }
+      | { links: readonly string[]; fresh?: boolean }
       | { source: string; source_ids: readonly string[] }
       | { ids: readonly string[] },
   ): Promise<{ data: Item[]; tombstones: Tombstone[] }> {
@@ -581,6 +581,7 @@ export class Marfa {
       if (this.types?.heldLink(read) !== undefined && "links" in by) {
         // The target finds no row by a link it does not name as its own, so
         // the rows are read by id and kept where they hold the link now.
+        if (by.fresh === true) await this.noteHolders(read, by.links);
         const ids = await this.linksOf(read);
         const named = new Set(by.links);
         const listed = await this.raw.lookup(read, {
@@ -638,6 +639,27 @@ export class Marfa {
       this.heldLinks.set(target, held);
     }
     return held;
+  }
+
+  private async noteHolders(
+    target: string,
+    links: readonly string[],
+  ): Promise<void> {
+    if (!this.heldLinks.has(target)) return;
+    for (const link of links) {
+      const filter = `properties.${this.types?.heldLink(target) ?? ""} eq "${link.replace(/["\\]/g, "\\$&")}"`;
+      for await (const { item, tags } of this.raw.walkOwnRows(
+        target,
+        "any",
+        "metadata",
+        listingPage,
+        // Without one, a link too long to ask by reads every row.
+        filter.length > filterLength ? {} : { filter },
+      )) {
+        this.noteTags(item.id, tags);
+        this.noteLink(item);
+      }
+    }
   }
 
   private noteLink(
@@ -1319,7 +1341,7 @@ export class Marfa {
     state: "any" | "active",
     include: "edges" | "metadata" | "edges,metadata" | undefined,
     first = listingPage,
-    tag?: string,
+    only: { tags?: string; filter?: string } = {},
   ): AsyncGenerator<{ item: Item; tags: string[] }> {
     const walk = pages(async (cursor) => {
       const { data, error, response } = await this.client.GET("/items", {
@@ -1328,7 +1350,7 @@ export class Marfa {
             type,
             state,
             ...(include !== undefined && { include }),
-            ...(tag !== undefined && { tags: tag }),
+            ...only,
             limit:
               cursor === undefined ? Math.min(first, listingPage) : listingPage,
             ...(cursor !== undefined && { cursor }),
@@ -1448,10 +1470,12 @@ export class Marfa {
     return found;
   }
 
+  // `fresh` asks again though this run has read the rows that hold a link as a
+  // plain property.
   async lookup(
     type: string,
     by:
-      | { links: readonly string[] }
+      | { links: readonly string[]; fresh?: boolean }
       | { source: string; source_ids: readonly string[] }
       | { ids: readonly string[] },
   ): Promise<{ data: Item[]; tombstones: Tombstone[] }> {

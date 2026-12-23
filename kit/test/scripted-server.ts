@@ -3044,10 +3044,13 @@ export class ScriptedServer {
     const state = query.get("state") ?? "active";
     const type = query.get("type");
     // The edge terms a filter takes, joined by OR, up to the server's caps
-    // of 10 conditions and 2,048 characters.
+    // of 10 conditions and 2,048 characters, or one property and its text.
     const text = query.get("filter");
+    const property = /^properties\.(\w+) eq "((?:[^"\\]|\\.)*)"$/.exec(
+      text ?? "",
+    );
     const terms =
-      text === null
+      text === null || property !== null
         ? undefined
         : text
             .split(" OR ")
@@ -3056,10 +3059,9 @@ export class ScriptedServer {
             );
     if (
       text !== null &&
-      (terms === undefined ||
-        terms.length > 10 ||
-        text.length > 2048 ||
-        terms.some((term) => term === null))
+      (text.length > 2048 ||
+        (terms !== undefined &&
+          (terms.length > 10 || terms.some((term) => term === null))))
     ) {
       send(400, { error: { code: "validation_error" } });
       return;
@@ -3096,6 +3098,9 @@ export class ScriptedServer {
             (tag) =>
               tag === "" || this.tags.get(row.id)?.includes(tag) === true,
           ) &&
+        (property === null ||
+          row.properties[property[1] ?? ""] ===
+            property[2]?.replace(/\\(["\\])/g, "$1")) &&
         (terms === undefined ||
           terms.some(
             (term) =>
