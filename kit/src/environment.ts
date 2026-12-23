@@ -322,7 +322,7 @@ export function checkDefinition<E extends SettingsDeclaration>(
       ...(kind.readOnly ?? []).filter((name) => !from.has(name)),
       ...(kind.type.link_field === undefined ? [] : [kind.type.link_field]),
     ].filter((field) => !kind.fields.includes(field));
-    const loose = [...(kind.derived ?? []), ...(kind.incidental ?? [])].filter(
+    const loose = (kind.derived ?? []).filter(
       (field) => !(kind.readOnly ?? []).includes(field),
     );
     const merges = kind.merges ?? [];
@@ -349,7 +349,7 @@ export function checkDefinition<E extends SettingsDeclaration>(
     }
     if (loose.length > 0) {
       problems.push(
-        `${kind.type.id}'s derived and incidental fields among its read-only fields, where ${loose.join(", ")} ${loose.length === 1 ? "is" : "are"} not`,
+        `${kind.type.id}'s derived fields among its read-only fields, where ${loose.join(", ")} ${loose.length === 1 ? "is" : "are"} not`,
       );
     }
     if (outside.length > 0) {

@@ -186,7 +186,6 @@ export interface Vendor {
   readOnly?: string[];
   unreadable?: (field: string, value: unknown) => boolean;
   derived?: string[];
-  incidental?: string[];
   derive?: {
     keys: string[];
     values: Record<string, unknown>;
@@ -304,7 +303,6 @@ export function twoWayConnector(held: Vendor) {
         ...(held.readOnly !== undefined && { readOnly: held.readOnly }),
         ...(held.unreadable !== undefined && { unreadable: held.unreadable }),
         ...(held.derived !== undefined && { derived: held.derived }),
-        ...(held.incidental !== undefined && { incidental: held.incidental }),
         ...(held.policy !== undefined && { policy: held.policy }),
         ...(held.finer !== undefined && { finer: held.finer }),
         ...(held.merges !== undefined && { merges: held.merges }),

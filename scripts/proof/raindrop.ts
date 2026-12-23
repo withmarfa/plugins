@@ -867,64 +867,6 @@ export async function proveRaindrop(
     );
 
     await check(
-      "raindrop: a collection and its bookmarks purged in Marfa and confirmed all go, one whose own delete failed when the collection went included, and one edited in Raindrop after its purge stays in both",
-      async () => {
-        const clearing = raindrop.collection("Clearing");
-        const inside = Array.from({ length: 24 }, (_, at) =>
-          raindrop.bookmark(`Clearing ${String(at)}`, {
-            collection: { $id: clearing._id },
-          }),
-        );
-        const late = must(inside[0], "bookmark");
-        const edited = must(inside[1], "bookmark");
-        await once();
-        for (const row of [
-          await collectionRow(clearing._id),
-          ...(await Promise.all(inside.map(bookmarkRow))),
-        ]) {
-          await trash(marfa, row.id);
-          await purge(marfa, row.id);
-        }
-        raindrop.edit(edited._id, { title: "Kept" });
-        const held = await runner.once();
-        const value = must(
-          /raindrop_confirm_deletes=(\S+) for one run/.exec(held.output)?.[1],
-          `hold named: ${held.output}`,
-        );
-        raindrop.refuse(new RegExp(`^PUT raindrop/${String(late._id)}$`), 503);
-        const ran = await runner.run(["--once"], {
-          raindrop_confirm_deletes: value,
-          raindrop_requests_per_minute: 1000,
-        });
-        const problems: string[] = [];
-        const outOfTrash = (): string =>
-          inside
-            .filter(
-              (one) => raindrop.bookmarks.get(one._id)?.collection.$id !== -99,
-            )
-            .map((one) => one.title)
-            .join();
-        if (raindrop.collections.has(clearing._id))
-          problems.push(`the collection is still there: ${ran.output}`);
-        if (outOfTrash() !== `${late.title},Kept`)
-          problems.push(`the confirmed run left ${outOfTrash()}`);
-        await once();
-        if (outOfTrash() !== "Kept")
-          problems.push(`the run after left ${outOfTrash()}`);
-        const rows = await bookmarks();
-        const back = inside.filter((one) => rows.has(keyOf(one)));
-        if (back.map((one) => one.title).join() !== "Kept")
-          problems.push(
-            `rows came back for ${back.map((one) => one.title).join()}`,
-          );
-        if (!ran.output.includes("is that item in Marfa now"))
-          problems.push(`nothing says a purge was let go: ${ran.output}`);
-        if (problems.length > 0) throw new Error(problems.join("; "));
-        return "the collection and 23 of its 24 bookmarks went, 1 of them a run after the collection; the edited one kept its place in Raindrop and its row came back";
-      },
-    );
-
-    await check(
       "raindrop: a token for another Raindrop account stops the run with exit 4 and writes nothing",
       async () => {
         const before = await bookmarks();

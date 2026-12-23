@@ -303,19 +303,19 @@ describe("a kind that revives", () => {
     expect(harness.server.row("a:1").state).toBe("trashed");
   });
 
-  it("leaves a row in the bin where a late list still gives the version that was deleted", async () => {
+  it("brings a row back when its second trash found the item still gone from the first", async () => {
     const held = vendor([one]);
     held.revive = true;
-    held.answer = (change) =>
-      change.kind === "trashed" ? { ...one, changed_at: closedAt } : undefined;
     await harness.twoWay(held);
-    harness.server.trash(harness.server.row("a:1").id);
-    held.entries = [];
+    const { id } = harness.server.row("a:1");
+    harness.server.trash(id);
     await harness.twoWay(held);
-    const late = { ...one.properties, note: "never read before the delete" };
-    held.entries = [{ ...one, properties: late, changed_at: closedAt }];
-    expect(await harness.twoWay(held)).toBe(0);
-    expect(harness.server.row("a:1").state).toBe("trashed");
+    held.answer = () => undefined;
+    harness.server.restore(id);
+    harness.server.trash(id);
+    held.changes.length = 0;
+    await harness.twoWay(held);
+    expect(kinds(held.changes)).toEqual(["trashed a:1"]);
     held.entries = [reopened];
     expect(await harness.twoWay(held)).toBe(0);
     expect(harness.server.row("a:1").state).toBe("active");

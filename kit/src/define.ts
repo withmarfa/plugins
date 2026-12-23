@@ -590,15 +590,6 @@ export interface WatchContext<E extends SettingsDeclaration> {
   /** Writes the vendor's id onto the link property at the change's version, retrying once if the row moved. A value another row carries is refused, naming both. */
   readonly setLink: (item: Item, value: string) => Promise<void>;
   /**
-   * Whether the vendor's entry differs from a purged row, so a person edited it
-   * there: in a field carried under the mapping, except `derived` and
-   * `incidental` ones, or in its tags or favorite. An edit is assumed where the
-   * mapping carries no such field or the row's values were not kept.
-   *
-   * A change time alone says nothing: the connector's own writes move it too.
-   */
-  readonly isEdited: (purged: Item, entry: Entry) => boolean;
-  /**
    * Whether the row left the bin because the vendor brought it back, or the
    * row whose trash took it, and not because a person restored it.
    */
@@ -893,12 +884,6 @@ export interface Kind<K extends string = string> {
    */
   readonly derived?: readonly string[];
   /**
-   * Read-only fields, beside the derived ones, saying where the vendor keeps an
-   * item or when it changed: one that changes alone is no edit that stops a
-   * purge.
-   */
-  readonly incidental?: readonly string[];
-  /**
    * Properties an earlier version wrote: the next write of a row on the kind's
    * own type removes them, except one the owner's mapping fills or keeps tags in.
    *
@@ -909,8 +894,8 @@ export interface Kind<K extends string = string> {
   /**
    * A binned row returns when the vendor changes it after taking its trash. Only
    * a trash answered with an entry was taken, so answer nothing where the vendor
-   * had nothing left to delete. Without the vendor's `changed_at` in the answer,
-   * its own close reads as a change.
+   * had nothing left to delete. An answer without the vendor's entry as it then
+   * is lets the vendor's own close read as a change.
    */
   readonly revive?: boolean;
   /**

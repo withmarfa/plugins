@@ -772,29 +772,16 @@ describe("a task binned in Marfa and restored in Google", () => {
     expect(w.harness.problems()).toEqual({});
   });
 
-  test.each([
-    ["edited, and the delete's record lost", 0, false],
-    ["Marfa's clock ahead of Google's", 30 * later, true],
-  ])(
-    "stays when its row was purged before a run saw it, %s",
-    async (_, ahead, recorded) => {
-      w.marfa.advance(ahead);
-      w.marfa.trash(id);
-      await w.settled();
-      restore();
-      if (!recorded) w.tasks.edit(task, { notes: "Kept" });
-      const { state } = w.marfa.connectorState as {
-        state: Record<string, unknown>;
-      };
-      if (!recorded) Reflect.deleteProperty(state, "deletes");
-      w.marfa.purgeById(id);
-      await w.once();
-      expect(task.deleted).toBe(false);
-      expect(w.problems).toContain('Google Tasks still holds \\"Task\\"');
-      await w.settled();
-      expect(task.deleted).toBe(false);
-    },
-  );
+  test("stays when its row was purged before a run saw it", async () => {
+    w.marfa.trash(id);
+    await w.settled();
+    restore();
+    w.marfa.purgeById(id);
+    await w.once();
+    expect(w.problems).toContain('Google Tasks still holds \\"Task\\"');
+    await w.settled();
+    expect(task.deleted).toBe(false);
+  });
 
   test("goes once its row, back from the bin, is binned and purged again", async () => {
     w.marfa.trash(id);
@@ -825,29 +812,15 @@ describe("a task binned in Marfa and restored in Google", () => {
   });
 });
 
-test("a task edited in Google after its purge comes back", async () => {
-  const task = w.tasks.add("Task");
-  await w.once();
-  w.marfa.advance(later);
-  w.marfa.trash(w.row(task).id);
-  w.marfa.purgeById(w.row(task).id);
-  w.harness.clock.advance(2 * later);
-  w.tasks.edit(task, { title: "Edited" });
-  await w.settled();
-  expect(task.deleted).toBe(false);
-  expect(w.row(task).properties["title"]).toBe("Edited");
-});
-
-test("a task whose own edit lands late goes with its purge", async () => {
+test("a task edited, binned and purged before a run goes, though its time in Google moved since", async () => {
   const task = w.tasks.add("Task");
   await w.once();
   const { id } = w.row(task);
   w.marfa.edit(id, { title: "Edited" });
-  w.marfa.advance(later);
+  w.later();
+  w.tasks.edit(task, { title: "Task" });
   w.marfa.trash(id);
   w.marfa.purgeById(id);
-  w.harness.clock.advance(2 * later);
-  w.tasks.edit(task, { title: "Edited" });
   await w.settled();
   expect(task.deleted).toBe(true);
 });

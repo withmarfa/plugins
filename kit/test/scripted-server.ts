@@ -3206,15 +3206,6 @@ export class ScriptedServer {
     });
   }
 
-  private isTarget(type: string): boolean {
-    return (
-      !Object.values(this.kindTypes).includes(type) &&
-      Object.values(this.mapping.kinds).some(
-        (kind) => kind.target_type === type,
-      )
-    );
-  }
-
   private tombstoneKeys(
     type: string,
     input: Record<string, unknown>,
@@ -3404,10 +3395,8 @@ export class ScriptedServer {
             ? { ...this.wire(row), edges: this.hydrated(row.id) }
             : this.wire(row),
         ),
-      // A connector's key reads only its own rows of a type its plugin does not
-      // declare, and Marfa gives it no tombstones of such a type.
       tombstones:
-        ids === undefined && !this.isTarget(type)
+        ids === undefined
           ? this.tombstonesOf(this.tombstoneKeys(type, input))
           : [],
     };

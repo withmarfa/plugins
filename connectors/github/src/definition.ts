@@ -293,7 +293,6 @@ export function connector(settings: Settings = {}) {
           githubClosedBy,
         ],
         derived: ["private", "github_files"],
-        incidental: ["github_updated_at"],
         revive: true,
         // A second issue on GitHub would notify other people of a duplicate nobody asked for.
         conflictedCopy: { create: false, condition: issueCopyCondition },
@@ -357,7 +356,6 @@ export function connector(settings: Settings = {}) {
           inRepository,
         ],
         derived: ["private"],
-        incidental: ["github_updated_at"],
       },
       {
         name: "pull_request",

@@ -82,7 +82,6 @@ export function connector() {
           thumbnailField,
         ],
         derived: [thumbnailField],
-        incidental: ["reader_updated_at"],
         policy: (item, entry, archiving) =>
           rowPolicy(sourceType.id, config, item, entry, archiving),
         archived: readerArchived,
@@ -111,7 +110,6 @@ export function connector() {
           ),
           "excerpt-of",
         ],
-        incidental: ["readwise_updated_at", "reader_updated_at"],
         policy: (item, entry, archiving) =>
           rowPolicy(highlightType.id, config, item, entry, archiving),
       },
@@ -125,7 +123,6 @@ export function connector() {
           thumbnailField,
         ],
         derived: [thumbnailField, "highlights_source"],
-        incidental: ["readwise_updated_at"],
         policy: (item, entry) => rowPolicy(bookType.id, config, item, entry),
         holdArchives: true,
         carriesFrom: carriesBooksFrom,
@@ -139,7 +136,6 @@ export function connector() {
         type: listType,
         fields: listFields,
         readOnly: except(listFields, writableListFields),
-        incidental: ["readwise_updated_at"],
         policy: (item, entry) => rowPolicy(listType.id, config, item, entry),
         holdArchives: true,
         carriesFrom: carriesBooksFrom,

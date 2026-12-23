@@ -1386,32 +1386,18 @@ describe("a trash, restore and purge", () => {
       },
     );
 
-    it.each([
-      ["unchanged", true, {}],
-      ["edited, and the delete's record lost", false, { summary: "Dinner" }],
-    ])(
-      "keeps it when its row was purged before a run saw it, %s",
-      async (_, recorded, changes) => {
-        const sent = writes().length;
-        if (!recorded) {
-          const { state } = server.connectorState as {
-            state: Record<string, unknown>;
-          };
-          Reflect.deleteProperty(state, "deletes");
-          calendar.advance(24 * 86_400);
-        }
-        restore(changes);
-        server.advance(86_400_000);
-        server.purgeById(id);
-        await landed();
-        expect(Object.values(conditions()).join()).toContain(
-          "restored or changed in Google",
-        );
-        await landed();
-        expect(writes()).toHaveLength(sent);
-        expect(calendar.event(me, "e1")?.["status"]).toBe("confirmed");
-      },
-    );
+    it("keeps it when its row was purged before a run saw it", async () => {
+      const sent = writes().length;
+      restore();
+      server.purgeById(id);
+      await landed();
+      expect(Object.values(conditions()).join()).toContain(
+        "restored in Google",
+      );
+      await landed();
+      expect(writes()).toHaveLength(sent);
+      expect(calendar.event(me, "e1")?.["status"]).toBe("confirmed");
+    });
   });
 
   describe("of an event the connector did not delete", () => {
@@ -1461,19 +1447,10 @@ describe("a trash, restore and purge", () => {
       expect(server.byId(id).state).toBe("trashed");
     });
 
-    it("deletes it when Google holds it unchanged, though its row was edited before the purge", async () => {
+    it("deletes it when its row was edited, binned and purged before a run, though Google's time for it moved since", async () => {
       server.edit(id, { title: "Dinner" });
-      server.trash(id);
-      server.purgeById(id);
-      await landed();
-      expect(calendar.event(me, "e1")?.["status"]).toBe("cancelled");
-    });
-
-    it("deletes it when its row is purged while the connector's own edit lands", async () => {
-      server.edit(id, { title: "Dinner" });
-      calendar.loseAnswer(({ method }) => method === "PATCH");
-      await once();
-      expect(calendar.event(me, "e1")?.["summary"]).toBe("Dinner");
+      calendar.advance(86_400);
+      calendar.put(me, lunch());
       server.trash(id);
       server.purgeById(id);
       await landed();
@@ -3817,6 +3794,21 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
     expect(conditions()[`change-refused:${one.id}`]).toContain(
       "ends before it starts",
     );
+  });
+
+  it("deletes an event whose row, without its etag, was edited, binned and purged before a run", async () => {
+    mapTo(from(...Object.keys(whole)));
+    calendar.put(
+      me,
+      timed("e1", "One", "2026-10-01T09:00:00Z", "2026-10-01T10:00:00Z"),
+    );
+    await landed();
+    const { id } = dated("e1");
+    server.edit(id, { title: "Two" });
+    server.trash(id);
+    server.purgeById(id);
+    await landed();
+    expect(calendar.event(me, "e1")?.["status"]).toBe("cancelled");
   });
 
   const templated = {

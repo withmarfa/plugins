@@ -87,8 +87,6 @@ export function connector(options?: GoogleOptions) {
         fields: eventFields,
         readOnly: eventReadOnly,
         derived: eventDerived,
-        // A move to another calendar changes these.
-        incidental: ["calendar_id", "organizer", "url"],
         retired: eventRetired,
         revive: true,
       },

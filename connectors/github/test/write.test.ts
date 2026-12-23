@@ -552,6 +552,18 @@ describe("a trash", () => {
     expect(issue).toMatchObject({ state: "open", state_reason: "reopened" });
   });
 
+  it("closes an issue edited, binned and purged before a run, though GitHub's time for it moved since", async () => {
+    const issue = github.addIssue(repository, { title: "Maybe" });
+    await ok();
+    const { id } = row(issue.node);
+    marfa.edit(id, { title: "Perhaps" });
+    issue.updated_at = github.ago(-1);
+    marfa.trash(id);
+    marfa.purgeById(id);
+    await ok();
+    expect(issue.state).toBe("closed");
+  });
+
   it("does not copy an excluded close reason when a trashed issue is restored", async () => {
     const issue = github.addIssue(repository, { title: "Open" });
     await ok();
@@ -843,38 +855,6 @@ describe("a trash", () => {
     );
     expect(again?.issue).toBe(issue.node);
     expect(marfa.byId(id).properties["github_id"]).toBe(again?.node);
-  });
-});
-
-describe("an issue whose purge waits while its comment is deleted", () => {
-  it.each([
-    ["is closed by it, though its time moved", undefined, "closed"],
-    ["stays open once renamed on GitHub", "Renamed", "open"],
-  ])("%s", async (_, title, state) => {
-    github.runBehind(90_000);
-    const issue = github.addIssue(repository);
-    const comment = ours(issue, "Goes too");
-    await ok();
-    const ids = [row(comment.node).id, row(issue.node).id];
-    for (const id of ids) marfa.trash(id);
-    for (const id of ids) marfa.purgeById(id);
-    github.onAsked = ({ method, path }) => {
-      if (method === "PATCH" && path.includes("/issues/"))
-        github.exhaust("core");
-    };
-    await ok();
-    expect([issue.state, comment.deleted]).toEqual(["open", true]);
-    github.onAsked = undefined;
-    github.refill("core");
-    github.runBehind(0);
-    if (title !== undefined) issue.title = title;
-    issue.updated_at = github.now();
-    await ok();
-    expect(issue.state).toBe(state);
-    expect(marfa.rows.some((one) => ids.includes(one.id))).toBe(false);
-    expect(
-      marfa.rows.some((one) => one.properties["github_id"] === issue.node),
-    ).toBe(state === "open");
   });
 });
 

@@ -450,7 +450,6 @@ export function specsOf<E extends SettingsDeclaration>(
           omitted,
           readOnly,
           derived: new Set(kept(kind.derived ?? [])),
-          incidental: new Set(kind.incidental),
           retired: retiredOf(kind, planned),
           twoWay,
           revive: kind.revive === true,
@@ -639,13 +638,14 @@ export function observe(
   // Restored and binned again since the vendor took the last trash.
   if (
     agreement.delivered !== undefined &&
+    last !== undefined &&
     state === "trashed" &&
     stateBy === undefined &&
     stateSince === undefined &&
-    last?.trashed_at !== agreement.delivered
+    last.trashed_at !== agreement.delivered
   ) {
     state = "active";
-    stateSince = last?.updated_at;
+    stateSince = last.updated_at;
   }
   if (stateSince !== undefined) waiting[stateKey] = stateSince;
   const next: Agreement = { ...agreement, state };
@@ -3177,19 +3177,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         for (const key of keys) ownTombstones.delete(`${type}\n${key}`);
       },
     },
-    waitingPurge: (
-      type: string,
-      key: string,
-      links: ReadonlySet<string | undefined>,
-    ) =>
-      [...purged.values()].findLast((purge) => {
-        if (purge.type !== type) return false;
-        const link = lane(type).rows.linkOf(purge.properties);
-        return (
-          (link !== undefined && links.has(link)) ||
-          (purge.source === connector.source && purge.source_id === key)
-        );
-      }),
     parts: async (host: Item) => {
       const ids = new Set<string>();
       const types = new Set<string>();
@@ -3947,8 +3934,6 @@ export async function runOnce<E extends SettingsDeclaration>(
   const offered = new Map<string, Item>();
   const offeredPurges = new Set<string>();
   const confirming = new Map<string, ConfirmedDelete>();
-  // The purges let go because their items came back.
-  const returned = new Set<string>();
   let sendingConfirmed = false;
   const watchContext: PreflightContext<E> = {
     env,
@@ -4136,7 +4121,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     log,
     secret,
     setLink: (item, value) => lane(item.type).rows.setLink(item, value),
-    isEdited: (item, entry) => lane(item.type).rows.edited(item, entry),
     isRevived,
     keepBeforeTrash: async (item, value) => {
       check();
@@ -4249,6 +4233,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       stored.carried?.[spec.type],
       carriedKinds[spec.type]?.key,
     );
+  const keepsProperties = (kind: Spec): boolean =>
+    kind.policy !== undefined || connector.preflight !== undefined;
   const linkOn = ({ change, agreement }: OutboundRecord): string | undefined =>
     change.kind === "purged"
       ? lane(change.item.type).rows.linkOf(change.item.properties)
@@ -4264,6 +4250,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             item,
             spec.link,
             link === undefined ? linkOn(record) : (link ?? undefined),
+            change.kind === "purged" || keepsProperties(spec),
           )),
       ...(refused !== undefined && { refused }),
     };
@@ -4853,6 +4840,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             item,
             kind.link,
             named === undefined ? own : (named ?? undefined),
+            keepsProperties(kind),
           ),
           logged: { position, ...(named !== undefined && { link: named }) },
           ...(refused !== undefined && { refused }),
@@ -5291,31 +5279,21 @@ export async function runOnce<E extends SettingsDeclaration>(
       });
     }
   };
-  const asksLater = ({ refused }: Purge): boolean =>
-    refused !== undefined &&
-    clock.now().getTime() - Date.parse(refused.at) < purgeAgainMs;
   const withWaiting = async (
     named: ReadonlyMap<string, ReadonlySet<string>>,
     ids: ReadonlySet<string>,
   ): Promise<ReadonlyMap<string, ReadonlySet<string>> | undefined> => {
-    const purges = [...purged.values()].filter((purge) => !asksLater(purge));
-    if (ids.size + purges.length > wholeAbove) return undefined;
+    if (ids.size > wholeAbove) return undefined;
     const merged = new Map(
       [...named].map(([type, values]) => [type, new Set(values)]),
     );
-    const read = (type: string, link: string): void => {
-      merged.set(type, (merged.get(type) ?? new Set()).add(link));
-    };
     for (const id of ids) {
       const link = store.get(id)?.link;
       const found = link === undefined ? undefined : await find(id);
       if (link === undefined || found === undefined) continue;
-      read(found.spec.type, link);
-    }
-    // Read before it is sent, since a person may have edited its item.
-    for (const { type, properties } of purges) {
-      const link = lanes.get(type)?.rows.linkOf(properties);
-      if (link !== undefined) read(type, link);
+      const values = merged.get(found.spec.type) ?? new Set<string>();
+      values.add(link);
+      merged.set(found.spec.type, values);
     }
     for (const [type, values] of merged) {
       lane(type).rows.archivable = values;
@@ -6278,83 +6256,50 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   // A purge takes the row's agreement and may come after its tag was removed,
   // so what says that a purged row was a copy is the item still standing under
-  // its link. A row made since it went to the bin is no such witness: it is the
-  // vendor's item, which came back as that row after a change made there.
-  const dropStandingPurges = async (
-    logged = new Map<string, Seen>(),
-  ): Promise<void> => {
+  // its link. A row made since it went to the bin says nothing: the vendor's
+  // item, not deleted yet, came back as that row.
+  const dropCopiesPurges = async (logged: Map<string, Seen>): Promise<void> => {
     const map = applied.plan?.map;
-    const linkOf = (row: Item): string | undefined =>
-      map?.holdsLink(row.type) === true
-        ? map.linkBy(row)
-        : lane(row.type).rows.linkOf(row.properties);
-    const unsure = [...purged.values()].filter((purge) => {
-      const spec = specs.get(purge.type);
-      return (
-        spec !== undefined &&
-        spec.off === undefined &&
-        linkOf(purge) !== undefined &&
+    if (map?.sift === undefined) return;
+    const unsure = [...purged.values()].filter(
+      (purge) =>
+        map.linkBy(purge) !== undefined &&
+        purge.source === connector.source &&
+        specs.get(purge.type)?.off === undefined &&
         !making(outbound.get(purge.id)) &&
-        outbound.get(purge.id)?.acknowledged !== true
-      );
-    });
-    const drop = (id: string): void => {
-      purged.delete(id);
-      outbound.delete(id);
-      refusedOutbound.delete(id);
-    };
+        outbound.get(purge.id)?.acknowledged !== true,
+    );
     for (const type of new Set(unsure.map((purge) => purge.type))) {
       const purges = unsure.filter((purge) => purge.type === type);
       const { data } = await setup.marfa.lookup(type, {
-        links: purges.flatMap((purge) => linkOf(purge) ?? []),
+        links: purges.flatMap((purge) => map.linkBy(purge) ?? []),
       });
       await store.fetch(data.map(({ id }) => id));
       for (const purge of purges) {
         const { id } = purge;
-        const link = linkOf(purge);
-        const held = data.filter(
-          (row) => row.source === connector.source && linkOf(row) === link,
+        const link = map.linkBy(purge);
+        const binned = Date.parse(purge.trashed_at ?? purge.updated_at);
+        const standing = data.filter(
+          (row) =>
+            row.source === connector.source &&
+            map.linkBy(row) === link &&
+            Date.parse(row.created_at) < binned,
         );
-        if (
-          map?.sift !== undefined &&
-          map.holdsLink(type) &&
-          purge.source === connector.source
-        ) {
-          const binned = Date.parse(purge.trashed_at ?? purge.updated_at);
-          const { item, copies } = partCopies(map, [
-            purge,
-            ...held.filter((row) => Date.parse(row.created_at) < binned),
-          ]);
-          await holdCopies(
-            map,
-            copies.filter((copy) => copy !== purge),
-          );
-          if (item !== undefined && item !== purge) {
-            drop(id);
-            map.copies.set(id, undefined);
-            const seen = logged.get(id);
-            if (seen !== undefined) logged.set(id, partFrames(map, seen));
-            raised.set(
-              `purge-of-copy:${id}`,
-              `the purge of ${id} is not carried, since ${item.id} is the vendor's item under the link ${String(link)} that both held, so the vendor keeps it`,
-            );
-            continue;
-          }
-        }
-        const back = held.find((row) => {
-          const { link: had, linking } = store.get(row.id) ?? {};
-          return (
-            row.state !== "trashed" &&
-            linkOf(row) === link &&
-            (had === undefined || had === link || linking === link)
-          );
-        });
-        if (back === undefined) continue;
-        drop(id);
-        returned.add(id);
+        const { item, copies } = partCopies(map, [purge, ...standing]);
+        await holdCopies(
+          map,
+          copies.filter((copy) => copy !== purge),
+        );
+        if (item === undefined || item === purge) continue;
+        purged.delete(id);
+        outbound.delete(id);
+        refusedOutbound.delete(id);
+        map.copies.set(id, undefined);
+        const seen = logged.get(id);
+        if (seen !== undefined) logged.set(id, partFrames(map, seen));
         raised.set(
-          `purge-came-back:${id}`,
-          `the purge of ${id} is not carried, since the vendor changed its item after it: ${back.id} is that item in Marfa now, and the vendor keeps it`,
+          `purge-of-copy:${id}`,
+          `the purge of ${id} is not carried, since ${item.id} is the vendor's item under the link ${String(link)} that both held, so the vendor keeps it`,
         );
       }
     }
@@ -7531,6 +7476,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             last.trashed_at ?? last.updated_at,
             carriedKinds[last.type],
           );
+        const keep = keepsProperties(kind);
         if (kind.twoWay && pending !== undefined && making(pending)) {
           // Settles the unanswered create or remake it overtakes, by the link
           // its journal agreed: the row's own may be one a person typed.
@@ -7561,7 +7507,7 @@ export async function runOnce<E extends SettingsDeclaration>(
               `the purge of ${id} is not carried, since its link may have been changed in Marfa since the vendor last had it`,
             );
           } else {
-            purged.set(id, placed(purgeOf(last, kind.link, link)));
+            purged.set(id, placed(purgeOf(last, kind.link, link, keep)));
           }
         }
         continue;
@@ -7640,7 +7586,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       store.set(id, next);
       if (carriable(next.waiting)) order.add(id);
     }
-    await dropStandingPurges(read.rows);
+    await dropCopiesPurges(read.rows);
     // Every row is in hand after a whole read of the log: past the cap only
     // where this one's rows overflowed it again.
     if (read.resync && read.incomplete === undefined) overflowed = overflowing;
@@ -7736,7 +7682,6 @@ export async function runOnce<E extends SettingsDeclaration>(
           !trashedByMarfa(item) &&
           !purged.has(id) &&
           !ownPurges.has(id) &&
-          !returned.has(id) &&
           !purgedBefore.has(id)
         )
           inventory.set(item.id, { kind: "purged", item, changed: new Set() });
@@ -8044,8 +7989,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         throw new Error("pending outbound intent disappeared");
       await completeIntent(confirmed);
     };
-    // Sent after the read, which may find the item changed since the purge.
-    const afterRead: OutboundRecord[] = [];
     for (const record of [...outbound.values()]) {
       const { id } = record.change.item;
       const live = offered.get(id);
@@ -8069,9 +8012,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           order.add(id);
         }
         await finishOutbound(id);
-      } else if (record.change.kind === "purged" && !record.acknowledged)
-        afterRead.push(record);
-      else await replay(record);
+      } else await replay(record);
     }
     await putBack(order);
     if (hints !== undefined) hints = await withWaiting(hints, order);
@@ -8431,10 +8372,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         if ((await carry(found.item, agreement)) === "unplaced") heldBack(id);
       }
       await answeredBack();
-      await dropStandingPurges();
-      for (const record of afterRead)
-        if (outbound.get(record.change.item.id) === record)
-          await replay(record);
       let unsent = 0;
       for (const purge of purged.values()) {
         if (recovered.has(purge.id)) continue;
@@ -8456,7 +8393,10 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (setup.fenced?.() === true || setup.signal.aborted) {
           throw new Stopped();
         }
-        if (refused !== undefined && asksLater(purge)) {
+        if (
+          refused !== undefined &&
+          clock.now().getTime() - Date.parse(refused.at) < purgeAgainMs
+        ) {
           purgeRefusedOf(item.id, refused.reason);
           continue;
         }

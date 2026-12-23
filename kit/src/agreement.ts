@@ -29,10 +29,6 @@ function named(
   );
 }
 
-export const unwrittenIn = (
-  properties: Readonly<Record<string, unknown>>,
-): ReadonlySet<string> => named(properties, unwrittenKey);
-
 export type AgreedState = "active" | "archived" | "trashed";
 
 export interface PairedStatus {
@@ -408,7 +404,7 @@ export function merge(input: MergeInput): Merged {
     }
   };
 
-  const unwritten = unwrittenIn(entry.properties);
+  const unwritten = named(entry.properties, unwrittenKey);
   const unread = named(row.properties, unreadKey);
   for (const field of fields) {
     if (unwritten.has(field)) {

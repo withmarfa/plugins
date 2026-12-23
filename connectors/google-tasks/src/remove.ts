@@ -10,7 +10,7 @@ import {
   type Item,
   type PreflightContext,
 } from "@withmarfa/connector";
-import { noteDelete, wasDeleted } from "@withmarfa/google";
+import { afterDelete, noteDelete, wasDeleted } from "@withmarfa/google";
 import type { Task } from "./api.js";
 import { listType, taskType, type Settings } from "./config.js";
 import {
@@ -37,22 +37,6 @@ function declined(item: Item, why: string): Declined {
   );
 }
 
-// Only Google's time tells an edit made there from one that never left Marfa.
-function isBack(
-  { item, kind }: Change,
-  { list, task }: Held,
-  { isEdited, state }: PreflightContext<Settings> | WriteContext,
-  { account }: Session,
-): boolean {
-  return (
-    kind === "purged" &&
-    (wasDeleted(item, state) ||
-      (Date.parse(task.updated) >
-        Date.parse(item.trashed_at ?? item.updated_at) &&
-        isEdited(item, taskEntry(account, task, list))))
-  );
-}
-
 export async function deleteTask(
   change: Change,
   link: string,
@@ -61,23 +45,20 @@ export async function deleteTask(
 ): Promise<Entry | undefined> {
   const { item, kind } = change;
   const found = await session.find(link, textOf(item, "list_id"));
-  const held = found?.task.deleted === false ? found : undefined;
-  if (held !== undefined) {
-    if (isBack(change, held, context, session))
-      throw new Declined(
-        `Google Tasks still holds ${named(item)}, which was deleted for good in Marfa: it was restored or changed there after it went to the bin. Delete it in Google Tasks if you don't want it.`,
-      );
-    await deleteFound(item, link, held, session);
-  }
-  if (kind === "trashed") noteDelete(item, held !== undefined, context.state);
-  // A task restored in Google brings its row back, and the delete itself must
-  // not read as a change that does.
-  return (
-    held && {
-      ...taskEntry(session.account, held.task, held.list),
-      properties: { task_id: link },
-    }
-  );
+  if (found === undefined || found.task.deleted) return undefined;
+  if (kind === "purged" && wasDeleted(item, context.state))
+    throw new Declined(
+      `Google Tasks still holds ${named(item)}, which was deleted for good in Marfa: it was restored there after Marfa deleted it. Delete it in Google Tasks if you don't want it.`,
+    );
+  await deleteFound(item, link, found, session);
+  if (kind === "purged") return undefined;
+  noteDelete(item, context.state);
+  // Only the link: a task restored as it was still has to read as changed.
+  return {
+    ...taskEntry(session.account, found.task, found.list),
+    changed_at: afterDelete(found.task.updated),
+    properties: { task_id: link },
+  };
 }
 
 async function deleteFound(
@@ -218,9 +199,8 @@ export async function holdDeletes(
   const trashed = new Map<string, boolean>();
   const hosts = new Set<string>();
   const purged = new Set<string>();
-  const deletedForGood = new Map<string, Change>();
-  for (const change of changes) {
-    const { item, kind, purgedWith = [] } = change;
+  const deletedForGood = new Map<string, Item>();
+  for (const { item, kind, purgedWith = [] } of changes) {
     if (context.outbound.get(item.id) !== undefined) continue;
     if (item.type === listType) {
       const link = textOf(item, "list_id");
@@ -256,15 +236,15 @@ export async function holdDeletes(
     if (seen.deleting.has(link)) continue;
     seen.deleting.add(link);
     trashed.set(link, kind === "trashed");
-    if (kind === "purged") deletedForGood.set(link, change);
+    if (kind === "purged") deletedForGood.set(link, item);
   }
   if (asking.length > 0)
     context.confirmDeletes({ vendor: "Google Tasks", deletes: asking });
   if (trashed.size === 0) return;
   await session.everything();
-  for (const [link, change] of deletedForGood) {
+  for (const [link, item] of deletedForGood) {
     const held = seen.tasks.get(link);
-    if (held?.task.deleted !== false || !isBack(change, held, context, session))
+    if (held?.task.deleted !== false || !wasDeleted(item, context.state))
       continue;
     seen.back.add(link);
     seen.deleting.delete(link);

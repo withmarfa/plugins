@@ -6,8 +6,7 @@ import {
   type Item,
   type PreflightContext,
 } from "@withmarfa/connector";
-import { noteDelete, wasDeleted } from "@withmarfa/google";
-import { isLabel, starred, type Contact } from "./api.js";
+import { isLabel, type Contact } from "./api.js";
 import { inCollection, personType, type Settings } from "./config.js";
 import {
   holdsMore,
@@ -40,10 +39,7 @@ export async function removePerson(
   const contact = await session.api.contact(link);
   if (contact !== undefined) {
     if (kind !== "purged") await mustBringBack(item, contact, context, session);
-    else if (
-      wasDeleted(item, context.state) ||
-      (!isAsRead(item, contact) && isEdited(item, contact, context))
-    )
+    else if (!isAsRead(item, contact))
       throw new Declined(
         `Google Contacts still holds ${named(item)}, which was deleted for good in Marfa: it changed there since Marfa last read it. Delete it in Google Contacts if you don't want it.`,
       );
@@ -51,30 +47,13 @@ export async function removePerson(
     session.memory.deleted(link);
   }
   if (kind === "purged") session.answeredMain(item.id);
-  else noteDelete(item, contact !== undefined, context.state);
+  if (contact === undefined) return undefined;
   // A contact recovered from Google's Trash brings its row back, and the
   // delete itself must not read as a change that does.
-  return (
-    contact && {
-      ...personEntry(session.account, contact),
-      properties: { contact_id: link },
-    }
-  );
-}
-
-/** Whether a person changed the contact, and not just its labels or photo. */
-function isEdited(
-  item: Item,
-  contact: Contact,
-  context: WriteContext,
-): boolean {
-  const entry = personEntry("", contact);
-  const { image_url } = item.properties;
-  return context.isEdited(item, {
-    ...entry,
-    favorite: contact.groups.includes(starred),
-    properties: { ...entry.properties, image_url },
-  });
+  return {
+    source_id: `${session.account}:${link}`,
+    properties: { contact_id: link },
+  };
 }
 
 async function labelsOf(contact: Contact, session: Session): Promise<string[]> {

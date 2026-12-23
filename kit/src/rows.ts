@@ -10,7 +10,6 @@ import {
   sideOf,
   stateKey,
   unchangedAtVendor,
-  unwrittenIn,
   unwrittenKey,
   type Adopt,
   type Agreement,
@@ -38,20 +37,9 @@ import {
   type NewRow,
   type Tombstone,
 } from "./marfa.js";
-import {
-  AgreementBlocked,
-  fits,
-  theirsBytes,
-  type Purge,
-  type Store,
-} from "./store.js";
+import { AgreementBlocked, fits, theirsBytes, type Store } from "./store.js";
 import type { OwnerLinks } from "./owner-links.js";
-import {
-  notedTags,
-  sameTags,
-  withOriginalTags,
-  type TagChoice,
-} from "./tags.js";
+import { notedTags, withOriginalTags, type TagChoice } from "./tags.js";
 import { cleaned, instant, uuidV7 } from "./values.js";
 
 export interface Counts {
@@ -157,7 +145,6 @@ export interface Spec {
   readonly omitted: ReadonlySet<string>;
   readonly readOnly: ReadonlySet<string>;
   readonly derived: ReadonlySet<string>;
-  readonly incidental?: ReadonlySet<string>;
   readonly retired: readonly string[];
   readonly twoWay: boolean;
   readonly revive: boolean;
@@ -508,11 +495,6 @@ export interface Hooks {
   archived?(type: string, key: string, absent?: boolean): void;
   suppressed?(type: string, entry: Entry): boolean;
   omitted?(): void;
-  waitingPurge?(
-    type: string,
-    key: string,
-    links: ReadonlySet<string | undefined>,
-  ): Purge | undefined;
   condition(key: string, message: string): void;
   fenced(): boolean;
   withdrawn?: Withdrawn;
@@ -738,41 +720,6 @@ export class Rows {
     };
   }
 
-  edited(purged: Purge, given: Entry): boolean {
-    return this.differs(
-      purged,
-      withOriginalTags(this.narrowed(given), this.kind),
-    );
-  }
-
-  private differs(purged: Purge, entry: Entry): boolean {
-    const kind = forRow(this.kind, purged, entry);
-    const theirs = cleaned(entry.properties);
-    const unwritten = unwrittenIn(entry.properties);
-    const fields = kind.fields.filter(
-      (field) =>
-        field !== kind.link &&
-        !kind.derived.has(field) &&
-        kind.incidental?.has(field) !== true &&
-        kind.finerNow?.has(field) !== true &&
-        !unwritten.has(field),
-    );
-    const { tags } = purged;
-    const raw = {
-      ...purged,
-      properties: kind.fieldMap?.write(purged.properties) ?? purged.properties,
-    };
-    return (
-      fields.length === 0 ||
-      fields.some(
-        (field) =>
-          mark(held(theirs, field)) !== mark(held(purged.properties, field)),
-      ) ||
-      (kind.tags !== undefined &&
-        (tags === undefined || !sameTags({ raw, tags }, entry, kind.tags)))
-    );
-  }
-
   async upsert(entries: readonly Entry[]): Promise<void> {
     this.batch = batch();
     // The last of a repeated key wins, as the vendor's latest word on it.
@@ -921,23 +868,12 @@ export class Rows {
       const buried = found
         .map(([, tombstone]) => tombstone)
         .find((tombstone) => !own.has(Date.parse(tombstone.purged_at)));
-      const purge = this.hooks.waitingPurge?.(
-        this.kind.type,
-        entry.source_id,
-        new Set([value, ...earlier(entry)]),
-      );
-      // Marfa names a connector no tombstone of a mapped type, so the purge
-      // that waits stands in for it.
-      const since =
-        buried?.settled_at ?? purge?.trashed_at ?? purge?.updated_at;
       if (
-        since !== undefined &&
-        (!laterThan(entry.changed_at, since) ||
-          (purge !== undefined && !this.differs(purge, entry)))
+        buried !== undefined &&
+        !laterThan(entry.changed_at, buried.settled_at)
       ) {
         // A person purged the row: it comes back only once the vendor
-        // changes it after that. The connector's own write moves the time too,
-        // but leaves the content the purge holds.
+        // changes it after that.
         this.counts.skipped += 1;
         this.remembered += 1;
         continue;
@@ -1304,9 +1240,6 @@ export class Rows {
       (agreement.stateBy === "vendor" ||
         (agreement.delivered !== undefined &&
           agreement.delivered === found.trashed_at)) &&
-      // A list may lag behind the delete.
-      (entry.changed_at === undefined ||
-        laterThan(entry.changed_at, agreement.changedAt)) &&
       agreement.waiting?.[stateKey] === undefined &&
       !unchangedAtVendor(agreement, this.activity(), entry.properties)
     );

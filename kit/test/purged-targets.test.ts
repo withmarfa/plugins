@@ -358,11 +358,7 @@ describe("a connection to a purged target named before a checkpoint", () => {
       expect(await a.state.checkpoint("A", 1)).toEqual({ committed: true });
       const b = context.forScope("B");
       await b.upsert(testType.id, [
-        {
-          ...entry(2),
-          properties: { ...entry(2).properties, title: "Edited there" },
-          changed_at: "2030-01-01T00:00:00.000Z",
-        },
+        { ...entry(2), changed_at: "2030-01-01T00:00:00.000Z" },
       ]);
       expect(await b.state.checkpoint("B", 1)).toEqual({ committed: true });
     };

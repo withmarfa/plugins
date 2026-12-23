@@ -67,6 +67,20 @@ test("a contact recovered from Google's Trash brings its row back, and is left b
   expect(w.problems).toContain("deleted for good in Marfa");
 });
 
+test("a contact already in Google's Trash when its row was binned doesn't bring the row back when it's recovered", async () => {
+  const person = w.people.add(full);
+  await w.once();
+  const { id } = w.row(person);
+  w.people.bin(person);
+  w.marfa.trash(id);
+  w.soon();
+  await w.settled();
+  w.people.recover(person);
+  w.soon();
+  await w.settled();
+  expect(w.marfa.byId(id).state).toBe("trashed");
+});
+
 test("a contact recovered after its row was made again is told of until a whole read finds it gone", async () => {
   const person = w.people.add(full);
   await w.once();

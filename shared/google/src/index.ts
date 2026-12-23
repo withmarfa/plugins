@@ -9,7 +9,7 @@ export {
   type GoogleLook,
   type GoogleNeeds,
 } from "./google.js";
-export { noteDelete, wasDeleted } from "./deletes.js";
+export { afterDelete, noteDelete, wasDeleted } from "./deletes.js";
 export {
   classify,
   GoogleError,

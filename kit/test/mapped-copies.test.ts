@@ -224,8 +224,6 @@ describe.each(makers)("%s copy of a mapped row", (_, make) => {
 
     await run(held);
     const row = harness.server.row("a:1");
-    // Past the vendor's last change, which would bring the item back.
-    harness.server.advance(3_600_000);
     harness.server.trash(row.id);
     harness.server.purgeById(row.id);
     expect((await run(held)).map(({ kind }) => kind)).toEqual(["purged"]);
@@ -636,58 +634,39 @@ it.each(["active", "trashed"] as const)(
   },
 );
 
-describe("a purge that waits, whose item came back in a run that stopped after it read", () => {
+describe("a purge the vendor did not take, whose item came back meanwhile", () => {
   async function remade(): Promise<{ held: Vendor; row: Row; again: Row }> {
     const held = service();
     await run(held);
     const row = harness.server.row("a:1");
+    held.unreachable = new Set([row.id]);
     harness.server.trash(row.id);
     harness.server.purgeById(row.id);
     held.entries[0] = {
       ...plan,
-      properties: { ...plan.properties, title: "Edited there" },
       changed_at: new Date(
         Date.parse(row.updated_at) + 3_600_000,
       ).toISOString(),
     };
-    held.failAfter = new Error("stopped");
-    expect(await harness.twoWay(held)).toBe(1);
-    held.failAfter = undefined;
+    expect(kinds(await run(held))).toEqual([["purged", row.id]]);
+    held.unreachable = undefined;
     return { held, row, again: harness.server.row("a:1") };
   }
 
-  it.each(["held", "missing"])(
-    "is let go for the row made again, which is no copy, its agreement %s",
-    async (agreement) => {
-      const { held, row, again } = await remade();
-      expect(again.id).not.toBe(row.id);
-      if (agreement === "missing") {
-        harness.server.agreements.delete(again.id);
-        again.source_id = undefined;
-      }
-      expect(await run(held)).toEqual([]);
-      expect(held.entries).toHaveLength(1);
-      expect(harness.problems()[`purge-came-back:${row.id}`]).toContain(
-        again.id,
-      );
-      expect(harness.agreement(again.id)?.["copy"]).toBeUndefined();
-    },
-  );
-});
+  it("is sent again", async () => {
+    const { held, row, again } = await remade();
+    expect(again.id).not.toBe(row.id);
+    expect(kinds(await run(held))).toEqual([["purged", row.id]]);
+    expect(held.entries).toEqual([]);
+  });
 
-it("carries the purge of a row whose item is as it was, linked otherwise since", async () => {
-  const held = service();
-  await run(held);
-  const row = harness.server.row("a:1");
-  harness.server.trash(row.id);
-  harness.server.purgeById(row.id);
-  held.entries[0] = {
-    ...plan,
-    properties: { ...plan.properties, vendor_id: "v9" },
-    changed_at: "2027-01-01T00:00:00.000Z",
-  };
-  expect(kinds(await run(held))).toEqual([["purged", row.id]]);
-  expect(harness.server.rows).toEqual([]);
+  it("leaves the row made again no copy where its agreement is missing", async () => {
+    const { held, row, again } = await remade();
+    harness.server.agreements.delete(again.id);
+    again.source_id = undefined;
+    expect(kinds(await run(held))).toEqual([["purged", row.id]]);
+    expect(harness.agreement(again.id)?.["copy"]).toBeUndefined();
+  });
 });
 
 it("shows no link of a copy, and gives it none, where another field holds the link too", async () => {

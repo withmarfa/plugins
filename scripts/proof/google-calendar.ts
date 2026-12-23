@@ -351,7 +351,10 @@ export async function proveGoogleCalendar(
         await connector.once();
         const { problems } = await registration(owner, key.id);
         assert.deepEqual(Object.keys(problems).sort(), saying.sort());
-        assert.match(problems[`declined:${vet.id}`] ?? "", /changed in Google/);
+        assert.match(
+          problems[`declined:${vet.id}`] ?? "",
+          /restored in Google/,
+        );
         await settled();
         const states = [];
         for (const id of ["tea", "club", moved.id, skipped.id])

@@ -14,6 +14,7 @@ import {
   type WatchContext,
 } from "@withmarfa/connector";
 import {
+  afterDelete,
   connectGoogle,
   GoogleError,
   noteDelete,
@@ -1444,38 +1445,20 @@ async function remove(
   }
   const session = await sessionFor(context, writing);
   const deleted = await deleteEvent(change, parts, context, session);
-  if (kind === "trashed")
-    noteDelete(item, deleted !== undefined, context.state);
-  if (deleted === undefined) return undefined;
+  if (kind !== "trashed" || deleted === undefined) return undefined;
+  noteDelete(item, context.state);
   const link = linkOf(parts.calendarId, parts.eventId);
-  // An event restored in Google brings its row back, and the delete itself must not read as a change that does.
+  const updated = text(deleted, "updated");
+  // Only the link: an event restored as it was still has to read as changed.
   return {
     source_id: `${session.account}:${link}`,
-    changed_at: text(deleted, "updated"),
+    ...(updated !== undefined && { changed_at: afterDelete(updated) }),
     properties: { google_id: link },
   };
 }
 
-function isBack(
-  { item, kind }: Change,
-  raw: Json,
-  calendar: CalendarInfo,
-  context: WriteContext,
-  session: Session,
-): boolean {
-  if (kind !== "purged") return false;
-  if (wasDeleted(item, context.state)) return true;
-  if (text(raw, "etag") === textOf(item, "etag")) return false;
-  const event = eventOf(raw);
-  if (event === undefined) return true;
-  const cancelled = heldCancellations(
-    linesOf(item.properties["recurrence"]),
-    event.recurrence,
-    zoneOf(text(object(raw, "start"), "timeZone"), calendar.zone),
-  );
-  const entry = entryOf(session, calendar, raw, cancelled);
-  return entry === undefined || context.isEdited(item, entry);
-}
+const isBack = ({ item, kind }: Change, context: WriteContext): boolean =>
+  kind === "purged" && wasDeleted(item, context.state);
 
 async function deleteEvent(
   change: Change,
@@ -1491,10 +1474,10 @@ async function deleteEvent(
   }
   const found = await session.api.event(parts.calendarId, parts.eventId);
   if (found === "gone" || found["status"] === "cancelled") return undefined;
-  if (isBack(change, found, calendar, context, session)) {
+  if (isBack(change, context)) {
     throw decline(
       item,
-      "it was deleted for good in Marfa, but restored or changed in Google after it went to the bin. Delete it in Google Calendar if you don't want it.",
+      "it was deleted for good in Marfa, but restored in Google after Marfa deleted it there. Delete it in Google Calendar if you don't want it.",
     );
   }
   const event = eventOf(found);
@@ -1859,7 +1842,7 @@ async function deleting(
       const event = live.get(id);
       return (
         event !== undefined &&
-        !isBack(change, event.raw, calendar, context, session) &&
+        !isBack(change, context) &&
         deleteRefused(event, calendar, changed.get(id) ?? []) === undefined
       );
     });

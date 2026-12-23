@@ -18,7 +18,7 @@ An event you move to Marfa's bin is deleted in Google Calendar, and a purge afte
 Restore the event in Google Calendar instead, and the next run brings its row out of Marfa's bin, with a condition that says so.
 
 - **A series** comes back with its changed occurrences. An occurrence that you cancelled in Google stays cancelled, and its row is archived.
-- **A row purged before a run saw the restore** isn't made again, and the connector leaves the event in Google Calendar, with a condition that names it. The same goes for an event that someone edited in Google since Marfa last read it. Moving it to another calendar, or editing something that your mapping leaves out, doesn't keep it.
+- **A row purged before a run saw the restore** isn't made again, and the connector leaves the event in Google Calendar, with a condition that names it.
 - **An event the connector may not delete,** such as one with guests, stays in Google, and its row stays in the bin whatever changes there.
 
 ## Add it
