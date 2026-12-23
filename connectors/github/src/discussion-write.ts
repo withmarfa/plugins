@@ -475,6 +475,11 @@ async function carryComment(
   }
   try {
     if (binned) {
+      // GitHub's docs don't say whether this moves the discussion's `updatedAt`.
+      await context.willChange(discussionType, {
+        links: [found.comment.discussion],
+        source_ids: [found.comment.discussion],
+      });
       await deleteDiscussionComment(octokit, node, { owner, repo });
       return undefined;
     }

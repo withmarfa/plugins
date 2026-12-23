@@ -127,6 +127,8 @@ export class RaindropStub {
   pro = true;
   redirectUploads = false;
   wall: () => number = () => Date.now();
+  /** How far its clock moves at each change. */
+  step = 60_000;
   rate: { limit: number; remaining: number; reset: number } | undefined;
   unlisted = new Set<number>();
   private readonly http: Server;
@@ -432,7 +434,7 @@ export class RaindropStub {
   }
 
   private tick(): string {
-    this.clock += 60_000;
+    this.clock += this.step;
     this.changed = new Date(this.clock).toISOString();
     return this.changed;
   }

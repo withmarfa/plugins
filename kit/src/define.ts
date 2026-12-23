@@ -566,6 +566,22 @@ export interface WatchContext<E extends SettingsDeclaration> {
   /** Writes the vendor's id onto the link property at the change's version, retrying once if the row moved. A value another row carries is refused, naming both. */
   readonly setLink: (item: Item, value: string) => Promise<void>;
   /**
+   * Names other items the next vendor call changes, such as the members of a
+   * list it deletes, so that change doesn't bring back a row a person purged.
+   * Await it just before each such call: an answer is too late, since the call
+   * may land and its answer be lost.
+   *
+   * A person's edit to a named item in the minute that follows isn't told
+   * apart, so a purge that waits still goes ahead.
+   */
+  readonly willChange: (
+    type: string,
+    by: {
+      readonly links: readonly string[];
+      readonly source_ids: readonly string[];
+    },
+  ) => Promise<void>;
+  /**
    * As `RunContext.linked` does, for the rows whose connection ends at the one
    * being carried, which `change.connections` does not name, such as a list's
    * members. Ask under the link the row holds now, before `setLink` gives it another.

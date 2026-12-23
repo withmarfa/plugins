@@ -8,7 +8,7 @@ import {
 } from "@withmarfa/connector";
 import { GoogleError, toChangeError } from "@withmarfa/google";
 import type { Contact } from "./api.js";
-import { groupType, type Settings } from "./config.js";
+import { groupType, personType, type Settings } from "./config.js";
 import { editContact, madeMain } from "./contact.js";
 import { answerOf } from "./entry.js";
 import { place, removeGroup, renameGroup } from "./groups.js";
@@ -79,7 +79,7 @@ export function carry(
       return deleting ? undefined : create(change, context, session);
     if (item.type === groupType)
       return deleting
-        ? removeGroup(item, link, session)
+        ? removeGroup(item, link, context, session)
         : renameGroup(change, link, session);
     return deleting
       ? removePerson(change, link, context, session)
@@ -181,7 +181,13 @@ export async function preflight(
 ): Promise<void> {
   if (changes.length === 0) return;
   try {
-    await holdDeletes(changes, context, await sessionFor(context, writing));
+    const session = await sessionFor(context, writing);
+    for (const { item, kind } of changes) {
+      const link = linkOf(item);
+      if (kind === "purged" && item.type === personType && link !== undefined)
+        session.seen.purging.add(link);
+    }
+    await holdDeletes(changes, context, session);
   } catch (error) {
     throw toChangeError(error) ?? error;
   }

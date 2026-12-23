@@ -835,10 +835,15 @@ export class Rows {
       );
       const buried = found
         .map(([, tombstone]) => tombstone)
-        .find((tombstone) => !own.has(Date.parse(tombstone.purged_at)));
+        .filter((tombstone) => !own.has(Date.parse(tombstone.purged_at)));
+      // One purge leaves a tombstone by link and one by key, and on a mapped
+      // type only the one by key is ever settled.
       if (
-        buried !== undefined &&
-        !laterThan(entry.changed_at, buried.settled_at)
+        buried.some(
+          (tombstone) =>
+            tombstone.purged_at === buried[0]?.purged_at &&
+            !laterThan(entry.changed_at, tombstone.settled_at),
+        )
       ) {
         // A person purged the row: it comes back only once the vendor
         // changes it after that.

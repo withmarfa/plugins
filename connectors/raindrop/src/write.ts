@@ -27,7 +27,9 @@ import {
   type RaindropUser,
 } from "./client.js";
 import {
+  bookmarkKey,
   bookmarkOf,
+  bookmarkType,
   childOf,
   collectionOf,
   collectionType,
@@ -74,6 +76,10 @@ interface Session {
   checked(): Promise<string>;
   collections(): Promise<readonly RaindropCollection[]>;
   forget(): void;
+  // The bookmarks whose purges this run was given.
+  readonly purging: Set<string>;
+  // Before each write that moves the `lastUpdate` of a bookmark other than the item it carries.
+  willChange(bookmarks: Iterable<string>): Promise<void>;
 }
 
 const sessions = new WeakMap<object, Session>();
@@ -120,6 +126,15 @@ function sessionFor(context: WriteContext, writing: Writing): Session {
     },
     forget() {
       collections = undefined;
+    },
+    purging: new Set(),
+    async willChange(bookmarks) {
+      const links = [...bookmarks].filter((id) => session.purging.has(id));
+      if (links.length === 0) return;
+      await context.willChange(bookmarkType.id, {
+        links,
+        source_ids: links.map(bookmarkKey),
+      });
     },
   };
   sessions.set(context, session);
@@ -404,6 +419,7 @@ async function send(request: Making, session: Session): Promise<Made> {
       };
     }
     case "highlight": {
+      await session.willChange([request.bookmark]);
       const after = await client.updateBookmark(
         request.bookmark,
         { highlights: [request.body] },
@@ -625,6 +641,7 @@ async function undo(
       if (!(found?.highlights ?? []).some((one) => one._id === undoing.made)) {
         return;
       }
+      await session.willChange([undoing.bookmark]);
       await client.updateBookmark(undoing.bookmark, {
         highlights: [{ _id: undoing.made, text: "" }],
       });
@@ -1151,10 +1168,13 @@ async function deleteCollection(
       ids.add(one);
     }
     for (const one of ids) {
-      if (one > 0) await client.moveAll(one, unsorted);
+      if (one <= 0) continue;
+      await session.willChange(session.purging);
+      await client.moveAll(one, unsorted);
     }
     left = await leftIn(id, session);
     if (left.length === 0) {
+      await session.willChange(session.purging);
       await client.deleteCollection(String(id));
       session.forget();
       return;
@@ -1244,6 +1264,7 @@ async function carriedHighlight(
   if (kind === "trashed" || kind === "purged") {
     if (found === undefined || held === undefined) return undefined;
     await viewOnly(item, spaceOf(found), session);
+    await session.willChange([bookmark]);
     await client.updateBookmark(bookmark, {
       highlights: [{ _id: link, text: "" }],
     });
@@ -1262,6 +1283,7 @@ async function carriedHighlight(
   if (color !== undefined) body["color"] = color;
   if (Object.keys(body).length === 0) return undefined;
   await viewOnly(item, spaceOf(found), session);
+  await session.willChange([bookmark]);
   const after = await client.updateBookmark(bookmark, {
     highlights: [{ _id: link, ...body }],
   });
@@ -1332,6 +1354,12 @@ export async function preflight(
     descendantsOf(id, await fresh()).map((one) => `collection:${String(one)}`);
   const seen = new Set<string>();
   const planned: Planned[] = [];
+  for (const { item } of inventory.purges) {
+    const link = textOf(item, linkField.bookmark);
+    if (kindOf(item) === "bookmark" && link !== undefined) {
+      session.purging.add(link);
+    }
+  }
   for (const change of [...inventory.purges, ...inventory.trashes]) {
     const { item, kind } = change;
     if (seen.has(item.id) || item.trashed_by_cascade === true) continue;

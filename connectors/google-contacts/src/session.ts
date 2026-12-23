@@ -38,6 +38,8 @@ class Seen {
   groups: Map<string, Group> | undefined;
   /** The groups with a row in Marfa that Google doesn't list, once looked for. */
   gone: ReadonlySet<string> | undefined;
+  /** The contacts whose purges this run was given. */
+  readonly purging = new Set<string>();
   /** What a group made again in this run was before. */
   readonly remade = new Map<string, string>();
   /** The `updateTime` of each contact this run handed to the kit. */

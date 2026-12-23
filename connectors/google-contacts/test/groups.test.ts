@@ -388,6 +388,30 @@ test("a label purged in Marfa goes from Google and leaves its people", async () 
   expect(people.map((one) => w.groupsOf(w.row(one)))).toEqual([[], []]);
 });
 
+test.each(["its own type", "a mapped type"])(
+  "a contact purged with its label, on %s, goes though the label went first",
+  async (where) => {
+    if (where === "a mapped type") w.mapped();
+    const { club, people } = await clubbed();
+    const [goes, edited] = people;
+    const rows = [club, ...people].map((one) => w.row(one).id);
+    for (const id of rows) w.marfa.trash(id);
+    for (const id of rows) w.marfa.purgeById(id);
+    w.soon();
+    if (edited === undefined) throw new Error("no second contact");
+    w.people.edit(edited, { nicknames: [{ value: "Since" }] });
+    w.people.arm(/^DELETE .*:deleteContact$/, { kind: "down" });
+    await w.once();
+    expect(w.people.groups.has(club.id)).toBe(false);
+    expect(goes?.gone).toBeUndefined();
+    w.soon();
+    await w.settled();
+    expect(goes?.gone).toBe("binned");
+    expect(edited.gone).toBeUndefined();
+    expect(w.row(edited).properties["nickname"]).toBe("Since");
+  },
+);
+
 test("nothing waits between a label's last read and its delete", async () => {
   const groups = Array.from({ length: 30 }, (_, at) =>
     w.people.addGroup(`Club ${String(at)}`),

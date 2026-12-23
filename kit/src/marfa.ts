@@ -577,7 +577,7 @@ export class Marfa {
     return held;
   }
 
-  private noteLink(item: Item): void {
+  private noteLink(item: Pick<Item, "id" | "type" | "properties">): void {
     const held = this.heldLinks.get(item.type);
     if (held === undefined) return;
     const link = this.types?.linkBy(item);
@@ -1414,30 +1414,34 @@ export class Marfa {
     by:
       | { links: readonly string[] }
       | { source: string; source_ids: readonly string[] },
-    at: string,
+    until: string,
   ): Promise<void> {
     if (this.types !== undefined) {
       for (const read of this.types.reads(type)) {
         // A link's tombstone names no source, so a target that is not the
         // connector's own type settles none by link: its natural key does.
         if ("links" in by && read !== type) continue;
-        await this.raw.settleTombstones(read, by, at);
+        await this.raw.settleTombstones(read, by, until);
       }
       return;
     }
-    const { data, error, response } = await this.client.POST(
-      "/items/tombstones",
-      {
-        body: {
-          type,
-          settled_at: at,
-          ...("links" in by
-            ? { links: [...by.links] }
-            : { source: by.source, source_ids: [...by.source_ids] }),
+    const keys = "links" in by ? by.links : by.source_ids;
+    for (let at = 0; at < keys.length; at += lookupCap) {
+      const page = keys.slice(at, at + lookupCap);
+      const { data, error, response } = await this.client.POST(
+        "/items/tombstones",
+        {
+          body: {
+            type,
+            settled_at: until,
+            ...("links" in by
+              ? { links: page }
+              : { source: by.source, source_ids: page }),
+          },
         },
-      },
-    );
-    if (data === undefined) throw refusal(response, error);
+      );
+      if (data === undefined) throw refusal(response, error);
+    }
   }
 
   async transition(
@@ -1652,27 +1656,30 @@ export class Marfa {
     source: string,
     rows: readonly NewRow[],
   ): Promise<BulkResult[]> {
+    const items = rows.map((row) => ({
+      type: this.out(type),
+      source,
+      source_id: row.source_id,
+      properties:
+        this.types?.properties(row.properties, { type }) ?? row.properties,
+      ...(row.occurred_at !== undefined && {
+        occurred_at: row.occurred_at,
+      }),
+      ...(row.read_only_reason !== undefined && {
+        read_only_reason: row.read_only_reason,
+      }),
+      version: 0,
+    }));
     const { data, error, response } = await this.client.POST("/items/bulk", {
-      body: {
-        items: rows.map((row) => ({
-          type: this.out(type),
-          source,
-          source_id: row.source_id,
-          properties:
-            this.types?.properties(row.properties, { type }) ?? row.properties,
-          ...(row.occurred_at !== undefined && {
-            occurred_at: row.occurred_at,
-          }),
-          ...(row.read_only_reason !== undefined && {
-            read_only_reason: row.read_only_reason,
-          }),
-          version: 0,
-        })),
-        atomic: false,
-      },
+      body: { items, atomic: false },
     });
     if (data === undefined) throw refusal(response, error);
     this.landed.writes += data.results.filter(changed).length;
+    for (const { index, id } of data.results) {
+      const made = items[index];
+      if (made !== undefined && id !== undefined)
+        this.noteLink({ id, type: made.type, properties: made.properties });
+    }
     return data.results;
   }
 

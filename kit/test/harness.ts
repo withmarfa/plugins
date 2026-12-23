@@ -151,6 +151,9 @@ export interface Vendor {
   journaled?: boolean;
   duringRemake?: (() => void) | undefined;
   duringChange?: ((change: Change) => void) | undefined;
+  // The items the vendor changes as it takes the change.
+  touches?:
+    ((change: Change) => { links: string[]; source_ids: string[] }) | undefined;
   failAfter?: Error | undefined;
   pushFail?: { id: string; error: Error } | undefined;
   // Thrown once the row is linked, as a step after the create fails.
@@ -394,6 +397,8 @@ export function twoWayConnector(held: Vendor) {
     },
     async onChange(change, context) {
       held.changes.push(change);
+      if (held.touches !== undefined)
+        await context.willChange(testType.id, held.touches(change));
       held.duringChange?.(change);
       if (held.askMembers !== undefined) {
         const found = await context.members(

@@ -15,7 +15,7 @@ import {
   singleFields,
   type Properties,
 } from "./contact.js";
-import { personEntry } from "./entry.js";
+import { personEntry, sourceIdOf } from "./entry.js";
 import { heldOf } from "./groups.js";
 import {
   isAsRead,
@@ -39,7 +39,10 @@ export async function removePerson(
   const contact = await session.api.contact(link);
   if (contact !== undefined) {
     if (kind !== "purged") await mustBringBack(item, contact, context, session);
-    else if (!isAsRead(item, contact))
+    else if (
+      !isAsRead(item, contact) &&
+      !(await changedByUs(link, contact, context, session))
+    )
       throw new Declined(
         `Google Contacts still holds ${named(item)}, which was deleted for good in Marfa: it changed there since Marfa last read it. Delete it in Google Contacts if you don't want it.`,
       );
@@ -50,9 +53,29 @@ export async function removePerson(
   // A contact recovered from Google's Trash brings its row back, and the
   // delete itself must not read as a change that does.
   return {
-    source_id: `${session.account}:${link}`,
+    source_id: sourceIdOf(session.account, link),
     properties: { contact_id: link },
   };
+}
+
+/**
+ * Whether the connector itself was the last to change the contact since its
+ * purge, by deleting a label it had.
+ */
+async function changedByUs(
+  link: string,
+  { updated }: Contact,
+  context: WriteContext,
+  session: Session,
+): Promise<boolean> {
+  const { tombstones } = await context.inspect(personType, {
+    source_ids: [sourceIdOf(session.account, link)],
+  });
+  return tombstones.some(
+    ({ purged_at, settled_at }) =>
+      Date.parse(settled_at) > Date.parse(purged_at) &&
+      Date.parse(updated) <= Date.parse(settled_at),
+  );
 }
 
 /** Whether the contact got a label in Google since Marfa read it. */
