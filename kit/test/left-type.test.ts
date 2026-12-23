@@ -162,9 +162,9 @@ it("counts the unanswered creates past a few, and names as many as it has room t
   for (let run = 0; run < 2; run += 1) {
     expect(await harness.twoWay(held)).toBe(0);
     expect(Object.keys(harness.problems())).toEqual(["unanswered-creates"]);
-    expect(harness.problems()["unanswered-creates"]).toContain(
-      "whether it made 500 items and at most 3 more",
-    );
+    const said = harness.problems()["unanswered-creates"];
+    expect(said).toContain("whether it made 500 items, such as");
+    expect(said).toContain("and at most 3 that the state had no room to name");
   }
 
   held.unreachable = undefined;

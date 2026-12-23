@@ -96,12 +96,20 @@ export class Unanswered {
       ]);
     const more =
       this.more === undefined
-        ? ""
-        : ` and at most ${String(this.more.count)} more`;
+        ? []
+        : [
+            `at most ${String(this.more.count)} that the state had no room to name`,
+          ];
+    const many =
+      left.length === 0
+        ? []
+        : [
+            `${String(left.length)} items, such as ${left.slice(0, 3).join(", ")}`,
+          ];
     return [
       [
         together,
-        `the vendor never answered whether it made ${String(left.length)} items${more}, such as ${left.slice(0, 3).join(", ")}, so it may hold copies, which can come in as other items. ${then}`,
+        `the vendor never answered whether it made ${[...many, ...more].join(", and ")}, so it may hold copies, which can come in as other items. ${then}`,
       ],
     ];
   }
