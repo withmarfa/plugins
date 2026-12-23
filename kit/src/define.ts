@@ -333,10 +333,11 @@ export interface RunContext<E extends SettingsDeclaration> {
     options?: { readonly when?: Readonly<Record<string, unknown>> },
   ) => Promise<void>;
   /**
-   * Rows connected to the target that the vendor has been told about; empty
-   * where Marfa lacks the target; a binned target still answers. `rows: "all"`
+   * `rows` lists connected rows the vendor has been told about. It is empty
+   * for a missing target. A target in the bin still answers. `rows: "all"`
    * answers every active connected row, whoever wrote it and whether or not this
    * process holds an agreement for it.
+   * `waiting` lists refused entries that name the target, even if it is missing.
    *
    * `state: "any"` adds archived and trashed rows.
    *
