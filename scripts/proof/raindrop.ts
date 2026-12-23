@@ -869,11 +869,6 @@ export async function proveRaindrop(
     await check(
       "raindrop: a collection and its bookmarks purged in Marfa and confirmed all go, one whose own delete failed when the collection went included, and one edited in Raindrop after its purge stays in both",
       async () => {
-        const now = (): void => {
-          raindrop.setClock(new Date().toISOString());
-        };
-        now();
-        raindrop.step = 1;
         const clearing = raindrop.collection("Clearing");
         const inside = Array.from({ length: 24 }, (_, at) =>
           raindrop.bookmark(`Clearing ${String(at)}`, {
@@ -890,7 +885,6 @@ export async function proveRaindrop(
           await trash(marfa, row.id);
           await purge(marfa, row.id);
         }
-        now();
         raindrop.edit(edited._id, { title: "Kept" });
         const held = await runner.once();
         const value = must(
@@ -898,7 +892,6 @@ export async function proveRaindrop(
           `hold named: ${held.output}`,
         );
         raindrop.refuse(new RegExp(`^PUT raindrop/${String(late._id)}$`), 503);
-        now();
         const ran = await runner.run(["--once"], {
           raindrop_confirm_deletes: value,
           raindrop_requests_per_minute: 1000,

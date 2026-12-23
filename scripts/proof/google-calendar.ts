@@ -368,6 +368,42 @@ export async function proveGoogleCalendar(
     );
 
     await check(
+      "google-calendar: an event restored in Google and binned again in Marfa before a run is deleted again, and one that was already gone from Google stays in the bin when it is back there",
+      async () => {
+        const day = (date: string) => ({
+          start: { date, timeZone: london },
+          end: { date, timeZone: london },
+        });
+        const ids = ["again", "gone"];
+        put("again", { summary: "Again", ...day("2031-07-01") });
+        put("gone", { summary: "Gone", ...day("2031-07-02") });
+        await settled();
+        const [again, gone] = [await rowOf("again"), await rowOf("gone")];
+        await trash(marfa, again.id);
+        await settled();
+        put("again", { ...held("again"), status: "confirmed" });
+        google.cancel(me, "gone");
+        await restore(marfa, again.id);
+        await trash(marfa, again.id);
+        await trash(marfa, gone.id);
+        await settled();
+        put("gone", {
+          summary: "Gone",
+          ...day("2031-07-02"),
+          status: "confirmed",
+        });
+        await settled();
+        assert.deepEqual(
+          ids.map((id) => held(id)["status"]),
+          ["cancelled", "confirmed"],
+        );
+        for (const id of ids) assert.equal((await rowOf(id)).state, "trashed");
+        google.cancel(me, "gone");
+        return "both rows in the bin, the first deleted in Google twice";
+      },
+    );
+
+    await check(
       "google-calendar: a create whose answer is lost makes one event and one row",
       async () => {
         const row = await create(marfa, eventType, {
