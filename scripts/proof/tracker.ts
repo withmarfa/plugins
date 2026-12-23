@@ -18,6 +18,7 @@ import {
   rowsOf,
   trash,
   typeHeld,
+  until,
   type Item,
 } from "./connector.js";
 import { connectorKey } from "./host.js";
@@ -57,17 +58,6 @@ async function connect(
   });
   if (!response.ok)
     throw new Error(`the edge was refused: ${JSON.stringify(error)}`);
-}
-
-async function until(
-  holds: () => Promise<boolean>,
-  what: string,
-): Promise<void> {
-  const deadline = Date.now() + 30_000;
-  while (!(await holds())) {
-    if (Date.now() > deadline) throw new Error(`${what} never happened`);
-    await new Promise((done) => setTimeout(done, 200));
-  }
 }
 
 export async function proveTracker(

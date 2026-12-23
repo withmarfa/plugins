@@ -108,6 +108,17 @@ function variablesOf(given: Given): Record<string, string> {
   );
 }
 
+export async function until(
+  holds: () => Promise<boolean>,
+  what: string,
+): Promise<void> {
+  const deadline = Date.now() + 30_000;
+  while (!(await holds())) {
+    if (Date.now() > deadline) throw new Error(`${what} never happened`);
+    await new Promise((done) => setTimeout(done, 200));
+  }
+}
+
 export class ConnectorUnderProof {
   private readonly entry: string;
   private readonly own: string | undefined;
@@ -148,6 +159,31 @@ export class ConnectorUnderProof {
       MARFA_API_KEY: this.key,
       ...variablesOf(given),
     };
+  }
+
+  /** Runs the connector as its host does, looking every second, while `during` lasts. */
+  async looking(during: () => Promise<void>): Promise<void> {
+    await this.prepare(this.given);
+    const launched = await launchProof({
+      entry: this.entry,
+      args: ["--every", "1h", "--look-every", "1s"],
+      env: this.environment(this.given),
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    const output = collect(launched.stderr);
+    try {
+      await during();
+    } catch (error) {
+      launched.kill("SIGTERM");
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(`${reason}; it logged ${(await output).slice(-400)}`, {
+        cause: error,
+      });
+    }
+    launched.kill("SIGTERM");
+    const { code } = await launched.exited;
+    if (code !== 0)
+      throw new Error(`the connector exited ${String(code)}: ${await output}`);
   }
 
   async stopped(

@@ -46,6 +46,52 @@ describe("the look between runs, for a connector that carries changes back", () 
     expect(await exit).toBe(0);
   });
 
+  it.each([
+    [
+      "the vendor's own changes too, where the connector reads on a carry",
+      true,
+    ],
+    ["only the row it carries, where it does not", false],
+  ])("reads %s", async (_, readsOnCarry) => {
+    const two = {
+      source_id: "a:2",
+      properties: { title: "Two", vendor_id: "v2" },
+    };
+    const held = vendor([one, two]);
+    held.readsOnCarry = readsOnCarry;
+    const read: string[][] = [];
+    held.twoWayRead = async ({ hints, upsert }) => {
+      const named = hints?.get("test.entry");
+      const entries = held.entries.filter(
+        ({ properties }) =>
+          hints === undefined ||
+          named?.has(String(properties["vendor_id"])) === true,
+      );
+      read.push(entries.map(({ source_id }) => source_id));
+      await upsert("test.entry", entries);
+    };
+    const exit = harness.twoWayRunning(held, ["--every", "15m"]);
+    await harness.clock.sleeping(10_000);
+    held.entries = [
+      one,
+      { ...two, properties: { ...two.properties, title: "By the vendor" } },
+    ];
+    harness.server.edit(harness.server.row("a:1").id, { title: "Edited" });
+    await harness.clock.wake(10_000);
+    await harness.clock.sleeping(10_000);
+    expect(held.changes.map(({ item }) => item.source_id)).toEqual(["a:1"]);
+    expect(read).toEqual([
+      ["a:1", "a:2"],
+      readsOnCarry ? ["a:1", "a:2"] : ["a:1"],
+    ]);
+    expect(harness.server.row("a:2").properties["title"]).toBe(
+      readsOnCarry ? "By the vendor" : "Two",
+    );
+    expect(harness.server.row("a:1").properties["title"]).toBe("Edited");
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
   it("takes a run when the look finds a type of the connector's gone, so the connector starts again and stops on the plugin not installed", async () => {
     const held = vendor([one]);
     const exit = harness.twoWayRunning(held, ["--every", "15m"]);

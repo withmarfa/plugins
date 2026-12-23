@@ -225,6 +225,7 @@ export interface Vendor {
     retired?: string[];
   };
   direction?: "in" | "out" | "both";
+  readsOnCarry?: boolean;
   twoWayRead?: (context: RunContext<typeof testSettings>) => Promise<void>;
   policy?: (
     item: Item | undefined,
@@ -323,6 +324,9 @@ export function twoWayConnector(held: Vendor) {
     ...(held.connections !== undefined && { connections: held.connections }),
     ...(held.retired !== undefined && { retired: held.retired }),
     carries: () => held.carries ?? [testType.id, noteType.id],
+    ...(held.readsOnCarry !== undefined && {
+      readsOnCarry: () => held.readsOnCarry === true,
+    }),
     ...(held.preflight !== undefined && {
       preflight: (inventory) => {
         held.preflight?.(inventory);

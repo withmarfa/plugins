@@ -77,6 +77,16 @@ export class Memory {
     return this.tasks.get(task.id) === task.updated;
   }
 
+  private waitMs(lists: number): number {
+    return Math.max(leastWaitMs, ((1 + lists) * dayMs) / askedInADay);
+  }
+
+  /** Whether asking every list what changed in it is a few requests. */
+  hasFewLists(): boolean {
+    const { lists } = this;
+    return lists !== undefined && this.waitMs(lists.size) === leastWaitMs;
+  }
+
   /** Whether someone changed something in Google since the last whole run. */
   async changed(
     now: number,
@@ -84,8 +94,7 @@ export class Memory {
   ): Promise<boolean> {
     const { lists } = this;
     if (lists === undefined || lists.size > mostLists) return false;
-    const wait = ((1 + lists.size) * dayMs) / askedInADay;
-    if (now - this.askedAt < Math.max(leastWaitMs, wait)) return false;
+    if (now - this.askedAt < this.waitMs(lists.size)) return false;
     this.askedAt = now;
     const { all: listed } = listsPage(await ask(listsPath));
     if (

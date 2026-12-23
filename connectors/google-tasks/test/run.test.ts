@@ -159,9 +159,44 @@ test("another account, or one without the permission for tasks, reads and writes
   expect(task.title).toBe("Marfa");
 });
 
-test("a change made in Marfa goes between two runs, without reading every list", async () => {
+test("a run between two for a change in Marfa takes what changed in Google before it, and leaves what changes during it to a later look", async () => {
+  const mine = w.tasks.add("Mine");
+  const theirs = w.tasks.add("Theirs");
+  const after = w.tasks.add("After");
+  const gone = w.tasks.add("Gone");
+  w.tasks.addList("Quiet");
+  await w.once();
+  await w.running(async (wake) => {
+    const runs = w.marfa.runs.length;
+    w.tasks.calls.length = 0;
+    w.marfa.edit(w.row(mine).id, { title: "Marfa" });
+    await wake(5_000);
+    // The lists, what changed in each of the two, and the edit.
+    expect(w.tasks.calls).toHaveLength(4);
+    w.tasks.edit(theirs, { title: "Google" });
+    w.tasks.remove(gone);
+    w.marfa.edit(w.row(mine).id, { title: "Marfa again" });
+    w.tasks.onCall = (call) => {
+      if (!call.startsWith("PATCH")) return;
+      w.tasks.onCall = undefined;
+      w.tasks.edit(after, { title: "Meanwhile" });
+    };
+    await wake(5_000);
+    expect(w.marfa.runs).toHaveLength(runs + 2);
+    expect(mine.title).toBe("Marfa again");
+    expect(w.row(theirs).properties["title"]).toBe("Google");
+    expect(w.row(gone).state).toBe("archived");
+    expect(w.row(after).properties["title"]).toBe("After");
+    for (let look = 0; look < 14; look += 1) await wake(5_000);
+    expect(w.row(after).properties["title"]).toBe("Meanwhile");
+    expect(w.harness.problems()).toEqual({});
+  });
+});
+
+test("a run between two for a change in Marfa doesn't read every list of an account with many", async () => {
   const task = w.tasks.add("Task");
   const quiet = w.tasks.addList("Quiet");
+  for (let more = 0; more < 11; more += 1) w.tasks.addList(String(more));
   await w.once();
   await w.running((wake) => {
     w.tasks.calls.length = 0;

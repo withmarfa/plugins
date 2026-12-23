@@ -1012,6 +1012,12 @@ export interface Connector<
    * Asked at each run start once `checkEnv` accepts the settings: a `SettingsRefused` it throws stops the run and the process exits 4, and any other error fails the run.
    */
   readonly carries?: (env: SettingValues<E>) => readonly string[];
+  /**
+   * Says whether a run that carries a change back between scheduled runs also reads what changed at the vendor, with `context.hints` `undefined`.
+   * Without it, or where it answers `false`, that run reads only the rows it carries, and the vendor's other changes wait for `changed` or the schedule.
+   * A person's edits can start such a run at every look, so answer `true` only where a read asks for what changed since the last one in a few requests. Not asked of a connector with `inbound`.
+   */
+  readonly readsOnCarry?: () => boolean;
   readonly settings?: E;
   readonly signIn?: SignIn;
   /** Throws on settings it cannot run with (a malformed address list). Asked at each run start: the run stops before any read or write and the process exits 4. The message must not hold a secret. */

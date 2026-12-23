@@ -31,7 +31,7 @@ Google sends no notice of a change, and an edit to a task's title, details or da
 
 ## What goes back
 
-A change you make in Marfa reaches Google Tasks at the next run, which starts within seconds of the change. A task or list you make by hand in Marfa, with one of the types above, is made in Google Tasks. Something meant to stay in Marfa belongs in a `core.task` or a `core.collection` instead.
+A change you make in Marfa reaches Google Tasks at the next run, which starts within seconds of the change. With up to 12 lists, that run also brings in what changed in Google before it. A task or list you make by hand in Marfa, with one of the types above, is made in Google Tasks. Something meant to stay in Marfa belongs in a `core.task` or a `core.collection` instead.
 
 | In Marfa                                  | In Google Tasks                                                                                                                                                                                                                                                |
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

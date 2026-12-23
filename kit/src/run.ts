@@ -7347,7 +7347,12 @@ export async function runOnce<E extends SettingsDeclaration>(
         );
       }
     }
-    if (!whole && connector.inbound === undefined) hints = new Map();
+    if (
+      !whole &&
+      connector.inbound === undefined &&
+      connector.readsOnCarry?.() !== true
+    )
+      hints = new Map();
     const unfollowed = (type: string): boolean =>
       stored.watched?.includes(type) === false;
     const readAs = (type: string): readonly string[] =>

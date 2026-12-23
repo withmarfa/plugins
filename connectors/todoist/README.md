@@ -20,6 +20,8 @@ A task's Todoist labels are its Marfa tags, in both directions. A tag added or r
 
 ## A change made in both places
 
+The run that sends a change made in Marfa also brings in what changed in Todoist before it.
+
 When you change a task in Marfa and Todoist changes the same field before the next run, the later change wins. Where Todoist's is later, the task takes Todoist's value and your change is kept as a conflicted copy: a row tagged `conflicted-copy` beside the task, holding the task as you left it, with a condition that names it. Copy what you need into the task in Todoist, then put the copy in the bin. The connector never makes a conflicted copy in Todoist, even if you remove its tag.
 
 ## The bin and a restore

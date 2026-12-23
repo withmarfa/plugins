@@ -14,7 +14,7 @@ import {
   remake,
   outboundSettings,
 } from "./outbound.js";
-import { followProjects, knowing, placedIn } from "./projects.js";
+import { followProjects, placedIn } from "./projects.js";
 import {
   accountOf,
   asksPerRun,
@@ -75,6 +75,8 @@ export function connector() {
     ],
     settings: outboundSettings,
     carries: (env) => (readOnly(env) ? [] : [taskType]),
+    // One request answers what changed since the sync token.
+    readsOnCarry: () => true,
     checkEnv(env) {
       providerAddress(env.todoist_api_url, "todoist_api_url");
     },
@@ -83,7 +85,6 @@ export function connector() {
       signal,
       state,
       log,
-      hints,
       upsert,
       archive,
       held,
@@ -91,34 +92,6 @@ export function connector() {
       pendingOutbound,
     }) {
       const base = env.todoist_api_url;
-      const keptAccount = state.get("account");
-      if (hints !== undefined && typeof keptAccount === "string") {
-        // A run for named tasks does not save the sync token: the rest was not
-        // read.
-        const zone = state.get("timezone");
-        const named: TodoistItem[] = [];
-        const gone: string[] = [];
-        for (const id of hints.get(taskType) ?? []) {
-          const task = await getTask(base, env.todoist_api_token, id, signal);
-          if (task === "deleted") gone.push(id);
-          else if (task === "forbidden" || task === "unknown") {
-            unanswered(log, id, task);
-          } else named.push(task);
-        }
-        const placed = placedIn(
-          await knowing(named, projectsOf(state.get("projects")), () =>
-            projects(base, env.todoist_api_token, signal),
-          ),
-        );
-        const found = named
-          .filter(placed)
-          .map((task) =>
-            entryOf(keptAccount, typeof zone === "string" ? zone : "UTC", task),
-          );
-        await upsert(taskType, found);
-        await archive(taskType, gone);
-        return;
-      }
       const unlinked = pendingOutbound().filter(createUnanswered);
       const retrying = unlinked.filter((intent) => intent.suspended !== true);
       if (unlinked.length > retrying.length) {
@@ -269,9 +242,6 @@ export function connector() {
       if (named !== undefined) state.set("timezone", named);
       // Todoist sends the user with a delta only when it changed.
       if (answer.user !== undefined) state.set("lang", langOf(answer.user));
-      // A run a change started, with the state lost, archives only what it was
-      // handed: the next scheduled run syncs in full again.
-      if (hints !== undefined) return;
       const inUseNow = view.inUse;
       if (inUseNow !== undefined && (view.gone.size > 0 || view.firstList)) {
         const upserted = new Set(upserting.map((item) => item.id));
