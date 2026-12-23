@@ -410,8 +410,8 @@ function batch(): Batch {
   return { tried: 0, refused: 0, journaled: 0, codes: new Map() };
 }
 
-// A bulk request's bounds, well inside the door's 5000 entries and 16 MiB; a
-// page refused for its size is split in two.
+// A bulk request's bounds, well inside the door's 5000 entries and 16 MiB. The
+// bytes leave out tags and connections; a page refused for its size is split.
 const pageEntries = 500;
 const pageBytes = 4 * 1024 * 1024;
 
