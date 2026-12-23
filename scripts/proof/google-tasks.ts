@@ -462,6 +462,26 @@ export async function proveGoogleTasks(
     );
 
     await check(
+      "google-tasks: a task deleted for good with its subtask while Google is down goes with it once Google answers",
+      async () => {
+        const party = google.add("Plan the party");
+        const cake = google.add("Order the cake", { parent: party.id });
+        await settled();
+        const both = [await rowOf(party), await rowOf(cake)];
+        await trash(marfa, (await rowOf(party)).id);
+        for (const { id } of both) await purge(marfa, id);
+        google.arm(/^DELETE .*\/tasks\//, { kind: "down" });
+        const ran = await connector.once();
+        assert.deepEqual([party.deleted, cake.deleted], [false, false]);
+        assert.match(ran.output, /Google answered/);
+        await settled();
+        assert.deepEqual([party.deleted, cake.deleted], [true, true]);
+        assert.equal(await problems(), "");
+        return "both tasks deleted by the next run, the subtask's row long gone from Marfa";
+      },
+    );
+
+    await check(
       "google-tasks: a task changed on both sides keeps both changes, and the later one where they meet, with a copy of a change from Marfa that lost",
       async () => {
         google.edit(call, { notes: "Ask for Sam" });

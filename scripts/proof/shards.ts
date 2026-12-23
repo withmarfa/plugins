@@ -48,7 +48,7 @@ export const GROUPS = [
   { name: "google-calendar", instance: "hooks", statements: 8 },
   { name: "google-contacts", instance: "hooks", statements: 12, seconds: 20 },
   { name: "google-sign-in", instance: "hooks", statements: 5, seconds: 2 },
-  { name: "google-tasks", instance: "hooks", statements: 15 },
+  { name: "google-tasks", instance: "hooks", statements: 16 },
   { name: "youtube", instance: "hooks", statements: 7 },
   { name: "control", instance: "hooks", statements: 4, seconds: 3 },
   { name: "todoist-mapping", instance: "own", statements: 11, seconds: 30 },

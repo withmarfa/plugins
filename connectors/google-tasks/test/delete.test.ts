@@ -67,6 +67,71 @@ test("a subtask the feed window took is taken out from under a task that is dele
   expect(w.harness.problems()).toEqual({});
 });
 
+describe("a parent whose delete Google has not taken", () => {
+  let parent: StubTask;
+  let child: StubTask;
+  let grandchild: StubTask;
+  let on: RegExp;
+  beforeEach(async () => {
+    parent = w.tasks.add("Parent");
+    child = w.tasks.add("Child", { parent: parent.id });
+    grandchild = w.tasks.add("Grandchild", { parent: child.id });
+    on = new RegExp(`^DELETE .*/tasks/${parent.id}$`);
+    await w.once();
+    w.marfa.trash(w.row(parent).id);
+  });
+  const purge = (...tasks: StubTask[]): void => {
+    for (const one of tasks) w.marfa.purgeById(w.row(one).id);
+  };
+  const gone = async (): Promise<void> => {
+    w.later();
+    await w.settled();
+    for (const one of [parent, child, grandchild])
+      expect([one.title, one.deleted]).toEqual([one.title, true]);
+    for (const one of [child, grandchild]) expect(w.rowsOf(one.id)).toEqual([]);
+    expect(w.harness.problems()).toEqual({});
+  };
+
+  test.each(["down", "quota", "rate"] as const)(
+    "takes its purged subtasks with it later, after %s",
+    async (kind) => {
+      purge(grandchild, child, parent);
+      w.tasks.arm(on, { kind });
+      await w.once();
+      expect(parent.deleted).toBe(false);
+      await gone();
+    },
+  );
+
+  test("takes its purged subtasks with it after the process ended there", async () => {
+    purge(grandchild, child, parent);
+    expect(await w.killedAt(on)).toBe("killed");
+    await gone();
+  });
+
+  test("takes subtasks purged between two tries with it", async () => {
+    w.tasks.arm(on, { kind: "down" }, 2);
+    await w.once();
+    purge(grandchild, child);
+    await w.once();
+    expect(parent.deleted).toBe(false);
+    await gone();
+  });
+
+  test("leaves a subtask restored since that the feed window took", async () => {
+    w.tasks.arm(on, { kind: "down" });
+    await w.once();
+    w.marfa.restore(w.row(parent).id);
+    w.later();
+    w.marfa.trash(w.row(child).id, null);
+    purge(child);
+    w.marfa.trash(w.row(parent).id);
+    await w.settled();
+    expect(parent.deleted).toBe(true);
+    expect([child.deleted, child.parent]).toEqual([false, undefined]);
+  });
+});
+
 test("a subtask added just before its parent is deleted is not deleted with it", async () => {
   const first = w.tasks.add("First");
   const parent = w.tasks.add("Parent");

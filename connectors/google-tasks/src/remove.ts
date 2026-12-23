@@ -8,6 +8,7 @@ import {
   type Deleting,
   type Item,
   type PreflightContext,
+  type State,
 } from "@withmarfa/connector";
 import type { Task } from "./api.js";
 import { listType, taskType, type Settings } from "./config.js";
@@ -124,9 +125,36 @@ export async function deleteList(
   return undefined;
 }
 
+/**
+ * What may go with each task to delete, by the time it was binned, so a restore
+ * ends it. The purge of what went with it is not kept once the log is past.
+ */
+export const takenKey = "taken";
+
+function takenBefore(
+  state: State,
+  link: string,
+  { trashed_at }: Item,
+): ReadonlySet<unknown> {
+  const { at, ids } = record(record(state.get(takenKey))[link]);
+  return new Set(at === trashed_at && Array.isArray(ids) ? ids : []);
+}
+
+/** The tasks under this one, at any depth, that go with it. */
+function goingWith(id: string, session: Session): string[] {
+  return session
+    .under(id)
+    .flatMap(({ task }) =>
+      session.seen.deleting.has(task.id)
+        ? [task.id, ...goingWith(task.id, session)]
+        : [],
+    );
+}
+
 /** The tasks under these, at any depth, whose rows went to the bin by choice. */
 async function takenWith(
   ids: readonly string[],
+  before: ReadonlySet<unknown>,
   context: PreflightContext<Settings>,
   session: Session,
 ): Promise<string[]> {
@@ -135,18 +163,19 @@ async function takenWith(
   );
   const links = [...below].filter((id) => !session.seen.deleting.has(id));
   if (links.length === 0) return [];
-  // A tombstone does not say who binned the row, so it is not a yes.
-  const { items } = await context.inspect(taskType, { links });
-  const gone = new Set(
-    items.flatMap((item) =>
+  const { items, tombstones } = await context.inspect(taskType, { links });
+  const gone = new Set([
+    ...items.flatMap((item) =>
       item.state === "trashed" && !trashedByMarfa(item)
         ? (textOf(item, "task_id") ?? [])
         : [],
     ),
-  );
+    // A tombstone does not say who binned the row.
+    ...tombstones.flatMap(({ key }) => (before.has(key) ? [key] : [])),
+  ]);
   const taken = links.filter((id) => gone.has(id));
   for (const id of taken) session.seen.deleting.add(id);
-  return [...taken, ...(await takenWith(taken, context, session))];
+  return [...taken, ...(await takenWith(taken, before, context, session))];
 }
 
 export async function holdDeletes(
@@ -154,7 +183,6 @@ export async function holdDeletes(
   context: PreflightContext<Settings>,
   session: Session,
 ): Promise<void> {
-  if (changes.length === 0) return;
   const { seen } = session;
   const lists = await session.lists();
   const listed = (id: string): string => {
@@ -163,6 +191,7 @@ export async function holdDeletes(
   };
   const asking: ConfirmedDelete[] = [];
   const trashed = new Map<string, boolean>();
+  const binned = new Map<string, Item>();
   for (const { item, kind } of changes) {
     if (context.outbound.get(item.id) !== undefined) continue;
     if (item.type === listType) {
@@ -195,15 +224,30 @@ export async function holdDeletes(
     if (link === undefined || seen.deleting.has(link)) continue;
     seen.deleting.add(link);
     trashed.set(link, kind === "trashed");
+    binned.set(link, item);
   }
   if (asking.length > 0)
     context.confirmDeletes({ vendor: "Google Tasks", deletes: asking });
-  if (trashed.size === 0) return;
+  if (trashed.size === 0) {
+    context.state.setFromRead(takenKey, {});
+    return;
+  }
   await session.everything();
   const byList = new Map<string, Deleting[]>();
-  for (const [link, inBin] of [...trashed])
-    for (const id of await takenWith([link], context, session))
-      trashed.set(id, inBin);
+  for (const [link, item] of binned) {
+    const before = takenBefore(context.state, link, item);
+    for (const id of await takenWith([link], before, context, session))
+      trashed.set(id, trashed.get(link) === true);
+  }
+  context.state.setFromRead(
+    takenKey,
+    Object.fromEntries(
+      [...binned].flatMap(([link, { trashed_at: at }]) => {
+        const ids = goingWith(link, session);
+        return ids.length === 0 ? [] : [[link, { at, ids }]];
+      }),
+    ),
+  );
   for (const [id, inBin] of trashed) {
     const held = seen.tasks.get(id);
     if (

@@ -5618,13 +5618,15 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
   };
   // Keeps on the instance everything read from the log, and moves the cursor
-  // past it with the next save of the state.
+  // past it with the next save of the state, which holds what preflight kept
+  // of the rows the log names.
   const passLog = async (cursor: string | undefined): Promise<void> => {
     await keepTagsDue();
     await store.flush(undefined, check);
     acknowledged = {
       ...acknowledged,
       ...(cursor !== undefined && { cursor, watched }),
+      state: { ...acknowledged.state, ...Object.fromEntries(fromRead) },
       carried: carriedKinds,
     };
   };

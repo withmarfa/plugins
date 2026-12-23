@@ -175,7 +175,9 @@ export interface State {
   /**
    * Kept at the end of the run even where a write did not land or the run
    * failed later. Only for a value worked out from a whole read of the vendor,
-   * never one that holds only once this run's writes land.
+   * never one that holds only once this run's writes land. Set in
+   * `preflight`, it is kept no later than the place in the log, so it can hold
+   * what a later run no longer sees there.
    */
   setFromRead(key: string, value: unknown): void;
 }
