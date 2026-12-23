@@ -871,6 +871,12 @@ export interface Kind<K extends string = string> {
       ) => readonly string[])
     | undefined;
   /**
+   * What the vendor reads back for each status word it holds more coarsely, such
+   * as `completed` for `canceled`. The row keeps its word over that one, even
+   * where an answer was lost or a person's change waits.
+   */
+  readonly readBack?: Readonly<Record<string, string>> | undefined;
+  /**
    * Fields `onChange` merges, such as a list both sides add to. One changed in
    * Marfa and at the vendor is carried whichever side was later, and is no
    * conflict: merge `change.agreed`, `change.item` and the vendor's object.

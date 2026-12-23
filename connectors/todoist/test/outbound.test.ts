@@ -6,12 +6,12 @@ import { mark } from "../../../kit/src/agreement.js";
 import { ScriptedServer, type Row } from "../../../kit/test/scripted-server.js";
 import { TodoistStub } from "../../../scripts/proof/todoist-stub.js";
 import {
-  argsOf,
+  argsOf as argsWith,
   destination,
   differing,
   onlyChanged,
 } from "../src/outbound.js";
-import { dueFor, priorityFor, uuidFor } from "../src/todoist.js";
+import { dueFor, priorityFor, taskFields, uuidFor } from "../src/todoist.js";
 
 const run = promisify(execFile);
 const built = resolve(import.meta.dirname, "../dist/main.js");
@@ -137,20 +137,34 @@ describe("the mapping back", () => {
     ).toEqual([1, 2, 3, 4, 1]);
   });
 
-  it("writes a whole day as its date in the account's timezone, a time fixed in UTC, and none as null", () => {
-    expect(dueFor("2026-09-29T23:00:00.000Z", "day", "Europe/London")).toEqual({
-      date: "2026-09-30",
-    });
-    expect(dueFor("2026-09-29T23:00:00.000Z", "day", "UTC")).toEqual({
-      date: "2026-09-29",
-    });
-    expect(dueFor("2026-09-30T10:00:00.000Z", "time", "Europe/London")).toEqual(
-      {
-        date: "2026-09-30T10:00:00Z",
-      },
-    );
-    expect(dueFor(undefined, undefined, "UTC")).toBeNull();
-    expect(dueFor("not a date", "time", "UTC")).toBeNull();
+  const argsOf = (row: Parameters<typeof argsWith>[0], timeZone: string) =>
+    argsWith(row, timeZone, taskFields);
+
+  it.each([
+    ["2031-07-04", "day", "America/New_York", "2031-07-04"],
+    ["2031-07-04", "time", undefined, "2031-07-04"],
+    ["2031-07-04", undefined, "Asia/Tokyo", "2031-07-04"],
+    ["2031-07-03T15:00:00.000Z", "day", "Asia/Tokyo", "2031-07-04"],
+    ["2031-07-04T00:00:00.000Z", "day", undefined, "2031-07-04"],
+    ["2031-07-03T15:00:00.000Z", undefined, "Asia/Tokyo", "2031-07-04"],
+    ["2026-09-06T04:00:00.000Z", undefined, "America/Santiago", "2026-09-06"],
+    [
+      "2031-07-03T15:00:00.000Z",
+      undefined,
+      "Europe/London",
+      "2031-07-03T15:00:00Z",
+    ],
+    ["2031-07-03T15:00:00.000Z", "time", "Asia/Tokyo", "2031-07-03T15:00:00Z"],
+  ])(
+    "sends a due_at of %s with the precision %s and the timezone %s as %s",
+    (due_at, precision, timezone, date) => {
+      const row = { due_at, precision, timezone };
+      expect(dueFor(row, "America/New_York", taskFields)).toEqual({ date });
+    },
+  );
+
+  it("sends no due_at as null", () => {
+    expect(dueFor({ precision: "day" }, "UTC", taskFields)).toBeNull();
   });
 
   it("sends only what differs, and reads a floating time Todoist holds as the fixed one the row names", () => {
@@ -365,6 +379,7 @@ describe("a row Todoist has not been told about", () => {
       priority: "urgent",
       due_at: "2026-09-29T23:00:00.000Z",
       precision: "day",
+      timezone: "Europe/London",
       status: "completed",
       completed_at: "2026-09-25T09:00:00.000Z",
     });
@@ -621,6 +636,53 @@ describe("a mapping that leaves fields out", () => {
       expect(updates()).toEqual([{ id: "1", content: "One in Marfa" }]);
     },
   );
+
+  it.each([
+    ["America/New_York", { date: "2031-07-04" }, "2031-07-10T04:00:00.000Z"],
+    ["Asia/Tokyo", { date: "2031-07-04" }, "2031-07-09T15:00:00.000Z"],
+    ["Asia/Tokyo", null, "2031-07-09T15:00:00.000Z"],
+  ])(
+    "sends a time set where it carries the date alone, and a midnight as a whole day, for an account in %s and a task due %j",
+    async (zone, due, midnight) => {
+      mapOnto({ title: { from: "title" }, when: { from: "due_at" } });
+      todoist.timezone = zone;
+      todoist.put(todoist.task("1", { due }));
+      await landed();
+      marfa.edit(note().id, { title: "Renamed" });
+      await landed();
+      expect(updates()).toEqual([{ id: "1", content: "Renamed" }]);
+      marfa.edit(note().id, { when: midnight });
+      await landed();
+      expect(todoist.tasks.get("1")?.due).toMatchObject({ date: "2031-07-10" });
+      marfa.edit(note().id, { when: "2031-07-09T19:00:00.000Z" });
+      await landed();
+      await landed();
+      expect(updates().at(-1)).toEqual({
+        id: "1",
+        due: { date: "2031-07-09T19:00:00Z" },
+      });
+      expect(note().properties["when"]).toBe("2031-07-09T19:00:00.000Z");
+      marfa.edit(note().id, { when: midnight });
+      await landed();
+      await landed();
+      expect(todoist.tasks.get("1")?.due).toMatchObject({ date: "2031-07-10" });
+    },
+  );
+
+  it("keeps the account's day of a time set to a whole day where it carries no timezone", async () => {
+    mapOnto({
+      title: { from: "title" },
+      when: { from: "due_at" },
+      precision: { from: "precision" },
+    });
+    todoist.timezone = "America/New_York";
+    todoist.put(todoist.task("1", { due: { date: "2031-01-10T20:30:00" } }));
+    await landed();
+    expect(note().properties["when"]).toBe("2031-01-11T01:30:00.000Z");
+    marfa.edit(note().id, { precision: "day" });
+    await landed();
+    expect(todoist.tasks.get("1")?.due).toMatchObject({ date: "2031-01-10" });
+  });
 
   it("never sends a field it fills from a template", async () => {
     mapOnto({
@@ -1174,6 +1236,7 @@ describe("a row Todoist knows", () => {
       priority: "urgent",
       due_at: "2026-09-30T23:00:00.000Z",
       precision: "day",
+      timezone: "Europe/London",
     });
     await landed();
     expect(todoist.commands("item_update").map((c) => c.args)).toEqual([
@@ -1229,6 +1292,37 @@ describe("a row Todoist knows", () => {
     ]);
     expect(todoist.tasks.get("a")?.checked).toBe(false);
     expect(todoist.commands("item_update")).toEqual([]);
+  });
+
+  it("is reopened when its ticket is set to not_started, from the backlog too", async () => {
+    marfa.mapOntoTickets("task");
+    todoist.put(todoist.task("a"));
+    await landed();
+    todoist.complete("a");
+    await landed();
+    const { id } = marfa.row(`${todoist.account}:a`);
+    expect(marfa.byId(id).properties["status"]).toBe("completed");
+    marfa.edit(id, { status: "backlog" });
+    await landed();
+    await landed();
+    expect(marfa.byId(id).properties["status"]).toBe("backlog");
+    expect(todoist.tasks.get("a")?.checked).toBe(true);
+    marfa.edit(id, { status: "not_started" });
+    await landed();
+    expect(marfa.byId(id).properties["status"]).toBe("not_started");
+    expect(todoist.tasks.get("a")?.checked).toBe(false);
+  });
+
+  it("reopens the ticket that completed it, where it's reopened in Todoist before the next read", async () => {
+    marfa.mapOntoTickets("task");
+    const { id } = await synced("a");
+    marfa.edit(id, { status: "completed" });
+    await landed();
+    expect(todoist.tasks.get("a")?.checked).toBe(true);
+    todoist.reopen("a");
+    await landed();
+    expect(marfa.byId(id).properties["status"]).toBe("not_started");
+    expect(todoist.tasks.get("a")?.checked).toBe(false);
   });
 
   it("keeps in_progress and canceled while the task is open, after the connector's state is cleared", async () => {
@@ -1484,6 +1578,31 @@ describe("a row Todoist knows", () => {
 });
 
 describe("a due date moved in Marfa", () => {
+  it.each(["America/New_York", "Pacific/Kiritimati", "Pacific/Pago_Pago"])(
+    "stays on the day it names in %s, whether a date or an instant in the task's own zone",
+    async (zone) => {
+      todoist.timezone = zone;
+      const plain = await synced("1");
+      const zoned = await synced("2");
+      marfa.edit(plain.id, { due_at: "2031-07-04" });
+      marfa.edit(zoned.id, {
+        due_at: "2031-07-04T15:00:00.000Z",
+        precision: "day",
+        timezone: "Asia/Tokyo",
+      });
+      await landed();
+      const sent = todoist.commands("item_update").map((c) => c.args);
+      expect(sent).toEqual([
+        { id: "1", due: { date: "2031-07-04" } },
+        { id: "2", due: { date: "2031-07-05" } },
+      ]);
+      marfa.edit(zoned.id, { timezone: "America/New_York" });
+      await landed();
+      await landed();
+      expect(todoist.commands("item_update")).toHaveLength(sent.length);
+    },
+  );
+
   it("keeps a fixed time in the task's own zone, recurring or not", async () => {
     const inZone = {
       date: "2026-10-01T14:00:00Z",
@@ -1916,6 +2035,22 @@ describe("Todoist's answers", () => {
     await landed();
     expect(todoist.tasks.get("a")?.content).toBe("Task a, renamed again");
     expect(marfa.problems.get("todoist")).toEqual({});
+  });
+
+  it("takes a completion in Todoist that follows a refused cancel", async () => {
+    const row = await synced("a");
+    marfa.edit(row.id, { status: "canceled", title: "Refused" });
+    todoist.scriptCommand("item_update", {
+      error_code: 20,
+      error: "Invalid argument value",
+      http_code: 400,
+    });
+    await landed();
+    expect(summary()).toContain("was refused");
+    todoist.now = "2026-09-26T12:00:00.000000Z";
+    todoist.complete("a");
+    await landed();
+    expect(marfa.byId(row.id).properties["status"]).toBe("completed");
   });
 
   it("keeps a trash Todoist refused, and deletes on the next run one it put off", async () => {
@@ -4231,6 +4366,7 @@ describe("the account's zone", () => {
       status: "not_started",
       due_at: "2026-09-29T23:00:00.000Z",
       precision: "day",
+      timezone: "Europe/London",
     });
     const before = todoist.received.length;
     await landed();
@@ -4257,6 +4393,7 @@ describe("the account's zone", () => {
       status: "not_started",
       due_at: "2026-09-29T23:00:00.000Z",
       precision: "day",
+      timezone: "Europe/London",
     });
     await landed();
     expect(todoist.commands("item_add").at(-1)?.args["due"]).toEqual({

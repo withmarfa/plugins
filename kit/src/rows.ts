@@ -13,6 +13,7 @@ import {
   stateKey,
   unchangedAtVendor,
   unwrittenKey,
+  withConnections,
   type Adopt,
   type Agreement,
   type AgreedTags,
@@ -21,7 +22,10 @@ import {
 import { namedField, stampStatus, type FieldMap } from "./mapping.js";
 import {
   literalOf,
+  lastVendorWord,
   settleInbound,
+  statusAsRead,
+  statusAsSeen,
   statusLiteralKey,
   statusTypeKey,
   statusVendorKey,
@@ -48,7 +52,15 @@ import {
   type Store,
 } from "./store.js";
 import type { OwnerLinks } from "./owner-links.js";
-import { notedTags, withOriginalTags, type TagChoice } from "./tags.js";
+import {
+  agreedOfNew,
+  fitTags,
+  notedTags,
+  tagsOfNew,
+  vendorTagsOf,
+  withOriginalTags,
+  type TagChoice,
+} from "./tags.js";
 import { cleaned, instant, uuidV7 } from "./values.js";
 
 export interface Counts {
@@ -133,6 +145,7 @@ export class Declined extends Error {
 export interface Spec {
   readonly policy?: import("./define.js").Kind["policy"];
   readonly finer?: import("./define.js").Kind["finer"];
+  readonly readBack?: import("./define.js").Kind["readBack"];
   readonly merges?: import("./define.js").Kind["merges"];
   readonly unreadable?: import("./define.js").Kind["unreadable"];
   // Runtime admission for an identity whose durable write cannot yet recover.
@@ -145,7 +158,7 @@ export interface Spec {
   readonly observed?: ReadonlySet<string>;
   readonly firstAgreement?: "preserve" | "hold";
   readonly adopt?: Adopt;
-  // The fields `finer` names for this row and entry.
+  // The fields `finer` and `readBack` name for this row and entry.
   readonly finerNow?: ReadonlySet<string>;
   readonly type: string;
   readonly source: string;
@@ -293,17 +306,37 @@ function adoptOf(kind: Spec, adopt: true | readonly string[]): Adopt {
 
 function finerOf(
   kind: Spec,
-  item: Item | undefined,
+  item: Pick<Item, "properties"> | undefined,
   entry: Entry | undefined,
 ): ReadonlySet<string> | undefined {
-  if (kind.finer === undefined || item === undefined || entry === undefined)
-    return undefined;
-  const names = kind.finer(item.properties, entry.properties);
+  if (item === undefined || entry === undefined) return undefined;
+  const status = readBackIn(kind, item, entry);
+  const names = [
+    ...(kind.finer?.(item.properties, entry.properties) ?? []),
+    ...(status === undefined ? [] : [status]),
+  ];
   for (const name of names)
     if (!kind.fields.includes(name) && !kind.omitted.has(name))
       throw new Error(`undeclared finer field ${name}`);
   const fields = names.filter((name) => name !== kind.link);
   return fields.length === 0 ? undefined : new Set(fields);
+}
+
+// The status field, where the entry says what the vendor reads back for the
+// row's own word.
+function readBackIn(
+  kind: Spec,
+  item: Pick<Item, "properties">,
+  entry: Entry,
+): string | undefined {
+  const field = kind.fieldMap?.statusField() ?? kind.statusField;
+  if (field === undefined || kind.readBack === undefined) return undefined;
+  const word = held(item.properties, field);
+  return typeof word === "string" &&
+    Object.hasOwn(kind.readBack, word) &&
+    kind.readBack[word] === held(entry.properties, field)
+    ? field
+    : undefined;
 }
 
 export function unreadableIn(
@@ -411,17 +444,38 @@ function batch(): Batch {
   return { tried: 0, refused: 0, journaled: 0, codes: new Map() };
 }
 
-// A bulk request's bounds, well inside the door's 5000 entries and 16 MiB; a
-// page refused for its size is split in two.
+// A bulk request's bounds, well inside the door's 5000 entries and 16 MiB. The
+// bytes leave out tags and connections; a page refused for its size is split.
 const pageEntries = 500;
 const pageBytes = 4 * 1024 * 1024;
 
-function paged(creates: readonly NewRow[]): NewRow[][] {
-  const pages: NewRow[][] = [];
-  let page: NewRow[] = [];
+interface Making {
+  readonly row: NewRow;
+  readonly entry: Entry;
+}
+
+function without({ row, entry }: Making, ...said: ("tags" | "edges")[]) {
+  const bare = { ...row };
+  for (const one of said) Reflect.deleteProperty(bare, one);
+  return { row: bare, entry };
+}
+
+// Marfa answers so for a whole page where one entry breaks a rule on its text,
+// and names the code; a `400` from elsewhere, as a proxy's, says nothing of any.
+function refusesPage(error: unknown): error is Refusal {
+  return (
+    error instanceof Refusal &&
+    causeOf(error) === "refused" &&
+    (error.status === 413 || (error.status === 400 && error.code !== "unknown"))
+  );
+}
+
+function paged(creates: readonly Making[]): Making[][] {
+  const pages: Making[][] = [];
+  let page: Making[] = [];
   let bytes = 0;
-  for (const row of creates) {
-    const size = Buffer.byteLength(JSON.stringify(row));
+  for (const making of creates) {
+    const size = Buffer.byteLength(JSON.stringify(making.row));
     if (
       page.length > 0 &&
       (page.length === pageEntries || bytes + size > pageBytes)
@@ -430,7 +484,7 @@ function paged(creates: readonly NewRow[]): NewRow[][] {
       page = [];
       bytes = 0;
     }
-    page.push(row);
+    page.push(making);
     bytes += size;
   }
   if (page.length > 0) pages.push(page);
@@ -505,6 +559,8 @@ export interface Hooks {
   archived?(type: string, key: string, absent?: boolean): void;
   suppressed?(type: string, entry: Entry): boolean;
   omitted?(): void;
+  // The ids a new row's create connects it to, by edge type.
+  connectionsOfNew?(entry: Entry): Record<string, string[]>;
   condition(key: string, message: string): void;
   fenced(): boolean;
   withdrawn?: Withdrawn;
@@ -579,6 +635,8 @@ export class Rows {
   readonly awaitingCopy = new Set<string>();
   private readonly lostSaid = new Map<string, string>();
   private readonly replacing = new Map<string, RowTally>();
+  // What a create put on a row that an earlier run made and never agreed on.
+  private readonly madeWith = new Map<string, AgreedTags>();
   private readonly vendorSaid = new Map<string, Entry>();
   readonly reached = new Set<string>();
   readonly tagged = new Map<string, Entry>();
@@ -627,6 +685,23 @@ export class Rows {
     if (item.type === this.kind.type) this.index(item);
   }
 
+  // The row an id names, where what the run has read settles it: an owner's item
+  // may share its link with a row of the connector not read yet.
+  standing(id: string): Item | undefined {
+    const row = this.byId.get(this.idOf(id) ?? "");
+    return row === undefined ||
+      row.state === "trashed" ||
+      ownersItem(this.kind, row)
+      ? undefined
+      : row;
+  }
+
+  private idOf(id: string): string | undefined {
+    return this.kind.link === undefined
+      ? this.byKey.get(id)
+      : this.byLink.get(id);
+  }
+
   // Only a tombstone proves an id's row purged: one with neither a row nor a
   // tombstone may not be written yet.
   async named(
@@ -637,9 +712,7 @@ export class Rows {
     const found = new Map<string, Item>();
     const purged = new Set<string>();
     for (const id of ids) {
-      const row = this.byId.get(
-        (byLink ? this.byLink.get(id) : this.byKey.get(id)) ?? "",
-      );
+      const row = this.byId.get(this.idOf(id) ?? "");
       if (row !== undefined) found.set(id, row);
       else if (this.buried.has(`${byLink ? "link" : "key"}:${id}`))
         purged.add(id);
@@ -954,15 +1027,19 @@ export class Rows {
       ]);
     }
     await this.store.fetch(matched.map(([, row]) => row.id));
+    await this.recallMade(matched);
     for (const [entry, row] of matched) await this.apply(entry, row);
-    const made = new Map<NewRow, Entry>();
-    for (const [entry, row] of creates) {
-      const loaded = await this.uploaded(entry);
-      if (loaded === undefined) continue;
-      made.set({ ...row, properties: cleaned(loaded.properties) }, loaded);
+    const making: Making[] = [];
+    for (const [given, row] of creates) {
+      const entry = await this.uploaded(given);
+      if (entry === undefined) continue;
+      making.push({
+        row: { ...row, properties: cleaned(entry.properties) },
+        entry,
+      });
     }
-    for (const page of paged([...made.keys()])) {
-      await this.createPage(page, made);
+    for (const page of paged(making)) {
+      await this.createPage(page.map((one) => this.whole(one)));
     }
     this.judge(refusedAlike);
   }
@@ -1128,7 +1205,7 @@ export class Rows {
         entry.changed_at,
         agreement.waiting?.[stateKey] ?? row.updated_at,
       ) &&
-      !unchangedAtVendor(agreement, this.activity(), entry.properties)
+      !this.unchangedSince(agreement, entry)
     ) {
       // Where a trash deletes at the vendor, a change there after the restore
       // means it has the row again; where it only closes, the restore reopens.
@@ -1233,6 +1310,7 @@ export class Rows {
           writesStatus ||
             this.kind.policy !== undefined ||
             this.kind.finer !== undefined ||
+            this.kind.readBack !== undefined ||
             this.kind.fieldMap?.statusField() !== undefined,
           mark,
         );
@@ -1308,21 +1386,37 @@ export class Rows {
         (agreement.delivered !== undefined &&
           agreement.delivered === found.trashed_at)) &&
       agreement.waiting?.[stateKey] === undefined &&
-      !unchangedAtVendor(agreement, this.activity(), entry.properties)
+      !this.unchangedSince(agreement, entry)
     );
   }
 
-  private activity(): string[] {
-    return this.kind.fields.filter((field) => !this.kind.derived.has(field));
+  private unchangedSince(agreement: Agreement, entry: Entry): boolean {
+    return unchangedAtVendor(
+      this.asRead(agreement),
+      this.kind.fields.filter((field) => !this.kind.derived.has(field)),
+      entry.properties,
+    );
+  }
+
+  private asRead(agreement: Agreement): Agreement {
+    return statusAsRead(
+      this.kind.readBack,
+      this.kind.fieldMap?.statusField() ?? this.kind.statusField,
+      agreement,
+    );
   }
 
   private merged(
     entry: Entry,
     row: Item,
-    agreement: Agreement | undefined,
+    agreed: Agreement | undefined,
     fields?: readonly string[],
   ): Merged {
     const kind = forRow(this.kind, row, entry);
+    const agreement =
+      agreed === undefined
+        ? undefined
+        : statusAsSeen(this.kind.fieldMap, this.asRead(agreed), row.properties);
     const merged = merge({
       fields: (fields ?? kind.fields).filter((field) =>
         kind.fields.includes(field),
@@ -1335,6 +1429,7 @@ export class Rows {
       firstHold: kind.firstAgreement === "hold",
       adopt: kind.adopt,
       finer: kind.finerNow,
+      readBack: readBackIn(kind, row, entry),
       merges: kind.merges,
       agreement,
       row: {
@@ -1381,6 +1476,7 @@ export class Rows {
       };
     }
     const field = map.statusField();
+    const last = agreement?.paired && lastVendorWord(agreement.paired);
     const settled = settleInbound({
       map,
       entry,
@@ -1398,6 +1494,14 @@ export class Rows {
         kind.adopt instanceof Set &&
         kind.adopt.has(field),
       finer: field !== undefined && merged.finerKept.includes(field),
+      coarser:
+        field !== undefined &&
+        last !== undefined &&
+        finerOf(
+          this.kind,
+          { properties: { ...rowProperties, [field]: last } },
+          entry,
+        )?.has(field) === true,
       fromTrash:
         field !== undefined &&
         agreement?.state === "trashed" &&
@@ -1469,7 +1573,8 @@ export class Rows {
     let tags: AgreedTags | undefined;
     if (this.kind.tags !== undefined) {
       this.tagged.set(id, entry);
-      tags = notedTags(this.kind.tags, was?.tags, entry, adopt);
+      const agreed = was?.tags ?? this.madeWith.get(id);
+      tags = notedTags(this.kind.tags, agreed, entry, adopt);
       if (tags !== undefined && !fits({ ...agreement, tags })) {
         tags = { ...tags };
         delete tags.seen;
@@ -1513,6 +1618,61 @@ export class Rows {
         connections: structuredClone(entry.connections),
         ...(file !== undefined && { file: { ...file } }),
       });
+    }
+  }
+
+  // What the create put on the row beside its content is agreed at once. The
+  // run may name the row again with less, and what is gone from the entry would
+  // otherwise read as added by a person: kept, and carried to the vendor.
+  private agreeMade(
+    id: string,
+    agreement: Agreement,
+    { tags, edges }: NewRow,
+    entry: Entry,
+  ): void {
+    const choice = this.kind.tags;
+    let made = agreement;
+    for (const [type, ids] of Object.entries(edges ?? {}))
+      made = withConnections(made, type, ids, ids);
+    if (tags !== undefined && choice !== undefined)
+      made =
+        fitTags(id, made, agreedOfNew(entry, choice, tags), () => undefined) ??
+        made;
+    if (made !== agreement) this.store.set(id, made);
+  }
+
+  // A run that ends between a create and its save leaves the row's tags with
+  // nothing agreed, as a person's own would be. They are the create's where this
+  // connector made the row and nobody has touched it: a tag write moves
+  // `updated_at` and no version. Read before `apply`, which may write the row.
+  private async recallMade(
+    matched: readonly (readonly [Entry, Item])[],
+  ): Promise<void> {
+    const choice = this.kind.tags;
+    if (choice === undefined) return;
+    const untouched = (row: Item): boolean =>
+      row.source === this.kind.source &&
+      row.version === 1 &&
+      row.created_at === row.updated_at;
+    const asked = matched.filter(
+      ([entry, row]) =>
+        untouched(row) &&
+        this.store.get(row.id)?.tags === undefined &&
+        vendorTagsOf(entry, choice) !== undefined,
+    );
+    const read = await this.marfa.taggedMany(
+      asked.map(([, row]) => row.id),
+      true,
+    );
+    for (const [entry, { id }] of asked) {
+      const found = read.get(id);
+      if (
+        found !== undefined &&
+        found.tags.length > 0 &&
+        untouched(found.raw) &&
+        this.isOwn(found.raw.writer)
+      )
+        this.madeWith.set(id, agreedOfNew(entry, choice, found.tags));
     }
   }
 
@@ -1588,39 +1748,78 @@ export class Rows {
     return typeof value === "string" && value !== "" ? value : undefined;
   }
 
-  private async createPage(
-    page: NewRow[],
-    made: Map<NewRow, Entry>,
-  ): Promise<void> {
+  private asMade(id: string, row: NewRow): Item {
+    const now = new Date().toISOString();
+    return {
+      id,
+      type: this.kind.type,
+      state: "active",
+      properties: row.properties,
+      source: this.kind.source,
+      source_id: row.source_id,
+      version: 1,
+      created_at: now,
+      updated_at: now,
+      occurred_at: row.occurred_at ?? now,
+      read_only_reason: row.read_only_reason ?? null,
+    } as Item;
+  }
+
+  // With what the connection and tag steps would write on the row once it is
+  // made. They still run, and agree on what they find.
+  private whole({ row, entry }: Making): Making {
+    if (forRow(this.kind, this.asMade("", row), entry).owned === false)
+      return { row, entry };
+    const tags =
+      this.kind.tags === undefined ? [] : tagsOfNew(entry, this.kind.tags);
+    const edges = this.hooks.connectionsOfNew?.(entry) ?? {};
+    return {
+      row: {
+        ...row,
+        ...(tags.length > 0 && { tags }),
+        ...(Object.keys(edges).length > 0 && { edges }),
+      },
+      entry,
+    };
+  }
+
+  private async createPage(page: readonly Making[]): Promise<void> {
+    const [first] = page;
+    if (first === undefined) return;
     this.checkStopped();
     let results;
     try {
-      results = await this.marfa.create(this.kind.type, this.kind.source, page);
+      results = await this.marfa.create(
+        this.kind.type,
+        this.kind.source,
+        page.map(({ row }) => row),
+      );
     } catch (error) {
-      const first = page[0];
-      if (
-        !(error instanceof Refusal) ||
-        error.status !== 413 ||
-        first === undefined
-      ) {
-        throw error;
-      }
-      if (page.length === 1) {
+      if (!refusesPage(error)) throw error;
+      const { row, entry } = first;
+      if (page.length > 1) {
+        const half = Math.ceil(page.length / 2);
+        await this.createPage(page.slice(0, half));
+        await this.createPage(page.slice(half));
+      } else if (row.tags !== undefined || row.edges !== undefined) {
+        await this.createPage([without(first, "tags", "edges")]);
+      } else {
         this.batch.tried += 1;
-        await this.absorb(error, first.source_id, true, made.get(first), true);
-        return;
+        await this.absorb(error, row.source_id, true, entry, true);
       }
-      const half = Math.ceil(page.length / 2);
-      await this.createPage(page.slice(0, half), made);
-      await this.createPage(page.slice(half), made);
       return;
     }
+    // One bad edge refuses its whole entry, under codes a bad row can have too,
+    // so only what Marfa says of the row without them judges it.
+    const again: Making[] = [];
     for (const result of results) {
-      const created = page[result.index];
-      if (created === undefined) continue;
-      const entry = made.get(created);
-      if (entry !== undefined) await this.settle(result, created, entry);
+      const made = page[result.index];
+      if (made === undefined) continue;
+      if (result.outcome === "errored" && made.row.edges !== undefined)
+        again.push(without(made, "edges"));
+      else await this.settle(result, made.row, made.entry);
     }
+    await this.createPage(again);
   }
 
   async derive(
@@ -2643,8 +2842,10 @@ export class Rows {
           if (
             paired !== undefined &&
             (original === null || typeof original === "string")
-          )
+          ) {
             paired = { ...paired, vendor: original };
+            Reflect.deleteProperty(paired, "sent");
+          }
         } else {
           const settled = this.merged(shaped.entry, row, previous, [status]);
           paired = settled.agreement.paired;
@@ -3006,20 +3207,8 @@ export class Rows {
     this.batch.tried += 1;
     if (result.outcome === "created" && result.id !== undefined) {
       this.hooks.ownTombstones?.cleared(this.kind.type, this.keysOf(created));
-      const now = new Date().toISOString();
-      this.index({
-        id: result.id,
-        type: this.kind.type,
-        state: "active",
-        properties: created.properties,
-        source: this.kind.source,
-        source_id: created.source_id,
-        version: 1,
-        created_at: now,
-        updated_at: now,
-        occurred_at: created.occurred_at ?? now,
-        read_only_reason: created.read_only_reason ?? null,
-      } as Item);
+      const made = this.asMade(result.id, created);
+      this.index(made);
       const merged = this.withStatus(
         entry,
         {
@@ -3036,11 +3225,12 @@ export class Rows {
           row: {
             properties: created.properties,
             occurred_at: created.occurred_at,
-            updated_at: now,
+            updated_at: made.updated_at,
           },
           entry,
         }),
       );
+      this.agreeMade(result.id, merged.agreement, created, entry);
       this.agree(result.id, merged.agreement, entry);
       this.count(result.id, "created");
       return;

@@ -52,7 +52,7 @@ export const GROUPS = [
   { name: "google-tasks", instance: "hooks", statements: 18 },
   { name: "youtube", instance: "hooks", statements: 7 },
   { name: "control", instance: "hooks", statements: 4, seconds: 3 },
-  { name: "todoist-mapping", instance: "own", statements: 15, seconds: 40 },
+  { name: "todoist-mapping", instance: "own", statements: 16, seconds: 40 },
   { name: "owner-items", instance: "own", statements: 11 },
   { name: "connector-host", instance: "own", statements: 9, seconds: 420 },
   {
@@ -62,11 +62,13 @@ export const GROUPS = [
     seconds: 120,
   },
   { name: "readwise-books", instance: "own", statements: 15, seconds: 95 },
+  { name: "readwise-first-sync", instance: "own", statements: 2 },
+  { name: "readwise-limited-sync", instance: "own", statements: 2 },
   { name: "sandbox", instance: "own", statements: 4 },
   { name: "raindrop", instance: "own", statements: 20, seconds: 20 },
   { name: "apple-notes", instance: "own", statements: 17, seconds: 11 },
   { name: "apple-reminders", instance: "own", statements: 9, seconds: 5 },
-  { name: "tags", instance: "own", statements: 10, seconds: 200 },
+  { name: "tags", instance: "own", statements: 11, seconds: 200 },
   { name: "podcasts", instance: "own", statements: 12 },
 ] as const satisfies readonly Group[];
 

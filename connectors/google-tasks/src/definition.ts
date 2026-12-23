@@ -28,7 +28,7 @@ import taskDefinition from "./google.tasks.task.json" with { type: "json" };
 import { Memory } from "./memory.js";
 import { readTasks } from "./read.js";
 import { named, sessionFor, type Writing } from "./session.js";
-import { finerFields } from "./tasks.js";
+import { finerFields, readBack } from "./tasks.js";
 import { carry, preflight, remake } from "./write.js";
 
 function copyCondition(copy: Item): string {
@@ -63,6 +63,7 @@ export function connectorWith(
         readOnly: taskReadOnly,
         derived: ["list_id"],
         finer: finerFields,
+        readBack,
         revive: "delivered",
         // A second task in Google Tasks would be a duplicate nobody asked for.
         conflictedCopy: { create: false, condition: copyCondition },

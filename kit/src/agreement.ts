@@ -399,6 +399,9 @@ export interface MergeInput {
   readonly firstHold?: boolean;
   readonly adopt?: Adopt | undefined;
   readonly finer?: ReadonlySet<string> | undefined;
+  // The status field, where the entry is what the vendor reads back for the
+  // row's present word.
+  readonly readBack?: string | undefined;
   readonly merges?: readonly string[] | undefined;
   readonly agreement: Agreement | undefined;
   readonly row: Row;
@@ -526,8 +529,9 @@ export function merge(input: MergeInput): Merged {
       input.finer?.has(field) === true &&
       (agreement === undefined ||
         (vendorNow !== before &&
-          !marfaChanged &&
-          ["", marfaNow].includes(before)))
+          (marfaChanged
+            ? input.readBack === field && !readOnly(field)
+            : ["", marfaNow].includes(before))))
     ) {
       finerKept.push(field);
       if (marfaNow !== "") marfa[field] = marfaNow;

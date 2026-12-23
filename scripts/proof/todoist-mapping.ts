@@ -305,6 +305,27 @@ export async function proveTodoistMapping(
     );
 
     await check(
+      `todoist-mapping: on ${target}, a completed task set to backlog stays there and nothing is sent, and set to not_started it is reopened in Todoist`,
+      async () => {
+        const set = async (status: string): Promise<[unknown, unknown]> => {
+          const z = (await mapped()).get(`${account}:z`);
+          assert.ok(z);
+          await edit(marfa, z, { status });
+          await runOnce();
+          await runOnce();
+          return [
+            (await mapped()).get(`${account}:z`)?.properties["status"],
+            todoist.tasks.get("z")?.checked,
+          ];
+        };
+        assert.deepEqual(await set("completed"), ["completed", true]);
+        assert.deepEqual(await set("backlog"), ["backlog", true]);
+        assert.deepEqual(await set("not_started"), ["not_started", false]);
+        return "z was completed in Todoist, left as it was for backlog, and reopened for not_started";
+      },
+    );
+
+    await check(
       "todoist-mapping: a rewrite from one type to another keeps what the owner filled in where the new type takes it, and names what it left out",
       async () => {
         const { error: refused } = await marfa.POST("/types", {

@@ -1,14 +1,8 @@
 import type { Entry } from "@withmarfa/connector";
+import { dayOf, UnsendableDate } from "@withmarfa/connector/zones";
 import type { Json, Task, TaskList } from "./api.js";
 import { childOf, inCollection, listType, taskType } from "./config.js";
-import {
-  datedOf,
-  finerDate,
-  ownDay,
-  plain,
-  UnsendableDate,
-  type Dated,
-} from "./dates.js";
+import { datedOf, finerDate, plain, type Dated } from "./dates.js";
 
 type Properties = Readonly<Record<string, unknown>>;
 
@@ -77,16 +71,12 @@ export function connectionsOf(
 
 export const dateFields = ["due_at", "precision", "timezone"] as const;
 
-/** Where Marfa holds more than Google can: a time, `in_progress` or `canceled`. */
+/** What Google says of a task in a status it has no word for. */
+export const readBack = { in_progress: "not_started", canceled: "completed" };
+
+/** Where Marfa holds a time, which Google can't. */
 export function finerFields(row: Properties, entry: Properties): string[] {
-  const open =
-    entry["status"] === "not_started" && row["status"] === "in_progress";
-  const closed =
-    entry["status"] === "completed" && row["status"] === "canceled";
-  return [
-    ...(open || closed ? ["status"] : []),
-    ...(finerDate(row, entry) ? dateFields : []),
-  ];
+  return finerDate(row, entry) ? [...dateFields] : [];
 }
 
 export class TooLong extends Error {
@@ -146,7 +136,8 @@ export function bodyFor(
     (typeof row["due_at"] === "string" &&
       dateFields.some((field) => fields.has(field)))
   ) {
-    const day = ownDay(datedOf(row));
+    const { due_at, timezone } = datedOf(row);
+    const day = due_at === null ? undefined : dayOf(due_at, timezone);
     if (day !== held?.due)
       body["due"] = day === undefined ? null : `${day}T00:00:00.000Z`;
   }

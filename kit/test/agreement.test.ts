@@ -202,6 +202,26 @@ describe("merge", () => {
     expect(merged.agreement.waiting).toBeUndefined();
   });
 
+  it.each([
+    [never, "dropped", []],
+    [always, "done", ["title"]],
+  ])(
+    "keeps a word the vendor reads back as another only in a field Marfa can write",
+    (readOnly, title, putBack) => {
+      const merged = merge({
+        fields,
+        readOnly,
+        finer: new Set(["title"]),
+        readBack: "title",
+        agreement: agreed(base),
+        row: row({ ...base, title: "dropped" }),
+        entry: { source_id: "one", properties: { ...base, title: "done" } },
+      });
+      expect(merged.properties["title"]).toBe(title);
+      expect(merged.putBack).toEqual(putBack);
+    },
+  );
+
   it("leaves two sides that rightly differ as they are, and carries nothing", () => {
     // The vendor trimmed what was carried: the two halves differ on purpose.
     const agreement: Agreement = {

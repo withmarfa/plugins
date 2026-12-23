@@ -330,6 +330,80 @@ describe("the bulk door", () => {
     expect(created.body["results"]).toMatchObject([{ outcome: "created" }]);
     expect(server.rows).toHaveLength(1);
   });
+
+  const items = (...entries: Record<string, unknown>[]) =>
+    call("POST", "/items/bulk", {
+      items: entries.map((more, at) => ({
+        ...entry,
+        source_id: `new:${String(at)}`,
+        version: 0,
+        ...more,
+      })),
+      atomic: false,
+    });
+
+  it("creates an item with its tags and edges, and refuses the whole entry for one bad edge", async () => {
+    server.types.set(...typed("test.entry"));
+    server.edgeTypes.set("test.one", {
+      id: "test.one",
+      cardinality: "many-to-one",
+      from_type_constraints: ["test.entry"],
+      to_type_constraints: ["test.entry"],
+    });
+    server.grants = {
+      type_permissions: { "test.entry": "write" },
+      edge_permissions: { "test.one": "write", "test.none": "write" },
+    };
+    const { id } = server.insert("a:1", {}, "test.entry");
+    const other = server.insert("a:2", {}, "test.entry").id;
+    const outside = server.insert("a:3", {}, "test.other").id;
+    const binned = server.insert("a:4", {}, "test.entry").id;
+    server.trash(binned);
+    const { body } = await items(
+      { edges: { "test.one": [id] }, tags: ["b", "a", "b"] },
+      { edges: { "test.one": [binned] } },
+      { edges: { "test.one": [id, other] } },
+      { edges: { "test.one": [outside] } },
+      { edges: { "test.none": [id] } },
+      { edges: { "test.kept-from-it": [id] } },
+      { source_id: "a:1", edges: { "test.one": [id] } },
+    );
+    expect(body["results"]).toMatchObject([
+      { outcome: "created" },
+      { outcome: "errored", error: { code: "item_not_found" } },
+      { outcome: "errored", error: { code: "edge_constraint_violation" } },
+      { outcome: "errored", error: { code: "edge_constraint_violation" } },
+      { outcome: "errored", error: { code: "edge_type_not_found" } },
+      { outcome: "errored", error: { code: "edge_type_not_permitted" } },
+      { outcome: "errored", error: { code: "ancestor_unavailable" } },
+    ]);
+    const made = server.row("new:0");
+    expect(server.targetsOf(made.id, "test.one")).toEqual([id]);
+    expect(server.tags.get(made.id)).toEqual(["b", "a"]);
+    expect(made.version).toBe(1);
+    expect(server.rows).toHaveLength(5);
+  });
+
+  it.each([
+    ["blank to Marfa alone", ["ok", "\u0085"], "/items/1/tags/1"],
+    ["with half a surrogate pair", ["\ud800"], "/items/1/tags/0"],
+    ["too long", ["x".repeat(129)], "/items/1/tags/0"],
+    ["dots", [".."], "/items/1/tags/0"],
+    [
+      "one too many",
+      Array.from({ length: 101 }, (_, at) => `t${String(at)}`),
+      "/items/1/tags",
+    ],
+  ])("refuses the whole page for a tag that is %s", async (_, tags, path) => {
+    server.types.set(...typed("test.entry"));
+    expect(await items({}, { tags })).toMatchObject({
+      status: 400,
+      body: {
+        error: { code: "validation_error", details: { errors: [{ path }] } },
+      },
+    });
+    expect(server.rows).toEqual([]);
+  });
 });
 
 // `edges/read-hydrated-withheld`, `edges/read-item-withheld` and
