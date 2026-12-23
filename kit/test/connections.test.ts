@@ -220,9 +220,9 @@ describe("connections from the vendor", () => {
     expect(held.changes).toEqual([]);
   });
 
-  it("keep a removal that Marfa rate-limited or timed out as a failed run, never a refused connection", async () => {
+  it("keep a removal that Marfa could not take or timed out as a failed run, never a refused connection", async () => {
     for (const [status, refusal] of [
-      [429, "rate_limited"],
+      [503, "unavailable"],
       [408, "request_timeout"],
     ] as const) {
       const held = connected([entry(1, [2]), entry(2)]);
@@ -1121,7 +1121,7 @@ describe("what a run finds linked to many targets", () => {
     expect(reads(before)).toEqual(["GET /items"]);
   });
 
-  it("fails the run where a read of them is rate limited, and the next run answers", async () => {
+  it("fails the run where Marfa cannot answer a read of them, and the next run answers", async () => {
     const held = blocked(25);
     await harness.twoWay(held);
     harness.server.edgeListCap = 5;
@@ -1132,8 +1132,8 @@ describe("what a run finds linked to many targets", () => {
     harness.server.refuseWhere(
       "GET /items",
       (request) => request.query.get("filter")?.includes('"') === true,
-      429,
-      "rate_limited",
+      503,
+      "unavailable",
     );
     expect(await harness.twoWay(held)).toBe(1);
     expect(harness.lastRun().outcome).toBe("failed");

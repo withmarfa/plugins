@@ -3,7 +3,7 @@
 // An empty or unreadable diff, a push that does not descend from the commit before it, a schedule and a manual run answer `true` for every job and `all` for the scope.
 // A skipped job satisfies a required check, where a workflow filtered out by `paths` would leave it pending.
 // A draft runs only the quick checks (`full` is `false`); marking it ready starts a full run.
-// A path inside one connector, and not its fixtures, names it; when every path that runs the tests names one, `scope` lists that connector's folders and the repository scan.
+// A path inside one connector, and not its fixtures, names it; when every path that runs the tests names one, `scope` lists that connector's folder, the check of every connector's addresses and the repository scan.
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -168,7 +168,10 @@ export function classify(paths: readonly string[]): Answer {
       : [...connectors]
           .sort()
           .map((name) => `connectors/${name}/`)
-          .concat("scripts/test/tree.test.ts")
+          .concat(
+            "scripts/test/provider-address.test.ts",
+            "scripts/test/tree.test.ts",
+          )
           .join(" ");
   return {
     ...(Object.fromEntries(JOBS.map((job) => [job, jobs.has(job)])) as Record<

@@ -24,6 +24,7 @@ import {
 import { guardedFetcher } from "../../../kit/src/fetch.js";
 import { privateHostSet } from "../../../kit/src/network.js";
 import { pictureFetcher } from "../../../kit/src/pictures.js";
+import { png as drawn, scene } from "../../../kit/test/picture-fixtures.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import type { Item as Row } from "@withmarfa/connector";
 import type { Picture } from "@withmarfa/connector/pictures";
@@ -250,6 +251,143 @@ describe("the pictures an entry points to", () => {
     expect(narrow.output).toContain("rss.picture");
     expect(marfa.rows).toEqual([]);
   });
+
+  // A listed private host, whose feed's address the type has no field for.
+  const onType = (fields: Record<string, { type: string }>): void => {
+    marfa.types.set("my.entry", { id: "my.entry", fields });
+    marfa.mapping.kinds["entry"] = {
+      enabled: true,
+      target_type: "my.entry",
+      tier: "feed",
+    };
+  };
+  const texts = { title: { type: "string" }, body: { type: "string" } };
+  const saved = () => marfa.rows.filter((row) => row.type === "rss.picture");
+
+  it("saves the pictures of entries mapped onto another type, and does not ask again for a refused one", async () => {
+    onType(texts);
+    pictures["/a.png"] = { body: png(1) };
+    pictures["/missing.png"] = { status: 404 };
+    documents["/one.json"] = [
+      {
+        id: "e1",
+        title: "One",
+        content_html: img(at("/a.png")) + img(at("/missing.png")),
+      },
+    ];
+    expect((await once()).code).toBe(0);
+    expect(saved()).toHaveLength(1);
+    expect(asked.sort()).toEqual(["/a.png", "/missing.png"]);
+    asked = [];
+    expect((await once()).code).toBe(0);
+    expect(asked).toEqual([]);
+  });
+
+  it("saves the pictures in the text of entries mapped onto a type that keeps no text, and asks again only for one that may pass", async () => {
+    onType({ title: { type: "string" }, thumbnail: { type: "string" } });
+    pictures["/a.png"] = { body: Buffer.from(drawn(scene(32, 32))) };
+    pictures["/busy.png"] = { status: 503 };
+    pictures["/missing.png"] = { status: 404 };
+    documents["/one.json"] = [
+      {
+        id: "e1",
+        title: "One",
+        content_html:
+          img(at("/a.png")) + img(at("/busy.png")) + img(at("/missing.png")),
+      },
+    ];
+    expect((await once()).code).toBe(0);
+    expect(saved()).toHaveLength(1);
+    const [row] = marfa.rows.filter(({ type }) => type === "my.entry");
+    expect(row?.properties["thumbnail"]).toMatch(/^data:image/);
+    asked = [];
+    pictures["/busy.png"] = { body: png(2) };
+    expect((await once()).code).toBe(0);
+    expect(asked).toEqual(["/busy.png"]);
+    expect(saved()).toHaveLength(2);
+    asked = [];
+    expect((await once()).code).toBe(0);
+    expect(asked).toEqual([]);
+  });
+
+  it("saves the pictures of an entry that left its feed before the kind was turned on, whose type keeps no text", async () => {
+    onType({ title: { type: "string" } });
+    delete marfa.mapping.kinds["picture"];
+    pictures["/a.png"] = { body: png(1) };
+    pictures["/b.png"] = { body: png(2) };
+    documents["/one.json"] = [
+      {
+        id: "e1",
+        title: "One",
+        content_html: img(at("/a.png")) + img(at("/b.png")),
+      },
+    ];
+    expect((await once()).code).toBe(0);
+    expect(saved()).toEqual([]);
+    documents["/one.json"] = [];
+    marfa.mapping.kinds["picture"] = { enabled: true };
+    marfa.mapping.version = 2;
+    expect((await once()).code).toBe(0);
+    expect(saved()).toHaveLength(2);
+  });
+
+  it("asks no listed private host for the pictures of an entry whose feed's address another app changed to it", async () => {
+    delete marfa.mapping.kinds["picture"];
+    pictures["/a.png"] = { body: png(1) };
+    documents["/one.json"] = [
+      { id: "e1", title: "One", content_html: img(at("/a.png")) },
+    ];
+    const ran = async (origin: string): Promise<string[]> => {
+      asked = [];
+      const { code } = await once([`${origin}/one.json`], {
+        rss_private_hosts: "localhost 127.0.0.1",
+      });
+      expect(code).toBe(0);
+      return asked;
+    };
+    const feed = base.replace("localhost", "127.0.0.1");
+    expect(await ran(feed)).toEqual([]);
+    documents["/one.json"] = [];
+    marfa.edit(entry("e1").id, { feed_origin: base });
+    onType(texts);
+    marfa.mapping.kinds["picture"] = { enabled: true };
+    marfa.mapping.version = 2;
+    expect(await ran(feed)).toEqual([]);
+    expect(entry("e1").properties["feed_origin"]).toBe(base);
+    expect(manifest("e1")).toBeUndefined();
+  });
+
+  it.each([
+    ["a type that keeps the text", texts],
+    ["a type that keeps no text", { title: { type: "string" } }],
+  ])(
+    "asks and saves on %s as on its own, with as many and as long addresses as an entry holds",
+    async (_, fields) => {
+      onType(fields);
+      const paths = Array.from(
+        { length: maxPicturesPerEntry },
+        (_, n) => `/${String(n)}-${"x".repeat(235)}.png`,
+      );
+      for (const path of paths) pictures[path] = { status: 503 };
+      documents["/one.json"] = [
+        {
+          id: "e1",
+          title: "One",
+          content_html: paths.map((path) => img(at(path))).join(""),
+        },
+      ];
+      const asks: number[] = [];
+      for (let run = 0; run < 4; run += 1) {
+        asked = [];
+        expect((await once()).code).toBe(0);
+        asks.push(asked.length);
+        for (const [n, path] of paths.slice(0, 10).entries())
+          pictures[path] = { body: png(n) };
+      }
+      expect(asks).toEqual([20, 20, 10, 0]);
+      expect(saved()).toHaveLength(10);
+    },
+  );
 
   it("saves the pictures of an entry as files attached to it, and accounts for them on the entry", async () => {
     pictures["/a.png"] = { body: png(1) };
@@ -854,12 +992,12 @@ describe("the pictures an entry points to", () => {
       { id: "e1", title: "One", content_html: img(at("/a.png")) },
       { id: "e2", title: "Two", content_html: img(at("/b.png")) },
     ];
-    // The server says to slow down when the connector reads its pictures.
+    // Marfa fails when the connector reads its pictures.
     marfa.refuseWhere(
       "GET /items",
       (request) => request.query.get("type") === "rss.picture",
-      429,
-      "rate_limited",
+      503,
+      "unavailable",
     );
     asked = [];
     const refused = await once();
@@ -868,7 +1006,7 @@ describe("the pictures an entry points to", () => {
     expect(refused.output).toContain(
       "the pictures could not be saved this run",
     );
-    expect(refused.output).toContain("rate_limited");
+    expect(refused.output).toContain("unavailable");
     expect(entry("e2")).toBeDefined();
     expect(asked).toEqual(["/b.png"]);
     expect(filesOf("e1")).toHaveLength(1);
@@ -1089,6 +1227,7 @@ describe("a picture listed at an http address", () => {
     return {
       saved,
       requested,
+      properties: entry.properties,
       manifest: () => entry.properties["rss_pictures"],
       run: () =>
         savePictures(context as never, {
@@ -1156,6 +1295,17 @@ describe("a picture listed at an http address", () => {
     expect(await one.run()).toMatchObject({ fetched: 0 });
     expect(await one.run()).toMatchObject({ fetched: 0 });
     expect(asked).toEqual(["/a.png"]);
+  });
+
+  it("asks again for a picture refused only because the feed's address was not known", async () => {
+    pictures["/a.png"] = { body: png(1) };
+    asked = [];
+    const one = session("![a](https://localhost/a.png)");
+    delete one.properties["feed_origin"];
+    expect(await one.run()).toMatchObject({ saved: 0, notKept: 1 });
+    expect(await one.run()).toMatchObject({ fetched: 0 });
+    one.properties["feed_origin"] = "http://localhost";
+    expect(await one.run()).toMatchObject({ saved: 1, notKept: 0 });
   });
 });
 

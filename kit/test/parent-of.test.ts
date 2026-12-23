@@ -755,9 +755,9 @@ describe("reading the connections of a calendar's rows", () => {
     expect(held.changes).toEqual([]);
   });
 
-  it("fails the run, and leaves nothing running, when the edge read is rate limited, and the next run goes on", async () => {
+  it("fails the run, and leaves nothing running, when Marfa cannot answer the edge read, and the next run goes on", async () => {
     const held = calendar(crowded(20, 6));
-    harness.server.refuseNext("GET /edges", 429, "rate_limited", "slow", "7");
+    harness.server.refuseNext("GET /edges", 503, "unavailable");
     expect(await harness.twoWay(held)).toBe(1);
     expect(harness.lastRun().outcome).toBe("failed");
     expect(harness.lines.join("\n")).not.toContain("the server refused the");
@@ -770,17 +770,15 @@ describe("reading the connections of a calendar's rows", () => {
     expect(seriesOf(7)).toEqual(["a:1"]);
   });
 
-  it("fails the run once every read of a few rows has answered, when one is rate limited", async () => {
+  it("fails the run once every read of a few rows has answered, when Marfa cannot answer one", async () => {
     const held = calendar(crowded(4, 3));
     await harness.twoWay(held);
     const two = harness.server.row("a:2");
     held.entries = crowded(4, 3);
     harness.server.refuseNext(
       `GET /items/${two.id}/backrefs`,
-      429,
-      "rate_limited",
-      "slow",
-      "7",
+      503,
+      "unavailable",
     );
     const before = backrefReads();
     expect(await harness.twoWay(held)).toBe(1);

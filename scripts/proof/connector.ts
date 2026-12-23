@@ -59,7 +59,7 @@ export async function launchProof(input: {
   const file = args.find((arg) => !arg.startsWith("-"));
   if (file === undefined)
     throw new Error("the connector command names no script");
-  const env: Record<string, string> = {};
+  const env: Record<string, string> = { MARFA_CONNECTOR_STAND_INS: "1" };
   for (const [name, value] of Object.entries(input.env)) {
     if (value !== undefined) env[name] = value;
   }

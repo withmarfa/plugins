@@ -21,6 +21,12 @@ interface VendorItem {
 
 const defaultTimeoutMs = 30_000;
 
+const vendorOrigin = "https://api.example.com";
+
+function endpoint(value: string) {
+  return providerAddress(value, "example_url", vendorOrigin);
+}
+
 class NotTaken extends Error {
   constructor(readonly status: number | undefined) {
     super(
@@ -83,7 +89,7 @@ async function call(
   body?: Record<string, unknown>,
   headers: Record<string, string> = {},
 ): Promise<unknown> {
-  const vendor = providerAddress(env.example_url, "example_url");
+  const vendor = endpoint(env.example_url);
   // `new URL(path, base)` drops the base's last segment unless the base ends in
   // a slash.
   if (!vendor.url.pathname.endsWith("/")) vendor.url.pathname += "/";
@@ -168,7 +174,7 @@ export function connector() {
         name: "example_url",
         label: "Address of the example vendor",
         kind: "text",
-        required: true,
+        default: vendorOrigin,
       },
       {
         name: "example_token",
@@ -190,7 +196,7 @@ export function connector() {
     // Refuses settings that can be told wrong on sight, naming the setting and
     // never its value. The process exits 4.
     checkEnv(env) {
-      providerAddress(env.example_url, "example_url");
+      endpoint(env.example_url);
       timeoutOf(env.example_timeout_ms);
     },
     async run({ env, signal, log, upsert, archive, held }) {

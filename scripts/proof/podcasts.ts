@@ -517,7 +517,7 @@ export async function provePodcasts(
     );
 
     await check(
-      "podcasts: an episode mapped onto a note, which has no field for a file, arrives as one",
+      "podcasts: an episode mapped onto a note, which has no field for a file or its address, arrives as one with its transcript",
       async () => {
         const owner = createClient({
           baseUrl: url,
@@ -552,22 +552,36 @@ export async function provePodcasts(
           );
         const noted = "/noted.xml";
         serve(noted, "The Notes", [
-          { guid: "noted", title: "Noted", date: "2026-12-01T09:00:00Z" },
+          {
+            guid: "noted",
+            title: "Noted",
+            date: "2026-12-01T09:00:00Z",
+            transcripts: [{ url: `${feeds.base}/f-1.vtt`, type: "text/vtt" }],
+          },
         ]);
         await ran([noted]);
         const notes = [
           ...(await rowsOf(marfa, "core.note", key.source)).values(),
         ];
         const [only] = notes;
+        const transcript = (await fileRows("podcast.transcript")).get(
+          `${String(only?.source_id)}#transcript`,
+        );
+        const derived =
+          transcript === undefined
+            ? []
+            : await targetsOf(transcript, "derived-from");
         if (
           notes.length !== 1 ||
           only?.properties["title"] !== "Noted" ||
-          Object.hasOwn(only.properties, "mime_type")
+          Object.hasOwn(only.properties, "mime_type") ||
+          Object.hasOwn(only.properties, "transcript_url") ||
+          JSON.stringify(derived) !== JSON.stringify([only.id])
         )
           throw new Error(
-            `${String(notes.length)} notes: ${JSON.stringify(only?.properties)}`,
+            `${String(notes.length)} notes: ${JSON.stringify(only?.properties)}; the transcript is derived from ${derived.join(", ") || "nothing"}`,
           );
-        return "the episode arrived as one note, with its title and without mime_type";
+        return "the episode arrived as one note, with its title and without mime_type or transcript_url, and its transcript is derived from it";
       },
     );
   } finally {

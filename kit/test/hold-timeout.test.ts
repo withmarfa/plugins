@@ -1,4 +1,5 @@
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
+import type { Passage } from "../src/gate.js";
 import { Hold } from "../src/hold.js";
 import { Logger } from "../src/log.js";
 import type { Marfa } from "../src/marfa.js";
@@ -9,10 +10,10 @@ it.each([1000, 1001, 5000, 1, 12, 180000])(
   async (ttl) => {
     const clock = new ManualClock();
     const lines: string[] = [];
-    const signals: AbortSignal[] = [];
+    const limits: (number | undefined)[] = [];
     const marfa = {
-      hold: (_id: string, _process: string, signal: AbortSignal) => {
-        signals.push(signal);
+      hold: (_id: string, _process: string, passage: Passage) => {
+        limits.push(passage.limitMs);
         return Promise.resolve({
           elsewhere: false,
           renewed: true,
@@ -28,23 +29,16 @@ it.each([1000, 1001, 5000, 1, 12, 180000])(
       new Logger((line) => lines.push(line), clock),
       clock,
     );
-    const timeout = vi.spyOn(AbortSignal, "timeout");
     try {
       expect(await hold.take()).toEqual({ held: true });
       expect(await hold.renew()).toBeUndefined();
-      expect({ calls: signals.length, diagnostics: lines }).toEqual({
+      expect({ calls: limits.length, diagnostics: lines }).toEqual({
         calls: 2,
         diagnostics: [],
       });
-      expect(timeout.mock.calls.at(-1)?.[0]).toBe(Math.floor(ttl / 12));
-      expect(signals[1]?.aborted).toBe(false);
-      if (ttl === 1) {
-        await new Promise((done) => setTimeout(done, 5));
-        expect(signals[1]?.aborted).toBe(true);
-      }
+      expect(limits.at(-1)).toBe(Math.floor(ttl / 12));
     } finally {
       hold.abandon();
-      timeout.mockRestore();
     }
   },
 );

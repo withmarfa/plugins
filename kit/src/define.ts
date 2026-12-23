@@ -61,7 +61,7 @@ export interface Target {
 
 export interface FileSource {
   readonly key: string;
-  /** A stream is uploaded as it is read, never held whole. */
+  /** A stream is uploaded as it is read, never held whole. Open a new one each time: a refused upload loads it again. */
   readonly load: (signal: AbortSignal) => Promise<{
     bytes: Uint8Array | ReadableStream<Uint8Array>;
     mime_type: string;
@@ -199,7 +199,7 @@ export type CheckpointResult =
 export interface CheckpointState {
   /** A detached value from the last acknowledged state. */
   get(key: string): unknown;
-  /** Await before starting dependent work. Only during a full read. */
+  /** Await before starting dependent work. Only during a full read. Throws once a request of the run has given up on Marfa's limit. */
   checkpoint(key: string, value: unknown): Promise<CheckpointResult>;
 }
 
@@ -736,7 +736,7 @@ export interface ChangedContext<E extends SettingsDeclaration> {
 export interface LocalCallback {
   readonly url: string;
   readonly callback: string;
-  /** Resolves with the query of the vendor's redirect to `callback`, from this machine's browser. */
+  /** Resolves with the query of the vendor's redirect, or of the page's own form, to `callback`, from this machine's browser. */
   readonly redirected: Promise<URLSearchParams>;
   /** Throws before the redirect arrives. A browser not sent on is told at the end that setup is done or failed. The callback answers once. */
   readonly onward: (address: string) => void;
@@ -918,6 +918,17 @@ export interface Kind<K extends string = string> {
    * on return.
    */
   readonly derived?: readonly string[];
+  /**
+   * Fields the connector reads off its own rows in a later run, such as a
+   * file's address, the most needed first. `held`, `linked`, `linkedEach` and
+   * `inspect` answer the value the last entry or `derive` gave, whatever type
+   * the row is on and whoever changed it since.
+   *
+   * Together the values take at most 8 KiB a row, or none where its agreement
+   * is nearly full. One with no room is answered only where the row still holds
+   * it, so name no field that is often long.
+   */
+  readonly readsBack?: readonly string[];
   /**
    * Properties an earlier version wrote: the next write of a row on the kind's
    * own type removes them, except one the owner's mapping fills or keeps tags in.

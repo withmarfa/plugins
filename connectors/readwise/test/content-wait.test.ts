@@ -118,7 +118,7 @@ it("refreshes expired storage outside the kit row write and resumes after its du
         { id: row.id, canonical, type: sourceType.id, revision: "new" },
       ]);
       const client = new ReaderClient(
-        "https://reader.example.com/api/v3/",
+        "https://readwise.io/api/v3/",
         "content-refresh",
         context.signal,
         {

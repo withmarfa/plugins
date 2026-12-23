@@ -59,11 +59,13 @@ import { cap, keepSecret, reportCap, type Logger } from "./log.js";
 import {
   Refusal,
   causeOf,
+  limited,
   retryAfterOf,
   conflictedCopyTag,
   type Cause,
   type Edge,
   type Marfa,
+  type RunReport,
   type TaggedRow,
   type Version,
 } from "./marfa.js";
@@ -231,6 +233,8 @@ export interface RunSetup<E extends SettingsDeclaration> {
   plugin?: string;
   mapped?: Mapped;
   requested?: string | undefined;
+  // Whether the last scheduled run failed.
+  unfinished?: boolean;
 }
 
 export interface Mapped {
@@ -244,6 +248,10 @@ export interface RunResult {
   readonly succeeded: boolean;
   readonly cause: Cause | undefined;
   readonly retryAfterMs: number | undefined;
+  // Ended by Marfa's limit on the key's requests.
+  readonly limited: boolean;
+  // Sends the run's report again, where the limit refused it.
+  readonly reportAgain?: () => Promise<void>;
   readonly cursor: string | undefined;
   readonly settled: boolean;
   // Whether it changed a row, connection, tag or table row in Marfa, or
@@ -454,6 +462,7 @@ export function specsOf<E extends SettingsDeclaration>(
           link,
           fields,
           omitted,
+          readsBack: kind.readsBack ?? [],
           readOnly,
           derived: new Set(kept(kind.derived ?? [])),
           retired: retiredOf(kind, planned),
@@ -2461,6 +2470,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     checkDurability();
     if (setup.signal.aborted) throw new Stopped();
   };
+  // A connector may have caught the refusal and gone on without the row.
+  const checkLimit = (): void => {
+    const { gaveUp } = setup.marfa;
+    if (gaveUp !== undefined) throw gaveUp;
+  };
   const store = new Store(setup.marfa, setup.connectorId, setup.process, {
     changed: (id) => {
       const ownership = owners.get(id) ?? new Set<Scope | undefined>();
@@ -3533,6 +3547,12 @@ export async function runOnce<E extends SettingsDeclaration>(
         })
         .slice(0, wholeAbove),
     );
+  // Spared the limit's refusal: a run does not fail for a derived field, such
+  // as a thumbnail, that the connector makes again.
+  const derive: RunContext<E>["derive"] = (type, keys, values, options) =>
+    setup.marfa.spare(() =>
+      lane(type).rows.derive(keys, values, options?.when),
+    );
   const context: RunContext<E> = {
     waitUntil,
     accessToken,
@@ -3627,9 +3647,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         derive: (type, keys, values, options) =>
           off(type)
             ? Promise.resolve()
-            : serial(scope, () =>
-                lane(type).rows.derive(keys, values, options?.when),
-              ),
+            : serial(scope, () => derive(type, keys, values, options)),
         linked: (...args) => serial(scope, () => linked(...args)),
         linkedEach: (...args) => serial(scope, () => linkedEach(...args)),
         drops,
@@ -3652,7 +3670,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     derive: (type, keys, values, options) =>
       off(type)
         ? Promise.resolve()
-        : unscoped(() => lane(type).rows.derive(keys, values, options?.when)),
+        : unscoped(() => derive(type, keys, values, options)),
     linked: (...args) => unscoped(() => linked(...args)),
     linkedEach: (...args) => unscoped(() => linkedEach(...args)),
     drops,
@@ -3757,13 +3775,16 @@ export async function runOnce<E extends SettingsDeclaration>(
     );
   };
   const inspect: RunContext<E>["inspect"] = async (type, by) => {
-    const { spec } = lane(type);
+    const { rows, spec } = lane(type);
     if (spec.off !== undefined) return { items: [], tombstones: [] };
     const found = await setup.marfa.lookup(
       type,
       "links" in by ? by : { source: spec.source, source_ids: by.source_ids },
     );
-    return structuredClone({ items: found.data, tombstones: found.tombstones });
+    return structuredClone({
+      items: await rows.answered(found.data),
+      tombstones: found.tombstones,
+    });
   };
   const known: RunContext<E>["known"] = async (type, keys) => {
     const { rows, spec } = lane(type);
@@ -3800,6 +3821,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       options?.rows === "all"
         ? new Set(every.map((row) => row.id))
         : await rows.told(every);
+    const shown = new Map(
+      (await rows.answered(every)).map((row) => [row.id, row]),
+    );
     for (const [targetRow, connected] of found) {
       const key = keyOf.get(targetRow);
       if (key === undefined) continue;
@@ -3818,7 +3842,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           })
           .map((row) => {
             rows.adopt(row);
-            return structuredClone(row);
+            return structuredClone(shown.get(row.id) ?? row);
           }),
       );
     }
@@ -3951,8 +3975,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     return listed.filter(owned).map((row) => structuredClone(row));
   };
-  const heldRows: RunContext<E>["held"] = (type, options) =>
-    listHeld(type, options, options?.most);
+  const heldRows: RunContext<E>["held"] = async (type, options) =>
+    lane(type).rows.answered(await listHeld(type, options, options?.most));
   const callChange = (change: Change) => {
     if (connector.onChange === undefined)
       throw new Error("no outbound handler");
@@ -4720,6 +4744,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       throw new Error("checkpoint requires an active full vendor read");
     if (loaded === undefined)
       throw new Error("checkpoint requires acknowledged loaded state");
+    checkLimit();
     const pending = (acknowledged.inbound ?? []).filter(
       (record) => record.scope === scope.name,
     );
@@ -8602,6 +8627,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         blocked: [...blocked],
       });
     }
+    checkLimit();
   } catch (error) {
     failure = error;
     if (
@@ -8695,6 +8721,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     failure === undefined &&
     held === 0 &&
     (acknowledged.inbound ?? []).length === 0;
+  if (!whole && setup.unfinished === true)
+    raised.set(
+      "read-unfinished",
+      "the last scheduled run did not finish, so Marfa may lack rows that the vendor holds until the next scheduled run reads the vendor again",
+    );
   const closing = withPurges({
     ...statusRecovery,
     ...holds.kept(),
@@ -8862,6 +8893,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   const counts = tallied(processed);
   // The contract knows only succeeded and failed; a stop is neither.
   const stopped = failure !== undefined && setup.stopping?.() === true;
+  let reportAgain: RunResult["reportAgain"];
   if (stopped) {
     logger.info(
       `run stopped before it finished, so it is not reported: ${counts}`,
@@ -8872,22 +8904,31 @@ export async function runOnce<E extends SettingsDeclaration>(
     } else {
       logger.error(`run failed: ${describe(failure)}; ${counts}`);
     }
-    try {
-      await setup.marfa.report(setup.connectorId, {
-        outcome: failure === undefined ? "succeeded" : "failed",
-        started_at: startedAt.toISOString(),
-        finished_at: finishedAt.toISOString(),
-        summary: cap(logger.redact(summarize(counts, standing, shown))),
-        ...(setup.requested !== undefined && {
-          run_requested_at: setup.requested,
-        }),
-        ...(failure !== undefined && {
-          error: cap(logger.redact(describe(failure))),
-        }),
-      });
-    } catch (error) {
-      logger.warn(`the run could not be reported: ${describe(error)}`);
-    }
+    const body: RunReport = {
+      outcome: failure === undefined ? "succeeded" : "failed",
+      started_at: startedAt.toISOString(),
+      finished_at: finishedAt.toISOString(),
+      summary: cap(logger.redact(summarize(counts, standing, shown))),
+      ...(setup.requested !== undefined && {
+        run_requested_at: setup.requested,
+      }),
+      ...(failure !== undefined && {
+        error: cap(logger.redact(describe(failure))),
+      }),
+    };
+    const report = async (): Promise<boolean> => {
+      try {
+        await setup.marfa.report(setup.connectorId, body);
+      } catch (error) {
+        logger.warn(`the run could not be reported: ${describe(error)}`);
+        return limited(error);
+      }
+      return false;
+    };
+    if (await report())
+      reportAgain = async () => {
+        await report();
+      };
   }
   return {
     succeeded: failure === undefined,
@@ -8898,6 +8939,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         : failure === undefined
           ? undefined
           : retryAfterOf(failure),
+    limited: limited(failure),
+    ...(reportAgain !== undefined && { reportAgain }),
     settled,
     moved: given.marfa.writes > writesBefore || pushed > 0,
     owes: overUnread > 0,
@@ -8952,18 +8995,22 @@ export async function waitingInMarfa<E extends SettingsDeclaration>(
     if (last === undefined || declared === undefined) return false;
     const spec = forRow(declared, last);
     if (spec.owned === false) return false;
+    const link =
+      spec.link === undefined ? undefined : last.properties[spec.link];
+    const linked = typeof link === "string" && link !== "";
     if (seen.purged) {
       if (
         !spec.twoWay ||
         (plan?.map.born.has(id) === true && plan.map.holdsLink(last.type))
       )
         return false;
-      const link =
-        spec.link === undefined ? undefined : last.properties[spec.link];
-      return !unchosenTrash(last) && typeof link === "string" && link !== "";
+      return !unchosenTrash(last) && linked;
     }
     const agreement = store.get(id);
-    if (agreement === undefined) return spec.twoWay && last.state === "active";
+    // A linked row with nothing agreed is one that a run made before it failed:
+    // only the next read of the vendor settles it.
+    if (agreement === undefined)
+      return spec.twoWay && last.state === "active" && !linked;
     return carriable(observe(spec, seen, agreement).next.waiting);
   });
   if (

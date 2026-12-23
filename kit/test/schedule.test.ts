@@ -139,7 +139,7 @@ describe("--every", () => {
 
   it("retries a registration the server refuses at start, a minute first, doubling", async () => {
     harness.server.refuseNext("POST /connectors", 503, "write_contention");
-    harness.server.refuseNext("POST /connectors", 429, "rate_limited");
+    harness.server.refuseNext("POST /connectors", 503, "unavailable");
     const held = vendor([one]);
     const exit = every(held, "24h");
     await harness.clock.wake(minute);

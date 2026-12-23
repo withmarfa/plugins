@@ -575,6 +575,14 @@ export class ScriptedServer {
    *  or none. */
   ttlAnswer: { value: unknown } | undefined;
   bodyCap: number | undefined;
+  // Marfa's limit on a key's requests, over windows on this server's clock.
+  limit: { requests: number; windowMs: number } | undefined;
+  readonly limitWindows: { taken: number; refused: number }[] = [];
+  private limitEnds = 0;
+  // Refuses the first request that `from` accepts and every one after it, until
+  // `ms` have passed.
+  shut: { from: (request: Request) => boolean; ms: number } | undefined;
+  private shutUntil: number | undefined;
   // A page of `GET /edges` or `GET /items` holds at most these, below the
   // server's 500.
   edgeListCap = 500;
@@ -804,7 +812,9 @@ export class ScriptedServer {
   processEnv(
     values: Readonly<Record<string, unknown>>,
   ): Record<string, string | undefined> {
-    const env: Record<string, string | undefined> = {};
+    const env: Record<string, string | undefined> = {
+      MARFA_CONNECTOR_STAND_INS: "1",
+    };
     const settings: Record<string, unknown> = {};
     for (const [name, value] of Object.entries(values)) {
       if (/^[a-z]/.test(name)) {
@@ -1785,6 +1795,34 @@ export class ScriptedServer {
       return;
     }
     await this.beforeAnswer?.(request);
+    if (this.shut === undefined) this.shutUntil = undefined;
+    else if (this.shutUntil !== undefined || this.shut.from(request)) {
+      this.shutUntil ??= this.wall + this.shut.ms;
+      const left = Math.ceil((this.shutUntil - this.wall) / 1000);
+      if (left > 0) {
+        res.setHeader("Retry-After", String(left));
+        refuse(429, "rate_limited", "slow down");
+        return;
+      }
+      this.shut = undefined;
+    }
+    if (this.limit !== undefined) {
+      if (this.wall >= this.limitEnds) {
+        this.limitEnds = this.wall + this.limit.windowMs;
+        this.limitWindows.push({ taken: 0, refused: 0 });
+      }
+      const window = this.limitWindows.at(-1);
+      if (window !== undefined && window.taken >= this.limit.requests) {
+        window.refused += 1;
+        const left = Math.ceil((this.limitEnds - this.wall) / 1000);
+        res.setHeader("Retry-After", String(left));
+        refuse(429, "rate_limited", "slow down", {
+          retry_after_seconds: left,
+        });
+        return;
+      }
+      if (window !== undefined) window.taken += 1;
+    }
     if (this.bodyCap !== undefined && Buffer.byteLength(text) > this.bodyCap) {
       refuse(413, "request_too_large");
       return;

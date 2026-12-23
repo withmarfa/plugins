@@ -86,7 +86,7 @@ export function privateHosts(value: string | undefined): PrivateHosts {
 }
 
 // Raise it when a change to how an entry is read, such as its `body` or `image_url`, should reach entries already stored: a feed is then read whole once, though its server says it has not changed.
-export const renderVersion = 2;
+export const renderVersion = 3;
 
 export interface Read {
   entries: Entry[];

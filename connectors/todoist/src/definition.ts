@@ -1,4 +1,3 @@
-import { providerAddress } from "@withmarfa/connector/fetch";
 import {
   defineConnector,
   type Entry,
@@ -19,6 +18,7 @@ import {
   accountOf,
   asksPerRun,
   completed,
+  endpoint,
   entryOf,
   finerFields,
   firstSync,
@@ -78,7 +78,7 @@ export function connector() {
     // One request answers what changed since the sync token.
     readsOnCarry: () => true,
     checkEnv(env) {
-      providerAddress(env.todoist_api_url, "todoist_api_url");
+      endpoint(env.todoist_api_url);
     },
     async run({
       env,
