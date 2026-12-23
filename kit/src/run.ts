@@ -1924,8 +1924,8 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             (intent) => intent.id === row.id,
           );
           // Its move never landed.
-          if (kept !== undefined && lastReturn?.from === former)
-            kept.statusReturns = kept.statusReturns?.filter(
+          if (kept?.statusReturns !== undefined && lastReturn?.from === former)
+            kept.statusReturns = kept.statusReturns.filter(
               (intent) => intent !== lastReturn,
             );
           const stored = store.get(row.id);

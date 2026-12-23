@@ -466,7 +466,7 @@ describe("a rewrite of rows first made on a former target", () => {
     harness.server.grants.edge_permissions = { "attached-to": "write" };
     held.tagKind = { tags: true };
     held.entries = [
-      { ...entry(1), tags: ["a"] } as Entry,
+      { ...entry(1), tags: ["a"] },
       {
         ...entry(2),
         connections: { "attached-to": [{ type: own, id: "v1" }] },
@@ -554,9 +554,9 @@ describe("a status on a former target", () => {
     },
   });
   beforeEach(() => {
-    held.kindType = typed(own, ownWords) as never;
+    held.kindType = typed(own, ownWords);
     held.kindFields = [...testFields, "status"];
-    harness.server.types.set(own, typed(own, ownWords) as never);
+    harness.server.types.set(own, typed(own, ownWords));
     for (const [id, status] of [
       [task, taskWords],
       [bug, taskWords],
@@ -564,7 +564,7 @@ describe("a status on a former target", () => {
     ] as const) {
       const type: Record<string, unknown> = typed(id, status);
       delete type["link_field"];
-      harness.server.types.set(id, type as never);
+      harness.server.types.set(id, type);
     }
     held.entries = [entry(1, { status: "open" }), entry(2, { status: "done" })];
   });
