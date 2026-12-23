@@ -893,6 +893,17 @@ export interface Kind<K extends string = string> {
    */
   readonly derived?: readonly string[];
   /**
+   * Fields the connector reads off its own rows in a later run, such as a
+   * file's address, the most needed first. `held`, `linked`, `linkedEach` and
+   * `inspect` answer the value the last entry or `derive` gave, whatever type
+   * the row is on and whoever changed it since.
+   *
+   * Together the values take at most 8 KiB a row, or none where its agreement
+   * is nearly full. One with no room is answered only where the row still holds
+   * it, so name no field that is often long.
+   */
+  readonly readsBack?: readonly string[];
+  /**
    * Properties an earlier version wrote: the next write of a row on the kind's
    * own type removes them, except one the owner's mapping fills or keeps tags in.
    *
