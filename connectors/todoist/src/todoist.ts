@@ -24,6 +24,8 @@ export interface TodoistItem {
     is_recurring?: boolean;
     timezone?: string | null;
   } | null;
+  deadline?: { date?: string | null } | null;
+  duration?: { amount?: number; unit?: string } | null;
   child_order?: number;
   checked?: boolean;
   completed_at?: string | null;

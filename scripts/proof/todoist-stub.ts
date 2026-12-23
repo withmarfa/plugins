@@ -11,6 +11,8 @@ export interface StubTask {
   labels: string[];
   priority: number;
   due: Record<string, unknown> | null;
+  deadline: Record<string, unknown> | null;
+  duration: Record<string, unknown> | null;
   child_order: number;
   checked: boolean;
   completed_at: string | null;
@@ -144,6 +146,8 @@ export class TodoistStub {
       labels: [],
       priority: 1,
       due: null,
+      deadline: null,
+      duration: null,
       child_order: 1,
       checked: false,
       completed_at: null,
@@ -491,7 +495,10 @@ export class TodoistStub {
         }
         continue;
       }
-      const { status, made } = this.apply(command);
+      const { status, made } = this.apply({
+        ...command,
+        args: resolved(command.args, temp_id_mapping),
+      });
       const losses = this.lost.get(command.type) ?? 0;
       if (losses > 0) {
         this.lost.set(command.type, losses - 1);
@@ -583,6 +590,12 @@ export class TodoistStub {
               ? section
               : null;
         }
+        const parent = args["parent_id"];
+        if (typeof parent === "string") {
+          if (this.tasks.get(parent)?.is_deleted !== false)
+            return { status: notFound };
+          fields.parent_id = parent;
+        }
         this.tasks.set(
           made,
           this.task(made, {
@@ -618,6 +631,28 @@ export class TodoistStub {
           return { status: "ok" };
         }
         if (!task.checked) this.complete(task.id);
+        return { status: "ok" };
+      }
+      case "item_complete": {
+        const task = id === undefined ? undefined : this.tasks.get(id);
+        if (task === undefined || task.is_deleted) return { status: notFound };
+        // Todoist completes a task with the open tasks beneath it (Sync API, Complete item, read 2026-12-22).
+        const done = [task.id];
+        for (const parent of done) {
+          for (const child of this.tasks.values()) {
+            if (child.parent_id === parent && !child.is_deleted) {
+              done.push(child.id);
+            }
+          }
+        }
+        const at = args["completed_at"];
+        for (const one of done) {
+          if (this.get(one).checked) continue;
+          this.edit(one, {
+            checked: true,
+            completed_at: typeof at === "string" ? at : this.now,
+          });
+        }
         return { status: "ok" };
       }
       case "item_uncomplete": {
@@ -728,6 +763,12 @@ export class TodoistStub {
     if (Array.isArray(args["labels"])) {
       out.labels = [...(args["labels"] as string[])].sort();
     }
+    if (typeof args["child_order"] === "number") {
+      out.child_order = args["child_order"];
+    }
+    for (const key of ["deadline", "duration"] as const) {
+      if (key in args) out[key] = args[key] as Record<string, unknown> | null;
+    }
     if ("due" in args) {
       const due = args["due"];
       out.due =
@@ -741,6 +782,19 @@ export class TodoistStub {
     }
     return out;
   }
+}
+
+// A command names what an earlier one in its request made by that one's `temp_id`.
+function resolved(
+  args: Record<string, unknown>,
+  made: Readonly<Record<string, string>>,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(args).map(([key, value]) => [
+      key,
+      typeof value === "string" ? (made[value] ?? value) : value,
+    ]),
+  );
 }
 
 // A due as Todoist answers it, seen live in October 2026; the rules are the code below.

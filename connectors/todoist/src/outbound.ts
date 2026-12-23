@@ -28,11 +28,13 @@ import {
   namedZoneOf,
   priorityFor,
   recurrenceTextOf,
+  sourceId,
   sync as syncTodoist,
   send,
   defaultBase,
   timezoneOf,
   zoneNamed,
+  zoneOfDue,
   Unanswered,
   user,
   uuidFor,
@@ -45,6 +47,16 @@ import {
   type TaskAnswer,
   type TodoistItem,
 } from "./todoist.js";
+import {
+  beforeTrashOf,
+  leftOut,
+  Said,
+  subtaskOf,
+  unsaid,
+  withHeld,
+  type BeforeTrash,
+  type Subtask,
+} from "./before-trash.js";
 import todoistTask from "./todoist.task.json" with { type: "json" };
 
 export const outboundSettings = [
@@ -445,7 +457,7 @@ export async function preflight(
       going.set(link, going.get(link) === true || trashed);
   }
   if (going.size === 0 && unanswered.length === 0) return;
-  const from = await delivering(() =>
+  const { from, ...survey } = await delivering(() =>
     deleting(
       going,
       unanswered,
@@ -453,13 +465,61 @@ export async function preflight(
     ),
   );
   context.holdDeletes({ vendor: "Todoist", things: "tasks", from });
+  const links = new Set<string>();
+  const walk = [...going].flatMap(([id, trashed]) => (trashed ? [id] : []));
+  for (const id of walk) {
+    const parent = survey.tasks.get(id)?.parent_id;
+    if (typeof parent === "string") links.add(parent);
+    for (const child of survey.children.get(id) ?? []) {
+      if (links.has(child)) continue;
+      links.add(child);
+      walk.push(child);
+    }
+  }
+  const rows =
+    links.size === 0
+      ? []
+      : (await context.inspect(todoistTask.id, { links: [...links] })).items;
+  surveys.set(context, {
+    ...survey,
+    rows: new Map(rows.map((row) => [linkOf(row) ?? "", row])),
+    kept: new Set(),
+  });
 }
+
+// Every field a mapping can leave out, for what is not known of a task gone with nothing kept.
+const everyField: TodoistItem = {
+  id: "",
+  content: "-",
+  description: "-",
+  priority: 4,
+  due: { date: "-", string: "-", is_recurring: true },
+  checked: true,
+  labels: ["-"],
+  project_id: "-",
+  section_id: "-",
+  parent_id: "-",
+};
+
+// What Todoist held as the run began, for the deletes it sends.
+interface Survey {
+  // Without a task the run has sent a change to since.
+  readonly tasks: Map<string, TodoistItem>;
+  readonly children: Map<string, string[]>;
+  readonly gone: ReadonlySet<string>;
+  readonly rows: ReadonlyMap<string, Item>;
+  readonly kept: Set<string>;
+}
+
+const surveys = new WeakMap<object, Survey>();
 
 async function deleting(
   going: ReadonlyMap<string, boolean>,
   unanswered: readonly Deleting[],
   todoist: Door,
-): Promise<DeletingFrom[]> {
+): Promise<
+  { from: DeletingFrom[] } & Pick<Survey, "tasks" | "children" | "gone">
+> {
   const { items, projects } = await todoist.everything();
   const open = new Map(
     items
@@ -537,9 +597,13 @@ async function deleting(
   }
   const all = [...[...byProject.values()].flat(), ...inAccount];
   const count = all.reduce((sum, one) => sum + 1 + (one.takes?.length ?? 0), 0);
+  const read = { tasks: known, children, gone };
   if (overHold(count, accountSize))
-    return [{ where: "in the account", size: accountSize, deletes: all }];
-  return [
+    return {
+      ...read,
+      from: [{ where: "in the account", size: accountSize, deletes: all }],
+    };
+  const from = [
     ...[...byProject].map(([project, deletes]) => ({
       where: `in ${named.get(project) ?? project}`,
       size: sizes.get(project) ?? 0,
@@ -549,6 +613,7 @@ async function deleting(
       ? [{ where: "in the account", size: accountSize, deletes: inAccount }]
       : []),
   ];
+  return { ...read, from };
 }
 
 // A create kept in the journal is settled once everything the row asked of the task has landed, so a run that stops half way sends the same create again.
@@ -575,6 +640,9 @@ async function carried(
   // A create kept in the journal is sent again as it was kept, whatever the row holds now.
   let taskId =
     context.outbound.get(item.id) === undefined ? linkOf(item) : undefined;
+  const deleting = kind === "trashed" || kind === "purged";
+  if (!deleting && taskId !== undefined)
+    surveys.get(context)?.tasks.delete(taskId);
 
   // A create carries its tags in its own command, as its labels.
   if (change.tags !== undefined && kind !== "created") {
@@ -596,19 +664,25 @@ async function carried(
   // its completion is part of that create, not a status riding on a later edit.
   const statusChanged = change.changed.has("status");
   let made = false;
-  const deleting = kind === "trashed" || kind === "purged";
   if (taskId === undefined) {
     // A trash over a create that may have been sent deletes what it made.
     if (deleting && context.outbound.get(item.id) === undefined) return;
-    taskId = await add(change, timeZone, lang, todoist, context, undefined, {
-      link: !deleting,
-    });
+    taskId = await add(
+      change,
+      () => adding(change, timeZone, lang),
+      todoist,
+      context,
+      { link: !deleting },
+    );
     changed = new Set();
     made = true;
   }
   const unfinished = change.made !== undefined;
 
   if (deleting) {
+    if (kind === "trashed" && !made) {
+      await keepHeld(item, taskId, change.beforeTrash, context, todoist);
+    }
     // A trash deletes: closing a recurring task would move it to its next
     // occurrence. The id is per row and task so a purge resends the same
     // delete, while a task made again after a restore gets its own.
@@ -646,6 +720,74 @@ async function carried(
     todoist,
   );
 }
+
+async function keepHeld(
+  item: Item,
+  taskId: string,
+  before: JsonValue | undefined,
+  context: WatchContext<OutboundSettings>,
+  todoist: Door,
+): Promise<void> {
+  const survey = surveys.get(context);
+  if (survey?.kept.has(item.id) === true) return;
+  const reading = async (id: string): Promise<TodoistItem | undefined> => {
+    if (survey?.gone.has(id) === true) return undefined;
+    const found = survey?.tasks.get(id) ?? (await todoist.task(id));
+    return typeof found === "string" ? undefined : found;
+  };
+  const task = await reading(taskId);
+  // Gone since a trash whose answer was lost, which kept what it held.
+  if (task === undefined) return;
+  const below: Subtask[] = [];
+  const walk = [taskId];
+  for (const parent of walk) {
+    for (const id of survey?.children.get(parent) ?? []) {
+      const one = await reading(id);
+      if (one === undefined || one.parent_id !== parent) continue;
+      const row = survey?.rows.get(id);
+      if (row?.state === "trashed") {
+        await keepHeld(row, id, undefined, context, todoist);
+        continue;
+      }
+      below.push(subtaskOf(one, row !== undefined));
+      walk.push(id);
+    }
+  }
+  const said = new Said(context.written(todoistTask.id));
+  const parentRow = survey?.rows.get(task.parent_id ?? "")?.source_id;
+  const kept = {
+    task: unsaid(task, said),
+    ...(parentRow != null && { parentRow }),
+  };
+  if (
+    Object.keys(kept.task).length === 0 &&
+    parentRow == null &&
+    below.length === 0 &&
+    before === undefined &&
+    leftOut(everyField, [], said).length === 0
+  )
+    return;
+  const keep = (value: Partial<BeforeTrash>): Promise<boolean> =>
+    context.keepBeforeTrash(item, value as unknown as JsonValue);
+  if (!(await keep({ ...kept, below }))) {
+    const lost = leftOut(task, below, said);
+    if (lost.length > 0) {
+      throw new Declined(
+        `the mapping leaves out the ${listed.format(lost)} of task ${taskId}${below.length > 0 ? " and its subtasks" : ""}, which is too long to keep for a restore, so it stays in Todoist though it is in the bin in Marfa`,
+      );
+    }
+    if (below.length > 0) {
+      await keep(kept);
+      context.log.condition(
+        `subtasks-not-kept:${item.id}`,
+        `Todoist deletes the ${String(below.length)} subtasks of task ${taskId} with it, too many to keep, so a restore of ${item.id} makes it without them; bring back each subtask's own row`,
+      );
+    }
+  }
+  survey?.kept.add(item.id);
+}
+
+const listed = new Intl.ListFormat("en");
 
 async function tagged(
   item: Item,
@@ -715,24 +857,110 @@ async function remade(
     return false;
   }
   const timeZone = await timeZoneFor(context, todoist);
-  const lang = langFor(context, todoist);
-  const made = await add(change, timeZone, lang, todoist, context, taskId);
+  const kept = beforeTrashOf(change.beforeTrash);
+  const said = new Said(context.written(todoistTask.id), change.changed);
+  const row = withHeld(item, kept.task, said, timeZone);
+  let made: string;
+  try {
+    made = await add(
+      change,
+      () =>
+        addingAgain(
+          { ...change, item: row },
+          kept,
+          said,
+          taskId,
+          timeZone,
+          todoist,
+          context,
+        ),
+      todoist,
+      context,
+    );
+  } catch (error) {
+    if (!(error instanceof Refused)) throw error;
+    throw new Refused(
+      `${error.message}; task ${taskId} itself is gone from Todoist`,
+    );
+  }
   const task = await held(made, change.kind, todoist);
   if (task === undefined) return true;
-  await sync(
-    item,
-    change.kind,
-    new Set(),
-    made,
-    task,
-    timeZone,
-    lang,
-    todoist,
-    false,
-    change.changed.has("status"),
-  );
-  await readBack(item, undefined, made, task.due, timeZone, todoist);
+  const sending = addingOf(context.outbound.get(item.id)?.request ?? null);
+  if (sending?.below !== undefined) {
+    await addBelow(sending.uuid, sending.below, task, todoist, context);
+  }
+  const wasDone = kept.task.checked === true;
+  const done = change.changed.has("status") ? isCompleted(item) : wasDone;
+  if (done && task.checked !== true) {
+    // A close would move a repeating task that was completed to its next occurrence.
+    const [type, args] = wasDone
+      ? [
+          "item_complete",
+          completing(
+            made,
+            said.has("completed_at")
+              ? item.properties["completed_at"]
+              : kept.task.completed_at,
+          ),
+        ]
+      : ["item_close", { id: made }];
+    const answer = await todoist.one(
+      type,
+      uuidFor(item.id, made, type),
+      args,
+    );
+    if (answer !== "ok") throw notTaken(answer, `completing task ${made}`);
+  }
+  if (change.beforeTrash === undefined) {
+    const unknown = leftOut(everyField, [], said);
+    if (unknown.length > 0) {
+      context.log.condition(
+        `restored-without:${item.id}`,
+        `the ${listed.format(unknown)} of task ${taskId}, which the mapping leaves out, aren't known, so ${item.id} was made again in Todoist without them`,
+      );
+    }
+  }
+  placedElsewhere(row, change.changed, task, context);
+  await readBack(row, undefined, made, task.due, timeZone, todoist);
   return true;
+}
+
+function completing(id: string, at: unknown): Record<string, unknown> {
+  return {
+    id,
+    ...(typeof at === "string" && { completed_at: at }),
+    // Leaves the account's completion statistics alone (Sync API, Complete item, read 2026-12-22).
+    from_undo: true,
+  };
+}
+
+function leavesParent(changed: ReadonlySet<string>): boolean {
+  return changed.has("project_id") || changed.has("section_id");
+}
+
+function placedElsewhere(
+  { id, properties }: Item,
+  changed: ReadonlySet<string>,
+  task: TodoistItem,
+  context: WatchContext<OutboundSettings>,
+): void {
+  if (typeof task.parent_id === "string") return;
+  const project = placeOf(properties["project_id"]);
+  const section = placeOf(properties["section_id"]);
+  const [gone, instead] =
+    placeOf(properties["parent_id"]) !== undefined && !leavesParent(changed)
+      ? [`the task ${id} was a subtask of`, "as a task of its own"]
+      : project !== undefined && project !== task.project_id
+        ? [`project ${project}`, "in the Inbox"]
+        : section !== undefined && section !== task.section_id
+          ? [`section ${section}`, "at its project's root"]
+          : [];
+  if (gone !== undefined) {
+    context.log.condition(
+      `restored-elsewhere:${id}`,
+      `Todoist no longer has ${gone}, so ${id} was made again ${instead ?? ""}`,
+    );
+  }
 }
 
 // The run archives the rows of a project once, when it goes, so a row
@@ -977,13 +1205,15 @@ interface Adding {
   uuid: string;
   temp_id: string;
   args: Record<string, JsonValue>;
+  // The task's subtasks, made after it.
+  below?: readonly Subtask[];
 }
 
 function addingOf(value: JsonValue): Adding | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return undefined;
   }
-  const { op, uuid, temp_id, args } = value as Readonly<
+  const { op, uuid, temp_id, args, below } = value as Readonly<
     Record<string, JsonValue>
   >;
   return op === "add" &&
@@ -992,7 +1222,13 @@ function addingOf(value: JsonValue): Adding | undefined {
     typeof args === "object" &&
     args !== null &&
     !Array.isArray(args)
-    ? { op, uuid, temp_id, args: args as Record<string, JsonValue> }
+    ? {
+        op,
+        uuid,
+        temp_id,
+        args: args as Record<string, JsonValue>,
+        ...(Array.isArray(below) && { below: below as unknown as Subtask[] }),
+      }
     : undefined;
 }
 
@@ -1004,7 +1240,7 @@ async function adding(
   change: Change,
   timeZone: string,
   lang: Lang,
-  replacing: string | undefined,
+  replacing?: string,
 ): Promise<Adding> {
   const { item, refused } = change;
   const labels = change.tags?.added;
@@ -1041,6 +1277,215 @@ async function adding(
   };
 }
 
+async function addingAgain(
+  change: Change,
+  kept: BeforeTrash,
+  said: Said,
+  replacing: string,
+  timeZone: string,
+  todoist: Door,
+  context: WatchContext<OutboundSettings>,
+): Promise<Adding> {
+  const { item, changed } = change;
+  const { task } = kept;
+  const sameRecurrence =
+    item.properties["recurrence_text"] === recurrenceTextOf(task.due);
+  const heldLang = task.due?.lang;
+  const sending = await adding(
+    change,
+    timeZone,
+    sameRecurrence && typeof heldLang === "string"
+      ? () => Promise.resolve(heldLang)
+      : langFor(context, todoist),
+    replacing,
+  );
+  const args = { ...sending.args };
+  const due = args["due"] as SentDue | null | undefined;
+  if (task.due != null && due?.date !== undefined) {
+    const zone = zoneNamed(item.properties["timezone"]);
+    const { date, timezone } = moved(
+      due.date,
+      task.due,
+      timeZone,
+      zone === zoneOfDue(task.due, timeZone) ? undefined : zone,
+    );
+    const { string: text, lang } = due;
+    args["due"] = {
+      date,
+      ...(timezone !== undefined && { timezone }),
+      ...(text !== undefined && { string: text }),
+      ...(lang !== undefined && { lang }),
+    };
+  }
+  const parentId = placeOf(item.properties["parent_id"]);
+  const parent =
+    parentId === undefined || leavesParent(changed)
+      ? undefined
+      : await standingParent(change, parentId, kept.parentRow, todoist, context);
+  if (parent !== undefined) {
+    args["parent_id"] = parent.id;
+    if (typeof parent.project_id === "string")
+      args["project_id"] = parent.project_id;
+    delete args["section_id"];
+  }
+  const order = item.properties["child_order"];
+  const rows = await rowsOf(kept.below, context);
+  const below = kept.below.filter(
+    ({ id, row }) => row === undefined || rows.has(id),
+  );
+  return {
+    ...sending,
+    args: {
+      ...args,
+      ...(typeof order === "number" && { child_order: order }),
+      ...onlyTodoistArgs(task),
+      ...(change.tags === undefined &&
+        !said.labels &&
+        Array.isArray(task.labels) && { labels: task.labels }),
+    },
+    ...(below.length > 0 && { below }),
+  };
+}
+
+// The rows of the subtasks still linked to the tasks that are gone, those in the bin left out.
+async function rowsOf(
+  below: readonly Subtask[],
+  context: WatchContext<OutboundSettings>,
+): Promise<Map<string, Item>> {
+  if (below.length === 0) return new Map();
+  const { items } = await context.inspect(todoistTask.id, {
+    links: below.map(({ id }) => id),
+  });
+  return new Map(
+    items
+      .filter(({ state }) => state === "active" || state === "archived")
+      .map((row) => [linkOf(row) ?? "", row]),
+  );
+}
+
+function onlyTodoistArgs(
+  task: Partial<TodoistItem>,
+): Record<string, JsonValue> {
+  const { deadline, duration } = task;
+  return {
+    ...(typeof deadline?.date === "string" && {
+      deadline: { date: deadline.date },
+    }),
+    ...(duration?.amount !== undefined &&
+      duration.unit !== undefined && {
+        duration: { amount: duration.amount, unit: duration.unit },
+      }),
+  };
+}
+
+const parentWaitMs = 86_400_000;
+
+async function standingParent(
+  { attempted }: Change,
+  id: string,
+  row: string | undefined,
+  todoist: Door,
+  context: WatchContext<OutboundSettings>,
+): Promise<TodoistItem | undefined> {
+  const same = await todoist.task(id);
+  if (typeof same === "object") return same;
+  const { items } = await context.inspect(todoistTask.id, { links: [id] });
+  if (
+    items.some(({ state }) => state === "active") &&
+    (attempted === undefined || Date.now() - Date.parse(attempted) < parentWaitMs)
+  ) {
+    throw new Unreachable(
+      `task ${id}, which this one is a subtask of, is to be made again in Todoist first`,
+    );
+  }
+  const account = context.state.get("account");
+  const named =
+    row ?? (typeof account === "string" ? sourceId(account, id) : undefined);
+  if (named === undefined) return undefined;
+  const again = (
+    await context.inspect(todoistTask.id, { source_ids: [named] })
+  ).items.map(linkOf)[0];
+  if (again === undefined || again === id) return undefined;
+  const found = await todoist.task(again);
+  return typeof found === "object" ? found : undefined;
+}
+
+// Todoist takes up to 100 commands in a request (developer.todoist.com/api/v1, read 2026-12-22).
+const commandsPerRequest = 100;
+
+async function addBelow(
+  uuid: string,
+  below: readonly Subtask[],
+  over: TodoistItem,
+  todoist: Door,
+  context: WatchContext<OutboundSettings>,
+): Promise<void> {
+  const being = new Set(below.map(({ id }) => id));
+  const made = new Map<string, string>();
+  const temp = (id: string): string => uuidFor(uuid, "temp_id", id);
+  const now = (id: string): string => made.get(id) ?? temp(id);
+  const commands: (() => Command)[] = [
+    ...below.map((one) => (): Command => ({
+      type: "item_add",
+      uuid: uuidFor(uuid, "item_add", one.id),
+      temp_id: temp(one.id),
+      args: {
+        content: one.content,
+        ...(one.description !== undefined && { description: one.description }),
+        ...(one.priority !== undefined && { priority: one.priority }),
+        ...(one.labels != null && { labels: one.labels }),
+        ...(one.child_order !== undefined && { child_order: one.child_order }),
+        ...(one.due != null && {
+          due: recurring(
+            heldDue(one.due),
+            recurrenceTextOf(one.due) ?? null,
+            one.due.lang ?? undefined,
+          ),
+        }),
+        ...onlyTodoistArgs(one),
+        ...(over.project_id != null && { project_id: over.project_id }),
+        parent_id:
+          one.parent_id != null && being.has(one.parent_id)
+            ? now(one.parent_id)
+            : over.id,
+      },
+    })),
+    // Deepest first, since a completion takes the task's subtasks with it.
+    ...below
+      .filter(({ checked }) => checked === true)
+      .reverse()
+      .map((one) => (): Command => ({
+        type: "item_complete",
+        uuid: uuidFor(uuid, "item_complete", one.id),
+        args: completing(now(one.id), one.completed_at),
+      })),
+  ];
+  for (let at = 0; at < commands.length; at += commandsPerRequest) {
+    const sent = commands
+      .slice(at, at + commandsPerRequest)
+      .map((command) => command());
+    const answer = await todoist.send(sent);
+    for (const { uuid: id, type } of sent) {
+      const status = answer.sync_status[id];
+      if (status === "ok") continue;
+      const error = notTaken(status, "it");
+      if (error instanceof Unreachable) throw error;
+      context.log.condition(
+        `subtask-not-made:${over.id}:${id}`,
+        `Todoist did not ${type === "item_add" ? "make" : "complete"} a subtask of task ${over.id} again: ${error.message}`,
+      );
+    }
+    for (const { id } of below) {
+      const to = answer.temp_id_mapping?.[temp(id)];
+      if (to !== undefined) made.set(id, to);
+    }
+  }
+  for (const [id, row] of await rowsOf(below, context)) {
+    const to = made.get(id);
+    if (to !== undefined) await context.setLink(row, to);
+  }
+}
+
 // Made in the Inbox rather than not at all, under ids of its own, apart from the refused command's. Todoist makes a task whose section is gone at its project's root, so only a project gone is refused.
 function inInbox(sent: Adding): Adding {
   const args = Object.fromEntries(
@@ -1049,7 +1494,7 @@ function inInbox(sent: Adding): Adding {
     ),
   );
   return {
-    op: "add",
+    ...sent,
     uuid: uuidFor(sent.uuid, "inbox"),
     temp_id: uuidFor(sent.temp_id, "inbox"),
     args,
@@ -1059,23 +1504,16 @@ function inInbox(sent: Adding): Adding {
 // Todoist skips a command whose uuid a successful command already used, for at least 14 days, and still maps its temp_id (Sync API, Command UUID, read 2026-12-04), so the create kept in the journal is sent as it was kept until Todoist names the task it made.
 async function add(
   change: Change,
-  timeZone: string,
-  lang: Lang,
+  making: () => Promise<Adding>,
   todoist: Door,
   context: WatchContext<OutboundSettings>,
-  replacing: string | undefined,
   { link = true }: { link?: boolean } = {},
 ): Promise<string> {
   const { item } = change;
   const held =
     context.outbound.get(item.id) ??
     (await context.outbound.save(change, {
-      request: (await adding(
-        change,
-        timeZone,
-        lang,
-        replacing,
-      )) as unknown as JsonValue,
+      request: (await making()) as unknown as JsonValue,
       baseline: null,
     }));
   let sending = addingOf(held.request);
