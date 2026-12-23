@@ -30,12 +30,23 @@ export function identity(
     throw new Error("Readwise ID must be a positive safe integer");
   return `${account}:${kind}:${String(id)}`;
 }
+/** The account a row names, in its link where its type holds no account. */
+export function accountOf({
+  properties: { account, canonical_key: link },
+}: Pick<Item, "properties">): unknown {
+  if (account !== undefined && account !== null && account !== "")
+    return account;
+  return typeof link === "string"
+    ? /^([A-Za-z0-9][A-Za-z0-9._-]{0,63}):[a-z-]+:./.exec(link)?.[1]
+    : undefined;
+}
 /** Whether a row names another account; one that names none, as a row made by hand may, is this connector's own. */
 export function ofAnotherAccount(
-  { properties: { account: held } }: Pick<Item, "properties">,
+  item: Pick<Item, "properties">,
   account: string | undefined,
 ): boolean {
-  return held !== undefined && held !== null && held !== "" && held !== account;
+  const held = accountOf(item);
+  return held !== undefined && held !== account;
 }
 export function normalizedTags(tags: Tag[] | undefined): string[] {
   return [
