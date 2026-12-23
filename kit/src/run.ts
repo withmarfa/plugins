@@ -6146,8 +6146,12 @@ export async function runOnce<E extends SettingsDeclaration>(
           (!changed.includes(field) && item.state !== "trashed"))
       ) {
         // Adoption compares the reported value with the agreement before the
-        // answer.
-        const known = base.vendor[field];
+        // answer, which after a trash holds the word the trash gave, one the
+        // row never took: the row's own is the one from before it.
+        const known =
+          (base.state === "trashed" && item.state !== "trashed"
+            ? base.marfa[field]
+            : undefined) ?? base.vendor[field];
         if (known === undefined) Reflect.deleteProperty(next.vendor, field);
         else next.vendor[field] = known;
       }

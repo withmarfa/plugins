@@ -722,6 +722,44 @@ describe("a trash", () => {
     },
   );
 
+  describe.each([
+    ["with no mapping", undefined],
+    [
+      "where a status override lands open elsewhere",
+      { status_overrides: { open: "in_progress" } },
+    ],
+  ])("a close on GitHub that no run read, %s", (_, entry) => {
+    it.each([
+      ["completed", "before the trash", "completed"],
+      ["not_planned", "before the trash", "canceled"],
+      ["not_planned", "in the bin", "canceled"],
+    ])(
+      "as %s, %s, is on the row after the restore",
+      async (state_reason, when, status) => {
+        if (entry !== undefined) mapped("issue", entry);
+        const issue = github.addIssue(repository, { title: "Two" });
+        await ok();
+        const { id } = row(issue.node);
+        const close = () =>
+          Object.assign(issue, {
+            state: "closed",
+            state_reason,
+            closed_at: github.ago(-1),
+            updated_at: github.now(),
+          });
+        if (when === "before the trash") close();
+        marfa.trash(id);
+        await ok();
+        if (when === "in the bin") close();
+        marfa.restore(id);
+        await ok();
+        await settled();
+        expect(issue).toMatchObject({ state: "closed", state_reason });
+        expect(row(issue.node).properties["status"]).toBe(status);
+      },
+    );
+  });
+
   it("reopens an issue the bin closed in a run that stopped before it settled the trash", async () => {
     mapped("issue", withoutStatus);
     const issue = github.addIssue(repository, { title: "Two" });
