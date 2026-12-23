@@ -97,11 +97,10 @@ export class UnsendableDate extends Error {
 }
 
 /**
- * Returns the calendar day of a task's `due_at`.
- * A plain date ignores the zone. An instant uses the task's `timezone` or UTC.
- * Where the owner's mapping leaves `timezone` out, pass the zone the connector
- * reads the task's instants in, such as the account's.
- * Throws `UnsendableDate` if the instant can't be parsed or the zone is unknown.
+ * Returns the calendar day of a task's `due_at`: a plain date, or an instant's
+ * day in `timezone` or UTC. Where the owner's mapping leaves `timezone` out, pass
+ * the zone the connector writes instants from. Throws `UnsendableDate` if the
+ * instant can't be parsed or the zone is unknown.
  */
 export function dayOf(dueAt: string, timezone?: string | null): string {
   if (calendarDate.test(dueAt)) return dueAt;
