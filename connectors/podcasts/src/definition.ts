@@ -112,6 +112,13 @@ export function connector() {
         fields: showFields,
         readOnly: ["thumbnail"],
         derived: ["thumbnail"],
+        readsBack: [
+          "feed_origin",
+          "feed_hash",
+          "show_guid",
+          "image_url",
+          "title",
+        ],
         holdArchives: true,
       },
       {
@@ -121,6 +128,18 @@ export function connector() {
         fields: episodeFields,
         readOnly: ["thumbnail", "chapters"],
         derived: ["thumbnail", "chapters"],
+        readsBack: [
+          "feed_origin",
+          "media_url",
+          "transcript_url",
+          "mime_type",
+          "duration",
+          "language",
+          "published_at",
+          "chapters_url",
+          "image_url",
+          "title",
+        ],
       },
       {
         name: "transcript",

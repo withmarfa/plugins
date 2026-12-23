@@ -1,6 +1,7 @@
 import {
   agreedState,
   at,
+  besideKey,
   createKey,
   held,
   laterThan,
@@ -38,7 +39,13 @@ import {
   type NewRow,
   type Tombstone,
 } from "./marfa.js";
-import { AgreementBlocked, fits, theirsBytes, type Store } from "./store.js";
+import {
+  AgreementBlocked,
+  besideOf,
+  fits,
+  theirsBytes,
+  type Store,
+} from "./store.js";
 import type { OwnerLinks } from "./owner-links.js";
 import { notedTags, withOriginalTags, type TagChoice } from "./tags.js";
 import { cleaned, instant, uuidV7 } from "./values.js";
@@ -144,6 +151,7 @@ export interface Spec {
   readonly link: string | undefined;
   readonly fields: readonly string[];
   readonly omitted: ReadonlySet<string>;
+  readonly readsBack: readonly string[];
   readonly readOnly: ReadonlySet<string>;
   readonly derived: ReadonlySet<string>;
   readonly retired: readonly string[];
@@ -721,6 +729,48 @@ export class Rows {
     };
   }
 
+  private withBeside(given: Entry, narrowed: Entry): Entry {
+    if (this.kind.readsBack.length === 0) return narrowed;
+    const beside =
+      given.properties[besideKey] ??
+      besideOf(this.kind.readsBack, cleaned(given.properties));
+    return {
+      ...narrowed,
+      properties: { ...narrowed.properties, [besideKey]: beside },
+    };
+  }
+
+  // Never what a write starts from: the row may hold none of what this adds.
+  async answered(rows: readonly Item[]): Promise<Item[]> {
+    if (this.kind.readsBack.length === 0) return [...rows];
+    await this.store.fetch(rows.map(({ id }) => id));
+    return rows.map((row) => this.readBack(row));
+  }
+
+  private readBack(row: Item): Item {
+    const fields = this.kind.readsBack;
+    if (fields.length === 0 || row.type !== this.kind.type) return row;
+    const agreement = this.store.get(row.id);
+    const beside = agreement?.beside ?? {};
+    const properties = { ...row.properties };
+    for (const field of fields) {
+      const found = held(properties, field);
+      // A changed mapping can have put another field's value here.
+      const wrote =
+        agreement?.carriedAs === undefined &&
+        at(agreement?.marfa ?? {}, field) === mark(found);
+      const value = Object.hasOwn(beside, field)
+        ? beside[field]
+        : wrote
+          ? found
+          : undefined;
+      if (value === undefined || value === null)
+        Reflect.deleteProperty(properties, field);
+      else properties[field] = value;
+    }
+    return { ...row, properties };
+  }
+
   async upsert(
     entries: readonly Entry[],
     refusedAlike?: (refusal: Refusal) => void,
@@ -731,7 +781,10 @@ export class Rows {
       entries.map((given) => {
         // Narrowed first, so the fingerprint, the saved retry intent and
         // the suppression check all describe the entry as it is written.
-        const without = withOriginalTags(this.narrowed(given), this.kind);
+        const without = withOriginalTags(
+          this.withBeside(given, this.narrowed(given)),
+          this.kind,
+        );
         const captured = this.hooks.captureUpsert?.(this.kind.type, without);
         const entry: Entry = captured?.intent.entry ?? without;
         if (captured !== undefined) this.attempts.set(entry, captured);
@@ -1450,6 +1503,9 @@ export class Rows {
           copying: was.copying,
         }),
       ...(was?.copy !== undefined && { copy: was.copy }),
+      ...(this.kind.readsBack.length > 0 && {
+        beside: entry.properties[besideKey] as Record<string, JsonValue>,
+      }),
     });
     if (carriable(agreement.waiting)) this.marked.add(id);
     if (entry.connections !== undefined) {
@@ -1577,6 +1633,9 @@ export class Rows {
     const values = Object.fromEntries(
       Object.entries(given).filter(([field]) => !this.kind.omitted.has(field)),
     );
+    const kept = this.kind.readsBack.filter((field) =>
+      Object.hasOwn(given, field),
+    );
     const fields = Object.keys(values);
     const undeclared = fields.filter((field) => !this.kind.derived.has(field));
     if (undeclared.length > 0) {
@@ -1594,12 +1653,13 @@ export class Rows {
         `a derive of ${this.kind.type} cannot guard on ${written.join(", ")}, which it writes`,
       );
     }
-    const holds = (row: Item): boolean =>
-      when === undefined ||
-      guards.every(
-        (field) =>
-          mark(held(row.properties, field)) === mark(held(when, field)),
+    const holds = (row: Item): boolean => {
+      if (when === undefined) return true;
+      const { properties } = this.readBack(row);
+      return guards.every(
+        (field) => mark(held(properties, field)) === mark(held(when, field)),
       );
+    };
     await this.know(this.kind.link === undefined ? { keys } : { links: keys });
     const rows = [...new Set(keys)].flatMap((key) => {
       const id =
@@ -1619,6 +1679,7 @@ export class Rows {
         continue;
       }
       let row: Item | undefined = first;
+      let landed = false;
       let written: { item: Item; unchanged: boolean } | undefined;
       let changed: string[] = [];
       // A guarded write lands only on the version it was checked against.
@@ -1637,7 +1698,8 @@ export class Rows {
           (field) =>
             mark(held(current.properties, field)) !== mark(held(values, field)),
         );
-        if (changed.length === 0) break;
+        landed = changed.length === 0;
+        if (landed) break;
         const properties: Record<string, unknown> = {
           ...cleaned(current.properties),
         };
@@ -1657,6 +1719,7 @@ export class Rows {
             this.kind.policy !== undefined || when !== undefined,
           );
           this.index(written.item);
+          landed = true;
           break;
         } catch (error) {
           if (
@@ -1673,9 +1736,13 @@ export class Rows {
           break;
         }
       }
-      if (written === undefined) continue;
+      if (!landed || (written === undefined && kept.length === 0)) continue;
       const agreement = this.store.get(first.id);
       if (agreement !== undefined) {
+        const read: Record<string, unknown> = {
+          ...agreement.beside,
+          ...Object.fromEntries(kept.map((field) => [field, given[field]])),
+        };
         const vendor = { ...agreement.vendor };
         const marfa = { ...agreement.marfa };
         for (const field of changed) {
@@ -1698,9 +1765,14 @@ export class Rows {
           vendor,
           marfa,
           byHand: byHand.filter((field) => !changed.includes(field)),
+          beside: besideOf(
+            this.kind.readsBack.filter((field) => Object.hasOwn(read, field)),
+            read,
+          ),
         });
       }
-      this.count(first.id, written.unchanged ? "unchanged" : "updated");
+      if (written !== undefined)
+        this.count(first.id, written.unchanged ? "unchanged" : "updated");
     }
   }
 

@@ -72,6 +72,24 @@ it("leaves out what the vendor moved where the agreement has no room for it", as
   expect(sent).toEqual([{ ...bare, moved }, full]);
 });
 
+it("gives up the values read back before the vendor's, where the agreement has no room for both", () => {
+  const store = new Store({} as unknown as Marfa, "connector", "process");
+  const theirs = { note: "x".repeat(9_000) };
+  store.set("full", {
+    vendor: {},
+    marfa: {},
+    state: "active",
+    theirs,
+    beside: { file_url: "y".repeat(8_000) },
+  });
+  expect(store.get("full")).toEqual({
+    vendor: {},
+    marfa: {},
+    state: "active",
+    theirs,
+  });
+});
+
 describe("a refusal kept with a row", () => {
   const sized = (bytes: number): Agreement => {
     const bare: Agreement = { vendor: {}, marfa: {}, state: "active" };
@@ -93,6 +111,25 @@ describe("a refusal kept with a row", () => {
     expect(bare?.refused).toEqual({ change: "mark" });
     expect(size(bare)).toBeLessThanOrEqual(16 * 1024);
     expect(withRefusal(sized(16 * 1024 - 10), "mark", "why")).toBeUndefined();
+  });
+
+  it("keeps its reason and what the vendor moved, and gives up the values read back for them", () => {
+    const store = new Store({} as unknown as Marfa, "connector", "process");
+    const kept = {
+      ...sized(9 * 1024),
+      vendor: { note: "b" },
+      moved: { note: "a" },
+    };
+    const marked = withRefusal(
+      { ...kept, beside: { file_url: "y".repeat(8_000) } },
+      "mark",
+      "r".repeat(150),
+    );
+    store.set("full", marked ?? kept);
+    expect(store.get("full")).toEqual({
+      ...kept,
+      refused: { change: "mark", reason: "r".repeat(150) },
+    });
   });
 
   it("takes the room of what the vendor moved before it is given up", () => {

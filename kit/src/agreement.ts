@@ -17,6 +17,9 @@ export const unwrittenKey = "@unwritten";
 // status word whose group the kind lacks: they count as unchanged in Marfa.
 export const unreadKey = "@unread";
 
+// Where an entry carries the values of the fields of `readsBack`.
+export const besideKey = "@beside";
+
 function named(
   properties: Readonly<Record<string, unknown>>,
   key: string,
@@ -128,6 +131,9 @@ export interface Agreement {
   // The marks of what the connector last wrote where the mapping has since
   // stopped writing and the row still holds a value, by the row's own fields.
   wrote?: Record<string, string>;
+  // What the connector last wrote of the fields of `readsBack`, `null` for a
+  // cleared one. One with no room is not named.
+  beside?: Record<string, JsonValue>;
 }
 
 export function vendorConnections(
