@@ -136,7 +136,8 @@ it("sends no change to a task Todoist refuses to show until it shows it, and hol
 });
 
 it("reads a task changed in Marfa before it sends the change, while a create stays unanswered", async () => {
-  for (const id of ["newer", "quiet", "tagged"]) todoist.put(todoist.task(id));
+  for (const id of ["newer", "quiet", "tagged", "closed"])
+    todoist.put(todoist.task(id));
   await running(async (look, harness) => {
     const made = marfa.insert(
       undefined,
@@ -155,6 +156,8 @@ it("reads a task changed in Marfa before it sends the change, while a create sta
     marfa.edit(row("newer").id, { title: "Marfa" });
     marfa.edit(row("quiet").id, { title: "Marfa" });
     marfa.setTags(row("tagged").id, ["marfa"]);
+    marfa.edit(row("closed").id, { title: "Marfa" });
+    todoist.refuseNext(403, { when: ({ path }) => path.endsWith("/closed") });
     todoist.now = "2030-01-01T00:00:00.000000Z";
     todoist.edit("newer", { content: "Todoist, later" });
     todoist.edit("tagged", { content: "Todoist", labels: ["todoist"] });
@@ -164,6 +167,7 @@ it("reads a task changed in Marfa before it sends the change, while a create sta
     expect(todoist.tasks.get("newer")?.content).toBe("Todoist, later");
     expect(row("newer").properties["title"]).toBe("Todoist, later");
     expect(todoist.tasks.get("quiet")?.content).toBe("Marfa");
+    expect(todoist.tasks.get("closed")?.content).toBe("Task closed");
     expect(todoist.tasks.get("tagged")?.labels.toSorted()).toEqual([
       "marfa",
       "todoist",
