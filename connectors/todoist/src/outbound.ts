@@ -743,7 +743,7 @@ async function keepHeld(
   for (const parent of walk) {
     for (const id of survey?.children.get(parent) ?? []) {
       const one = await reading(id);
-      if (one === undefined || one.parent_id !== parent) continue;
+      if (one?.parent_id !== parent) continue;
       const row = survey?.rows.get(id);
       if (row?.state === "trashed") {
         await keepHeld(row, id, undefined, context, todoist);

@@ -92,7 +92,6 @@ const locationTypes = [
   "time_offset",
 ];
 
-/** The Reader document a source is, or nothing for a source of another kind. */
 function documentOf(source: Item): string {
   return (
     readerIdOf(source.type, source.properties) ??

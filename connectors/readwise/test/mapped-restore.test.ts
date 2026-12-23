@@ -122,9 +122,12 @@ describe("a highlight binned and restored under a mapping", () => {
       await binned(run, id);
       expect(standing(run)).toEqual([]);
       await restored(run, id);
-      const { id: _id, tags: _tags, ...rest } = full;
       expect(standing(run)).toMatchObject([
-        { ...rest, tags: ["Home", "Work", "blue"] },
+        {
+          ...full,
+          id: expect.any(Number) as number,
+          tags: ["Home", "Work", "blue"],
+        },
       ]);
       expect(conditions(run)).not.toContain("aren't known");
     },

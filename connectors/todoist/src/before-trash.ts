@@ -6,13 +6,11 @@ import {
   type TodoistItem,
 } from "./todoist.js";
 
-/** A task and the subtasks a delete of it takes, as `keepBeforeTrash` keeps them for a restore. */
 export interface BeforeTrash {
-  /** What the row doesn't say of the task. */
   readonly task: Partial<TodoistItem>;
-  /** Names the parent's row, whose link moves when the parent is made again. */
+  // By its `source_id`, since the parent's link moves when it is made again.
   readonly parentRow?: string;
-  /** Each after the task it is under. */
+  // Each after the task it is under, which must exist first.
   readonly below: readonly Subtask[];
 }
 
@@ -98,7 +96,6 @@ export function subtaskOf(task: TodoistItem, hasRow: boolean): Subtask {
   };
 }
 
-/** What of the tasks only Todoist holds under the owner's mapping, in words; what no row can hold is left out. */
 export function leftOut(
   task: TodoistItem,
   below: readonly TodoistItem[],
@@ -134,7 +131,6 @@ export function beforeTrashOf(value: JsonValue | undefined): BeforeTrash {
   };
 }
 
-/** The row with what it doesn't say as Todoist held it. */
 export function withHeld(
   item: Item,
   task: Partial<TodoistItem>,

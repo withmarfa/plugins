@@ -782,21 +782,21 @@ describe("a mapping that leaves fields out", () => {
         await landed();
         await landed();
         expect(standing()).toMatchObject([{ checked: true, completed_at: at }]);
-        expect(marfa.byId(id)?.properties["status"]).toBe("completed");
+        expect(marfa.byId(id).properties["status"]).toBe("completed");
       });
 
       it("is open again where Todoist had opened a task the row calls completed", async () => {
         const { id } = await placed("1", {});
         todoist.edit("1", { checked: true, completed_at: at });
         await landed();
-        expect(marfa.byId(id)?.properties["status"]).toBe("completed");
+        expect(marfa.byId(id).properties["status"]).toBe("completed");
         todoist.edit("1", { checked: false, completed_at: null });
         await binned(id);
         marfa.restore(id);
         await landed();
         await landed();
         expect(standing()).toMatchObject([{ checked: false }]);
-        expect(marfa.byId(id)?.properties["status"]).toBe("not_started");
+        expect(marfa.byId(id).properties["status"]).toBe("not_started");
       });
 
       it("is open where the person set its status in the bin", async () => {
@@ -807,7 +807,7 @@ describe("a mapping that leaves fields out", () => {
         await landed();
         await landed();
         expect(standing()).toMatchObject([{ checked: false }]);
-        expect(marfa.byId(id)?.properties["status"]).toBe("in_progress");
+        expect(marfa.byId(id).properties["status"]).toBe("in_progress");
       });
 
       it("is open where the person set its status before the bin", async () => {
@@ -817,7 +817,7 @@ describe("a mapping that leaves fields out", () => {
         await landed();
         await landed();
         expect(standing()).toMatchObject([{ checked: false }]);
-        expect(marfa.byId(id)?.properties["status"]).toBe("in_progress");
+        expect(marfa.byId(id).properties["status"]).toBe("in_progress");
       });
     });
 

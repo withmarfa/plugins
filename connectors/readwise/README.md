@@ -31,6 +31,14 @@ Highlights live in two parts of Readwise that have their own APIs: Readwise High
 | You archive it                                    | Nothing is sent                                                               | Nothing is sent                                               |
 | You make a highlight and connect it to its source | Highlighted in the Reader document, if Reader finds the text there            | Made in Readwise Highlights, in a source of Marfa's own       |
 
+### A highlight you restore from the bin
+
+Readwise has no bin, so a highlight you restore is made again, with a new ID. Before it deletes a highlight, the connector keeps what Readwise holds of it and your mapping leaves out of Marfa: its text, note, color, tags, location, link and source. The restore uses the row, and what was kept for the rest. A field that you change or clear in Marfa while the highlight is in the bin goes to Readwise as you left it.
+
+- **What doesn't come back.** The favorite, which Readwise has no way to set, and the date the highlight was added. A highlight made again in Reader also has a new highlight date.
+- **A highlight that stays in Readwise.** If your mapping leaves out details that are too long to keep, the connector doesn't delete the highlight, and a condition names those details.
+- **A highlight already in the bin.** For a highlight that was deleted before the connector kept anything, the condition `restored-without` names the details that your mapping leaves out and that aren't known.
+
 ### A highlight you make in Marfa
 
 To make a highlight, add a `readwise.highlight` with its `text`, and connect it to its source by `excerpt-of`. Leave `account` empty, and the connector fills in its own. A highlight or a source that names another account stays in Marfa, with a condition that says so.

@@ -19,7 +19,6 @@ import { highlightType, sourceType } from "./types.js";
 
 type Fields = Record<string, unknown>;
 
-/** What Readwise held of a highlight that its rows don't say. */
 interface BeforeTrash {
   fields: Fields;
   tags?: string[];
@@ -50,7 +49,6 @@ const sourceFields = [
 
 const listed = new Intl.ListFormat("en");
 
-/** The fields the owner's mapping leaves out, which no row says. */
 function unsaid(context: OutboundContext) {
   const written = context.written(highlightType.id);
   const source = new Set(context.written(sourceType.id));
@@ -72,7 +70,7 @@ const inWords = (
 ): string =>
   listed.format(
     new Set([
-      ...[...fields].flatMap((one) => words[one as keyof typeof words] ?? []),
+      ...[...fields].map((one) => words[one as keyof typeof words]),
       ...(tags ? ["tags"] : []),
       ...(source ? ["source"] : []),
     ]),
@@ -99,7 +97,7 @@ async function sourceHeld(
     const [source] = (await highlights.page({ sourceId: id })).results;
     if (source === undefined || source.is_deleted === true)
       throw new ReadFailed("Readwise did not list a highlight's source");
-    held = mapSource(config.account, source).properties ?? {};
+    held = mapSource(config.account, source).properties;
     known.set(id, held);
   }
   return held;
@@ -196,7 +194,6 @@ function beforeTrashOf(
   return typeof kept?.fields === "object" ? kept : undefined;
 }
 
-/** The change with what its rows don't say as Readwise held it. */
 export function withHeld(change: Change, context: OutboundContext): Change {
   const kept = beforeTrashOf(change.beforeTrash);
   if (kept === undefined) return change;

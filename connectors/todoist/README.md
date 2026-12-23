@@ -22,6 +22,17 @@ A task's Todoist labels are its Marfa tags, in both directions. A tag added or r
 
 When you change a task in Marfa and Todoist changes the same field before the next run, the later change wins. Where Todoist's is later, the task takes Todoist's value and your change is kept as a conflicted copy: a row tagged `conflicted-copy` beside the task, holding the task as you left it, with a condition that names it. Copy what you need into the task in Todoist, then put the copy in the bin. The connector never makes a conflicted copy in Todoist, even if you remove its tag.
 
+## The bin and a restore
+
+A task you put in the bin in Marfa is deleted in Todoist, which has no bin of its own. Before the delete, the connector keeps what Todoist holds of the task and your mapping leaves out of Marfa. When you restore the task, the connector makes it again in Todoist from the row and from what it kept.
+
+- **What comes back.** The name, description, priority, labels, due date with its repeat and time zone, deadline, duration, project, section, parent task, order and completion, with its time. A field that you change or clear in Marfa while the task is in the bin goes to Todoist as you left it.
+- **Subtasks.** They're made again under the task, each with the same details. A completed subtask comes back only if it was completed in the last 12 weeks. One that you put in the bin yourself stays there. If the subtasks are too many to keep, the task comes back without them, and the condition `subtasks-not-kept` says so.
+- **What doesn't come back.** Comments, attachments, reminders, the assignee, the activity history and the date the task was added. The new task has a new ID in Todoist.
+- **A task that stays in Todoist.** If your mapping leaves out details that are too long to keep, such as a long description, the connector doesn't delete the task, and a condition names those details.
+- **A place that's gone.** If the parent task, section or project is gone, the condition `restored-elsewhere` says where the task was made instead.
+- **A task already in the bin.** For a task that was deleted before the connector kept anything, the condition `restored-without` names the details that your mapping leaves out and that aren't known.
+
 ## A large batch of deletes
 
 Moving a task to the bin in Marfa, or purging it, deletes the task in Todoist, and Todoist deletes its subtasks with it, completed ones included. Before a run sends any delete, the connector counts what the run's trashes and purges would delete, subtasks included, for each project and for the account. A run that would delete more than 20 tasks and more than a quarter of a project or of the account, or more than 100 tasks whatever their share, deletes nothing in Todoist and stops with the condition `deletes-held`. Until the batch is settled, nothing else is sent to Todoist and nothing is read from it. A project or the account is counted as its open tasks and the completed tasks the batch would delete. A task that Todoist has already deleted isn't counted, so purging rows whose tasks a confirmed batch deleted isn't held. A run asks Todoist about at most 200 tasks that aren't open and counts the rest, so purging more than 200 such rows at once can be held, and confirming that batch deletes nothing more in Todoist.
