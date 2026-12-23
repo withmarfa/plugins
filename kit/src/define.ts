@@ -707,7 +707,7 @@ export interface ChangedContext<E extends SettingsDeclaration> {
 export interface LocalCallback {
   readonly url: string;
   readonly callback: string;
-  /** Resolves with the query of the vendor's redirect to `callback`, from this machine's browser. */
+  /** Resolves with the query of the vendor's redirect, or of the page's own form, to `callback`, from this machine's browser. */
   readonly redirected: Promise<URLSearchParams>;
   /** Throws before the redirect arrives. A browser not sent on is told at the end that setup is done or failed. The callback answers once. */
   readonly onward: (address: string) => void;
