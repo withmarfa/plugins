@@ -126,19 +126,6 @@ export const knownFailures: readonly KnownFailure[] = [
     ],
   }),
 
-  // Reader's own fields tell its rows apart, and the target has none of them.
-  ...onEither({
-    connector: "readwise",
-    setup: "Reader on",
-    kind: "source",
-    seen: [
-      "failed: Readwise export progress was not saved: row-refused",
-      "held-key:primary:source:1: ",
-      "readwise:reader-adoption:reader-only: ",
-      ...keepsNoContent,
-      "readwise.file: 1 of 2 rows",
-    ],
-  }),
   {
     connector: "readwise",
     setup: "Reader on",

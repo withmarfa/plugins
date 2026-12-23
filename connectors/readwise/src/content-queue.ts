@@ -25,6 +25,7 @@ import {
 import { parsePage, readerExportPassage, type Source } from "./export.js";
 import { ReadwiseThrottleError, ReadwiseAuthorizationError } from "./http.js";
 import { readerFileType, readerPictureType } from "./content-types.js";
+import { accountOf } from "./mapping.js";
 import {
   mapReaderHighlight,
   mapReaderSource,
@@ -359,7 +360,7 @@ async function preserve(
       throw new Error("Reader export overflow passage remains unavailable");
     enrichment["readwise_text"] = text;
   }
-  const mapped = mapper(String(parent.properties["account"]), row, {
+  const mapped = mapper(String(accountOf(parent)), row, {
     notes,
     sourceId: parent.source_id ?? job.canonical,
     properties: enrichment,

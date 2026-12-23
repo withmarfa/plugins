@@ -577,12 +577,15 @@ export class Marfa {
     return held;
   }
 
-  private noteLink(item: Pick<Item, "id" | "type" | "properties">): void {
+  private noteLink(
+    item: Pick<Item, "id" | "type" | "properties">,
+    made = false,
+  ): void {
     const held = this.heldLinks.get(item.type);
     if (held === undefined) return;
     const link = this.types?.linkBy(item);
     void held.then((ids) => {
-      for (const holders of ids.values()) holders.delete(item.id);
+      if (!made) for (const holders of ids.values()) holders.delete(item.id);
       if (link !== undefined)
         ids.set(link, (ids.get(link) ?? new Set()).add(item.id));
     });
@@ -1675,10 +1678,10 @@ export class Marfa {
     });
     if (data === undefined) throw refusal(response, error);
     this.landed.writes += data.results.filter(changed).length;
-    for (const { index, id } of data.results) {
-      const made = items[index];
-      if (made !== undefined && id !== undefined)
-        this.noteLink({ id, type: made.type, properties: made.properties });
+    for (const result of data.results) {
+      const sent = items[result.index];
+      if (sent !== undefined && result.id !== undefined && changed(result))
+        this.noteLink({ ...sent, id: result.id }, result.outcome === "created");
     }
     return data.results;
   }

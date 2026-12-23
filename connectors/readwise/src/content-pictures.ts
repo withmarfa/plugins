@@ -31,6 +31,7 @@ import {
 import { readerFileType, readerPictureFields } from "./content-types.js";
 import { ReadwiseAuthorizationError, ReadwiseThrottleError } from "./http.js";
 import { ProgressNotSaved } from "./held.js";
+import { accountOf } from "./mapping.js";
 import { mapReaderSource } from "./reader.js";
 import type { ReaderReader } from "./reader-client.js";
 
@@ -380,7 +381,7 @@ async function picturesOf(
   const row = await document(client, job.id);
   if (row === undefined || ["highlight", "note"].includes(row.category))
     return { job: undefined, read: true, left: 0 };
-  const mapped = mapReaderSource(String(parent.properties["account"]), row, {
+  const mapped = mapReaderSource(String(accountOf(parent)), row, {
     notes: [],
     sourceId: parent.source_id ?? job.canonical,
     properties: { ...parent.properties },
