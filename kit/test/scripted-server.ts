@@ -1090,15 +1090,6 @@ export class ScriptedServer {
       this.movedByOthers.add(id);
   }
 
-  private writersOf({ id }: Row): object {
-    return {
-      writer: this.writers.get(id) ?? null,
-      ...(this.stateWriterField && {
-        state_writer: this.stateWriters.get(id) ?? null,
-      }),
-    };
-  }
-
   stateWriter(id: string): StateWriter | null {
     return this.stateWriters.get(id) ?? null;
   }
