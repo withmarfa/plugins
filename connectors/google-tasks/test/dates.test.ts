@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { StubTask } from "../../../scripts/proof/google-tasks-stub.js";
-import { ownDay, plain, Times } from "../src/dates.js";
+import { plain, Times } from "../src/dates.js";
 import { World } from "./world.js";
 
 let w: World;
@@ -182,16 +182,6 @@ test("a date Google can't hold is refused and named", async () => {
     expect(task.due).toBe(google("2026-12-20"));
     expect(w.problems).toContain(said);
   }
-});
-
-test("the day a row says is its own zone's, at any precision", () => {
-  const day = (due_at: string, timezone: string | null, precision = "time") =>
-    ownDay({ due_at, timezone, precision });
-  expect(day("2026-12-24", null, "day")).toBe("2026-12-24");
-  expect(day("2026-12-24", "Pacific/Auckland", "day")).toBe("2026-12-24");
-  expect(day("2026-12-24T23:30:00Z", null)).toBe("2026-12-24");
-  expect(day("2026-12-24T23:30:00Z", "Europe/Paris")).toBe("2026-12-25");
-  expect(day("2026-12-24T23:30:00+10:00", null)).toBe("2026-12-24");
 });
 
 test("the dates remembered are bounded, the oldest going first", () => {

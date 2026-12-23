@@ -1,4 +1,9 @@
-import { instantOf, isZone, wallOf } from "@withmarfa/connector/zones";
+import {
+  dayOf,
+  instantOf,
+  UnsendableDate,
+  wallOf,
+} from "@withmarfa/connector/zones";
 
 type Properties = Readonly<Record<string, unknown>>;
 
@@ -8,12 +13,6 @@ export interface Dated {
   readonly precision: string | null;
   readonly timezone: string | null;
 }
-
-export class UnsendableDate extends Error {
-  override name = "UnsendableDate";
-}
-
-const calendarDate = /^\d{4}-\d{2}-\d{2}$/;
 
 function textOf(value: unknown): string | null {
   return typeof value === "string" && value !== "" ? value : null;
@@ -42,20 +41,10 @@ function same(a: Dated, b: Dated): boolean {
   );
 }
 
-/** The day a row's own clock shows, which is the day Google is told. */
-export function ownDay({ due_at, timezone }: Dated): string | undefined {
+function dayOrNone({ due_at, timezone }: Dated): string | undefined {
   if (due_at === null) return undefined;
-  if (calendarDate.test(due_at)) return due_at;
-  const at = Date.parse(due_at);
-  if (Number.isNaN(at)) throw new UnsendableDate(`${due_at} is not a date`);
-  if (timezone !== null && !isZone(timezone))
-    throw new UnsendableDate(`${timezone} is not a time zone`);
-  return wallOf(at, timezone ?? "UTC").date;
-}
-
-function dayOrNone(dated: Dated): string | undefined {
   try {
-    return ownDay(dated);
+    return dayOf(due_at, timezone);
   } catch (error) {
     if (error instanceof UnsendableDate) return undefined;
     throw error;

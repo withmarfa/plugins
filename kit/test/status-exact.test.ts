@@ -54,8 +54,6 @@ const identityOwn = statusType("test.entry", "Entry", [
   ["doing", "in_progress"],
   ["done", "completed"],
 ]);
-// `later` shares `done`'s group, so `done` is not an exact pair. `open` and
-// `doing` are.
 const mixedTarget = statusType(
   "common.ticket.task",
   "Task",
@@ -243,16 +241,22 @@ describe("exact pairs", () => {
     });
   }
 
-  it("treats only a collision-free same word as exact, and does not pass an unknown word through", () => {
+  it("treats a word both types hold in one group as itself both ways, and does not pass an unknown word through", () => {
     const map = mapped();
     expect(map.word("nope")).toBeUndefined();
     expect(map.word("done")).toBe("done");
     expect(map.wordBack("later")).toBe("done");
-    expect(map.exactPair("open", "open")).toBe(false);
+    expect(map.exactPair("open", "open")).toBe(true);
     expect(map.exactPair("doing", "doing")).toBe(true);
-    expect(map.exactPair("done", "done")).toBe(false);
+    expect(map.exactPair("done", "done")).toBe(true);
+    expect(map.exactLiteral("later")).toBe(false);
     expect(map.statusIdentity()).toBe(false);
     expect(mapped({ open: "soon" }).exactLiteral("doing")).toBe(true);
+    expect(mapped({ open: "soon" }).exactLiteral("open")).toBe(false);
+    const crossed = mapped({ open: "done" });
+    expect(crossed.word("open")).toBe("done");
+    expect(crossed.wordBack("done")).toBe("done");
+    expect(crossed.exactLiteral("done")).toBe(true);
     expect(mapped({ doing: "doing" }).exactLiteral("doing")).toBe(true);
 
     const renamed = mapped({ waiting: "later" });
@@ -526,7 +530,7 @@ describe("a one-way status", () => {
     expect(paired(row.id)?.choice).toBeUndefined();
   });
 
-  it("does not send an extra target word, or a word a collision disqualifies", async () => {
+  it("does not send an extra target word, and sends the shared word of its group chosen after it, tried again until it lands", async () => {
     use(identityOwn, mixedTarget);
     mapFields(plain);
     const given = held(identityOwn, [entry("open")]);
@@ -540,14 +544,17 @@ describe("a one-way status", () => {
     expect(paired(row.id)?.choice).toBe("later");
 
     harness.server.edit(row.id, { status: "done" });
+    given.entries = [entry("open")];
+    given.unreachable = new Set([row.id]);
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
-    expect(given.changes).toEqual([]);
-    expect(harness.server.row("a:1").properties["status"]).toBe("done");
-
-    harness.server.edit(row.id, { status: "doing" });
+    given.unreachable = undefined;
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
     expect(sent(given)).toEqual([["status"]]);
-    expect(given.changes[0]?.item.properties["status"]).toBe("doing");
+    expect(given.changes[0]?.item.properties["status"]).toBe("done");
+    expect(harness.server.row("a:1").properties["status"]).toBe("done");
+    given.entries = [entry("done")];
+    expect(await quiet(given)).toBe(0);
+    expect(given.changes).toEqual([]);
   });
 
   it("does not set a choice when a mapping change makes the current word exact", async () => {
@@ -583,6 +590,90 @@ describe("a one-way status", () => {
     expect(sent(given)).toEqual([["status"]]);
     expect(given.changes[0]?.item.properties["status"]).toBe("doing");
   });
+
+  it("sends nothing and raises no conflict for a word nobody changed that another vendor word lands on", async () => {
+    const own = statusType("test.entry", "Entry", [
+      ["waiting", "in_progress"],
+      ["doing", "in_progress"],
+      ["done", "completed"],
+    ]);
+    use(own, identityTarget);
+    mapFields(plain);
+    const given = held(own, [entry("waiting")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    const { id } = harness.server.row("a:1");
+    expect(harness.server.byId(id).properties["status"]).toBe("doing");
+    // Agreed while `doing` still read as `waiting`.
+    const agreed = harness.agreement(id) as { marfa: Record<string, string> };
+    agreed.marfa["status"] = mark("waiting");
+    given.entries = [entry("done")];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(given.changes).toEqual([]);
+    expect(harness.server.byId(id).properties["status"]).toBe("done");
+    expect(harness.lastRun().summary).toMatch(/conflicts 0/);
+  });
+
+  it.each([[[]], [[entry("open")]]])(
+    "does not send a word nobody changed since a new mapping reads it as another, with %j read",
+    async (read) => {
+      use(identityOwn, mixedTarget);
+      mapFields(plain, { overrides: { doing: "done", done: "later" } });
+      const given = held(identityOwn, [entry("open")]);
+      expect(await harness.twoWay(given)).toBe(0);
+      const { id } = harness.server.row("a:1");
+      harness.server.edit(id, { status: "done" });
+      expect(await quiet(given)).toBe(0);
+      expect(given.changes).toEqual([]);
+
+      mapFields(plain, { version: 2 });
+      given.entries = read;
+      harness.server.edit(id, { title: "Mine" });
+      expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+      expect(await harness.twoWay(given)).toBe(0);
+      expect(sent(given)).toEqual([["title"]]);
+      expect(harness.server.byId(id).properties["status"]).toBe("done");
+
+      harness.server.edit(id, { status: "doing" });
+      expect(await quiet(given)).toBe(0);
+      expect(sent(given)).toEqual([["status"]]);
+    },
+  );
+
+  it.each(["done", "later"])(
+    "sends an edit made after the log was read from %s, where the first try got no answer",
+    async (was) => {
+      use(identityOwn, mixedTarget);
+      mapFields(plain);
+      const two = {
+        ...entry("open", "Two"),
+        source_id: "a:2",
+      };
+      two.properties = { ...two.properties, vendor_id: "v2" };
+      const given = held(identityOwn, [entry("open"), two]);
+      given.policy = () => ({});
+      expect(await harness.twoWay(given)).toBe(0);
+      const [first, second] = ["a:1", "a:2"].map(
+        (source) => harness.server.row(source).id,
+      ) as [string, string];
+      harness.server.edit(second, { status: was });
+      given.entries = [];
+      expect(await quiet(given)).toBe(0);
+      harness.server.edit(first, { title: "First" });
+      harness.server.edit(second, { title: "Second" });
+      given.unreachable = new Set([second]);
+      given.duringChange = (change) => {
+        if (change.item.id === first)
+          harness.server.edit(second, {
+            status: was === "done" ? "open" : "done",
+          });
+      };
+      expect(await quiet(given)).toBe(0);
+      given.unreachable = undefined;
+      given.duringChange = undefined;
+      expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+      expect(sent(given)).toEqual([["title", "status"]]);
+    },
+  );
 
   it("lands a renaming override, including across groups, and does not send it back", async () => {
     use(overrideOwn, overrideTarget);
@@ -1292,6 +1383,146 @@ describe("a one-way status", () => {
   });
 });
 
+describe("a status set again", () => {
+  const start = async (word: string, there = identityTarget) => {
+    use(identityOwn, there);
+    mapFields(plain);
+    const given = held(identityOwn, [entry(word)]);
+    expect(await harness.twoWay(given)).toBe(0);
+    given.entries = [];
+    return { given, id: harness.server.row("a:1").id };
+  };
+
+  it.each(["refused", "unreachable", "declined", "left"])(
+    "is sent after the first try was %s and undone",
+    async (how) => {
+      const { given, id } = await start("open");
+      harness.server.edit(id, { status: "doing" });
+      if (how === "refused") given.refused = new Map([[id, "not now"]]);
+      else if (how === "unreachable") given.unreachable = new Set([id]);
+      else {
+        given.declined = new Set([id]);
+        given.leave = how === "left";
+      }
+      await quiet(given);
+      expect(sent(given)).toEqual([["status"]]);
+      given.refused = given.unreachable = given.declined = undefined;
+      if (how !== "declined") harness.server.edit(id, { status: "open" });
+      expect(harness.server.byId(id).properties["status"]).toBe("open");
+      expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+      expect(sent(given)).toEqual([]);
+
+      harness.server.edit(id, { status: "doing" });
+      expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+      expect(sent(given)).toEqual([["status"]]);
+    },
+  );
+
+  it("is sent after a refused try gave way to a word the vendor lacks", async () => {
+    const { given, id } = await start("done", mixedTarget);
+    harness.server.edit(id, { status: "open" });
+    given.refused = new Map([[id, "not now"]]);
+    await quiet(given);
+    given.refused = undefined;
+    harness.server.edit(id, { status: "later" });
+    expect(await quiet(given)).toBe(0);
+    expect(sent(given)).toEqual([]);
+
+    harness.server.edit(id, { status: "open" });
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(sent(given)).toEqual([["status"]]);
+  });
+});
+
+describe("the vendor's word after a send it answered with nothing", () => {
+  const listed = [
+    ["open", "not_started"],
+    ["done", "completed"],
+    ["dropped", "canceled"],
+  ] as const;
+  const own = statusType("test.entry", "Entry", listed);
+  const readsBack: Partial<Vendor> = { readBack: { dropped: "done" } };
+  const isFiner: Partial<Vendor> = {
+    finer: (row, read) =>
+      row["status"] === "dropped" && read["status"] === "done"
+        ? ["status"]
+        : [],
+  };
+  const sentAs = async (word: string, options: Partial<Vendor> = {}) => {
+    use(
+      own,
+      statusType(
+        target,
+        "Task",
+        [...listed, ["soon", "not_started"]],
+        {},
+        false,
+      ),
+    );
+    mapFields(plain);
+    const given = { ...held(own, [entry("open")]), ...options };
+    expect(await harness.twoWay(given)).toBe(0);
+    given.entries = [];
+    const { id } = harness.server.row("a:1");
+    harness.server.edit(id, { status: word });
+    expect(await quiet(given)).toBe(0);
+    expect(sent(given)).toEqual([["status"]]);
+    return { given, id };
+  };
+
+  it("is the word sent, so its change back lands", async () => {
+    const { given, id } = await sentAs("done");
+    given.entries = [entry("open")];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(sent(given)).toEqual([]);
+    expect(harness.server.byId(id).properties["status"]).toBe("open");
+  });
+
+  it.each([
+    ["as it was sent", "done", {}],
+    ["as `readBack` names", "dropped", readsBack],
+    ["as `finer` names", "dropped", isFiner],
+  ])(
+    "is no change when read back %s, so an edit made since stays",
+    async (_how, word, options) => {
+      const { given, id } = await sentAs(word, options);
+      harness.server.edit(id, { status: "soon" });
+      given.entries = [entry("done")];
+      expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+      expect(harness.server.byId(id).properties["status"]).toBe("soon");
+    },
+  );
+
+  it("replaces an edit that lost to it", async () => {
+    const { given, id } = await sentAs("dropped", isFiner);
+    harness.server.edit(id, { status: "open" });
+    given.entries = [
+      { ...entry("done"), changed_at: "2099-01-01T00:00:00.000Z" },
+    ];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.lastRun().summary).toMatch(/conflicts 1/);
+    expect(sent(given)).toEqual([]);
+    expect(harness.server.byId(id).properties["status"]).toBe("done");
+  });
+
+  it("is the word a remake sent", async () => {
+    const { given, id } = await sentAs("dropped", readsBack);
+    harness.server.trash(id);
+    expect(await quiet(given)).toBe(0);
+    harness.server.restore(id);
+    harness.server.edit(id, { status: "open" });
+    given.gone = new Map([[id, "v1-again"]]);
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(given.remakes?.at(-1)?.change.changed.has("status")).toBe(true);
+    const read = entry("done");
+    given.entries = [
+      { ...read, properties: { ...read.properties, vendor_id: "v1-again" } },
+    ];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.byId(id).properties["status"]).toBe("done");
+  });
+});
+
 describe("status observations across writes and mapping changes", () => {
   it("an owner withdrawing status during replay journal persistence prevents the stale send", async () => {
     use(identityOwn, identityTarget);
@@ -1907,6 +2138,7 @@ describe("the cost of an exact status", () => {
         properties: { title: "Renamed", status: "word-0" },
         agreement,
         changed: ["title"],
+        editedAt: "2026-11-22T00:00:00.000Z",
         carriable: () => true,
       });
       expect(narrowed.changed).toEqual(["title"]);

@@ -122,7 +122,10 @@ import {
 } from "./carrying.js";
 import {
   narrowStatus,
+  statusAsSeen,
   statusBeforeMove,
+  statusUnsent,
+  lastVendorWord,
   rememberMove,
   statusLiteralKey,
   literalOf,
@@ -455,6 +458,7 @@ export function specsOf<E extends SettingsDeclaration>(
         {
           policy: kind.policy,
           finer: kind.finer,
+          readBack: kind.readBack,
           merges: kind.merges,
           unreadable: kind.unreadable,
           type: kind.type.id,
@@ -565,8 +569,13 @@ function partFrames(map: TypeMap, seen: Seen): Seen {
 export function observe(
   kind: Spec,
   seen: Seen,
-  agreement: Agreement,
+  agreed: Agreement,
 ): { next: Agreement; own: number } {
+  const latest = seen.frames.at(-1)?.item;
+  const agreement =
+    latest === undefined
+      ? agreed
+      : statusAsSeen(kind.fieldMap, agreed, latest.properties);
   let waiting: Record<string, string> = { ...agreement.waiting };
   Reflect.deleteProperty(waiting, stateKey);
   let stateSince = agreement.waiting?.[stateKey];
@@ -677,7 +686,13 @@ export function observe(
     Reflect.deleteProperty(next, "made");
     if (next.tags?.due !== true) Reflect.deleteProperty(next, "copying");
   }
-  return { next, own };
+  return {
+    next:
+      latest === undefined
+        ? next
+        : statusUnsent(kind.fieldMap, agreement, next, latest.properties),
+    own,
+  };
 }
 
 function sumOf(counts: readonly Counts[]): Counts {
@@ -962,10 +977,28 @@ function authorisedStatus(
     properties: item.properties,
     agreement,
     changed,
+    editedAt: item.updated_at,
     carriable: (field) =>
       !mirrors(kind, field, item.properties) &&
       kind.observed?.has(field) !== true,
   });
+}
+
+function changesOf(
+  kind: Spec,
+  item: Item,
+  agreed: Agreement,
+): { changed: string[]; agreement: Agreement } {
+  const agreement = statusAsSeen(kind.fieldMap, agreed, item.properties);
+  const carriable = watchedFields(kind).filter(
+    (field) => !mirrors(kind, field, item.properties),
+  );
+  return authorisedStatus(
+    kind,
+    item,
+    agreement,
+    changedInMarfa(agreement, carriable, item.properties),
+  );
 }
 
 function replayedStatus(
@@ -1343,8 +1376,7 @@ function returning(
       // Projected marks and former own versions cannot identify a collapsed
       // word.
       const paired = agreement.paired;
-      const original =
-        paired?.sent !== undefined ? paired.sent : paired?.vendor;
+      const original = paired && lastVendorWord(paired);
       if (paired?.choice !== undefined) edited.add(field);
       let word: string | null | undefined;
       if (
@@ -1900,14 +1932,15 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                 trace.base,
               );
             if (trace.origin === "connector") {
+              const vendor =
+                stored?.paired?.base === trace.base
+                  ? lastVendorWord(stored.paired)
+                  : undefined;
               current = {
                 type: row.type,
                 row: live,
                 base: trace.base,
-                ...(stored?.paired?.base === trace.base &&
-                  stored.paired.vendor !== undefined && {
-                    vendor: stored.paired.vendor,
-                  }),
+                ...(vendor !== undefined && { vendor }),
               };
             } else if (
               trace.edited &&
@@ -1933,7 +1966,19 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               const paired = { ...current, row: live };
               if (choice === undefined) delete paired.choice;
               else paired.choice = choice;
-              store.set(row.id, { ...stored, paired });
+              // `paired.row` holds the edit from here, so only `waiting` says
+              // that a person made it.
+              const edited =
+                statusName !== undefined &&
+                choice !== undefined &&
+                stored.paired?.row !== live;
+              store.set(row.id, {
+                ...stored,
+                paired,
+                ...(edited && {
+                  waiting: { [statusName]: row.updated_at, ...stored.waiting },
+                }),
+              });
             }
           }
           const agreed = store.get(row.id);
@@ -5469,7 +5514,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (change.kind === "created" && !carriable(waiting))
         waiting[createKey] ??= item.updated_at;
     }
-    const next: Agreement = {
+    let next: Agreement = {
       ...withoutWaiting(agreement),
       state: agreedState(item.state),
     };
@@ -5477,6 +5522,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     Reflect.deleteProperty(next, "declined");
     Reflect.deleteProperty(next, "delivered");
     if (Object.keys(waiting).length > 0) next.waiting = waiting;
+    next = statusUnsent(
+      kind.fieldMap,
+      agreement,
+      next,
+      (rows.known(item.id) ?? item).properties,
+    );
     const marked = unagreed
       ? withRefusal(
           next,
@@ -5762,18 +5813,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const changed =
       changeKind === "trashed"
         ? []
-        : authorisedStatus(
-            kind,
-            current,
-            agreement,
-            changedInMarfa(
-              agreement,
-              watchedFields(kind).filter(
-                (field) => !mirrors(kind, field, current.properties),
-              ),
-              current.properties,
-            ),
-          ).changed;
+        : changesOf(kind, current, agreement).changed;
     const moved =
       current.state !== "trashed" &&
       kind.connections.size > 0 &&
@@ -6533,18 +6573,12 @@ export async function runOnce<E extends SettingsDeclaration>(
       (await leftInMarfa(kind, current, agreement))
     )
       return;
-    const carriable = watchedFields(kind).filter(
-      (field) => !mirrors(kind, field, current.properties),
-    );
-    let changed =
-      changeKind === "trashed"
-        ? []
-        : changedInMarfa(agreement, carriable, current.properties);
+    let changed: string[] = [];
     if (changeKind !== "trashed") {
-      const status = authorisedStatus(kind, current, agreement, changed);
-      changed = status.changed;
-      if (status.agreement !== agreement) {
-        agreement = status.agreement;
+      const changes = changesOf(kind, current, agreement);
+      changed = changes.changed;
+      if (changes.agreement !== agreement) {
+        agreement = changes.agreement;
         store.set(current.id, agreement);
       }
     }
@@ -8161,7 +8195,12 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (status !== undefined && paired !== undefined) {
           if (change.changed.has(status)) {
             const literal = literalOf(change.item.properties, status);
-            paired = { ...paired, row: literal, base: literal };
+            paired = {
+              ...paired,
+              row: literal,
+              base: literal,
+              ...(change.statusAsAgreed !== true && { sent: literal }),
+            };
             Reflect.deleteProperty(paired, "choice");
           } else {
             const prior = agreement.vendor[status];
