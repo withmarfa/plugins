@@ -313,6 +313,26 @@ describe("the owner's items of a kind's target", () => {
     expect(harness.server.rows).toHaveLength(1);
   });
 
+  it("stay at the service where the feed window takes them, and its copy never comes back as the connector's own row", async () => {
+    mapTo(true);
+    const mine = harness.server.insert(
+      undefined,
+      { title: "Mine" },
+      target,
+      owner,
+    );
+    const held = service();
+    await runs(held);
+    harness.server.trash(mine.id, null);
+    await runs(held);
+    harness.server.purgeById(mine.id);
+    await runs(held);
+    expect(changesTo(held, mine.id)).toEqual(["created"]);
+    expect(serviceItem(held, "s1")).toBeDefined();
+    expect(connectorRows()).toEqual(["v1"]);
+    expect(harness.server.rows).toHaveLength(1);
+  });
+
   it("carry a purge once to a service that keeps what it is told to delete, and make no row of what it keeps", async () => {
     mapTo(true);
     const mine = harness.server.insert(

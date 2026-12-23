@@ -10,6 +10,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
@@ -275,6 +276,31 @@ export class ProofServer {
 
   async armFault(name: string, arg: string): Promise<void> {
     await this.overSocket("PUT", "/_control/test/faults", { name, arg });
+  }
+
+  // Runs the job that ends a type's feed window, over items first made `days`
+  // older in the database: no request ages an item, and the released server's
+  // clock can't be moved.
+  async expire(ids: readonly string[], days: number): Promise<void> {
+    if (this.dir === undefined) throw new Error("the server has no folder");
+    const database = new DatabaseSync(join(this.dir, "marfa.db"));
+    try {
+      database.exec("PRAGMA busy_timeout = 10000");
+      const made = new Date(Date.now() - days * 86_400_000).toISOString();
+      const age = database.prepare(
+        "UPDATE items SET created_at = ? WHERE id = ?",
+      );
+      for (const id of ids) age.run(made, id);
+    } finally {
+      database.close();
+    }
+    const run = (await this.overSocket(
+      "POST",
+      "/housekeeping/feed-expiry/run",
+      {},
+    )) as { outcome?: unknown };
+    if (run.outcome !== "succeeded")
+      throw new Error(`the feed expiry ended as ${JSON.stringify(run)}`);
   }
 
   private async overSocket(

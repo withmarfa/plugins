@@ -341,8 +341,19 @@ export function watchedFields(kind: Spec): string[] {
   return kind.fields.filter((field) => !kind.observed?.has(field));
 }
 
-export function cascaded(item: Item): boolean {
-  return item.trashed_by_cascade === true;
+/** Whether Marfa's own clean-up put the item in the bin, as at the end of a feed window. */
+export function trashedByMarfa(item: Item): boolean {
+  return item.trashed_by_server === true;
+}
+
+/** Whether the item is in the bin though nobody chose to delete it itself. */
+export function unchosenTrash(item: Item): boolean {
+  return item.trashed_by_cascade === true || trashedByMarfa(item);
+}
+
+/** Whether a person, an app or a key is known to have binned the item itself. */
+export function chosenTrash(item: Item): boolean {
+  return item.trashed_by_server === false && !unchosenTrash(item);
 }
 
 const fileFields = ["blob_ref", "mime_type"];

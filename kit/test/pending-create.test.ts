@@ -423,7 +423,7 @@ it("keeps a pending create waiting while another row's trash holds its row", asy
   expect(f.seen().filter((change) => change.item.id === row.id)).toEqual([]);
   expect(harness.kept()["outbound"]).toHaveLength(1);
   expect(harness.problems()[`outbound-pending:${row.id}`]).toContain(
-    "another row's trash",
+    "nobody chose to delete it",
   );
 });
 
@@ -470,6 +470,22 @@ it("hands a purge after another row's trash the pending create it overtakes", as
   ).toEqual(["purged"]);
   expect(f.calls).toContain(`delete made-${row.id}`);
   expect(harness.kept()["outbound"]).toBeUndefined();
+});
+
+it("sends nothing for a pending create whose row the feed window took, and lets it go with the purge", async () => {
+  const f = fixture();
+  const row = await uncertain(f);
+  const calls = f.calls.length;
+  harness.server.trash(row.id, null);
+  expect(await f.once()).toBe(0);
+  expect(harness.kept()["outbound"]).toHaveLength(1);
+  harness.server.purgeById(row.id);
+  expect(await f.once()).toBe(0);
+  expect(harness.kept()["outbound"]).toBeUndefined();
+  expect(harness.problems()).toEqual({});
+  expect(f.seen()).toEqual([]);
+  expect(f.calls).toHaveLength(calls);
+  expect(f.vendor.has(`made-${row.id}`)).toBe(true);
 });
 
 it("hands a trash the pending remake it overtakes", async () => {

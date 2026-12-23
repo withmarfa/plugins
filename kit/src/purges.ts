@@ -27,6 +27,15 @@ export interface LoggedPurges {
   links?: Record<string, string | null>;
 }
 
+// A purged row that went to the bin at `at` with its `host`.
+export interface PurgedWith {
+  readonly type: string;
+  readonly position: number;
+  readonly host: string;
+  readonly at: string;
+  readonly link: string;
+}
+
 // Positions that follow each other pack to almost nothing: each is kept as its
 // distance from the last, seven bits a byte, and the whole is deflated.
 export function packPositions(positions: readonly number[]): string {
