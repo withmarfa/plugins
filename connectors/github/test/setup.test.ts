@@ -94,7 +94,7 @@ function decoded(text: string): string {
     .replaceAll("&amp;", "&");
 }
 
-function confirmedOrigin(html: string): string | undefined {
+function confirmedOrigin(html = ""): string | undefined {
   return /<input type="checkbox" required>[^<]*<strong>([^<]*)<\/strong>/.exec(
     html,
   )?.[1];
