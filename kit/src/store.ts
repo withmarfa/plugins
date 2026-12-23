@@ -17,6 +17,7 @@ import type { Marfa } from "./marfa.js";
 import { isMapping, type KindMapping, type Mapping } from "./mapping.js";
 import type { Carrying, LeftOut, Moving, Places } from "./carrying.js";
 import type { ChoiceSeen } from "./tags.js";
+import { readUnanswered, type KeptUnanswered } from "./unanswered.js";
 
 export interface RefusedPurge {
   at: string;
@@ -129,6 +130,8 @@ export interface Kept extends KeptHolds {
   // As `OwnTombstones` keeps them: the type, then the tombstone's key, to its
   // `purged_at`.
   ownTombstones?: Record<string, string>;
+  // As `Unanswered` keeps them.
+  unanswered?: KeptUnanswered;
 }
 
 // The state document as the instance keeps it, without the conditions.
@@ -172,6 +175,7 @@ export function stateOf(kept: Kept): Record<string, unknown> {
       Object.keys(kept.ownTombstones).length > 0 && {
         ownTombstones: kept.ownTombstones,
       }),
+    ...(kept.unanswered !== undefined && { unanswered: kept.unanswered }),
   };
 }
 
@@ -368,6 +372,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
     : [];
   const loggedPurges = readLoggedPurges(kept["loggedPurges"]);
   const held = isRecord(kept["relinked"]) ? kept["relinked"] : {};
+  const unanswered = readUnanswered(kept["unanswered"]);
   const relinked: Relinked = {
     rows: Object.fromEntries(
       Object.entries(isRecord(held["rows"]) ? held["rows"] : {}).flatMap(
@@ -456,6 +461,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
     }),
     ...((Object.keys(relinked.rows).length > 0 ||
       relinked.overflowed === true) && { relinked }),
+    ...(unanswered !== undefined && { unanswered }),
   };
 }
 

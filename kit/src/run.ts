@@ -200,6 +200,7 @@ import {
   remadeTags,
   withHeldTags,
 } from "./tags.js";
+import { saysUnanswered, Unanswered } from "./unanswered.js";
 import { checkedJson, intentOf as checkedEntry } from "./inbound-retry.js";
 import { accessTokenOf } from "./access-token.js";
 import {
@@ -304,8 +305,6 @@ const moreNote = 80;
 // So one condition never crowds out the rest.
 const conditionCap = 500;
 
-const unansweredCreate = "unanswered-create:";
-
 const journalFull = "retry-journal-full:";
 
 const keptConditions = 200;
@@ -398,6 +397,7 @@ function lossesFirst(
   conditions: readonly (readonly [string, string])[],
 ): Record<string, string> {
   const lost = ([key]: readonly [string, string]): boolean =>
+    saysUnanswered(key) ||
     /^purges?-(given-up|let-go|unread|unconfirmed)/.test(key);
   return Object.fromEntries(
     [
@@ -2536,13 +2536,9 @@ export async function runOnce<E extends SettingsDeclaration>(
   const unreachedKeys = new Set<string>();
   const unreachedBatches: { prefixes: string[]; exceptKeys: string[] }[] = [];
   const waiting = new Map<string, { message: string; ids: Set<string> }>();
-  const unreached = (
-    id: string,
-    error: Unreachable,
-    prefix = "unreachable:",
-  ): void => {
+  const unreached = (id: string, error: Unreachable): void => {
     if (error.scope === undefined) {
-      raised.set(`${prefix}${id}`, error.message);
+      raised.set(`unreachable:${id}`, error.message);
       return;
     }
     const scope = waiting.get(error.scope);
@@ -2687,6 +2683,12 @@ export async function runOnce<E extends SettingsDeclaration>(
   const withdrawnIds = new Set(stored.withdrawn ?? []);
   const trashing = new Map(Object.entries(stored.trashing ?? {}));
   const ownTombstones = new Map(Object.entries(stored.ownTombstones ?? {}));
+  const unanswered = new Unanswered(stored.unanswered);
+  let unansweredRead = false;
+  const keptUnanswered = (): Pick<Kept, "unanswered"> => {
+    const kept = unanswered.kept();
+    return kept === undefined ? {} : { unanswered: kept };
+  };
   const keptWithdrawn = (): Pick<
     Kept,
     "withdrawn" | "trashing" | "ownTombstones"
@@ -4428,6 +4430,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         ...holds.kept(),
         ...(ownKeys.length > 0 && { ownKeys }),
         ...keptWithdrawn(),
+        ...keptUnanswered(),
         ...(outboundRetryAt !== undefined && { outboundRetryAt }),
         ...(inbound.length > 0 && { inbound }),
         state: vendorState,
@@ -5390,6 +5393,35 @@ export async function runOnce<E extends SettingsDeclaration>(
       `create-held:${id}`,
       `${id} is not sent to the vendor until the vendor has each row its read-only connections name`,
     );
+  };
+  // From what is known as the run ends: a create is settled once its item is
+  // linked or its agreement names no try of it, and one in the journal is the
+  // journal's to name.
+  const sayUnanswered = (): void => {
+    const known = (id: string): boolean =>
+      [...lanes.values()].some(({ rows }) => rows.known(id) !== undefined);
+    if (unansweredRead) {
+      for (const id of unanswered.ids) {
+        const agreement = store.get(id);
+        if (
+          outbound.has(id) ||
+          read?.rows.get(id)?.purged === true ||
+          (known(id) &&
+            (agreement?.attempted === undefined ||
+              agreement.link !== undefined))
+        )
+          unanswered.settle(id);
+      }
+      unanswered.expire(clock.now(), known);
+    }
+    const waits = [...waiting.values()];
+    for (const [key, message] of unanswered.conditions(
+      (id) =>
+        raised.has(`unreachable:${id}`) || waits.some(({ ids }) => ids.has(id)),
+    ))
+      raised.set(key, message);
+    for (const key of Object.keys(acknowledged.conditions))
+      if (saysUnanswered(key) && !raised.has(key)) found.add(key);
   };
   const linkedAs = (kind: Spec, item: Item, link: string | undefined): Item => {
     if (
@@ -6713,16 +6745,30 @@ export async function runOnce<E extends SettingsDeclaration>(
         return;
     }
     let answered: Entry | undefined;
+    const send = async (sent: Change): Promise<Entry | undefined> => {
+      if (
+        changeKind === "created" &&
+        unanswered.note(
+          current.id,
+          clock.now().toISOString(),
+          agreement.attempted !== undefined && agreement.refused === undefined,
+        )
+      )
+        await saveOutbound();
+      return await callChange(sent);
+    };
     try {
-      answered = await invoke(
-        change,
-        "change",
-        callChange,
-        moved,
-        false,
-        (sent) => withAgreed(kind, agreement, sent),
+      answered = await invoke(change, "change", send, moved, false, (sent) =>
+        withAgreed(kind, agreement, sent),
       );
+      unanswered.settle(current.id);
     } catch (error) {
+      if (
+        error instanceof Refused ||
+        error instanceof Declined ||
+        (error instanceof Unreachable && error.requestNotApplied === true)
+      )
+        unanswered.notTaken(current.id);
       if (error instanceof Declined) {
         // The vendor holds none of a create's connections: they stay as
         // drawn, and are carried with the create once the row changes.
@@ -6737,9 +6783,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         return;
       }
       if (error instanceof Unreachable) {
-        if (changeKind === "created" && !outbound.has(current.id))
-          unreached(current.id, error, unansweredCreate);
-        else unreached(current.id, error);
+        unreached(current.id, error);
         return;
       }
       if (error instanceof Refused) {
@@ -7470,20 +7514,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...[...read.rows].filter(([, seen]) => !seen.purged).map(([id]) => id),
       ...waitingIds,
     ]);
-    // Marfa answers no agreement of a row the key cannot read, so only the
-    // condition still says that a create not in the journal got no answer.
-    const unanswered = Object.keys(acknowledged.conditions).flatMap((key) =>
-      key.startsWith(unansweredCreate)
-        ? [key.slice(unansweredCreate.length)]
-        : [],
-    );
-    await fetchRows(unanswered);
-    for (const id of unanswered) {
-      const key = `${unansweredCreate}${id}`;
-      if (read.rows.get(id)?.purged === true) found.add(key);
-      else if ([...lanes.values()].every(({ rows }) => !rows.known(id)))
-        unreachedKeys.add(key);
-    }
+    await store.fetch(unanswered.ids);
+    await fetchRows(unanswered.ids);
+    unansweredRead = true;
     const order = new Set<string>();
     // What was agreed of the rows whose remake a stopped run left.
     const remade = new Map<string, Record<string, string[]>>();
@@ -8640,6 +8673,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   }
   const pastLog = recorded && flushed && read?.cursor !== undefined;
   connections.sayRefused();
+  sayUnanswered();
 
   const all = [...lanes.values()].map(({ rows }) => rows);
   const seeded = all.reduce((sum, rows) => sum + rows.seeded, 0);
@@ -8708,6 +8742,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     ...holds.kept(),
     ...(ownKeys.length > 0 && { ownKeys }),
     ...keptWithdrawn(),
+    ...keptUnanswered(),
     ...(outboundRetryAt !== undefined && { outboundRetryAt }),
     ...(acknowledged.inbound !== undefined && {
       inbound: acknowledged.inbound,

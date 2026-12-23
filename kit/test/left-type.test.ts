@@ -6,6 +6,7 @@ import {
   vendor,
   type Vendor,
 } from "./harness.js";
+import { Unreachable } from "../src/rows.js";
 
 let harness: Harness;
 beforeEach(async () => {
@@ -107,6 +108,89 @@ it("says nothing more of an unanswered create once its item is purged", async ()
   harness.server.purgeById(id);
   expect(await harness.twoWay(held)).toBe(0);
   expect(harness.problems()).toEqual({});
+});
+
+it("says so of a create whose connection dropped after the send", async () => {
+  const held = creating();
+  expect(await harness.twoWay(held)).toBe(0);
+  const id = theirs();
+  held.pushFail = { id, error: new TypeError("fetch failed") };
+  expect(await harness.twoWay(held)).toBe(1);
+  harness.server.retype(id, "test.other");
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(Object.keys(harness.problems())).toContain(`unanswered-create:${id}`);
+});
+
+it("keeps that a create was sent before it goes out, for a process killed in it", async () => {
+  const held = creating();
+  expect(await harness.twoWay(held)).toBe(0);
+  const id = theirs();
+  let kept: unknown;
+  held.duringChange = () => {
+    kept = structuredClone(harness.kept()["unanswered"]);
+  };
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(kept).toEqual({ sent: { [id]: expect.any(String) as string } });
+  expect(harness.kept()).not.toHaveProperty("unanswered");
+});
+
+it("says nothing of a create that the vendor refused or was never sent", async () => {
+  const held = creating();
+  expect(await harness.twoWay(held)).toBe(0);
+  const [refused, unsent] = [theirs(), theirs()];
+  held.refused = new Map([[refused, "no"]]);
+  held.pushFail = {
+    id: unsent,
+    error: new Unreachable("busy", {
+      retryAt: "2026-09-25T09:00:00.000Z",
+      requestNotApplied: true,
+    }),
+  };
+  await harness.twoWay(held);
+  for (const id of [refused, unsent]) harness.server.retype(id, "test.other");
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(harness.problems()).toEqual({});
+});
+
+it("counts the unanswered creates past a few, and names as many as it has room to keep", async () => {
+  const held = creating();
+  expect(await harness.twoWay(held)).toBe(0);
+  const ids = Array.from({ length: 503 }, theirs);
+  held.unreachable = new Set(ids);
+  expect(await harness.twoWay(held)).toBe(0);
+  for (const id of ids) harness.server.retype(id, "test.other");
+  for (let run = 0; run < 2; run += 1) {
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(Object.keys(harness.problems())).toEqual(["unanswered-creates"]);
+    expect(harness.problems()["unanswered-creates"]).toContain(
+      "whether it made 500 items and at most 3 more",
+    );
+  }
+
+  held.unreachable = undefined;
+  for (const id of ids) harness.server.retype(id, testType.id);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(harness.problems()).toEqual({});
+  expect(harness.kept()).not.toHaveProperty("unanswered");
+});
+
+it("stops saying it 30 days on for an item that was purged out of the key's sight", async () => {
+  const held = creating();
+  expect(await harness.twoWay(held)).toBe(0);
+  const id = theirs();
+  held.unreachable = new Set([id]);
+  expect(await harness.twoWay(held)).toBe(0);
+  harness.server.retype(id, "test.other");
+  harness.server.purgeById(id);
+  const day = 24 * 3_600_000;
+  for (const [days, said] of [
+    [29, 1],
+    [1, 0],
+  ] as const) {
+    harness.clock.advance(days * day);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(Object.keys(harness.problems())).toHaveLength(said);
+  }
 });
 
 it("names the item whose agreement stops the run", async () => {
