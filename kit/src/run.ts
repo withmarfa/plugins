@@ -33,7 +33,6 @@ import type {
   SettingValues,
   Item,
   HeldRows,
-  InboundEntry,
   JsonValue,
   Log,
   RunContext,
@@ -2968,11 +2967,15 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (activeScope !== undefined) activeScope.blocked = "row-refused";
     },
     setAside: (type: string, given: Entry, error: Refusal): boolean => {
-      const kept = aside.setAside(type, given, linkIn(type, given), {
+      const refusal = {
         code: error.code,
         reason: capBytes(logger.redact(error.detail), reasonBytes),
-      });
-      if (retrying) return true;
+      };
+      if (retrying) {
+        aside.refusedAgain(type, given.source_id, refusal);
+        return true;
+      }
+      const kept = aside.setAside(type, given, linkIn(type, given), refusal);
       if (kept) {
         handed.add(rowKey({ type, sourceId: given.source_id }));
         return true;
@@ -3463,13 +3466,12 @@ export async function runOnce<E extends SettingsDeclaration>(
           off(type)
             ? Promise.resolve()
             : serial(scope, () =>
-                upsertRows(
-                  type,
-                  entries,
-                  options?.page === true
-                    ? ({ message }) => (scope.refusal ??= message)
-                    : undefined,
-                ),
+                upsertRows(type, entries, {
+                  refusedAlike:
+                    options?.page === true
+                      ? ({ message }) => (scope.refusal ??= message)
+                      : undefined,
+                }),
               ),
         archive: (type, keys, options) =>
           off(type)
@@ -3523,7 +3525,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   const upsertRows = (
     type: string,
     entries: readonly Entry[],
-    refusedAlike?: (refusal: Refusal) => void,
+    how: Parameters<Rows["upsert"]>[1] = {},
   ) => {
     const { rows, spec } = lane(type);
     if (!retrying)
@@ -3546,10 +3548,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       holds.sent(type, sent);
     }
-    return rows.upsert(entries, {
-      again: retrying,
-      ...(refusedAlike !== undefined && { refusedAlike }),
-    });
+    return rows.upsert(entries, how);
   };
   const derive: RunContext<E>["derive"] = async (
     type,
@@ -3591,6 +3590,21 @@ export async function runOnce<E extends SettingsDeclaration>(
   // What a person put in the bin or purged, which the connector is not told of
   // for a kind it only reads.
   const letGoOfBinned = async (): Promise<void> => {
+    for (const type of new Set(aside.list().map((row) => row.type))) {
+      const rows = aside.list().filter((row) => row.type === type);
+      const purged = new Set(
+        await lane(type).rows.purgedOf(
+          rows.flatMap(({ entry }) => entry ?? []),
+        ),
+      );
+      aside.letGo({
+        type,
+        keys: new Set(
+          rows.filter(({ sourceId }) => purged.has(sourceId)).map(keyOf),
+        ),
+        parts: parts.binned,
+      });
+    }
     const whole = new Set<string>();
     const asked = new Map<string, Set<string>>();
     const ask = (type: string, key: string): void => {
@@ -3608,7 +3622,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       const { trashed, purged } = await lane(type).rows.binned([...keys]);
       aside.letGo({
         type,
-        // Its own retry says whether the vendor changed one since its purge.
+        // The vendor changed one that still waits whole since its purge.
         keys: new Set([
           ...trashed,
           ...purged.filter(
@@ -3619,13 +3633,32 @@ export async function runOnce<E extends SettingsDeclaration>(
       });
     }
   };
+  // An entry that leaves a field out says the vendor holds none.
+  const wholeAgain = async (
+    type: string,
+    rows: readonly WaitingRow[],
+  ): Promise<Entry[]> => {
+    const values = await lane(type).rows.valuesOf(
+      rows.filter(({ carried }) => carried !== undefined).map(keyOf),
+    );
+    return rows.flatMap((row) => {
+      const { entry, carried = [] } = row;
+      if (entry === undefined) return [];
+      const held = values.get(keyOf(row));
+      const back = carried.map((field) => [field, held?.[field]]);
+      return {
+        ...entry,
+        properties: { ...entry.properties, ...Object.fromEntries(back) },
+      };
+    });
+  };
   // Run once the vendor is read, so what it says now goes before what waits. A
   // run for deliveries retries only what they named: it cannot tell whether the
   // vendor deleted the rest.
   const retryWaiting = async (): Promise<void> => {
     aside.letGo({ off: (type) => !specs.has(type) || off(type) });
     await letGoOfBinned();
-    const again = new Map<string, InboundEntry[]>();
+    const again = new Map<string, WaitingRow[]>();
     for (const row of aside.list())
       if (
         row.entry !== undefined &&
@@ -3636,11 +3669,16 @@ export async function runOnce<E extends SettingsDeclaration>(
           holds.archives(host.type, host.id),
         )
       )
-        again.set(row.type, [...(again.get(row.type) ?? []), row.entry]);
+        again.set(row.type, [...(again.get(row.type) ?? []), row]);
     retrying = true;
     try {
-      for (const [type, entries] of again) {
-        await upsertRows(type, entries);
+      for (const [type, rows] of again) {
+        const entries = await wholeAgain(type, rows);
+        await upsertRows(type, entries, {
+          again: new Map(
+            rows.map(({ sourceId, carried = [] }) => [sourceId, carried]),
+          ),
+        });
         const still = new Set(waitingOf(type).map(({ key }) => key));
         const archived = [...(sentArchived.get(type) ?? [])].filter(
           (key) =>

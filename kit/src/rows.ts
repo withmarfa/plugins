@@ -602,7 +602,9 @@ export interface OwnTombstone {
 
 export class Rows {
   private given: ReadonlyMap<string, Entry> = new Map();
-  private again = false;
+  // What the kit set aside and sends again, by source ID: the fields for which
+  // each entry says what was last agreed.
+  private again: ReadonlyMap<string, readonly string[]> | undefined;
   readonly counts: Counts = {
     created: 0,
     updated: 0,
@@ -749,6 +751,32 @@ export class Rows {
     };
   }
 
+  // The source IDs of the entries whose rows a person purged for good.
+  async purgedOf(entries: readonly Entry[]): Promise<string[]> {
+    await this.knowOf(entries);
+    return entries.flatMap((entry) => {
+      const value = this.linkOf(cleaned(entry.properties));
+      return this.find(value, earlier(entry), entry.source_id) === undefined &&
+        this.staysPurged(entry, value)
+        ? [entry.source_id]
+        : [];
+    });
+  }
+
+  // The values the rows these keys name now hold.
+  async valuesOf(
+    keys: readonly string[],
+  ): Promise<Map<string, Readonly<Record<string, unknown>>>> {
+    const found = [...(await this.named(keys)).found];
+    const rows = await this.answered(found.map(([, row]) => row));
+    return new Map(
+      found.flatMap(([key], at) => {
+        const row = rows[at];
+        return row === undefined ? [] : [[key, row.properties] as const];
+      }),
+    );
+  }
+
   private narrowed(given: Entry): Entry {
     let entry = given;
     const mapped = this.kind.fieldMap;
@@ -872,13 +900,16 @@ export class Rows {
     return { ...row, properties };
   }
 
-  // `again` for entries the kit set aside, all of which Marfa may refuse again.
+  // Marfa may refuse every one of the entries that `again` names.
   async upsert(
     sent: readonly Entry[],
     {
-      again = false,
+      again,
       refusedAlike,
-    }: { again?: boolean; refusedAlike?: (refusal: Refusal) => void } = {},
+    }: {
+      again?: ReadonlyMap<string, readonly string[]> | undefined;
+      refusedAlike?: ((refusal: Refusal) => void) | undefined;
+    } = {},
   ): Promise<void> {
     this.batch = batch();
     this.again = again;
@@ -895,18 +926,7 @@ export class Rows {
         return [entry.source_id, entry];
       }),
     );
-    await this.know({
-      links: [...latest.values()].flatMap((entry) => [
-        ...[this.linkOf(cleaned(entry.properties))].filter(
-          (value): value is string => value !== undefined,
-        ),
-        ...earlier(entry),
-      ]),
-      keys: [...latest.values()].flatMap((entry) => [
-        entry.source_id,
-        ...(this.kind.link === undefined ? earlier(entry) : []),
-      ]),
-    });
+    await this.knowOf([...latest.values()]);
     const matched: [Entry, Item][] = [];
     const creates: [Entry, NewRow][] = [];
     for (const entry of latest.values()) {
@@ -999,38 +1019,7 @@ export class Rows {
         matched.push([entry, row]);
         continue;
       }
-      const found = [
-        ...(value === undefined ? [] : [`link:${value}`]),
-        ...earlier(entry).map(
-          (before) =>
-            `${this.kind.link === undefined ? "key" : "link"}:${before}`,
-        ),
-        `key:${entry.source_id}`,
-      ].flatMap((key) => {
-        const tombstone = this.buried.get(key);
-        return tombstone === undefined ? [] : [[key, tombstone] as const];
-      });
-      const own = new Set(
-        found
-          .filter(
-            ([key, tombstone]) =>
-              this.hooks.ownTombstones?.has(
-                this.kind.type,
-                key,
-                tombstone.purged_at,
-              ) === true,
-          )
-          .map(([, tombstone]) => Date.parse(tombstone.purged_at)),
-      );
-      const buried = found
-        .map(([, tombstone]) => tombstone)
-        .find((tombstone) => !own.has(Date.parse(tombstone.purged_at)));
-      if (
-        buried !== undefined &&
-        !laterThan(entry.changed_at, buried.settled_at)
-      ) {
-        // A person purged the row: it comes back only once the vendor
-        // changes it after that.
+      if (this.staysPurged(entry, value)) {
         this.counts.skipped += 1;
         this.remembered += 1;
         this.hooks.dealtWith?.(this.kind.type, entry);
@@ -1069,9 +1058,9 @@ export class Rows {
     for (const page of paged(making)) {
       await this.createPage(page.map((one) => this.whole(one)));
     }
-    this.again = false;
+    this.again = undefined;
     this.given = new Map();
-    if (!again) this.judge(refusedAlike);
+    if (again === undefined) this.judge(refusedAlike);
   }
 
   private agreedFile(
@@ -1468,6 +1457,7 @@ export class Rows {
       finer: kind.finerNow,
       readBack: readBackIn(kind, row, entry),
       merges: kind.merges,
+      asAgreed: new Set(this.again?.get(entry.source_id)),
       agreement,
       row: {
         properties: row.properties,
@@ -2589,7 +2579,7 @@ export class Rows {
     this.counts.skipped += 1;
     this.counts.conflicts += 1;
     this.hooks.omitted?.();
-    if (!this.again) this.held += 1;
+    if (this.again === undefined) this.held += 1;
     const copying = this.store.get(row.id)?.copying;
     this.store.set(row.id, {
       ...agreement,
@@ -3069,6 +3059,55 @@ export class Rows {
       next.made = agreement.attempted;
     }
     this.store.set(item.id, next);
+  }
+
+  private knowOf(entries: readonly Entry[]): Promise<void> {
+    return this.know({
+      links: entries.flatMap((entry) => [
+        ...[this.linkOf(cleaned(entry.properties))].filter(
+          (value): value is string => value !== undefined,
+        ),
+        ...earlier(entry),
+      ]),
+      keys: entries.flatMap((entry) => [
+        entry.source_id,
+        ...(this.kind.link === undefined ? earlier(entry) : []),
+      ]),
+    });
+  }
+
+  // A row a person purged comes back only once the vendor changes it after
+  // that.
+  private staysPurged(entry: Entry, value: string | undefined): boolean {
+    const found = [
+      ...(value === undefined ? [] : [`link:${value}`]),
+      ...earlier(entry).map(
+        (before) =>
+          `${this.kind.link === undefined ? "key" : "link"}:${before}`,
+      ),
+      `key:${entry.source_id}`,
+    ].flatMap((key) => {
+      const tombstone = this.buried.get(key);
+      return tombstone === undefined ? [] : [[key, tombstone] as const];
+    });
+    const own = new Set(
+      found
+        .filter(
+          ([key, tombstone]) =>
+            this.hooks.ownTombstones?.has(
+              this.kind.type,
+              key,
+              tombstone.purged_at,
+            ) === true,
+        )
+        .map(([, tombstone]) => Date.parse(tombstone.purged_at)),
+    );
+    const buried = found
+      .map(([, tombstone]) => tombstone)
+      .find((tombstone) => !own.has(Date.parse(tombstone.purged_at)));
+    return (
+      buried !== undefined && !laterThan(entry.changed_at, buried.settled_at)
+    );
   }
 
   private async know(named: {

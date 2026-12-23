@@ -378,6 +378,23 @@ describe("a waiting row is let go", () => {
       if (how === "purged") harness.server.purge("host");
       expect(await arrived(sends([]))).toEqual(["shared"]);
     });
+
+    it.each(["trashed", "purged"])(
+      "where a person has %s it while a change to it waits",
+      async (how) => {
+        for (const { source_id: id } of parts) refuse(id);
+        refuseTitle("Too long");
+        await run(sends([{ ...bad, source_id: "host" }, ...parts]), 0, {
+          connections,
+        });
+        expect(waiting()).toHaveLength(4);
+        harness.server.entryRefusals.clear();
+        harness.server.beforeAnswer = undefined;
+        harness.server.trash(harness.server.row("host").id);
+        if (how === "purged") harness.server.purge("host");
+        expect(await arrived(sends([]))).toEqual(["shared"]);
+      },
+    );
   });
 
   it("where its kind is turned off, and stays out once it is on again", async () => {
@@ -504,6 +521,7 @@ describe("the room for waiting rows", () => {
     row.reason = "é".repeat(Math.floor(room / 2)) + "x".repeat(room % 2);
     expect(fitsJournal([row])).toBe(true);
     expect(fitsJournal([{ ...row, reason: `${row.reason}x` }])).toBe(false);
+    expect(fitsJournal([{ ...row, carried: ["note"] }])).toBe(true);
     expect(() => readJournal([{ ...row, sourceId: "" }])).toThrow("read");
     expect(() =>
       readJournal([
@@ -606,6 +624,48 @@ describe("a waiting change to a row that syncs both ways", () => {
         note: "Mine",
       });
       expect(held.changes).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ["taken", ["Mine"]],
+    ["edited again before it lands", ["Mine", "Mine again"]],
+  ])(
+    "keeps the rest where the owner's edit has no room beside it, %s",
+    async (_, edits) => {
+      harness.server.types.set(linkedType.id, { ...linkedType });
+      const other = { source_id: "other", properties: { vendor_id: "v2" } };
+      const held = vendor([linked("First", "N"), other]);
+      expect(await harness.twoWay(held)).toBe(0);
+      const long = "x".repeat(32_000);
+      refuseTitle(long);
+      held.entries = [
+        linked(long, "N"),
+        { ...other, properties: { ...other.properties, title: long } },
+      ];
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(waiting()?.map(({ entry }) => entry !== undefined)).toEqual([
+        true,
+        true,
+      ]);
+      held.entries = [];
+      const notes = edits.map((edit) => edit.padEnd(1_600, "."));
+      for (const [at, note] of notes.entries()) {
+        harness.server.edit(harness.server.row("bad").id, { note });
+        if (at === 1) harness.server.beforeAnswer = undefined;
+        expect(await harness.twoWay(held)).toBe(0);
+      }
+      harness.server.beforeAnswer = undefined;
+      for (let at = 0; at < 2; at += 1)
+        expect(await harness.twoWay(held)).toBe(0);
+      expect(waiting()).toBeUndefined();
+      expect(harness.server.row("bad").properties).toMatchObject({
+        title: long,
+        note: notes.at(-1),
+      });
+      expect(held.changes.map(({ item }) => item.properties["note"])).toEqual(
+        notes,
+      );
     },
   );
 

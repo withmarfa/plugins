@@ -22,6 +22,8 @@ export interface WaitingRow {
   reason: string;
   // Left out where it cannot be kept, as when it is too large.
   entry?: InboundEntry;
+  // Fields the entry had no room for, whose values the row in Marfa holds.
+  carried?: string[];
 }
 
 export function checkedJson(value: unknown, seen = new Set<object>()): unknown {
@@ -114,10 +116,14 @@ export const keyOf = (row: WaitingRow): string => row.link ?? row.sourceId;
 const mostRows = 128;
 const mostBytes = 64 * 1024;
 
+const bytesOf = (value: unknown): number =>
+  Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
+
+// `carried` is not counted, so taking a field out always makes room.
 export function fitsJournal(rows: readonly WaitingRow[]): boolean {
   return (
     rows.length <= mostRows &&
-    Buffer.byteLength(JSON.stringify(rows), "utf8") <= mostBytes
+    bytesOf(rows.map((row) => ({ ...row, carried: undefined }))) <= mostBytes
   );
 }
 
@@ -179,7 +185,7 @@ export function readJournal(value: unknown): WaitingRow[] {
   const keys = new Set<string>();
   for (const raw of value) {
     const row = raw as Partial<Record<keyof WaitingRow, unknown>> | null;
-    const { type, sourceId, entry } = row ?? {};
+    const { type, sourceId, entry, carried } = row ?? {};
     if (
       [type, sourceId, row?.code].some(
         (one) => typeof one !== "string" || one === "",
@@ -187,7 +193,12 @@ export function readJournal(value: unknown): WaitingRow[] {
       typeof row?.reason !== "string" ||
       [row.link, row.changedAt].some(
         (one) => one !== undefined && typeof one !== "string",
-      )
+      ) ||
+      (carried !== undefined &&
+        !(
+          Array.isArray(carried) &&
+          carried.every((field) => typeof field === "string")
+        ))
     )
       throw new Error("a row that waits cannot be read");
     if (
@@ -287,6 +298,21 @@ export class WaitingRows {
     return true;
   }
 
+  // A retry can send more than what waits, so it changes only the refusal.
+  refusedAgain(
+    type: string,
+    sourceId: string,
+    refusal: { code: string; reason: string },
+  ): void {
+    const row = this.rows.get(rowKey({ type, sourceId }));
+    if (row === undefined) return;
+    const next =
+      refusal.code === "request_too_large"
+        ? { ...nameOnly(row), ...refusal }
+        : { ...row, ...refusal };
+    if (this.fits(next)) this.rows.set(rowKey(row), next);
+  }
+
   // The one way out of waiting. What waits with a row goes with it.
   letGo(ending: Ending): void {
     for (const key of [...this.rows.keys()]) {
@@ -355,18 +381,85 @@ export class WaitingRows {
     }
   }
 
-  private replace(row: WaitingRow, entry: InboundEntry): void {
-    const named = { ...row };
-    delete named.entry;
-    const next: WaitingRow = {
-      ...row,
-      ...(entry.changed_at !== undefined && { changedAt: entry.changed_at }),
-      entry,
-    };
+  private fits(row: WaitingRow): boolean {
     const key = rowKey(row);
-    const rest = this.list().filter((one) => rowKey(one) !== key);
-    this.rows.set(key, fitsJournal([...rest, next]) ? next : named);
+    return fitsJournal([
+      ...this.list().filter((one) => rowKey(one) !== key),
+      row,
+    ]);
   }
+
+  // Without room for all of it, what grew most is left out first.
+  private replace(row: WaitingRow, entry: InboundEntry): void {
+    const { entry: before, carried: had = [] } = row;
+    const key = rowKey(row);
+    const left = [
+      ...grown(before?.properties, entry.properties).map(
+        (field) => (from: InboundEntry) => {
+          Reflect.deleteProperty(from.properties, field);
+        },
+      ),
+      ...grown(before?.connections, entry.connections).map(
+        (id) => (from: InboundEntry) => {
+          if (from.connections !== undefined)
+            from.connections = without(from.connections, id);
+        },
+      ),
+      ...grown(before, entry)
+        .filter((part) => part !== "properties" && part !== "connections")
+        .map((part) => (from: InboundEntry) => {
+          Reflect.deleteProperty(from, part);
+        }),
+    ];
+    const kept = structuredClone(entry);
+    for (;;) {
+      const carried = [
+        ...new Set([...had, ...Object.keys(entry.properties)]),
+      ].filter((field) => !Object.hasOwn(kept.properties, field));
+      const next: WaitingRow = {
+        ...row,
+        ...(kept.changed_at !== undefined && { changedAt: kept.changed_at }),
+        entry: kept,
+      };
+      delete next.carried;
+      if (carried.length > 0) next.carried = carried;
+      if (this.fits(next)) {
+        this.rows.set(key, next);
+        return;
+      }
+      const leaveOut = left.shift();
+      if (leaveOut === undefined) break;
+      leaveOut(kept);
+    }
+    this.rows.set(key, nameOnly(row));
+  }
+}
+
+function nameOnly(row: WaitingRow): WaitingRow {
+  const named = { ...row };
+  delete named.entry;
+  delete named.carried;
+  return named;
+}
+
+const without = <T>(
+  all: Readonly<Record<string, T>>,
+  key: string,
+): Record<string, T> =>
+  Object.fromEntries(Object.entries(all).filter(([one]) => one !== key));
+
+function grown(before: object = {}, now: object = {}): string[] {
+  const had = new Map(Object.entries(before));
+  return Object.entries(now)
+    .map(([key, value]) => ({
+      key,
+      by:
+        bytesOf(value) -
+        (had.has(key) ? bytesOf(had.get(key)) : -bytesOf(key) - 1),
+    }))
+    .filter(({ by }) => by > 0)
+    .sort((a, b) => b.by - a.by)
+    .map(({ key }) => key);
 }
 
 export function shownWaiting(
