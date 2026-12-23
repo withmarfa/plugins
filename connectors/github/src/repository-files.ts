@@ -19,6 +19,7 @@ import {
   unlessUnchanged,
   type Client,
 } from "./github.js";
+import { rowsIn, type Home, type Placing } from "./placed.js";
 
 export const repositoryFileType = "github.repository_file";
 export const directoryType = "github.directory";
@@ -26,7 +27,7 @@ export const inCollection = "in-collection";
 
 type Context = Pick<
   RunContext<SettingsDeclaration>,
-  "held" | "upsert" | "archive" | "derive" | "linked" | "log" | "signal"
+  "held" | "upsert" | "archive" | "derive" | "log" | "signal"
 >;
 
 export interface FilesEntry {
@@ -589,13 +590,12 @@ function pairDirectoryMoves(
 }
 
 export async function takeOutFiles(
-  context: Pick<Context, "linked" | "archive">,
-  node: string,
+  context: Pick<Context, "archive"> & Placing,
+  repository: Home,
 ): Promise<void> {
-  const under = { type: repositoryType, id: node };
   for (const type of [repositoryFileType, directoryType]) {
-    const keys = (await context.linked(type, inRepository, under)).flatMap(
-      (row) => (row.source_id === undefined ? [] : [row.source_id]),
+    const keys = (await rowsIn(context, type, repository)).flatMap((row) =>
+      row.source_id === undefined ? [] : [row.source_id],
     );
     if (keys.length > 0) await context.archive(type, keys);
   }

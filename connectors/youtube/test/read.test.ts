@@ -252,3 +252,124 @@ test("playlists mapped onto a collection keep their videos, run after run", asyn
   expect(Object.keys(w.placesOf("one")).sort()).toEqual(["LL", "PLmine"]);
   expect(w.problems).toEqual({});
 });
+
+/** Playlists or channels on a type that holds nothing, so no video is connected to either. */
+function mapOntoNothing(kind: "playlist" | "channel"): void {
+  const type = `user.${kind}`;
+  w.marfa.types.set(type, { id: type, fields: { title: { type: "string" } } });
+  w.marfa.mapping.version = 1;
+  w.marfa.mapping.kinds[kind] = {
+    enabled: true,
+    target_type: type,
+    tier: "feed",
+  };
+  w.marfa.saveMapping();
+}
+
+const mappingProblem = "mapping-connection:video:in-collection";
+
+test.each(["playlist", "channel"] as const)(
+  "with each %s on a type that holds nothing, quiet runs archive nothing, and only an unlike YouTube confirms does",
+  async (kind) => {
+    mapOntoNothing(kind);
+    w.youtube.subscribe("UCwatched");
+    for (const id of ["old", "unliked", "deleted", "one"])
+      w.youtube.liked(id, { channel: "UCwatched" });
+    w.youtube.video("listed");
+    w.youtube.playlist("PLmine", ["one", "listed"], "Mine");
+    for (let runs = 0; runs < 3; runs += 1) expect(await w.once()).toBe(0);
+    expect(w.row(kind, kind === "playlist" ? "PLmine" : "UCwatched").type).toBe(
+      `user.${kind}`,
+    );
+    expect(w.placesOf("one")).toEqual({});
+    expect(Object.keys(w.problems)).toEqual([mappingProblem]);
+
+    // The list reaches only the newest like, so the rest are asked for.
+    w.youtube.window = 1;
+    w.youtube.unlike("unliked");
+    const gone = w.youtube.videos.get("deleted");
+    if (gone === undefined) throw new Error("no video");
+    gone.shown = "deleted";
+    w.youtube.playlist("PLmine", ["one"], "Mine");
+    expect(await w.once()).toBe(0);
+    expect(archived()).toEqual(["listed", "unliked"]);
+    expect(w.row("video", "old").properties["liked_at"]).toBeDefined();
+    expect(await w.once()).toBe(0);
+    expect(archived()).toEqual(["listed", "unliked"]);
+  },
+);
+
+test("with playlists on a type that holds nothing, a playlist deleted as it is read archives no video until the next run", async () => {
+  mapOntoNothing("playlist");
+  await vanishing();
+  expect(await w.once()).toBe(0);
+  expect(archived()).toEqual([]);
+  w.youtube.onCall = undefined;
+  await w.once();
+  expect(archived()).toEqual(["PLgone", "one"]);
+});
+
+test("with playlists on a type that holds nothing and likes undated, a like past the list stays", async () => {
+  mapOntoNothing("playlist");
+  w.marfa.mapping.kinds["video"] = {
+    enabled: true,
+    target_type: "youtube.video",
+    tier: "feed",
+    fields: { title: { from: "title" }, video_id: { from: "video_id" } },
+  };
+  w.marfa.saveMapping();
+  for (const id of ["old", "unliked", "new"]) w.youtube.liked(id);
+  await w.once();
+  expect(w.row("video", "old").properties["liked_at"]).toBeUndefined();
+  w.youtube.window = 1;
+  w.youtube.unlike("unliked");
+  expect(await w.once()).toBe(0);
+  expect(archived()).toEqual(["unliked"]);
+});
+
+function turnPlaylistsOff(): void {
+  w.marfa.mapping.version = 1;
+  w.marfa.mapping.kinds["playlist"] = { enabled: false };
+  w.marfa.saveMapping();
+}
+
+test.each([
+  [
+    "on a type that holds nothing",
+    () => {
+      mapOntoNothing("playlist");
+    },
+  ],
+  ["turned off", turnPlaylistsOff],
+])(
+  "with playlists %s, a like past the list stays, dated or brought in by a playlist, until YouTube says it is gone",
+  async (_, choose) => {
+    choose();
+    for (const id of ["listed", "unliked", "dated", "new"]) w.youtube.liked(id);
+    w.youtube.playlist("PLmine", ["listed", "unliked"], "Mine");
+    w.youtube.window = 2;
+    expect(await w.once()).toBe(0);
+    expect(w.row("video", "listed").properties["liked_at"]).toBeUndefined();
+    w.youtube.window = 1;
+    w.youtube.playlist("PLmine", [], "Mine");
+    w.youtube.unlike("unliked");
+    for (let runs = 0; runs < 2; runs += 1) {
+      expect(await w.once()).toBe(0);
+      expect(archived()).toEqual(["unliked"]);
+    }
+  },
+);
+
+test("a like that came in while playlists were off stays past the list once they are on again", async () => {
+  turnPlaylistsOff();
+  for (const id of ["old", "unliked", "new"]) w.youtube.liked(id);
+  await w.once();
+  w.marfa.mapping.version += 1;
+  w.marfa.mapping.kinds = {};
+  w.marfa.saveMapping();
+  w.youtube.window = 1;
+  w.youtube.unlike("unliked");
+  expect(await w.once()).toBe(0);
+  expect(archived()).toEqual(["unliked"]);
+  expect(Object.keys(w.placesOf("old"))).toEqual(["LL"]);
+});

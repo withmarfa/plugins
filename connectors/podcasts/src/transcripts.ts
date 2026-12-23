@@ -318,6 +318,7 @@ export function transcriptsPass(
       audioType.id,
       [...audio.values()],
     );
+    if (attached === undefined) return;
     const entries: Entry[] = saved.flatMap(({ wanted, item }) => {
       const audioId = audio.get(wanted.episode);
       if (

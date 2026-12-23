@@ -435,3 +435,87 @@ test("a process that keeps running sends each change as it is made", async () =>
   });
   expect(w.harness.problems()).toEqual({});
 });
+
+/** Labels on a type that holds nobody, so Marfa keeps no contact's labels. */
+function labelsHoldNobody(): void {
+  w.marfa.types.set("owner.label", {
+    id: "owner.label",
+    fields: { title: { type: "string" } },
+  });
+  w.marfa.mapping.version += 1;
+  w.marfa.mapping.kinds["group"] = {
+    enabled: true,
+    target_type: "owner.label",
+    tier: "feed",
+  };
+}
+
+const labelRows = () =>
+  w.marfa.rows.filter((row) => row.type === "owner.label");
+
+const mappingProblem = "mapping-connection:person:in-collection";
+
+test("with labels on a type that holds nobody, a labeled contact in the bin stays in Google with a condition, changed there or not, and one without a label is deleted", async () => {
+  labelsHoldNobody();
+  const club = w.people.addGroup("Club");
+  const changed = w.people.add(named("Changed"), [club]);
+  const same = w.people.add(named("Same"), [club]);
+  const alone = w.people.add(named("Alone"));
+  for (let runs = 0; runs < 3; runs += 1) expect(await w.once()).toBe(0);
+  expect(labelRows().map((row) => row.properties["group_id"])).toEqual([
+    club.id,
+  ]);
+  expect(w.marfa.edges).toEqual([]);
+  expect(Object.keys(w.harness.problems())).toEqual([mappingProblem]);
+
+  const ids = [changed, same, alone].map((one) => w.row(one).id);
+  for (const id of ids) w.marfa.trash(id);
+  w.people.edit(changed, { nicknames: [{ value: "New" }] });
+  w.soon();
+  expect(await w.once()).toBe(0);
+  expect([changed.gone, same.gone, alone.gone]).toEqual([
+    undefined,
+    undefined,
+    "binned",
+  ]);
+  expect(w.problems).toContain("Your mapping leaves out some of what Google");
+  for (let runs = 0; runs < 2; runs += 1) {
+    w.soon();
+    expect(await w.once()).toBe(0);
+  }
+  expect([changed, same].map(inGoogle)).toEqual([["Club"], ["Club"]]);
+});
+
+test("with labels on a type that holds nobody, a label binned and restored is made again, and says its people are not in it", async () => {
+  labelsHoldNobody();
+  const club = w.people.addGroup("Club");
+  const person = w.people.add(named("Ada"), [club]);
+  await w.once();
+  const id = String(labelRows()[0]?.id);
+  w.marfa.trash(id);
+  w.soon();
+  await w.settled();
+  expect(person.gone).toBeUndefined();
+  w.marfa.restore(id);
+  w.soon();
+  expect(await w.once()).toBe(0);
+  expect(w.group("Club").id).not.toBe(club.id);
+  expect(w.problems).toContain(
+    "made again in Google Contacts without its people",
+  );
+});
+
+test("with labels turned off, a labeled contact in the bin stays in Google, and one without a label is deleted", async () => {
+  const club = w.people.addGroup("Club");
+  const labeled = w.people.add(named("Labeled"), [club]);
+  const alone = w.people.add(named("Alone"));
+  await w.once();
+  w.marfa.mapping.version += 1;
+  w.marfa.mapping.kinds["group"] = { enabled: false };
+  expect(await w.once()).toBe(0);
+  for (const one of [labeled, alone]) w.marfa.trash(w.row(one).id);
+  w.soon();
+  expect(await w.once()).toBe(0);
+  expect([labeled.gone, alone.gone]).toEqual([undefined, "binned"]);
+  expect(w.problems).toContain("Your mapping leaves out some of what Google");
+});
