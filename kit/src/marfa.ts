@@ -864,12 +864,13 @@ export class Marfa {
   async heartbeat(
     id: string,
     signal: AbortSignal,
-    limitMs: number,
+    passage: Passage,
   ): Promise<void> {
-    const { data, error, response } = await this.within(limitMs).POST(
-      "/connectors/{id}/heartbeat",
-      { params: { path: { id } }, signal },
-    );
+    const { data, error, response } = await this.clientFor(
+      this.signal,
+      "whole",
+      passage,
+    ).POST("/connectors/{id}/heartbeat", { params: { path: { id } }, signal });
     if (data === undefined) throw refusal(response, error);
   }
 

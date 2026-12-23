@@ -579,6 +579,10 @@ export class ScriptedServer {
   limit: { requests: number; windowMs: number } | undefined;
   readonly limitWindows: { taken: number; refused: number }[] = [];
   private limitEnds = 0;
+  // Refuses the first request that `from` accepts and every one after it, until
+  // `ms` have passed.
+  shut: { from: (request: Request) => boolean; ms: number } | undefined;
+  private shutUntil: number | undefined;
   // A page of `GET /edges` or `GET /items` holds at most these, below the
   // server's 500.
   edgeListCap = 500;
@@ -1780,6 +1784,17 @@ export class ScriptedServer {
       return;
     }
     await this.beforeAnswer?.(request);
+    if (this.shut === undefined) this.shutUntil = undefined;
+    else if (this.shutUntil !== undefined || this.shut.from(request)) {
+      this.shutUntil ??= this.wall + this.shut.ms;
+      const left = Math.ceil((this.shutUntil - this.wall) / 1000);
+      if (left > 0) {
+        res.setHeader("Retry-After", String(left));
+        refuse(429, "rate_limited", "slow down");
+        return;
+      }
+      this.shut = undefined;
+    }
     if (this.limit !== undefined) {
       if (this.wall >= this.limitEnds) {
         this.limitEnds = this.wall + this.limit.windowMs;

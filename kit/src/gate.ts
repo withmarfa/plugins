@@ -1,10 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Logger } from "./log.js";
 import { Refusal } from "./marfa.js";
-import type { Clock } from "./runtime.js";
+import { stopwatch, type Clock } from "./runtime.js";
 import { describeDuration } from "./schedule.js";
 
-// Counted over every time one request is refused.
+// Counted over every time one request is refused. Marfa is also asked again
+// this long after a refusal that named a longer wait, since the owner may have
+// raised the limit.
 export const longestWaitMs = 300_000;
 
 // For a `429` with no `Retry-After`, which a proxy in front of Marfa can send.
@@ -54,12 +56,12 @@ export class Gate {
   first: () => Promise<void> | undefined = () => undefined;
   trustedUntil: () => number | undefined = () => undefined;
 
-  private opensAt = 0;
+  private closed: { forMs: number; since: () => number } | undefined;
   private opened = true;
   private leading: Promise<void> | undefined;
   private said = false;
   private missed: Refusal | undefined;
-  private stoppedAt: number | undefined;
+  private sinceStop: (() => number) | undefined;
   private readonly sparing = new AsyncLocalStorage<true>();
 
   constructor(
@@ -71,7 +73,7 @@ export class Gate {
     stop.addEventListener(
       "abort",
       () => {
-        this.stoppedAt = this.now();
+        this.sinceStop = stopwatch(clock);
       },
       { once: true },
     );
@@ -92,36 +94,47 @@ export class Gate {
     return this.sparing.run(true, work);
   }
 
+  // Until Marfa takes requests again, as it said.
+  get named(): number {
+    if (this.closed === undefined) return 0;
+    return Math.max(0, this.closed.forMs - this.closed.since());
+  }
+
+  // Until the next request may ask it.
   get left(): number {
-    return Math.max(0, this.opensAt - this.now());
+    if (this.closed === undefined) return 0;
+    const { forMs, since } = this.closed;
+    return Math.max(0, Math.min(forMs, longestWaitMs) - since());
   }
 
   close(retryAfterMs: number | undefined): void {
-    const wait = Math.max(shortestWaitMs, retryAfterMs ?? unnamedWaitMs);
-    this.opensAt = Math.max(this.opensAt, this.now() + wait);
+    const forMs = Math.max(shortestWaitMs, retryAfterMs ?? unnamedWaitMs);
+    if (this.left > 0 && this.named >= forMs) return;
+    this.closed = { forMs, since: stopwatch(this.clock) };
     this.opened = false;
   }
 
   // The owner may have raised the limit since, which only a request can tell.
   tryNow(): void {
-    this.opensAt = Math.min(this.opensAt, this.now());
+    this.closed = undefined;
   }
 
   refusal(): Refusal {
-    const { left } = this;
+    const { named } = this;
     return new Refusal(
       429,
       "rate_limited",
-      `Marfa limits how many requests this connector sends, and takes the next in ${seconds(left)}`,
+      `Marfa limits how many requests this connector sends, and takes the next in ${seconds(named)}`,
       {},
-      left,
+      named,
     );
   }
 
   turn(passage: Passage = {}): Open {
-    let by =
+    const longest = passage.last === true ? lastCallMs : longestWaitMs;
+    let waited =
       passage.last === true
-        ? (this.stoppedAt ?? this.now()) + lastCallMs
+        ? (this.sinceStop ?? stopwatch(this.clock))
         : undefined;
     return async (signal) => {
       const ends = AbortSignal.any(
@@ -144,12 +157,16 @@ export class Gate {
           continue;
         }
         if (ends.aborted) throw this.refusal();
-        by ??= this.now() + longestWaitMs;
+        waited ??= stopwatch(this.clock);
         const trusted =
           passage.run === true || passage.leads === true
             ? this.trustedUntil()
             : undefined;
-        if (this.opensAt > Math.min(by, trusted ?? by)) {
+        const room = Math.min(
+          longest - waited(),
+          (trusted ?? Infinity) - this.clock.now().getTime(),
+        );
+        if (this.named > room) {
           const refusal = this.refusal();
           if (passage.run === true && this.sparing.getStore() === undefined)
             this.missed ??= refusal;
@@ -178,10 +195,6 @@ export class Gate {
     this.logger.info(
       `Marfa limits how many requests this connector sends, so it waits ${seconds(left)} and goes on; it waits the same way each time it meets the limit, and says so once a run`,
     );
-  }
-
-  private now(): number {
-    return this.clock.now().getTime();
   }
 }
 
