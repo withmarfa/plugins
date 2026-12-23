@@ -120,6 +120,7 @@ export function connector(options: Options = {}) {
           "raindrop_collection",
           "thumbnail",
         ],
+        incidental: ["in_trash"],
         revive: true,
         archived: (properties) => properties["in_trash"] === true,
       },

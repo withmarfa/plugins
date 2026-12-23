@@ -71,6 +71,7 @@ export function connector() {
         finer: finerFields,
         tags: true,
         readOnly: ["url", "parent_id", "child_order", "recurrence"],
+        incidental: ["parent_id", "child_order"],
       },
     ],
     settings: outboundSettings,

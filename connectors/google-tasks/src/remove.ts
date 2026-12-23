@@ -9,7 +9,7 @@ import {
   type Item,
   type PreflightContext,
 } from "@withmarfa/connector";
-import { isBackInGoogle, noteDelete } from "@withmarfa/google";
+import { noteDelete, wasDeleted } from "@withmarfa/google";
 import type { Task } from "./api.js";
 import { listType, taskType, type Settings } from "./config.js";
 import {
@@ -21,7 +21,7 @@ import {
   type Session,
   type WriteContext,
 } from "./session.js";
-import { taskSourceId, untitledList } from "./tasks.js";
+import { taskEntry, untitledList } from "./tasks.js";
 
 const live = (tasks: readonly Task[]): Task[] =>
   tasks.filter((one) => !one.deleted);
@@ -36,16 +36,19 @@ function declined(item: Item, why: string): Declined {
   );
 }
 
+// Only Google's time tells an edit made there from one that never left Marfa.
 function isBack(
-  change: Change,
-  task: Task,
-  { state }: PreflightContext<Settings> | WriteContext,
-  { memory }: Session,
+  { item, kind }: Change,
+  { list, task }: Held,
+  { isEdited, state }: PreflightContext<Settings> | WriteContext,
+  { account }: Session,
 ): boolean {
-  return isBackInGoogle(
-    change,
-    memory.isOwn(task) ? undefined : task.updated,
-    state,
+  return (
+    kind === "purged" &&
+    (wasDeleted(item, state) ||
+      (Date.parse(task.updated) >
+        Date.parse(item.trashed_at ?? item.updated_at) &&
+        isEdited(item, taskEntry(account, task, list))))
   );
 }
 
@@ -54,23 +57,26 @@ export async function deleteTask(
   link: string,
   context: WriteContext,
   session: Session,
-): Promise<Entry> {
+): Promise<Entry | undefined> {
   const { item, kind } = change;
   const found = await session.find(link, textOf(item, "list_id"));
-  if (found !== undefined && !found.task.deleted) {
-    if (isBack(change, found.task, context, session))
+  const held = found?.task.deleted === false ? found : undefined;
+  if (held !== undefined) {
+    if (isBack(change, held, context, session))
       throw new Declined(
         `Google Tasks still holds ${named(item)}, which was deleted for good in Marfa: it was restored or changed there after it went to the bin. Delete it in Google Tasks if you don't want it.`,
       );
-    await deleteFound(item, link, found, session);
+    await deleteFound(item, link, held, session);
   }
-  if (kind === "trashed") noteDelete(item, context.state);
+  if (kind === "trashed") noteDelete(item, held !== undefined, context.state);
   // A task restored in Google brings its row back, and the delete itself must
   // not read as a change that does.
-  return {
-    source_id: taskSourceId(session.account, link),
-    properties: { task_id: link },
-  };
+  return (
+    held && {
+      ...taskEntry(session.account, held.task, held.list),
+      properties: { task_id: link },
+    }
+  );
 }
 
 async function deleteFound(
@@ -239,8 +245,8 @@ export async function holdDeletes(
   if (trashed.size === 0) return;
   await session.everything();
   for (const [link, change] of purged) {
-    const task = seen.tasks.get(link)?.task;
-    if (task?.deleted !== false || !isBack(change, task, context, session))
+    const held = seen.tasks.get(link);
+    if (held?.task.deleted !== false || !isBack(change, held, context, session))
       continue;
     seen.back.add(link);
     seen.deleting.delete(link);

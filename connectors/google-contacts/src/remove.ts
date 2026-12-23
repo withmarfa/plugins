@@ -6,6 +6,7 @@ import {
   type Item,
   type PreflightContext,
 } from "@withmarfa/connector";
+import { noteDelete, wasDeleted } from "@withmarfa/google";
 import { isLabel, starred, type Contact } from "./api.js";
 import { inCollection, personType, type Settings } from "./config.js";
 import {
@@ -39,7 +40,10 @@ export async function removePerson(
   const contact = await session.api.contact(link);
   if (contact !== undefined) {
     if (kind !== "purged") await mustBringBack(item, contact, context, session);
-    else if (!isAsRead(item, contact) && isEdited(item, contact, context))
+    else if (
+      wasDeleted(item, context.state) ||
+      (!isAsRead(item, contact) && isEdited(item, contact, context))
+    )
       throw new Declined(
         `Google Contacts still holds ${named(item)}, which was deleted for good in Marfa: it changed there since Marfa last read it. Delete it in Google Contacts if you don't want it.`,
       );
@@ -47,6 +51,7 @@ export async function removePerson(
     session.memory.deleted(link);
   }
   if (kind === "purged") session.answeredMain(item.id);
+  else noteDelete(item, contact !== undefined, context.state);
   // A contact recovered from Google's Trash brings its row back, and the
   // delete itself must not read as a change that does.
   return (

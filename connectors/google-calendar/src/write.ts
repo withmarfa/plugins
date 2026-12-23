@@ -16,9 +16,9 @@ import {
 import {
   connectGoogle,
   GoogleError,
-  isBackInGoogle,
   noteDelete,
   toChangeError,
+  wasDeleted,
   type GoogleOptions,
 } from "@withmarfa/google";
 import { CalendarApi, isGone, isJson, object, text, type Json } from "./api.js";
@@ -1437,30 +1437,44 @@ async function remove(
   parts: { calendarId: string; eventId: string },
   context: WriteContext,
   writing: Writing,
-): Promise<Entry> {
+): Promise<Entry | undefined> {
   const { item, kind } = change;
   if (typeof item.read_only_reason === "string") {
     throw decline(item, item.read_only_reason);
   }
   const session = await sessionFor(context, writing);
-  await deleteEvent(change, parts, context, session);
-  if (kind === "trashed") noteDelete(item, context.state);
+  const deleted = await deleteEvent(change, parts, context, session);
+  if (kind === "trashed")
+    noteDelete(item, deleted !== undefined, context.state);
+  if (deleted === undefined) return undefined;
   const link = linkOf(parts.calendarId, parts.eventId);
   // An event restored in Google brings its row back, and the delete itself must not read as a change that does.
   return {
     source_id: `${session.account}:${link}`,
+    changed_at: text(deleted, "updated"),
     properties: { google_id: link },
   };
 }
 
-// With the etag its row holds, an event is as the connector last left it.
-function isBack(change: Change, raw: Json, { state }: WriteContext): boolean {
-  const asLeft = text(raw, "etag") === textOf(change.item, "etag");
-  return isBackInGoogle(
-    change,
-    asLeft ? undefined : text(raw, "updated"),
-    state,
+function isBack(
+  { item, kind }: Change,
+  raw: Json,
+  calendar: CalendarInfo,
+  context: WriteContext,
+  session: Session,
+): boolean {
+  if (kind !== "purged") return false;
+  if (wasDeleted(item, context.state)) return true;
+  if (text(raw, "etag") === textOf(item, "etag")) return false;
+  const event = eventOf(raw);
+  if (event === undefined) return true;
+  const cancelled = heldCancellations(
+    linesOf(item.properties["recurrence"]),
+    event.recurrence,
+    zoneOf(text(object(raw, "start"), "timeZone"), calendar.zone),
   );
+  const entry = entryOf(session, calendar, raw, cancelled);
+  return entry === undefined || context.isEdited(item, entry);
 }
 
 async function deleteEvent(
@@ -1468,16 +1482,16 @@ async function deleteEvent(
   parts: { calendarId: string; eventId: string },
   context: WriteContext,
   session: Session,
-): Promise<void> {
+): Promise<Json | undefined> {
   const { item } = change;
   const calendar = await calendarFor(session, parts.calendarId);
-  if (calendar === undefined) return;
+  if (calendar === undefined) return undefined;
   if (!owned.has(calendar.role)) {
     throw decline(item, "the account can only read this calendar");
   }
   const found = await session.api.event(parts.calendarId, parts.eventId);
-  if (found === "gone" || found["status"] === "cancelled") return;
-  if (isBack(change, found, context)) {
+  if (found === "gone" || found["status"] === "cancelled") return undefined;
+  if (isBack(change, found, calendar, context, session)) {
     throw decline(
       item,
       "it was deleted for good in Marfa, but restored or changed in Google after it went to the bin. Delete it in Google Calendar if you don't want it.",
@@ -1500,6 +1514,7 @@ async function deleteEvent(
     parts.eventId,
     text(found, "etag"),
   );
+  return found;
 }
 
 function deleteRefused(
@@ -1844,7 +1859,7 @@ async function deleting(
       const event = live.get(id);
       return (
         event !== undefined &&
-        !isBack(change, event.raw, context) &&
+        !isBack(change, event.raw, calendar, context, session) &&
         deleteRefused(event, calendar, changed.get(id) ?? []) === undefined
       );
     });

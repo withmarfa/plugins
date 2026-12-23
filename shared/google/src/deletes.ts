@@ -1,4 +1,4 @@
-import type { Change, Item, State } from "@withmarfa/connector";
+import type { Item, State } from "@withmarfa/connector";
 
 const key = "deletes";
 const most = 1_000;
@@ -12,31 +12,26 @@ function deletesIn(state: State): Record<string, unknown> {
 
 const binnedAt = (item: Item): string => item.trashed_at ?? item.updated_at;
 
-/** Notes that Google no longer holds what a row in the bin stands for. */
-export function noteDelete(item: Item, state: State): void {
-  const others = Object.entries(deletesIn(state)).filter(
-    ([id]) => id !== item.id,
-  );
+/**
+ * Notes that the trash of a row deleted what it stands for in Google. Where
+ * Google held nothing to delete, `landed` is `false`, and only a row whose
+ * earlier trash did is noted.
+ */
+export function noteDelete(item: Item, landed: boolean, state: State): void {
+  const { [item.id]: before, ...others } = deletesIn(state);
+  if (!landed && before === undefined) return;
   state.setFromRead(
     key,
-    Object.fromEntries([...others, [item.id, binnedAt(item)]].slice(-most)),
+    Object.fromEntries(
+      [...Object.entries(others), [item.id, binnedAt(item)]].slice(-most),
+    ),
   );
 }
 
 /**
- * Whether what a purge asks to delete, and Google still holds, was restored or
- * changed there since its row went to the bin. `changedAt` is when anyone but
- * the connector last changed it.
+ * Whether the connector deleted what a purged row stood for when the row went
+ * to the bin, so that Google holds it again only because someone restored it.
  */
-export function isBackInGoogle(
-  { item, kind }: Change,
-  changedAt: string | undefined,
-  state: State,
-): boolean {
-  const binned = binnedAt(item);
-  return (
-    kind === "purged" &&
-    (deletesIn(state)[item.id] === binned ||
-      Date.parse(changedAt ?? "") > Date.parse(binned))
-  );
+export function wasDeleted(item: Item, state: State): boolean {
+  return deletesIn(state)[item.id] === binnedAt(item);
 }

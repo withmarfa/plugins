@@ -1338,8 +1338,12 @@ describe("a trash, restore and purge", () => {
 
   describe("of an event restored in Google", () => {
     let id: string;
-    const restore = () => {
-      calendar.put(me, { ...calendar.event(me, "e1"), status: "confirmed" });
+    const restore = (changes = {}) => {
+      calendar.put(me, {
+        ...calendar.event(me, "e1"),
+        status: "confirmed",
+        ...changes,
+      });
     };
     beforeEach(async () => {
       for (const one of ["e1", "e2"]) {
@@ -1382,18 +1386,21 @@ describe("a trash, restore and purge", () => {
       },
     );
 
-    it.each([true, false])(
-      "keeps it when its row was purged before a run saw it (the delete's record kept: %s)",
-      async (kept) => {
+    it.each([
+      ["unchanged", true, {}],
+      ["edited, and the delete's record lost", false, { summary: "Dinner" }],
+    ])(
+      "keeps it when its row was purged before a run saw it, %s",
+      async (_, recorded, changes) => {
         const sent = writes().length;
-        if (!kept) {
+        if (!recorded) {
           const { state } = server.connectorState as {
             state: Record<string, unknown>;
           };
           Reflect.deleteProperty(state, "deletes");
           calendar.advance(24 * 86_400);
         }
-        restore();
+        restore(changes);
         server.advance(86_400_000);
         server.purgeById(id);
         await landed();

@@ -513,7 +513,7 @@ describe("a task binned in Marfa and restored in Google", () => {
   });
 
   test.each([
-    ["the delete's record lost", 0, false],
+    ["edited, and the delete's record lost", 0, false],
     ["Marfa's clock ahead of Google's", 30 * later, true],
   ])(
     "stays when its row was purged before a run saw it, %s",
@@ -522,6 +522,7 @@ describe("a task binned in Marfa and restored in Google", () => {
       w.marfa.trash(id);
       await w.settled();
       restore();
+      if (!recorded) w.tasks.edit(task, { notes: "Kept" });
       const { state } = w.marfa.connectorState as {
         state: Record<string, unknown>;
       };

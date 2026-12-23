@@ -117,6 +117,7 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
             "account_name",
             "shared",
           ],
+          incidental: ["apple_notes_updated_at"],
           agreedBase: true,
           conflictedCopy: { create: false, condition: copyCondition },
           tags: true,
