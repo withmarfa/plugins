@@ -4215,7 +4215,8 @@ export class ScriptedServer {
 
   /** `PATCH /items/{id}` with only `edges`: each type named is set to the
    *  targets listed (a still-listed edge is kept), all or nothing. Edges do not
-   *  count toward the version. */
+   *  count toward the version, so `read_edges` guards them
+   *  (`edges/inline-read-stale`). */
   private setEdgesOf(
     row: Row,
     version: number,
@@ -4241,6 +4242,27 @@ export class ScriptedServer {
           refuse(404, "item_not_found");
           return;
         }
+      }
+    }
+    const read = (input["read_edges"] ?? {}) as Record<
+      string,
+      { id: string; version: number }[]
+    >;
+    for (const [type, named] of Object.entries(read)) {
+      if (!Object.hasOwn(edgeSets, type)) {
+        refuse(400, "validation_error", "read_edges", {
+          field: `read_edges.${type}`,
+        });
+        return;
+      }
+      const keys = (listed: readonly { id: string; version: number }[]) =>
+        new Set(listed.map(({ id, version }) => `${id}@${String(version)}`));
+      const held = this.edges.filter(
+        (edge) => edge.from_id === row.id && edge.edge_type === type,
+      );
+      if (!isDeepStrictEqual(keys(named), keys(held))) {
+        refuse(409, "version_conflict");
+        return;
       }
     }
     const edges = [...this.edges];

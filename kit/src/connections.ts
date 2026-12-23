@@ -1072,10 +1072,10 @@ export class Connections {
     return done;
   }
 
-  // Sets the row's edges of the type whole from those read just before the
-  // write, less the removed, with the drawn; each other edge of the type stays,
-  // such as one a person drew meanwhile. The write names the version read and
-  // is made once more where a field changed in between. Marfa refuses it where
+  // Sets the row's edges of the type whole: those read just before the write,
+  // less the removed, with the drawn. The write names the version and the edges
+  // read, so Marfa refuses it where a field or an edge of the type changed
+  // since, and it is made once more from a new read. Marfa refuses it too where
   // the key cannot read a target, such as the owner's own row, so it is not
   // sent then and the answer is `unreadable`.
   private async setWhole(
@@ -1094,9 +1094,11 @@ export class Connections {
           : found.item;
       if (fresh === undefined || fresh.state === "trashed") return false;
       const edges = (await this.edgesOf([item.id])).get(item.id)?.edges ?? [];
+      const read = edges.filter(
+        (edge) => edge.edge_type === type && edge.from_id === item.id,
+      );
       const targets = new Set(
-        edges
-          .filter((edge) => edge.edge_type === type && edge.from_id === item.id)
+        read
           .map((edge) => edge.to_id)
           .filter((target) => !removing.includes(target)),
       );
@@ -1107,7 +1109,7 @@ export class Connections {
         if ((await this.marfa.item(target)) === undefined) return "unreadable";
       }
       try {
-        await this.marfa.setEdges(item.id, fresh.version, edgeType, [
+        await this.marfa.setEdges(item.id, fresh.version, edgeType, read, [
           ...targets,
         ]);
         return true;

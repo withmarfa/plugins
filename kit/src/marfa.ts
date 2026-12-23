@@ -1135,6 +1135,7 @@ export class Marfa {
     id: string,
     version: number,
     edgeType: string,
+    read: readonly Pick<Edge, "id" | "version">[],
     targets: readonly string[],
   ): Promise<void> {
     const { error, response } = await this.client.PATCH("/items/{id}", {
@@ -1143,6 +1144,9 @@ export class Marfa {
         version,
         version_match: "exact",
         edges: { [edgeType]: [...targets] },
+        read_edges: {
+          [edgeType]: read.map(({ id, version }) => ({ id, version })),
+        },
       },
     });
     if (!response.ok) throw refusal(response, error);
