@@ -1011,6 +1011,35 @@ describe("a bookmark whose purge waits while the connector changes it", () => {
     expect(outOfTrash([one])).toEqual([]);
     expect(w.marfa.rows).toEqual([]);
   });
+
+  it("goes though the connector's own edit of it landed late", async () => {
+    const one = w.raindrop.bookmark("One");
+    await ok();
+    const row = bookmarkRow(one._id);
+    w.marfa.edit(row.id, { title: "One, renamed" });
+    w.raindrop.setClock("2026-11-01T00:00:00.000Z");
+    w.raindrop.lose(new RegExp(`^PUT raindrop/${String(one._id)}$`));
+    await run();
+    expect(one.title).toBe("One, renamed");
+    w.marfa.trash(row.id);
+    w.marfa.purgeById(row.id);
+    await ok();
+    expect(outOfTrash([one])).toEqual([]);
+    expect(w.marfa.rows).toEqual([]);
+  });
+
+  it("goes for good once Raindrop takes the delete it refused after the move to Trash", async () => {
+    const one = w.raindrop.bookmark("One");
+    await ok();
+    purge([bookmarkRow(one._id)]);
+    const settings = { raindrop_purge_deletes: true };
+    w.raindrop.refuse(/^DELETE raindrop\//, 503);
+    await ok(settings);
+    expect(w.raindrop.bookmarks.get(one._id)?.collection.$id).toBe(-99);
+    await ok(settings);
+    expect(w.raindrop.bookmarks.has(one._id)).toBe(false);
+    expect(w.marfa.rows).toEqual([]);
+  });
 });
 
 describe("a run started by a change in Marfa", () => {
@@ -1034,6 +1063,33 @@ describe("a run started by a change in Marfa", () => {
     expect(paths.filter((path) => path.startsWith("raindrops/"))).toEqual([]);
     expect(paths).not.toContain("collections");
     expect(w.raindrop.bookmarks.get(one._id)?.title).toBe("One, renamed");
+  });
+
+  it("reads the bookmark whose purge waits too, and keeps one renamed in Raindrop", async () => {
+    w.raindrop.setClock("2026-09-01T00:00:00.000Z");
+    const one = w.raindrop.bookmark("One");
+    const two = w.raindrop.bookmark("Two");
+    await ok();
+    const { id } = bookmarkRow(one._id);
+    w.marfa.trash(id);
+    w.marfa.purgeById(id);
+    const taking = new RegExp(`^PUT raindrop/${String(one._id)}$`);
+    w.raindrop.refuse(taking, 503);
+    const exit = w.begin({}, ["--every", "1h", "--look-every", "5s"]);
+    await w.harness.clock.sleeping(5000);
+    const runs = w.marfa.runs.length;
+    w.raindrop.setClock("2026-11-01T00:00:00.000Z");
+    w.raindrop.edit(one._id, { title: "Renamed" });
+    w.marfa.edit(bookmarkRow(two._id).id, { title: "Two, renamed" });
+    await w.harness.clock.wake(5000);
+    await vi.waitFor(() => {
+      expect(w.marfa.runs.at(runs)?.outcome).toBeDefined();
+    }, 10_000);
+    w.harness.stop();
+    expect(await exit).toBe(0);
+    expect(one.collection.$id).not.toBe(-99);
+    expect(bookmarkRow(one._id).properties["title"]).toBe("Renamed");
+    expect(problems()[`purge-came-back:${id}`]).toBeDefined();
   });
 });
 

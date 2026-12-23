@@ -846,22 +846,35 @@ describe("a trash", () => {
   });
 });
 
-describe("a comment purged with its issue", () => {
-  it("does not bring the issue back, though deleting it moves the issue's time", async () => {
+describe("an issue whose purge waits while its comment is deleted", () => {
+  it.each([
+    ["is closed by it, though its time moved", undefined, "closed"],
+    ["stays open once renamed on GitHub", "Renamed", "open"],
+  ])("%s", async (_, title, state) => {
     github.runBehind(90_000);
     const issue = github.addIssue(repository);
     const comment = ours(issue, "Goes too");
     await ok();
-    marfa.advance(Date.now() - 60_000 - Date.parse(row(issue.node).updated_at));
     const ids = [row(comment.node).id, row(issue.node).id];
     for (const id of ids) marfa.trash(id);
     for (const id of ids) marfa.purgeById(id);
+    github.onAsked = ({ method, path }) => {
+      if (method === "PATCH" && path.includes("/issues/"))
+        github.exhaust("core");
+    };
     await ok();
-    expect([issue.state, comment.deleted]).toEqual(["closed", true]);
+    expect([issue.state, comment.deleted]).toEqual(["open", true]);
+    github.onAsked = undefined;
+    github.refill("core");
     github.runBehind(0);
+    if (title !== undefined) issue.title = title;
     issue.updated_at = github.now();
     await ok();
-    expect(() => row(issue.node)).toThrow("no row");
+    expect(issue.state).toBe(state);
+    expect(marfa.rows.some((one) => ids.includes(one.id))).toBe(false);
+    expect(
+      marfa.rows.some((one) => one.properties["github_id"] === issue.node),
+    ).toBe(state === "open");
   });
 });
 

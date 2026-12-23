@@ -1414,6 +1414,73 @@ describe("a trash, restore and purge", () => {
     );
   });
 
+  describe("of an event the connector did not delete", () => {
+    const lunch = () =>
+      timed("e1", "Lunch", "2026-11-02T12:00:00Z", "2026-11-02T13:00:00Z");
+    let id: string;
+    beforeEach(async () => {
+      calendar.put(me, lunch());
+      await landed();
+      ({ id } = row(`${me}/e1`));
+    });
+
+    it("leaves its row in the bin when it was moved to another calendar in Google", async () => {
+      calendar.getsCancelled = true;
+      calendar.cancel(me, "e1");
+      calendar.put(team, lunch());
+      server.trash(id);
+      await landed();
+      calendar.put(team, { ...calendar.event(team, "e1"), summary: "Dinner" });
+      await landed();
+      expect(server.byId(id).state).toBe("trashed");
+      expect(calendar.event(team, "e1")?.["status"]).toBe("confirmed");
+    });
+
+    it("leaves its row in the bin when its calendar was missing and is listed again", async () => {
+      const [mine, ...rest] = calendar.calendars;
+      calendar.calendars = rest;
+      server.trash(id);
+      await landed();
+      calendar.calendars = [mine ?? {}, ...rest];
+      calendar.put(me, { ...calendar.event(me, "e1"), summary: "Dinner" });
+      await landed();
+      expect(server.byId(id).state).toBe("trashed");
+    });
+
+    it("leaves its row in the bin when Google still lists it as it was before the delete", async () => {
+      const before = calendar.event(me, "e1") ?? {};
+      server.trash(id);
+      await landed();
+      const deleted = calendar.event(me, "e1") ?? {};
+      calendar.put(me, before);
+      Object.assign(calendar.event(me, "e1") ?? {}, before);
+      await landed();
+      expect(server.byId(id).state).toBe("trashed");
+      calendar.put(me, deleted);
+      await landed();
+      expect(server.byId(id).state).toBe("trashed");
+    });
+
+    it("deletes it when Google holds it unchanged, though its row was edited before the purge", async () => {
+      server.edit(id, { title: "Dinner" });
+      server.trash(id);
+      server.purgeById(id);
+      await landed();
+      expect(calendar.event(me, "e1")?.["status"]).toBe("cancelled");
+    });
+
+    it("deletes it when its row is purged while the connector's own edit lands", async () => {
+      server.edit(id, { title: "Dinner" });
+      calendar.loseAnswer(({ method }) => method === "PATCH");
+      await once();
+      expect(calendar.event(me, "e1")?.["summary"]).toBe("Dinner");
+      server.trash(id);
+      server.purgeById(id);
+      await landed();
+      expect(calendar.event(me, "e1")?.["status"]).toBe("cancelled");
+    });
+  });
+
   it("brings an event back without sending its call", async () => {
     const call = {
       hangoutLink: "https://meet.example.test/aaa-bbbb-ccc",

@@ -577,3 +577,17 @@ test("a task edited in Google after its purge comes back", async () => {
   expect(task.deleted).toBe(false);
   expect(w.row(task).properties["title"]).toBe("Edited");
 });
+
+test("a task whose own edit lands late goes with its purge", async () => {
+  const task = w.tasks.add("Task");
+  await w.once();
+  const { id } = w.row(task);
+  w.marfa.edit(id, { title: "Edited" });
+  w.marfa.advance(later);
+  w.marfa.trash(id);
+  w.marfa.purgeById(id);
+  w.harness.clock.advance(2 * later);
+  w.tasks.edit(task, { title: "Edited" });
+  await w.settled();
+  expect(task.deleted).toBe(true);
+});

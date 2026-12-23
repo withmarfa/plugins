@@ -902,7 +902,12 @@ export interface Kind<K extends string = string> {
    * declares (a published plugin never narrows) stays while declared and unwritten.
    */
   readonly retired?: readonly string[];
-  /** A binned row returns when the vendor changes it after its trash reached the vendor; carrying that trash must answer the vendor's entry, or the vendor's own close reads as a change. */
+  /**
+   * A binned row returns when the vendor changes it after taking its trash. Only
+   * a trash answered with an entry was taken, so answer nothing where the vendor
+   * had nothing left to delete. Without the vendor's `changed_at` in the answer,
+   * its own close reads as a change.
+   */
   readonly revive?: boolean;
   /**
    * Hands each change `onChange` is called with its agreed base in
