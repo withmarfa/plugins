@@ -10,6 +10,7 @@ import {
   hostMintedKey,
   installedAsKindOf,
   item,
+  mapKind,
   purge,
   registration,
   restore,
@@ -147,20 +148,21 @@ export async function proveReadwiseBooks(
         }));
     const asked = () =>
       vendor.requests.splice(0).filter((line) => line.includes(` ${root}`));
-    /** Makes every book and list noted as missing missing for that much longer. */
+    /** Makes every book and list noted as missing missing for that much longer, and the last read of the library that much older. */
     const age = async (ms: number): Promise<void> => {
       const { id, state } = await saved();
+      const earlier = (at: string) =>
+        new Date(Date.parse(at) - ms).toISOString();
       const aged = JSON.parse(JSON.stringify(state), (name, value: unknown) =>
         name === "missing"
           ? Object.fromEntries(
               Object.entries(value as Record<string, string>).map(
-                ([link, at]) => [
-                  link,
-                  new Date(Date.parse(at) - ms).toISOString(),
-                ],
+                ([link, at]) => [link, earlier(at)],
               ),
             )
-          : value,
+          : name === "readAt"
+            ? earlier(value as string)
+            : value,
       ) as Record<string, unknown>;
       assert.notDeepEqual(aged, state);
       const params = { path: { id } };
@@ -761,6 +763,27 @@ export async function proveReadwiseBooks(
         assert.equal(sessions, 2_500);
         await clean();
         return `${String(part)} books when it was killed, then ${String(active.length)} once each with ${String(sessions)} sessions, in ${String(runs)} runs where Marfa takes 4,000 requests at a time`;
+      },
+    );
+    await check(
+      "readwise books: a book whose kind the owner maps onto core.media.book, which has no shelf, goes back to its shelf when it is restored from the bin",
+      async () => {
+        await mapKind(url, "readwise", "book", "core.media.book", ["title"]);
+        const book = books.book({ title: "Mapped Book", status: "finished" });
+        await age(hourMs);
+        await once();
+        const row = [...(await rowsOf(marfa, "core.media.book")).values()].find(
+          ({ properties }) => properties["title"] === "Mapped Book",
+        );
+        assert.ok(row, "no mapped book");
+        assert.equal(row.properties["shelf"], undefined);
+        await trash(marfa, row.id);
+        await once();
+        assert.equal(book.status, "deleted");
+        await restore(marfa, row.id);
+        await once();
+        assert.equal(book.status, "finished");
+        return "on the deleted shelf while in the bin, then finished again";
       },
     );
   } finally {

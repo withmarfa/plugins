@@ -579,10 +579,7 @@ describe("a trash", () => {
     });
     marfa.restore(held.id);
     await settled();
-    expect(issue).toMatchObject({
-      state: "closed",
-      state_reason: "not_planned",
-    });
+    expect(issue).toMatchObject({ state: "open", state_reason: "reopened" });
   });
 
   it("applies a close reason on restore when that status is still to send", async () => {
@@ -602,6 +599,233 @@ describe("a trash", () => {
       state: "closed",
       state_reason: "duplicate",
     });
+  });
+
+  function mapped(
+    kind: "issue" | "comment",
+    entry: Record<string, unknown>,
+  ): void {
+    const target_type = `github.${kind}`;
+    marfa.kindTypes = { ...marfa.kindTypes, [kind]: target_type };
+    marfa.mapping.version = 1;
+    marfa.mapping.kinds[kind] = {
+      enabled: true,
+      target_type,
+      tier: "feed",
+      ...entry,
+    };
+    marfa.saveMapping();
+  }
+
+  const withoutStatus = {
+    fields: { title: { from: "title" }, github_id: { from: "github_id" } },
+  };
+
+  async function throughTheBin(id: string): Promise<string> {
+    marfa.trash(id);
+    await ok();
+    marfa.restore(id);
+    return ok();
+  }
+
+  it.each([
+    ["the mapping leaves its status out", withoutStatus],
+    [
+      "a status override lands open elsewhere",
+      { status_overrides: { open: "in_progress" } },
+    ],
+  ])("reopens an issue restored from the bin when %s", async (_, entry) => {
+    mapped("issue", entry);
+    const issue = github.addIssue(repository, { title: "Two" });
+    const done = github.addIssue(repository, {
+      title: "Done",
+      state: "closed",
+      state_reason: "not_planned",
+      closed_at: github.ago(1),
+    });
+    await ok();
+    const { id } = row(issue.node);
+    const closed = row(done.node).id;
+    marfa.trash(closed);
+    await throughTheBin(id);
+    marfa.restore(closed);
+    await ok();
+    expect(issue.state).toBe("open");
+    expect(done).toMatchObject({
+      state: "closed",
+      state_reason: "not_planned",
+    });
+    expect(row(issue.node).properties["status"]).toBe(
+      "fields" in entry ? undefined : "in_progress",
+    );
+  });
+
+  it("takes the closing word of an issue GitHub's activity brings back, where a status override lands open elsewhere", async () => {
+    mapped("issue", { status_overrides: { open: "in_progress" } });
+    const issue = github.addIssue(repository, { title: "Maybe" });
+    await ok();
+    marfa.trash(row(issue.node).id);
+    await ok();
+    github.addComment(issue, "Actually, still wanted");
+    await ok();
+    expect(row(issue.node).state).toBe("active");
+    expect(row(issue.node).properties["status"]).toBe("canceled");
+    await ok();
+    expect(issue.state).toBe("closed");
+    expect(row(issue.node).properties["status"]).toBe("canceled");
+  });
+
+  it.each([
+    ["in the bin, before a run", false, true],
+    ["in the bin, with no run before the restore", false, false],
+    ["just before the trash", true, true],
+    ["just before the trash, with no run before the restore", true, false],
+  ])(
+    "leaves an issue closed that the person canceled %s",
+    async (_, before, between) => {
+      const issue = github.addIssue(repository, { title: "Two" });
+      await ok();
+      const { id } = row(issue.node);
+      if (before) marfa.edit(id, { status: "canceled" });
+      marfa.trash(id);
+      if (!before) {
+        await ok();
+        marfa.edit(id, { status: "canceled" });
+      }
+      if (between) await ok();
+      marfa.restore(id);
+      await settled();
+      expect(issue).toMatchObject({
+        state: "closed",
+        state_reason: "not_planned",
+      });
+      expect(row(issue.node).properties["status"]).toBe("canceled");
+    },
+  );
+
+  it.each([
+    ["reopened and closed it again", "not_planned"],
+    ["closed it for another reason", "completed"],
+  ])(
+    "leaves an issue as somebody on GitHub made it, who %s while it was in the bin",
+    async (_, state_reason) => {
+      mapped("issue", withoutStatus);
+      const issue = github.addIssue(repository, { title: "Two" });
+      await ok();
+      const { id } = row(issue.node);
+      marfa.trash(id);
+      await ok();
+      Object.assign(issue, { closed_at: github.ago(-1), state_reason });
+      marfa.restore(id);
+      await ok();
+      expect(issue).toMatchObject({ state: "closed", state_reason });
+    },
+  );
+
+  describe.each([
+    ["with no mapping", undefined],
+    [
+      "where a status override lands open elsewhere",
+      { status_overrides: { open: "in_progress" } },
+    ],
+  ])("a close on GitHub that no run read, %s", (_, entry) => {
+    it.each([
+      ["completed", "before the trash", "completed"],
+      ["not_planned", "before the trash", "canceled"],
+      ["not_planned", "in the bin", "canceled"],
+    ])(
+      "as %s, %s, is on the row after the restore",
+      async (state_reason, when, status) => {
+        if (entry !== undefined) mapped("issue", entry);
+        const issue = github.addIssue(repository, { title: "Two" });
+        await ok();
+        const { id } = row(issue.node);
+        const close = () =>
+          Object.assign(issue, {
+            state: "closed",
+            state_reason,
+            closed_at: github.ago(-1),
+            updated_at: github.now(),
+          });
+        if (when === "before the trash") close();
+        marfa.trash(id);
+        await ok();
+        if (when === "in the bin") close();
+        marfa.restore(id);
+        await ok();
+        await settled();
+        expect(issue).toMatchObject({ state: "closed", state_reason });
+        expect(row(issue.node).properties["status"]).toBe(status);
+      },
+    );
+  });
+
+  it("reopens an issue the bin closed in a run that stopped before it settled the trash", async () => {
+    mapped("issue", withoutStatus);
+    const issue = github.addIssue(repository, { title: "Two" });
+    await ok();
+    const { id } = row(issue.node);
+    marfa.trash(id);
+    await ok();
+    expect(issue.state).toBe("closed");
+    // As a run that stopped before it settled the trash leaves it.
+    const held = marfa.agreements.get(id);
+    marfa.agreements.set(id, {
+      updated_at: marfa.byId(id).updated_at,
+      waiting: true,
+      record: {
+        ...held?.record,
+        state: "active",
+        waiting: { "@state": marfa.byId(id).updated_at },
+      },
+    });
+    await ok();
+    expect(marfa.agreements.get(id)?.record["state"]).toBe("trashed");
+    marfa.restore(id);
+    await ok();
+    expect(issue.state).toBe("open");
+  });
+
+  it("says that an issue stays closed where nobody kept whether it was open", async () => {
+    mapped("issue", withoutStatus);
+    const issue = github.addIssue(repository, { title: "Two" });
+    await ok();
+    const { id } = row(issue.node);
+    marfa.trash(id);
+    await ok();
+    Reflect.deleteProperty(
+      marfa.agreements.get(id)?.record ?? {},
+      "beforeTrash",
+    );
+    marfa.restore(id);
+    expect(await ok()).toContain("isn't known, so the restore leaves it");
+    expect(issue.state).toBe("closed");
+  });
+
+  it("makes a comment again with the text its mapping leaves out", async () => {
+    await ok();
+    // The stub answers a type without its parent's fields, unlike Marfa.
+    const type = marfa.types.get("github.comment");
+    marfa.types.set("github.comment", {
+      ...(type ?? { id: "github.comment" }),
+      fields: {
+        ...(type?.["fields"] as Record<string, unknown> | undefined),
+        body: { type: "string" },
+        from: { type: "string" },
+      },
+    });
+    mapped("comment", { fields: { github_id: { from: "github_id" } } });
+    const issue = github.addIssue(repository);
+    const comment = ours(issue, "Keep this");
+    await ok();
+    expect(row(comment.node).properties["body"]).toBeUndefined();
+    await throughTheBin(row(comment.node).id);
+    expect(comment.deleted).toBe(true);
+    expect(
+      github.comments
+        .filter((one) => !one.deleted)
+        .map((one) => unmarked(one.body)),
+    ).toEqual(["Keep this"]);
   });
 
   it("of a comment the App wrote deletes it on GitHub, and a restore makes it again in its issue's thread", async () => {

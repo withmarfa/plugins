@@ -1359,6 +1359,11 @@ export class Rows {
         kind.adopt instanceof Set &&
         kind.adopt.has(field),
       finer: field !== undefined && merged.finerKept.includes(field),
+      fromTrash:
+        field !== undefined &&
+        agreement?.state === "trashed" &&
+        agreement.waiting?.[stateKey] !== undefined &&
+        agreement.vendor[field] === merged.agreement.vendor[field],
     });
     for (const [key, message] of settled.faults)
       this.hooks.condition(key, message);
