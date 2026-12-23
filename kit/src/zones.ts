@@ -90,3 +90,26 @@ export function instantOf(
     .sort((a, b) => a - b);
   return candidates[0] ?? wall - offsetAt(wall - day, timeZone);
 }
+
+/** A date the connector can't send to the vendor. */
+export class UnsendableDate extends Error {
+  override name = "UnsendableDate";
+}
+
+/**
+ * Returns the calendar day of a task's `due_at`: a plain date, or an instant's
+ * day in `timezone` or UTC. Where the owner's mapping leaves `timezone` out, pass
+ * the zone the connector writes instants from. Throws `UnsendableDate` if the
+ * instant can't be parsed or the zone is unknown.
+ */
+export function dayOf(dueAt: string, timezone?: string | null): string {
+  if (calendarDate.test(dueAt)) return dueAt;
+  const at = Date.parse(dueAt);
+  if (Number.isNaN(at)) throw new UnsendableDate(`${dueAt} is not a date`);
+  const zone =
+    timezone === null || timezone === undefined || timezone === ""
+      ? "UTC"
+      : timezone;
+  if (!isZone(zone)) throw new UnsendableDate(`${zone} is not a time zone`);
+  return wallOf(at, zone).date;
+}

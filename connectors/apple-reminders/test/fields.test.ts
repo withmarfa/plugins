@@ -79,11 +79,17 @@ describe("each field both ways", () => {
   it("writes an all-day date as a calendar day, and a precision of day as all-day whatever the value's shape", async () => {
     const one = w.bridge.reminder("Day", w.inbox);
     const two = w.bridge.reminder("Shape", w.inbox);
+    const three = w.bridge.reminder("Zoned", w.inbox);
     await ok(w);
     w.marfa.edit(reminderRow(w, one.id).id, { due_at: "2031-07-04" });
     w.marfa.edit(reminderRow(w, two.id).id, {
       due_at: "2031-07-04T23:30:00.000Z",
       precision: "day",
+    });
+    w.marfa.edit(reminderRow(w, three.id).id, {
+      due_at: "2031-07-04T15:00:00.000Z",
+      precision: "day",
+      timezone: "Asia/Tokyo",
     });
     await ok(w);
     expect(w.bridge.reminders.get(one.id)?.due).toEqual({
@@ -91,8 +97,13 @@ describe("each field both ways", () => {
       time: null,
       timeZone: null,
     });
-    // The day that instant falls on in the Mac's zone, London, an hour ahead in July.
+    // The day in UTC, though the Mac is in London, an hour ahead in July.
     expect(w.bridge.reminders.get(two.id)?.due).toEqual({
+      date: "2031-07-04",
+      time: null,
+      timeZone: null,
+    });
+    expect(w.bridge.reminders.get(three.id)?.due).toEqual({
       date: "2031-07-05",
       time: null,
       timeZone: null,
@@ -165,6 +176,67 @@ describe("each field both ways", () => {
       date: "2031-01-10",
       time: "16:00",
       timeZone: "Asia/Tokyo",
+    });
+  });
+
+  it("sends a time set where the mapping carries the date alone", async () => {
+    w.marfa.mapping = {
+      version: 1,
+      kinds: {
+        reminder: {
+          enabled: true,
+          target_type: "core.task",
+          tier: "feed",
+          fields: { title: { from: "title" }, due_at: { from: "due_at" } },
+        },
+      },
+      rewrites: [],
+    };
+    const due = { date: "2031-01-10", time: null, timeZone: null };
+    const one = w.bridge.reminder("Plan", w.inbox, { due });
+    await ok(w);
+    const { id } = reminderRow(w, one.id);
+    w.marfa.edit(id, { due_at: "2031-01-10T15:00:00.000Z" });
+    await ok(w);
+    await ok(w);
+    expect(w.bridge.reminders.get(one.id)?.due).toMatchObject({
+      date: "2031-01-10",
+      time: "15:00",
+    });
+    expect(w.marfa.byId(id).properties["due_at"]).toBe(
+      "2031-01-10T15:00:00.000Z",
+    );
+  });
+
+  it("keeps the Mac's day of a time set to a whole day where the mapping leaves the timezone out", async () => {
+    w.bridge.timeZone = "America/New_York";
+    w.marfa.mapping = {
+      version: 1,
+      kinds: {
+        reminder: {
+          enabled: true,
+          target_type: "core.task",
+          tier: "feed",
+          fields: {
+            title: { from: "title" },
+            due_at: { from: "due_at" },
+            precision: { from: "precision" },
+          },
+        },
+      },
+      rewrites: [],
+    };
+    const due = { date: "2031-01-10", time: "20:30", timeZone: null };
+    const one = w.bridge.reminder("Plan", w.inbox, { due });
+    await ok(w);
+    const { id, properties } = reminderRow(w, one.id);
+    expect(properties["due_at"]).toBe("2031-01-11T01:30:00.000Z");
+    w.marfa.edit(id, { precision: "day" });
+    await ok(w);
+    expect(w.bridge.reminders.get(one.id)?.due).toEqual({
+      date: "2031-01-10",
+      time: null,
+      timeZone: null,
     });
   });
 
@@ -299,6 +371,39 @@ describe("statuses and priorities Reminders can't hold", () => {
     expect(reminderRow(w, a.id).properties["status"]).toBe("in_progress");
     expect(reminderRow(w, b.id).properties["status"]).toBe("canceled");
     expect(reminderRow(w, c.id).properties["priority"]).toBe("urgent");
+  });
+
+  it("takes a completion in Reminders that follows a refused cancel", async () => {
+    const one = w.bridge.reminder("Dropped", w.inbox);
+    await ok(w);
+    const { id } = reminderRow(w, one.id);
+    w.marfa.edit(id, {
+      status: "canceled",
+      due_at: "2031-07-04T10:00:00.000Z",
+      timezone: "Mars/Olympus",
+    });
+    await w.once();
+    expect(problem(w, "change-refused:")).toContain("not a time zone");
+    w.bridge.edit(one.id, { completed: true });
+    await w.once();
+    expect(w.marfa.byId(id).properties["status"]).toBe("completed");
+  });
+
+  it("reopens a reminder when its ticket is set to not_started, from the backlog too", async () => {
+    w.marfa.mapOntoTickets("reminder");
+    const a = w.bridge.reminder("Doing", w.inbox);
+    await ok(w);
+    w.marfa.edit(reminderRow(w, a.id).id, { status: "completed" });
+    await ok(w);
+    w.marfa.edit(reminderRow(w, a.id).id, { status: "backlog" });
+    await ok(w);
+    await ok(w);
+    expect(reminderRow(w, a.id).properties["status"]).toBe("backlog");
+    expect(w.bridge.reminders.get(a.id)?.completed).toBe(true);
+    w.marfa.edit(reminderRow(w, a.id).id, { status: "not_started" });
+    await ok(w);
+    expect(reminderRow(w, a.id).properties["status"]).toBe("not_started");
+    expect(w.bridge.reminders.get(a.id)?.completed).toBe(false);
   });
 
   it("keeps in_progress, canceled and urgent after the connector's state is cleared", async () => {

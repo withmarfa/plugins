@@ -8,8 +8,8 @@ import {
 } from "@withmarfa/connector";
 import { GoogleError, toChangeError } from "@withmarfa/google";
 import type { Contact } from "./api.js";
-import { groupType, type Settings } from "./config.js";
-import { editContact, madeMain } from "./contact.js";
+import { groupType, personType, type Settings } from "./config.js";
+import { editContact, madeMain, withHeldWork } from "./contact.js";
 import { answerOf } from "./entry.js";
 import { place, removeGroup, renameGroup } from "./groups.js";
 import type { Json } from "./json.js";
@@ -97,14 +97,19 @@ async function changePerson(
   if (changed.size === 0 && connections === undefined && favorite === undefined)
     return undefined;
   const contact = await session.toChange(item, link);
-  const fields = editContact(
+  const row = withHeldWork(
     contact.google,
     item.properties,
+    context.written(personType),
+  );
+  const fields = editContact(
+    contact.google,
+    row,
     changed,
     agreed,
     session.unansweredMain(item.id),
   );
-  const main = madeMain(item.properties, fields);
+  const main = madeMain(row, fields);
   if (main !== undefined) session.sendsMain(item.id, main);
   const edited =
     Object.keys(fields).length === 0

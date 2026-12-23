@@ -4,7 +4,7 @@ import type { Task, TaskList } from "./api.js";
 import { listType, taskType, type Settings } from "./config.js";
 import { progressOf, since, type Progress } from "./memory.js";
 import { named, record, textOf, type Session } from "./session.js";
-import { connectionsOf, finerFields, listEntry, taskEntry } from "./tasks.js";
+import { connectionsOf, listEntry, taskEntry } from "./tasks.js";
 
 type Context = RunContext<Settings>;
 
@@ -328,10 +328,6 @@ class Reader {
       const connections = connectionsOf(list, placed ? parent : undefined);
       return {
         ...entry,
-        properties: {
-          ...entry.properties,
-          ...(row !== undefined && finerStatus(row, entry)),
-        },
         connections,
         // Google doesn't say when a task was made, so its last change stands in
         // where Marfa meets it.
@@ -397,15 +393,4 @@ class Reader {
     await context.upsert(taskType, await this.entries(found));
     if (dead.length > 0) await context.archive(taskType, dead);
   }
-}
-
-// Where Google's answer to a write was lost, only the row still says whether it
-// was `in_progress` or `canceled`. A row mapped to another type holds the
-// owner's own word beside it, which the kit keeps as long as Google's is stated.
-function finerStatus(row: Item, entry: Entry): { status?: unknown } {
-  const { status, "@status": word = status } = row.properties;
-  return word === status &&
-    finerFields(row.properties, entry.properties).includes("status")
-    ? { status }
-    : {};
 }

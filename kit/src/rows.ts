@@ -21,7 +21,10 @@ import {
 import { namedField, stampStatus, type FieldMap } from "./mapping.js";
 import {
   literalOf,
+  lastVendorWord,
   settleInbound,
+  statusAsRead,
+  statusAsSeen,
   statusLiteralKey,
   statusTypeKey,
   statusVendorKey,
@@ -141,6 +144,7 @@ export class Declined extends Error {
 export interface Spec {
   readonly policy?: import("./define.js").Kind["policy"];
   readonly finer?: import("./define.js").Kind["finer"];
+  readonly readBack?: import("./define.js").Kind["readBack"];
   readonly merges?: import("./define.js").Kind["merges"];
   readonly unreadable?: import("./define.js").Kind["unreadable"];
   // Runtime admission for an identity whose durable write cannot yet recover.
@@ -153,7 +157,7 @@ export interface Spec {
   readonly observed?: ReadonlySet<string>;
   readonly firstAgreement?: "preserve" | "hold";
   readonly adopt?: Adopt;
-  // The fields `finer` names for this row and entry.
+  // The fields `finer` and `readBack` name for this row and entry.
   readonly finerNow?: ReadonlySet<string>;
   readonly type: string;
   readonly source: string;
@@ -301,17 +305,37 @@ function adoptOf(kind: Spec, adopt: true | readonly string[]): Adopt {
 
 function finerOf(
   kind: Spec,
-  item: Item | undefined,
+  item: Pick<Item, "properties"> | undefined,
   entry: Entry | undefined,
 ): ReadonlySet<string> | undefined {
-  if (kind.finer === undefined || item === undefined || entry === undefined)
-    return undefined;
-  const names = kind.finer(item.properties, entry.properties);
+  if (item === undefined || entry === undefined) return undefined;
+  const status = readBackIn(kind, item, entry);
+  const names = [
+    ...(kind.finer?.(item.properties, entry.properties) ?? []),
+    ...(status === undefined ? [] : [status]),
+  ];
   for (const name of names)
     if (!kind.fields.includes(name) && !kind.omitted.has(name))
       throw new Error(`undeclared finer field ${name}`);
   const fields = names.filter((name) => name !== kind.link);
   return fields.length === 0 ? undefined : new Set(fields);
+}
+
+// The status field, where the entry says what the vendor reads back for the
+// row's own word.
+function readBackIn(
+  kind: Spec,
+  item: Pick<Item, "properties">,
+  entry: Entry,
+): string | undefined {
+  const field = kind.fieldMap?.statusField() ?? kind.statusField;
+  if (field === undefined || kind.readBack === undefined) return undefined;
+  const word = held(item.properties, field);
+  return typeof word === "string" &&
+    Object.hasOwn(kind.readBack, word) &&
+    kind.readBack[word] === held(entry.properties, field)
+    ? field
+    : undefined;
 }
 
 export function unreadableIn(
@@ -1180,7 +1204,7 @@ export class Rows {
         entry.changed_at,
         agreement.waiting?.[stateKey] ?? row.updated_at,
       ) &&
-      !unchangedAtVendor(agreement, this.activity(), entry.properties)
+      !this.unchangedSince(agreement, entry)
     ) {
       // Where a trash deletes at the vendor, a change there after the restore
       // means it has the row again; where it only closes, the restore reopens.
@@ -1288,6 +1312,7 @@ export class Rows {
           writesStatus ||
             this.kind.policy !== undefined ||
             this.kind.finer !== undefined ||
+            this.kind.readBack !== undefined ||
             this.kind.fieldMap?.statusField() !== undefined,
           mark,
         );
@@ -1363,21 +1388,37 @@ export class Rows {
         (agreement.delivered !== undefined &&
           agreement.delivered === found.trashed_at)) &&
       agreement.waiting?.[stateKey] === undefined &&
-      !unchangedAtVendor(agreement, this.activity(), entry.properties)
+      !this.unchangedSince(agreement, entry)
     );
   }
 
-  private activity(): string[] {
-    return this.kind.fields.filter((field) => !this.kind.derived.has(field));
+  private unchangedSince(agreement: Agreement, entry: Entry): boolean {
+    return unchangedAtVendor(
+      this.asRead(agreement),
+      this.kind.fields.filter((field) => !this.kind.derived.has(field)),
+      entry.properties,
+    );
+  }
+
+  private asRead(agreement: Agreement): Agreement {
+    return statusAsRead(
+      this.kind.readBack,
+      this.kind.fieldMap?.statusField() ?? this.kind.statusField,
+      agreement,
+    );
   }
 
   private merged(
     entry: Entry,
     row: Item,
-    agreement: Agreement | undefined,
+    agreed: Agreement | undefined,
     fields?: readonly string[],
   ): Merged {
     const kind = forRow(this.kind, row, entry);
+    const agreement =
+      agreed === undefined
+        ? undefined
+        : statusAsSeen(this.kind.fieldMap, this.asRead(agreed), row.properties);
     const merged = merge({
       fields: (fields ?? kind.fields).filter((field) =>
         kind.fields.includes(field),
@@ -1390,6 +1431,7 @@ export class Rows {
       firstHold: kind.firstAgreement === "hold",
       adopt: kind.adopt,
       finer: kind.finerNow,
+      readBack: readBackIn(kind, row, entry),
       merges: kind.merges,
       agreement,
       row: {
@@ -1436,6 +1478,7 @@ export class Rows {
       };
     }
     const field = map.statusField();
+    const last = agreement?.paired && lastVendorWord(agreement.paired);
     const settled = settleInbound({
       map,
       entry,
@@ -1453,6 +1496,14 @@ export class Rows {
         kind.adopt instanceof Set &&
         kind.adopt.has(field),
       finer: field !== undefined && merged.finerKept.includes(field),
+      coarser:
+        field !== undefined &&
+        last !== undefined &&
+        finerOf(
+          this.kind,
+          { properties: { ...rowProperties, [field]: last } },
+          entry,
+        )?.has(field) === true,
       fromTrash:
         field !== undefined &&
         agreement?.state === "trashed" &&
@@ -2793,8 +2844,10 @@ export class Rows {
           if (
             paired !== undefined &&
             (original === null || typeof original === "string")
-          )
+          ) {
             paired = { ...paired, vendor: original };
+            Reflect.deleteProperty(paired, "sent");
+          }
         } else {
           const settled = this.merged(shaped.entry, row, previous, [status]);
           paired = settled.agreement.paired;
