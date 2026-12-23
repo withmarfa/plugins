@@ -54,6 +54,7 @@ export {
 } from "./define.js";
 export {
   isBackSince,
+  isDeleteIntent,
   journaledDelete,
   sendDelete,
   settleDelete,

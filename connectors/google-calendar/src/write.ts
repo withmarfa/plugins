@@ -3,6 +3,7 @@ import { NotConvertible } from "@withmarfa/connector/markdown";
 import {
   Declined,
   isBackSince,
+  isDeleteIntent,
   journaledDelete,
   LinkTaken,
   Refused,
@@ -249,8 +250,7 @@ async function carried(
   const gone = kind === "trashed" || kind === "purged";
   const held = context.outbound.get(item.id);
   if (held !== undefined) {
-    const sent = held.change.kind;
-    if (sent === "trashed" || sent === "purged") {
+    if (isDeleteIntent(held)) {
       const deleting = deletingOf(held.request);
       if (deleting === undefined) throw unknownWrite(item);
       return remove(change, deleting, context, writing);

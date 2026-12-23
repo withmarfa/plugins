@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import type { Entry, Item, RunContext } from "@withmarfa/connector";
+import {
+  isDeleteIntent,
+  type Entry,
+  type Item,
+  type RunContext,
+} from "@withmarfa/connector";
 import { isLabel, isShown, starred, type Contact, type Group } from "./api.js";
 import {
   groupType,
@@ -33,6 +38,7 @@ function unanswered(context: Context): boolean {
     .find(
       (one) =>
         !one.acknowledged &&
+        !isDeleteIntent(one) &&
         (one.requestNotApplied !== true || stepOf(one).op === "fill"),
     );
   if (first === undefined) return false;

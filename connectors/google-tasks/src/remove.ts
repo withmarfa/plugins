@@ -1,6 +1,7 @@
 import {
   Declined,
   isBackSince,
+  isDeleteIntent,
   journaledDelete,
   overHold,
   sendDelete,
@@ -270,7 +271,7 @@ export async function holdDeletes(
   const binned = new Map<string, Item>();
   for (const { item, kind, purgedWith = [] } of changes) {
     const held = context.outbound.get(item.id);
-    if (held !== undefined && journaledDelete(held) === undefined) continue;
+    if (held !== undefined && !isDeleteIntent(held)) continue;
     if (item.type === listType) {
       const link = textOf(item, "list_id");
       if (link === undefined) continue;

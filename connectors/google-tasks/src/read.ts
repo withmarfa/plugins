@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-  journaledDelete,
+  isDeleteIntent,
   type Entry,
   type Item,
   type RunContext,
@@ -54,7 +54,7 @@ function unanswered(context: Context): boolean {
       (one) =>
         !one.acknowledged &&
         one.requestNotApplied !== true &&
-        journaledDelete(one) === undefined,
+        !isDeleteIntent(one),
     );
   const first = waiting[0];
   if (first === undefined) return false;
@@ -196,7 +196,7 @@ class Reader {
       context
         .pendingOutbound()
         .flatMap((one) =>
-          one.acknowledged || journaledDelete(one) === undefined
+          one.acknowledged || !isDeleteIntent(one)
             ? []
             : (textOf(one.change.item, "task_id") ?? []),
         ),

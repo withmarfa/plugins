@@ -30,6 +30,13 @@ export function journaledDelete(
     : undefined;
 }
 
+/** Whether an intent is that of a trash or purge, and not of a create or remake that one overtook. */
+export function isDeleteIntent({
+  change: { kind },
+}: Pick<OutboundIntent, "change">): boolean {
+  return kind === "trashed" || kind === "purged";
+}
+
 /**
  * Whether the vendor holds the item live at another version than right before a delete that got no answer.
  *
