@@ -106,6 +106,10 @@ describe("--setup", () => {
     });
     const lines = harness.lines.join("\n");
     expect(lines).toContain(`open ${local.url} in a browser`);
+    const { port } = new URL(local.url);
+    expect(lines).toContain(
+      `if the browser is on another computer, first run \`ssh -N -L ${port}:127.0.0.1:${port} <this machine>\` there, then open the same address`,
+    );
     expect(lines).toContain("code abc became [redacted]");
     expect(lines).toContain(
       "setup made test_app_key: run the commands it printed on standard output",

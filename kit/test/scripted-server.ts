@@ -812,7 +812,9 @@ export class ScriptedServer {
   processEnv(
     values: Readonly<Record<string, unknown>>,
   ): Record<string, string | undefined> {
-    const env: Record<string, string | undefined> = {};
+    const env: Record<string, string | undefined> = {
+      MARFA_CONNECTOR_STAND_INS: "1",
+    };
     const settings: Record<string, unknown> = {};
     for (const [name, value] of Object.entries(values)) {
       if (/^[a-z]/.test(name)) {

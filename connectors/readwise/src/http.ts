@@ -7,12 +7,13 @@ import {
 } from "@withmarfa/connector/fetch";
 import type { Pacer } from "@withmarfa/connector/pacer";
 import { pacerFor, type Budget } from "./pacing.js";
+import { apiOrigin } from "./settings.js";
 
 export function endpoint(
-  value = "https://readwise.io/api/v2/",
+  value = `${apiOrigin}/api/v2/`,
   setting = "readwise_api_url",
 ): string {
-  const { url } = providerAddress(value, setting);
+  const { url } = providerAddress(value, setting, apiOrigin);
   if (!url.pathname.endsWith("/")) url.pathname += "/";
   return url.href;
 }
@@ -21,7 +22,7 @@ export type Reach = ProviderAddress["reach"];
 
 /** The `guardedFetch` options that reach an address `endpoint` read. */
 export function reachOf(base: string): Reach {
-  return providerAddress(base, "readwise_api_url").reach;
+  return providerAddress(base, "readwise_api_url", apiOrigin).reach;
 }
 /** The API as messages name it, and the scope a rate limit or a refused token waits on. */
 export type Api = "Reader" | "Readwise" | "Readwise Books";
