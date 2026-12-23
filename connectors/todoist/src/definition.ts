@@ -13,7 +13,7 @@ import {
   remake,
   outboundSettings,
 } from "./outbound.js";
-import { followProjects, knowing, placedIn } from "./projects.js";
+import { followProjects, placedIn } from "./projects.js";
 import {
   accountOf,
   asksPerRun,
@@ -23,6 +23,7 @@ import {
   finerFields,
   firstSync,
   getTask,
+  inUse,
   langOf,
   namedZoneOf,
   projects,
@@ -75,6 +76,8 @@ export function connector() {
     ],
     settings: outboundSettings,
     carries: (env) => (readOnly(env) ? [] : [taskType]),
+    // One request answers what changed since the sync token.
+    readsOnCarry: true,
     checkEnv(env) {
       endpoint(env.todoist_api_url);
     },
@@ -83,54 +86,63 @@ export function connector() {
       signal,
       state,
       log,
-      hints,
       upsert,
       archive,
       held,
       written,
       pendingOutbound,
+      scheduled,
+      unsent,
+      unread,
     }) {
       const base = env.todoist_api_url;
-      const keptAccount = state.get("account");
-      if (hints !== undefined && typeof keptAccount === "string") {
-        // A run for named tasks does not save the sync token: the rest was not
-        // read.
+      const editing = async () =>
+        (await unsent()).get(taskType) ?? new Set<string>();
+      const readEdited = async (): Promise<void> => {
+        unread(taskType);
+        holdReading(log);
+        const kept = state.get("account");
+        if (typeof kept !== "string") return;
         const zone = state.get("timezone");
-        const named: TodoistItem[] = [];
-        const gone: string[] = [];
-        for (const id of hints.get(taskType) ?? []) {
-          const task = await getTask(base, env.todoist_api_token, id, signal);
-          if (task === "deleted") gone.push(id);
-          else if (task === "forbidden" || task === "unknown") {
-            unanswered(log, id, task);
-          } else named.push(task);
-        }
-        const placed = placedIn(
-          await knowing(named, projectsOf(state.get("projects")), () =>
-            projects(base, env.todoist_api_token, signal),
-          ),
-        );
-        const found = named
-          .filter(placed)
-          .map((task) =>
-            entryOf(keptAccount, typeof zone === "string" ? zone : "UTC", task),
+        const saved = placedIn(projectsOf(state.get("projects")));
+        let listed: ReturnType<typeof projects> | undefined;
+        const placed = async (task: TodoistItem): Promise<boolean> => {
+          if (saved(task)) return true;
+          // A task moved since the last read can be in a project the saved list lacks.
+          listed ??= projects(base, env.todoist_api_token, signal);
+          const project = String(task.project_id);
+          if (inUse(await listed)?.has(project) === true) return true;
+          // Handing it over could bring back a row archived with its project.
+          log.condition(
+            `task-project-unlisted:${task.id}`,
+            `Todoist does not list project ${project} of task ${task.id} as in use, so a change to its row waits until the create is settled`,
           );
-        await upsert(taskType, found);
-        await archive(taskType, gone);
-        return;
-      }
+          return false;
+        };
+        const { unanswered: silent } = await askAbout([...(await editing())], {
+          base,
+          token: env.todoist_api_token,
+          account: kept,
+          timeZone: typeof zone === "string" ? zone : "UTC",
+          signal,
+          log,
+          placed,
+          upsert,
+          archive,
+        });
+        for (const { id, answer } of silent) unanswered(log, id, answer);
+      };
       const unlinked = pendingOutbound().filter(createUnanswered);
       const retrying = unlinked.filter((intent) => intent.suspended !== true);
       if (unlinked.length > retrying.length) {
-        // The kit skips every task of the type while it keeps a create unreplayed, and a read would still move the sync token past them.
-        holdReading(log);
+        // The kit skips a task Marfa has no row for while it keeps a create unreplayed, and a read would still move the sync token past it.
         log.condition(
           "create-suspended",
           readOnly(env)
             ? "Todoist has not answered a create and Read only keeps it from being sent again, so no task is read: turn Read only off to settle it"
-            : "Todoist has not answered a create and it is kept without being sent again, so no task is read until it is settled: the condition naming the row says why",
+            : "Todoist has not answered a create and it is kept without being sent again, so only a task changed in Marfa is read until it is settled: the condition naming the row says why",
         );
-        return;
+        return readEdited();
       }
       if (retrying.length === 0) {
         state.set("create_deferred_since", undefined);
@@ -142,12 +154,11 @@ export function connector() {
           if (first === undefined) {
             state.set("create_deferred_since", new Date(now).toISOString());
           }
-          holdReading(log);
           log.condition(
             "create-unanswered",
-            "Todoist has not answered a create, so no task is read until the next run links the task it made",
+            "Todoist has not answered a create, so only a task changed in Marfa is read until the next run links the task it made",
           );
-          return;
+          return readEdited();
         }
         for (const { change } of retrying) {
           log.condition(
@@ -269,9 +280,6 @@ export function connector() {
       if (named !== undefined) state.set("timezone", named);
       // Todoist sends the user with a delta only when it changed.
       if (answer.user !== undefined) state.set("lang", langOf(answer.user));
-      // A run a change started, with the state lost, archives only what it was
-      // handed: the next scheduled run syncs in full again.
-      if (hints !== undefined) return;
       const rows = async () => {
         const { rows: landed, waiting } = await held(taskType);
         return [...landed, ...waiting.map((row) => ({ ...row, source }))];
@@ -302,9 +310,10 @@ export function connector() {
       }
       // A full sync leaves out a task deleted since the last token, and the
       // completed tasks only reach back twelve weeks: an open row it left out
-      // is asked about by id, a share each run.
-      // A task Todoist does not answer is asked about again each run, first,
-      // and named until it answers or its row is no longer open.
+      // is asked about by id, a share each scheduled run.
+      // A task Todoist does not answer is asked about again each scheduled
+      // run, first, and named until it answers or its row is no longer open.
+      // Any run asks about one changed in Marfa, which it sends a change to.
       const listed = new Set(answer.items.map((item) => item.id));
       const keptUnasked = idsOf(state.get("unasked"));
       const keptUnanswered = unansweredOf(state.get("unanswered"));
@@ -330,27 +339,32 @@ export function connector() {
             )
           : new Set<string>();
       const asking = (id: string): boolean => open.has(id) && !listed.has(id);
-      const waiting = keptUnanswered.filter(({ id }) => asking(id));
+      const unheard = keptUnanswered.filter(({ id }) => asking(id));
       const unasked = (fullSync ? [...open] : keptUnasked).filter(
-        (id) => asking(id) && !waiting.some((one) => one.id === id),
+        (id) => asking(id) && !unheard.some((one) => one.id === id),
       );
-      const asked = await askAbout(
-        [...waiting.map(({ id }) => id), ...unasked],
-        {
-          base,
-          token: env.todoist_api_token,
-          account,
-          timeZone,
-          signal,
-          log,
-          placed,
-          upsert,
-          archive,
-        },
-      );
-      const notAsked = new Set(asked.rest);
+      const toAsk = [...unheard.map(({ id }) => id), ...unasked];
+      const edited = toAsk.length === 0 ? new Set<string>() : await editing();
+      const first = toAsk.filter((id) => edited.has(id));
+      const others = toAsk.filter((id) => !edited.has(id));
+      const asked = await askAbout(scheduled ? [...first, ...others] : first, {
+        base,
+        token: env.todoist_api_token,
+        account,
+        timeZone,
+        signal,
+        log,
+        placed,
+        upsert,
+        archive,
+      });
+      unread(taskType, [
+        ...asked.rest,
+        ...asked.unanswered.map(({ id }) => id),
+      ]);
+      const notAsked = new Set([...asked.rest, ...(scheduled ? [] : others)]);
       const stillWaiting = [
-        ...waiting.filter(({ id }) => notAsked.has(id)),
+        ...unheard.filter(({ id }) => notAsked.has(id)),
         ...asked.unanswered,
       ];
       for (const { id, answer: said } of stillWaiting) {
@@ -466,7 +480,7 @@ async function askAbout(
     timeZone: string;
     signal: AbortSignal;
     log: Log;
-    placed: (item: TodoistItem) => boolean;
+    placed: (item: TodoistItem) => boolean | Promise<boolean>;
     upsert: (type: string, entries: readonly Entry[]) => Promise<void>;
     archive: (type: string, keys: readonly string[]) => Promise<void>;
   },
@@ -492,7 +506,7 @@ async function askAbout(
       if (task === "deleted") gone.push(id);
       else if (task === "forbidden" || task === "unknown") {
         unknown.push({ id, answer: task });
-      } else if (context.placed(task)) {
+      } else if (await context.placed(task)) {
         found.push(entryOf(context.account, context.timeZone, task));
       }
       if (found.length + gone.length >= writtenEvery) await write();
@@ -501,7 +515,7 @@ async function askAbout(
     if (!(error instanceof Unanswered)) throw error;
     log.condition(
       "unasked",
-      `${String(ids.length - at)} rows the full sync left out wait to be asked about: ${error.message}`,
+      `${String(ids.length - at)} rows wait to be asked about by ID, from task ${ids[at] ?? ""}: ${error.message}`,
     );
   }
   await write();

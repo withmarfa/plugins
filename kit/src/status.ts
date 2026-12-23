@@ -390,6 +390,10 @@ export function narrowStatus(input: {
       agreement = {
         ...agreement,
         waiting: { ...agreement.waiting, [field]: input.editedAt },
+        edited: {
+          ...agreement.edited,
+          [field]: mark(held(input.properties, field)),
+        },
       };
     return { changed: [...input.changed], agreement };
   }

@@ -10,12 +10,14 @@ import {
   create,
   edit,
   hostMintedKey,
+  lastRun,
   purge,
   registration,
   restore,
   rowsOf,
   setTags,
   trash,
+  until,
   type Item,
 } from "./connector.js";
 import {
@@ -587,6 +589,35 @@ export async function proveGoogleTasks(
         const task = only(holding("Answer lost"), "the tasks in Google");
         assert.equal((await rowOf(task)).id, row.id);
         return "one task in Google, held by the row it was made from";
+      },
+    );
+
+    await check(
+      "google-tasks: running on a schedule, an edit made in Marfa is sent at the next look, and what changed in Google before it arrives in a run that starts within the looks after",
+      async () => {
+        const { reported_at } = await lastRun(owner, key.id);
+        await connector.looking(async () => {
+          await until(
+            async () =>
+              (await lastRun(owner, key.id)).reported_at !== reported_at,
+            "the scheduled run",
+          );
+          google.edit(milk, { title: "Changed in Google" });
+          await edit(marfa, await rowOf(call), { title: "Changed in Marfa" });
+          await until(
+            () => Promise.resolve(call.title === "Changed in Marfa"),
+            "the edit reaching Google",
+          );
+          // The connector asks Google what changed at most once a minute.
+          await until(
+            async () =>
+              (await rowOf(milk)).properties["title"] === "Changed in Google",
+            "Google's change reaching its row",
+            90_000,
+          );
+        });
+        await settled();
+        return "the edit was in Google, Google's change was in its row within a minute and a half of an hour's interval, and later runs changed nothing";
       },
     );
 

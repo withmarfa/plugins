@@ -19,6 +19,7 @@ import {
   setTags,
   tagsOf,
   trash,
+  until,
   type Item,
 } from "./connector.js";
 import type { ProofServer } from "./server.js";
@@ -476,14 +477,17 @@ export async function proveTodoist(
     );
 
     await check(
-      "todoist: a conflict is won by the later change, and the loser is named in the run: Marfa's edit over an earlier one in Todoist",
+      "todoist: a conflict is won by the later change, and the loser is named in the run: Marfa's second edit to a field over one in Todoist between the two",
       async () => {
         const before = await row("a");
-        await edit(marfa, before, { title: "Buy everything, from Marfa" });
-        // Earlier than the server's clock, so the edit made in Marfa is the later
-        // one.
-        todoist.now = "2026-09-24T12:30:00.000000Z";
+        await edit(marfa, before, { title: "Buy everything, a draft" });
+        const { updated_at } = await row("a");
+        todoist.now = new Date(Date.parse(updated_at) + 1).toISOString();
         todoist.edit("a", { content: "Buy everything, from Todoist" });
+        await new Promise((done) => setTimeout(done, 20));
+        await edit(marfa, await row("a"), {
+          title: "Buy everything, from Marfa",
+        });
         await runOnce();
         const after = await row("a");
         const task = todoist.tasks.get("a");
@@ -1137,6 +1141,43 @@ export async function proveTodoist(
           );
         }
         return `no command sent; the row's title is "${String(after.properties["title"])}" again; reported ${reported}`;
+      },
+    );
+
+    await check(
+      "todoist: running on a schedule, the run an edit made in Marfa starts sends it and takes what changed in Todoist before it, with one request for all of that",
+      async () => {
+        todoist.put(todoist.task("mine"), todoist.task("theirs"));
+        let deltas = 0;
+        const { reported_at } = await lastRun(manager, key.id);
+        await runner.looking(async () => {
+          await until(
+            async () =>
+              (await lastRun(manager, key.id)).reported_at !== reported_at,
+            "the scheduled run",
+          );
+          const asked = todoist.received.length;
+          todoist.edit("theirs", { content: "Changed in Todoist" });
+          await edit(marfa, await row("mine"), { title: "Changed in Marfa" });
+          await until(
+            () =>
+              Promise.resolve(
+                todoist.tasks.get("mine")?.content === "Changed in Marfa",
+              ),
+            "the edit reaching Todoist",
+          );
+          const title = (await row("theirs")).properties["title"];
+          if (title !== "Changed in Todoist")
+            throw new Error(
+              `the edit was sent and the other row reads "${String(title)}"`,
+            );
+          deltas = todoist.received
+            .slice(asked)
+            .filter(({ syncToken }) => syncToken !== undefined).length;
+          if (deltas !== 1)
+            throw new Error(`Todoist was asked ${String(deltas)} times`);
+        });
+        return "the edit was in Todoist and Todoist's change in its row after one read";
       },
     );
 

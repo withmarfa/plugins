@@ -4682,7 +4682,7 @@ async function looking(during: () => Promise<void>): Promise<void> {
 }
 
 describe("a run a change in Marfa starts", () => {
-  it("keeps no sync token when the state was lost, so the next scheduled run syncs in full and archives what was deleted", async () => {
+  it("syncs in full when the state was lost, and leaves what was deleted to the schedule", async () => {
     const gone = await synced("a");
     const edited = await synced("b");
     await looking(async () => {
@@ -4694,9 +4694,7 @@ describe("a run a change in Marfa starts", () => {
       await eventually(() => marfa.runs.length === runs + 2);
     });
     expect(todoist.tasks.get("b")?.content).toBe("Task b, renamed");
-    expect(marfa.states.get("todoist")?.["state"]).not.toHaveProperty(
-      "sync_token",
-    );
+    expect(marfa.byId(gone.id).state).toBe("active");
     await landed();
     expect(marfa.byId(gone.id).state).toBe("archived");
   });
@@ -4712,13 +4710,13 @@ describe("a run a change in Marfa starts", () => {
     });
     expect(marfa.byId(row.id).state).toBe("active");
     expect(marfa.runs.at(-1)?.summary ?? "").toContain(
-      "Todoist does not answer task a for this token, so its row is left as it is",
+      "Todoist does not answer task a for this token",
     );
   });
 });
 
 describe("a change made in Marfa between runs", () => {
-  it("reaches Todoist within a look, the task fetched alone and no sync sent", async () => {
+  it("reaches Todoist within a look, with one sync of what changed", async () => {
     const row = await synced("a");
     const child = spawn(
       "node",
@@ -4744,12 +4742,7 @@ describe("a change made in Marfa between runs", () => {
       expect(todoist.tasks.get("a")?.content).toBe("Task a, renamed");
       expect(
         todoist.received.filter((r) => r.syncToken !== undefined),
-      ).toHaveLength(syncs.length);
-      expect(
-        todoist.received.some(
-          (r) => r.method === "GET" && r.path === "/api/v1/tasks/a",
-        ),
-      ).toBe(true);
+      ).toHaveLength(syncs.length + 1);
     } finally {
       child.kill("SIGTERM");
       await exited;

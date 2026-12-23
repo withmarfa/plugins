@@ -668,6 +668,10 @@ describe("a one-way status", () => {
           });
       };
       expect(await quiet(given)).toBe(0);
+      expect(harness.agreement(second)).toHaveProperty(
+        "edited.status",
+        mark(was === "done" ? "open" : "done"),
+      );
       given.unreachable = undefined;
       given.duringChange = undefined;
       expect(await quiet(given), harness.lines.join("\n")).toBe(0);

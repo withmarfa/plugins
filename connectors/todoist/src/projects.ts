@@ -20,15 +20,6 @@ export interface Followed {
 const unlisted =
   "Todoist's list of projects named no Inbox, so it was not taken as whole, and no row was archived for its project";
 
-export async function knowing(
-  items: readonly TodoistItem[],
-  kept: ReadonlySet<string> | undefined,
-  listAll: () => Promise<SyncAnswer["projects"]>,
-): Promise<ReadonlySet<string> | undefined> {
-  if (kept === undefined || items.every(placedIn(kept))) return kept;
-  return inUse(await listAll()) ?? kept;
-}
-
 // A delta names only the projects that changed, so a project it leaves out
 // is unchanged; only a whole list can leave one out for being gone. A shared
 // project the account left is no longer listed. A project is gone for its

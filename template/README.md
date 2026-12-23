@@ -20,6 +20,8 @@ A connector is a small folder: `src/definition.ts` says what the connector is an
 3. Export the definition as `connector()` and read no `process.env` in it. The owner sets each setting in Marfa, and the kit reads it from there at the start of every run.
 4. Set `vendorOrigin` in `src/definition.ts` to your vendor's origin. Use this constant to set the default API address. Pass it to `providerAddress` in `checkEnv` and before each request. Send requests through `guardedFetch` from `@withmarfa/connector/fetch` and spread the returned `reach` into the request options. Lint rejects direct calls to `fetch` and `node:http`. The [kit's README](../kit/README.md#fetching-from-the-vendor) explains which addresses and redirects the kit allows. To run the connector against a stand-in for the vendor on this machine, set `MARFA_CONNECTOR_STAND_INS=1` in its environment, as the tests do. Without it, the connector refuses the address.
 5. To carry changes back, give each type a `link_field`, the property that holds the vendor's own id, and write `onChange`. A row made by hand in a type with a link goes to the vendor, so something meant to stay in Marfa belongs in a core type.
+6. If the connector carries changes back and has no `inbound`, decide on [`readsOnCarry`](../kit/README.md#readsoncarry). Set it to `true` where reading what changed at the vendor takes a few requests, whatever the account holds. Leave it out where the read grows with the library, and read the rows `context.hints` names.
+7. Where a run returns without reading a type it was asked for, call [`context.unread`](../kit/README.md#a-run-that-cant-read-everything), so that no edit made in Marfa replaces a change the run missed.
 
 ## Generate the plugin folder
 

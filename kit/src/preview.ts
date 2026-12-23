@@ -113,6 +113,9 @@ async function recentEntries<E extends SettingsDeclaration>(
       keepSecret(logger, value);
     },
     hints: undefined,
+    scheduled: true,
+    unsent: () => Promise.resolve(new Map()),
+    unread: () => undefined,
     waitUntil: (retryAt: string): Promise<void> =>
       Promise.reject(
         new Error(`the vendor asked the connector to wait until ${retryAt}`),

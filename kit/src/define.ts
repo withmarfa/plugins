@@ -295,9 +295,22 @@ export interface RunContext<E extends SettingsDeclaration> {
   /**
    * What to fetch, by type: the ids deliveries named and the links of rows with
    * a change waiting. Leave any sync cursor alone, since the rest was not read.
-   * `undefined` means everything, as on the schedule.
+   * `undefined` means everything, as on the schedule, and on a run for a change
+   * in Marfa where `readsOnCarry` is `true`.
    */
   readonly hints: ReadonlyMap<string, ReadonlySet<string>> | undefined;
+  /**
+   * Whether this is the scheduled run, or the one `changed` starts in its place.
+   * Work that grows with the account belongs in it alone: a look can start the others every ten seconds.
+   */
+  readonly scheduled: boolean;
+  /** The rows with a change to send, by type, named as `hints` names them, for a run that can't read everything. */
+  readonly unsent: () => Promise<ReadonlyMap<string, ReadonlySet<string>>>;
+  /**
+   * Says that this run, asked for everything, didn't read a type, or the rows `keys` names by the vendor's id.
+   * The kit then sends no edit of such a row, its tags, favorite and connections included, unless the run hands the row over. The edit waits for a run that reads it.
+   */
+  readonly unread: (type: string, keys?: Iterable<string>) => void;
   /**
    * A row Marfa refuses for its values is set aside with a condition that names
    * it, so `state` and `checkpoint` still move past it.
@@ -471,7 +484,12 @@ export interface Change {
   readonly item: Item;
   /** Set in `preflight` only: the links of the rows that went to the bin with this one and were purged since, less any whose purge Marfa's log no longer shows. */
   readonly purgedWith?: readonly string[];
-  /** Fields changed in Marfa and not yet carried, read-only fields and the link excluded; empty for a trash or purge. */
+  /**
+   * Fields changed in Marfa and not yet carried, read-only fields and the link
+   * excluded; empty for a trash or purge. A field whose later value from the
+   * vendor Marfa refuses is left out, and `item` holds that value, except in a
+   * change of the tags or the favorite alone.
+   */
   readonly changed: ReadonlySet<string>;
   /**
    * For each field in `changed`, the value the vendor held when the two sides
@@ -1022,6 +1040,11 @@ export interface Connector<
    * Asked at each run start once `checkEnv` accepts the settings: a `SettingsRefused` it throws stops the run and the process exits 4, and any other error fails the run.
    */
   readonly carries?: (env: SettingValues<E>) => readonly string[];
+  /**
+   * Whether a run that carries a change back between scheduled runs also reads what changed at the vendor, with `context.hints` `undefined`; otherwise it reads only the rows it carries.
+   * A person's edits can start such a run at every look, so set it only where a read asks for what changed since the last one in a few requests. It does nothing beside `inbound`.
+   */
+  readonly readsOnCarry?: boolean;
   readonly settings?: E;
   readonly signIn?: SignIn;
   /** Throws on settings it cannot run with (a malformed address list). Asked at each run start: the run stops before any read or write and the process exits 4. The message must not hold a secret. */

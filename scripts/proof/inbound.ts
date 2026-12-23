@@ -19,6 +19,7 @@ import {
   launchProof,
   registration,
   rowsOf,
+  until,
 } from "./connector.js";
 
 const entry = resolve(import.meta.dirname, "inbound-connector.js");
@@ -106,17 +107,6 @@ async function post(
     headers: delivery.headers,
     body: delivery.body,
   });
-}
-
-async function until(
-  holds: () => Promise<boolean>,
-  what: string,
-): Promise<void> {
-  const deadline = Date.now() + 30_000;
-  while (!(await holds())) {
-    if (Date.now() > deadline) throw new Error(`${what} never happened`);
-    await new Promise((done) => setTimeout(done, 200));
-  }
 }
 
 async function deliveries(

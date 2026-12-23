@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SettingsRefused, type Log } from "@withmarfa/connector";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
-import { followProjects, knowing, placedIn } from "../src/projects.js";
+import { followProjects, placedIn } from "../src/projects.js";
 import {
   accountOf,
   dueOf,
@@ -1694,8 +1694,6 @@ describe("a project that goes", () => {
 describe("following projects", () => {
   const log = { condition: () => undefined } as unknown as Log;
   const user = { id: "2671355" };
-  const work: TodoistProject = { id: "pw", name: "Work" };
-
   it("places a task where its project is in use, where it names none, or where none is known", () => {
     const placed = placedIn(new Set(["pw"]));
     expect(placed(task("a", { project_id: "pw" }))).toBe(true);
@@ -1704,31 +1702,6 @@ describe("following projects", () => {
       true,
     );
     expect(placedIn(undefined)(task("a", { project_id: "px" }))).toBe(true);
-  });
-
-  it("reads the whole list only for a task whose project is not held", async () => {
-    const reads: string[] = [];
-    const list = (): Promise<TodoistProject[]> => {
-      reads.push("list");
-      return Promise.resolve([inbox, work, { id: "pn", name: "New" }]);
-    };
-    const kept = new Set(["p1", "pw"]);
-    const held = await knowing([task("a", { project_id: "pw" })], kept, list);
-    expect(held).toBe(kept);
-    expect(reads).toEqual([]);
-    const fresh = await knowing([task("n", { project_id: "pn" })], kept, list);
-    expect([...(fresh ?? [])].sort()).toEqual(["p1", "pn", "pw"]);
-    expect(reads).toEqual(["list"]);
-    expect(await knowing([task("n")], undefined, list)).toBeUndefined();
-    expect(reads).toEqual(["list"]);
-  });
-
-  it("keeps what is held when the list read for a task of an unheld project names no Inbox", async () => {
-    const kept = new Set(["p1"]);
-    const held = await knowing([task("n", { project_id: "pn" })], kept, () =>
-      Promise.resolve([work]),
-    );
-    expect(held).toBe(kept);
   });
 
   it("takes a project as gone only when it was held", async () => {

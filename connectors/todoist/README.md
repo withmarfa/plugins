@@ -22,6 +22,8 @@ A task's Todoist labels are its Marfa tags, in both directions. A tag added or r
 
 ## A change made in both places
 
+The run that sends a change made in Marfa also brings in what changed in Todoist before it.
+
 When you change a task in Marfa and Todoist changes the same field before the next run, the later change wins. Where Todoist's is later, the task takes Todoist's value and your change is kept as a conflicted copy: a row tagged `conflicted-copy` beside the task, holding the task as you left it, with a condition that names it. Copy what you need into the task in Todoist, then put the copy in the bin. The connector never makes a conflicted copy in Todoist, even if you remove its tag.
 
 ## The bin and a restore
@@ -57,9 +59,9 @@ The batch is deleted at the next scheduled run, or at once with `marfa plugins r
 
 A task you make in Marfa is sent to Todoist as a command with a `uuid` and a `temp_id`. The connector saves both in its outbound journal before it sends the command. If the connection drops before the answer arrives, the next run sends the saved command again. Todoist skips a command whose `uuid` it already ran and answers with the task it made, so the row is linked to that task and no second task is made. Todoist keeps a `uuid` for at least 14 days, so a command sent again after longer than that can make a second task.
 
-While a create has no answer, the connector does not read Todoist in full, because a task made by the lost command cannot yet be told from one made in Todoist. The run reports the condition `create-unanswered`, and the next run reads Todoist once the task is linked. A change you make to the row after a failed create reaches Todoist one run later.
+While a create has no answer, the connector does not read Todoist in full, because a task made by the lost command cannot yet be told from one made in Todoist. The run reports the condition `create-unanswered`, and the next run reads Todoist once the task is linked. Until then, the connector reads only the tasks you change in Marfa, each before it sends your change. A change to a task in a project that Todoist doesn't list as in use waits for the create to be settled, and a condition names the task. A change you make to the row after a failed create reaches Todoist one run later.
 
-The wait ends after 14 days from the first run that waited, since Todoist then forgets the `uuid` and the task the create made can no longer be linked. The connector then reads again, reports `create-unanswered-expired` with the row's ID, and a task that create made may be read as a second row. While Read only is on, a create without an answer is kept and never sent again, and the connector reads nothing until you settle it: the run reports `create-suspended`. Turn Read only off, and the next run links the task and reads.
+The wait ends after 14 days from the first run that waited, since Todoist then forgets the `uuid` and the task the create made can no longer be linked. The connector then reads again, reports `create-unanswered-expired` with the row's ID, and a task that create made may be read as a second row. While Read only is on, a create without an answer is kept and never sent again, and the connector reads no task until you settle it: the run reports `create-suspended`. Turn Read only off, and the next run links the task and reads.
 
 ## Add it
 

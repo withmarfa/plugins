@@ -7,12 +7,15 @@ import {
   changedInMarfa,
   createKey,
   held,
+  lastEdited,
   laterThan,
   mark,
   movedByAnswer,
+  noteEdited,
   noteWaiting,
   occurredKey,
   sideOf,
+  stateEdited,
   stateKey,
   unreadKey,
   vendorConnections,
@@ -579,9 +582,11 @@ export function observe(
     latest === undefined
       ? agreed
       : statusAsSeen(kind.fieldMap, agreed, latest.properties);
-  let waiting: Record<string, string> = { ...agreement.waiting };
+  const waiting: Record<string, string> = { ...agreement.waiting };
   Reflect.deleteProperty(waiting, stateKey);
+  let edited = agreement.edited;
   let stateSince = agreement.waiting?.[stateKey];
+  let stateSeen = agreement.edited?.[stateKey];
   let state = agreement.state;
   let stateBy = agreement.stateBy;
   let stateAt = agreement.stateAt;
@@ -596,17 +601,17 @@ export function observe(
     ) {
       own += 1;
     }
-    const fields =
-      noteWaiting(
-        { ...agreement, waiting },
-        fieldsToWatch,
-        item.properties,
-        item.updated_at,
-      ) ?? {};
+    const noted = noteWaiting(
+      { ...agreement, waiting, ...(edited !== undefined && { edited }) },
+      fieldsToWatch,
+      item.properties,
+      item.updated_at,
+    );
     for (const key of Object.keys(waiting)) {
       if (!key.startsWith("@")) Reflect.deleteProperty(waiting, key);
     }
-    waiting = { ...waiting, ...fields };
+    Object.assign(waiting, noted.waiting);
+    edited = noted.edited;
     if (
       item.state === "trashed" &&
       unchosenTrash(item) &&
@@ -641,8 +646,9 @@ export function observe(
     }
     stateSince =
       policy.twoWay && item.state !== state
-        ? (stateSince ?? item.updated_at)
+        ? lastEdited(stateSince, stateSeen, item.state, item.updated_at)
         : undefined;
+    stateSeen = item.state;
   }
   if (stateBy === "cascade" && state === "active")
     stateSince ??= stateAt ?? agreement.stateAt;
@@ -674,7 +680,10 @@ export function observe(
     state = "active";
     stateSince = last.updated_at;
   }
-  if (stateSince !== undefined) waiting[stateKey] = stateSince;
+  if (stateSince !== undefined) {
+    waiting[stateKey] = stateSince;
+    if (stateSeen !== undefined) edited = { ...edited, [stateKey]: stateSeen };
+  }
   const next: Agreement = { ...agreement, state };
   Reflect.deleteProperty(next, "waiting");
   Reflect.deleteProperty(next, "stateBy");
@@ -683,6 +692,7 @@ export function observe(
   if (stateBy !== undefined) next.stateBy = stateBy;
   if (stateBy !== undefined && stateAt !== undefined) next.stateAt = stateAt;
   if (Object.keys(waiting).length > 0) next.waiting = waiting;
+  if (edited !== undefined) next.edited = edited;
   if (!carriable(next.waiting)) {
     Reflect.deleteProperty(next, "refused");
     Reflect.deleteProperty(next, "declined");
@@ -2904,7 +2914,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     link === undefined
       ? undefined
       : (agreement?.link ?? change.item.properties[link]);
-  // While one is unanswered, any entry of its type may be what it made.
   const unidentified = (kind: Spec, record: OutboundRecord): boolean =>
     record.change.kind === "created" && linkSent(kind, record) === undefined;
   // An uncertain write must keep its local row until it can be recovered.
@@ -2935,7 +2944,10 @@ export async function runOnce<E extends SettingsDeclaration>(
             (original.link !== undefined &&
               typeof link === "string" &&
               entry.properties[original.link] === link) ||
-            unidentified(original, one)
+            // Any entry may be what the create made, but one the vendor and a row
+            // already agree on.
+            (unidentified(original, one) &&
+              (item === undefined || store.get(item.id)?.link === undefined))
           );
         });
       },
@@ -3437,6 +3449,39 @@ export async function runOnce<E extends SettingsDeclaration>(
     replace: (...args) => run(() => tableWriter.replace(...args)),
     read: (...args) => run(() => tableWriter.read(...args)),
   });
+  const unreadRows = new Map<string, "all" | ReadonlySet<string>>();
+  const unread: RunContext<E>["unread"] = (type, keys) => {
+    const { spec } = lane(type);
+    const before = unreadRows.get(spec.type);
+    if (before === "all") return;
+    unreadRows.set(
+      spec.type,
+      keys === undefined ? "all" : new Set([...(before ?? []), ...keys]),
+    );
+  };
+  const leftUnread = (type: string, id: string): boolean => {
+    const left = unreadRows.get(type);
+    if (left === undefined || lane(type).rows.reached.has(id)) return false;
+    const link = store.get(id)?.link;
+    return left === "all" || (link !== undefined && left.has(link));
+  };
+  const unsentRows = async (): Promise<
+    ReadonlyMap<string, ReadonlySet<string>>
+  > => {
+    // A resync names every row, so there a changed tag waits as due for the next run.
+    const tagged = read?.resync === true ? [] : [...loggedTags().keys()];
+    await store.fetch(tagged);
+    const links = await linksOf(
+      new Set([
+        ...carrying,
+        ...tagged,
+        ...waitingIds.filter((id) => store.get(id)?.tags?.due === true),
+      ]),
+    );
+    for (const type of links.keys())
+      if (!lane(type).spec.twoWay) links.delete(type);
+    return links;
+  };
   const waitingOf: RunContext<E>["waiting"] = (type) =>
     off(type)
       ? []
@@ -3456,6 +3501,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     get hints() {
       return hints;
     },
+    scheduled: trigger === "schedule",
+    unsent: () => unscoped(unsentRows),
+    unread,
     forScope: (name) => {
       if (name.length === 0) throw new Error("a scope needs a name");
       const scope: Scope = scopes.get(name) ?? {
@@ -3474,6 +3522,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         get hints() {
           return hints;
         },
+        scheduled: trigger === "schedule",
+        unsent: () => serial(scope, unsentRows),
+        unread,
         state: {
           get: (key) =>
             Object.hasOwn(acknowledged.state, key)
@@ -3691,6 +3742,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     retrying = true;
     try {
       for (const [type, rows] of again) {
+        const { reached } = lane(type).rows;
+        const read = new Set(reached);
         const entries = await wholeAgain(type, rows);
         await upsertRows(type, entries, {
           again: new Map(
@@ -3706,6 +3759,8 @@ export async function runOnce<E extends SettingsDeclaration>(
             ),
         );
         if (archived.length > 0) await lane(type).rows.archive(archived);
+        // The vendor may have changed the row since it said what is retried.
+        for (const id of reached) if (!read.has(id)) reached.delete(id);
       }
     } finally {
       retrying = false;
@@ -3992,8 +4047,10 @@ export async function runOnce<E extends SettingsDeclaration>(
   const verifyStatus = async (change: Change): Promise<void> => {
     const spec = lane(change.item.type).spec;
     const field = spec.outboundStatusField;
+    const { laterRefused } = lane(change.item.type).rows;
     if (
       field === undefined ||
+      laterRefused.get(change.item.id)?.values.has(field) === true ||
       !(
         change.changed.has(field) ||
         (change.kind === "restored" &&
@@ -4702,6 +4759,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         field === kind.link ||
         field === status ||
         agreement.byHand?.includes(field) === true ||
+        rows.laterRefused.get(item.id)?.values.has(field) === true ||
         !Object.hasOwn(answer.properties, field)
       )
         continue;
@@ -5605,22 +5663,29 @@ export async function runOnce<E extends SettingsDeclaration>(
       });
     }
   };
-  const withWaiting = async (
-    named: ReadonlyMap<string, ReadonlySet<string>>,
-    ids: ReadonlySet<string>,
-  ): Promise<ReadonlyMap<string, ReadonlySet<string>> | undefined> => {
-    if (ids.size > wholeAbove) return undefined;
-    const merged = new Map(
+  const linksOf = async (
+    ids: Iterable<string>,
+    named: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+  ): Promise<Map<string, Set<string>>> => {
+    const links = new Map(
       [...named].map(([type, values]) => [type, new Set(values)]),
     );
     for (const id of ids) {
       const link = store.get(id)?.link;
       const found = link === undefined ? undefined : await find(id);
       if (link === undefined || found === undefined) continue;
-      const values = merged.get(found.spec.type) ?? new Set<string>();
+      const values = links.get(found.spec.type) ?? new Set<string>();
       values.add(link);
-      merged.set(found.spec.type, values);
+      links.set(found.spec.type, values);
     }
+    return links;
+  };
+  const withWaiting = async (
+    named: ReadonlyMap<string, ReadonlySet<string>>,
+    ids: ReadonlySet<string>,
+  ): Promise<ReadonlyMap<string, ReadonlySet<string>> | undefined> => {
+    if (ids.size > wholeAbove) return undefined;
+    const merged = await linksOf(ids, named);
     for (const [type, values] of merged) {
       lane(type).rows.archivable = values;
     }
@@ -5740,9 +5805,18 @@ export async function runOnce<E extends SettingsDeclaration>(
   const leave = (item: Item, changed: readonly string[]): void => {
     const agreement = store.get(item.id);
     if (agreement === undefined) return;
-    const waiting = { ...agreement.waiting };
-    for (const field of changed) waiting[field] ??= item.updated_at;
-    const next: Agreement = { ...agreement, waiting };
+    const noted = noteEdited(
+      agreement,
+      changed,
+      item.properties,
+      item.updated_at,
+    );
+    const waiting = { ...agreement.waiting, ...noted.waiting };
+    const next: Agreement = {
+      ...agreement,
+      waiting,
+      edited: { ...agreement.edited, ...noted.edited },
+    };
     Reflect.deleteProperty(next, "declined");
     const state = agreedState(item.state);
     if (state !== agreement.state) {
@@ -5802,6 +5876,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const agreement = store.get(item.id);
     if (agreement === undefined) return;
     const waiting = { ...agreement.waiting };
+    const edited = { ...agreement.edited };
     for (const key of [...back, stateKey, createKey]) {
       Reflect.deleteProperty(waiting, key);
     }
@@ -5810,13 +5885,21 @@ export async function runOnce<E extends SettingsDeclaration>(
     // A create with no field values has none to wait under, so it waits as
     // the create it is.
     if (unagreed) {
-      for (const field of changed) waiting[field] ??= item.updated_at;
+      const noted = noteEdited(
+        agreement,
+        changed,
+        item.properties,
+        item.updated_at,
+      );
+      Object.assign(waiting, noted.waiting);
+      Object.assign(edited, noted.edited);
       if (change.kind === "created" && !carriable(waiting))
         waiting[createKey] ??= item.updated_at;
     }
     let next: Agreement = {
       ...withoutWaiting(agreement),
       state: agreedState(item.state),
+      edited,
     };
     Reflect.deleteProperty(next, "attempted");
     Reflect.deleteProperty(next, "declined");
@@ -6091,6 +6174,36 @@ export async function runOnce<E extends SettingsDeclaration>(
       return undefined;
     return change;
   };
+  // What of a row's changes may go to the vendor. A handler may take a field it
+  // was not sent from the row, such as an event's start beside its end, so a
+  // field left behind holds the vendor's later value there.
+  const sendable = (
+    kind: Spec,
+    item: Item,
+    agreed: Agreement,
+  ): ReturnType<typeof changesOf> & { item: Item; behind: string[] } => {
+    const { changed, agreement } = changesOf(kind, item, agreed);
+    const later = lane(item.type).rows.laterRefused.get(item.id)?.values;
+    if (later === undefined) return { item, changed, agreement, behind: [] };
+    const properties = { ...item.properties };
+    for (const [field, value] of later)
+      if (value === undefined) Reflect.deleteProperty(properties, field);
+      else properties[field] = value;
+    return {
+      item: { ...item, properties },
+      changed: changed.filter((field) => !later.has(field)),
+      agreement,
+      behind: changed.filter((field) => later.has(field)),
+    };
+  };
+  const saidBehind = (item: Item, fields: readonly string[]): void => {
+    const named = fields.map(namedField).join(", ");
+    const why = lane(item.type).rows.laterRefused.get(item.id)?.why ?? "";
+    raised.set(
+      `conflict-held:${item.id}`,
+      `the change made in Marfa to ${named} on ${item.id} is not sent, since the vendor changed ${fields.length === 1 ? "it" : "them"} later and Marfa refuses the vendor's change. To send yours, edit ${named} again in Marfa; to take the vendor's, correct what Marfa refuses, at the vendor or in the item's type. Marfa's reason: ${why}`,
+    );
+  };
   // Whether the change `carry` would send for a row this run is one the vendor
   // refused or declined that still stands, built as `carry` builds it.
   const refusedStill = async (id: string): Promise<boolean> => {
@@ -6107,13 +6220,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     const vouched = vouch(forRow(found.spec, found.item), found.item, stored);
     const plan = planOf(found.spec, found.item, vouched);
     if (plan.skip !== undefined) return false;
-    const { kind, current, changeKind } = plan;
+    const { kind, changeKind } = plan;
     const agreement =
       changeKind === "created" ? withoutFields(kind, vouched) : vouched;
-    const changed =
+    const { item: current, changed } =
       changeKind === "trashed"
-        ? []
-        : changesOf(kind, current, agreement).changed;
+        ? { item: plan.current, changed: [] }
+        : sendable(kind, plan.current, agreement);
     const moved =
       current.state !== "trashed" &&
       kind.connections.size > 0 &&
@@ -6129,7 +6242,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           )
         : undefined;
     const change = await changeOf(
-      plan,
+      { ...plan, current },
       agreement,
       changed,
       Object.keys(moved?.connections ?? {}).length > 0 ? moved : undefined,
@@ -6767,7 +6880,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       carries: (spec, item, entry) =>
         connector.onChange === undefined || !forRow(spec, item, entry).twoWay
           ? "never"
-          : outbound.has(item.id)
+          : outbound.has(item.id) || leftUnread(spec.type, item.id)
             ? "later"
             : "yes",
       send: async (change) => {
@@ -6870,7 +6983,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         });
       else store.clear(item.id);
     if (plan.skip !== undefined) return;
-    const { current, changeKind, unlinked } = plan;
+    const { changeKind, unlinked } = plan;
+    let { current } = plan;
     if (changeKind === "created") agreement = withoutFields(kind, agreement);
     if (
       changeKind === "created" &&
@@ -6880,9 +6994,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     )
       return;
     let changed: string[] = [];
+    let behind: string[] = [];
     if (changeKind !== "trashed") {
-      const changes = changesOf(kind, current, agreement);
-      changed = changes.changed;
+      const changes = sendable(kind, current, agreement);
+      ({ item: current, changed, behind } = changes);
+      if (behind.length > 0) saidBehind(current, behind);
       if (changes.agreement !== agreement) {
         agreement = changes.agreement;
         store.set(current.id, agreement);
@@ -6922,25 +7038,25 @@ export async function runOnce<E extends SettingsDeclaration>(
           ([key]) =>
             key === connectKey ||
             mirrors(kind, key, current.properties) ||
+            behind.includes(key) ||
             (binned && key === connectionsKey),
         ),
       );
       const next = withoutWaiting(agreement);
-      Reflect.deleteProperty(next, "refused");
-      Reflect.deleteProperty(next, "declined");
-      Reflect.deleteProperty(next, "made");
+      if (behind.length === 0)
+        for (const key of ["refused", "declined", "made"] as const)
+          Reflect.deleteProperty(next, key);
       if (Object.keys(left).length > 0) next.waiting = left;
       store.set(current.id, settledConnections(next, moved));
       return;
     }
     if (
-      hints !== undefined &&
       changeKind !== "created" &&
       (changed.length > 0 || connected) &&
-      !rows.reached.has(current.id)
-    ) {
+      !rows.reached.has(current.id) &&
+      (hints !== undefined || leftUnread(kind.type, current.id))
+    )
       return;
-    }
     const change = await changeOf(
       { kind, current, changeKind, unlinked },
       agreement,
@@ -7238,6 +7354,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (base.stateAt !== undefined) next.stateAt = base.stateAt;
     }
     const waiting: Record<string, string> = {};
+    const edited: Record<string, string> = {};
+    let leftOut = false;
     if (later) waiting[stateKey] = item.updated_at;
     const pending = base?.waiting?.[connectKey];
     if (pending !== undefined) waiting[connectKey] = pending;
@@ -7248,9 +7366,17 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (item.state !== "trashed") {
       for (const field of changedInMarfa(next, kind.fields, item.properties)) {
         const since = base?.waiting?.[field];
-        if (mirrors(kind, field, item.properties) && since !== undefined) {
-          waiting[field] = since;
-        }
+        if (base === undefined || since === undefined) continue;
+        waiting[field] = since;
+        if (mirrors(kind, field, item.properties)) continue;
+        // An edit left out of the change: the next read must still find the
+        // vendor's value changed, and later than the edit.
+        leftOut = true;
+        const last = base.edited?.[field];
+        if (last !== undefined) edited[field] = last;
+        const known = base.vendor[field];
+        if (known === undefined) Reflect.deleteProperty(next.vendor, field);
+        else next.vendor[field] = known;
       }
     }
     store.set(
@@ -7267,7 +7393,9 @@ export async function runOnce<E extends SettingsDeclaration>(
           ...(base?.positions !== undefined && { positions: base.positions }),
           ...(base?.pendingAt !== undefined && { pendingAt: base.pendingAt }),
           ...(base?.file !== undefined && { file: base.file }),
-          ...(Object.keys(waiting).length > 0 && { waiting }),
+          ...(Object.keys(waiting).length > 0 && { waiting, edited }),
+          ...(leftOut &&
+            base?.copying !== undefined && { copying: base.copying }),
         },
         moved,
       ),
@@ -7352,10 +7480,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         // Restored while the vendor was asked: the restore waits to carry.
         const agreed = store.get(id);
         if (agreed !== undefined && live.state !== agreed.state)
-          store.set(id, {
-            ...agreed,
-            waiting: { ...agreed.waiting, [stateKey]: live.updated_at },
-          });
+          store.set(id, stateEdited(agreed, live));
       }
     } else {
       let live = await currentItem(change.item.type, id);
@@ -7428,14 +7553,16 @@ export async function runOnce<E extends SettingsDeclaration>(
         const agreed = store.get(id);
         if (agreed === undefined)
           throw new Error("outbound settlement has no agreement");
-        const waiting =
-          noteWaiting(
-            agreed,
-            watchedFields(kind),
-            live.properties,
-            live.updated_at,
-          ) ?? {};
-        if (live.state !== agreed.state) waiting[stateKey] = live.updated_at;
+        const { waiting, edited } = noteWaiting(
+          agreed,
+          watchedFields(kind),
+          live.properties,
+          live.updated_at,
+        );
+        if (live.state !== agreed.state) {
+          waiting[stateKey] = live.updated_at;
+          edited[stateKey] = live.state;
+        }
         for (const key of [connectKey, connectionsKey]) {
           const since = agreed.waiting?.[key];
           if (since !== undefined) waiting[key] = since;
@@ -7451,7 +7578,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           base,
           {
             ...agreed,
-            ...(Object.keys(waiting).length > 0 && { waiting }),
+            ...(Object.keys(waiting).length > 0 && { waiting, edited }),
           },
           Object.keys(waiting).filter((field) => !sent.has(field)),
         );
@@ -7671,7 +7798,12 @@ export async function runOnce<E extends SettingsDeclaration>(
         );
       }
     }
-    if (!whole && connector.inbound === undefined) hints = new Map();
+    if (
+      !whole &&
+      connector.inbound === undefined &&
+      connector.readsOnCarry !== true
+    )
+      hints = new Map();
     const unfollowed = (type: string): boolean =>
       stored.watched?.includes(type) === false;
     const readAs = (type: string): readonly string[] =>
@@ -8228,6 +8360,13 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       await finishOutbound(id);
     };
+    // The log says when the row came to its state; its own time moves with any
+    // later edit.
+    const movedAt = ({ id, state, updated_at }: Item): string => {
+      const frames = read?.rows.get(id)?.frames ?? [];
+      const last = frames.findLastIndex(({ item }) => item.state !== state);
+      return frames[last + 1]?.item.updated_at ?? updated_at;
+    };
     const replay = async (
       record: OutboundRecord,
       looked?: { readonly stands: boolean; readonly live: Item },
@@ -8303,10 +8442,9 @@ export async function runOnce<E extends SettingsDeclaration>(
             const held = agreement ?? record.agreement;
             if (held !== undefined) {
               const next: Agreement = {
-                ...held,
+                ...stateEdited(held, { ...live, updated_at: movedAt(live) }),
                 state: "trashed",
                 doubted: true,
-                waiting: { ...held.waiting, [stateKey]: live.updated_at },
               };
               Reflect.deleteProperty(next, "stateBy");
               Reflect.deleteProperty(next, "stateAt");

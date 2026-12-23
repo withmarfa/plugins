@@ -9,6 +9,7 @@ import {
   merge,
   occurredKey,
   sideOf,
+  stateEdited,
   stateKey,
   unchangedAtVendor,
   unwrittenKey,
@@ -603,6 +604,11 @@ export interface OwnTombstone {
   readonly purgedAt: string;
 }
 
+export interface LaterRefused {
+  readonly values: ReadonlyMap<string, unknown>;
+  readonly why: string;
+}
+
 export class Rows {
   private given: ReadonlyMap<string, Entry> = new Map();
   // What the kit set aside and sends again, by source ID: the fields for which
@@ -629,6 +635,9 @@ export class Rows {
   readonly marked = new Set<string>();
   // Rows whose copy Marfa may take later: nothing of them is carried this run.
   readonly awaitingCopy = new Set<string>();
+  // Changes of the vendor's that Marfa refused, by row: the vendor's value of
+  // each field where sending an older edit would replace it there.
+  readonly laterRefused = new Map<string, LaterRefused>();
   private readonly lostSaid = new Map<string, string>();
   private readonly replacing = new Map<string, RowTally>();
   // What a create put on a row that an earlier run made and never agreed on.
@@ -1251,10 +1260,7 @@ export class Rows {
       agreement.waiting?.[stateKey] === undefined
     ) {
       // A transition the log has not shown yet: carried this run.
-      agreement = {
-        ...agreement,
-        waiting: { ...agreement.waiting, [stateKey]: row.updated_at },
-      };
+      agreement = stateEdited(agreement, row);
     }
     for (let attempt = 0; ; attempt += 1) {
       const kind = forRow(this.kind, row, entry);
@@ -1373,6 +1379,21 @@ export class Rows {
             continue;
           }
         }
+        if (merged.lost.length > 0)
+          this.laterRefused.set(row.id, {
+            values: new Map(
+              [
+                ...merged.lost,
+                ...(field !== undefined && merged.lost.includes(field)
+                  ? [statusLiteralKey]
+                  : []),
+              ].map((key) => [key, held(merged.properties, key)]),
+            ),
+            why:
+              error instanceof Refusal
+                ? `${error.code}, ${error.detail}`
+                : String(error),
+          });
         await this.absorb(error, entry.source_id, false, entry, true);
         return;
       }
@@ -1595,6 +1616,7 @@ export class Rows {
     adopt?: Adopt,
   ): void {
     this.hooks.dealtWith?.(this.kind.type, entry);
+    this.laterRefused.delete(id);
     const value = this.linkOf(cleaned(entry.properties));
     const was = this.store.get(id);
     const file = this.files.get(entry) ?? was?.file;
@@ -3289,7 +3311,8 @@ export class Rows {
     this.batch.tried += 1;
     if (result.outcome === "created" && result.id !== undefined) {
       this.hooks.ownTombstones?.cleared(this.kind.type, this.keysOf(created));
-      this.index(this.asMade(result.id, created));
+      const made = this.asMade(result.id, created);
+      this.index(made);
       const merged = this.withStatus(
         entry,
         {
@@ -3306,7 +3329,7 @@ export class Rows {
           row: {
             properties: created.properties,
             occurred_at: created.occurred_at,
-            updated_at: undefined,
+            updated_at: made.updated_at,
           },
           entry,
         }),

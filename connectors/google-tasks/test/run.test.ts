@@ -172,6 +172,28 @@ test("a change made in Marfa goes between two runs, without reading every list",
   expect(w.tasks.calls.filter((one) => one.includes(quiet.id))).toEqual([]);
 });
 
+test("a change made in Google before a change in Marfa is sent arrives in a run at one of the next looks", async () => {
+  const mine = w.tasks.add("Mine");
+  const theirs = w.tasks.add("Theirs");
+  const gone = w.tasks.add("Gone");
+  await w.once();
+  await w.running(async (wake) => {
+    const runs = w.marfa.runs.length;
+    w.tasks.edit(theirs, { title: "Google" });
+    w.tasks.remove(gone);
+    w.marfa.edit(w.row(mine).id, { title: "Marfa" });
+    await wake(5_000);
+    expect(mine.title).toBe("Marfa");
+    expect(w.row(theirs).properties["title"]).toBe("Theirs");
+    // Google is asked what changed at most once a minute.
+    for (let look = 0; look < 12; look += 1) await wake(5_000);
+    expect(w.row(theirs).properties["title"]).toBe("Google");
+    expect(w.row(gone).state).toBe("archived");
+    expect(w.marfa.runs).toHaveLength(runs + 2);
+    expect(w.harness.problems()).toEqual({});
+  });
+});
+
 test("a task Google no longer has at all is made again when it is restored", async () => {
   const task = w.tasks.add("Task", { notes: "Kept" });
   await w.once();

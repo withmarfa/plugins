@@ -190,6 +190,9 @@ export function connector() {
         default: defaultTimeoutMs,
       },
     ],
+    // One request lists every item. Leave this out where the read grows with the
+    // library, and read only what `hints` names.
+    readsOnCarry: true,
     // Refuses settings that can be told wrong on sight, naming the setting and
     // never its value. The process exits 4.
     checkEnv(env) {
