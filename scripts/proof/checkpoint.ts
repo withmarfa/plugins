@@ -413,9 +413,9 @@ export async function proveCheckpoint(
         assert.equal((await test.connector.once()).code, 0);
         assert.ok((await problems()).includes(condition));
         assert.deepEqual(
-          (
-            (await held())["refusals"] as Record<string, { targets: unknown }>
-          )[owns]?.targets,
+          ((await held())["refusals"] as Record<string, { targets: unknown }>)[
+            owns
+          ]?.targets,
           [`${issue} owned`],
         );
         assert.deepEqual(await targets(), []);
