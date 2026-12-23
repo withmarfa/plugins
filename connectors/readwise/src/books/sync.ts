@@ -42,7 +42,7 @@ const overlapMs = 5 * 60 * 1000;
 const missingLimit = 1_000;
 const booksAtOnce = 200;
 // As many as one request takes.
-export const editedBooksPerRun = 100;
+const editedBooksPerRun = 100;
 const editedKey = "unsent_books";
 
 const isoAt = (ms: number): string => new Date(ms).toISOString();

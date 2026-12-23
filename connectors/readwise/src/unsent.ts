@@ -12,7 +12,7 @@ export interface NamedRow {
 export interface Asking {
   readonly rows: readonly NamedRow[];
   /** Called before each is asked for. */
-  asked(key: string): void;
+  readonly asked: (key: string) => void;
 }
 
 export function namedRows(
@@ -33,8 +33,8 @@ export interface Part<C extends Context> {
   /** The most rows it asks for in a run. */
   readonly limit: number;
   /** The rows it left unread, by the kind their link names. */
-  leaves(kind: string): boolean;
-  read(context: C, asking: Asking): Promise<unknown>;
+  readonly leaves: (kind: string) => boolean;
+  readonly read: (context: C, asking: Asking) => Promise<unknown>;
 }
 
 /** Holds back each change to a row the run left unread, and reads some of those rows by ID, so that a change nothing at Readwise came after is still sent. */

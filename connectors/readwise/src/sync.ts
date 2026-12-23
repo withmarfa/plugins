@@ -25,9 +25,9 @@ import { sync as readerSync, type ReaderContext } from "./reader/sync.js";
 import { readUnsent, type Part } from "./unsent.js";
 
 // How many rows changed in Marfa a run that read only part of an API reads by ID.
-export const exportRowsPerRun = 100;
+const exportRowsPerRun = 100;
 // Reader takes 20 requests a minute, which its listing uses too.
-export const readerRowsPerRun = 20;
+const readerRowsPerRun = 20;
 
 type Context = RunContext<typeof settings> & ReadContext & ReaderContext;
 

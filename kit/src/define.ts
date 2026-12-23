@@ -304,7 +304,10 @@ export interface RunContext<E extends SettingsDeclaration> {
    * Work that grows with the account belongs in it alone: a look can start the others every ten seconds.
    */
   readonly scheduled: boolean;
-  /** The rows with a change to send, by type, named as `hints` names them, for a run that can't read everything. */
+  /**
+   * The rows with a change to send, by type, named as `hints` names them, for a run that can't read everything.
+   * It leaves out each row this run already handed over and each whose change the vendor refused and that stands.
+   */
   readonly unsent: () => Promise<ReadonlyMap<string, ReadonlySet<string>>>;
   /**
    * Says that this run, asked for everything, didn't read a type, or the rows `keys` names by the vendor's id.

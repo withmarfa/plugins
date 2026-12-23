@@ -3478,8 +3478,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     await store.fetch(tagged);
     const ids = new Set(
       (await carriedNow()).filter(
-        (id) =>
-          store.get(id)?.waiting !== undefined || refusedOutbound.has(id),
+        (id) => store.get(id)?.waiting !== undefined || refusedOutbound.has(id),
       ),
     );
     const reads = await setup.marfa.taggedMany(

@@ -122,7 +122,7 @@ describe("an export of more pages than a run reads", () => {
     const run = await begun({}, 151);
     for (const id of [1_000, 1_001, 1_002])
       run.marfa.edit(run.row(id).id, { note: "Mine" });
-    for (const _ of [1, 2])
+    for (let times = 0; times < 2; times++)
       run.vendor.fail("down", /\/v2\/highlights\/1000\/$/);
     await run.once();
     expect(run.vendor.writes).toEqual([]);

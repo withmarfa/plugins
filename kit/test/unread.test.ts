@@ -192,7 +192,11 @@ it("names no row for tags the connector wrote itself, and one for a person's cha
   await harness.twoWay(held);
   harness.server.setTags(harness.server.row("a:1").id, ["both", "new", "mine"]);
   harness.server.setTags(harness.server.row("a:2").id, []);
-  harness.server.setTags(harness.server.row("a:3").id, ["both", "new", "favorite"]);
+  harness.server.setTags(harness.server.row("a:3").id, [
+    "both",
+    "new",
+    "favorite",
+  ]);
   await harness.twoWay(held);
   expect(unsent).toEqual([
     new Map(),

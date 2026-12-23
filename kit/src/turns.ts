@@ -3,10 +3,7 @@
  *
  * Keep the last key tried in the connector's state and pass it back as `cursor` next run. It may name a row that has gone, and anything other than a string is no cursor.
  */
-export function takeTurns(
-  ids: Iterable<string>,
-  cursor?: unknown,
-): string[] {
+export function takeTurns(ids: Iterable<string>, cursor?: unknown): string[] {
   const sorted = [...new Set(ids)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   if (typeof cursor !== "string") return sorted;
   let low = 0;

@@ -1,4 +1,8 @@
-import { takeTurns, type RunContext, type SettingsDeclaration } from "@withmarfa/connector";
+import {
+  takeTurns,
+  type RunContext,
+  type SettingsDeclaration,
+} from "@withmarfa/connector";
 import type { PrivateHosts } from "@withmarfa/connector/network";
 import {
   forgetRefusals,
