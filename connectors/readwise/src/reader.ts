@@ -80,9 +80,11 @@ const stringFields = [
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-function validId(value: unknown): value is string {
+export function validId(value: unknown): value is string {
   if (typeof value !== "string" || value.length === 0 || value.length > 512)
     return false;
+  // Marfa refuses a whole request that holds half a surrogate pair.
+  if (/\p{Surrogate}/u.test(value)) return false;
   for (let index = 0; index < value.length; index++)
     if (value.charCodeAt(index) < 32 || value.charCodeAt(index) === 127)
       return false;

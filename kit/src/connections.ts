@@ -353,6 +353,7 @@ export class Connections {
           waitingOn(id).length > 0),
     );
     const edges = await this.edgesOf(ids);
+    const asRead = (id: string) => edges.get(id)?.item;
     const carried = await this.carriedInto(carrying);
     const plans: Plan[] = [];
     for (const id of ids) {
@@ -366,7 +367,7 @@ export class Connections {
           candidate?.connections?.[type] !== undefined
             ? candidate
             : undefined;
-        const found = await this.freshOwned(id, entry);
+        const found = await this.freshOwned(id, entry, asRead);
         if (found === undefined) continue;
         const plan = await this.plan(
           found,
@@ -408,6 +409,7 @@ export class Connections {
         position: plan.placed.get(target),
         ...(plan.entry !== undefined && { entry: plan.entry }),
       })),
+      true,
     )) {
       const plan = plans.find(
         ({ item, type }) => item.id === refused.id && type === refused.type,
@@ -427,10 +429,15 @@ export class Connections {
         })),
       ),
     );
+    const after = await this.readOwned(plans.map(({ item }) => item));
     for (const plan of plans) {
       for (const edge of plan.place)
         if (missed.has(edge.id)) plan.placed.delete(edge.to_id);
-      if ((await this.freshOwned(plan.item.id, plan.entry)) === undefined)
+      if (
+        (await this.freshOwned(plan.item.id, plan.entry, (id) =>
+          after.get(id),
+        )) === undefined
+      )
         continue;
       const agreement = this.store.get(plan.item.id);
       if (agreement === undefined) continue;
@@ -1344,9 +1351,21 @@ export class Connections {
     return undefined;
   }
 
+  private readOwned(items: readonly Item[]): Promise<Map<string, Item>> {
+    return this.rows([
+      ...new Set(
+        items
+          .filter(({ id }) => this.rowOf(id)?.spec.policy !== undefined)
+          .map(({ id }) => id),
+      ),
+    ]);
+  }
+
   private async freshOwned(
     id: string,
     entry?: Entry,
+    read: (id: string) => Item | undefined | Promise<Item | undefined> = (id) =>
+      this.marfa.item(id),
   ): Promise<{ item: Item; spec: Spec } | undefined> {
     const found = this.rowOf(id);
     if (found !== undefined && suspended(found.spec, found.item, entry)) {
@@ -1354,9 +1373,10 @@ export class Connections {
       return undefined;
     }
     if (found?.spec.policy === undefined) return found;
-    const item = await this.marfa.item(id);
+    const item = await read(id);
     if (
       item?.type !== found.spec.type ||
+      item.state === "trashed" ||
       forRow(found.spec, item, entry).owned === false
     ) {
       this.hooks.omitted?.();
@@ -1370,9 +1390,14 @@ export class Connections {
     item: Item,
     write: (fresh: Item) => Promise<void>,
     entry?: Entry,
+    justRead = false,
   ): Promise<boolean> {
     for (let attempt = 0; ; attempt += 1) {
-      const found = await this.freshOwned(item.id, entry);
+      const found = await this.freshOwned(
+        item.id,
+        entry,
+        justRead && attempt === 0 ? () => item : undefined,
+      );
       if (found === undefined) return false;
       try {
         await write(found.item);
@@ -1381,7 +1406,9 @@ export class Connections {
         if (
           attempt > 0 ||
           !(error instanceof Refusal) ||
-          error.code !== "version_conflict"
+          // A row that went to the bin keeps its version, and is refused as
+          // one that is not there.
+          (error.code !== "version_conflict" && error.code !== "item_not_found")
         )
           throw error;
       }
@@ -1403,6 +1430,8 @@ export class Connections {
     }
     try {
       if (this.rowOf(item.id)?.spec.policy !== undefined) {
+        // Read again first: Marfa removes an edge from a row in the bin, whose
+        // version is the one it had out of it.
         return await this.guarded(
           item,
           (fresh) => this.marfa.disconnect(edge, fresh.version),
@@ -1429,6 +1458,7 @@ export class Connections {
       position?: number | undefined;
       entry?: Entry;
     }[],
+    justRead = false,
   ): Promise<{ id: string; type: string; target: string }[]> {
     if (adds.length === 0) return [];
     if (this.hooks.fenced() || this.signal.aborted) throw new Stopped();
@@ -1459,6 +1489,7 @@ export class Connections {
                   : { position: add.position },
               ),
             add.entry,
+            justRead,
           )
         )
           continue;

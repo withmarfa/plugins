@@ -614,11 +614,11 @@ describe("settings the connector's carries refuses", () => {
     const runs = { count: 0 };
     harness.server.settings = {
       test_token: secretToken,
-      test_address: "http://10.0.0.5:8080",
+      test_address: "https://other.example",
     };
     const code = await start(
       carrying(({ test_address }) => {
-        providerAddress(test_address, "test_address");
+        providerAddress(test_address, "test_address", "https://vendor.example");
         return [linkedType.id];
       }, runs),
       harness.runtime(["--every", "15m"]),
@@ -629,10 +629,11 @@ describe("settings the connector's carries refuses", () => {
     const run = harness.lastRun();
     expect(run.outcome).toBe("failed");
     expect(run.error).toContain(
-      "test_address must be an https address (http only on this machine)",
+      "test_address must be an address at https://vendor.example,",
     );
     const log = harness.lines.join("\n");
-    expect(log).toContain("test_address must be an https address");
+    expect(log).toContain("test_address must be an address at");
+    expect(log).not.toContain("other.example");
     expect(log).not.toMatch(/^\s+at /m);
   });
 

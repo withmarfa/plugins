@@ -22,8 +22,11 @@ export class ProgressNotSaved extends Error {
   constructor(
     what: string,
     readonly reason: string,
+    refusal?: string,
   ) {
-    super(`${what} was not saved: ${reason}`);
+    super(
+      `${what} was not saved: ${reason}${refusal === undefined ? "" : `, ${refusal}`}`,
+    );
     this.name = "ProgressNotSaved";
   }
 }

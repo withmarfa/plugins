@@ -9,6 +9,7 @@ export {
   type OutboundIntent,
   type OutboundJournal,
   type ScopedRunContext,
+  type ScopedUpsertOptions,
   type Change,
   type ChangedContext,
   type ChangeKind,

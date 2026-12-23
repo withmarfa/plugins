@@ -299,28 +299,29 @@ export function audioPass(
         begun += 1;
         context.signal.throwIfAborted();
         let failure: Why | undefined;
+        const asked: Parameters<GetAudio>[1] = {
+          privateHosts: privateHostsFor(
+            options.privateHosts,
+            row.origin,
+            address,
+          ),
+          capBytes,
+          minBytes: minBytesOf(row.duration),
+          ...(options.quietMs !== undefined && {
+            quietMs: options.quietMs,
+          }),
+          enclosureType: row.mime,
+          signal: context.signal,
+          counted: (count) => {
+            bytes += count;
+          },
+          failed: (error) => {
+            failure = whyAudio(error);
+          },
+        };
         let got: Audio;
         try {
-          got = await get(address, {
-            privateHosts: privateHostsFor(
-              options.privateHosts,
-              row.origin,
-              address,
-            ),
-            capBytes,
-            minBytes: minBytesOf(row.duration),
-            ...(options.quietMs !== undefined && {
-              quietMs: options.quietMs,
-            }),
-            enclosureType: row.mime,
-            signal: context.signal,
-            counted: (count) => {
-              bytes += count;
-            },
-            failed: (error) => {
-              failure = whyAudio(error);
-            },
-          });
+          got = await get(address, asked);
         } catch (error) {
           if (context.signal.aborted) throw error;
           refusing(key, address, whyAudio(error));
@@ -341,12 +342,17 @@ export function audioPass(
               },
               file: {
                 key: `audio1:${enclosureKey(address)}`,
-                load: () => {
+                load: async () => {
+                  if (load.taken) {
+                    try {
+                      got = await get(address, asked);
+                    } catch (error) {
+                      failure = whyAudio(error);
+                      throw error;
+                    }
+                  }
                   load.taken = true;
-                  return Promise.resolve({
-                    bytes: got.stream,
-                    mime_type: got.mime,
-                  });
+                  return { bytes: got.stream, mime_type: got.mime };
                 },
               },
             },

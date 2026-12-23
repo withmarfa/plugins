@@ -178,7 +178,7 @@ function serve(
   });
   let came = false;
   signal.addEventListener("abort", () => {
-    stopped(new Error("stopped before the vendor redirected back"));
+    stopped(new Error("stopped before the browser came back to setup"));
   });
   // A setup that never waits for the redirect leaves nothing unhandled.
   redirected.catch(() => undefined);
@@ -243,6 +243,9 @@ function serve(
         return;
       }
       logger.info(`open ${url} in a browser`);
+      logger.info(
+        `if the browser is on another computer, first run \`ssh -N -L ${String(port)}:127.0.0.1:${String(port)} <this machine>\` there, then open the same address`,
+      );
       resolve({ url, callback, redirected, onward });
     });
   });
