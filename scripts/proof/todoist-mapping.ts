@@ -324,7 +324,7 @@ export async function proveTodoistMapping(
     );
 
     await check(
-      "todoist-mapping: mapped onto core.note, a task put in the bin and restored has its description, priority, due date, deadline and labels in Todoist again, and one completed there since the last run is completed again",
+      "todoist-mapping: mapped onto core.note, a task put in the bin and restored has its description, priority, due date, deadline and labels in Todoist again, one completed there since the last run is completed again, and one whose subtask holds a deadline stays in Todoist",
       async () => {
         const held = {
           description: "Two bags",
@@ -337,11 +337,13 @@ export async function proveTodoistMapping(
         todoist.put(
           todoist.task("e", { content: "Pack the car", ...held }),
           todoist.task("f", { content: "Fill the tank" }),
+          todoist.task("g", { content: "Book the ferry" }),
+          todoist.task("h", { parent_id: "g", deadline: held.deadline }),
         );
         await runOnce();
         todoist.edit("f", { checked: true, completed_at: at });
         const notes = await rowsOf(marfa, "core.note", "todoist");
-        const rows = ["e", "f"].map((id) => {
+        const rows = ["e", "f", "g"].map((id) => {
           const note = notes.get(`${account}:${id}`);
           if (note === undefined) throw new Error(`${id} is not on core.note`);
           return note;
@@ -349,8 +351,12 @@ export async function proveTodoistMapping(
         for (const { id } of rows) await trash(marfa, id);
         await runOnce();
         assert.deepEqual(
-          ["e", "f"].map((id) => todoist.tasks.get(id)?.is_deleted),
-          [true, true],
+          ["e", "f", "g", "h"].map((id) => todoist.tasks.get(id)?.is_deleted),
+          [true, true, false, false],
+        );
+        assert.match(
+          (await lastRun(manager, key.id)).summary ?? "",
+          /task g stays in Todoist.*its subtasks hold details that Marfa leaves out/s,
         );
         for (const { id } of rows) await restore(marfa, id);
         await runOnce();

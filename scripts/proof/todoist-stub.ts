@@ -495,10 +495,7 @@ export class TodoistStub {
         }
         continue;
       }
-      const { status, made } = this.apply({
-        ...command,
-        args: resolved(command.args, temp_id_mapping),
-      });
+      const { status, made } = this.apply(command);
       const losses = this.lost.get(command.type) ?? 0;
       if (losses > 0) {
         this.lost.set(command.type, losses - 1);
@@ -636,23 +633,11 @@ export class TodoistStub {
       case "item_complete": {
         const task = id === undefined ? undefined : this.tasks.get(id);
         if (task === undefined || task.is_deleted) return { status: notFound };
-        // Todoist completes a task with the open tasks beneath it (Sync API, Complete item, read 2026-12-22).
-        const done = [task.id];
-        for (const parent of done) {
-          for (const child of this.tasks.values()) {
-            if (child.parent_id === parent && !child.is_deleted) {
-              done.push(child.id);
-            }
-          }
-        }
         const at = args["completed_at"];
-        for (const one of done) {
-          if (this.get(one).checked) continue;
-          this.edit(one, {
-            checked: true,
-            completed_at: typeof at === "string" ? at : this.now,
-          });
-        }
+        this.edit(task.id, {
+          checked: true,
+          completed_at: typeof at === "string" ? at : this.now,
+        });
         return { status: "ok" };
       }
       case "item_uncomplete": {
@@ -782,19 +767,6 @@ export class TodoistStub {
     }
     return out;
   }
-}
-
-// A command names what an earlier one in its request made by that one's `temp_id`.
-function resolved(
-  args: Record<string, unknown>,
-  made: Readonly<Record<string, string>>,
-): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(args).map(([key, value]) => [
-      key,
-      typeof value === "string" ? (made[value] ?? value) : value,
-    ]),
-  );
 }
 
 // A due as Todoist answers it, seen live in October 2026; the rules are the code below.

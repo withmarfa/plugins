@@ -1,34 +1,18 @@
 import type { Item, JsonValue } from "@withmarfa/connector";
-import {
-  dueFor,
-  entryOf,
-  recurrenceTextOf,
-  type TodoistItem,
-} from "./todoist.js";
+import { entryOf, recurrenceTextOf, type TodoistItem } from "./todoist.js";
 
 export interface BeforeTrash {
   readonly task: Partial<TodoistItem>;
-  // By its `source_id`, since the parent's link moves when it is made again.
-  readonly parentRow?: string;
-  // Each after the task it is under, which must exist first.
-  readonly below: readonly Subtask[];
+  // The row's own due date as it went to the bin, which tells an edit made there.
+  readonly dated: Readonly<Record<string, JsonValue>>;
 }
 
-export type Subtask = TodoistItem & { readonly row?: true };
-
-export class Said {
-  private readonly fields: ReadonlySet<string>;
-  readonly labels: boolean;
-
-  constructor(written: readonly string[], changed: Iterable<string> = []) {
-    this.fields = new Set([...written, ...changed]);
-    this.labels = written.some((name) => /^@tags(:|$)/.test(name));
-  }
-
-  has(field: string): boolean {
-    return this.fields.has(field);
-  }
-}
+const dueFields = [
+  "due_at",
+  "precision",
+  "timezone",
+  "recurrence_text",
+] as const;
 
 const rowField = {
   content: "title",
@@ -48,118 +32,108 @@ const onlyTodoist = [
   "completed_at",
 ] as const;
 
-function holds(field: string, value: unknown): boolean {
-  return !(
-    value === undefined ||
-    value === null ||
-    value === "" ||
-    value === false ||
-    (field === "priority" && value === 1) ||
-    (Array.isArray(value) && value.length === 0)
-  );
+function saysLabels(written: readonly string[]): boolean {
+  return written.some((name) => /^@tags(:|$)/.test(name));
 }
 
-function taking(
+export function beforeTrash(
   task: TodoistItem,
-  fields: readonly (keyof TodoistItem)[],
-): Partial<TodoistItem> {
-  return Object.fromEntries(
-    fields.flatMap((field) =>
-      holds(field, task[field]) ? [[field, task[field]]] : [],
-    ),
-  );
-}
-
-export function unsaid(task: TodoistItem, said: Said): Partial<TodoistItem> {
-  return taking(task, [
+  { properties }: Item,
+  written: readonly string[],
+): BeforeTrash {
+  const names = [
     ...(Object.keys(rowField) as (keyof typeof rowField)[]).filter(
-      (field) => !said.has(rowField[field]),
+      (name) => !written.includes(rowField[name]),
     ),
     ...onlyTodoist,
-    ...(said.labels ? [] : (["labels"] as const)),
-  ]);
+    ...(saysLabels(written) ? [] : (["labels"] as const)),
+  ];
+  return {
+    task: Object.fromEntries(
+      names.flatMap((name) => (name in task ? [[name, task[name]]] : [])),
+    ),
+    dated: Object.fromEntries(
+      dueFields.flatMap((field) => {
+        const value = properties[field] as JsonValue | undefined;
+        return value === undefined ? [] : [[field, value]];
+      }),
+    ),
+  };
 }
 
-export function subtaskOf(task: TodoistItem, hasRow: boolean): Subtask {
-  return {
-    ...taking(task, [
-      "description",
-      "priority",
-      "labels",
-      "child_order",
-      ...onlyTodoist,
-    ]),
-    id: task.id,
-    content: task.content,
-    ...(task.parent_id != null && { parent_id: task.parent_id }),
-    ...(hasRow && { row: true }),
-  };
+export function beforeTrashOf(
+  value: JsonValue | undefined,
+): BeforeTrash | undefined {
+  const kept = value as Partial<BeforeTrash> | null | undefined;
+  return typeof kept?.task === "object" && typeof kept.dated === "object"
+    ? (kept as BeforeTrash)
+    : undefined;
 }
 
 export function leftOut(
   task: TodoistItem,
-  below: readonly TodoistItem[],
-  said: Said,
+  written: Iterable<string>,
 ): string[] {
-  const all = [task, ...below];
-  const lacks = (
-    field: string,
-    held: (one: TodoistItem) => unknown,
-    of = all,
-  ): boolean => !said.has(field) && of.some((one) => holds(field, held(one)));
+  const said = new Set(written);
+  const lacks = (field: string, value: unknown): boolean =>
+    !said.has(field) && value != null && value !== "" && value !== false;
+  const { due, deadline, duration, labels } = task;
   return [
-    lacks("title", (one) => one.content) && "name",
-    lacks("description", (one) => one.description) && "description",
-    lacks("priority", (one) => one.priority) && "priority",
-    lacks("due_at", (one) => one.due?.date) && "due date",
-    lacks("recurrence_text", (one) => recurrenceTextOf(one.due)) &&
-      "recurrence",
-    lacks("status", (one) => one.checked) && "completion",
-    !said.labels && all.some((one) => holds("", one.labels)) && "labels",
-    lacks("project_id", (one) => one.project_id, [task]) && "project",
-    lacks("section_id", (one) => one.section_id, [task]) && "section",
-    lacks("parent_id", (one) => one.parent_id, [task]) && "parent task",
-  ].filter((word): word is string => word !== false);
-}
-
-export function beforeTrashOf(value: JsonValue | undefined): BeforeTrash {
-  const kept = value as Partial<BeforeTrash> | null | undefined;
-  return {
-    task: typeof kept?.task === "object" ? kept.task : {},
-    ...(typeof kept?.parentRow === "string" && { parentRow: kept.parentRow }),
-    below: Array.isArray(kept?.below) ? kept.below : [],
-  };
+    lacks("title", task.content) && "name",
+    lacks("description", task.description) && "description",
+    lacks("priority", (task.priority ?? 1) > 1) && "priority",
+    (lacks("due_at", due?.date) ||
+      lacks("precision", due?.date?.includes("T")) ||
+      lacks("timezone", due?.timezone)) &&
+      "due date",
+    lacks("recurrence_text", recurrenceTextOf(due)) && "recurrence",
+    lacks("status", task.checked) && "completion",
+    lacks("deadline", deadline?.date) && "deadline",
+    lacks("duration", duration?.amount) && "duration",
+    !saysLabels([...said]) && (labels?.length ?? 0) > 0 && "labels",
+    lacks("project_id", task.project_id) && "project",
+    lacks("section_id", task.section_id) && "section",
+    lacks("parent_id", task.parent_id) && "parent task",
+  ].filter((word) => word !== false);
 }
 
 export function withHeld(
   item: Item,
-  task: Partial<TodoistItem>,
-  said: Said,
-  timeZone: string,
+  { task }: BeforeTrash,
+  changed: ReadonlySet<string>,
 ): Item {
-  const { due_at, ...rest } = entryOf("", timeZone, {
-    id: "",
-    content: "",
-    ...task,
-  }).properties;
-  const cleared =
-    said.has("due_at") &&
-    dueFor(item.properties["due_at"], undefined, timeZone) === null;
-  const theirs = {
-    ...rest,
-    due_at,
-    // A date the person cleared doesn't come back with a recurrence the row never held.
-    ...(cleared && { recurrence_text: undefined }),
-  };
+  const theirs = entryOf("", "UTC", { id: "", content: "", ...task });
   return {
     ...item,
     properties: {
       ...item.properties,
       ...Object.fromEntries(
-        Object.entries(theirs).filter(
-          ([field, value]) => value !== undefined && !said.has(field),
-        ),
+        Object.entries(rowField)
+          .filter(
+            ([name, field]) =>
+              task[name as keyof typeof rowField] != null &&
+              item.properties[field] == null &&
+              !changed.has(field),
+          )
+          .map(([, field]) => [field, theirs.properties[field]]),
       ),
     },
   };
+}
+
+// The parts of the due date that a person changed since the task went to the bin.
+export function redated(
+  { properties }: Item,
+  { dated }: BeforeTrash,
+  changed: ReadonlySet<string>,
+  written: readonly string[],
+): ReadonlySet<string> {
+  return new Set(
+    dueFields.filter(
+      (field) =>
+        changed.has(field) ||
+        (written.includes(field) &&
+          (properties[field] ?? null) !== (dated[field] ?? null)),
+    ),
+  );
 }

@@ -689,6 +689,18 @@ describe("a mapping that leaves fields out", () => {
     const standing = (): ReturnType<TodoistStub["task"]>[] =>
       [...todoist.tasks.values()].filter(({ is_deleted }) => !is_deleted);
 
+    const withoutTags = (): void => {
+      marfa.kindTypes = { task: "todoist.task" };
+      marfa.mapping.version = 1;
+      marfa.mapping.kinds["task"] = {
+        enabled: true,
+        target_type: "todoist.task",
+        tier: "feed",
+        tags: "none",
+      };
+      marfa.saveMapping();
+    };
+
     async function binned(id: string): Promise<void> {
       marfa.trash(id);
       await landed();
@@ -708,15 +720,7 @@ describe("a mapping that leaves fields out", () => {
 
     it("has its labels when its tags are not carried", async () => {
       const row = await placed("1", { labels: ["Home", "Work"] });
-      marfa.kindTypes = { task: "todoist.task" };
-      marfa.mapping.version = 1;
-      marfa.mapping.kinds["task"] = {
-        enabled: true,
-        target_type: "todoist.task",
-        tier: "feed",
-        tags: "none",
-      };
-      marfa.saveMapping();
+      withoutTags();
       await landed();
       await binned(row.id);
       marfa.restore(row.id);
@@ -746,7 +750,7 @@ describe("a mapping that leaves fields out", () => {
       expect(standing()).toHaveLength(1);
       expect(todoist.commands("item_delete")).toEqual([]);
       expect(summary()).toContain(
-        "the mapping leaves out the description and project of task 1, which is too long to keep for a restore, so it stays in Todoist though it is in the bin in Marfa",
+        "Marfa leaves out the description and project of task 1, which is too long to keep for a restore, so it stays in Todoist though it is in the bin in Marfa",
       );
     });
 
@@ -852,66 +856,143 @@ describe("a mapping that leaves fields out", () => {
       );
     });
 
-    it("has its subtasks under it, each on its own row", async () => {
-      mapOnto();
-      todoist.put(
-        todoist.task("1", full),
-        todoist.task("2", {
-          description: "Notes two",
-          priority: 3,
-          labels: ["Home"],
-          project_id: "p-work",
-          parent_id: "1",
-        }),
-        todoist.task("3", {
-          project_id: "p-work",
-          parent_id: "2",
-          checked: true,
-          completed_at: completedAt,
-        }),
-      );
-      await landed();
-      const rows = (): (string | undefined)[][] =>
-        ["1", "2", "3"]
-          .map((id) => marfa.row(`${todoist.account}:${id}`))
-          .map((row) => [
-            row.id,
-            row.state,
-            todoist.tasks.get(marfa.linkOf(row) ?? "")?.content,
-          ]);
-      const before = rows();
-      const parent = marfa.row(`${todoist.account}:1`);
-      await binned(parent.id);
-      await landed();
-      expect(rows().map(([, state]) => state)).toEqual([
-        "trashed",
-        "archived",
-        "archived",
+    it.each([
+      ["their labels", { labels: ["Home"] }, "labels"],
+      ["a deadline", { deadline: { date: "2027-01-02" } }, "deadline"],
+    ])(
+      "is still in Todoist, with a condition, when its subtasks hold %s, which their rows do not",
+      async (_what, held, word) => {
+        const { id } = await placed("1", {});
+        todoist.put(
+          todoist.task("2", { parent_id: "1" }),
+          todoist.task("3", { parent_id: "2", ...held }),
+        );
+        withoutTags();
+        await landed();
+        await binned(id);
+        expect(todoist.commands()).toEqual([]);
+        expect(standing()).toHaveLength(3);
+        expect(summary()).toContain(
+          `task 1 stays in Todoist though it is in the bin in Marfa: its subtasks hold details that Marfa leaves out, such as the ${word} of task 3, so Marfa couldn't bring them back; to delete it, delete it in Todoist`,
+        );
+      },
+    );
+
+    it("goes with its subtasks when their rows hold all of them, and each row brings its own back", async () => {
+      const { id } = await placed("1", {});
+      const child = await placed("2", {
+        ...full,
+        deadline: null,
+        duration: null,
+        parent_id: "1",
+      });
+      await binned(id);
+      expect(todoist.commands().map(({ type }) => type)).toEqual([
+        "item_delete",
       ]);
       expect(standing()).toEqual([]);
-      marfa.restore(parent.id);
       await landed();
-      const [one, two, three] = standing();
-      expect([one, two, three]).toMatchObject([
-        full,
-        {
-          content: "Task 2",
-          description: "Notes two",
-          priority: 3,
-          labels: ["Home"],
-          parent_id: one?.id,
-          checked: false,
-        },
-        {
-          content: "Task 3",
-          parent_id: two?.id,
-          checked: true,
-          completed_at: completedAt,
-        },
+      expect(marfa.byId(child.id).state).toBe("archived");
+      marfa.restore(id);
+      marfa.transition(child.id, "active");
+      await landed();
+      await landed();
+      expect(standing()).toMatchObject([
+        { content: "Task 1" },
+        { content: "One", labels: ["Home", "Work"] },
       ]);
+    });
+
+    it("waits for a run to read a subtask completed since the last, then goes", async () => {
+      const { id } = await placed("1", {});
+      const child = await placed("2", { parent_id: "1" });
+      todoist.edit("2", { checked: true, completed_at: completedAt });
+      await binned(id);
+      expect(standing()).toHaveLength(2);
+      expect(summary()).toContain(
+        "task 1 stays in Todoist though it is in the bin in Marfa until a run has read its subtask 2",
+      );
       await landed();
-      expect(rows()).toEqual(before);
-      expect(standing()).toHaveLength(3);
+      expect(standing()).toEqual([]);
+      expect(marfa.byId(child.id).properties["status"]).toBe("completed");
+    });
+
+    it("is still in Todoist when Todoist refuses to list its completed subtasks", async () => {
+      const { id } = await placed("1", {});
+      await placed("2", { parent_id: "1" });
+      todoist.refuseNext(403, {
+        when: ({ path }) => path.includes("/completed/"),
+      });
+      await binned(id);
+      expect(todoist.commands()).toEqual([]);
+      expect(summary()).toContain(
+        "Todoist refused to list its completed subtasks",
+      );
+    });
+
+    it("has a field that a mapping saved while it was in the bin carries for the first time", async () => {
+      mapOnto();
+      todoist.put(todoist.task("1", full));
+      await landed();
+      await binned(note().id);
+      mapOnto({
+        title: { from: "title" },
+        body: { from: "description" },
+        when: { from: "due_at" },
+      });
+      await landed();
+      marfa.restore(note().id);
+      await landed();
+      await landed();
+      expect(standing()).toMatchObject([full]);
+      expect(note().properties).toMatchObject({
+        body: "Notes one",
+        when: "2026-12-30T10:00:00.000Z",
+      });
+    });
+
+    it.each([
+      {
+        due: {
+          date: "2027-05-01",
+          string: "every 1 may",
+          lang: "en",
+          is_recurring: true,
+        },
+      },
+      { due: { date: "2026-12-30T10:00:00", timezone: null } },
+    ])(
+      "is due as it was when the account's zone changed while it was in the bin: %j",
+      async (held) => {
+        const { id } = await placed("1", held);
+        await binned(id);
+        todoist.renameZone("America/Los_Angeles");
+        await landed();
+        marfa.restore(id);
+        await landed();
+        expect(standing()).toMatchObject([held]);
+      },
+    );
+
+    it("is said to be open when Todoist refuses to complete it again", async () => {
+      const { id } = await placed("1", {
+        checked: true,
+        completed_at: completedAt,
+      });
+      await binned(id);
+      marfa.restore(id);
+      todoist.scriptCommand("item_complete", {
+        error_code: 20,
+        error: "Invalid argument value",
+        http_code: 400,
+      });
+      await landed();
+      expect(standing()).toMatchObject([{ checked: false }]);
+      expect(summary()).toContain(
+        `${id} was completed, and is open now that it was made again`,
+      );
+      await landed();
+      expect(marfa.byId(id).properties["status"]).toBe("not_started");
     });
 
     it("is under its parent again when both went to the bin and came back together", async () => {
