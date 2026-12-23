@@ -930,7 +930,6 @@ describe("a collection and its 300 bookmarks purged at once", () => {
     }
     // What Raindrop changes from here on is later than the purges.
     w.raindrop.setClock(w.harness.clock.now().toISOString());
-    w.raindrop.step = 1;
     expect(await run()).not.toBe(0);
     const value = confirmation();
     expect(value).toMatch(/^301:/);
@@ -959,7 +958,6 @@ describe("a bookmark whose purge waits while the connector changes it", () => {
       w.marfa.purgeById(id);
     }
     w.raindrop.setClock(w.harness.clock.now().toISOString());
-    w.raindrop.step = 1;
   }
 
   const outOfTrash = (all: readonly { _id: number }[]): number[] =>

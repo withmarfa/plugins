@@ -156,7 +156,7 @@ describe.each([
     held.tagKind = { tags: true, favorite: true };
     await run(held);
     await run(held);
-    const ids = [1, 2, 3].map(purge);
+    const ids = [purge(1), purge(2), purge(3)] as const;
     held.entries = held.entries.map((one, at) => ({
       ...one,
       changed_at: later,
