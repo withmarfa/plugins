@@ -1,4 +1,4 @@
-import type { Entry, Item, Target } from "@withmarfa/connector";
+import type { Entry, Target } from "@withmarfa/connector";
 import { withHeldThumbnail } from "@withmarfa/connector/thumbnails";
 import type { Listed } from "./api.js";
 import {
@@ -18,6 +18,7 @@ import {
   text,
   videoKey,
   watchUrl,
+  type Row,
 } from "./keys.js";
 import type { Held, Reading } from "./read.js";
 
@@ -45,7 +46,7 @@ function clean(properties: Properties): Properties {
   );
 }
 
-function carried(item: Item | undefined): Properties {
+function carried(item: Row | undefined): Properties {
   return Object.fromEntries(
     videoFields.flatMap((field) => {
       const value = item?.properties[field];
@@ -85,7 +86,7 @@ export function build(
     type: string,
     key: string,
     properties: Properties,
-    was: Item | undefined,
+    was: Row | undefined,
     occurred?: string,
     connections?: Entry["connections"],
   ): Entry => {
@@ -274,7 +275,7 @@ export function build(
         places.get(id)?.has(list) !== true
       )
         connections.push(placed(playlistType, playlistKey(account, list)));
-    const channel = text({ properties } as Item, "channel_id");
+    const channel = text({ properties, state: "active" }, "channel_id");
     if (channel !== undefined && reading.subscriptions.has(channel))
       connections.push(placed(channelType, channelKey(account, channel)));
 
@@ -284,7 +285,7 @@ export function build(
         key,
         properties,
         was,
-        likedAt ?? text({ properties } as Item, "published_at"),
+        likedAt ?? text({ properties, state: "active" }, "published_at"),
         { [inCollection]: connections },
       ),
     );

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { quietRun } from "../../../kit/test/quiet-run.js";
+import { lastPart, quietRun } from "../../../kit/test/quiet-run.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import { stubKey } from "../../../scripts/proof/apple-bridge-stub.js";
 import { AppleNotesStub } from "../../../scripts/proof/apple-notes-stub.js";
@@ -41,6 +41,18 @@ quietRun({
     }
     return {
       marfa,
+      remove(kind, id) {
+        const named = lastPart(id);
+        if (kind === "note") bridge.deleteOnPhone(named);
+        else if (kind === "file") bridge.attachments.delete(named);
+        else {
+          for (const one of bridge.folders.values())
+            if (one.parent === named) one.parent = null;
+          for (const one of bridge.notes.values())
+            if (one.folder === named) bridge.deleteOnPhone(one.id);
+          bridge.folders.delete(named);
+        }
+      },
       async run() {
         await run("node", [built, "--once"], {
           env: marfa.processEnv({

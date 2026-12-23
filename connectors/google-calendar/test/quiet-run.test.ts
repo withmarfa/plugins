@@ -53,6 +53,10 @@ quietRun({
     }
     return {
       marfa,
+      remove(kind, id) {
+        if (kind === "calendar") calendar.calendars = [];
+        else calendar.cancel(me, id.slice(id.lastIndexOf("/") + 1));
+      },
       async run() {
         const code = await start(
           connector({

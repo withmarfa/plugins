@@ -213,16 +213,52 @@ function idFromKey(account: string, key: string): string {
 function stableRevision(document: ReaderDocument): string {
   return readerContentRevision(document);
 }
+interface HeldRow extends Pick<Item, "type" | "state" | "properties"> {
+  // Marfa refused it and holds no active row of it.
+  readonly waits?: true;
+}
 async function held(
   context: ReaderContext,
   account: string,
-): Promise<Map<string, Item>> {
-  const rows = new Map<string, Item>();
-  for (const type of ["readwise.source", "readwise.highlight"])
-    for (const row of await context.held(type, { state: "any" }))
+): Promise<Map<string, HeldRow>> {
+  const found = new Map<string, HeldRow>();
+  for (const type of ["readwise.source", "readwise.highlight"]) {
+    const { rows, waiting } = await context.held(type, { state: "any" });
+    for (const row of rows)
       if (isReaderManaged(type, row.properties, account))
-        rows.set(String(row.properties["canonical_key"]), row);
-  return rows;
+        found.set(String(row.properties["canonical_key"]), row);
+    for (const row of waiting)
+      if (
+        row.key.startsWith(`${account}:reader-`) &&
+        found.get(row.key)?.state !== "active"
+      )
+        found.set(row.key, {
+          type,
+          state: "active",
+          properties: row.properties,
+          waits: true,
+        });
+  }
+  return found;
+}
+// Whether the row, or a document it is under, is in Reader's feed.
+function inFeed(
+  account: string,
+  inventory: ReadonlyMap<string, HeldRow>,
+  key: string,
+): boolean {
+  const seen = new Set<string>();
+  for (let at = key, row = inventory.get(at); row !== undefined;) {
+    if (seen.has(at))
+      throw new Error("Reader stored parent graph contains a cycle");
+    seen.add(at);
+    if (row.properties["reader_location"] === "feed") return true;
+    const parent: unknown = row.properties["reader_parent_id"];
+    if (typeof parent !== "string") return false;
+    at = readerIdentity(account, "document", parent);
+    row = inventory.get(at);
+  }
+  return false;
 }
 export async function sync(
   context: ReaderContext,
@@ -595,46 +631,41 @@ export async function sync(
     if (!hinted) saved.pending = [...pending];
     return true;
   };
-  // The type of each of Reader's rows that Marfa refused, by its key.
-  const aside = (): Map<string, string> =>
-    new Map(
-      ["readwise.source", "readwise.highlight"].flatMap((type) =>
-        scope
-          .waiting(type)
-          .flatMap(({ key }): [string, string][] =>
-            key.startsWith(`${config.account}:reader-`) ? [[key, type]] : [],
-          ),
+  const archive = async (
+    inventory: ReadonlyMap<string, HeldRow>,
+    keys: readonly string[],
+  ): Promise<void> => {
+    for (const type of ["readwise.highlight", "readwise.source"]) {
+      const named = keys.filter((key) => inventory.get(key)?.type === type);
+      if (named.length > 0) await scope.archive(type, named);
+    }
+  };
+  // With the feed left out, what came from it stays as Marfa holds it, and what
+  // Marfa refused may not arrive.
+  const leaveFeed = async (): Promise<void> => {
+    const refused = ["readwise.source", "readwise.highlight"].some(
+      (type) => scope.waiting(type).length > 0,
+    );
+    if (config.includeFeed || !refused) return;
+    const inventory = await held(context, config.account);
+    await archive(
+      inventory,
+      [...inventory].flatMap(([key, row]) =>
+        row.waits === true && inFeed(config.account, inventory, key)
+          ? [key]
+          : [],
       ),
     );
+  };
   const reconcile = async (): Promise<void> => {
     if (saved.reconcile === undefined) return;
     const inventory = await held(context, config.account);
-    const waits = aside();
     const current = saved.reconcile;
     for (const key of [...current.remaining]) {
       const row = inventory.get(key);
-      let scoped = true;
-      if (!config.includeFeed && row !== undefined) {
-        let ancestor: Item | undefined = row;
-        const seen = new Set<string>();
-        while (ancestor !== undefined) {
-          if (seen.has(ancestor.id))
-            throw new Error("Reader stored parent graph contains a cycle");
-          seen.add(ancestor.id);
-          if (ancestor.properties["reader_location"] === "feed") {
-            scoped = false;
-            break;
-          }
-          const parent: unknown = ancestor.properties["reader_parent_id"];
-          ancestor =
-            typeof parent === "string"
-              ? inventory.get(
-                  readerIdentity(config.account, "document", parent),
-                )
-              : undefined;
-        }
-      }
-      if ((row?.state === "active" || waits.has(key)) && scoped) {
+      const scoped =
+        config.includeFeed || !inFeed(config.account, inventory, key);
+      if (row?.state === "active" && scoped) {
         try {
           const answer = await get(idFromKey(config.account, key));
           // An answer means the item survives: it is out of scope, never a confirmed deletion.
@@ -650,7 +681,12 @@ export async function sync(
       await checkpoint(scope, saved);
     }
     if (current.remaining.length > 0) return;
-    const confirmed = [...new Set(current.confirmed)];
+    const gone = [...new Set(current.confirmed)].filter(
+      (key) => !waiting.key(key),
+    );
+    const waits = (key: string) => inventory.get(key)?.waits === true;
+    await archive(inventory, gone.filter(waits));
+    const confirmed = gone.filter((key) => !waits(key));
     if (confirmed.length > 20) {
       context.log.condition(
         "readwise:reader-delete-limit",
@@ -661,14 +697,7 @@ export async function sync(
       await checkpoint(scope, saved);
       return;
     }
-    for (const type of ["readwise.highlight", "readwise.source"]) {
-      const keys = confirmed.filter(
-        (key) =>
-          (inventory.get(key)?.type ?? waits.get(key)) === type &&
-          !waiting.key(key),
-      );
-      if (keys.length > 0) await scope.archive(type, keys);
-    }
+    await archive(inventory, confirmed);
     delete saved.reconcile;
     await checkpoint(scope, saved);
   };
@@ -702,6 +731,7 @@ export async function sync(
       return;
     }
     await reconcile();
+    await leaveFeed();
     for (const pending of [...saved.pending]) {
       let document: ReaderDocument | undefined;
       try {
@@ -726,7 +756,7 @@ export async function sync(
         now() - Date.parse(saved.fullAt) >= fullEvery;
       const inventory = full
         ? await held(context, config.account)
-        : new Map<string, Item>();
+        : new Map<string, HeldRow>();
       saved.walk = {
         start: new Date(now()).toISOString(),
         lower: full
@@ -737,9 +767,7 @@ export async function sync(
         total: null,
         identities: [],
         full,
-        missing: full
-          ? [...new Set([...inventory.keys(), ...aside().keys()])]
-          : [],
+        missing: [...inventory.keys()],
       };
       await checkpoint(scope, saved);
     }
@@ -768,12 +796,7 @@ export async function sync(
           seen: [],
           total: null,
           identities: [],
-          missing: [
-            ...new Set([
-              ...(await held(context, config.account)).keys(),
-              ...aside().keys(),
-            ]),
-          ],
+          missing: [...(await held(context, config.account)).keys()],
         };
         await checkpoint(scope, saved);
         restarted = true;

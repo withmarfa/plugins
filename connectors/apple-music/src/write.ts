@@ -605,7 +605,7 @@ async function holdRemovals(
   );
   if (connected === undefined) throw unconnected(playlist);
   const members = new Set(
-    connected
+    connected.rows
       .map((row) => textOf(row, "song_id"))
       .filter((one) => one !== undefined),
   );

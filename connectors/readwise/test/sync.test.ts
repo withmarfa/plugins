@@ -110,7 +110,7 @@ function fixture() {
           })) as unknown as Item[],
         tombstones: [],
       }),
-    held: () => Promise.resolve([]),
+    held: () => Promise.resolve({ rows: [], waiting: [] }),
     forScope: (name) =>
       name === "reader-refresh"
         ? {
@@ -393,16 +393,18 @@ describe("Readwise export checkpoints", () => {
     expect(f.written).toEqual([]);
     expect(f.kept()).toMatchObject({ ownSources: [1] });
     f.context.held = () =>
-      Promise.resolve([
-        {
-          properties: {
-            account: "primary",
-            title: "Source",
-            readwise_source: "kindle",
-            canonical_key: "primary:source:2",
-          },
-        } as unknown as Item,
-      ]);
+      Promise.resolve({
+        rows: [
+          {
+            properties: {
+              account: "primary",
+              title: "Source",
+              readwise_source: "kindle",
+              canonical_key: "primary:source:2",
+            },
+          } as unknown as Item,
+        ],
+      });
     await f.run(1);
     expect(
       f.written.flatMap(({ entries }) =>
@@ -473,9 +475,9 @@ it.each(["refresh", "source", "export"] as const)(
       },
     };
     f.context.held = (type) =>
-      Promise.resolve(
-        mode === "refresh" && type === managed.type ? [managed] : [],
-      );
+      Promise.resolve({
+        rows: mode === "refresh" && type === managed.type ? [managed] : [],
+      });
     f.context.inspect = () =>
       Promise.resolve({ items: [managed], tombstones: [] });
     const forScope = f.context.forScope;

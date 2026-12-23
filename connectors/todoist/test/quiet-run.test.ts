@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { quietRun } from "../../../kit/test/quiet-run.js";
+import { lastPart, quietRun } from "../../../kit/test/quiet-run.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import { TodoistStub } from "../../../scripts/proof/todoist-stub.js";
 
@@ -23,6 +23,9 @@ quietRun({
     );
     return {
       marfa,
+      remove(_kind, id) {
+        todoist.delete(lastPart(id));
+      },
       async run() {
         await run("node", [built, "--once"], {
           env: marfa.processEnv({

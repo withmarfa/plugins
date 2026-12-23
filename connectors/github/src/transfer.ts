@@ -14,6 +14,8 @@ import {
   type Issue,
   type Relations,
   type RestComment,
+  everyRow,
+  type Row,
 } from "./entries.js";
 import { status, type Client } from "./github.js";
 import { issuesByNode, nodesOfNumbers } from "./graph.js";
@@ -38,7 +40,7 @@ export type Asked =
   | { kind: "present" | "deleted" | "missing" }
   | { kind: "moved"; to: Address | undefined };
 
-function linkOf(row: Item): string | undefined {
+function linkOf(row: Row): string | undefined {
   const value = row.properties["github_id"];
   return typeof value === "string" ? value : undefined;
 }
@@ -138,7 +140,7 @@ export async function movedFrom(
     );
   };
   const claimed = new Set<string>();
-  const held = new Map<string, Item[]>();
+  const held = new Map<string, Row[]>();
   for (const issue of fresh) {
     if (issue.transfer === null) {
       if (holding(issue)) waiting.add(issue.node);
@@ -245,9 +247,13 @@ export function withMoves(
 const commentsOnIssue = async (
   context: Pick<Placing, "linked">,
   id: string,
-): Promise<Item[]> =>
-  (await context.linked(commentType, commentsOn, { type: issueType, id })) ??
-  [];
+): Promise<Row[]> =>
+  everyRow(
+    (await context.linked(commentType, commentsOn, {
+      type: issueType,
+      id,
+    })) ?? { rows: [], waiting: [] },
+  );
 
 // The copies keep author, time and text, so those find each one. A row edited in Marfa is found by author and time only once every exact match is made, so the order of the copies does not matter.
 export async function withMovedComments(
@@ -261,8 +267,8 @@ export async function withMovedComments(
     const issue = entry.connections?.[commentsOn]?.[0]?.id;
     return issue !== undefined && moved.has(issue) ? issue : undefined;
   };
-  const threads = new Map<string, Item[]>();
-  const copied = new Map<string, Item>();
+  const threads = new Map<string, Row[]>();
+  const copied = new Map<string, Row>();
   for (const issue of new Set(entries.flatMap((one) => wanted(one) ?? []))) {
     const own = new Set(
       entries
@@ -283,8 +289,8 @@ export async function withMovedComments(
       replaced.filter((row) => !own.has(linkOf(row) ?? "")),
     );
   }
-  const found = new Map<Entry, Item>();
-  const take = (entry: Entry, issue: string, row: Item): void => {
+  const found = new Map<Entry, Row>();
+  const take = (entry: Entry, issue: string, row: Row): void => {
     found.set(entry, row);
     threads.set(
       issue,
@@ -305,10 +311,7 @@ export async function withMovedComments(
     if (exact !== undefined) take(entry, issue, exact);
   }
   // With more than one row or copy of an author and time, which is which is a guess.
-  const groups = new Map<
-    string,
-    { entries: [Entry, string][]; rows: Item[] }
-  >();
+  const groups = new Map<string, { entries: [Entry, string][]; rows: Row[] }>();
   const groupOf = (
     issue: string,
     item: { occurred_at?: string | undefined; properties: object },
@@ -442,7 +445,7 @@ export const unreadable = "a repository the App cannot read";
 export async function follow(
   context: Pick<RunContext<SettingsDeclaration>, "inspect">,
   octokit: Client,
-  row: Item,
+  row: Row,
   link: string,
   to: Address,
   how: Follower,

@@ -78,15 +78,16 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
     written: (type) =>
       type === "readwise.picture" && !kinds.pictures ? [] : ["title", "text"],
     held: (type, options) =>
-      Promise.resolve(
-        rows.filter(
+      Promise.resolve({
+        rows: rows.filter(
           (row) =>
             row.type === type &&
             (options?.includeUnlinked === true ||
               row.source === "readwise" ||
               typeof row.properties["canonical_key"] === "string"),
         ),
-      ),
+        waiting: [],
+      }),
     pendingOutbound: () => structuredClone(outbound),
     inspect: (_type, query) =>
       Promise.resolve({

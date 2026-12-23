@@ -254,3 +254,28 @@ it("reads and sends nothing under another address", async () => {
   expect(run.sent()).toHaveLength(1);
   expect(run.problems()).toEqual({});
 });
+
+it("brings the reading sessions of a book that waited, once Marfa takes the book", async () => {
+  const run = await shelves();
+  const waited = run.books.book();
+  const latest = run.books.book();
+  run.books.session({
+    book_id: waited.id,
+    updated: "2025-01-01T00:00:00.000Z",
+  });
+  run.books.session({
+    book_id: latest.id,
+    updated: "2026-11-05T00:00:00.000Z",
+  });
+  for (let more = 0; more < 210; more += 1) run.books.book();
+  run.marfa.entryRefusals.set(`primary:book:${waited.id}`, {
+    status: 400,
+    code: "invalid_properties",
+    message: "too long",
+  });
+  await run.once();
+  expect(run.marfa.connectorState?.["waitingRows"]).toHaveLength(1);
+  run.marfa.entryRefusals.clear();
+  for (let runs = 0; runs < 2; runs += 1) await run.once();
+  expect(run.sessions(waited.id)).toHaveLength(1);
+});

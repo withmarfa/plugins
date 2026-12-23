@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { quietRun } from "../../../kit/test/quiet-run.js";
+import { lastPart, quietRun } from "../../../kit/test/quiet-run.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import { readwiseVendor } from "../../../scripts/proof/readwise-vendor.js";
 import { granted } from "./support.js";
@@ -41,6 +41,18 @@ quietRun({
     }
     return {
       marfa,
+      remove(kind, id) {
+        const at = Number(lastPart(id));
+        for (const source of vendor.sources) {
+          if (kind === "source" ? source.user_book_id !== at : false) continue;
+          if (kind === "source") source.is_deleted = true;
+          for (const one of source.highlights)
+            if (kind === "source" || one.id === at) {
+              one.is_deleted = true;
+              source.updated_at = new Date().toISOString();
+            }
+        }
+      },
       async run() {
         await run("node", [built, "--once"], {
           env: marfa.processEnv({

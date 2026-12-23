@@ -48,7 +48,7 @@ export type Context = RunContext<typeof settings>;
 type Scoped = ScopedRunContext<typeof settings>;
 
 // Bumped when the way events are read changes, so every calendar is read whole once more.
-const version = 2;
+const version = 3;
 const day = 86_400_000;
 const horizonYears = 5;
 
@@ -91,22 +91,24 @@ export function lookAgain(
   state.setFromRead("calendars", calendars);
 }
 
-function linkIn(item: Item): string | undefined {
+type HeldEvent = Pick<Item, "properties">;
+
+function linkIn(item: HeldEvent): string | undefined {
   const link = item.properties["google_id"];
   return typeof link === "string" ? link : undefined;
 }
 
 class Holdings {
-  private rows: Promise<Map<string, Item[]>> | undefined;
+  private rows: Promise<Map<string, HeldEvent[]>> | undefined;
 
   constructor(private readonly context: Context) {}
 
-  async of(calendarId: string): Promise<readonly Item[]> {
+  async of(calendarId: string): Promise<readonly HeldEvent[]> {
     this.rows ??= this.context
       .held(eventType, { state: "active" })
-      .then((items) => {
-        const byCalendar = new Map<string, Item[]>();
-        for (const item of items) {
+      .then(({ rows: landed, waiting }) => {
+        const byCalendar = new Map<string, HeldEvent[]>();
+        for (const item of [...landed, ...waiting]) {
           const link = linkIn(item);
           const parts = link === undefined ? undefined : splitLink(link);
           if (parts === undefined) continue;
@@ -235,10 +237,10 @@ export async function readCalendars(reading: Reading): Promise<void> {
     return;
   }
 
-  const calendarRows = await context.held(calendarType, { state: "active" });
+  const heldCalendars = await context.held(calendarType, { state: "active" });
   const progress = progressOf(context.state.get("calendars"));
   const before = new Set<string>([
-    ...calendarRows.flatMap((row) => {
+    ...[...heldCalendars.rows, ...heldCalendars.waiting].flatMap((row) => {
       const id = row.properties["calendar_id"];
       return typeof id === "string" ? [id] : [];
     }),
@@ -310,8 +312,6 @@ async function leave(run: Run, id: string): Promise<void> {
       return link === undefined ? [] : [link];
     }),
   );
-  for (const { key } of scoped.waiting(eventType))
-    if (splitLink(key)?.calendarId === id) links.add(key);
   await scoped.archive(eventType, [...links]);
   await scoped.archive(calendarType, [id]);
   await save(scoped, context, id, id, undefined);
@@ -395,9 +395,9 @@ async function syncCalendar(
   }
   // A sync token never lists again an event whose row Marfa refused, so one the
   // kit could not keep is asked for.
-  for (const { key, entry } of scoped.waiting(eventType)) {
+  for (const { key, whole: isKept } of scoped.waiting(eventType)) {
     const parts = splitLink(key);
-    if (entry === undefined && parts?.calendarId === calendar.id)
+    if (!isKept && parts?.calendarId === calendar.id)
       lookups.add(parts.eventId);
   }
   // A run a change in Marfa started names the events it waits to send, and
@@ -717,7 +717,11 @@ async function withMoves(
   const candidates = fresh.flatMap((link) =>
     others.map((other) => linkOf(other, plan.ids.get(link) ?? "")),
   );
-  const held = await scoped.known(eventType, candidates);
+  const refused = new Set(scoped.waiting(eventType).map(({ key }) => key));
+  const known = await scoped.known(eventType, candidates);
+  const held = new Set(
+    candidates.filter((link) => known.has(link) || refused.has(link)),
+  );
   const moved = new Map<string, string>();
   for (const link of fresh) {
     const eventId = plan.ids.get(link) ?? "";

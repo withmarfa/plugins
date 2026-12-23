@@ -1,4 +1,4 @@
-import type { Entry, Item } from "@withmarfa/connector";
+import type { Entry, HeldRows, Item } from "@withmarfa/connector";
 import type { Highlight, Source } from "./export.js";
 import type { ExportClient } from "./export-client.js";
 import { identity, ofAnotherAccount } from "./mapping.js";
@@ -31,7 +31,10 @@ export interface ReturnsContext {
     type: string,
     query: { links?: readonly string[]; source_ids?: readonly string[] },
   ): Promise<Inspected>;
-  held(type: string, options?: { state: "any" | "active" }): Promise<Item[]>;
+  held(
+    type: string,
+    options?: { state: "any" | "active" },
+  ): Promise<Pick<HeldRows, "rows">>;
   log: { condition(key: string, message: string): void };
 }
 
@@ -210,7 +213,9 @@ export class Returns {
     pairs: ReadonlyMap<number, number>,
     { completed }: { completed?: string },
   ): Promise<Recognition | undefined> {
-    const rows = await this.context.held(highlightType.id, { state: "any" });
+    const { rows } = await this.context.held(highlightType.id, {
+      state: "any",
+    });
     if (completed === undefined && rows.length === 0) return undefined;
     const exported = await this.readExport();
     const live = (id: number) =>

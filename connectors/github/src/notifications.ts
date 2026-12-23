@@ -10,6 +10,8 @@ import {
   pullRequestType,
   about,
   references,
+  everyRow,
+  linkOf,
 } from "./entries.js";
 import {
   asPersonalToken,
@@ -351,7 +353,7 @@ export async function readNotifications(
     }),
   );
   for (const type of wanted) {
-    for (const row of await scoped.held(type, { state: "active" })) {
+    for (const row of (await scoped.held(type, { state: "active" })).rows) {
       const id = row.properties["github_id"];
       const { repository, number } = whereOf(row);
       if (
@@ -378,15 +380,24 @@ export async function readNotifications(
   // does not name may only have been skipped. It is gone when the listing
   // before this one lacked it too.
   const before = new Set(kept?.key === key ? kept.missing : []);
-  const lacking = [
-    ...new Set([
-      ...(await scoped.held(notificationType, { state: "active" })).map(
-        (row) => row.properties["github_id"],
-      ),
-      ...scoped.waiting(notificationType).map(({ key }) => key),
-    ]),
-  ].filter((id): id is string => typeof id === "string" && !returned.has(id));
-  const gone = lacking.filter((id) => before.has(id));
+  const held = everyRow(
+    await scoped.held(notificationType, { state: "active" }),
+  );
+  const lacking = held.flatMap((row) => {
+    const id = linkOf(row);
+    return id === undefined || returned.has(id) ? [] : [id];
+  });
+  const gone = [
+    ...lacking.filter((id) => before.has(id)),
+    // One Marfa refused has no row to keep, so one listing that lacks it or a
+    // selection that leaves it out is enough.
+    ...held.flatMap((row) => {
+      const id = linkOf(row);
+      return row.waits !== true || id === undefined || admitted.has(id)
+        ? []
+        : [id];
+    }),
+  ];
   if (gone.length > 0) await scoped.archive(notificationType, gone);
   await save(scoped, log, {
     ...(listing.modified !== undefined && { modified: listing.modified }),

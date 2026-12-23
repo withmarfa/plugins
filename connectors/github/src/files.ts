@@ -338,7 +338,7 @@ export async function preserveFiles(
         })
       ).map((row) => row.id),
     );
-    for (const row of await context.held(type, { state: "any" }))
+    for (const row of (await context.held(type, { state: "any" })).rows)
       if (
         row.state !== "trashed" &&
         !inDiscussion(row) &&
@@ -463,7 +463,7 @@ async function refreshFiles(
   ) => Provenance[string] | undefined,
 ): Promise<void> {
   for (const type of fileTypes)
-    for (const row of await context.held(type, { state: "any" })) {
+    for (const row of (await context.held(type, { state: "any" })).rows) {
       if (row.state === "trashed") continue;
       const parents = parentsOf(row.properties["github_parents"]);
       for (const [id, parent] of Object.entries(parents)) {

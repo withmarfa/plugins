@@ -149,14 +149,18 @@ export async function episodesOf(
   show: string,
 ): Promise<Dated[]> {
   const prefix = `${show}:`;
-  return (
+  const { rows, waiting } =
     (await context.linked(
       episodeType.id,
       "in-collection",
       { type: showType.id, id: `show:${show}` },
       { rows: "all" },
-    )) ?? (await context.held(episodeType.id))
-  ).flatMap((item) => {
+    )) ?? (await context.held(episodeType.id));
+  const landed = new Set(rows.map((row) => row.source_id));
+  return [
+    ...rows,
+    ...waiting.filter((row) => !landed.has(row.source_id)),
+  ].flatMap((item) => {
     const title = item.properties["title"];
     const published = item.properties["published_at"];
     return item.source_id?.startsWith(prefix) === true

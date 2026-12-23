@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { png, scene } from "../../../kit/test/picture-fixtures.js";
-import { quietRun } from "../../../kit/test/quiet-run.js";
+import { lastPart, quietRun } from "../../../kit/test/quiet-run.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import { stubKey } from "../../../scripts/proof/apple-bridge-stub.js";
 import { connector } from "../src/definition.js";
@@ -46,6 +46,19 @@ quietRun({
     });
     return {
       marfa,
+      remove(_kind, id) {
+        const named = lastPart(id);
+        bridge.songs.delete(named);
+        bridge.albums.delete(named);
+        bridge.playlists.delete(named);
+        bridge.folders.delete(named);
+        for (const song of bridge.songs.values())
+          if (song.album === named) song.album = null;
+        for (const list of bridge.playlists.values()) {
+          if (list.folder === named) list.folder = null;
+          list.entries = list.entries.filter((one) => one !== named);
+        }
+      },
       async run() {
         await run("node", [built, "--once"], {
           env: marfa.processEnv({

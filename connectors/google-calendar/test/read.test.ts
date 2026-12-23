@@ -1517,6 +1517,78 @@ describe("a row Marfa refuses", () => {
       expect(conditions()).toContain(`refused:${sub}:${me}/${id}`);
     }
   });
+
+  const refusal = {
+    status: 400,
+    code: "invalid_properties",
+    message: "too long",
+  };
+
+  it("never arrives where Google deleted it before a lost token had the calendar read whole", async () => {
+    for (const id of ["doomed", "kept"]) {
+      calendar.put(
+        me,
+        timed(id, id, "2026-11-02T09:00:00Z", "2026-11-02T10:00:00Z"),
+      );
+      server.entryRefusals.set(`${sub}:${me}/${id}`, refusal);
+    }
+    expect(await once()).toBe(0);
+    expect(harness.kept()["waitingRows"]).toHaveLength(2);
+
+    calendar.forget(me, "doomed");
+    calendar.expire(me);
+    server.entryRefusals.clear();
+    expect(await once()).toBe(0);
+    expect(events().map((one) => one.properties["google_id"])).toEqual([
+      `${me}/kept`,
+    ]);
+    expect(conditions()).toEqual([]);
+  });
+
+  it("never arrives where it is a changed occurrence of a series Google deleted", async () => {
+    calendar.put(me, weekly());
+    const moved = occurrence("2026-10-26T10:00:00Z", {
+      summary: "Moved",
+      start: { dateTime: "2026-10-26T14:00:00Z", timeZone: london },
+      end: { dateTime: "2026-10-26T15:00:00Z", timeZone: london },
+    });
+    calendar.put(me, moved);
+    server.entryRefusals.set(`${sub}:${me}/${String(moved["id"])}`, refusal);
+    expect(await once()).toBe(0);
+    expect(harness.kept()["waitingRows"]).toHaveLength(1);
+
+    calendar.cancel(me, "weekly");
+    server.entryRefusals.clear();
+    expect(await once()).toBe(0);
+    expect(events()).toHaveLength(1);
+    expect(active()).toEqual([]);
+    expect(conditions()).toEqual([]);
+  });
+
+  it("is read again once where an earlier version of the connector set it aside", async () => {
+    for (const id of ["refused", "plain"])
+      calendar.put(
+        me,
+        timed(id, id, "2026-11-02T09:00:00Z", "2026-11-02T10:00:00Z"),
+      );
+    server.entryRefusals.set(`${sub}:${me}/refused`, refusal);
+    expect(await once()).toBe(0);
+    expect(active()).toEqual([`${me}/plain`]);
+
+    const kept = harness.kept() as {
+      state: { calendars: Record<string, { shape: string }> };
+      waitingRows?: unknown;
+      inbound?: unknown;
+    };
+    const held = kept.state.calendars[me];
+    if (held !== undefined) held.shape = "184bd9dc0a9bb4bd";
+    delete kept.waitingRows;
+    kept.inbound = [{ operation: "upsert", scope: `calendar:${me}` }];
+    server.entryRefusals.clear();
+    expect(await once()).toBe(0);
+    expect(active()).toEqual([`${me}/plain`, `${me}/refused`]);
+    expect(harness.kept()["inbound"]).toBeUndefined();
+  });
 });
 
 describe("a check a run skips", () => {

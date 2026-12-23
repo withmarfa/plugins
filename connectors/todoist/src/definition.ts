@@ -87,7 +87,6 @@ export function connector() {
       upsert,
       archive,
       held,
-      waiting: aside,
       written,
       pendingOutbound,
     }) {
@@ -273,12 +272,10 @@ export function connector() {
       // A run a change started, with the state lost, archives only what it was
       // handed: the next scheduled run syncs in full again.
       if (hints !== undefined) return;
-      const rows = async () => [
-        ...(await held(taskType)),
-        ...aside(taskType).flatMap(({ entry }) =>
-          entry === undefined ? [] : [{ ...entry, source }],
-        ),
-      ];
+      const rows = async () => {
+        const { rows: landed, waiting } = await held(taskType);
+        return [...landed, ...waiting.map((row) => ({ ...row, source }))];
+      };
       const inUseNow = view.inUse;
       if (inUseNow !== undefined && (view.gone.size > 0 || view.firstList)) {
         const upserted = new Set(upserting.map((item) => item.id));

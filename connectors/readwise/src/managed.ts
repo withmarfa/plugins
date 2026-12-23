@@ -1,4 +1,4 @@
-import type { Entry, Item } from "@withmarfa/connector";
+import type { Entry, HeldRows, Item } from "@withmarfa/connector";
 import {
   identity,
   isReaderManaged,
@@ -36,7 +36,10 @@ export interface SharedContext {
     type: string,
     query: { links?: readonly string[]; source_ids?: readonly string[] },
   ): Promise<IdentityInspection>;
-  held(type: string, options?: { state: "any" | "active" }): Promise<Item[]>;
+  held(
+    type: string,
+    options?: { state: "any" | "active" },
+  ): Promise<Pick<HeldRows, "rows">>;
   written(type: string): readonly string[];
   log: { condition(key: string, message: string): void };
 }
@@ -354,7 +357,7 @@ export class SharedRows {
     const id = Number(highlight["readwise_source_id"]);
     return id > 0 ? identity(this.account, "source", id) : undefined;
   }
-  private sources: Promise<Item[]> | undefined;
+  private sources: ReturnType<SharedContext["held"]> | undefined;
   /**
    * Where the highlights of a source of Marfa's own go that Marfa does not
    * know. Undefined while other sources are still to be read.
@@ -380,7 +383,7 @@ export class SharedRows {
     if (unknown.length === 0) return { bring: false };
     if (!allRead) return undefined;
     this.sources ??= this.context.held(sourceType.id);
-    const [from, another] = (await this.sources).filter(
+    const [from, another] = (await this.sources).rows.filter(
       (row) =>
         !ofAnotherAccount(row, this.account) &&
         row.properties["readwise_source"] !== ownSourceType &&
@@ -542,7 +545,7 @@ export class SharedRows {
     for (const type of Object.values(kinds).filter((type) =>
       this.readerSaysAll(type),
     ))
-      for (const row of await this.context.held(type))
+      for (const row of (await this.context.held(type)).rows)
         if (isReaderManaged(type, row.properties, this.account))
           rows.push({ type, row });
     rows.sort((a, b) => a.row.id.localeCompare(b.row.id));

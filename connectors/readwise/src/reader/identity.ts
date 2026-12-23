@@ -278,10 +278,11 @@ export class ReaderIdentities {
     );
     const readerParents = new Map<string, string>();
     for (const type of ["readwise.source", "readwise.highlight"]) {
-      for (const row of await context.held(type, {
+      const { rows } = await context.held(type, {
         state: "any",
         includeUnlinked: true,
-      })) {
+      });
+      for (const row of rows) {
         if (ofAnotherAccount(row, account)) continue;
         result.addPendingCreate(row);
         const managed = readerIdOf(type, row.properties);
@@ -917,7 +918,7 @@ export class ReaderIdentities {
       purged,
       ...(row ? { previousProperties: row.properties } : {}),
       enrichment: {
-        sourceId: natural ?? waiting?.entry?.source_id ?? canonical,
+        sourceId: natural ?? waiting?.source_id ?? canonical,
         properties,
       },
     };

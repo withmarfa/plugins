@@ -29,14 +29,17 @@ export class FakeScope {
               this.rows.get(`${targets.type} ${id}`)?.id ?? `id-${id}`;
             return [
               id,
-              [...this.rows.values()].filter(
-                (row) =>
-                  row.type === type &&
-                  row.state === "active" &&
-                  row.edges?.[edge]?.data.some(
-                    (one) => one.to_id === target,
-                  ) === true,
-              ),
+              {
+                rows: [...this.rows.values()].filter(
+                  (row) =>
+                    row.type === type &&
+                    row.state === "active" &&
+                    row.edges?.[edge]?.data.some(
+                      (one) => one.to_id === target,
+                    ) === true,
+                ),
+                waiting: [],
+              },
             ];
           }),
         ),

@@ -1,4 +1,4 @@
-import { quietRun } from "../../../kit/test/quiet-run.js";
+import { lastPart, quietRun } from "../../../kit/test/quiet-run.js";
 import { World } from "./world.js";
 
 quietRun({
@@ -24,6 +24,23 @@ quietRun({
         if (code !== 0) throw new Error(`the run exited ${String(code)}`);
       },
       stop: () => world.close(),
+      remove(kind, id) {
+        const { youtube } = world;
+        const named = lastPart(id);
+        if (kind === "channel")
+          youtube.subscriptions.splice(
+            youtube.subscriptions.findIndex((one) => one.channel === named),
+            1,
+          );
+        const list = youtube.playlists.get(named);
+        if (list !== undefined) list.gone = true;
+        if (kind !== "video") return;
+        youtube.unlike(named);
+        for (const { items } of youtube.playlists.values()) {
+          const at = items.findIndex((one) => one.video === named);
+          if (at >= 0) items.splice(at, 1);
+        }
+      },
     };
   },
 });

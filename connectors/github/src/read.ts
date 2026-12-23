@@ -1,6 +1,5 @@
 import type {
   SettingsDeclaration,
-  Item,
   RunContext,
   ScopedRunContext,
 } from "@withmarfa/connector";
@@ -29,6 +28,8 @@ import {
   type RestComment,
   type RestIssue,
   type RestRepository,
+  everyRow,
+  type Row,
 } from "./entries.js";
 import {
   asApp,
@@ -1353,10 +1354,10 @@ async function syncRepository(
   if (repository.comments !== undefined) {
     const under = { type: issueType, ids: [...listedNodes] };
     for (const connection of [subIssueOf, blockedBy, relatesTo]) {
-      for (const rows of (
+      for (const linked of (
         await context.linkedEach(issueType, connection, under)
       )?.values() ?? []) {
-        for (const row of rows) {
+        for (const row of everyRow(linked)) {
           const link = linkOf(row);
           if (link !== undefined) held.push(link);
         }
@@ -1831,8 +1832,8 @@ async function changedComments(
 
 async function settledDuplicates(context: Context): Promise<string[]> {
   const rows = [
-    ...(await context.held(issueType, { state: "any" })),
-    ...(await context.held(commentType, { state: "any" })),
+    ...(await context.held(issueType, { state: "any" })).rows,
+    ...(await context.held(commentType, { state: "any" })).rows,
   ];
   return rows
     .filter((row) => row.state !== "active")
@@ -1858,7 +1859,7 @@ async function checkIssues(
     name: `${where.owner}/${where.name}`,
   };
   const rows = await rowsIn(context, issueType, repository);
-  const listed = (row: Item): boolean =>
+  const listed = (row: Row): boolean =>
     where.scope.has(whereOf(row).number ?? Number.NaN);
   const absent = rows.filter((row) => {
     if (whereOf(row).number === undefined || listed(row)) return false;
@@ -1911,7 +1912,7 @@ async function archiveGone(
   context: Context,
   octokit: Client,
   where: { owner: string; name: string },
-  rows: readonly Item[],
+  rows: readonly Row[],
   follower: Follower,
   archiving = true,
 ): Promise<void> {
@@ -1940,6 +1941,10 @@ async function archiveGone(
       // A person who archived this row has settled it.
       if (next.kind === "duplicate") {
         if (row.state !== "active") continue;
+        if (row.waits === true) {
+          if (archiving) gone.push(link);
+          continue;
+        }
         log.condition(
           `duplicate:${row.id}`,
           `${here} was transferred to ${next.issue.repository.name}#${String(next.issue.number)}, which row ${next.other.id}${next.other.state === "active" ? "" : ` (${next.other.state})`} already holds, so row ${row.id} and row ${next.other.id} are both kept`,
@@ -2016,7 +2021,7 @@ async function checkComments(
   )) as RestComment[];
   // Discussion comments are not in this listing and are checked with their discussions.
   const discussions = context.drops(discussionType, inRepository)
-    ? await context.held(discussionType)
+    ? everyRow(await context.held(discussionType))
     : await rowsIn(context, discussionType, repository);
   const discussionComments = new Set(
     (
@@ -2085,7 +2090,7 @@ async function movedThreads(
   context: Context,
   octokit: Client,
   where: { node: string; owner: string; name: string },
-  commentRows: readonly Item[],
+  commentRows: readonly Row[],
 ): Promise<Set<string>> {
   const kept = new Set<string>();
   if (commentRows.length === 0) return kept;
@@ -2152,8 +2157,8 @@ async function readRelatedSources(
       type: issueType,
       ids: unchecked,
     });
-    for (const [node, rows] of held ?? []) {
-      for (const row of rows) {
+    for (const [node, linked] of held ?? []) {
+      for (const row of everyRow(linked)) {
         const source = linkOf(row);
         if (source !== undefined && source < node) wanted.add(source);
       }
@@ -2165,7 +2170,7 @@ async function readRelatedSources(
   }
 }
 
-function issueNumberOf(row: Item): number | undefined {
+function issueNumberOf(row: Row): number | undefined {
   const url = row.properties["url"];
   const found =
     typeof url === "string"
@@ -2178,12 +2183,12 @@ function issueNumberOf(row: Item): number | undefined {
 async function issuesOfComments(
   context: Context,
   repository: Home,
-  commentRows: readonly Item[],
-): Promise<Map<Item, Item[]>> {
+  commentRows: readonly Row[],
+): Promise<Map<Row, Row[]>> {
   const issues = await rowsIn(context, issueType, repository);
   const unplaced = context.drops(issueType, inRepository);
-  const found = new Map<Item, Item[]>();
-  const add = (issue: Item, comments: readonly Item[]): void => {
+  const found = new Map<Row, Row[]>();
+  const add = (issue: Row, comments: readonly Row[]): void => {
     if (comments.length > 0)
       found.set(issue, [...(found.get(issue) ?? []), ...comments]);
   };
@@ -2193,7 +2198,7 @@ async function issuesOfComments(
       return number === undefined ? [] : [[number, issue] as const];
     }),
   );
-  const left = new Map<string, Item>();
+  const left = new Map<string, Row>();
   for (const row of commentRows) {
     const number = issueNumberOf(row);
     const issue = byNumber.get(number ?? Number.NaN);
@@ -2201,7 +2206,7 @@ async function issuesOfComments(
     else if (number === undefined || unplaced) left.set(row.id, row);
   }
   if (left.size === 0) return found;
-  const others = unplaced ? await context.held(issueType) : issues;
+  const others = unplaced ? everyRow(await context.held(issueType)) : issues;
   const on = await context.linkedEach(commentType, commentsOn, {
     type: issueType,
     ids: others.flatMap((issue) => linkOf(issue) ?? []),
@@ -2209,9 +2214,9 @@ async function issuesOfComments(
   for (const issue of others)
     add(
       issue,
-      (on?.get(linkOf(issue) ?? "") ?? []).flatMap(
-        (row) => left.get(row.id) ?? [],
-      ),
+      everyRow(
+        on?.get(linkOf(issue) ?? "") ?? { rows: [], waiting: [] },
+      ).flatMap((row) => left.get(row.id) ?? []),
     );
   return found;
 }
@@ -2621,7 +2626,7 @@ async function readNamed(
     const octokit = clients.get(installation);
     if (octokit === undefined || repository.has_issues === false) continue;
     const at = { node, name: repository.full_name };
-    const held = (rows: Item[], unseen: Set<string>): Item[] =>
+    const held = (rows: Row[], unseen: Set<string>): Row[] =>
       rows.filter((row) => {
         const link = linkOf(row);
         return link !== undefined && unseen.delete(link);

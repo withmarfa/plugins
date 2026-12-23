@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { nextPacificMidnight } from "../src/quota.js";
-import { World } from "./world.js";
+import { account, World } from "./world.js";
 
 let w: World;
 beforeEach(async () => {
@@ -85,4 +85,21 @@ test("a failure that is not the quota fails the run and raises no condition", as
   expect(await w.once()).toBe(1);
   expect(w.problems).toEqual({});
   expect(w.marfa.rows).toHaveLength(0);
+});
+
+test("a like that waits still lands once YouTube no longer lists it, since it asks whether the like stands", async () => {
+  w.youtube.liked("one");
+  w.youtube.liked("two");
+  const id = `${account}:video:one`;
+  w.marfa.entryRefusals.set(id, {
+    status: 400,
+    code: "invalid_properties",
+    message: "too long",
+  });
+  expect(await w.once()).toBe(0);
+  expect(w.marfa.connectorState?.["waitingRows"]).toHaveLength(1);
+  w.youtube.window = 1;
+  w.marfa.entryRefusals.clear();
+  expect(await w.once()).toBe(0);
+  expect(w.marfa.row(id).state).toBe("active");
 });

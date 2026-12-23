@@ -8,6 +8,7 @@ import {
 import {
   defineConnector,
   type Connector,
+  type HeldRows,
   type Item,
   type RunContext,
 } from "@withmarfa/connector";
@@ -58,19 +59,17 @@ async function readWhole(
 }
 
 async function archiveGone(
-  held: readonly Item[],
+  { rows, waiting }: HeldRows,
   context: RunContext<Settings>,
   type: string,
   link: string,
   present: ReadonlySet<string>,
 ): Promise<void> {
   const gone: string[] = [];
-  for (const row of held) {
+  for (const row of [...rows, ...waiting]) {
     const id = row.properties[link];
     if (typeof id === "string" && !present.has(id)) gone.push(id);
   }
-  for (const { key } of context.waiting(type))
-    if (!present.has(key)) gone.push(key);
   if (gone.length > 0) await context.archive(type, gone);
 }
 
@@ -141,9 +140,10 @@ export function connectorWith(memory: Memory) {
         if (library.recordings.some(keepsBody)) {
           // An archived recording that returns has no active row, and its
           // body is the one to keep.
-          for (const row of await context.held(recordingType.id, {
+          const { rows, waiting } = await context.held(recordingType.id, {
             state: "any",
-          })) {
+          });
+          for (const row of [...rows, ...waiting]) {
             const id = row.properties["recording_id"];
             const body = row.properties["body"];
             if (typeof id === "string" && typeof body === "string")

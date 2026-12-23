@@ -95,11 +95,12 @@ class Reader {
       const found = new Map<string, Contact | undefined>(
         all.map((one) => [one.id, one]),
       );
-      const rows = await context.held(personType);
+      const { rows, waiting } = await context.held(personType);
       const unseen = [
         ...seen.again,
-        ...rows.flatMap((row) => textOf(row, "contact_id") ?? []),
-        ...context.waiting(personType).map(({ key }) => key),
+        ...[...rows, ...waiting].flatMap(
+          (row) => textOf(row, "contact_id") ?? [],
+        ),
       ].filter((id) => !found.has(id));
       const photos = new Map(
         (await api.photos()).map((one) => [one.id, one.url]),
@@ -169,16 +170,24 @@ class Reader {
     const listed = await this.session.relist();
     const gone = new Map<string, string>();
     const lost: string[] = [];
-    for (const row of await this.context.held(groupType, { state: "any" })) {
+    const { rows, waiting } = await this.context.held(groupType, {
+      state: "any",
+    });
+    for (const row of [...rows, ...waiting]) {
       const id = textOf(row, "group_id");
       if (id === undefined || listed.has(id)) continue;
-      gone.set(row.id, id);
+      const landed = "id" in row ? row : undefined;
+      if (landed !== undefined) gone.set(landed.id, id);
       if (!memory.goneGroups.has(id)) {
         const group = await api.group(id);
         if (group !== undefined) listed.set(id, group);
         else if (!memory.isNew(id, now())) memory.goneGroups.add(id);
       }
-      if (row.state === "active" && memory.goneGroups.has(id)) lost.push(id);
+      if (
+        (landed === undefined || landed.state === "active") &&
+        memory.goneGroups.has(id)
+      )
+        lost.push(id);
     }
     seen.gone = new Set(gone.values());
     return { gone, lost };
@@ -268,10 +277,11 @@ class Reader {
   ): Promise<ReadonlyMap<string, string[]>> {
     const found = new Map<string, string[]>();
     if (gone.size === 0) return found;
-    for (const row of await this.context.held(personType, {
+    const { rows } = await this.context.held(personType, {
       state: "any",
       edges: true,
-    })) {
+    });
+    for (const row of rows) {
       const id = textOf(row, "contact_id");
       const groups = (row.edges?.[inCollection]?.data ?? []).flatMap(
         (one) => gone.get(one.to_id) ?? [],

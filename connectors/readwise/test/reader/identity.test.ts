@@ -28,7 +28,11 @@ function fixture() {
     },
   ];
   const context: IdentityContext = {
-    held: (type) => Promise.resolve(rows.filter((row) => row.type === type)),
+    held: (type) =>
+      Promise.resolve({
+        rows: rows.filter((row) => row.type === type),
+        waiting: [],
+      }),
     inspect: (type, query) =>
       Promise.resolve({
         items: rows.filter(

@@ -225,7 +225,8 @@ export async function connectedTo(
       { rows: "all" },
     );
     if (rows === undefined) return undefined;
-    for (const [id, items] of rows) if (items.length > 0) found.set(id, items);
+    for (const [id, held] of rows)
+      if (held.rows.length > 0) found.set(id, held.rows);
   }
   return found;
 }

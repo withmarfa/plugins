@@ -1,4 +1,4 @@
-import type { Item, RunContext, Target } from "@withmarfa/connector";
+import type { Item, RunContext, Target, Waiting } from "@withmarfa/connector";
 import { ReadwiseAuthorizationError } from "../http.js";
 import { identity } from "../mapping.js";
 import type { ReaderConfig } from "../reader/config.js";
@@ -178,7 +178,9 @@ class Writer {
       !context.drops(bookType.id, "in-collection");
     const sourcesOn = context.written(sourceType.id).length > 0;
     this.sources = linked(
-      sourcesOn ? await context.held(sourceType.id, { state: "any" }) : [],
+      sourcesOn
+        ? (await context.held(sourceType.id, { state: "any" })).rows
+        : [],
     );
     const matches = joinSources(
       (library ?? []).filter(({ status }) => status !== deletedShelf),
@@ -257,7 +259,7 @@ class Writer {
     }
     for (const { id } of shelved) this.written.add(id);
     if (agreeing) {
-      const rows = await context.held(bookType.id, { state: "any" });
+      const { rows } = await context.held(bookType.id, { state: "any" });
       connected = {
         changed: rows.reduce(
           (latest, row) => Math.max(latest, Date.parse(row.updated_at)),
@@ -284,10 +286,11 @@ class Writer {
   /** Records the connections this run made, once the checkpoint has written them. */
   async recordJoins(): Promise<void> {
     if (this.joined.size === 0) return;
-    for (const row of await this.context.held(bookType.id, {
+    const { rows } = await this.context.held(bookType.id, {
       state: "active",
       edges: true,
-    }))
+    });
+    for (const row of rows)
       if (this.joined.has(linkOf(row)))
         await this.scope.derive(bookType.id, [linkOf(row)], {
           highlights_source: this.joinsOf(row),
@@ -348,7 +351,10 @@ export async function syncBooks(
     signal,
   );
   const books = byId(held, (row) => bookId(row, account));
-  const listRows = await context.held(listType.id, { state: "any" });
+  const { rows: listRows, waiting: refusedLists } = await context.held(
+    listType.id,
+    { state: "any" },
+  );
   const lists = byId(listRows, (row) => listId(row, account));
   const bring = unclaimed(context.pendingOutbound());
   if (hints !== undefined) {
@@ -383,12 +389,18 @@ export async function syncBooks(
     const found = await client.lists();
     const library = rested ? undefined : await client.library();
     const present = new Set(library?.found.map(({ id }) => id));
+    const refused = context
+      .waiting(bookType.id)
+      .flatMap((row) => bookId(row, account) ?? []);
     const absent =
       present.size === 0
         ? []
-        : [...books].flatMap(([id, row]) =>
-            active(row) && !present.has(id) ? [id] : [],
-          );
+        : [
+            ...new Set([
+              ...refused,
+              ...[...books].flatMap(([id, row]) => (active(row) ? [id] : [])),
+            ]),
+          ].filter((id) => !present.has(id));
     const isNew = library?.found.some(
       ({ id, status }) => status !== deletedShelf && !books.has(id),
     );
@@ -446,6 +458,19 @@ export async function syncBooks(
         )
       : [];
   };
+  // One that Marfa refused has no row to keep, so an answer without it is enough.
+  const goneRefused = (
+    waiting: readonly Waiting[],
+    held: ReadonlySet<string>,
+    present: ReadonlySet<string>,
+  ): string[] =>
+    present.size === 0
+      ? []
+      : waiting.flatMap(({ key }) =>
+          present.has(key) || held.has(key) ? [] : [key],
+        );
+  const activeLinks = (rows: ReadonlyMap<unknown, Item>): Set<string> =>
+    new Set([...rows.values()].filter(active).map(linkOf));
   const onDeletedShelf = everyBook.flatMap(({ id, status }) => {
     const row = books.get(id);
     return status === deletedShelf && row !== undefined && active(row)
@@ -455,11 +480,26 @@ export async function syncBooks(
   await scope.archive(bookType.id, [
     ...onDeletedShelf,
     ...gone(books, library && new Set(everyBook.map(({ id }) => id))),
+    ...goneRefused(
+      context.waiting(bookType.id),
+      activeLinks(books),
+      new Set(
+        library === undefined
+          ? []
+          : everyBook
+              .filter(({ status }) => status !== deletedShelf)
+              .map(({ id }) => identity(account, "book", id)),
+      ),
+    ),
   ]);
-  await scope.archive(
-    listType.id,
-    gone(lists, new Set(read.lists.map(({ id }) => id))),
-  );
+  await scope.archive(listType.id, [
+    ...gone(lists, new Set(read.lists.map(({ id }) => id))),
+    ...goneRefused(
+      refusedLists,
+      activeLinks(lists),
+      new Set(read.lists.map(({ id }) => listLink(account, id))),
+    ),
+  ]);
   await writer.putSessions(sessions, whole);
 
   const newest = [

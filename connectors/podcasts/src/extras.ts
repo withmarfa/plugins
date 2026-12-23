@@ -397,12 +397,14 @@ export async function sweep(
     const rows =
       connected === undefined
         ? (newest ??= rowsOf(
-            await context.held(episodeType.id, {
-              state: "active",
-              most: maxSweptEpisodes,
-            }),
+            (
+              await context.held(episodeType.id, {
+                state: "active",
+                most: maxSweptEpisodes,
+              })
+            ).rows,
           ))
-        : rowsOf(connected);
+        : rowsOf(connected.rows);
     return new Map([...rows].filter(([key]) => key.startsWith(prefix)));
   };
   for (const [at, id] of turns.entries()) {

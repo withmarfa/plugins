@@ -27,7 +27,7 @@ type Context = RunContext<typeof settings> & ReadContext & ReaderContext;
 
 /** Runs each in turn, the rest even when one fails, since they answer from separate APIs; the first failure is the run's. */
 async function inTurn(
-  signal: AbortSignal,
+  { signal, log }: Pick<Context, "signal" | "log">,
   ...works: (() => Promise<void>)[]
 ): Promise<void> {
   let failure: { error: unknown } | undefined;
@@ -36,7 +36,14 @@ async function inTurn(
       await work();
     } catch (error) {
       signal.throwIfAborted();
-      failure ??= { error };
+      if (error instanceof ProgressNotSaved) {
+        // It stopped before the rest of its checks, so what they said stands.
+        log.unreached({ prefixes: ["readwise:"] });
+        log.condition(
+          "readwise:progress-held",
+          `${error.message}, so this part of the run stopped there and the next run goes on from what was saved last`,
+        );
+      } else failure ??= { error };
     }
   if (failure !== undefined) throw failure.error;
 }
@@ -45,22 +52,20 @@ export async function sync(context: Context): Promise<void> {
   const config = parseConfig(context.env);
   const held = heldRows(context.pendingOutbound(), config.account);
   await inTurn(
-    context.signal,
+    context,
     async () => {
       const rows = context.written(sourceType.id).includes(thumbnailField)
-        ? await context.held(sourceType.id, { state: "any" })
+        ? (await context.held(sourceType.id, { state: "any" })).rows
         : [];
       await withThumbnails(context, sourceType.id, "thumbnail", rows, (inner) =>
-        read(inner, held, config).catch((error: unknown) => {
-          throw explained(context, held, error);
-        }),
+        read(inner, held, config),
       );
     },
     async () => {
       if (!config.books || context.written(bookType.id).length === 0) return;
       const { hints } = context;
       if (hints && !hints.has(bookType.id) && !hints.has(listType.id)) return;
-      const rows = await context.held(bookType.id, {
+      const { rows } = await context.held(bookType.id, {
         state: "any",
         edges: true,
       });
@@ -139,8 +144,11 @@ async function read(
   config: ReturnType<typeof parseConfig>,
 ): Promise<void> {
   const options = { held, keepMine: config.keepMine };
+  const explain = (error: unknown): never => {
+    throw explained(context, held, error);
+  };
   if (!config.reader) {
-    await exportSync(context, options);
+    await exportSync(context, options).catch(explain);
     return;
   }
   const pictures =
@@ -148,13 +156,13 @@ async function read(
       ? pictureListing(context.forScope("reader-pictures").state)
       : undefined;
   await inTurn(
-    context.signal,
+    context,
     () =>
       exportSync(context, {
         ...options,
         readerListing: true,
         ...(pictures !== undefined && { pictures }),
-      }),
-    () => readerSync(context),
+      }).catch(explain),
+    () => readerSync(context).catch(explain),
   );
 }

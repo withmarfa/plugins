@@ -1,4 +1,4 @@
-import type { Entry, Item, RunContext } from "@withmarfa/connector";
+import type { Entry, RunContext } from "@withmarfa/connector";
 import type { ThumbnailRefusals } from "@withmarfa/connector/thumbnails";
 import type { YoutubeApi } from "./api.js";
 import {
@@ -7,6 +7,7 @@ import {
   videoType,
   type Settings,
 } from "./config.js";
+import { bySourceId } from "./keys.js";
 import { read, type Held } from "./read.js";
 import {
   makeThumbnails,
@@ -19,14 +20,6 @@ export type Context = RunContext<Settings>;
 
 // A run's writes go in batches the server takes whole.
 const batch = 500;
-
-function bySourceId(items: readonly Item[]): Map<string, Item> {
-  return new Map(
-    items.flatMap((item) =>
-      item.source_id === undefined ? [] : [[item.source_id, item] as const],
-    ),
-  );
-}
 
 async function upsert(
   context: Context,
@@ -75,23 +68,12 @@ export async function readYoutube(
   await upsert(context, channelType, written.channels);
   await upsert(context, playlistType, written.playlists);
   await upsert(context, videoType, written.videos);
-  for (const [type, keys, sent, rows] of [
-    [videoType, written.archive.videos, written.videos, held.videos],
-    [channelType, written.archive.channels, written.channels, held.channels],
-    [
-      playlistType,
-      written.archive.playlists,
-      written.playlists,
-      held.playlists,
-    ],
-  ] as const) {
-    const listed = new Set(sent.map((entry) => entry.source_id));
-    const gone = context
-      .waiting(type)
-      .flatMap(({ key }) => (listed.has(key) || rows.has(key) ? [] : [key]));
-    if (keys.length + gone.length > 0)
-      await context.archive(type, [...keys, ...gone]);
-  }
+  for (const [type, keys] of [
+    [videoType, written.archive.videos],
+    [channelType, written.archive.channels],
+    [playlistType, written.archive.playlists],
+  ] as const)
+    if (keys.length > 0) await context.archive(type, keys);
 
   const refusals = (context.state.get("thumbnail_refusals") ??
     {}) as ThumbnailRefusals;

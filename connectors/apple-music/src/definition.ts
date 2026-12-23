@@ -35,12 +35,11 @@ async function archiveGone(
   present: ReadonlySet<string>,
 ): Promise<void> {
   const gone: string[] = [];
-  for (const row of await context.held(type)) {
+  const { rows, waiting } = await context.held(type);
+  for (const row of [...rows, ...waiting]) {
     const id = row.properties[link];
     if (typeof id === "string" && !present.has(id)) gone.push(id);
   }
-  for (const { key } of context.waiting(type))
-    if (!present.has(key)) gone.push(key);
   if (gone.length > 0) await context.archive(type, gone);
 }
 

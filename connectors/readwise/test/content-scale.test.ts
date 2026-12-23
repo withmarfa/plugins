@@ -169,7 +169,10 @@ function fixture(size: number) {
     waitUntil: () => Promise.resolve(),
     hints: undefined,
     held: (type) =>
-      Promise.resolve([...rows.values()].filter((row) => row.type === type)),
+      Promise.resolve({
+        rows: [...rows.values()].filter((row) => row.type === type),
+        waiting: [],
+      }),
     inspect: (type, query) =>
       Promise.resolve({
         items: [...rows.values()].filter(
@@ -509,6 +512,10 @@ async function readerPendingFixture(size: number) {
     },
     pendingOutbound: () => [],
     waiting: () => [],
+    held: async (type) => ({
+      rows: (await f.context.held(type)).rows,
+      waiting: [],
+    }),
     inspect: async (type, query) => {
       const found = await f.context.inspect(type, query);
       return { items: [...found.items], tombstones: [...found.tombstones] };

@@ -217,12 +217,11 @@ class Reader {
   // The lists Marfa has that Google no longer does. Absent from one listing is
   // not gone: Google says so for each.
   private async vanished(kept: readonly string[]): Promise<Set<string>> {
-    const rows = await this.context.held(listType);
+    const { rows, waiting } = await this.context.held(listType);
     const gone = new Set<string>();
     for (const id of new Set([
       ...kept,
-      ...rows.flatMap((row) => textOf(row, "list_id") ?? []),
-      ...this.context.waiting(listType).map(({ key }) => key),
+      ...[...rows, ...waiting].flatMap((row) => textOf(row, "list_id") ?? []),
     ])) {
       if (this.lists.has(id)) continue;
       const found = await this.session.api.list(id);
@@ -350,11 +349,8 @@ class Reader {
     const { context, live, session } = this;
     const gone: string[] = [];
     const confirmed: string[] = [];
-    const held = [
-      ...(await context.held(taskType)),
-      ...context.waiting(taskType).flatMap(({ entry }) => entry ?? []),
-    ];
-    for (const row of held) {
+    const { rows, waiting } = await context.held(taskType);
+    for (const row of [...rows, ...waiting]) {
       const id = textOf(row, "task_id");
       if (id === undefined || live.has(id)) continue;
       const list = textOf(row, "list_id");

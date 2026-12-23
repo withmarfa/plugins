@@ -1,4 +1,4 @@
-import type { Item } from "@withmarfa/connector";
+import type { HeldRows } from "@withmarfa/connector";
 import {
   isMissing,
   type ChannelInfo,
@@ -10,13 +10,21 @@ import {
   type YoutubeApi,
 } from "./api.js";
 import { inCollection, playlistType, videoType } from "./config.js";
-import { idOf, number, playlistKey, text, videoKey } from "./keys.js";
+import {
+  bySourceId,
+  idOf,
+  number,
+  playlistKey,
+  text,
+  videoKey,
+  type Row,
+} from "./keys.js";
 
 /** What Marfa holds of the connector's rows, by `source_id`. */
 export interface Held {
-  readonly videos: ReadonlyMap<string, Item>;
-  readonly channels: ReadonlyMap<string, Item>;
-  readonly playlists: ReadonlyMap<string, Item>;
+  readonly videos: ReadonlyMap<string, Row>;
+  readonly channels: ReadonlyMap<string, Row>;
+  readonly playlists: ReadonlyMap<string, Row>;
 }
 
 export interface Reading {
@@ -56,14 +64,14 @@ interface Linking {
     connection: string,
     targets: { type: string; ids: readonly string[] },
     options?: { rows?: "told" | "all"; state?: "active" | "any" },
-  ): Promise<ReadonlyMap<string, Item[]> | undefined>;
+  ): Promise<ReadonlyMap<string, HeldRows> | undefined>;
 }
 
-function active(items: ReadonlyMap<string, Item>): Item[] {
+function active(items: ReadonlyMap<string, Row>): Row[] {
   return [...items.values()].filter((item) => item.state === "active");
 }
 
-function heldIds(items: ReadonlyMap<string, Item>): string[] {
+function heldIds(items: ReadonlyMap<string, Row>): string[] {
   return active(items).flatMap((item) =>
     item.source_id === undefined ? [] : [idOf(item.source_id)],
   );
@@ -180,9 +188,9 @@ export async function read(
       new Set(
         found === undefined
           ? mayBeIn(id)
-          : (found.get(playlistKey(account, id)) ?? []).flatMap(
-              (item) => item.source_id ?? [],
-            ),
+          : bySourceId(
+              found.get(playlistKey(account, id)) ?? { rows: [], waiting: [] },
+            ).keys(),
       ),
     ]),
   );
