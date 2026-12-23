@@ -223,3 +223,33 @@ export async function proveReadwiseFirstSync(
     },
   );
 }
+
+/** A limit that the same sync meets more than once. */
+export async function proveReadwiseLimitedSync(
+  marfa: MarfaClient,
+  manager: MarfaClient,
+  url: string,
+): Promise<void> {
+  const limit = async (requests: number | null, seconds: number | null) => {
+    const { error } = await marfa.PATCH("/config", {
+      body: {
+        rate_limit_requests: requests,
+        rate_limit_window_seconds: seconds,
+      },
+    });
+    assert.equal(error, undefined, JSON.stringify(error));
+  };
+  // Before the connector's key is first used: a window keeps the length it began with.
+  await limit(60, 10);
+  await finishesInOneRun(
+    marfa,
+    manager,
+    url,
+    `readwise-limited-sync: where Marfa takes 60 requests every 10 seconds, ${everything}`,
+    async ({ sent, limited }) => {
+      await limit(null, null);
+      assert.ok(limited > 0, "the run never met the limit");
+      return `${String(sent)} requests, ${String(limited)} refused for the limit and sent again`;
+    },
+  );
+}
