@@ -447,7 +447,9 @@ describe("favorites", () => {
   const writes = () =>
     w.marfa.requests.filter(
       (one) =>
-        ["PUT", "PATCH"].includes(one.method) && one.path.startsWith("/items"),
+        one.path === "/items/bulk" ||
+        (["PUT", "PATCH"].includes(one.method) &&
+          one.path.startsWith("/items")),
     );
 
   it("comes in as the favorite tag, and goes when the recording is unfavorited", async () => {
