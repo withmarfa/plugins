@@ -331,31 +331,37 @@ describe("the pictures an entry points to", () => {
     expect(saved()).toHaveLength(2);
   });
 
-  it("does the same with as many and as long addresses as an entry holds, refused once, as on its own type", async () => {
-    onType(texts);
-    const paths = Array.from(
-      { length: maxPicturesPerEntry },
-      (_, n) => `/${String(n)}-${"x".repeat(235)}.png`,
-    );
-    for (const path of paths) pictures[path] = { status: 503 };
-    documents["/one.json"] = [
-      {
-        id: "e1",
-        title: "One",
-        content_html: paths.map((path) => img(at(path))).join(""),
-      },
-    ];
-    const asks: number[] = [];
-    for (let run = 0; run < 4; run += 1) {
-      asked = [];
-      expect((await once()).code).toBe(0);
-      asks.push(asked.length);
-      for (const [n, path] of paths.slice(0, 10).entries())
-        pictures[path] = { body: png(n) };
-    }
-    expect(asks).toEqual([20, 20, 10, 0]);
-    expect(saved()).toHaveLength(10);
-  });
+  it.each([
+    ["a type that keeps the text", texts],
+    ["a type that keeps no text", { title: { type: "string" } }],
+  ])(
+    "asks and saves on %s as on its own, with as many and as long addresses as an entry holds",
+    async (_, fields) => {
+      onType(fields);
+      const paths = Array.from(
+        { length: maxPicturesPerEntry },
+        (_, n) => `/${String(n)}-${"x".repeat(235)}.png`,
+      );
+      for (const path of paths) pictures[path] = { status: 503 };
+      documents["/one.json"] = [
+        {
+          id: "e1",
+          title: "One",
+          content_html: paths.map((path) => img(at(path))).join(""),
+        },
+      ];
+      const asks: number[] = [];
+      for (let run = 0; run < 4; run += 1) {
+        asked = [];
+        expect((await once()).code).toBe(0);
+        asks.push(asked.length);
+        for (const [n, path] of paths.slice(0, 10).entries())
+          pictures[path] = { body: png(n) };
+      }
+      expect(asks).toEqual([20, 20, 10, 0]);
+      expect(saved()).toHaveLength(10);
+    },
+  );
 
   it("saves the pictures of an entry as files attached to it, and accounts for them on the entry", async () => {
     pictures["/a.png"] = { body: png(1) };
