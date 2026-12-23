@@ -94,10 +94,10 @@ function decoded(text: string): string {
     .replaceAll("&amp;", "&");
 }
 
-function confirms(origin: string): RegExp {
-  return new RegExp(
-    `<input type="checkbox" required>[^<]*<strong>${origin}</strong>`,
-  );
+function confirmedOrigin(html: string): string | undefined {
+  return /<input type="checkbox" required>[^<]*<strong>([^<]*)<\/strong>/.exec(
+    html,
+  )?.[1];
 }
 
 describe("the webhook's address", () => {
@@ -167,7 +167,7 @@ describe("setup", () => {
     );
     await visited;
     expect(finished.code).toBe(0);
-    expect(seenPage.html).toMatch(confirms("https://marfa.example"));
+    expect(confirmedOrigin(seenPage.html)).toBe("https://marfa.example");
     expect(finished.output).toContain(
       "GitHub is to deliver to https://marfa.example,",
     );
@@ -328,7 +328,7 @@ describe("setup", () => {
     );
     await visited;
     expect(finished.code).toBe(0);
-    expect(html).toMatch(confirms("https://marfa.example.com"));
+    expect(confirmedOrigin(html)).toBe("https://marfa.example.com");
     expect(html).not.toContain("prefix");
     expect(before).toBeUndefined();
     expect(finished.output).toContain(
