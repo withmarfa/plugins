@@ -117,14 +117,27 @@ export async function proveParentOf(
           { kind: "updated", event: "e2", added: [], removed: ["s"] },
         ]);
 
-        await trash(marfa, id("t"));
+        // The kit takes what its own key moved for its own move.
+        const person = createClient({
+          baseUrl: url,
+          credential: (
+            await mintKey({
+              label: "parent-of proof person",
+              source: "proof-parent-of-person",
+              type_permissions: { [type]: "write", "core.note": "write" },
+              edge_permissions: { "parent-of": "write" },
+              default_tier: "feed",
+            })
+          ).key,
+        });
+        await trash(person, id("t"));
         assert.equal((await rows()).get("e1")?.state, "trashed");
         await run([["e1", "t"], ["e2", "s"], ["plain"], ["s"], ["t"]]);
         assert.deepEqual((await carried()).slice(1), [
           { kind: "trashed", event: "t", added: [], removed: [] },
         ]);
 
-        await restore(marfa, id("t"));
+        await restore(person, id("t"));
         assert.equal((await rows()).get("e1")?.state, "active");
         await run([["e1", "t"], ["e2", "s"], ["plain"], ["s"], ["t"]]);
         assert.deepEqual((await carried()).slice(2), [
@@ -165,21 +178,9 @@ export async function proveParentOf(
         // Edges the connector's key may not read, or reads only from one end,
         // are left as they are: a note joined to a note, and the series joined
         // to a note.
-        const outsider = createClient({
-          baseUrl: url,
-          credential: (
-            await mintKey({
-              label: "parent-of proof outsider",
-              source: "proof-parent-of-person",
-              type_permissions: { [type]: "write", "core.note": "write" },
-              edge_permissions: { "parent-of": "write" },
-              default_tier: "feed",
-            })
-          ).key,
-        });
         const notes: string[] = [];
         for (const title of ["First note", "Second note"]) {
-          const made = await outsider.POST("/items", {
+          const made = await person.POST("/items", {
             body: { type: "core.note", properties: { title, body: title } },
           });
           assert.ok(made.data, JSON.stringify(made.error));
@@ -191,7 +192,7 @@ export async function proveParentOf(
           [first, second],
           [id("u"), first],
         ] as const) {
-          const joined = await outsider.POST("/edges", {
+          const joined = await person.POST("/edges", {
             body: {
               from_id: source,
               to_id: target,
@@ -213,13 +214,13 @@ export async function proveParentOf(
           { kind: "updated", event: "x0", added: [], removed: ["u"] },
         ]);
         assert.deepEqual(
-          (await edgesFrom(outsider, id("u")))
+          (await edgesFrom(person, id("u")))
             .map((edge) => edge.to_id)
             .filter((target) => target === first),
           [first],
         );
         assert.deepEqual(
-          (await edgesFrom(outsider, first)).map((edge) => edge.to_id),
+          (await edgesFrom(person, first)).map((edge) => edge.to_id),
           [second],
         );
         return "the exceptions' edges point from their series, a move lets the old one go, a removal in Marfa is carried, a trash carries the series once, a restore brings its exceptions back, and a calendar of many exceptions finds the same edges";
