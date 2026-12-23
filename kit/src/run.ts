@@ -453,7 +453,7 @@ export function specsOf<E extends SettingsDeclaration>(
           derived: new Set(kept(kind.derived ?? [])),
           retired: retiredOf(kind, planned),
           twoWay,
-          revive: kind.revive === true,
+          revive: kind.revive ?? false,
           ...(kind.agreedBase === true && { agreedBase: true }),
           ...(kind.conflictedCopy !== undefined && {
             copies: kind.conflictedCopy,
@@ -634,6 +634,18 @@ export function observe(
     forRow(kind, last).twoWay
   ) {
     state = state === "trashed" ? "active" : "trashed";
+    stateSince = last.updated_at;
+  }
+  // Restored and binned again since the vendor took the last trash.
+  if (
+    agreement.delivered !== undefined &&
+    last !== undefined &&
+    state === "trashed" &&
+    stateBy === undefined &&
+    stateSince === undefined &&
+    last.trashed_at !== agreement.delivered
+  ) {
+    state = "active";
     stateSince = last.updated_at;
   }
   if (stateSince !== undefined) waiting[stateKey] = stateSince;
@@ -3332,6 +3344,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
     }
   };
+  const isRevived = async (item: Item): Promise<boolean> => {
+    const writer = (await setup.marfa.item(item.id, true))?.state_writer;
+    return writer?.kind === "key" && ownKeys.includes(writer.id);
+  };
   const fromRead = new Map<string, unknown>();
   const state: State = {
     get: (key) => draft[key],
@@ -4107,6 +4123,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     log,
     secret,
     setLink: (item, value) => lane(item.type).rows.setLink(item, value),
+    isRevived,
     keepBeforeTrash: async (item, value) => {
       check();
       if (activeOutbound?.change.kind !== "trashed")
@@ -5450,6 +5467,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     };
     Reflect.deleteProperty(next, "attempted");
     Reflect.deleteProperty(next, "declined");
+    Reflect.deleteProperty(next, "delivered");
     if (Object.keys(waiting).length > 0) next.waiting = waiting;
     const marked = unagreed
       ? withRefusal(
@@ -5627,6 +5645,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         (agreement.state === "trashed" || agreement.state === "archived") && {
           was: agreement.state,
         }),
+      ...(changeKind === "trashed" &&
+        agreement.delivered !== undefined && { delivered: true }),
       ...(agreement.beforeTrash !== undefined && {
         beforeTrash: agreement.beforeTrash,
       }),
@@ -6796,6 +6816,14 @@ export async function runOnce<E extends SettingsDeclaration>(
       answered,
     });
     if (base?.paired !== undefined) next.paired = { ...base.paired };
+    const taken = answered === undefined ? undefined : item.trashed_at;
+    const delivered = changeKind === "trashed" ? taken : base?.delivered;
+    if (
+      kind.revive === "delivered" &&
+      next.state === "trashed" &&
+      typeof delivered === "string"
+    )
+      next.delivered = delivered;
     const field = kind.fieldMap?.statusField() ?? kind.statusField;
     if (field !== undefined && base?.paired !== undefined) {
       const previous = base.paired;

@@ -48,6 +48,9 @@ export interface Agreement {
   stateBy?: "vendor" | "cascade";
   // When that happened, so a replayed frame from before it cannot undo it.
   stateAt?: string;
+  // The `trashed_at` of the trash the vendor took, for a kind that revives only
+  // from that one.
+  delivered?: string;
   // A trash of the row may have landed at the vendor, unanswered, so a restore
   // is offered to `remake`. Gone once no state change waits.
   doubted?: true;

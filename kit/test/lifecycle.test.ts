@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Change, Entry } from "../src/define.js";
-import { Harness, linkedType, vendor } from "./harness.js";
+import { Harness, linkedType, vendor, type Vendor } from "./harness.js";
 
 let harness: Harness;
 beforeEach(async () => {
@@ -170,6 +170,30 @@ describe("a cascade", () => {
     expect(held.changes).toEqual([]);
   });
 
+  it.each(["the vendor", "a person"])(
+    "tells a remake whether %s brought back the row whose trash took it",
+    async (who) => {
+      const held = vendor([one, two]);
+      held.revive = true;
+      held.revived = [];
+      await harness.twoWay(held);
+      const root = harness.server.row("a:1").id;
+      harness.server.trash(root);
+      harness.server.cascadeTrash(harness.server.row("a:2").id, root);
+      await harness.twoWay(held);
+      if (who === "a person") harness.server.restore(root);
+      else
+        held.entries = [
+          { ...one, properties: { ...one.properties, note: "restored" } },
+          two,
+        ];
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(harness.server.row("a:2").state).toBe("active");
+      expect(new Set(held.revived)).toEqual(new Set([who === "the vendor"]));
+    },
+  );
+
   it("offers to remake a restored row whose own trash reached the vendor", async () => {
     const held = vendor([one]);
     await harness.twoWay(held);
@@ -207,6 +231,11 @@ describe("a kind that revives", () => {
     properties: { ...one.properties, note: "closed" },
     changed_at: closedAt,
   };
+  const reopened: Entry = {
+    ...one,
+    properties: { ...one.properties, note: "reopened" },
+    changed_at: "2026-10-02T00:00:00.000Z",
+  };
 
   it("brings a row back when the vendor changes it after its trash reached the vendor, and never on its own close", async () => {
     const held = vendor([one]);
@@ -239,6 +268,126 @@ describe("a kind that revives", () => {
     expect(harness.lastRun().summary).toContain(
       `the vendor changed ${row.id} while it was in the bin, so it was brought back`,
     );
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+  });
+
+  const takes = (held: Vendor): void => {
+    held.answer = ({ kind, item }) =>
+      kind === "trashed"
+        ? held.entries.find((entry) => entry.source_id === item.source_id)
+        : undefined;
+  };
+
+  it("leaves a row in the bin where its trash was declined, if only a delivered one revives, whatever the vendor changes", async () => {
+    const held = vendor([one, two]);
+    held.revive = "delivered";
+    takes(held);
+    await harness.twoWay(held);
+    const { id } = harness.server.row("a:1");
+    held.declined = new Set([id]);
+    harness.server.trash(id);
+    harness.server.trash(harness.server.row("a:2").id);
+    await harness.twoWay(held);
+    held.entries = [one, two].map((entry) => ({
+      ...entry,
+      properties: { ...entry.properties, note: "answered" },
+      changed_at: "2026-10-02T00:00:00.000Z",
+    }));
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.row("a:1").state).toBe("trashed");
+    expect(harness.server.row("a:2").state).toBe("active");
+  });
+
+  it.each([
+    [true, "active"],
+    ["delivered", "trashed"],
+  ] as const)(
+    "with revive as %s, leaves a row whose trash got no answer %s once its item changes",
+    async (revive, state) => {
+      const held = vendor([one]);
+      held.revive = revive;
+      await harness.twoWay(held);
+      harness.server.trash(harness.server.row("a:1").id);
+      await harness.twoWay(held);
+      held.entries = [reopened];
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(harness.server.row("a:1").state).toBe(state);
+    },
+  );
+
+  it.each([
+    ["the item still deleted", "active"],
+    ["nothing", "trashed"],
+  ])(
+    "tells a second trash that the first was delivered, and where it finds %s leaves the row %s once the item is back",
+    async (finds, state) => {
+      const held = vendor([one]);
+      held.revive = "delivered";
+      takes(held);
+      await harness.twoWay(held);
+      const { id } = harness.server.row("a:1");
+      harness.server.trash(id);
+      await harness.twoWay(held);
+      if (finds === "nothing") held.answer = undefined;
+      harness.server.restore(id);
+      harness.server.trash(id);
+      await harness.twoWay(held);
+      expect(held.changes.map((change) => change.delivered)).toEqual([
+        undefined,
+        true,
+      ]);
+      held.entries = [reopened];
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(harness.server.row("a:1").state).toBe(state);
+    },
+  );
+
+  it.each(["before the run", "as the run reads"])(
+    "carries a person's second trash, made %s, though the vendor brought the item back after the first",
+    async (when) => {
+      const held = vendor([one]);
+      held.revive = "delivered";
+      takes(held);
+      await harness.twoWay(held);
+      const { id } = harness.server.row("a:1");
+      harness.server.trash(id);
+      await harness.twoWay(held);
+      const again = () => {
+        harness.server.restore(id);
+        harness.server.trash(id);
+      };
+      if (when === "before the run") again();
+      else
+        harness.server.beforeAnswer = ({ path }) => {
+          if (path !== "/items/lookup") return;
+          harness.server.beforeAnswer = undefined;
+          again();
+        };
+      held.entries = [reopened];
+      held.changes.length = 0;
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(harness.server.row("a:1").state).toBe("trashed");
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(harness.server.row("a:1").state).toBe("trashed");
+      expect(kinds(held.changes)).toEqual(["trashed a:1"]);
+    },
+  );
+
+  it("asks a declined second trash once, though it reads the log from the start", async () => {
+    const held = vendor([one]);
+    held.revive = "delivered";
+    takes(held);
+    await harness.twoWay(held);
+    const { id } = harness.server.row("a:1");
+    harness.server.trash(id);
+    await harness.twoWay(held);
+    held.declined = new Set([id]);
+    harness.server.restore(id);
+    harness.server.trash(id);
+    await harness.twoWay(held);
+    held.changes.length = 0;
+    harness.server.tooOld = true;
     expect(await harness.twoWay(held)).toBe(0);
     expect(held.changes).toEqual([]);
   });

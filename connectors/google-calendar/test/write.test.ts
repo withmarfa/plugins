@@ -1273,6 +1273,25 @@ describe("an event Marfa may not change", () => {
     expect(calendar.event(me, "locked")?.["status"]).toBe("confirmed");
     expect(conditions()[`declined:${one.id}`]).toContain("locked");
   });
+
+  it("leaves its row in the bin when a guest answers", async () => {
+    const answer = (responseStatus: string) =>
+      timed("guests", "Lunch", "2026-11-02T12:00:00Z", "2026-11-02T13:00:00Z", {
+        attendees: [
+          { email: me, self: true, organizer: true },
+          { email: "kim@example.com", responseStatus },
+        ],
+      });
+    calendar.put(me, answer("needsAction"));
+    await landed();
+    const one = row(`${me}/guests`);
+    server.trash(one.id);
+    await landed();
+    expect(conditions()[`declined:${one.id}`]).toContain("guests");
+    calendar.put(me, answer("accepted"));
+    await landed();
+    expect(server.byId(one.id).state).toBe("trashed");
+  });
 });
 
 describe("a trash, restore and purge", () => {
@@ -1315,6 +1334,187 @@ describe("a trash, restore and purge", () => {
     server.purgeById(one.id);
     await landed();
     expect(writes()).toHaveLength(sent);
+  });
+
+  describe("of an event restored in Google", () => {
+    let id: string;
+    const restore = (changes = {}) => {
+      calendar.put(me, {
+        ...calendar.event(me, "e1"),
+        status: "confirmed",
+        ...changes,
+      });
+    };
+    beforeEach(async () => {
+      for (const one of ["e1", "e2"]) {
+        calendar.put(
+          me,
+          timed(one, "Lunch", "2026-11-02T12:00:00Z", "2026-11-02T13:00:00Z"),
+        );
+      }
+      await landed();
+      ({ id } = row(`${me}/e1`));
+      server.trash(id);
+      server.trash(row(`${me}/e2`).id);
+      await landed();
+    });
+
+    it("does not delete it when Marfa's bin empties", async () => {
+      restore();
+      await landed();
+      if (server.byId(id).state === "trashed") server.purgeById(id);
+      await landed();
+      expect(calendar.event(me, "e1")?.["status"]).toBe("confirmed");
+    });
+
+    it.each(["its changes", "the whole calendar"])(
+      "brings back its row alone, and says so, when Google gives %s",
+      async (given) => {
+        await landed();
+        const sent = writes().length;
+        restore();
+        if (given === "the whole calendar") calendar.expire(me);
+        await landed();
+        expect(row(`${me}/e1`)).toMatchObject({ id, state: "active" });
+        expect(row(`${me}/e2`).state).toBe("trashed");
+        expect(conditions()[`revived:${id}`]).toContain(
+          "so it was brought back",
+        );
+        await landed();
+        expect(writes()).toHaveLength(sent);
+        expect(conditions()).toEqual({});
+      },
+    );
+
+    it("keeps it when its row was purged before a run saw it", async () => {
+      const sent = writes().length;
+      restore();
+      server.purgeById(id);
+      await landed();
+      expect(Object.values(conditions()).join()).toContain(
+        "restored in Google",
+      );
+      await landed();
+      expect(writes()).toHaveLength(sent);
+      expect(calendar.event(me, "e1")?.["status"]).toBe("confirmed");
+    });
+
+    it.each([true, false])(
+      "keeps it when a second trash of its row found it still deleted (%s: Google still shows a cancelled event)",
+      async (getsCancelled) => {
+        calendar.getsCancelled = getsCancelled;
+        server.restore(id);
+        server.trash(id);
+        await landed();
+        restore();
+        server.purgeById(id);
+        await landed();
+        expect(calendar.event(me, "e1")?.["status"]).toBe("confirmed");
+      },
+    );
+
+    it("leaves its row in the bin, and a purge deletes it, when its calendar was missing for a second trash made after that", async () => {
+      restore();
+      const [mine, ...rest] = calendar.calendars;
+      calendar.calendars = rest;
+      server.restore(id);
+      server.trash(id);
+      await landed();
+      calendar.calendars = [mine ?? {}, ...rest];
+      calendar.expire(me);
+      await landed();
+      expect(server.byId(id).state).toBe("trashed");
+      server.purgeById(id);
+      await landed();
+      expect(calendar.event(me, "e1")?.["status"]).toBe("cancelled");
+    });
+
+    it("leaves its row in the bin, and a purge deletes it, when Google didn't find it for a second trash made after that", async () => {
+      restore();
+      server.restore(id);
+      server.trash(id);
+      calendar.failNext(
+        (call) => call.method === "GET" && call.path === eventPath(me, "e1"),
+        404,
+      );
+      await landed();
+      calendar.put(me, { ...calendar.event(me, "e1"), summary: "Dinner" });
+      await landed();
+      expect(server.byId(id).state).toBe("trashed");
+      server.purgeById(id);
+      await landed();
+      expect(calendar.event(me, "e1")?.["status"]).toBe("cancelled");
+    });
+  });
+
+  describe("of an event the connector did not delete", () => {
+    const lunch = () =>
+      timed("e1", "Lunch", "2026-11-02T12:00:00Z", "2026-11-02T13:00:00Z");
+    let id: string;
+    beforeEach(async () => {
+      calendar.put(me, lunch());
+      await landed();
+      ({ id } = row(`${me}/e1`));
+    });
+
+    it("leaves its row in the bin, and a purge deletes it, when Google didn't find it for the delete", async () => {
+      server.trash(id);
+      calendar.failNext((call) => call.method === "DELETE", 404);
+      await landed();
+      calendar.put(me, { ...calendar.event(me, "e1"), summary: "Dinner" });
+      await landed();
+      expect(server.byId(id).state).toBe("trashed");
+      server.purgeById(id);
+      await landed();
+      expect(calendar.event(me, "e1")?.["status"]).toBe("cancelled");
+    });
+
+    it("leaves its row in the bin when it was moved to another calendar in Google", async () => {
+      calendar.getsCancelled = true;
+      calendar.cancel(me, "e1");
+      calendar.put(team, lunch());
+      server.trash(id);
+      await landed();
+      calendar.put(team, { ...calendar.event(team, "e1"), summary: "Dinner" });
+      await landed();
+      expect(server.byId(id).state).toBe("trashed");
+      expect(calendar.event(team, "e1")?.["status"]).toBe("confirmed");
+    });
+
+    it("leaves its row in the bin when its calendar was missing and is listed again", async () => {
+      const [mine, ...rest] = calendar.calendars;
+      calendar.calendars = rest;
+      server.trash(id);
+      await landed();
+      calendar.calendars = [mine ?? {}, ...rest];
+      calendar.put(me, { ...calendar.event(me, "e1"), summary: "Dinner" });
+      await landed();
+      expect(server.byId(id).state).toBe("trashed");
+    });
+
+    it("leaves its row in the bin when Google still lists it as it was before the delete", async () => {
+      const before = calendar.event(me, "e1") ?? {};
+      server.trash(id);
+      await landed();
+      const deleted = calendar.event(me, "e1") ?? {};
+      calendar.put(me, before);
+      Object.assign(calendar.event(me, "e1") ?? {}, before);
+      await landed();
+      expect(server.byId(id).state).toBe("trashed");
+      calendar.put(me, deleted);
+      await landed();
+      expect(server.byId(id).state).toBe("trashed");
+    });
+
+    it("deletes it when its row was edited, binned and purged before a run, though Google's time for it moved since", async () => {
+      server.edit(id, { title: "Dinner" });
+      calendar.advance(86_400);
+      calendar.put(me, lunch());
+      server.trash(id);
+      server.purgeById(id);
+      await landed();
+      expect(calendar.event(me, "e1")?.["status"]).toBe("cancelled");
+    });
   });
 
   it("brings an event back without sending its call", async () => {
@@ -3237,6 +3437,51 @@ describe("a series", () => {
     ]);
   });
 
+  it.each([
+    ["before", true],
+    ["before", false],
+    ["after", true],
+    ["after", false],
+  ])(
+    "comes back when Google restores it, without the occurrence cancelled there %s that (%s: Google still shows a cancelled event)",
+    async (when, getsCancelled) => {
+      calendar.getsCancelled = getsCancelled;
+      const changed = (day: string) =>
+        occurrence(`${day}T10:00:00Z`, {
+          summary: "Planning, changed",
+          start: { dateTime: `${day}T11:00:00Z`, timeZone: london },
+          end: { dateTime: `${day}T12:00:00Z`, timeZone: london },
+          organizer: { email: me, self: true },
+        });
+      const gone = changed("2026-10-26");
+      const kept = changed("2026-11-02");
+      for (const one of [series, gone, kept]) calendar.put(me, one);
+      await landed();
+      server.trash(row(`${me}/weekly`).id);
+      await landed();
+      const sent = writes().length;
+      const cancel = () => {
+        calendar.put(me, { ...gone, status: "cancelled" });
+      };
+      if (when === "before") {
+        cancel();
+        await landed();
+      }
+      calendar.put(me, {
+        ...calendar.event(me, "weekly"),
+        status: "confirmed",
+      });
+      if (when === "after") cancel();
+      await landed();
+      await landed();
+      expect(
+        ["weekly", kept.id, gone.id].map((id) => row(`${me}/${id}`).state),
+      ).toEqual(["active", "active", "archived"]);
+      expect(calendar.event(me, gone.id)?.["status"]).toBe("cancelled");
+      expect(writes()).toHaveLength(sent);
+    },
+  );
+
   it("declines to delete a series whose changed occurrence Marfa may not change, as Google holds it now", async () => {
     calendar.put(me, series);
     await landed();
@@ -3608,6 +3853,21 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
     expect(conditions()[`change-refused:${one.id}`]).toContain(
       "ends before it starts",
     );
+  });
+
+  it("deletes an event whose row, without its etag, was edited, binned and purged before a run", async () => {
+    mapTo(from(...Object.keys(whole)));
+    calendar.put(
+      me,
+      timed("e1", "One", "2026-10-01T09:00:00Z", "2026-10-01T10:00:00Z"),
+    );
+    await landed();
+    const { id } = dated("e1");
+    server.edit(id, { title: "Two" });
+    server.trash(id);
+    server.purgeById(id);
+    await landed();
+    expect(calendar.event(me, "e1")?.["status"]).toBe("cancelled");
   });
 
   const templated = {

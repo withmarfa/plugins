@@ -11,6 +11,16 @@ Reads the calendars and events of one Google account into Marfa, and carries cha
 
 Marfa marks an event read only, with the reason, when Google or the event's guests keep Marfa from changing it: an event on a calendar the account can only view, a kind of event Google reserves, a locked event, an event someone else organizes, or an event with a guest other than the account. The connector declines an edit to it and puts the edit back.
 
+## Deleting and restoring
+
+An event you move to Marfa's bin is deleted in Google Calendar, and a purge after that sends nothing. Restore the row in Marfa, and the same event comes back in Google.
+
+Restore the event in Google Calendar instead, and the next run brings its row out of Marfa's bin, with a condition that says so.
+
+- **A series** comes back with its changed occurrences. An occurrence that you cancelled in Google stays cancelled, and its row is archived.
+- **A row purged before a run saw the restore** isn't made again, and the connector leaves the event in Google Calendar, with a condition that names it.
+- **An event the connector may not delete,** such as one with guests, stays in Google, and its row stays in the bin whatever changes there.
+
 ## Add it
 
 1. Install the plugin: `marfa plugins install google-calendar`.

@@ -88,6 +88,7 @@ export function connector(options?: GoogleOptions) {
         readOnly: eventReadOnly,
         derived: eventDerived,
         retired: eventRetired,
+        revive: "delivered",
       },
     ],
     carries: () => [eventType],

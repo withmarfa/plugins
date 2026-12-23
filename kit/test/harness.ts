@@ -173,10 +173,12 @@ export interface Vendor {
   vendorIdFor?: ((change: Change) => string | undefined) | undefined;
   gone?: Map<string, string>;
   remakes?: { change: Change; runsBefore: number }[];
+  /** Whether each remake's row was brought back by the vendor. */
+  revived?: boolean[];
   /** Asks, in each remake, which rows hold this connection to the row. */
   askRemake?: string;
   hints?: (ReadonlySet<string> | undefined)[];
-  revive?: boolean;
+  revive?: Kind["revive"];
   archivedWhen?:
     ((properties: Readonly<Record<string, unknown>>) => boolean) | undefined;
   connections?: ConnectionDefinition[];
@@ -296,7 +298,7 @@ export function twoWayConnector(held: Vendor) {
         name: "entry",
         type: held.kindType ?? linkedType,
         fields: held.kindFields ?? testFields,
-        revive: held.revive === true,
+        revive: held.revive ?? false,
         ...(held.archivedWhen !== undefined && { archived: held.archivedWhen }),
         ...(held.readOnly !== undefined && { readOnly: held.readOnly }),
         ...(held.unreadable !== undefined && { unreadable: held.unreadable }),
@@ -455,6 +457,7 @@ export function twoWayConnector(held: Vendor) {
     },
     async remake(change, context) {
       (held.remakes ??= []).push({ change, runsBefore: held.runs });
+      held.revived?.push(await context.isRevived(change.item));
       if (held.askRemake !== undefined) {
         const rows = await context.linked(testType.id, held.askRemake, {
           type: change.item.type,

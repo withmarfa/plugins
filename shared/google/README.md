@@ -93,6 +93,14 @@ Put `account` in each `source_id`, as `<account>:<id>`, so that two accounts nev
 - It raises no condition, checks no account and reads and writes no state. A sign-in the owner must mend therefore throws, and the next run raises its condition.
 - It uses the process's token, so it costs no request to Marfa while the token lasts. A token it fetches is kept for the runs after it. A wait that Marfa asked for, which a run recorded, is honored; one that `readForChanged` met is not recorded, so the next run asks Marfa for itself.
 
+### `noteDelete`, `wasDeleted` and `afterDelete`
+
+They're for a kind that declares `revive: "delivered"`, whose item can be restored in Google after the connector deleted it.
+
+- `noteDelete(item, state)` keeps in the connector's state, under `deletes`, that the trash of a row deleted what it stands for. Call it where the trash is answered with an entry: once Google took the delete, or where `change.delivered` is set and Google still has the item deleted. Don't call it otherwise. It keeps the last 1,000.
+- `wasDeleted(item, state)` answers whether the purged row's last trash was noted. If Google holds the item, someone restored it, so throw `Declined`: the purge deletes nothing, and a condition names what stays.
+- `afterDelete(updated)` is the `changed_at` to answer the trash with, from the deleted item's own time. A list that Google answers late, with the item as it was before the delete, then brings no row back.
+
 ## One account per instance
 
 A Marfa instance supports one Google account for its Google connectors. To use another Google account, use another Marfa instance.

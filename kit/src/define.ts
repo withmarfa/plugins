@@ -497,6 +497,12 @@ export interface Change {
    */
   readonly made?: string;
   readonly was?: "trashed" | "archived";
+  /**
+   * On a trash of a kind with `revive: "delivered"`, that the vendor took an
+   * earlier trash of the row. Where it still has the item deleted, answer an
+   * entry as that trash did, or the row can no longer come back.
+   */
+  readonly delivered?: true;
   /** On a remake, that nobody has changed the status in Marfa since the vendor last had it: `changed` names it all the same, for a vendor that starts from nothing. */
   readonly statusAsAgreed?: true;
   /**
@@ -589,6 +595,11 @@ export interface WatchContext<E extends SettingsDeclaration> {
   readonly secret: Secret;
   /** Writes the vendor's id onto the link property at the change's version, retrying once if the row moved. A value another row carries is refused, naming both. */
   readonly setLink: (item: Item, value: string) => Promise<void>;
+  /**
+   * Whether the row left the bin because the vendor brought it back, or the
+   * row whose trash took it, and not because a person restored it.
+   */
+  readonly isRevived: (item: Item) => Promise<boolean>;
   /**
    * Keeps what a restore needs of the vendor's object and the row does not
    * hold, before the trash being carried is sent. A restore of the row then has
@@ -886,8 +897,13 @@ export interface Kind<K extends string = string> {
    * declares (a published plugin never narrows) stays while declared and unwritten.
    */
   readonly retired?: readonly string[];
-  /** A binned row returns when the vendor changes it after its trash reached the vendor; carrying that trash must answer the vendor's entry, or the vendor's own close reads as a change. */
-  readonly revive?: boolean;
+  /**
+   * A binned row returns when the vendor changes it after its trash reached the vendor; carrying that trash must answer the vendor's entry, or the vendor's own close reads as a change.
+   *
+   * With `"delivered"`, only a trash that `onChange` answered with an entry can
+   * be undone this way: answer nothing where the vendor took no delete.
+   */
+  readonly revive?: boolean | "delivered";
   /**
    * Hands each change `onChange` is called with its agreed base in
    * `change.agreed`, read from the row's version history in Marfa, a request

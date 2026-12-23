@@ -147,7 +147,7 @@ export interface Spec {
   readonly derived: ReadonlySet<string>;
   readonly retired: readonly string[];
   readonly twoWay: boolean;
-  readonly revive: boolean;
+  readonly revive: boolean | "delivered";
   readonly agreedBase?: boolean;
   readonly copies?: import("./define.js").Kind["conflictedCopy"];
   readonly archived?: import("./define.js").Kind["archived"];
@@ -995,7 +995,7 @@ export class Rows {
       this.counts.skipped += 1;
       return;
     }
-    if (found.state === "trashed" && !this.revives(entry, agreement)) {
+    if (found.state === "trashed" && !this.revives(entry, found, agreement)) {
       this.counts.skipped += 1;
       return;
     }
@@ -1229,12 +1229,20 @@ export class Rows {
     return this.isOwn(item.state_writer);
   }
 
-  private revives(entry: Entry, agreement: Agreement | undefined): boolean {
+  private revives(
+    entry: Entry,
+    found: Item,
+    agreement: Agreement | undefined,
+  ): boolean {
     return (
-      this.kind.revive &&
+      this.kind.revive !== false &&
       agreement?.state === "trashed" &&
       // Another row's trash never reached the vendor.
       agreement.stateBy !== "cascade" &&
+      (this.kind.revive !== "delivered" ||
+        agreement.stateBy === "vendor" ||
+        (agreement.delivered !== undefined &&
+          agreement.delivered === found.trashed_at)) &&
       agreement.waiting?.[stateKey] === undefined &&
       !unchangedAtVendor(agreement, this.activity(), entry.properties)
     );

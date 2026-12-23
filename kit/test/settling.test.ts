@@ -218,6 +218,28 @@ describe.each(begins)("when %s", (_how, before, begin) => {
     expect(asked(held.changes)).toEqual(["trashed", "purged"]);
   });
 
+  it("leaves a row in the bin before there, though the vendor changes it and the kind revives a delivered trash", async () => {
+    const held = things();
+    held.revive = "delivered";
+    held.answer = ({ kind }) => (kind === "trashed" ? entry("two") : undefined);
+    before(held);
+    expect(await harness.twoWay(held)).toBe(0);
+    harness.server.trash(id("one"));
+    begin(held);
+    expect(await harness.twoWay(held)).toBe(0);
+    harness.server.trash(id("two"));
+    expect(await harness.twoWay(held)).toBe(0);
+    held.entries = ["one", "two"].map((name) =>
+      entry(name, {
+        properties: { title: "Changed", vendor_id: `v-${name}` },
+        changed_at: "2026-10-02T00:00:00.000Z",
+      }),
+    );
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.row("one").state).toBe("trashed");
+    expect(harness.server.row("two").state).toBe("active");
+  });
+
   it("creates a row made by hand before only once it changes, and one made after at once", async () => {
     const held = things();
     before(held);

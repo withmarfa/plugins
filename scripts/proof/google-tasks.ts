@@ -462,6 +462,36 @@ export async function proveGoogleTasks(
     );
 
     await check(
+      "google-tasks: a task deleted from Marfa and restored in Google brings its row out of the bin, and one purged in Marfa before a run saw the restore stays in Google",
+      async () => {
+        const seen = google.add("Restored and seen");
+        const missed = google.add("Restored while away");
+        await run();
+        const [row, gone] = [await rowOf(seen), await rowOf(missed)];
+        for (const { id } of [row, gone]) await trash(marfa, id);
+        await settled();
+        assert.deepEqual([seen.deleted, missed.deleted], [true, true]);
+        const before = sent();
+        for (const task of [seen, missed])
+          google.edit(task, { deleted: false });
+        await pause(20);
+        await purge(marfa, gone.id);
+        await run();
+        const said = await problems();
+        assert.match(said, new RegExp(`^revived:${row.id}: `, "m"));
+        assert.match(said, /still holds "Restored while away"/);
+        await settled();
+        assert.equal((await rowOf(seen)).state, "active");
+        assert.deepEqual([seen.deleted, missed.deleted], [false, false]);
+        assert.equal(sent(), before);
+        google.edit(missed, { deleted: true });
+        await settled();
+        assert.equal(await problems(), "");
+        return "one row back and one task kept, each with a condition, and nothing sent to Google";
+      },
+    );
+
+    await check(
       "google-tasks: a task deleted for good with its subtask while Google is down goes with it once Google answers",
       async () => {
         const party = google.add("Plan the party");

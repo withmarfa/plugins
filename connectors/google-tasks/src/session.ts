@@ -65,6 +65,8 @@ class Seen {
   readonly handed = new Map<string, string>();
   /** The lists and tasks this run's trashes and purges name, and those that go with them. */
   readonly deleting = new Set<string>();
+  /** Purged in Marfa and kept, since they were restored in Google. */
+  readonly back = new Set<string>();
   /** For each list the owner is asked about, the tasks named to them. */
   readonly asked = new Map<string, ReadonlySet<string>>();
   /** On their way back from the bin, not yet known to be in their place. */
