@@ -109,6 +109,62 @@ test("a birthday's year can be left out, and given again", async () => {
   expect(w.row(person).properties["birthday_without_year"]).toBeUndefined();
 });
 
+describe.each([
+  ["organization", "name"],
+  ["job_title", "title"],
+  ["department", "department"],
+])("a %s cleared or changed in Marfa", (field, key) => {
+  const held = { name: "Acme", title: "Cook", department: "Kitchen" };
+  const others = Object.entries(held).filter(([one]) => one !== key);
+  const kept = { ...Object.fromEntries(others), location: "B2" };
+  // Without `updated_in_google_at` on the row, the first run only reads again.
+  const landed = async () => {
+    await w.once();
+    await w.settled();
+  };
+
+  test.each(["on its own type", "mapped alone", "mapped with another"])(
+    "is so in Google, which keeps the other two, %s",
+    async (how) => {
+      if (how !== "on its own type") {
+        const also = field === "job_title" ? "department" : "job_title";
+        w.marfa.mapping.version += 1;
+        w.marfa.mapping.kinds["person"] = {
+          enabled: true,
+          target_type: "core.entity.person",
+          tier: "feed",
+          fields: {
+            name: { from: "name" },
+            [field]: { from: field },
+            ...(how === "mapped with another" && { [also]: { from: also } }),
+          },
+        };
+      }
+      const person = w.people.add({
+        ...named("Ada King"),
+        organizations: [{ ...held, location: "B2" }],
+      });
+      await w.once();
+      const { id } = w.row(person);
+      expect(w.marfa.byId(id).properties[field]).toBe(
+        held[key as keyof typeof held],
+      );
+      w.soon();
+      w.marfa.edit(id, { [field]: "New" });
+      await landed();
+      expect(person.fields["organizations"]).toEqual([
+        { ...kept, [key]: "New" },
+      ]);
+      w.soon();
+      w.marfa.edit(id, { [field]: null });
+      await landed();
+      expect(person.fields["organizations"]).toEqual([kept]);
+      expect(w.marfa.byId(id).properties[field] ?? null).toBeNull();
+      expect(w.harness.problems()).toEqual({});
+    },
+  );
+});
+
 test("an organization that both sides changed keeps Google's beside Marfa's later one", async () => {
   const person = w.people.add({
     ...named("Ada"),

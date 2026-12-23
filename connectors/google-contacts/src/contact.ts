@@ -239,6 +239,23 @@ function organizationsIn(row: Properties): Organizations {
 const isSameWork = (a: RowEntry | undefined, b: RowEntry | undefined) =>
   isSame({ ...a, label: undefined }, { ...b, label: undefined });
 
+/**
+ * The row with Google's own company, job title or department for each that the
+ * owner's mapping leaves out, since Google holds the three as one.
+ */
+export function withHeldWork(
+  google: Json,
+  row: Properties,
+  written: readonly string[],
+): Properties {
+  const shown = showContact(google);
+  const left = Object.keys(work).filter((field) => !written.includes(field));
+  return {
+    ...row,
+    ...Object.fromEntries(left.map((field) => [field, shown[field]])),
+  };
+}
+
 /** The main organization and the others as one list, as Google keeps them. */
 function oneList(
   { main, others }: Organizations,
