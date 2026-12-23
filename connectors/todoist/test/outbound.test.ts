@@ -146,6 +146,14 @@ describe("the mapping back", () => {
     ["2031-07-04", undefined, "Asia/Tokyo", "2031-07-04"],
     ["2031-07-03T15:00:00.000Z", "day", "Asia/Tokyo", "2031-07-04"],
     ["2031-07-04T00:00:00.000Z", "day", undefined, "2031-07-04"],
+    ["2031-07-03T15:00:00.000Z", undefined, "Asia/Tokyo", "2031-07-04"],
+    ["2026-09-06T04:00:00.000Z", undefined, "America/Santiago", "2026-09-06"],
+    [
+      "2031-07-03T15:00:00.000Z",
+      undefined,
+      "Europe/London",
+      "2031-07-03T15:00:00Z",
+    ],
     ["2031-07-03T15:00:00.000Z", "time", "Asia/Tokyo", "2031-07-03T15:00:00Z"],
   ])(
     "sends a due_at of %s with the precision %s and the timezone %s as %s",
@@ -626,6 +634,34 @@ describe("a mapping that leaves fields out", () => {
       marfa.edit(note().id, { title: "One in Marfa", ...edit });
       await landed();
       expect(updates()).toEqual([{ id: "1", content: "One in Marfa" }]);
+    },
+  );
+
+  it.each([
+    ["America/New_York", { date: "2031-07-04" }, "2031-07-10T04:00:00.000Z"],
+    ["Asia/Tokyo", { date: "2031-07-04" }, "2031-07-09T15:00:00.000Z"],
+    ["Asia/Tokyo", null, "2031-07-09T15:00:00.000Z"],
+  ])(
+    "sends a time set where it carries the date alone, and a midnight as a whole day, for an account in %s and a task due %j",
+    async (zone, due, midnight) => {
+      mapOnto({ title: { from: "title" }, when: { from: "due_at" } });
+      todoist.timezone = zone;
+      todoist.put(todoist.task("1", { due }));
+      await landed();
+      marfa.edit(note().id, { title: "Renamed" });
+      await landed();
+      expect(updates()).toEqual([{ id: "1", content: "Renamed" }]);
+      marfa.edit(note().id, { when: midnight });
+      await landed();
+      expect(todoist.tasks.get("1")?.due).toMatchObject({ date: "2031-07-10" });
+      marfa.edit(note().id, { when: "2031-07-09T19:00:00.000Z" });
+      await landed();
+      await landed();
+      expect(updates().at(-1)).toEqual({
+        id: "1",
+        due: { date: "2031-07-09T19:00:00Z" },
+      });
+      expect(note().properties["when"]).toBe("2031-07-09T19:00:00.000Z");
     },
   );
 

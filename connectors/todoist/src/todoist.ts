@@ -6,7 +6,7 @@ import {
   providerAddress,
   SandboxRefused,
 } from "@withmarfa/connector/fetch";
-import { dayOf } from "@withmarfa/connector/zones";
+import { dayOf, instantOf as atClock } from "@withmarfa/connector/zones";
 
 // The Sync API sends every item whole, a delta included, so a field an item leaves out is one the task does not have, and is cleared.
 export interface TodoistItem {
@@ -448,6 +448,8 @@ export function priorityFor(priority: unknown): number {
   return found === undefined ? 1 : Number(found[0]);
 }
 
+// A row that says no precision means a whole day by a date, or by an instant
+// that starts a day by the task's own clock, as `dueOf` states one.
 export function dueFor(
   row: Readonly<Record<string, unknown>>,
   timeZone: string,
@@ -455,12 +457,19 @@ export function dueFor(
 ): { date: string } | null {
   const { due_at: dueAt, precision, timezone } = row;
   if (typeof dueAt !== "string" || dueAt === "") return null;
-  if (precision === "time" && dayOf(dueAt) !== dueAt)
-    return { date: new Date(dueAt).toISOString().replace(/\.\d{3}Z$/, "Z") };
+  const time = () => ({
+    date: new Date(dueAt).toISOString().replace(/\.\d{3}Z$/, "Z"),
+  });
+  if (precision === "time" && dayOf(dueAt) !== dueAt) return time();
   // Where the mapping leaves the zone out, the row's days are the account's.
   const named = typeof timezone === "string" ? timezone : undefined;
   const zone = (written.includes("timezone") ? named : timeZone) ?? "UTC";
-  return { date: dayOf(dueAt, zone) };
+  const date = dayOf(dueAt, zone);
+  return typeof precision === "string" ||
+    date === dueAt ||
+    atClock(date, "00:00", zone) === Date.parse(dueAt)
+    ? { date }
+    : time();
 }
 
 function wallTimeAt(at: number, timeZone: string): string {

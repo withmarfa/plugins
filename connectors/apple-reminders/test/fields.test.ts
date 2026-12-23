@@ -179,6 +179,35 @@ describe("each field both ways", () => {
     });
   });
 
+  it("sends a time set where the mapping carries the date alone", async () => {
+    w.marfa.mapping = {
+      version: 1,
+      kinds: {
+        reminder: {
+          enabled: true,
+          target_type: "core.task",
+          tier: "feed",
+          fields: { title: { from: "title" }, due_at: { from: "due_at" } },
+        },
+      },
+      rewrites: [],
+    };
+    const due = { date: "2031-01-10", time: null, timeZone: null };
+    const one = w.bridge.reminder("Plan", w.inbox, { due });
+    await ok(w);
+    const { id } = reminderRow(w, one.id);
+    w.marfa.edit(id, { due_at: "2031-01-10T15:00:00.000Z" });
+    await ok(w);
+    await ok(w);
+    expect(w.bridge.reminders.get(one.id)?.due).toMatchObject({
+      date: "2031-01-10",
+      time: "15:00",
+    });
+    expect(w.marfa.byId(id).properties["due_at"]).toBe(
+      "2031-01-10T15:00:00.000Z",
+    );
+  });
+
   it("keeps the due date where the mapping leaves it out and the timezone changes", async () => {
     w.marfa.mapping = {
       version: 1,

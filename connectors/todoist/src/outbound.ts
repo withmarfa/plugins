@@ -161,15 +161,21 @@ function withHeldDue(
   changed: ReadonlySet<string>,
   due: TodoistItem["due"],
   timeZone: string,
+  written: readonly string[],
 ): Item {
   const p = item.properties;
   const held = dueOf(due, timeZone);
+  const said = changed.has("due_at") && !written.includes("precision");
   const theirs = {
     due_at:
       held?.precision === "day" && !changed.has("precision")
         ? due?.date
         : held?.due_at,
-    precision: held?.precision ?? p["precision"],
+    // A day given a time says so by its date alone where the mapping leaves the precision out.
+    precision:
+      said && held?.precision !== "time"
+        ? undefined
+        : (held?.precision ?? p["precision"]),
     recurrence_text: recurrenceTextOf(due),
   };
   return {
@@ -919,7 +925,7 @@ async function remade(
   const edited = kept
     ? redated(item, kept, change.changed, written)
     : new Set<string>();
-  const row = kept ? remakeRow(change, kept, edited, timeZone) : item;
+  const row = kept ? remakeRow(change, kept, edited, timeZone, written) : item;
   let made: string;
   try {
     made = await add(
@@ -999,12 +1005,14 @@ function remakeRow(
   kept: BeforeTrash,
   edited: ReadonlySet<string>,
   timeZone: string,
+  written: readonly string[],
 ): Item {
   const row = withHeldDue(
     withHeld(item, kept, changed),
     edited,
     kept.task.due,
     timeZone,
+    written,
   );
   // A date the person cleared doesn't come back with a recurrence the row never held.
   if (edited.has("due_at") && typeof item.properties["due_at"] !== "string")
@@ -1125,7 +1133,7 @@ async function sync(
   authoriseStatus = false,
 ): Promise<void> {
   const wanted = argsOf(
-    withHeldDue(item, changed, task.due, timeZone),
+    withHeldDue(item, changed, task.due, timeZone, written),
     timeZone,
     written,
   );
