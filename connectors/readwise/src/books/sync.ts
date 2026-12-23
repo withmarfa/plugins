@@ -471,11 +471,13 @@ export async function syncBooks(
         );
   const activeLinks = (rows: ReadonlyMap<unknown, Item>): Set<string> =>
     new Set([...rows.values()].filter(active).map(linkOf));
+  const activeOrWaiting = new Set([
+    ...activeLinks(books),
+    ...context.waiting(bookType.id).map(({ key }) => key),
+  ]);
   const onDeletedShelf = everyBook.flatMap(({ id, status }) => {
-    const row = books.get(id);
-    return status === deletedShelf && row !== undefined && active(row)
-      ? [linkOf(row)]
-      : [];
+    const link = identity(account, "book", id);
+    return status === deletedShelf && activeOrWaiting.has(link) ? [link] : [];
   });
   await scope.archive(bookType.id, [
     ...onDeletedShelf,
@@ -486,9 +488,7 @@ export async function syncBooks(
       new Set(
         library === undefined
           ? []
-          : everyBook
-              .filter(({ status }) => status !== deletedShelf)
-              .map(({ id }) => identity(account, "book", id)),
+          : everyBook.map(({ id }) => identity(account, "book", id)),
       ),
     ),
   ]);

@@ -28,7 +28,7 @@ quietRun({
       if (at % 4 === 0)
         raindrop.highlight(bookmark._id, `Passage ${String(at)}`);
       if (at === 0) raindrop.copy(bookmark._id, Buffer.from("<p>Page</p>"));
-      if (at === 1)
+      if (at === Math.min(1, size - 1))
         raindrop.upload(bookmark._id, "file.pdf", Buffer.from("A file"));
     }
     return {

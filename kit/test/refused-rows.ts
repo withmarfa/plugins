@@ -49,8 +49,8 @@ export function refusedRows(setup: QuietRun): void {
         kind.name !== undefined && setup.without?.[kind.name] === undefined,
     );
 
-    async function hold() {
-      const held = await setup.hold(setup.sizes[0], true);
+    async function hold(size = setup.sizes[0]) {
+      const held = await setup.hold(size, true);
       giveCoreTypes(held.marfa, await readCoreTypes());
       held.marfa.mapping = {
         version: 1,
@@ -131,34 +131,41 @@ export function refusedRows(setup: QuietRun): void {
       }, 120_000);
 
       if (setup.undeleted?.[kind.name] !== undefined) continue;
-      it(`lets go of a ${kind.name} deleted at the service, which never arrives`, async () => {
-        const held = await hold();
-        const { marfa } = held;
-        try {
-          const refused = refuseOne(marfa, kind.type.id);
-          for (let at = 0; at < refusing; at += 1)
-            expect(await failureOf(held)).toBeUndefined();
-          expect(said(marfa)).toEqual([`refused:${refused()}`]);
+      it.each([
+        ["one of several", setup.sizes[0]],
+        ["the only one", 1],
+      ])(
+        `lets go of a ${kind.name} deleted at the service, %s, which never arrives`,
+        async (_, size) => {
+          const held = await hold(size);
+          const { marfa } = held;
+          try {
+            const refused = refuseOne(marfa, kind.type.id);
+            for (let at = 0; at < refusing; at += 1)
+              expect(await failureOf(held)).toBeUndefined();
+            expect(said(marfa)).toEqual([`refused:${refused()}`]);
 
-          held.remove(kind.name, refused());
-          marfa.entryRefusals.clear();
-          const arrived: string[] = [];
-          marfa.beforeAnswer = ({ path, body }) => {
-            if (path === "/items/bulk")
-              for (const { source_id: id } of (
-                body as { items: { source_id: string }[] }
-              ).items)
-                if (id === refused()) arrived.push(id);
-          };
-          for (let at = 0; at < taking; at += 1)
-            expect(await failureOf(held)).toBeUndefined();
-          expect(arrived).toEqual([]);
-          expect(problemsOf(marfa)).not.toContain(`refused:${refused()}`);
-          expect(marfa.connectorState).not.toHaveProperty("waitingRows");
-        } finally {
-          await held.stop();
-        }
-      }, 120_000);
+            held.remove(kind.name, refused());
+            marfa.entryRefusals.clear();
+            const arrived: string[] = [];
+            marfa.beforeAnswer = ({ path, body }) => {
+              if (path === "/items/bulk")
+                for (const { source_id: id } of (
+                  body as { items: { source_id: string }[] }
+                ).items)
+                  if (id === refused()) arrived.push(id);
+            };
+            for (let at = 0; at < taking; at += 1)
+              expect(await failureOf(held)).toBeUndefined();
+            expect(arrived).toEqual([]);
+            expect(problemsOf(marfa)).not.toContain(`refused:${refused()}`);
+            expect(marfa.connectorState).not.toHaveProperty("waitingRows");
+          } finally {
+            await held.stop();
+          }
+        },
+        120_000,
+      );
     }
   });
 }
