@@ -83,7 +83,7 @@ The connector keeps the account it first read. A token for another Raindrop acco
 | Setting                        | Default                            | What it does                                                   |
 | ------------------------------ | ---------------------------------- | -------------------------------------------------------------- |
 | `raindrop_token`               | None                               | The app's test token. Required.                                |
-| `raindrop_api_url`             | `https://api.raindrop.io/rest/v1/` | The API address. Change it only to point at a stand-in.        |
+| `raindrop_api_url`             | `https://api.raindrop.io/rest/v1/` | The API address, at `https://api.raindrop.io`.                 |
 | `raindrop_requests_per_minute` | `60`                               | The maximum number of requests to the Raindrop API per minute. |
 | `raindrop_file_max_bytes`      | `314572800`                        | The largest copy or uploaded file to keep, in bytes.           |
 | `raindrop_confirm_archives`    | None                               | Confirms one large batch of archives, for one run.             |

@@ -461,6 +461,7 @@ export function specsOf<E extends SettingsDeclaration>(
           link,
           fields,
           omitted,
+          readsBack: kind.readsBack ?? [],
           readOnly,
           derived: new Set(kept(kind.derived ?? [])),
           retired: retiredOf(kind, planned),
@@ -3741,13 +3742,16 @@ export async function runOnce<E extends SettingsDeclaration>(
     );
   };
   const inspect: RunContext<E>["inspect"] = async (type, by) => {
-    const { spec } = lane(type);
+    const { rows, spec } = lane(type);
     if (spec.off !== undefined) return { items: [], tombstones: [] };
     const found = await setup.marfa.lookup(
       type,
       "links" in by ? by : { source: spec.source, source_ids: by.source_ids },
     );
-    return structuredClone({ items: found.data, tombstones: found.tombstones });
+    return structuredClone({
+      items: await rows.answered(found.data),
+      tombstones: found.tombstones,
+    });
   };
   const known: RunContext<E>["known"] = async (type, keys) => {
     const { rows, spec } = lane(type);
@@ -3784,6 +3788,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       options?.rows === "all"
         ? new Set(every.map((row) => row.id))
         : await rows.told(every);
+    const shown = new Map(
+      (await rows.answered(every)).map((row) => [row.id, row]),
+    );
     for (const [targetRow, connected] of found) {
       const key = keyOf.get(targetRow);
       if (key === undefined) continue;
@@ -3802,7 +3809,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           })
           .map((row) => {
             rows.adopt(row);
-            return structuredClone(row);
+            return structuredClone(shown.get(row.id) ?? row);
           }),
       );
     }
@@ -3935,8 +3942,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     return listed.filter(owned).map((row) => structuredClone(row));
   };
-  const heldRows: RunContext<E>["held"] = (type, options) =>
-    listHeld(type, options, options?.most);
+  const heldRows: RunContext<E>["held"] = async (type, options) =>
+    lane(type).rows.answered(await listHeld(type, options, options?.most));
   const callChange = (change: Change) => {
     if (connector.onChange === undefined)
       throw new Error("no outbound handler");

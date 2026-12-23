@@ -12,30 +12,8 @@ const keepsNoContent = [
   "documents still have pending content work",
 ];
 
-function onEither(
-  failure: Omit<KnownFailure, "target">,
-): readonly KnownFailure[] {
-  return (["parent", "plain"] as const).map((target) => ({
-    ...failure,
-    target,
-  }));
-}
-
 // A fix takes the failures it ends out of this list, which the tests insist on.
 export const knownFailures: readonly KnownFailure[] = [
-  // What the connector saves beside a row, from what it reads back off that
-  // row, is lost where the target holds no such field.
-  ...onEither({
-    connector: "podcasts",
-    kind: "episode",
-    seen: ["podcast.transcript: 0 of 1 rows", "podcast.audio: 0 of 1 rows"],
-  }),
-  ...onEither({
-    connector: "rss",
-    kind: "entry",
-    seen: ["rss.picture: 0 of 1 rows"],
-  }),
-
   {
     connector: "readwise",
     setup: "Reader on",

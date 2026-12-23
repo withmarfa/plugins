@@ -1,6 +1,6 @@
 import type { SettingsDeclaration } from "@withmarfa/connector";
 
-const defaultApiUrl = "https://api.raindrop.io/rest/v1/";
+export const apiOrigin = "https://api.raindrop.io";
 const defaultRequestsPerMinute = 60;
 const defaultFileMaxBytes = 314_572_800;
 
@@ -16,7 +16,7 @@ export const settings = [
     name: "raindrop_api_url",
     label: "Raindrop API address",
     kind: "text",
-    default: defaultApiUrl,
+    default: `${apiOrigin}/rest/v1/`,
   },
   {
     name: "raindrop_requests_per_minute",

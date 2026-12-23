@@ -347,6 +347,14 @@ export function checkDefinition<E extends SettingsDeclaration>(
         `${kind.type.id}'s merged fields among those it carries back, where ${unmerged.join(", ")} ${unmerged.length === 1 ? "is" : "are"} not`,
       );
     }
+    const unread = (kind.readsBack ?? []).filter(
+      (field) => !kind.fields.includes(field),
+    );
+    if (unread.length > 0) {
+      problems.push(
+        `the fields ${kind.type.id} reads back among its fields, where ${unread.join(", ")} ${unread.length === 1 ? "is" : "are"} not`,
+      );
+    }
     if (loose.length > 0) {
       problems.push(
         `${kind.type.id}'s derived fields among its read-only fields, where ${loose.join(", ")} ${loose.length === 1 ? "is" : "are"} not`,

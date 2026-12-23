@@ -11,7 +11,7 @@ import {
 import { renderVersion } from "../src/run.js";
 
 // The hash of everything the fixture feeds are written as under `renderVersion`. Change them together.
-const pinned = { renderVersion: 1, hash: "f61d4e2c99c48b58" };
+const pinned = { renderVersion: 2, hash: "f61d4e2c99c48b58" };
 
 const folder = resolve(import.meta.dirname, "fixtures");
 
