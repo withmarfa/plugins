@@ -150,23 +150,60 @@ describe("run now", () => {
 });
 
 describe("the owner's choices that cannot be read", () => {
-  it("runs as scheduled, saying so once however many runs it makes", async () => {
+  it("start no run, paused or not, until they can, which one slow answer delays by seconds", async () => {
     const held = vendor([entry]);
     harness.server.controlRefusal = { status: 500, code: "internal_error" };
     const exit = start(
       testConnector(held),
       harness.runtime(["--every", "15m"]),
     );
+    await harness.clock.sleeping(15_000);
+    expect(held.runs).toBe(0);
+    expect(harness.server.rows).toEqual([]);
+
+    harness.server.controlRefusal = undefined;
+    await harness.clock.wake(15_000);
     await harness.clock.sleeping(15 * minute);
+    expect(held.runs).toBe(1);
+
+    harness.server.controlRefusal = { status: 500, code: "internal_error" };
+    harness.server.control.paused = true;
     await harness.clock.wake(15 * minute);
-    await until(() => held.runs === 2);
+    await harness.clock.sleeping(15_000);
+    harness.server.controlRefusal = undefined;
+    await harness.clock.wake(15_000);
+    expect(await exit).toBe(exitCode.stopped);
+    expect(held.runs).toBe(1);
+    const said = harness.lines.filter((line) =>
+      line.includes("whether the owner paused this connector could not be"),
+    );
+    expect(said).toHaveLength(2);
+  });
+
+  it("start no run from a look, and the next look asks again", async () => {
+    const held = vendor([
+      { source_id: "a:1", properties: { title: "One", vendor_id: "v1" } },
+    ]);
+    const exit = harness.twoWayRunning(held, ["--every", "15m"]);
+    await harness.clock.sleeping(10_000);
+    harness.server.edit(harness.server.row("a:1").id, { title: "Edited" });
+    harness.server.controlRefusal = { status: 500, code: "internal_error" };
+    await harness.clock.wake(10_000);
+    await harness.clock.sleeping(10_000);
+    expect(held.changes).toEqual([]);
+
+    harness.server.controlRefusal = undefined;
+    await harness.clock.wake(10_000);
+    await until(() => held.changes.length === 1);
     harness.stop();
     expect(await exit).toBe(exitCode.stopped);
-    const said = harness.lines.filter((line) =>
-      line.includes("could not be read, so it runs as scheduled"),
-    );
-    expect(said).toHaveLength(1);
-    expect(harness.server.controlReads).toBe(2);
+  });
+
+  it("fail a single run, which leaves no row", async () => {
+    const held = vendor([entry]);
+    harness.server.controlRefusal = { status: 500, code: "internal_error" };
+    expect(await harness.once(held)).toBe(exitCode.failed);
+    expect(held.runs).toBe(0);
   });
 
   it("reads the door no more once Marfa says no plugin's connector holds the key", async () => {
@@ -185,6 +222,6 @@ describe("the owner's choices that cannot be read", () => {
     harness.stop();
     expect(await exit).toBe(exitCode.stopped);
     expect(harness.server.controlReads).toBe(1);
-    expect(harness.lines.join("\n")).not.toContain("runs as scheduled");
+    expect(harness.lines.join("\n")).not.toContain("could not be read");
   });
 });
