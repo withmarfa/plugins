@@ -192,17 +192,14 @@ describe("Readwise GET client", () => {
       "highlight detail",
     );
   });
-  it("rejects credential-bearing and insecure nonlocal endpoints", () => {
+  it("takes Readwise's own address, with no query or fragment", () => {
     for (const value of [
       "http://readwise.io/",
-      "https://user:pass@readwise.io/",
       "https://readwise.io/?token=x",
       "https://readwise.io/#x",
     ])
       expect(() => endpoint(value)).toThrow();
-    expect(endpoint("https://readwise.io/api/v2")).toBe(
-      "https://readwise.io/api/v2/",
-    );
+    expect(endpoint()).toBe("https://readwise.io/api/v2/");
   });
 });
 

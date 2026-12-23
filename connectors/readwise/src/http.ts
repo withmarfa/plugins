@@ -9,7 +9,10 @@ import type { Pacer } from "@withmarfa/connector/pacer";
 import { pacerFor, type Budget } from "./pacing.js";
 import { apiOrigin } from "./settings.js";
 
-export function endpoint(value: string, setting = "readwise_api_url"): string {
+export function endpoint(
+  value = `${apiOrigin}/api/v2/`,
+  setting = "readwise_api_url",
+): string {
   const { url } = providerAddress(value, setting, apiOrigin);
   if (!url.pathname.endsWith("/")) url.pathname += "/";
   return url.href;

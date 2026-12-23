@@ -10,7 +10,6 @@ describe("github_api_url", () => {
   it.each([
     ["another host", "https://github.example/api/v3"],
     ["a server on a private network", "https://10.0.0.5/api/v3"],
-    ["credentials", "https://user:secret@api.github.com"],
     ["no address at all", "api.github.com"],
   ])("is refused with %s, naming the setting", (_, base) => {
     const make = () => anonymous({ base }, signal);

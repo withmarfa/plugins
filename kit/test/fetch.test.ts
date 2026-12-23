@@ -880,36 +880,36 @@ describe("a connection the operating system refused", () => {
 });
 
 describe("providerAddress", () => {
-  const origin = "https://api.vendor.example";
+  const origin = "https://api.example.com";
   const read = (value: string) =>
     providerAddress(value, "vendor_api_url", origin);
 
   it.each([
     ["another host", "https://other.example/"],
-    ["a longer host", "https://api.vendor.example.other.example/"],
-    ["the origin as a user name", "https://api.vendor.example@other.example/"],
-    ["a trailing dot in the host", "https://api.vendor.example./"],
-    ["another port", "https://api.vendor.example:8443/"],
-    ["http to the vendor", "http://api.vendor.example/"],
+    ["a longer host", "https://api.example.com.other.example/"],
+    ["the origin as a user name", "https://api.example.com@example.org/"],
+    ["a trailing dot in the host", "https://api.example.com./"],
+    ["another port", "https://api.example.com:8443/"],
+    ["http to the vendor", "http://api.example.com/"],
     ["a private address", "https://10.0.0.5/api/v3"],
-    ["credentials", "https://user:pass@api.vendor.example/"],
-    ["a query", "https://api.vendor.example/?token=x"],
-    ["a fragment", "https://api.vendor.example/#x"],
+    ["credentials", "https://user:pass@api.example.com/"],
+    ["a query", "https://api.example.com/?token=x"],
+    ["a fragment", "https://api.example.com/#x"],
     ["another scheme", "ftp://127.0.0.1/"],
     ["no address at all", "not an address"],
   ])("refuses %s, naming the setting and the origin", (_name, value) => {
     expect(() => read(value)).toThrow(
       new SettingsRefused(
-        "vendor_api_url must be an address at https://api.vendor.example or on this machine, without credentials, a query or a fragment",
+        "vendor_api_url must be an address at https://api.example.com or on this machine, without credentials, a query or a fragment",
       ),
     );
   });
 
   it.each([
-    ["as it is", "https://api.vendor.example", "/"],
-    ["with a path", "https://api.vendor.example/api/v3", "/api/v3"],
-    ["in upper case", "HTTPS://API.Vendor.Example/v3/", "/v3/"],
-    ["with its port", "https://api.vendor.example:443/v3", "/v3"],
+    ["as it is", "https://api.example.com", "/"],
+    ["with a path", "https://api.example.com/api/v3", "/api/v3"],
+    ["in upper case", "HTTPS://API.Example.COM/v3/", "/v3/"],
+    ["with its port", "https://api.example.com:443/v3", "/v3"],
   ])(
     "takes the vendor's origin %s, and allows it no private host",
     (_name, value, path) => {
