@@ -764,7 +764,7 @@ One process runs a connector at a time. Each run is made under a hold on the con
 
 Setup registers a connector with its vendor, once, by hand. It is handed:
 
-- **`listen(page)`**, which serves the page at an unguessable local address the log names, for the person to open in a browser, and waits for the vendor's redirect to its `callback`, or for a form on the page to go there, such as one that asks the person to confirm a step. A page that must name that address, such as a GitHub App manifest's `redirect_url`, is given as a function of it. The browser the vendor sends back is held at the callback, which answers once, until setup ends and it is told whether setup succeeded, or until the listen's `onward(address)`, called once the redirect has arrived, sends it on, such as to the page where the vendor asks for the next step.
+- **`listen(page)`**, which serves the page at an unguessable local address the log names, for the person to open in a browser (from another computer, after `ssh -N -L <port>:127.0.0.1:<port> <this machine>` there, as the log also says), and waits for the vendor's redirect to its `callback`, or for a form on the page to go there, such as one that asks the person to confirm a step. A page that must name that address, such as a GitHub App manifest's `redirect_url`, is given as a function of it. The browser the vendor sends back is held at the callback, which answers once, until setup ends and it is told whether setup succeeded, or until the listen's `onward(address)`, called once the redirect has arrived, sends it on, such as to the page where the vendor asks for the next step.
 - **`endpoint()`**, which makes the connector's own inbound endpoint and answers its address this once.
 - **`secret`**.
 
