@@ -459,6 +459,8 @@ describe("Readwise export checkpoints", () => {
     await f.run(1);
     expect(f.written).toEqual([]);
     expect(f.kept()).toMatchObject({ ownSources: [1] });
+    expect(f.conditions.get("readwise:sources-waiting")).toContain(": 1");
+    f.conditions.clear();
     f.context.held = () =>
       Promise.resolve([
         {
@@ -491,6 +493,7 @@ describe("Readwise export checkpoints", () => {
     ]);
     expect(f.kept()).not.toHaveProperty("ownSources");
     expect(f.kept().completed).toBeDefined();
+    expect(f.conditions.has("readwise:sources-waiting")).toBe(false);
   });
   it("fails the run, with no source set aside, where a page's rows cannot be looked up", async () => {
     const f = fixture();

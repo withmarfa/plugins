@@ -24,6 +24,7 @@ import {
   parseReaderPage,
 } from "./readwise.js";
 import { Found, type Inspection, type Named } from "./found.js";
+import { untilNextRun } from "./page.js";
 import { nothingHeld, ProgressNotSaved, type Held } from "./held.js";
 import { madeFrom, ownSourceType, ownSourceValues } from "./own-source.js";
 
@@ -575,7 +576,7 @@ export class SharedRows {
           this.context.signal?.throwIfAborted();
           this.context.log.condition(
             `readwise:reader-refresh:${row.id}`,
-            error instanceof Error ? error.message : "Reader refresh failed",
+            untilNextRun(`What Reader changed in ${row.id}`, error),
           );
           if (error instanceof PreservationQueueFull) return false;
           complete = false;

@@ -34,7 +34,7 @@ import {
 } from "./managed.js";
 import { ProgressNotSaved, type Held } from "./held.js";
 import { ownSourceType } from "./own-source.js";
-import { upsertPage, waitingText } from "./page.js";
+import { untilNextRun, upsertPage, waitingText, withValidIds } from "./page.js";
 import { Returns, type ReturnedState } from "./returned.js";
 import { refuseMoved } from "./saved-account.js";
 import { settings } from "./settings.js";
@@ -213,10 +213,21 @@ async function write(
   const scheduled = context.hints === undefined;
   const refused = refusedIn(scope);
   if (scheduled) await gather(page, saved, shared, refused);
-  await returns.prepare(page.results, saved, scheduled);
+  const { results, refused: unnamed } = withValidIds(page.results);
+  await returns.prepare(results, saved, scheduled);
   const pending = new Set(saved.pendingSources ?? []);
   const own = new Set(saved.ownSources ?? []);
-  const failed = new Set<Source>();
+  const failed = new Set(unnamed.keys());
+  const problem = (id: number, error: unknown) => {
+    context.log.condition(
+      `readwise:coexistence:${String(id)}`,
+      untilNextRun(
+        `Not all of Readwise source ${String(id)} could be brought in, so the rest`,
+        error,
+      ),
+    );
+  };
+  for (const [id, message] of unnamed) problem(id, message);
   async function prepare<T>(
     source: Source,
     operation: () => T | Promise<T>,
@@ -230,15 +241,9 @@ async function write(
       )
         throw error;
       context.signal.throwIfAborted();
-      failed.add(source);
+      failed.add(source.user_book_id);
       // The row is held for an unsettled Reader write, so the export reads it again next run.
-      if (!(error instanceof HeldRow))
-        context.log.condition(
-          `readwise:coexistence:${String(source.user_book_id)}`,
-          error instanceof Error
-            ? error.message
-            : "Readwise identity reconciliation failed",
-        );
+      if (!(error instanceof HeldRow)) problem(source.user_book_id, error);
       return undefined;
     }
   }
@@ -275,14 +280,14 @@ async function write(
     for (const { entry, landed } of together) landed?.(entry);
     for (const one of alone) await one();
   }
-  const sources = await shared.findSources(page.results);
+  const sources = await shared.findSources(results);
   const isOwn = (source: Source): boolean =>
     source.source === ownSourceType && source.is_deleted !== true;
   const { rows: highlights } = await shared.findHighlights(
-    page.results.filter(isOwn),
+    results.filter(isOwn),
   );
   const placed: { source: Source; under?: string; bring: boolean }[] = [];
-  for (const source of page.results) {
+  for (const source of results) {
     const id = source.user_book_id;
     const placement = isOwn(source)
       ? await prepare(source, () =>
@@ -291,7 +296,7 @@ async function write(
       : { bring: true };
     own.delete(id);
     if (placement !== undefined) placed.push({ source, ...placement });
-    else if (!failed.has(source)) own.add(id);
+    else if (!failed.has(id)) own.add(id);
   }
   await put(
     sourceType.id,
@@ -333,7 +338,7 @@ async function write(
     ),
   );
   for (const { source } of placed) pending.delete(source.user_book_id);
-  for (const source of failed) pending.add(source.user_book_id);
+  for (const id of failed) pending.add(id);
   if (pending.size > 1000 || own.size > 1000)
     throw new Error(
       "Readwise pending identity reconciliation is full; page progress is retained",
@@ -422,11 +427,18 @@ async function readSources(
   context: ReadContext,
   reading: Reading,
 ): Promise<void> {
-  for (const sourceId of ids)
+  for (const sourceId of ids) {
+    let returned = false;
     for await (const page of pagesOf(client, sourceId)) {
       await write(scope, page, saved.account, reading, saved, context, allRead);
+      returned ||= page.results.length > 0;
+      if (!returned && page.nextPageCursor === null)
+        saved.pendingSources = (saved.pendingSources ?? []).filter(
+          (id) => id !== sourceId,
+        );
       await checkpoint(scope, saved);
     }
+  }
 }
 async function* pagesOf(
   client: ExportClient,
@@ -760,10 +772,14 @@ export async function sync(
     context.log.condition("readwise:rate-limit", error.message);
   } finally {
     returns.report(saved);
-    if ((saved.pendingSources?.length ?? 0) > 0)
+    const waiting = new Set([
+      ...(saved.pendingSources ?? []),
+      ...(saved.ownSources ?? []),
+    ]);
+    if (waiting.size > 0)
       context.log.condition(
         "readwise:sources-waiting",
-        waitingText("Readwise source", saved.pendingSources ?? []),
+        waitingText("Readwise source", [...waiting]),
       );
     if (context.known !== undefined)
       await drainContent(

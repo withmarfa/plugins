@@ -41,7 +41,7 @@ import type { settings } from "../settings.js";
 import { ReaderIdentities } from "./identity.js";
 import { packIdentities, unpackIdentities } from "./checkpoint.js";
 import { heldRows, ProgressNotSaved } from "../held.js";
-import { upsertPage, waitingText } from "../page.js";
+import { untilNextRun, upsertPage, waitingText } from "../page.js";
 import { refuseMoved } from "../saved-account.js";
 export const readerArchived = (
   properties: Readonly<Record<string, unknown>>,
@@ -320,9 +320,7 @@ export async function sync(
     context.signal.throwIfAborted();
     context.log.condition(
       `readwise:reader-retry:${key}`,
-      error instanceof Error
-        ? error.message
-        : "Reader lookup remains pending for retry",
+      untilNextRun(`Reader item ${key}`, error),
     );
   };
   const identities = await ReaderIdentities.load(
@@ -570,9 +568,7 @@ export async function sync(
         for (const note of notes.get(document.id) ?? []) pending.add(note.id);
         context.log.condition(
           `readwise:reader-import:${document.id}`,
-          error instanceof Error
-            ? error.message
-            : "Reader metadata could not be imported",
+          untilNextRun(`Reader item ${document.id}`, error),
         );
       }
     }
@@ -900,11 +896,6 @@ export async function sync(
       return;
     }
     await list();
-    if (saved.pending.length > 0)
-      context.log.condition(
-        "readwise:reader-waiting",
-        waitingText("Reader document", saved.pending),
-      );
     // Picture work has its own queue and limits, after the listing and content work.
     if (pictures)
       await drainPictures(context, reader, pictureScope.state, {
@@ -925,5 +916,11 @@ export async function sync(
     await checkpoint(scope, { ...acknowledged, retryUntil: error.until });
     context.log.unreached({ prefixes: ["readwise:"] });
     context.log.condition("readwise:reader-rate-limit", error.message);
+  } finally {
+    if (!hinted && saved.pending.length > 0)
+      context.log.condition(
+        "readwise:reader-waiting",
+        waitingText("Reader document", saved.pending),
+      );
   }
 }

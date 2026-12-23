@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Entry } from "@withmarfa/connector";
 import { upsertPage, waitingText } from "../src/page.js";
 import { highlightType, library, type Run } from "./returned-library.js";
+import { readerOn } from "./support.js";
 
 const asked = (marfa: Run["marfa"]) => ({
   lookups: marfa.requestsTo("POST", "/items/lookup").length,
@@ -47,7 +48,9 @@ describe("a page of the export", () => {
     expect(marfa.row("other").properties["title"]).toBe("By its link");
     expect(run.progress()?.["pendingSources"]).toEqual([101]);
     const summary = () => marfa.runs.at(-1)?.summary;
-    expect(summary()).toContain("Readwise identity conflict");
+    expect(summary()).toContain(
+      "Not all of Readwise source 101 could be brought in, so the rest waits for the next scheduled run: Readwise identity conflict",
+    );
     expect(summary()).toContain(
       "1 Readwise source waits for the next scheduled run, which reads it again: 101",
     );
@@ -59,6 +62,117 @@ describe("a page of the export", () => {
     );
     expect(run.progress()?.["pendingSources"]).toEqual([]);
     expect(summary()).not.toContain("waits for the next scheduled run");
+  });
+
+  it("no longer waits for a source Readwise stopped returning", async () => {
+    const run = await library({ sources: 3, each: 2 });
+    const { marfa, vendor } = run;
+    marfa.insert(
+      "other",
+      { title: "By its link", canonical_key: "primary:source:101" },
+      "readwise.source",
+    );
+    marfa.insert(
+      "primary:source:101",
+      { title: "By its key" },
+      "readwise.source",
+    );
+    await run.once();
+    const waits = () =>
+      marfa.problems.get("readwise")?.["readwise:sources-waiting"];
+    expect(waits()).toContain("101");
+    vendor.sources.splice(1, 1);
+    await run.once();
+    expect(run.progress()?.["pendingSources"]).toEqual([]);
+    expect(waits()).toBeUndefined();
+  });
+
+  it.each([
+    ["a control character", "a\u0001b"],
+    ["600 characters", "a".repeat(600)],
+    ["half a surrogate pair", "a\ud800b"],
+  ])(
+    "sets a source and a highlight whose Reader ID holds %s aside alone",
+    async (_what, bad) => {
+      for (const settings of [{}, readerOn]) {
+        const run = await library({ sources: 4, each: 3, settings });
+        const { marfa, vendor } = run;
+        const [, whole, part] = vendor.sources.slice(-4);
+        if (whole === undefined || part?.highlights[0] === undefined)
+          throw new Error("no sources");
+        for (const source of [whole, part]) source.source = "reader";
+        whole.external_id = bad;
+        part.highlights[0].external_id = bad;
+        await run.once();
+        const held = (type: string) =>
+          run
+            .rows(type)
+            .map((row) => row.source_id)
+            .filter((id) => /:1\d\d+$/.test(id ?? ""));
+        expect(held("readwise.source")).toEqual(
+          [100, 102, 103].map((id) => `primary:source:${String(id)}`),
+        );
+        expect(held(highlightType)).toEqual(
+          [1000, 1001, 1002, 1007, 1008, 1009, 1010, 1011].map(
+            (id) => `primary:highlight:${String(id)}`,
+          ),
+        );
+        expect(run.progress()).toMatchObject({ pendingSources: [101, 102] });
+        expect(run.progress()?.["completed"]).toBeDefined();
+        const problems = marfa.problems.get("readwise");
+        expect(problems?.["readwise:coexistence:101"]).toContain("source 101");
+        expect(problems?.["readwise:coexistence:102"]).toContain(
+          "highlight 1006",
+        );
+        delete whole.external_id;
+        delete part.highlights[0].external_id;
+        await run.once();
+        expect(held(highlightType)).toHaveLength(12);
+        expect(run.progress()).toMatchObject({ pendingSources: [] });
+      }
+    },
+  );
+
+  it("archives what Readwise deleted whatever its Reader ID is", async () => {
+    const run = await library({ sources: 2, each: 2 });
+    await run.once();
+    const [source, other] = run.vendor.sources;
+    if (source === undefined || other?.highlights[0] === undefined)
+      throw new Error("no sources");
+    for (const one of [source, other]) one.source = "reader";
+    Object.assign(source, { external_id: "a\u0001b", is_deleted: true });
+    for (const one of [...source.highlights, other.highlights[0]])
+      Object.assign(one, { external_id: "a\u0001b", is_deleted: true });
+    run.nextDay();
+    await run.once();
+    expect(run.marfa.row("primary:source:100").state).toBe("archived");
+    expect(run.row(1000).state).toBe("archived");
+    expect(run.row(1002).state).toBe("archived");
+    expect(run.row(1003).state).toBe("active");
+    expect(run.progress()).toMatchObject({ pendingSources: [] });
+  });
+
+  it("lands the rest of a page two of whose sources Marfa refuses alike", async () => {
+    const run = await library({ sources: 4, each: 3 });
+    const { marfa, vendor } = run;
+    await run.once();
+    for (const at of [0, 1]) {
+      const source = vendor.sources[at];
+      if (source === undefined) throw new Error("no source");
+      source.title = "Refused";
+      marfa.refuseNext(
+        `PATCH /items/${marfa.row(`primary:source:${String(100 + at)}`).id}`,
+        400,
+        "validation_error",
+      );
+    }
+    vendor.sources[2]?.highlights.push({ id: 5_000, text: "New" });
+    run.nextDay();
+    // What was refused is read again, so the walk is not saved past it.
+    await expect(run.once()).rejects.toThrow("row-refused");
+    expect(run.row(5_000).properties["text"]).toBe("New");
+    await run.once();
+    expect(marfa.row("primary:source:101").properties["title"]).toBe("Refused");
   });
 
   it("writes both of two highlights that share a natural key, in the order Readwise gave them", async () => {

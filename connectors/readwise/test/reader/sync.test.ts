@@ -347,6 +347,20 @@ describe("Reader durable metadata", () => {
     await f.run();
     expect(calls).toBe(1);
   });
+  it("says what waits where Reader's limit ends the run", async () => {
+    const f = fixture();
+    f.setPages([
+      [{ id: "lone", category: "note", content: "Alone" }],
+      [{ id: "b", category: "article" }],
+    ]);
+    const page = f.reader.page.bind(f.reader);
+    f.reader.page = (query) =>
+      query?.cursor === undefined
+        ? page(query)
+        : Promise.reject(new RateLimited("2026-10-15T00:01:00Z"));
+    await f.run();
+    expect(f.conditions.get("readwise:reader-waiting")).toContain(": lone");
+  });
   it("rejects repeated cursors without claiming complete listing", async () => {
     const f = fixture();
     f.reader.page = (query?: ReaderQuery) =>
@@ -789,6 +803,7 @@ describe("Reader pending create admission", () => {
     expect(f.states.get("reader-list")?.get("listing")).toMatchObject({
       pending: ["hi"],
     });
+    expect(f.conditions.get("readwise:reader-waiting")).toContain(": hi");
 
     f.outbound.length = 0;
     await f.run();
