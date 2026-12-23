@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { defaultLookMs } from "../../../kit/dist/schedule.js";
 import type { Row } from "../../../kit/test/scripted-server.js";
 import type { StubBookmark } from "../../../scripts/proof/raindrop-stub.js";
 import { editedPerRun, maxChangedPasses, maxPasses } from "../src/read.js";
@@ -255,6 +256,42 @@ describe("a complete read", () => {
     await ok();
     expect(w.raindrop.writes()).toEqual([]);
   });
+});
+
+it("holds the edit of a collection that Raindrop neither lists nor shows", async () => {
+  const collection = w.raindrop.collection("First");
+  await ok();
+  w.marfa.edit(w.marfa.row(`collection:${String(collection._id)}`).id, {
+    title: "Mine",
+  });
+  w.raindrop.unlisted = new Set([collection._id]);
+  w.raindrop.refuse(new RegExp(`^collection/${String(collection._id)}$`), 403);
+  await ok();
+  expect(w.raindrop.writes()).toEqual([]);
+  w.raindrop.unlisted = new Set();
+  await ok();
+  expect(collection.title).toBe("Mine");
+});
+
+it("keeps what a run for a change in Marfa read before Raindrop failed to answer", async () => {
+  all = ["One", "Two"].map((title) => w.raindrop.bookmark(title));
+  await ok();
+  const running = w.begin({}, ["--every", "1h"]);
+  await w.harness.clock.sleeping(defaultLookMs);
+  for (const one of all) {
+    w.marfa.edit(rowOf(one).id, { notes: "Mine" });
+    w.raindrop.edit(one._id, { excerpt: "Theirs" });
+  }
+  w.raindrop.refuse(new RegExp(`^raindrop/${String(at(1)._id)}$`), 500);
+  const runs = w.marfa.runs.length;
+  await w.harness.clock.wake(defaultLookMs);
+  await vi.waitFor(() => {
+    expect(w.marfa.runs.at(runs)?.outcome).toBe("failed");
+  });
+  w.harness.stop();
+  await running;
+  expect(rowOf(at(0)).properties["description"]).toBe("Theirs");
+  expect(w.raindrop.writes()).toEqual([]);
 });
 
 it("reaches every edit past the limit in later runs, though the first are always refused", async () => {
