@@ -96,12 +96,18 @@ describe("the look between runs, for a connector that carries changes back", () 
     expect(await exit).toBe(0);
   });
 
-  it("starts no run for a trash another row's trash made, nor for its purge", async () => {
+  it.each([
+    [
+      "another row's trash",
+      (id: string) => harness.server.cascadeTrash(id, "root-1"),
+    ],
+    ["the feed window", (id: string) => harness.server.trash(id, null)],
+  ])("starts no run for a trash %s made, nor for its purge", async (_, bin) => {
     const held = vendor([one]);
     const exit = harness.twoWayRunning(held, ["--every", "15m"]);
     await harness.clock.sleeping(10_000);
     const row = harness.server.row("a:1");
-    harness.server.cascadeTrash(row.id, "root-1");
+    bin(row.id);
     await harness.clock.wake(10_000);
     await harness.clock.sleeping(10_000);
     harness.server.purgeById(row.id);

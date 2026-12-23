@@ -65,11 +65,11 @@ import {
 } from "./marfa.js";
 import {
   carriable,
+  chosenTrash,
   forRow,
   mirrors,
   putBackText,
   watchedFields,
-  cascaded,
   connectKey,
   Declined,
   LinkTaken,
@@ -77,6 +77,8 @@ import {
   Refused,
   Rows,
   Stopped,
+  trashedByMarfa,
+  unchosenTrash,
   Unreachable,
   type Counts,
   type CopyKept,
@@ -140,9 +142,11 @@ import {
 } from "./store.js";
 import {
   keptPurges,
+  packPositions,
   purgeRoom,
   unpackPositions,
   type LoggedPurges,
+  type PurgedWith,
 } from "./purges.js";
 import {
   digest,
@@ -553,7 +557,11 @@ export function observe(
       if (!key.startsWith("@")) Reflect.deleteProperty(waiting, key);
     }
     waiting = { ...waiting, ...fields };
-    if (item.state === "trashed" && cascaded(item) && state !== "trashed") {
+    if (
+      item.state === "trashed" &&
+      unchosenTrash(item) &&
+      state !== "trashed"
+    ) {
       state = "trashed";
       stateBy = "cascade";
       stateAt = item.updated_at;
@@ -569,6 +577,10 @@ export function observe(
         stateAt = item.updated_at;
       } else if (state === "trashed" && item.state !== "trashed") {
         state = agreedState(item.state);
+        stateBy = undefined;
+      } else if (state === "trashed" && chosenTrash(item)) {
+        // Restored since, unseen, and then binned: the vendor still has it.
+        state = "active";
         stateBy = undefined;
       } else if (state !== "trashed" && item.state !== state) {
         stateBy = undefined;
@@ -590,7 +602,7 @@ export function observe(
   if (
     agreement.doubted === true &&
     last !== undefined &&
-    !cascaded(last) &&
+    !unchosenTrash(last) &&
     last.state === state &&
     stateBy === undefined &&
     since !== undefined &&
@@ -3807,10 +3819,38 @@ export async function runOnce<E extends SettingsDeclaration>(
       "purges-let-go",
       `${String(letGo)} ${letGo === 1 ? "purge" : "purges"} made before ${letGo === 1 ? "its kind was" : "their kinds were"} turned off ${letGo === 1 ? "is" : "are"} not sent, so the vendor still holds ${letGo === 1 ? "that row" : "those rows"}`,
     );
+  // Kept as they are, too, until a run has a delete to send.
+  let unreadPurgedWith = Object.entries(stored.purgedWith ?? {}).filter(
+    ([type]) => !turnedOff(type),
+  );
+  const purgedWith = new Map<string, PurgedWith>();
+  const keptPurgedWith = (): Pick<Kept, "purgedWith"> => {
+    const positions = new Map(
+      unreadPurgedWith.map(([type, at]) => [type, unpackPositions(at)]),
+    );
+    for (const { type, position, host } of purgedWith.values()) {
+      if (
+        !purged.has(host) &&
+        store.get(host)?.waiting?.[stateKey] === undefined
+      )
+        continue;
+      positions.set(type, [...(positions.get(type) ?? []), position]);
+    }
+    if (positions.size === 0) return {};
+    return {
+      purgedWith: Object.fromEntries(
+        [...positions].map(([type, at]) => [
+          type,
+          packPositions([...new Set(at)]),
+        ]),
+      ),
+    };
+  };
   let roomForPurges = 0;
   const withPurges = (others: Kept): Kept => {
     const rest: Kept = {
       ...others,
+      ...keptPurgedWith(),
       ...(outbound.size > 0 && {
         outbound: [...outbound.values()].map(withPurge),
       }),
@@ -4321,6 +4361,55 @@ export async function runOnce<E extends SettingsDeclaration>(
         "purges-let-go:mapped",
         `${String(remapped)} ${remapped === 1 ? "purge" : "purges"} that waited ${remapped === 1 ? "is" : "are"} not sent, since ${remapped === 1 ? "its" : "their"} kind was mapped elsewhere first, so the vendor may still hold ${remapped === 1 ? "that row" : "those rows"}`,
       );
+  };
+  // Notes the purge of a row that another row's trash took.
+  const notePurgedWith = (
+    type: string,
+    item: Item,
+    link: string,
+    position: number,
+  ): void => {
+    const { trashed_with: host, trashed_at: at } = item;
+    if (typeof host === "string" && typeof at === "string")
+      purgedWith.set(item.id, { type, position, host, at, link });
+  };
+  const readPurgedWith = async (): Promise<void> => {
+    const left: typeof unreadPurgedWith = [];
+    for (const [type, packed] of unreadPurgedWith) {
+      if (specs.get(type)?.twoWay !== true) {
+        left.push([type, packed]);
+        continue;
+      }
+      const { items } = await new Watch(
+        setup.marfa,
+        [type],
+        undefined,
+        setup.signal,
+      ).purgesAt(unpackPositions(packed));
+      for (const [position, item] of items) {
+        const link = lane(type).rows.linkOf(item.properties);
+        if (link !== undefined) notePurgedWith(type, item, link, position);
+      }
+    }
+    unreadPurgedWith = left;
+  };
+  const withPurgedWith = (changes: Iterable<Change>): Change[] => {
+    const byHost = new Map<string, PurgedWith[]>();
+    for (const one of purgedWith.values()) {
+      const held = byHost.get(one.host);
+      if (held === undefined) byHost.set(one.host, [one]);
+      else held.push(one);
+    }
+    return structuredClone(
+      [...changes].map((change) => {
+        const { id, trashed_at } = change.item;
+        // What an earlier trash of the row took did not go with this one.
+        const links = (byHost.get(id) ?? [])
+          .filter(({ at }) => Date.parse(at) >= Date.parse(trashed_at ?? ""))
+          .map(({ link }) => link);
+        return links.length === 0 ? change : { ...change, purgedWith: links };
+      }),
+    );
   };
   const unagreedOf = (
     kind: Spec,
@@ -4903,9 +4992,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (kind.owned === false) return { skip: "foreign" };
     if (connector.onChange === undefined || !kind.twoWay)
       return { skip: "foreign" };
-    // What changed before another row's trash took it waits for its restore.
+    // What changed before a trash nobody chose waits for the row's restore.
     if (agreement.stateBy === "cascade") return { skip: "cascade", kind };
-    if (item.state === "trashed" && cascaded(item))
+    if (item.state === "trashed" && unchosenTrash(item))
       return { skip: "cascaded", kind };
     // A link on a row whose create sent got none back, that `setLink` did not
     // keep as its own, is not the connector's to use: nothing is carried by
@@ -5161,6 +5250,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     live: Item | undefined,
   ): string | undefined => {
     const declared = specs.get(item.type);
+    if (kind === "trashed" && live !== undefined && unchosenTrash(live))
+      return "its row is in the bin, though nobody chose to delete it";
     return (live === undefined && kind !== "purged") ||
       (live !== undefined &&
         (live.type !== item.type ||
@@ -5308,7 +5399,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       record.rejected !== undefined
     )
       return undefined;
-    if (cascaded(live)) return "its row is in the bin with another row's trash";
+    if (unchosenTrash(live))
+      return "its row is in the bin, though nobody chose to delete it";
     return trashOver(record, live);
   };
   // A row restored before the overtaking trash or purge was answered gets its
@@ -5827,13 +5919,20 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
     }
     if (plan.skip === "cascaded") {
-      // Taken after the log was read: the log's frame will say the same.
-      store.set(item.id, {
+      // Taken after the log was read, whose frame will say the same, or shown
+      // there by a Marfa that could not say so.
+      const waiting = { ...agreement.waiting };
+      Reflect.deleteProperty(waiting, stateKey);
+      const next: Agreement = {
         ...agreement,
         state: "trashed",
         stateBy: "cascade",
         stateAt: item.updated_at,
-      });
+        waiting,
+      };
+      if (Object.keys(waiting).length === 0)
+        Reflect.deleteProperty(next, "waiting");
+      store.set(item.id, next);
     }
     // A copy the kind never creates stays known as one while it is in the bin.
     if (plan.skip === "untold")
@@ -6767,6 +6866,12 @@ export async function runOnce<E extends SettingsDeclaration>(
             continue;
           }
         }
+        if (kind.twoWay && trashedByMarfa(last)) {
+          // Nobody asked for it, so what waits to be sent goes with the row.
+          refusedOutbound.delete(id);
+          await finishOutbound(id);
+          continue;
+        }
         const pending = outbound.get(id);
         const before =
           last.state === "trashed" &&
@@ -6784,8 +6889,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         } else if (
           kind.twoWay &&
           kind.link !== undefined &&
-          own !== undefined &&
-          !cascaded(last)
+          own !== undefined
         ) {
           const link =
             agreed !== undefined
@@ -6793,7 +6897,14 @@ export async function runOnce<E extends SettingsDeclaration>(
               : overflowed
                 ? undefined
                 : vouched(kind, seen);
-          if (link === undefined) {
+          if (unchosenTrash(last)) {
+            if (
+              connector.preflight !== undefined &&
+              link === own &&
+              position !== undefined
+            )
+              notePurgedWith(last.type, last, own, position);
+          } else if (link === undefined) {
             raised.set(
               `purge-unvouched:${id}`,
               `the purge of ${id} is not carried, since its link may have been changed in Marfa since the vendor last had it`,
@@ -6971,6 +7082,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (
           seen.purged &&
           item !== undefined &&
+          !trashedByMarfa(item) &&
           !purged.has(id) &&
           !ownPurges.has(id) &&
           !purgedBefore.has(id)
@@ -7034,13 +7146,14 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       previewed = new Set(trashes.keys());
       for (const id of inventory.keys()) offeredPurges.add(id);
+      if (inventory.size + trashes.size > 0) await readPurgedWith();
       check();
       preflighting = true;
       try {
         await connector.preflight(
           {
-            purges: structuredClone([...inventory.values()]),
-            trashes: structuredClone([...trashes.values()]),
+            purges: withPurgedWith(inventory.values()),
+            trashes: withPurgedWith(trashes.values()),
           },
           watchContext,
         );
@@ -8144,7 +8257,7 @@ export async function waitingInMarfa<E extends SettingsDeclaration>(
         return false;
       const link =
         spec.link === undefined ? undefined : last.properties[spec.link];
-      return !cascaded(last) && typeof link === "string" && link !== "";
+      return !unchosenTrash(last) && typeof link === "string" && link !== "";
     }
     const agreement = store.get(id);
     if (agreement === undefined) return spec.twoWay && last.state === "active";

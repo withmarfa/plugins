@@ -3,6 +3,7 @@ import { defineConnector, type Change, type Item } from "../src/define.js";
 import { start } from "./installed.js";
 import { Refused, Unreachable } from "../src/rows.js";
 import { Harness, linkedType } from "./harness.js";
+import type { Row } from "./scripted-server.js";
 
 let harness: Harness;
 beforeEach(async () => {
@@ -23,6 +24,7 @@ function fixture(options: { policy?: boolean; limit?: number } = {}) {
   let limit = options.limit ?? 2;
   const seen: Seen[] = [];
   const changes: Change[] = [];
+  const purgedWith: Record<string, readonly string[]>[] = [];
   let reads = 0;
   let during: (() => void) | undefined;
   let refuse = false;
@@ -60,6 +62,15 @@ function fixture(options: { policy?: boolean; limit?: number } = {}) {
         purges: names(inventory.purges),
         trashes: names(inventory.trashes),
       });
+      purgedWith.push(
+        Object.fromEntries(
+          [...inventory.purges, ...inventory.trashes].flatMap((change) =>
+            change.purgedWith === undefined
+              ? []
+              : [[String(change.item.source_id), change.purgedWith]],
+          ),
+        ),
+      );
       for (const trash of inventory.trashes) {
         expect(trash.kind).toBe("trashed");
         expect(trash.item.state).toBe("trashed");
@@ -92,6 +103,7 @@ function fixture(options: { policy?: boolean; limit?: number } = {}) {
   return {
     seen,
     changes,
+    purgedWith,
     reads: () => reads,
     once: () => start(connector, harness.runtime(["--once"])),
     // The same connector with its write handler gone.
@@ -161,6 +173,18 @@ it("leaves a cascaded trash out of the person's trashes", async () => {
   trash("one");
   harness.server.cascadeTrash(harness.server.row("two").id, "parent");
   harness.server.cascadeTrash(harness.server.row("three").id, "parent");
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(f.seen.at(-1)).toEqual({ purges: [], trashes: ["one"] });
+  expect(names(f.changes)).toEqual(["one"]);
+});
+
+it("leaves out what Marfa's own clean-up binned, and its purge", async () => {
+  const f = fixture({ limit: 1 });
+  await f.once();
+  trash("one");
+  harness.server.trash(harness.server.row("two").id, null);
+  harness.server.trash(harness.server.row("three").id, null);
+  harness.server.purge("three");
   expect(await f.once(), harness.lines.join("\n")).toBe(0);
   expect(f.seen.at(-1)).toEqual({ purges: [], trashes: ["one"] });
   expect(names(f.changes)).toEqual(["one"]);
@@ -312,6 +336,31 @@ it("leaves out a journaled trash whose row is no longer the connector's", async 
   expect(harness.kept()["outbound"]).toBeUndefined();
 });
 
+it("sends no journaled trash again once a feed window has taken its row", async () => {
+  const f = fixture({ limit: 1 });
+  await f.once();
+  const { id } = harness.server.row("one");
+  trash("one");
+  f.journal({ lose: true });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  harness.server.restore(id);
+  harness.server.trash(id, null);
+  f.journal({ lose: false });
+  for (let run = 0; run < 2; run += 1) {
+    expect(await f.once(), harness.lines.join("\n")).toBe(0);
+    expect(f.seen.at(-1)?.trashes).toEqual([]);
+    expect(f.changes).toHaveLength(1);
+  }
+  expect(harness.problems()[`outbound-pending:${id}`]).toContain(
+    "nobody chose to delete it",
+  );
+  harness.server.purgeById(id);
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(f.seen.at(-1)).toEqual({ purges: [], trashes: [] });
+  expect(f.changes).toHaveLength(1);
+  expect(harness.kept()["outbound"]).toBeUndefined();
+});
+
 it("leaves out a journaled trash whose write handler is gone", async () => {
   const f = fixture({ limit: 1 });
   await f.once();
@@ -346,4 +395,31 @@ it("looks up no waiting row one at a time unless it is trashed", async () => {
     "updated",
     "updated",
   ]);
+});
+
+it("names the rows that went to the bin with one and were purged, until its own delete is sent", async () => {
+  const f = fixture({ limit: 0 });
+  await f.once();
+  const { server } = harness;
+  const [one, two, three] = ["one", "two", "three"].map((name) =>
+    server.row(name),
+  ) as [Row, Row, Row];
+  server.trash(one.id);
+  server.cascadeTrash(two.id, one.id);
+  server.edit(three.id, { vendor_id: "vendor-typed" });
+  server.cascadeTrash(three.id, one.id);
+  server.purgeById(two.id);
+  server.purgeById(three.id);
+  await f.once();
+  await f.once();
+  server.purgeById(one.id);
+  await f.once();
+  await f.once();
+  expect(harness.kept()).toHaveProperty("purgedWith");
+  f.limit(3);
+  await f.once();
+  const named = { one: ["vendor-two"] };
+  expect(f.purgedWith.slice(1)).toEqual([named, named, named, named, named]);
+  expect(f.changes.map(({ kind }) => kind)).toEqual(["purged"]);
+  expect(harness.kept()).not.toHaveProperty("purgedWith");
 });
