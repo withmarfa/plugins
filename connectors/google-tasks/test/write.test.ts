@@ -131,6 +131,42 @@ describe.each([
   });
 });
 
+describe("a task on a ticket", () => {
+  beforeEach(() => {
+    w.marfa.mapOntoTickets("task");
+  });
+  const set = async (task: StubTask, status: string): Promise<unknown> => {
+    w.later();
+    w.marfa.edit(w.row(task).id, { status });
+    await w.once();
+    return w.row(task).properties["status"];
+  };
+
+  test("reopens in Google when it's set to not_started, from the backlog too", async () => {
+    const task = w.tasks.add("Done", { status: "completed" });
+    await w.once();
+    expect(await set(task, "backlog")).toBe("backlog");
+    expect(task.status).toBe("completed");
+    expect(await set(task, "not_started")).toBe("not_started");
+    expect(task.status).toBe("needsAction");
+  });
+
+  test("stays in the backlog after it was canceled, until Google changes", async () => {
+    const task = w.tasks.add("One");
+    await w.once();
+    expect(await set(task, "canceled")).toBe("canceled");
+    await w.once();
+    expect(await set(task, "backlog")).toBe("backlog");
+    await w.settled();
+    expect(w.row(task).properties["status"]).toBe("backlog");
+    expect(task.status).toBe("completed");
+
+    w.tasks.edit(task, { status: "needsAction", completed: undefined });
+    await w.settled();
+    expect(w.row(task).properties["status"]).toBe("not_started");
+  });
+});
+
 const target = "common.ticket.task";
 
 function ontoTickets(): void {

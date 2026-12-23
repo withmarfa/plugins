@@ -788,6 +788,25 @@ export class ScriptedServer {
     }
   }
 
+  mapOntoTickets(kind: string): void {
+    for (const id of ["common.ticket", "common.ticket.task"]) {
+      const file = new URL(
+        `../../types/tickets/types/${id}.json`,
+        import.meta.url,
+      );
+      this.installType(
+        JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>,
+      );
+    }
+    this.mapping.version += 1;
+    this.mapping.kinds[kind] = {
+      enabled: true,
+      target_type: "common.ticket.task",
+      tier: "feed",
+    };
+    this.saveMapping();
+  }
+
   async stop(): Promise<void> {
     ScriptedServer.running.delete(this.url);
     this.http.closeAllConnections();

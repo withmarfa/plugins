@@ -301,6 +301,23 @@ describe("statuses and priorities Reminders can't hold", () => {
     expect(reminderRow(w, c.id).properties["priority"]).toBe("urgent");
   });
 
+  it("reopens a reminder when its ticket is set to not_started, from the backlog too", async () => {
+    w.marfa.mapOntoTickets("reminder");
+    const a = w.bridge.reminder("Doing", w.inbox);
+    await ok(w);
+    w.marfa.edit(reminderRow(w, a.id).id, { status: "completed" });
+    await ok(w);
+    w.marfa.edit(reminderRow(w, a.id).id, { status: "backlog" });
+    await ok(w);
+    await ok(w);
+    expect(reminderRow(w, a.id).properties["status"]).toBe("backlog");
+    expect(w.bridge.reminders.get(a.id)?.completed).toBe(true);
+    w.marfa.edit(reminderRow(w, a.id).id, { status: "not_started" });
+    await ok(w);
+    expect(reminderRow(w, a.id).properties["status"]).toBe("not_started");
+    expect(w.bridge.reminders.get(a.id)?.completed).toBe(false);
+  });
+
   it("keeps in_progress, canceled and urgent after the connector's state is cleared", async () => {
     const a = w.bridge.reminder("Doing", w.inbox);
     const b = w.bridge.reminder("Dropped", w.inbox);

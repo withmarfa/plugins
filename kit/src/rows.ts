@@ -18,6 +18,7 @@ import {
 } from "./agreement.js";
 import { namedField, stampStatus, type FieldMap } from "./mapping.js";
 import {
+  apartFromKept,
   literalOf,
   settleInbound,
   statusLiteralKey,
@@ -1255,10 +1256,14 @@ export class Rows {
   private merged(
     entry: Entry,
     row: Item,
-    agreement: Agreement | undefined,
+    agreed: Agreement | undefined,
     fields?: readonly string[],
   ): Merged {
     const kind = forRow(this.kind, row, entry);
+    const agreement =
+      agreed === undefined
+        ? undefined
+        : apartFromKept(this.kind.fieldMap, agreed, row.properties);
     const merged = merge({
       fields: (fields ?? kind.fields).filter((field) =>
         kind.fields.includes(field),

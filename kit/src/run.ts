@@ -119,6 +119,7 @@ import {
   type Places,
 } from "./carrying.js";
 import {
+  apartFromKept,
   narrowStatus,
   statusBeforeMove,
   rememberMove,
@@ -551,8 +552,13 @@ function partFrames(map: TypeMap, seen: Seen): Seen {
 export function observe(
   kind: Spec,
   seen: Seen,
-  agreement: Agreement,
+  agreed: Agreement,
 ): { next: Agreement; own: number } {
+  const latest = seen.frames.at(-1)?.item;
+  const agreement =
+    latest === undefined
+      ? agreed
+      : apartFromKept(kind.fieldMap, agreed, latest.properties);
   let waiting: Record<string, string> = { ...agreement.waiting };
   Reflect.deleteProperty(waiting, stateKey);
   let stateSince = agreement.waiting?.[stateKey];
@@ -6656,12 +6662,17 @@ export async function runOnce<E extends SettingsDeclaration>(
         );
         return;
       }
-      if (error instanceof Unreachable) {
-        unreached(current.id, error);
-        return;
-      }
+      if (kind.finer !== undefined && changeKind === "updated")
+        store.set(current.id, {
+          ...(store.get(current.id) ?? agreement),
+          unanswered: sideOf(changed, current.properties),
+        });
       if (error instanceof Refused) {
         refuse(current.id, change, error);
+        return;
+      }
+      if (error instanceof Unreachable) {
+        unreached(current.id, error);
         return;
       }
       throw error;

@@ -103,6 +103,9 @@ export interface Agreement {
   // An agreement without one holds only projected marks and is not a status
   // baseline.
   paired?: PairedStatus;
+  // The marks of the values last sent whose answer was lost, for a kind with
+  // `finer`: the vendor may hold a coarser word of one.
+  unanswered?: Record<string, string>;
   // The status part of an inbound update sent against an exact row version.
   // Apply it only if that connector key wrote the successor.
   statusWrite?: {
@@ -458,8 +461,9 @@ export function merge(input: MergeInput): Merged {
       input.finer?.has(field) === true &&
       (agreement === undefined ||
         (vendorNow !== before &&
-          !marfaChanged &&
-          ["", marfaNow].includes(before)))
+          (marfaChanged
+            ? agreement.unanswered?.[field] === marfaNow
+            : ["", marfaNow].includes(before))))
     ) {
       finerKept.push(field);
       if (marfaNow !== "") marfa[field] = marfaNow;

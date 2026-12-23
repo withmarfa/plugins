@@ -54,8 +54,7 @@ const identityOwn = statusType("test.entry", "Entry", [
   ["doing", "in_progress"],
   ["done", "completed"],
 ]);
-// `later` shares `done`'s group, so `done` is not an exact pair. `open` and
-// `doing` are.
+// `later` shares `done`'s group, and the kind has no such word.
 const mixedTarget = statusType(
   "common.ticket.task",
   "Task",
@@ -243,16 +242,22 @@ describe("exact pairs", () => {
     });
   }
 
-  it("treats only a collision-free same word as exact, and does not pass an unknown word through", () => {
+  it("treats a word both types hold in one group as itself both ways, and does not pass an unknown word through", () => {
     const map = mapped();
     expect(map.word("nope")).toBeUndefined();
     expect(map.word("done")).toBe("done");
     expect(map.wordBack("later")).toBe("done");
-    expect(map.exactPair("open", "open")).toBe(false);
+    expect(map.exactPair("open", "open")).toBe(true);
     expect(map.exactPair("doing", "doing")).toBe(true);
-    expect(map.exactPair("done", "done")).toBe(false);
+    expect(map.exactPair("done", "done")).toBe(true);
+    expect(map.exactLiteral("later")).toBe(false);
     expect(map.statusIdentity()).toBe(false);
     expect(mapped({ open: "soon" }).exactLiteral("doing")).toBe(true);
+    expect(mapped({ open: "soon" }).exactLiteral("open")).toBe(false);
+    const crossed = mapped({ open: "done" });
+    expect(crossed.word("open")).toBe("done");
+    expect(crossed.wordBack("done")).toBe("done");
+    expect(crossed.exactLiteral("done")).toBe(true);
     expect(mapped({ doing: "doing" }).exactLiteral("doing")).toBe(true);
 
     const renamed = mapped({ waiting: "later" });
@@ -526,7 +531,7 @@ describe("a one-way status", () => {
     expect(paired(row.id)?.choice).toBeUndefined();
   });
 
-  it("does not send an extra target word, or a word a collision disqualifies", async () => {
+  it("does not send an extra target word, and sends the shared word of its group chosen after it, tried again until it lands", async () => {
     use(identityOwn, mixedTarget);
     mapFields(plain);
     const given = held(identityOwn, [entry("open")]);
@@ -540,14 +545,17 @@ describe("a one-way status", () => {
     expect(paired(row.id)?.choice).toBe("later");
 
     harness.server.edit(row.id, { status: "done" });
+    given.entries = [entry("open")];
+    given.unreachable = new Set([row.id]);
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
-    expect(given.changes).toEqual([]);
-    expect(harness.server.row("a:1").properties["status"]).toBe("done");
-
-    harness.server.edit(row.id, { status: "doing" });
+    given.unreachable = undefined;
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
     expect(sent(given)).toEqual([["status"]]);
-    expect(given.changes[0]?.item.properties["status"]).toBe("doing");
+    expect(given.changes[0]?.item.properties["status"]).toBe("done");
+    expect(harness.server.row("a:1").properties["status"]).toBe("done");
+    given.entries = [entry("done")];
+    expect(await quiet(given)).toBe(0);
+    expect(given.changes).toEqual([]);
   });
 
   it("does not set a choice when a mapping change makes the current word exact", async () => {

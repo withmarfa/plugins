@@ -1231,6 +1231,25 @@ describe("a row Todoist knows", () => {
     expect(todoist.commands("item_update")).toEqual([]);
   });
 
+  it("is reopened when its ticket is set to not_started, from the backlog too", async () => {
+    marfa.mapOntoTickets("task");
+    todoist.put(todoist.task("a"));
+    await landed();
+    todoist.complete("a");
+    await landed();
+    const { id } = marfa.row(`${todoist.account}:a`);
+    expect(marfa.byId(id).properties["status"]).toBe("completed");
+    marfa.edit(id, { status: "backlog" });
+    await landed();
+    await landed();
+    expect(marfa.byId(id).properties["status"]).toBe("backlog");
+    expect(todoist.tasks.get("a")?.checked).toBe(true);
+    marfa.edit(id, { status: "not_started" });
+    await landed();
+    expect(marfa.byId(id).properties["status"]).toBe("not_started");
+    expect(todoist.tasks.get("a")?.checked).toBe(false);
+  });
+
   it("keeps in_progress and canceled while the task is open, after the connector's state is cleared", async () => {
     const doing = await synced("a");
     const dropped = await synced("b");

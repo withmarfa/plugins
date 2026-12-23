@@ -250,6 +250,32 @@ export function settleInbound(input: {
   return { properties, agreement, write, faults };
 }
 
+// A kept word and the shared word it reads as have one mark. Where a person
+// chose the shared word since, the marks are set apart so it counts as changed.
+export function apartFromKept(
+  map: StatusMap | undefined,
+  agreement: Agreement,
+  properties: Readonly<Record<string, unknown>>,
+): Agreement {
+  const field = map?.statusField();
+  const { paired } = agreement;
+  if (map === undefined || field === undefined || paired === undefined)
+    return agreement;
+  const literal = literalOf(properties, field);
+  if (
+    literal === null ||
+    literal === paired.row ||
+    literal === paired.base ||
+    !map.exactLiteral(literal) ||
+    mark(held(properties, field)) !== agreement.marfa[field]
+  )
+    return agreement;
+  const marfa = { ...agreement.marfa };
+  if (paired.base == null) Reflect.deleteProperty(marfa, field);
+  else marfa[field] = mark(paired.base);
+  return { ...agreement, marfa };
+}
+
 // Exactness only narrows: a field that was not already in `changed`, or that
 // the kind may not send, stays out. A one-way choice is remembered and taken
 // out of `waiting`.

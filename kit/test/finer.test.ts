@@ -169,6 +169,26 @@ describe("a finer value", () => {
     },
   );
 
+  it("stays, as no conflict, where the vendor took it and its answer was lost", async () => {
+    const given = held("low");
+    expect(await harness.twoWay(given)).toBe(0);
+    const { id } = harness.server.row("a:1");
+    harness.server.edit(id, { note: "urgent" });
+    given.unreachable = new Set([id]);
+    expect(await quiet(given)).toBe(0);
+    given.unreachable = undefined;
+    given.entries = [entry("high", "Theirs", "2099-01-01T00:00:00.000Z")];
+    expect(await quiet(given)).toBe(0);
+    expect(noteOf()).toBe("urgent");
+    expect(harness.server.row("a:1").properties["title"]).toBe("Theirs");
+    expect(given.changes).toEqual([]);
+    expect(harness.lastRun().summary).toMatch(/conflicts 0/);
+
+    given.entries = [entry("low", "Theirs", "2099-01-02T00:00:00.000Z")];
+    expect(await quiet(given)).toBe(0);
+    expect(noteOf()).toBe("low");
+  });
+
   it("stays through the vendor's coarser reading of the word it was sent", async () => {
     const given = held("low");
     expect(await harness.twoWay(given)).toBe(0);
