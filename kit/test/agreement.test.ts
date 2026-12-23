@@ -505,11 +505,72 @@ describe("a field the type no longer declares", () => {
 });
 
 describe("noteWaiting", () => {
-  it("keeps the first sighting of a field and lets go of one back where it was agreed", () => {
-    const agreement = { ...agreed(base), waiting: { title: "first" } };
-    expect(
-      noteWaiting(agreement, fields, { ...base, title: "x", body: "y" }, "now"),
-    ).toEqual({ title: "first", body: "now" });
-    expect(noteWaiting(agreement, fields, base, "now")).toBeUndefined();
+  const at = (minute: number) =>
+    new Date(Date.UTC(2026, 8, 28, 10, minute)).toISOString();
+  const seen = (
+    from: Agreement,
+    ...frames: [Record<string, unknown>, number][]
+  ) =>
+    frames.reduce<Agreement>(
+      (agreement, [values, minute]) => ({
+        ...agreement,
+        ...noteWaiting(agreement, fields, { ...base, ...values }, at(minute)),
+      }),
+      from,
+    ).waiting;
+
+  it.each<[string, [Record<string, unknown>, number][], object]>([
+    [
+      "moves for a new value and not for another field",
+      [
+        [{ title: "x" }, 1],
+        [{ title: "y" }, 2],
+        [{ title: "y", body: "z" }, 3],
+      ],
+      { title: at(2), body: at(3) },
+    ],
+    [
+      "moves for a clear",
+      [
+        [{ title: "x" }, 1],
+        [{ title: undefined }, 2],
+      ],
+      { title: at(2) },
+    ],
+    [
+      "starts again for a value put back where it was agreed and changed again",
+      [
+        [{ title: "x" }, 1],
+        [{}, 2],
+        [{ title: "x" }, 3],
+      ],
+      { title: at(3) },
+    ],
+    [
+      "lets go of a value put back where it was agreed",
+      [
+        [{ title: "x" }, 1],
+        [{}, 2],
+      ],
+      {},
+    ],
+    [
+      "goes back to the frame that shows the value first",
+      [
+        [{ title: "x" }, 5],
+        [{ title: "x" }, 1],
+      ],
+      { title: at(1) },
+    ],
+  ])("%s", (_, frames, waiting) => {
+    expect(seen(agreed(base), ...frames)).toEqual(waiting);
+  });
+
+  it("keeps the time of an agreement with no mark until the value is seen to change", () => {
+    const old = { ...agreed(base), waiting: { title: at(1) } };
+    expect(seen(old, [{ title: "y" }, 2])).toEqual({ title: at(1) });
+    expect(seen(old, [{ title: "y" }, 2], [{ title: "z" }, 3])).toEqual({
+      title: at(3),
+    });
   });
 });

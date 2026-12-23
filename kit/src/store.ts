@@ -499,7 +499,8 @@ export function withRefusal(
   };
   if (fits(full)) return full;
   const bare: Agreement = { ...agreement, [as]: { change } };
-  if (!fits(bare)) Reflect.deleteProperty(bare, "moved");
+  for (const key of ["edited", "moved"] as const)
+    if (!fits(bare)) Reflect.deleteProperty(bare, key);
   return fits(bare) ? bare : undefined;
 }
 
@@ -693,6 +694,11 @@ export class Store {
         Reflect.deleteProperty(next, key);
     if (next.state !== "trashed" && next.waiting?.[stateKey] === undefined)
       Reflect.deleteProperty(next, "beforeTrash");
+    const waits = Object.entries(next.edited ?? {}).filter(
+      ([key]) => next.waiting?.[key] !== undefined,
+    );
+    Reflect.deleteProperty(next, "edited");
+    if (waits.length > 0) next.edited = Object.fromEntries(waits);
     // A move ends where the field is agreed again, or the vendor moved back.
     const moved = Object.entries(agreement.moved ?? {}).filter(
       ([field, from]) =>
@@ -702,7 +708,7 @@ export class Store {
     );
     Reflect.deleteProperty(next, "moved");
     if (moved.length > 0) next.moved = Object.fromEntries(moved);
-    for (const key of ["theirs", "moved"] as const)
+    for (const key of ["theirs", "edited", "moved"] as const)
       if (next[key] !== undefined && !fits(next))
         Reflect.deleteProperty(next, key);
     this.pending.set(id, next);

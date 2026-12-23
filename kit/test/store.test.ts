@@ -37,14 +37,17 @@ describe("the store", () => {
   });
 });
 
-it("leaves out what the vendor moved where the agreement has no room for it", async () => {
+it.each<[string, Partial<Agreement>]>([
+  ["what the vendor moved", { moved: { note: "2" } }],
+  ["the marks of what waits", { edited: { note: "2" } }],
+])("leaves out %s where the agreement has no room for it", async (_, extra) => {
   const bare: Agreement = {
     vendor: { note: "1" },
     marfa: { note: "0" },
     state: "active",
     link: "",
+    waiting: { note: "2026-09-28T10:05:00.000Z" },
   };
-  const moved = { note: "2" };
   const sent: Agreement[] = [];
   const store = new Store(
     {
@@ -66,10 +69,10 @@ it("leaves out what the vendor moved where the agreement has no room for it", as
   );
   const room = 16 * 1024 - Buffer.byteLength(JSON.stringify(bare));
   const full = { ...bare, link: "x".repeat(room - 10) };
-  store.set("roomy", { ...bare, moved });
-  store.set("full", { ...full, moved });
+  store.set("roomy", { ...bare, ...extra });
+  store.set("full", { ...full, ...extra });
   await store.flush();
-  expect(sent).toEqual([{ ...bare, moved }, full]);
+  expect(sent).toEqual([{ ...bare, ...extra }, full]);
 });
 
 describe("a refusal kept with a row", () => {
@@ -95,13 +98,19 @@ describe("a refusal kept with a row", () => {
     expect(withRefusal(sized(16 * 1024 - 10), "mark", "why")).toBeUndefined();
   });
 
-  it("takes the room of what the vendor moved before it is given up", () => {
-    const full = { ...sized(16 * 1024 - 60), moved: { note: "0".repeat(32) } };
-    expect(withRefusal(full, "mark", "why")).toEqual({
-      ...sized(16 * 1024 - 60),
-      refused: { change: "mark" },
-    });
-  });
+  it.each(["moved", "edited"])(
+    "takes the room of %s before it is given up",
+    (key) => {
+      const full = {
+        ...sized(16 * 1024 - 60),
+        [key]: { note: "0".repeat(32) },
+      };
+      expect(withRefusal(full, "mark", "why")).toEqual({
+        ...sized(16 * 1024 - 60),
+        refused: { change: "mark" },
+      });
+    },
+  );
 });
 
 describe("agreement acknowledgments", () => {

@@ -232,9 +232,13 @@ export async function finishStatusReturn(
     if (!vendorMark) Reflect.deleteProperty(agreement.vendor, field);
     else agreement.vendor[field] = vendorMark;
   }
-  if (pending && intent.editAt !== undefined)
+  if (pending && intent.editAt !== undefined) {
     agreement.waiting = { ...agreement.waiting, [field]: intent.editAt };
-  else if (agreement.waiting) {
+    agreement.edited = {
+      ...agreement.edited,
+      [field]: mark(view(intent.word)),
+    };
+  } else if (agreement.waiting) {
     agreement.waiting = { ...agreement.waiting };
     Reflect.deleteProperty(agreement.waiting, field);
     if (!Object.keys(agreement.waiting).length) delete agreement.waiting;

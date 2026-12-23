@@ -7,12 +7,15 @@ import {
   changedInMarfa,
   createKey,
   held,
+  lastEdited,
   laterThan,
   mark,
   movedByAnswer,
+  noteEdited,
   noteWaiting,
   occurredKey,
   sideOf,
+  stateEdited,
   stateKey,
   unreadKey,
   vendorConnections,
@@ -553,9 +556,11 @@ export function observe(
   seen: Seen,
   agreement: Agreement,
 ): { next: Agreement; own: number } {
-  let waiting: Record<string, string> = { ...agreement.waiting };
+  const waiting: Record<string, string> = { ...agreement.waiting };
   Reflect.deleteProperty(waiting, stateKey);
+  let edited = agreement.edited;
   let stateSince = agreement.waiting?.[stateKey];
+  let stateSeen = agreement.edited?.[stateKey];
   let state = agreement.state;
   let stateBy = agreement.stateBy;
   let stateAt = agreement.stateAt;
@@ -570,17 +575,17 @@ export function observe(
     ) {
       own += 1;
     }
-    const fields =
-      noteWaiting(
-        { ...agreement, waiting },
-        fieldsToWatch,
-        item.properties,
-        item.updated_at,
-      ) ?? {};
+    const noted = noteWaiting(
+      { ...agreement, waiting, ...(edited !== undefined && { edited }) },
+      fieldsToWatch,
+      item.properties,
+      item.updated_at,
+    );
     for (const key of Object.keys(waiting)) {
       if (!key.startsWith("@")) Reflect.deleteProperty(waiting, key);
     }
-    waiting = { ...waiting, ...fields };
+    Object.assign(waiting, noted.waiting);
+    edited = noted.edited;
     if (
       item.state === "trashed" &&
       unchosenTrash(item) &&
@@ -615,8 +620,9 @@ export function observe(
     }
     stateSince =
       policy.twoWay && item.state !== state
-        ? (stateSince ?? item.updated_at)
+        ? lastEdited(stateSince, stateSeen, item.state, item.updated_at)
         : undefined;
+    stateSeen = item.state;
   }
   if (stateBy === "cascade" && state === "active")
     stateSince ??= stateAt ?? agreement.stateAt;
@@ -648,7 +654,10 @@ export function observe(
     state = "active";
     stateSince = last.updated_at;
   }
-  if (stateSince !== undefined) waiting[stateKey] = stateSince;
+  if (stateSince !== undefined) {
+    waiting[stateKey] = stateSince;
+    if (stateSeen !== undefined) edited = { ...edited, [stateKey]: stateSeen };
+  }
   const next: Agreement = { ...agreement, state };
   Reflect.deleteProperty(next, "waiting");
   Reflect.deleteProperty(next, "stateBy");
@@ -657,6 +666,7 @@ export function observe(
   if (stateBy !== undefined) next.stateBy = stateBy;
   if (stateBy !== undefined && stateAt !== undefined) next.stateAt = stateAt;
   if (Object.keys(waiting).length > 0) next.waiting = waiting;
+  if (edited !== undefined) next.edited = edited;
   if (!carriable(next.waiting)) {
     Reflect.deleteProperty(next, "refused");
     Reflect.deleteProperty(next, "declined");
@@ -5404,9 +5414,18 @@ export async function runOnce<E extends SettingsDeclaration>(
   const leave = (item: Item, changed: readonly string[]): void => {
     const agreement = store.get(item.id);
     if (agreement === undefined) return;
-    const waiting = { ...agreement.waiting };
-    for (const field of changed) waiting[field] ??= item.updated_at;
-    const next: Agreement = { ...agreement, waiting };
+    const noted = noteEdited(
+      agreement,
+      changed,
+      item.properties,
+      item.updated_at,
+    );
+    const waiting = { ...agreement.waiting, ...noted.waiting };
+    const next: Agreement = {
+      ...agreement,
+      waiting,
+      edited: { ...agreement.edited, ...noted.edited },
+    };
     Reflect.deleteProperty(next, "declined");
     const state = agreedState(item.state);
     if (state !== agreement.state) {
@@ -5466,6 +5485,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const agreement = store.get(item.id);
     if (agreement === undefined) return;
     const waiting = { ...agreement.waiting };
+    const edited = { ...agreement.edited };
     for (const key of [...back, stateKey, createKey]) {
       Reflect.deleteProperty(waiting, key);
     }
@@ -5474,13 +5494,21 @@ export async function runOnce<E extends SettingsDeclaration>(
     // A create with no field values has none to wait under, so it waits as
     // the create it is.
     if (unagreed) {
-      for (const field of changed) waiting[field] ??= item.updated_at;
+      const noted = noteEdited(
+        agreement,
+        changed,
+        item.properties,
+        item.updated_at,
+      );
+      Object.assign(waiting, noted.waiting);
+      Object.assign(edited, noted.edited);
       if (change.kind === "created" && !carriable(waiting))
         waiting[createKey] ??= item.updated_at;
     }
     const next: Agreement = {
       ...withoutWaiting(agreement),
       state: agreedState(item.state),
+      edited,
     };
     Reflect.deleteProperty(next, "attempted");
     Reflect.deleteProperty(next, "declined");
@@ -7005,10 +7033,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         // Restored while the vendor was asked: the restore waits to carry.
         const agreed = store.get(id);
         if (agreed !== undefined && live.state !== agreed.state)
-          store.set(id, {
-            ...agreed,
-            waiting: { ...agreed.waiting, [stateKey]: live.updated_at },
-          });
+          store.set(id, stateEdited(agreed, live));
       }
     } else {
       let live = await currentItem(change.item.type, id);
@@ -7081,14 +7106,16 @@ export async function runOnce<E extends SettingsDeclaration>(
         const agreed = store.get(id);
         if (agreed === undefined)
           throw new Error("outbound settlement has no agreement");
-        const waiting =
-          noteWaiting(
-            agreed,
-            watchedFields(kind),
-            live.properties,
-            live.updated_at,
-          ) ?? {};
-        if (live.state !== agreed.state) waiting[stateKey] = live.updated_at;
+        const { waiting, edited } = noteWaiting(
+          agreed,
+          watchedFields(kind),
+          live.properties,
+          live.updated_at,
+        );
+        if (live.state !== agreed.state) {
+          waiting[stateKey] = live.updated_at;
+          edited[stateKey] = live.state;
+        }
         for (const key of [connectKey, connectionsKey]) {
           const since = agreed.waiting?.[key];
           if (since !== undefined) waiting[key] = since;
@@ -7104,7 +7131,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           base,
           {
             ...agreed,
-            ...(Object.keys(waiting).length > 0 && { waiting }),
+            ...(Object.keys(waiting).length > 0 && { waiting, edited }),
           },
           Object.keys(waiting).filter((field) => !sent.has(field)),
         );
@@ -8022,10 +8049,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         const agreement = store.get(id) ?? record.agreement;
         if (agreement !== undefined) {
           const next: Agreement = {
-            ...agreement,
+            ...stateEdited(agreement, live),
             state: "trashed",
             doubted: true,
-            waiting: { ...agreement.waiting, [stateKey]: live.updated_at },
           };
           Reflect.deleteProperty(next, "stateBy");
           Reflect.deleteProperty(next, "stateAt");

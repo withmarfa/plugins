@@ -8,6 +8,7 @@ import {
   merge,
   occurredKey,
   sideOf,
+  stateEdited,
   stateKey,
   unchangedAtVendor,
   unwrittenKey,
@@ -1085,10 +1086,7 @@ export class Rows {
       agreement.waiting?.[stateKey] === undefined
     ) {
       // A transition the log has not shown yet: carried this run.
-      agreement = {
-        ...agreement,
-        waiting: { ...agreement.waiting, [stateKey]: row.updated_at },
-      };
+      agreement = stateEdited(agreement, row);
     }
     for (let attempt = 0; ; attempt += 1) {
       const kind = forRow(this.kind, row, entry);
@@ -2956,7 +2954,7 @@ export class Rows {
           row: {
             properties: created.properties,
             occurred_at: created.occurred_at,
-            updated_at: undefined,
+            updated_at: now,
           },
           entry,
         }),

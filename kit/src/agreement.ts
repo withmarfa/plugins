@@ -56,7 +56,12 @@ export interface Agreement {
   doubted?: true;
   link?: string;
   changedAt?: string;
+  // When the value each of these holds in Marfa was last changed.
   waiting?: Record<string, string>;
+  // The mark of that value, by which a later run tells an edit made since from
+  // an edit to another field. Without one, the time stands until the value is
+  // seen to change.
+  edited?: Record<string, string>;
   attempted?: string;
   // The link `setLink` is about to write, kept before the write is sent, so a
   // later run can tell it from one a person typed.
@@ -302,24 +307,72 @@ export function changedInMarfa(
   );
 }
 
+type Noted = Required<Pick<Agreement, "waiting" | "edited">>;
+
+// `last` is the mark of the value `since` is the time of.
+export function lastEdited(
+  since: string | undefined,
+  last: string | undefined,
+  now: string,
+  seenAt: string,
+): string {
+  if (since === undefined || (last !== undefined && last !== now))
+    return seenAt;
+  // A frame read after the row can show that the value is older.
+  return laterThan(since, seenAt) ? seenAt : since;
+}
+
+export function noteEdited(
+  agreement: Pick<Agreement, "waiting" | "edited">,
+  fields: readonly string[],
+  properties: Readonly<Record<string, unknown>>,
+  seenAt: string,
+): Noted {
+  const noted: Noted = { waiting: {}, edited: {} };
+  for (const field of fields) {
+    const now = mark(held(properties, field));
+    noted.waiting[field] = lastEdited(
+      agreement.waiting?.[field],
+      agreement.edited?.[field],
+      now,
+      seenAt,
+    );
+    noted.edited[field] = now;
+  }
+  return noted;
+}
+
 export function noteWaiting(
   agreement: Agreement,
   fields: readonly string[],
   properties: Readonly<Record<string, unknown>>,
   seenAt: string,
-): Record<string, string> | undefined {
-  const waiting: Record<string, string> = {};
-  for (const field of changedInMarfa(agreement, fields, properties)) {
-    waiting[field] = agreement.waiting?.[field] ?? seenAt;
-  }
-  return Object.keys(waiting).length === 0 ? undefined : waiting;
+): Noted {
+  return noteEdited(
+    agreement,
+    changedInMarfa(agreement, fields, properties),
+    properties,
+    seenAt,
+  );
 }
 
 export interface Row {
   readonly properties: Readonly<Record<string, unknown>>;
   readonly occurred_at: string | undefined;
-  readonly updated_at: string | undefined;
+  readonly updated_at: string;
   readonly state?: string | undefined;
+}
+
+// The row was moved to its state in Marfa, and the vendor has not been told.
+export function stateEdited(
+  agreement: Agreement,
+  row: { readonly state: string; readonly updated_at: string },
+): Agreement {
+  return {
+    ...agreement,
+    waiting: { ...agreement.waiting, [stateKey]: row.updated_at },
+    edited: { ...agreement.edited, [stateKey]: row.state },
+  };
 }
 
 // Revoked counts as trashed.
@@ -370,6 +423,7 @@ export function merge(input: MergeInput): Merged {
   const properties: Record<string, unknown> = { ...cleaned(row.properties) };
   const marfa: Record<string, string> = {};
   const waiting: Record<string, string> = {};
+  const edited: Record<string, string> = {};
   const moved: Record<string, string> = {};
   const lost: string[] = [];
   const kept: string[] = [];
@@ -384,18 +438,26 @@ export function merge(input: MergeInput): Merged {
     if (value === undefined) Reflect.deleteProperty(properties, field);
     else properties[field] = value;
   };
+  const editedAt = (field: string): string =>
+    lastEdited(
+      agreement?.waiting?.[field],
+      agreement?.edited?.[field],
+      mark(held(row.properties, field)),
+      row.updated_at,
+    );
   const keep = (field: string, since: string | undefined): void => {
     if (agreement === undefined) return;
+    const now = mark(held(properties, field));
     const agreed = at(agreement.marfa, field);
     if (agreed !== "") marfa[field] = agreed;
     const from = agreement.moved?.[field];
     if (from !== undefined) moved[field] = from;
     if (
       since !== undefined &&
-      (mark(held(properties, field)) !== agreed ||
-        clearedInMarfa(agreement, field, properties))
+      (now !== agreed || clearedInMarfa(agreement, field, properties))
     ) {
       waiting[field] = since;
+      edited[field] = now;
       const last = at(agreement.vendor, field);
       // Nothing was agreed for the fields of a create whose answer was lost.
       const agreedNone = last === "" && agreement.made !== undefined;
@@ -448,7 +510,7 @@ export function merge(input: MergeInput): Merged {
         !readOnly(field) &&
         marfaChanged
       )
-        keep(field, agreement.waiting?.[field] ?? row.updated_at);
+        keep(field, editedAt(field));
       else if (marfaNow !== "") marfa[field] = marfaNow;
       continue;
     }
@@ -484,8 +546,10 @@ export function merge(input: MergeInput): Merged {
         (observing || (input.preserveFirst === true && !readOnly(field)))
       ) {
         if (vendorNow !== "") marfa[field] = vendorNow;
-        if (!observing && row.updated_at !== undefined)
+        if (!observing) {
           waiting[field] = row.updated_at;
+          edited[field] = marfaNow;
+        }
         continue;
       }
       if (vendorNow !== marfaNow) {
@@ -500,7 +564,7 @@ export function merge(input: MergeInput): Merged {
       continue;
     }
     const vendorChanged = vendorNow !== at(agreement.vendor, field);
-    const since = agreement.waiting?.[field] ?? row.updated_at;
+    const since = editedAt(field);
     if (!marfaChanged) {
       if (vendorNow === before && input.unreadable?.(field) !== true) {
         keep(field, undefined);
@@ -540,8 +604,10 @@ export function merge(input: MergeInput): Merged {
   }
   const adopting = input.adopt === true && agreement !== undefined;
   for (const [key, since] of Object.entries(agreement?.waiting ?? {})) {
-    if (!fields.includes(key) && !(adopting && key === stateKey))
-      waiting[key] = since;
+    if (fields.includes(key) || (adopting && key === stateKey)) continue;
+    waiting[key] = since;
+    const last = agreement?.edited?.[key];
+    if (last !== undefined) edited[key] = last;
   }
   for (const field of input.retired ?? []) {
     Reflect.deleteProperty(properties, field);
@@ -586,7 +652,7 @@ export function merge(input: MergeInput): Merged {
       agreement?.stateAt !== undefined && { stateAt: agreement.stateAt }),
     ...(agreement?.link !== undefined && { link: agreement.link }),
     ...(changedAt !== undefined && { changedAt }),
-    ...(Object.keys(waiting).length > 0 && { waiting }),
+    ...(Object.keys(waiting).length > 0 && { waiting, edited }),
     ...(Object.keys(moved).length > 0 && { moved }),
     byHand: (agreement?.byHand ?? []).filter(
       (field) =>
