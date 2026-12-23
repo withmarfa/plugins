@@ -429,6 +429,9 @@ export interface NewRow {
   properties: Record<string, unknown>;
   occurred_at?: string;
   read_only_reason?: string;
+  tags?: readonly string[];
+  // The ids at the other end, by edge type.
+  edges?: Readonly<Record<string, readonly string[]>>;
 }
 
 const reportMs = 15_000;
@@ -1734,6 +1737,12 @@ export class Marfa {
       }),
       ...(row.read_only_reason !== undefined && {
         read_only_reason: row.read_only_reason,
+      }),
+      ...(row.tags !== undefined && { tags: [...row.tags] }),
+      ...(row.edges !== undefined && {
+        edges: Object.fromEntries(
+          Object.entries(row.edges).map(([type, ids]) => [type, [...ids]]),
+        ),
       }),
       version: 0,
     }));

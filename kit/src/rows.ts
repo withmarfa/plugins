@@ -40,7 +40,12 @@ import {
 } from "./marfa.js";
 import { AgreementBlocked, fits, theirsBytes, type Store } from "./store.js";
 import type { OwnerLinks } from "./owner-links.js";
-import { notedTags, withOriginalTags, type TagChoice } from "./tags.js";
+import {
+  notedTags,
+  tagsOfNew,
+  withOriginalTags,
+  type TagChoice,
+} from "./tags.js";
 import { cleaned, instant, uuidV7 } from "./values.js";
 
 export interface Counts {
@@ -407,12 +412,33 @@ function batch(): Batch {
 const pageEntries = 500;
 const pageBytes = 4 * 1024 * 1024;
 
-function paged(creates: readonly NewRow[]): NewRow[][] {
-  const pages: NewRow[][] = [];
-  let page: NewRow[] = [];
+interface Making {
+  readonly row: NewRow;
+  readonly entry: Entry;
+}
+
+function without({ row, entry }: Making, ...said: ("tags" | "edges")[]) {
+  const bare = { ...row };
+  for (const one of said) Reflect.deleteProperty(bare, one);
+  return { row: bare, entry };
+}
+
+// Marfa answers so for a whole page where one entry breaks a rule on its text,
+// and names the code; a `400` from elsewhere, as a proxy's, says nothing of any.
+function refusesPage(error: unknown): error is Refusal {
+  return (
+    error instanceof Refusal &&
+    causeOf(error) === "refused" &&
+    (error.status === 413 || (error.status === 400 && error.code !== "unknown"))
+  );
+}
+
+function paged(creates: readonly Making[]): Making[][] {
+  const pages: Making[][] = [];
+  let page: Making[] = [];
   let bytes = 0;
-  for (const row of creates) {
-    const size = Buffer.byteLength(JSON.stringify(row));
+  for (const making of creates) {
+    const size = Buffer.byteLength(JSON.stringify(making.row));
     if (
       page.length > 0 &&
       (page.length === pageEntries || bytes + size > pageBytes)
@@ -421,7 +447,7 @@ function paged(creates: readonly NewRow[]): NewRow[][] {
       page = [];
       bytes = 0;
     }
-    page.push(row);
+    page.push(making);
     bytes += size;
   }
   if (page.length > 0) pages.push(page);
@@ -496,6 +522,8 @@ export interface Hooks {
   archived?(type: string, key: string, absent?: boolean): void;
   suppressed?(type: string, entry: Entry): boolean;
   omitted?(): void;
+  // The ids a new row's create connects it to, by edge type.
+  connectionsOfNew?(entry: Entry): Record<string, string[]>;
   condition(key: string, message: string): void;
   fenced(): boolean;
   withdrawn?: Withdrawn;
@@ -618,6 +646,23 @@ export class Rows {
     if (item.type === this.kind.type) this.index(item);
   }
 
+  // The row an id names, where what the run has read settles it: an owner's item
+  // may share its link with a row of the connector not read yet.
+  standing(id: string): Item | undefined {
+    const row = this.byId.get(this.idOf(id) ?? "");
+    return row === undefined ||
+      row.state === "trashed" ||
+      ownersItem(this.kind, row)
+      ? undefined
+      : row;
+  }
+
+  private idOf(id: string): string | undefined {
+    return this.kind.link === undefined
+      ? this.byKey.get(id)
+      : this.byLink.get(id);
+  }
+
   // Only a tombstone proves an id's row purged: one with neither a row nor a
   // tombstone may not be written yet.
   async named(
@@ -628,9 +673,7 @@ export class Rows {
     const found = new Map<string, Item>();
     const purged = new Set<string>();
     for (const id of ids) {
-      const row = this.byId.get(
-        (byLink ? this.byLink.get(id) : this.byKey.get(id)) ?? "",
-      );
+      const row = this.byId.get(this.idOf(id) ?? "");
       if (row !== undefined) found.set(id, row);
       else if (this.buried.has(`${byLink ? "link" : "key"}:${id}`))
         purged.add(id);
@@ -901,14 +944,17 @@ export class Rows {
     }
     await this.store.fetch(matched.map(([, row]) => row.id));
     for (const [entry, row] of matched) await this.apply(entry, row);
-    const made = new Map<NewRow, Entry>();
-    for (const [entry, row] of creates) {
-      const loaded = await this.uploaded(entry);
-      if (loaded === undefined) continue;
-      made.set({ ...row, properties: cleaned(loaded.properties) }, loaded);
+    const making: Making[] = [];
+    for (const [given, row] of creates) {
+      const entry = await this.uploaded(given);
+      if (entry === undefined) continue;
+      making.push({
+        row: { ...row, properties: cleaned(entry.properties) },
+        entry,
+      });
     }
-    for (const page of paged([...made.keys()])) {
-      await this.createPage(page, made);
+    for (const page of paged(making)) {
+      await this.createPage(page.map((one) => this.whole(one)));
     }
     this.judge(refusedAlike);
   }
@@ -1534,39 +1580,78 @@ export class Rows {
     return typeof value === "string" && value !== "" ? value : undefined;
   }
 
-  private async createPage(
-    page: NewRow[],
-    made: Map<NewRow, Entry>,
-  ): Promise<void> {
+  private asMade(id: string, row: NewRow): Item {
+    const now = new Date().toISOString();
+    return {
+      id,
+      type: this.kind.type,
+      state: "active",
+      properties: row.properties,
+      source: this.kind.source,
+      source_id: row.source_id,
+      version: 1,
+      created_at: now,
+      updated_at: now,
+      occurred_at: row.occurred_at ?? now,
+      read_only_reason: row.read_only_reason ?? null,
+    } as Item;
+  }
+
+  // With what the connection and tag steps would write on the row once it is
+  // made. They still run, and agree on what they find.
+  private whole({ row, entry }: Making): Making {
+    if (forRow(this.kind, this.asMade("", row), entry).owned === false)
+      return { row, entry };
+    const tags =
+      this.kind.tags === undefined ? [] : tagsOfNew(entry, this.kind.tags);
+    const edges = this.hooks.connectionsOfNew?.(entry) ?? {};
+    return {
+      row: {
+        ...row,
+        ...(tags.length > 0 && { tags }),
+        ...(Object.keys(edges).length > 0 && { edges }),
+      },
+      entry,
+    };
+  }
+
+  private async createPage(page: readonly Making[]): Promise<void> {
+    const [first] = page;
+    if (first === undefined) return;
     this.checkStopped();
     let results;
     try {
-      results = await this.marfa.create(this.kind.type, this.kind.source, page);
+      results = await this.marfa.create(
+        this.kind.type,
+        this.kind.source,
+        page.map(({ row }) => row),
+      );
     } catch (error) {
-      const first = page[0];
-      if (
-        !(error instanceof Refusal) ||
-        error.status !== 413 ||
-        first === undefined
-      ) {
-        throw error;
-      }
-      if (page.length === 1) {
+      if (!refusesPage(error)) throw error;
+      const { row, entry } = first;
+      if (page.length > 1) {
+        const half = Math.ceil(page.length / 2);
+        await this.createPage(page.slice(0, half));
+        await this.createPage(page.slice(half));
+      } else if (row.tags !== undefined || row.edges !== undefined) {
+        await this.createPage([without(first, "tags", "edges")]);
+      } else {
         this.batch.tried += 1;
-        await this.absorb(error, first.source_id, true, made.get(first), true);
-        return;
+        await this.absorb(error, row.source_id, true, entry, true);
       }
-      const half = Math.ceil(page.length / 2);
-      await this.createPage(page.slice(0, half), made);
-      await this.createPage(page.slice(half), made);
       return;
     }
+    // One bad edge refuses its whole entry, under codes a bad row can have too,
+    // so only what Marfa says of the row without them judges it.
+    const again: Making[] = [];
     for (const result of results) {
-      const created = page[result.index];
-      if (created === undefined) continue;
-      const entry = made.get(created);
-      if (entry !== undefined) await this.settle(result, created, entry);
+      const made = page[result.index];
+      if (made === undefined) continue;
+      if (result.outcome === "errored" && made.row.edges !== undefined)
+        again.push(without(made, "edges"));
+      else await this.settle(result, made.row, made.entry);
     }
+    await this.createPage(again);
   }
 
   async derive(
@@ -2936,20 +3021,7 @@ export class Rows {
     this.batch.tried += 1;
     if (result.outcome === "created" && result.id !== undefined) {
       this.hooks.ownTombstones?.cleared(this.kind.type, this.keysOf(created));
-      const now = new Date().toISOString();
-      this.index({
-        id: result.id,
-        type: this.kind.type,
-        state: "active",
-        properties: created.properties,
-        source: this.kind.source,
-        source_id: created.source_id,
-        version: 1,
-        created_at: now,
-        updated_at: now,
-        occurred_at: created.occurred_at ?? now,
-        read_only_reason: created.read_only_reason ?? null,
-      } as Item);
+      this.index(this.asMade(result.id, created));
       const merged = this.withStatus(
         entry,
         {

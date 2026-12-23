@@ -282,6 +282,15 @@ export function remadeTags(
   };
 }
 
+// As `land` would write them on an item that holds none.
+export function tagsOfNew(entry: Entry, choice: TagChoice): string[] {
+  const vendor = vendorTagsOf(entry, choice);
+  return [
+    ...(fieldOf(choice) === undefined ? (vendor?.tags?.landable ?? []) : []),
+    ...(vendor?.favorite === true ? [favoriteTag] : []),
+  ].slice(0, tagCount);
+}
+
 export function shownTags(vendor: VendorTags): string[] {
   return [...(vendor.tags?.landable ?? [])].slice(0, tagCount);
 }
