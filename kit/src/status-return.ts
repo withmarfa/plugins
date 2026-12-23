@@ -226,8 +226,8 @@ export async function finishStatusReturn(
   if (!localMark) Reflect.deleteProperty(agreement.marfa, field);
   else agreement.marfa[field] = localMark;
   if (!confirmed) Reflect.deleteProperty(agreement.vendor, field);
-  else if (vendor !== undefined) {
-    const physical = landing(vendor);
+  else if (raw !== undefined) {
+    const physical = landing(raw);
     const vendorMark = physical === undefined ? "" : mark(view(physical));
     if (!vendorMark) Reflect.deleteProperty(agreement.vendor, field);
     else agreement.vendor[field] = vendorMark;

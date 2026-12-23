@@ -79,5 +79,17 @@ export function statusHistory(
       editAt,
       origin: "agreement" as const,
     };
+  if (
+    next.version === 1 &&
+    next.writer?.kind === "key" &&
+    (next.writer.id === keyId || previousWriters.includes(next.writer.id))
+  )
+    return {
+      base: literal(next),
+      edited,
+      editAt,
+      writtenAt: row.created_at,
+      origin: "connector" as const,
+    };
   return { base: before, edited, editAt, origin: "gap" as const };
 }

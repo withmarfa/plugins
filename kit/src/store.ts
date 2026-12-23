@@ -81,6 +81,12 @@ export interface CarriedKind {
   since?: string;
 }
 
+export interface RowCount {
+  // Not known where the last run of the kind there did not end.
+  readonly live?: number;
+  readonly binned: number;
+}
+
 export interface Kept extends KeptHolds {
   statusReturns?: StatusReturn[];
   statusWriters?: string[];
@@ -114,6 +120,12 @@ export interface Kept extends KeptHolds {
   // wrote its rows on each other type, by which a rewrite reads a row there
   // before it moves it back.
   landedUnder?: Record<string, Record<string, KindMapping>>;
+  // For each kind's own type, how many rows the connector's source had on each
+  // other type when last counted: Marfa closes a former target to the key.
+  onTypes?: Record<string, Record<string, RowCount>>;
+  // For each kind's own type, how many times rows that waited on a former
+  // target, and missed what the vendor sent, came back to the kind.
+  rejoined?: Record<string, number>;
   tagChoices?: Record<string, ChoiceSeen>;
   // For each kind's own type, as `carryingNow` lists them.
   carrying?: Record<string, Carrying[]>;
@@ -159,6 +171,8 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     ...(kept.landedUnder !== undefined && {
       landedUnder: kept.landedUnder,
     }),
+    ...(kept.onTypes !== undefined && { onTypes: kept.onTypes }),
+    ...(kept.rejoined !== undefined && { rejoined: kept.rejoined }),
     ...(kept.gathered !== undefined && { gathered: kept.gathered }),
     ...(kept.tagChoices !== undefined && { tagChoices: kept.tagChoices }),
     ...(kept.carrying !== undefined && { carrying: kept.carrying }),
@@ -269,6 +283,32 @@ const isTexts = (value: unknown): value is string[] =>
 const isPlaces = (value: unknown): value is Places =>
   isRecord(value) && Object.values(value).every(isTexts);
 
+const isCount = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && Number(value) >= 0;
+
+function onTypesOf(value: unknown): Kept["onTypes"] {
+  if (!isRecord(value)) return undefined;
+  const kinds = Object.entries(value).filter(
+    (entry): entry is [string, Record<string, RowCount>] =>
+      isRecord(entry[1]) &&
+      Object.values(entry[1]).every(
+        (one) =>
+          isRecord(one) &&
+          isCount(one["binned"]) &&
+          (one["live"] === undefined || isCount(one["live"])),
+      ),
+  );
+  return kinds.length > 0 ? Object.fromEntries(kinds) : undefined;
+}
+
+function rejoinedOf(value: unknown): Kept["rejoined"] {
+  if (!isRecord(value)) return undefined;
+  const kinds = Object.entries(value).filter(
+    (entry): entry is [string, number] => isCount(entry[1]),
+  );
+  return kinds.length > 0 ? Object.fromEntries(kinds) : undefined;
+}
+
 function leftOutOf(value: unknown): Record<string, LeftOut> | undefined {
   if (!isRecord(value)) return undefined;
   const left = Object.entries(value).filter(
@@ -375,6 +415,8 @@ function keptOf(value: unknown, problems: unknown): Kept {
         ),
       )
     : {};
+  const onTypes = onTypesOf(kept["onTypes"]);
+  const rejoined = rejoinedOf(kept["rejoined"]);
   const tagChoices = choicesSeenOf(kept["tagChoices"]);
   const carried = carriedOf(kept["carried"]);
   const carrying = carryingIn(kept["carrying"]);
@@ -463,6 +505,8 @@ function keptOf(value: unknown, problems: unknown): Kept {
       watched.every((type) => typeof type === "string") && { watched }),
     ...(Object.keys(landed).length > 0 && { landed }),
     ...(Object.keys(landedUnder).length > 0 && { landedUnder }),
+    ...(onTypes !== undefined && { onTypes }),
+    ...(rejoined !== undefined && { rejoined }),
     ...(tagChoices !== undefined && { tagChoices }),
     ...(carrying !== undefined && { carrying }),
     ...(moving !== undefined && { moving }),
