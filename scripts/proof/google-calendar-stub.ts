@@ -133,6 +133,11 @@ export class CalendarStub {
     this.failures.push({ match, status, ...(body !== undefined && { body }) });
   }
 
+  /** Google answers again whatever was still to fail. */
+  recover(): void {
+    this.failures.length = 0;
+  }
+
   store(calendar: string): Map<string, Stored> {
     let found = this.stores.get(calendar);
     if (found === undefined) {

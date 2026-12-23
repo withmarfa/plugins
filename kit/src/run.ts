@@ -6464,14 +6464,15 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (over || !(making(outbound.get(id)) || sentEarlier.has(id)))
       await finishOutbound(id);
   };
-  // Whether the journaled purges leave no room for one more. Those refused
-  // since they were sent count only once the whole state is short of room, and
-  // those no run replays, as of a kind turned off, hold nothing back.
-  const journaledFill = (): boolean => {
+  // Whether the journaled purges, or trashes, leave no room for one more. Those
+  // refused since they were sent count only once the whole state is short of
+  // room, and those no run replays, as of a kind turned off, hold nothing back.
+  const journaledFill = (kind: "purged" | "trashed"): boolean => {
     const open = [...outbound.values()].filter(
       (record) =>
-        record.change.kind === "purged" &&
+        record.change.kind === kind &&
         !record.acknowledged &&
+        record.rejected === undefined &&
         replayHeld(record) === undefined,
     );
     const unanswered = open.filter(
@@ -7029,6 +7030,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     string,
     { kind: Spec; item: Item; answered: Entry }
   >();
+  let trashesUnsent = 0;
   const carry = async (
     item: Item,
     agreement: Agreement,
@@ -7182,6 +7184,14 @@ export async function runOnce<E extends SettingsDeclaration>(
       await store.flush([current.id]);
     }
     if (changeKind === "trashed") {
+      if (!outbound.has(current.id) && journaledFill("trashed")) {
+        trashesUnsent += 1;
+        raised.set(
+          "trashes-unsent",
+          `${String(trashesUnsent)} ${trashesUnsent === 1 ? "trash waits" : "trashes wait"} for a later run, since earlier ones are not settled with the vendor and the state has no room to keep more until they are`,
+        );
+        return;
+      }
       if (!(await purgedWithStands(current.id))) return;
       const fresh = await currentItem(kind.type, current.id);
       if (fresh?.type !== kind.type) return;
@@ -9082,7 +9092,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           );
           continue;
         }
-        if (unsent > 0 || journaledFill()) {
+        if (unsent > 0 || journaledFill("purged")) {
           unsent += 1;
           continue;
         }

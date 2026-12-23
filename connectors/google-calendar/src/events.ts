@@ -1,4 +1,8 @@
-import type { Entry, JsonValue } from "@withmarfa/connector";
+import {
+  journaledDelete,
+  type Entry,
+  type JsonValue,
+} from "@withmarfa/connector";
 import {
   htmlToMarkdown,
   markdownToHtml,
@@ -119,6 +123,16 @@ export function makingOf(request: JsonValue): Making | undefined {
     return undefined;
   }
   return request as unknown as Making;
+}
+
+export function deletingOf(
+  request: JsonValue,
+): Pick<Making, "calendarId" | "eventId"> | undefined {
+  const sent = journaledDelete({ request });
+  const [calendarId, eventId] = [sent?.["calendarId"], sent?.["eventId"]];
+  return typeof calendarId === "string" && typeof eventId === "string"
+    ? { calendarId, eventId }
+    : undefined;
 }
 
 // Until it lands the read leaves the occurrence's row alone: Google still holds it as it was, possibly cancelled.

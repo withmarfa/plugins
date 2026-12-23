@@ -1,0 +1,95 @@
+import { isDeepStrictEqual } from "node:util";
+import type {
+  Change,
+  Entry,
+  JsonValue,
+  OutboundIntent,
+  OutboundJournal,
+} from "./define.js";
+
+/** A delete in the outbound journal, with whatever else the connector needs to send it again. */
+export interface JournaledDelete {
+  readonly op: "delete";
+  /** The item's version at the vendor right before the delete, or `null` once the vendor has refused it. */
+  readonly version: string | null;
+  readonly [name: string]: JsonValue;
+}
+
+interface Journal {
+  readonly outbound: OutboundJournal;
+}
+
+/** The delete an intent holds; `undefined` for any other write. */
+export function journaledDelete(
+  held: Pick<OutboundIntent, "request"> | undefined,
+): JournaledDelete | undefined {
+  const request = held?.request as Partial<JournaledDelete> | null | undefined;
+  return request?.op === "delete" &&
+    (request.version === null || typeof request.version === "string")
+    ? (request as JournaledDelete)
+    : undefined;
+}
+
+/**
+ * Whether the vendor holds the item live at another version than right before a delete that got no answer.
+ *
+ * Someone restored or changed it since, so don't delete it. Settle its trash
+ * with an entry as if the delete had landed, whose `changed_at` is the live
+ * item's, and see that the next read gives the kit the item, so its row leaves
+ * the bin. Throw `Declined` for its purge.
+ */
+export function isBackSince(
+  held: Pick<OutboundIntent, "request"> | undefined,
+  version: string,
+): boolean {
+  const before = journaledDelete(held)?.version;
+  return typeof before === "string" && before !== version;
+}
+
+/**
+ * Keeps a delete in the outbound journal with the item's version, then sends it.
+ *
+ * Read the item right before, on each try, and don't call this where
+ * `isBackSince`. An error for which `isRefused` answers `true` proves that the
+ * vendor deleted nothing, so the next try takes the version it finds. End every
+ * trash and purge with `settleDelete`.
+ */
+export async function sendDelete<T>(
+  change: Change,
+  { outbound }: Journal,
+  wanted: Omit<JournaledDelete, "op"> & { readonly version: string },
+  {
+    send,
+    isRefused,
+  }: { send: () => Promise<T>; isRefused: (error: unknown) => boolean },
+): Promise<T> {
+  const { id } = change.item;
+  const intentOf = (version: string | null) => ({
+    request: { ...wanted, op: "delete", version },
+    baseline: null,
+  });
+  const next = intentOf(wanted.version);
+  let held = outbound.get(id);
+  if (held === undefined) held = await outbound.save(change, next);
+  else if (!isDeepStrictEqual(held.request, next.request))
+    held = await outbound.advance(id, held.token, next);
+  try {
+    return await send();
+  } catch (error) {
+    if (isRefused(error))
+      await outbound.advance(id, held.token, intentOf(null));
+    throw error;
+  }
+}
+
+/** Acknowledges what the journal holds for a trash or purge, if anything, and answers `answer`. */
+export async function settleDelete(
+  { item: { id } }: Change,
+  { outbound }: Journal,
+  answer?: Entry,
+): Promise<Entry | undefined> {
+  const held = outbound.get(id);
+  if (held?.acknowledged === false)
+    await outbound.acknowledge(id, held.token, answer);
+  return answer;
+}

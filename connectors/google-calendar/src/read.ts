@@ -25,6 +25,7 @@ import {
   appointment,
   calendarEntry,
   calendarOf,
+  deletingOf,
   eventEntry,
   eventOf,
   linkOf,
@@ -508,7 +509,10 @@ function waitingOn(context: Context, calendarId: string): Set<string> {
   const ids = new Set<string>();
   for (const intent of context.pendingOutbound()) {
     if (intent.acknowledged) continue;
-    const target = makingOf(intent.request) ?? replacingOf(intent.request);
+    const target =
+      makingOf(intent.request) ??
+      replacingOf(intent.request) ??
+      deletingOf(intent.request);
     if (target?.calendarId === calendarId) ids.add(target.eventId);
   }
   return ids;
