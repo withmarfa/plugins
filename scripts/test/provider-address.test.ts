@@ -13,11 +13,23 @@ async function foldersIn(name: string): Promise<string[]> {
 const connectors = [...(await foldersIn("connectors")), "template/connector"];
 
 const notProviders: Readonly<Record<string, string>> = {
+  apple_reminders_new_list: "a list on the owner's Mac",
+  github_app_id: "an identifier",
+  github_app_name: "a name",
+  github_files: "paths in repositories",
+  github_organization: "a name",
   github_public_url:
     "GitHub delivers to it, and setup has the owner confirm its origin",
-  rss_private_hosts: "allows hosts that the owner's own feeds name",
+  github_read_only: "a switch",
+  github_repositories: "repository names",
+  google_calendar_read_only_calendars: "calendars",
+  google_client_id: "an identifier",
   podcasts_private_hosts: "allows hosts that the owner's own feeds name",
+  readwise_account: "an account",
+  rss_private_hosts: "allows hosts that the owner's own feeds name",
 };
+
+const confirmation = /_confirm_(accounts|archives|deletes|removals)$/;
 
 const signIns: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   "connectors/github": { github_personal_token: "x" },
@@ -47,11 +59,11 @@ async function addressesIn(folder: string): Promise<Address[]> {
   };
   return settings
     .filter(
-      ({ name, kind, default: own }) =>
+      ({ name, kind, secret }) =>
         kind === "text" &&
+        secret !== true &&
         !(name in notProviders) &&
-        (/_(url|address|host|server|domain|origin|endpoint)s?$/.test(name) ||
-          (typeof own === "string" && /^https?:/.test(own))),
+        !confirmation.test(name),
     )
     .map(({ name, default: own }) => ({
       folder,
