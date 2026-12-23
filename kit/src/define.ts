@@ -890,11 +890,10 @@ export interface Kind<K extends string = string> {
    */
   readonly derived?: readonly string[];
   /**
-   * Fields the connector reads off its own rows in a later run, such as the
-   * address of a file to fetch, the most needed first. Where the type a row is
-   * on has no place for one, the kit keeps the value of the last entry or
-   * `derive` beside the row, and `held`, `linked`, `linkedEach` and `inspect`
-   * answer it as if the row held it.
+   * Fields the connector reads off its own rows in a later run, such as a
+   * file's address, the most needed first. Where the row's type has no place for
+   * one, `held`, `linked`, `linkedEach` and `inspect` still answer the value the
+   * last entry or `derive` gave.
    *
    * Together the values take at most 8 KiB a row, or less where its agreement
    * is nearly full. One with no room is not answered, so name no field that is
