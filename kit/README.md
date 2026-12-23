@@ -234,9 +234,9 @@ A type's `tables` hold many small records that belong to one item and are read w
 
 ### State
 
-`state.get` and `state.set` keep a small value between runs, such as a sync token. It is kept on the instance, under the key's own source, and only when every write in the run landed, so a connector needs no disk of its own and can start anywhere, empty.
+`state.get` and `state.set` keep a small value between runs, such as a sync token. It is kept on the instance, under the key's own source, and only when every write in the run landed or was set aside ([Rows Marfa refuses](#rows-marfa-refuses)), so a connector needs no disk of its own and can start anywhere, empty.
 
-`state.setFromRead(key, value)` keeps a value at the end of the run even when a write did not land or the run failed after the call. Use it only for a value worked out from a whole read of the vendor, such as what the read found there, and call it once that read is done. A value that holds only once the run's writes land, such as a cursor past entries a refused write left out, belongs in `state.set`, which the next run then reads from the last run whose writes all landed. A later `state.set` of the same key makes it wait for the writes again.
+`state.setFromRead(key, value)` keeps a value at the end of the run even when a write did not land or the run failed after the call. Use it only for a value worked out from a whole read of the vendor, such as what the read found there, and call it once that read is done. A value that holds only once the run's writes land, such as a cursor past entries a refused write left out, belongs in `state.set`, which the next run then reads from the last run that kept it. A later `state.set` of the same key makes it wait for the writes again.
 
 The private state envelope and the explicit problem snapshot must each fit 512 KiB, independently, and each required agreement must fit 16 KiB. A save the server refuses, such as one past its 512 KiB cap, fails the run, so a run never reports success while its progress stands still.
 
