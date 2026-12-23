@@ -1716,7 +1716,9 @@ export class ScriptedServer {
   setTags(id: string, tags: readonly string[]): void {
     this.tags.set(id, [...tags]);
     const row = this.rows.find((candidate) => candidate.id === id);
-    if (row !== undefined) this.announce("metadata.changed", row);
+    if (row === undefined) return;
+    row.updated_at = this.now();
+    this.announce("metadata.changed", row);
   }
 
   private metadata(row: Row): Record<string, unknown> {
@@ -1724,6 +1726,15 @@ export class ScriptedServer {
       item_id: row.id,
       tags: [...(this.tags.get(row.id) ?? [])],
       extensions: {},
+    };
+  }
+
+  private writersOf(row: Row): Record<string, unknown> {
+    return {
+      writer: this.writers.get(row.id) ?? null,
+      ...(this.stateWriterField && {
+        state_writer: this.stateWriters.get(row.id) ?? null,
+      }),
     };
   }
 
@@ -2827,7 +2838,10 @@ export class ScriptedServer {
       });
       const include = Array.isArray(input["include"]) ? input["include"] : [];
       send(200, {
-        data: found.map((row) => this.wire(row)),
+        data: found.map((row) => ({
+          ...this.wire(row),
+          ...(include.includes("writer") && this.writersOf(row)),
+        })),
         ...(include.includes("metadata") && {
           metadata: found.map((row) => this.metadata(row)),
         }),
@@ -2855,12 +2869,7 @@ export class ScriptedServer {
             ...(url.searchParams
               .get("include")
               ?.split(",")
-              .includes("writer") && {
-              writer: this.writers.get(row.id) ?? null,
-              ...(this.stateWriterField && {
-                state_writer: this.stateWriters.get(row.id) ?? null,
-              }),
-            }),
+              .includes("writer") && this.writersOf(row)),
           },
           metadata: this.metadata(row),
         });

@@ -417,6 +417,52 @@ export async function proveTags(
         return `${await bothHold("proof.shelf", "topics")} moved, with the service's tags in topics`;
       },
     );
+
+    await check(
+      "tags: rows whose create's answer was lost follow a tag and the favorite removed at the service since, and keep a tag a person added",
+      async () => {
+        await rewriteOnto(bookmarkType, "marfa");
+        await runClean();
+        const held = await vendor();
+        held.bookmark["b3"] = { tags: ["x", "y"], favorite: true };
+        held.bookmark["b4"] = { tags: ["x"], favorite: false };
+        await keep(held);
+        const proxy = new Proxy(url);
+        await proxy.start();
+        proxy.after = ({ path }) => path === "/items/bulk";
+        try {
+          const cut = await new ConnectorUnderProof(
+            source,
+            proxy.url,
+            key.key,
+            { PROOF_VENDOR: vendorPath, PROOF_JOURNAL: journal },
+            entry,
+            url,
+          ).once();
+          assert.notEqual(cut.code, 0, cut.output);
+        } finally {
+          await proxy.stop();
+        }
+        const b3 = await idOf(bookmarkType, "b3");
+        const b4 = await idOf(bookmarkType, "b4");
+        assert.deepEqual(await tagsOf(marfa, b3), ["favorite", "x", "y"]);
+        await setTags(marfa, b4, ["x", "mine"]);
+        held.bookmark["b3"] = { tags: ["y"], favorite: false };
+        await keep(held);
+        const sentBefore = (await carried()).length;
+        await runClean();
+        await runClean();
+        assert.deepEqual(await tagsOf(marfa, b3), ["y"]);
+        assert.deepEqual((await vendor()).bookmark["b3"], held.bookmark["b3"]);
+        assert.deepEqual(await tagsOf(marfa, b4), ["mine", "x"]);
+        const sent = (await carried()).slice(sentBefore);
+        assert.deepEqual(
+          sent.map(({ id, tags }) => [id, tags]),
+          [["b4", { added: ["mine"], removed: [] }]],
+        );
+        return "b3 holds y alone on both sides, and only b4's mine was sent";
+      },
+    );
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

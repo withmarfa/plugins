@@ -398,3 +398,106 @@ describe("a create", () => {
     expect(harness.server.edges).toEqual([]);
   });
 });
+
+describe("a create whose run ends before anything is agreed", () => {
+  const hour = 3_600_000;
+  const full = (id: string) =>
+    row(id, undefined, { tags: ["x", "y"], favorite: true });
+  const less = (id: string, more: Partial<Entry> = {}) =>
+    row(id, undefined, { tags: ["y"], favorite: false, ...more });
+  const said = (held: Vendor) =>
+    held.changes.map(({ item, tags, favorite }) => [
+      item.source_id,
+      tags,
+      favorite,
+    ]);
+
+  // Each leaves the rows in Marfa and no agreement on them.
+  const ends = {
+    "its answer lost": () => {
+      harness.server.cutAnswer = { route: "POST /items/bulk", applied: true };
+    },
+    "its process killed": (held: Vendor) => {
+      after(held, () => {
+        harness.server.revoked = true;
+      });
+    },
+    "its hold lost": (held: Vendor) => {
+      after(held, () => {
+        harness.clock.advance(hour);
+        harness.server.advance(hour);
+        harness.server.holder = {
+          process: "another-process",
+          until: Number.MAX_SAFE_INTEGER,
+        };
+      });
+    },
+  };
+  function after(held: Vendor, act: () => void): void {
+    const read = held.twoWayRead;
+    if (read === undefined) throw new Error("the vendor reads nothing");
+    held.twoWayRead = async (context) => {
+      await read(context);
+      held.twoWayRead = read;
+      act();
+    };
+  }
+  const cutOff = async (
+    how: keyof typeof ends,
+    ...entries: Entry[]
+  ): Promise<ReturnType<typeof reads>> => {
+    const held = reads([], entries);
+    ends[how](held);
+    expect(await harness.twoWay(held)).not.toBe(0);
+    const { server } = harness;
+    server.revoked = false;
+    server.holder = undefined;
+    expect(server.agreements.size).toBe(0);
+    for (const { source_id: id } of entries)
+      expect(tagsOf(id)).toEqual(["x", "y", "favorite"]);
+    return held;
+  };
+
+  describe.each(Object.keys(ends) as (keyof typeof ends)[])("%s", (how) => {
+    it("follows a tag and the favorite removed at the vendor since", async () => {
+      const held = await cutOff(how, full("a"), full("b"));
+      held.upserts = [
+        [
+          less("a"),
+          // The run's own write of the row comes before its tags are settled.
+          less("b", { properties: { title: "renamed", vendor_id: "b" } }),
+        ],
+      ];
+      await run(held);
+      await run(held);
+      expect(said(held)).toEqual([]);
+      expect(tagsOf("a")).toEqual(["y"]);
+      expect(tagsOf("b")).toEqual(["y"]);
+      expect(harness.server.row("b").properties["title"]).toBe("renamed");
+    });
+
+    it("keeps and sends a tag a person added since", async () => {
+      const held = await cutOff(how, full("a"));
+      harness.server.setTags(idOf("a"), [...tagsOf("a"), "mine"]);
+      await run(held);
+      expect(said(held)).toEqual([
+        ["a", { added: ["mine"], removed: [] }, undefined],
+      ]);
+      expect(tagsOf("a")).toEqual(["x", "y", "favorite", "mine"]);
+    });
+  });
+
+  it("keeps the tags of a row another sign-in made under the connector's source", async () => {
+    const { server } = harness;
+    const { id } = server.insert(
+      "a",
+      { title: "a", vendor_id: "a" },
+      testType.id,
+    );
+    server.tags.set(id, ["mine", "favorite"]);
+    const held = reads([], [less("a")]);
+    await run(held);
+    expect(said(held)).toEqual([["a", { added: ["mine"], removed: [] }, true]]);
+    expect([...tagsOf("a")].sort()).toEqual(["favorite", "mine", "y"]);
+  });
+});

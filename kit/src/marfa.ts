@@ -1585,7 +1585,10 @@ export class Marfa {
     };
   }
 
-  async taggedMany(ids: readonly string[]): Promise<Map<string, TaggedRow>> {
+  async taggedMany(
+    ids: readonly string[],
+    includeWriter = false,
+  ): Promise<Map<string, TaggedRow>> {
     const found = new Map<string, TaggedRow>();
     for (let at = 0; at < ids.length; at += bulkGetIds) {
       const { data, error, response } = await this.client.POST(
@@ -1593,7 +1596,10 @@ export class Marfa {
         {
           body: {
             ids: ids.slice(at, at + bulkGetIds),
-            include: ["metadata"],
+            include: [
+              "metadata",
+              ...(includeWriter ? ["writer" as const] : []),
+            ],
           },
         },
       );

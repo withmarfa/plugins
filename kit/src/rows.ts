@@ -46,6 +46,7 @@ import {
   fitTags,
   notedTags,
   tagsOfNew,
+  vendorTagsOf,
   withOriginalTags,
   type TagChoice,
 } from "./tags.js";
@@ -601,6 +602,8 @@ export class Rows {
   readonly awaitingCopy = new Set<string>();
   private readonly lostSaid = new Map<string, string>();
   private readonly replacing = new Map<string, RowTally>();
+  // What a create put on a row that an earlier run made and never agreed on.
+  private readonly madeWith = new Map<string, AgreedTags>();
   private readonly vendorSaid = new Map<string, Entry>();
   readonly reached = new Set<string>();
   readonly tagged = new Map<string, Entry>();
@@ -946,6 +949,7 @@ export class Rows {
       ]);
     }
     await this.store.fetch(matched.map(([, row]) => row.id));
+    await this.recallMade(matched);
     for (const [entry, row] of matched) await this.apply(entry, row);
     const making: Making[] = [];
     for (const [given, row] of creates) {
@@ -1467,7 +1471,8 @@ export class Rows {
     let tags: AgreedTags | undefined;
     if (this.kind.tags !== undefined) {
       this.tagged.set(id, entry);
-      tags = notedTags(this.kind.tags, was?.tags, entry, adopt);
+      const agreed = was?.tags ?? this.madeWith.get(id);
+      tags = notedTags(this.kind.tags, agreed, entry, adopt);
       if (tags !== undefined && !fits({ ...agreement, tags })) {
         tags = { ...tags };
         delete tags.seen;
@@ -1529,6 +1534,41 @@ export class Rows {
         fitTags(id, made, agreedOfNew(entry, choice, tags), () => undefined) ??
         made;
     if (made !== agreement) this.store.set(id, made);
+  }
+
+  // A run that ends between a create and its save leaves the row's tags with
+  // nothing agreed, as a person's own would be. They are the create's where this
+  // connector made the row and nobody has touched it: a tag write moves
+  // `updated_at` and no version. Read before `apply`, which may write the row.
+  private async recallMade(
+    matched: readonly (readonly [Entry, Item])[],
+  ): Promise<void> {
+    const choice = this.kind.tags;
+    if (choice === undefined) return;
+    const untouched = (row: Item): boolean =>
+      row.source === this.kind.source &&
+      row.version === 1 &&
+      row.created_at === row.updated_at;
+    const asked = matched.filter(
+      ([entry, row]) =>
+        untouched(row) &&
+        this.store.get(row.id)?.tags === undefined &&
+        vendorTagsOf(entry, choice) !== undefined,
+    );
+    const read = await this.marfa.taggedMany(
+      asked.map(([, row]) => row.id),
+      true,
+    );
+    for (const [entry, { id }] of asked) {
+      const found = read.get(id);
+      if (
+        found !== undefined &&
+        found.tags.length > 0 &&
+        untouched(found.raw) &&
+        this.isOwn(found.raw.writer)
+      )
+        this.madeWith.set(id, agreedOfNew(entry, choice, found.tags));
+    }
   }
 
   private theirsOf(

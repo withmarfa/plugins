@@ -291,22 +291,22 @@ export function tagsOfNew(entry: Entry, choice: TagChoice): string[] {
   ].slice(0, tagCount);
 }
 
-// What both sides hold of an item made with these tags, still to be settled.
+// The tags a create gave an item, as agreed and still to be settled. The entry
+// may be a later one than the create's, and say less.
 export function agreedOfNew(
   entry: Entry,
   choice: TagChoice,
   made: readonly string[],
 ): AgreedTags {
   const vendor = vendorTagsOf(entry, choice);
+  const held = made.filter((tag) => tag !== favoriteTag).sort();
+  const favorite = made.includes(favoriteTag);
   return {
     epoch: epochOf(choice),
-    ...(vendor?.tags !== undefined &&
-      fieldOf(choice) === undefined && {
-        held: made.filter((tag) => tag !== favoriteTag).sort(),
-      }),
-    ...(vendor?.favorite === made.includes(favoriteTag) && {
-      favorite: vendor.favorite,
-    }),
+    ...(choice.tags === "marfa" &&
+      (held.length > 0 || vendor?.tags !== undefined) && { held }),
+    ...(choice.favorite &&
+      (favorite || vendor?.favorite === false) && { favorite }),
     due: true,
   };
 }
