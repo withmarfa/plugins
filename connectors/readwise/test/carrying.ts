@@ -7,6 +7,7 @@ import {
   type DeleteBatch,
   type Entry,
   type Item,
+  type JsonValue,
   type OutboundIntent,
   type PreflightContext,
   type WatchContext,
@@ -14,6 +15,7 @@ import {
 import { readwiseVendor } from "../../../scripts/proof/readwise-vendor.js";
 import { onChange, preflight, remake } from "../src/outbound.js";
 import type { settings } from "../src/settings.js";
+import { highlightFields, highlightType, sourceFields } from "../src/types.js";
 
 type Vendor = Awaited<ReturnType<typeof readwiseVendor>>;
 
@@ -62,6 +64,7 @@ export async function carrying(env: Record<string, unknown> = {}) {
   const links = new Map<string, string>();
   const state = new Map<string, unknown>();
   const conditions = new Map<string, string>();
+  const kept = new Map<string, JsonValue>();
   const held: DeleteBatch[] = [];
   const members: Item[] = [];
   let stopAt: "journal" | "link" | "acknowledge" | undefined;
@@ -133,6 +136,14 @@ export async function carrying(env: Record<string, unknown> = {}) {
       return Promise.resolve();
     },
     linked: () => Promise.resolve(members),
+    written: (type: string) => [
+      ...(type === highlightType.id ? highlightFields : sourceFields),
+      "@tags",
+    ],
+    keepBeforeTrash: (item: Item, value: JsonValue) => {
+      kept.set(item.id, structuredClone(value));
+      return Promise.resolve(true);
+    },
     holdDeletes: (batch: DeleteBatch) => held.push(batch),
     state: {
       get: (key: string) => structuredClone(state.get(key)),
@@ -176,7 +187,13 @@ export async function carrying(env: Record<string, unknown> = {}) {
     change: (change: Change): Promise<Entry | undefined> =>
       settled(change.item.id, () => onChange(change, context)),
     remake: (change: Change): Promise<boolean> =>
-      settled(change.item.id, () => remake(change, context)),
+      settled(change.item.id, () => {
+        const beforeTrash = kept.get(change.item.id);
+        return remake(
+          { ...change, ...(beforeTrash !== undefined && { beforeTrash }) },
+          context,
+        );
+      }),
     preflight: (changes: { purges?: Change[]; trashes?: Change[] }) =>
       preflight({ purges: [], trashes: [], ...changes }, context),
     stopAt: (at: NonNullable<typeof stopAt>) => {

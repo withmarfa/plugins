@@ -464,6 +464,8 @@ export interface Change {
   readonly kind: ChangeKind;
   /** Where the owner's items sync, one of them, whose `source` and `source_id` are not the connector's. */
   readonly item: Item;
+  /** Set in `preflight` only: the links of the rows that went to the bin with this one and were purged since, less any whose purge Marfa's log no longer shows. */
+  readonly purgedWith?: readonly string[];
   /** Fields changed in Marfa and not yet carried, read-only fields and the link excluded; empty for a trash or purge. */
   readonly changed: ReadonlySet<string>;
   /**
@@ -495,6 +497,8 @@ export interface Change {
    */
   readonly made?: string;
   readonly was?: "trashed" | "archived";
+  /** On a remake, that nobody has changed the status in Marfa since the vendor last had it: `changed` names it all the same, for a vendor that starts from nothing. */
+  readonly statusAsAgreed?: true;
   /**
    * What `keepBeforeTrash` kept of the vendor's object, for a restore or remake
    * of the row and for a trash sent again. Absent where nothing was kept, as

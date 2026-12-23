@@ -13,9 +13,10 @@ import {
 } from "./agreement.js";
 import type { TaggedRow } from "./marfa.js";
 import {
-  cascaded,
+  chosenTrash,
   connectKey,
   mirrors,
+  unchosenTrash,
   watchedFields,
   type Spec,
 } from "./rows.js";
@@ -85,10 +86,15 @@ export function settleRow(
     ([key]) => key === connectKey || (!key.startsWith("@") && !own(key)),
   );
   if (waiting.length > 0) next.waiting = Object.fromEntries(waiting);
-  if (state !== agreement.state) {
+  // A row that expired, was restored and was binned by hand reads as trashed
+  // all along.
+  if (
+    state !== agreement.state ||
+    (agreement.stateBy === "cascade" && chosenTrash(item))
+  ) {
     Reflect.deleteProperty(next, "stateBy");
     Reflect.deleteProperty(next, "stateAt");
-    if (state === "trashed" && cascaded(item)) {
+    if (state === "trashed" && unchosenTrash(item)) {
       next.stateBy = "cascade";
       next.stateAt = item.updated_at;
     }

@@ -1,5 +1,6 @@
 import {
   agreedState,
+  at,
   createKey,
   held,
   laterThan,
@@ -316,6 +317,25 @@ export function unreadableIn(
   return kind.unreadable?.(field, held(properties, field)) === true;
 }
 
+export interface RowTally {
+  readonly rows: number;
+  readonly first: readonly string[];
+}
+
+export function tallied(tally: RowTally | undefined, id: string): RowTally {
+  return {
+    rows: (tally?.rows ?? 0) + 1,
+    first: [...(tally?.first ?? []), id].slice(0, 3),
+  };
+}
+
+export function sayRows({ rows, first }: RowTally): string {
+  const more = rows - first.length;
+  return rows === 1
+    ? first.join()
+    : `${String(rows)} rows (${first.join(", ")}${more > 0 ? ` and ${String(more)} more` : ""})`;
+}
+
 // A field the vendor's value replaces whatever Marfa holds: a change made to it
 // in Marfa is put back, never carried.
 export function mirrors(
@@ -334,8 +354,19 @@ export function watchedFields(kind: Spec): string[] {
   return kind.fields.filter((field) => !kind.observed?.has(field));
 }
 
-export function cascaded(item: Item): boolean {
-  return item.trashed_by_cascade === true;
+/** Whether Marfa's own clean-up put the item in the bin, as at the end of a feed window. */
+export function trashedByMarfa(item: Item): boolean {
+  return item.trashed_by_server === true;
+}
+
+/** Whether the item is in the bin though nobody chose to delete it itself. */
+export function unchosenTrash(item: Item): boolean {
+  return item.trashed_by_cascade === true || trashedByMarfa(item);
+}
+
+/** Whether a person, an app or a key is known to have binned the item itself. */
+export function chosenTrash(item: Item): boolean {
+  return item.trashed_by_server === false && !unchosenTrash(item);
 }
 
 const fileFields = ["blob_ref", "mime_type"];
@@ -555,6 +586,7 @@ export class Rows {
   // Rows whose copy Marfa may take later: nothing of them is carried this run.
   readonly awaitingCopy = new Set<string>();
   private readonly lostSaid = new Map<string, string>();
+  private readonly replacing = new Map<string, RowTally>();
   private readonly vendorSaid = new Map<string, Entry>();
   readonly reached = new Set<string>();
   readonly tagged = new Map<string, Entry>();
@@ -1070,13 +1102,10 @@ export class Rows {
         // Back from the bin, it takes the vendor's fields as they now are,
         // its close among them, where Marfa has not changed them since.
         if (found.state === "trashed") {
-          agreement = {
-            ...agreement,
-            vendor: {
-              ...agreement.marfa,
-              [occurredKey]: agreement.vendor[occurredKey] ?? "",
-            },
-          };
+          const vendor = { ...agreement.marfa };
+          for (const field of [occurredKey, ...(agreement.byHand ?? [])])
+            vendor[field] = at(agreement.vendor, field);
+          agreement = { ...agreement, vendor };
         }
         Reflect.deleteProperty(agreement, "stateBy");
         Reflect.deleteProperty(agreement, "stateAt");
@@ -1150,19 +1179,20 @@ export class Rows {
       this.checkStopped();
       if (attempt === 0) this.batch.tried += 1;
       const keeping: CopyKept = {};
+      const losing = [...merged.lost, ...merged.replaced];
       if (
-        merged.lost.length > 0 &&
+        losing.length > 0 &&
         this.kind.copies !== undefined &&
         agreement !== undefined
       ) {
         try {
-          await this.keepCopy(row, merged.lost, keeping);
+          await this.keepCopy(row, losing, keeping);
         } catch (error) {
           await this.absorb(error, entry.source_id, false, entry);
           return;
         }
         if (keeping.copy === undefined && keeping.lasting === undefined) {
-          this.awaitCopy(row, agreement, merged, keeping);
+          this.awaitCopy(row, agreement, losing, keeping);
           return;
         }
       }
@@ -1400,6 +1430,7 @@ export class Rows {
               : ""),
       );
     }
+    if (keeping.copy === undefined) this.raiseReplaced(id, merged.replaced);
     if (merged.kept.length > 0) {
       this.hooks.condition(
         `conflict-kept:${id}`,
@@ -1408,6 +1439,18 @@ export class Rows {
     }
     if (merged.putBack.length > 0) {
       this.hooks.condition(`put-back:${id}`, putBackText(id, merged.putBack));
+    }
+  }
+
+  private raiseReplaced(id: string, fields: readonly string[]): void {
+    for (const field of fields) {
+      const place = this.kind.fieldMap?.placeOf(field) ?? field;
+      const tally = tallied(this.replacing.get(place), id);
+      this.replacing.set(place, tally);
+      this.hooks.condition(
+        `replaced:${this.kind.type}:${place}`,
+        `the mapping now fills ${place}, so what was in it before on ${sayRows(tally)} is replaced; the earlier versions of each item still hold it`,
+      );
     }
   }
 
@@ -1696,7 +1739,17 @@ export class Rows {
             marfa[field] = value;
           }
         }
-        this.store.set(first.id, { ...agreement, vendor, marfa });
+        const byHand = agreement.byHand ?? [];
+        this.raiseReplaced(
+          first.id,
+          changed.filter((field) => byHand.includes(field)),
+        );
+        this.store.set(first.id, {
+          ...agreement,
+          vendor,
+          marfa,
+          byHand: byHand.filter((field) => !changed.includes(field)),
+        });
       }
       this.count(first.id, written.unchanged ? "unchanged" : "updated");
     }
@@ -2301,7 +2354,7 @@ export class Rows {
   private awaitCopy(
     row: Item,
     agreement: Agreement,
-    merged: Merged,
+    losing: readonly string[],
     keeping: CopyKept,
   ): void {
     this.awaitingCopy.add(row.id);
@@ -2316,7 +2369,7 @@ export class Rows {
     });
     this.raiseLost(
       row.id,
-      `the vendor's change to ${merged.lost.join(", ")} on ${row.id} is the later one, but the change made in Marfa could not be kept as a conflicted copy (${keeping.refused ?? "the row's agreement is unknown"}), so neither side is written yet`,
+      `the vendor's change to ${losing.map(namedField).join(", ")} on ${row.id} is the later one, but the change made in Marfa could not be kept as a conflicted copy (${keeping.refused ?? "the row's agreement is unknown"}), so neither side is written yet`,
     );
   }
 
@@ -2506,9 +2559,10 @@ export class Rows {
     for (const [key, message] of shaped?.faults ?? [])
       this.hooks.condition(key, message);
     const said = cleaned(answered.properties);
-    const agreed = this.store.get(id)?.marfa ?? {};
+    const { marfa: agreed = {}, byHand } = this.store.get(id) ?? {};
     const fields = this.kind.fields.filter(
       (field) =>
+        byHand?.includes(field) !== true &&
         field !== this.kind.link &&
         field !== status &&
         !sent.has(field) &&

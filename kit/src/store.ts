@@ -15,6 +15,7 @@ import {
 import type { PendingInbound, Item } from "./define.js";
 import type { Marfa } from "./marfa.js";
 import { isMapping, type KindMapping, type Mapping } from "./mapping.js";
+import type { Carrying, LeftOut, Moving, Places } from "./carrying.js";
 import type { ChoiceSeen } from "./tags.js";
 
 export interface RefusedPurge {
@@ -95,6 +96,9 @@ export interface Kept extends KeptHolds {
   purges?: Purge[];
   // The purges past what `purges` has room for, by where the log holds them.
   loggedPurges?: LoggedPurges[];
+  // By type, where the log holds the purges of rows that went to the bin with
+  // one whose own delete is not sent yet, as `packPositions` packs them.
+  purgedWith?: Record<string, string>;
   // Past what is kept, `overflowed` says so.
   relinked?: Relinked;
   // A run applies it when Marfa does not answer its own read.
@@ -110,6 +114,11 @@ export interface Kept extends KeptHolds {
   // before it moves it back.
   landedUnder?: Record<string, Record<string, KindMapping>>;
   tagChoices?: Record<string, ChoiceSeen>;
+  // For each kind's own type, as `carryingNow` lists them.
+  carrying?: Record<string, Carrying[]>;
+  moving?: Moving;
+  // What rewrites left out, by condition, until a run that ends well says it.
+  leftOut?: Record<string, LeftOut>;
   carried?: Record<string, CarriedKind>;
   // As `OwnerLinks` packs them.
   ownerLinks?: string;
@@ -139,6 +148,7 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     ...(kept.loggedPurges !== undefined && {
       loggedPurges: kept.loggedPurges,
     }),
+    ...(kept.purgedWith !== undefined && { purgedWith: kept.purgedWith }),
     ...(kept.relinked !== undefined && { relinked: kept.relinked }),
     ...(kept.mapping !== undefined && { mapping: kept.mapping }),
     ...(kept.watched !== undefined && { watched: kept.watched }),
@@ -148,6 +158,9 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     }),
     ...(kept.gathered !== undefined && { gathered: kept.gathered }),
     ...(kept.tagChoices !== undefined && { tagChoices: kept.tagChoices }),
+    ...(kept.carrying !== undefined && { carrying: kept.carrying }),
+    ...(kept.moving !== undefined && { moving: kept.moving }),
+    ...(kept.leftOut !== undefined && { leftOut: kept.leftOut }),
     ...(kept.carried !== undefined && { carried: kept.carried }),
     ...(kept.ownerLinks !== undefined && { ownerLinks: kept.ownerLinks }),
     ...(kept.releasing !== undefined && { releasing: kept.releasing }),
@@ -164,6 +177,24 @@ export function stateOf(kept: Kept): Record<string, unknown> {
 
 export function stateBytes(kept: Kept): number {
   return Buffer.byteLength(JSON.stringify(stateOf(kept)));
+}
+
+// The instance's cap on a connector's state.
+const stateCap = 512 * 1024;
+
+// The state without what a run can do without, where all of it has no room.
+export function fittedState(kept: Kept): Kept {
+  if (stateBytes(kept) <= stateCap) return kept;
+  const { moving, leftOut, carrying, ...rest } = kept;
+  let fitted: Kept = rest;
+  for (const more of [
+    moving && { moving },
+    leftOut && { leftOut },
+    carrying && { carrying },
+  ])
+    if (more && stateBytes({ ...fitted, ...more }) <= stateCap)
+      fitted = { ...fitted, ...more };
+  return fitted;
 }
 
 const perRequest = 500;
@@ -207,6 +238,65 @@ function carriedOf(value: unknown): Record<string, CarriedKind> | undefined {
       ),
   );
   return kinds.length > 0 ? Object.fromEntries(kinds) : undefined;
+}
+
+const isTexts = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((one) => typeof one === "string");
+
+const isPlaces = (value: unknown): value is Places =>
+  isRecord(value) && Object.values(value).every(isTexts);
+
+function leftOutOf(value: unknown): Record<string, LeftOut> | undefined {
+  if (!isRecord(value)) return undefined;
+  const left = Object.entries(value).filter(
+    (entry): entry is [string, LeftOut] =>
+      isRecord(entry[1]) &&
+      typeof entry[1]["place"] === "string" &&
+      Number.isSafeInteger(entry[1]["rows"]) &&
+      isTexts(entry[1]["first"]),
+  );
+  return left.length > 0 ? Object.fromEntries(left) : undefined;
+}
+
+function carryingIn(value: unknown): Record<string, Carrying[]> | undefined {
+  if (!isRecord(value)) return undefined;
+  const kinds = Object.entries(value).filter(
+    (entry): entry is [string, Carrying[]] =>
+      Array.isArray(entry[1]) &&
+      entry[1].length > 0 &&
+      entry[1].every(
+        (one) =>
+          isRecord(one) &&
+          typeof one["id"] === "string" &&
+          typeof one["target"] === "string" &&
+          isPlaces(one["fields"]),
+      ),
+  );
+  return kinds.length > 0 ? Object.fromEntries(kinds) : undefined;
+}
+
+const isLanded = (value: unknown): boolean =>
+  isRecord(value) &&
+  isRecord(value["marks"]) &&
+  isTexts(Object.values(value["marks"])) &&
+  ["string", "undefined"].includes(typeof (value["status"] ?? undefined)) &&
+  isTexts(value["tags"] ?? []);
+
+function movingOf(value: unknown): Moving | undefined {
+  return isRecord(value) &&
+    typeof value["type"] === "string" &&
+    typeof value["to"] === "string" &&
+    typeof value["from"] === "string" &&
+    isPlaces(value["places"]) &&
+    isTexts(value["ids"]) &&
+    isRecord(value["was"]) &&
+    Object.values(value["was"]).every(
+      (marks) => isRecord(marks) && isTexts(Object.values(marks)),
+    ) &&
+    isRecord(value["landed"]) &&
+    Object.values(value["landed"]).every(isLanded)
+    ? (value as unknown as Moving)
+    : undefined;
 }
 
 function keyList(value: unknown): string[] | undefined {
@@ -264,6 +354,9 @@ function keptOf(value: unknown, problems: unknown): Kept {
     : {};
   const tagChoices = choicesSeenOf(kept["tagChoices"]);
   const carried = carriedOf(kept["carried"]);
+  const carrying = carryingIn(kept["carrying"]);
+  const moving = movingOf(kept["moving"]);
+  const leftOut = leftOutOf(kept["leftOut"]);
   const ownerLinks =
     unpacked(kept["ownerLinks"]) === undefined
       ? undefined
@@ -347,10 +440,20 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...(Object.keys(landed).length > 0 && { landed }),
     ...(Object.keys(landedUnder).length > 0 && { landedUnder }),
     ...(tagChoices !== undefined && { tagChoices }),
+    ...(carrying !== undefined && { carrying }),
+    ...(moving !== undefined && { moving }),
+    ...(leftOut !== undefined && { leftOut }),
     ...(carried !== undefined && { carried }),
     ...(ownerLinks !== undefined && { ownerLinks }),
     ...(purges.length > 0 && { purges }),
     ...(loggedPurges.length > 0 && { loggedPurges }),
+    ...(isRecord(kept["purgedWith"]) && {
+      purgedWith: Object.fromEntries(
+        Object.entries(kept["purgedWith"]).filter(
+          (entry): entry is [string, string] => typeof entry[1] === "string",
+        ),
+      ),
+    }),
     ...((Object.keys(relinked.rows).length > 0 ||
       relinked.overflowed === true) && { relinked }),
   };
@@ -440,10 +543,10 @@ export class Store {
   save(kept: Kept): Promise<string> {
     if (kept.inbound !== undefined) readJournal(kept.inbound);
     if (kept.outbound !== undefined) readOutbound(kept.outbound);
-    const state = stateOf(kept);
+    const state = stateOf(fittedState(kept));
     if (
       (kept.inbound !== undefined || kept.outbound !== undefined) &&
-      Buffer.byteLength(JSON.stringify(state)) > 512 * 1024
+      Buffer.byteLength(JSON.stringify(state)) > stateCap
     )
       throw new Error("inbound or outbound retry envelope exceeds 512 KiB");
     if (
@@ -572,14 +675,22 @@ export class Store {
   set(id: string, agreement: Agreement): void {
     this.hooks?.changed(id);
     // An agreement rebuilt for its fields keeps the row's agreed tags, when it
-    // was settled, and what the vendor held before its trash.
-    const { tags, settled, beforeTrash } = this.get(id) ?? {};
-    const next: Agreement = {
-      ...(tags !== undefined && { tags }),
-      ...(settled !== undefined && { settled }),
-      ...(beforeTrash !== undefined && { beforeTrash }),
-      ...agreement,
-    };
+    // was settled, who wrote what, and what the vendor held before its trash.
+    const was = this.get(id);
+    const next: Agreement = { ...agreement };
+    for (const key of [
+      "tags",
+      "settled",
+      "carriedAs",
+      "byHand",
+      "wrote",
+      "beforeTrash",
+    ] as const)
+      if (next[key] === undefined && was?.[key] !== undefined)
+        Object.assign(next, { [key]: was[key] });
+    for (const key of ["byHand", "wrote"] as const)
+      if (Object.keys(next[key] ?? {}).length === 0)
+        Reflect.deleteProperty(next, key);
     if (next.state !== "trashed" && next.waiting?.[stateKey] === undefined)
       Reflect.deleteProperty(next, "beforeTrash");
     // A move ends where the field is agreed again, or the vendor moved back.

@@ -178,6 +178,29 @@ describe.each(begins)("when %s", (_how, before, begin) => {
     expect(asked(held.changes)).toEqual(["restored"]);
   });
 
+  it("sends no trash made before of a row a feed window had taken", async () => {
+    const held = things();
+    expect(await harness.twoWay(held)).toBe(0);
+    harness.server.trash(id("one"), null);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.agreement(id("one"))).toMatchObject({ stateBy: "cascade" });
+    before(held);
+    expect(await harness.twoWay(held)).toBe(0);
+    harness.server.restore(id("one"));
+    harness.server.trash(id("one"));
+
+    begin(held);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(asked(held.changes)).toEqual([]);
+    expect(harness.server.row("one").state).toBe("trashed");
+
+    held.entries = [entry("two")];
+    harness.server.purge("one");
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(asked(held.changes)).toEqual([]);
+  });
+
   it("never sends the purge of a row trashed before", async () => {
     const held = things();
     before(held);

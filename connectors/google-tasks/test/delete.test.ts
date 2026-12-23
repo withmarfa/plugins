@@ -48,6 +48,150 @@ test("a subtask not in the bin is taken out from under a task that is deleted", 
   expect(w.placeOf(w.row(added)).parents).toEqual([]);
 });
 
+test("a subtask the feed window took is taken out from under a task that is deleted", async () => {
+  const parent = w.tasks.add("Parent");
+  const [expired, purged, binned] = ["Expired", "Purged", "Binned"].map(
+    (title) => w.tasks.add(title, { parent: parent.id }),
+  ) as [StubTask, StubTask, StubTask];
+  await w.once();
+  w.marfa.trash(w.row(expired).id, null);
+  w.marfa.trash(w.row(purged).id, null);
+  await w.once();
+  w.marfa.trash(w.row(parent).id);
+  w.marfa.purgeById(w.row(purged).id);
+  await w.settled();
+  expect([parent, binned].map((one) => one.deleted)).toEqual([true, true]);
+  for (const one of [expired, purged])
+    expect([one.deleted, one.parent]).toEqual([false, undefined]);
+  expect(state(expired)).toBe("trashed");
+  expect(w.harness.problems()).toEqual({});
+});
+
+describe("a parent whose delete Google has not taken", () => {
+  let parent: StubTask;
+  let child: StubTask;
+  let grandchild: StubTask;
+  let on: RegExp;
+  beforeEach(async () => {
+    parent = w.tasks.add("Parent");
+    child = w.tasks.add("Child", { parent: parent.id });
+    grandchild = w.tasks.add("Grandchild", { parent: child.id });
+    on = new RegExp(`^DELETE .*/tasks/${parent.id}$`);
+    await w.once();
+    w.marfa.trash(w.row(parent).id);
+  });
+  const purge = (...tasks: StubTask[]): void => {
+    for (const one of tasks) w.marfa.purgeById(w.row(one).id);
+  };
+  const refusedOnce = async (): Promise<void> => {
+    w.tasks.arm(on, { kind: "down" });
+    await w.once();
+    expect(parent.deleted).toBe(false);
+  };
+  const gone = async (): Promise<void> => {
+    w.later();
+    await w.settled();
+    for (const one of [parent, child, grandchild])
+      expect([one.title, one.deleted]).toEqual([one.title, true]);
+    for (const one of [child, grandchild]) expect(w.rowsOf(one.id)).toEqual([]);
+    expect(w.harness.problems()).toEqual({});
+  };
+  const childKept = async (): Promise<void> => {
+    w.later();
+    await w.settled();
+    expect(parent.deleted).toBe(true);
+    expect([child.deleted, child.parent]).toEqual([false, undefined]);
+  };
+
+  test.each(["down", "quota", "rate"] as const)(
+    "takes its purged subtasks with it later, after %s",
+    async (kind) => {
+      purge(grandchild, child, parent);
+      w.tasks.arm(on, { kind });
+      await w.once();
+      expect(parent.deleted).toBe(false);
+      await gone();
+    },
+  );
+
+  test("takes its purged subtasks with it after the process ended there", async () => {
+    purge(grandchild, child, parent);
+    expect(await w.killedAt(on)).toBe("killed");
+    await gone();
+  });
+
+  test("takes subtasks purged between two tries with it", async () => {
+    await refusedOnce();
+    purge(grandchild, child);
+    await refusedOnce();
+    await gone();
+  });
+
+  test("takes subtasks purged between two tries with it, itself purged after another", async () => {
+    await refusedOnce();
+    purge(grandchild, child);
+    await refusedOnce();
+    purge(parent);
+    await refusedOnce();
+    await gone();
+  });
+
+  test("takes its purged subtasks with it where Google was down as lists were turned on", async () => {
+    w.marfa.restore(w.row(parent).id);
+    await w.once();
+    w.marfa.mapping.version += 1;
+    w.marfa.mapping.kinds["list"] = { enabled: false };
+    await w.once();
+    w.marfa.trash(w.row(parent).id);
+    purge(grandchild, child, parent);
+    w.marfa.mapping.version += 1;
+    w.marfa.mapping.kinds["list"] = { enabled: true };
+    w.tasks.arm(/^GET /, { kind: "down" });
+    await w.once();
+    expect(w.harness.lastRun().outcome).toBe("failed");
+    await gone();
+  });
+
+  test("leaves a subtask restored alone that the feed window then took", async () => {
+    await refusedOnce();
+    w.marfa.restore(w.row(child).id);
+    w.later();
+    w.marfa.trash(w.row(child).id, null);
+    purge(child);
+    await childKept();
+  });
+
+  test("leaves a subtask restored alone and purged with the bin after its parent was", async () => {
+    purge(parent);
+    await refusedOnce();
+    w.marfa.restore(w.row(child).id);
+    w.later();
+    w.marfa.trash(w.row(child).id, null);
+    purge(child);
+    await childKept();
+  });
+
+  test("leaves a subtask purged before its parent was restored and binned again", async () => {
+    await refusedOnce();
+    purge(child);
+    await refusedOnce();
+    w.marfa.restore(w.row(parent).id);
+    w.later();
+    w.marfa.trash(w.row(parent).id);
+    await childKept();
+    expect(state(child)).toBe("active");
+  });
+
+  test("leaves a purged subtask where the log no longer shows its purge, and it comes back", async () => {
+    purge(grandchild, child, parent);
+    await refusedOnce();
+    w.marfa.retired = w.marfa.head;
+    await childKept();
+    expect(state(child)).toBe("active");
+    expect(w.harness.problems()).toEqual({});
+  });
+});
+
 test("a subtask added just before its parent is deleted is not deleted with it", async () => {
   const first = w.tasks.add("First");
   const parent = w.tasks.add("Parent");
@@ -125,6 +269,28 @@ test("a task purged in Marfa is deleted in Google for good", async () => {
   expect(w.rowsOf(task.id)).toEqual([]);
 });
 
+test("a task whose row the feed window binned stays in Google", async () => {
+  const core = w.marfa.types.get("core.task");
+  if (core === undefined) throw new Error("no core.task");
+  w.marfa.types.set("user.later", { ...core, id: "user.later" });
+  w.marfa.mapping.version += 1;
+  w.marfa.mapping.kinds["task"] = {
+    enabled: true,
+    target_type: "user.later",
+    tier: "feed",
+  };
+  const task = w.tasks.add("Renew passport");
+  await w.once();
+  const row = w.marfa.rows.find(({ type }) => type === "user.later");
+  if (row === undefined) throw new Error("no row");
+  w.marfa.trash(row.id, null);
+  await w.once();
+  expect(task.deleted).toBe(false);
+  w.marfa.purgeById(row.id);
+  await w.once();
+  expect(task.deleted).toBe(false);
+});
+
 test("a task assigned from a document is never deleted, and says why", async () => {
   const task = w.tasks.add("Given", { assigned: "DOCUMENT" });
   const list = w.tasks.addList("Holds one");
@@ -154,6 +320,100 @@ test("25 tasks binned at once wait for a confirmation", async () => {
   await w.settled({ google_tasks_confirm_deletes: value });
   expect(deleted()).toBe(25);
 });
+
+test("a confirmation doesn't cover a batch in which a subtask was since deleted for good", async () => {
+  const pairs = Array.from({ length: 13 }, (_, at) => {
+    const parent = w.tasks.add(`Task ${String(at)}`);
+    return {
+      parent,
+      child: w.tasks.add(`Under ${String(at)}`, { parent: parent.id }),
+    };
+  });
+  await w.once();
+  for (const { parent } of pairs) w.marfa.trash(w.row(parent).id);
+  await w.once();
+  const value = w.confirmation("google_tasks_confirm_deletes");
+  const [first] = pairs as [(typeof pairs)[number]];
+  w.marfa.purgeById(w.row(first.child).id);
+  await w.once({ google_tasks_confirm_deletes: value });
+  expect(w.confirmation("google_tasks_confirm_deletes")).not.toBe(value);
+  expect(pairs.some(({ parent }) => parent.deleted)).toBe(false);
+});
+
+test("many deleted tasks are looked under together", async () => {
+  const asked = async (count: number): Promise<number> => {
+    const parents = Array.from({ length: count }, (_, at) => {
+      const parent = w.tasks.add(`Task ${String(count)} ${String(at)}`);
+      w.tasks.add(`Under ${String(count)} ${String(at)}`, {
+        parent: parent.id,
+      });
+      return parent;
+    });
+    await w.once();
+    for (const parent of parents) w.marfa.trash(w.row(parent).id);
+    const before = w.marfa.requests.length;
+    await w.once();
+    return w.marfa.requests.length - before;
+  };
+  const few = await asked(13);
+  expect((await asked(40)) - few).toBeLessThan(13);
+});
+
+// 400 are more than the state keeps as whole rows.
+test.each([25, 400])(
+  "%i tasks purged with a subtask each are deleted once confirmed, less the subtask that expired since",
+  async (count) => {
+    const pairs = Array.from({ length: count }, (_, at) => {
+      const parent = w.tasks.add(`Task ${String(at)}`);
+      const child = w.tasks.add(`Under ${String(at)}`, { parent: parent.id });
+      return { parent, child };
+    });
+    await w.once();
+    const [first] = pairs as [(typeof pairs)[number]];
+    for (const { parent, child } of pairs) {
+      w.marfa.trash(w.row(parent).id);
+      if (child !== first.child) w.marfa.purgeById(w.row(child).id);
+      w.marfa.purgeById(w.row(parent).id);
+    }
+    await w.once();
+    const held = w.confirmation("google_tasks_confirm_deletes");
+    expect(held).toMatch(new RegExp(`^${String(count * 2)}:`));
+    await w.once();
+    expect(w.confirmation("google_tasks_confirm_deletes")).toBe(held);
+    w.marfa.restore(w.row(first.child).id);
+    w.later();
+    w.marfa.trash(w.row(first.child).id, null);
+    w.marfa.purgeById(w.row(first.child).id);
+    await w.once();
+    const value = w.confirmation("google_tasks_confirm_deletes");
+    expect(value).toMatch(new RegExp(`^${String(count * 2 - 1)}:`));
+    await w.settled({ google_tasks_confirm_deletes: value });
+    expect(
+      pairs
+        .flatMap(({ parent, child }) => [parent, child])
+        .filter((one) => !one.deleted),
+    ).toEqual([first.child]);
+    expect(first.child.parent).toBeUndefined();
+  },
+);
+
+test.each([15, 30])(
+  "%i tasks that expire together stay in Google, and nothing waits for a confirmation",
+  async (count) => {
+    const tasks = Array.from({ length: count }, (_, at) =>
+      w.tasks.add(`Task ${String(at)}`),
+    );
+    await w.once();
+    const rows = tasks.map((one) => w.row(one).id);
+    for (const id of rows) w.marfa.trash(id, null);
+    await w.once();
+    for (const id of rows) w.marfa.purgeById(id);
+    await w.once();
+    expect(tasks.filter((one) => one.deleted)).toEqual([]);
+    expect(w.tasks.calls.filter((one) => !one.startsWith("GET"))).toEqual([]);
+    expect(w.harness.problems()).toEqual({});
+  },
+);
 
 describe("a list in the bin", () => {
   let work: StubList;

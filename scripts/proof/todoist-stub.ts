@@ -11,6 +11,8 @@ export interface StubTask {
   labels: string[];
   priority: number;
   due: Record<string, unknown> | null;
+  deadline: Record<string, unknown> | null;
+  duration: Record<string, unknown> | null;
   child_order: number;
   checked: boolean;
   completed_at: string | null;
@@ -144,6 +146,8 @@ export class TodoistStub {
       labels: [],
       priority: 1,
       due: null,
+      deadline: null,
+      duration: null,
       child_order: 1,
       checked: false,
       completed_at: null,
@@ -583,6 +587,12 @@ export class TodoistStub {
               ? section
               : null;
         }
+        const parent = args["parent_id"];
+        if (typeof parent === "string") {
+          if (this.tasks.get(parent)?.is_deleted !== false)
+            return { status: notFound };
+          fields.parent_id = parent;
+        }
         this.tasks.set(
           made,
           this.task(made, {
@@ -618,6 +628,16 @@ export class TodoistStub {
           return { status: "ok" };
         }
         if (!task.checked) this.complete(task.id);
+        return { status: "ok" };
+      }
+      case "item_complete": {
+        const task = id === undefined ? undefined : this.tasks.get(id);
+        if (task === undefined || task.is_deleted) return { status: notFound };
+        const at = args["completed_at"];
+        this.edit(task.id, {
+          checked: true,
+          completed_at: typeof at === "string" ? at : this.now,
+        });
         return { status: "ok" };
       }
       case "item_uncomplete": {
@@ -727,6 +747,12 @@ export class TodoistStub {
     // were sent in (seen live in October 2026).
     if (Array.isArray(args["labels"])) {
       out.labels = [...(args["labels"] as string[])].sort();
+    }
+    if (typeof args["child_order"] === "number") {
+      out.child_order = args["child_order"];
+    }
+    for (const key of ["deadline", "duration"] as const) {
+      if (key in args) out[key] = args[key] as Record<string, unknown> | null;
     }
     if ("due" in args) {
       const due = args["due"];

@@ -1,6 +1,7 @@
 import {
   Declined,
   overHold,
+  trashedByMarfa,
   Unreachable,
   type Change,
   type ConfirmedDelete,
@@ -166,9 +167,14 @@ export async function deleteList(
   return undefined;
 }
 
-/** The tasks under these, at any depth, that the bin or a purge took with them. */
+/**
+ * The tasks under these, at any depth, that went to the bin with one of
+ * `hosts`, by the ID of its row, or are named in `purged`.
+ */
 async function takenWith(
   ids: readonly string[],
+  hosts: ReadonlySet<string>,
+  purged: ReadonlySet<string>,
   context: PreflightContext<Settings>,
   session: Session,
 ): Promise<string[]> {
@@ -178,16 +184,22 @@ async function takenWith(
   const { back, deleting } = session.seen;
   const links = [...below].filter((id) => !deleting.has(id) && !back.has(id));
   if (links.length === 0) return [];
-  const { items, tombstones } = await context.inspect(taskType, { links });
-  const gone = new Set([
-    ...items.flatMap((item) =>
-      item.state === "trashed" ? (textOf(item, "task_id") ?? []) : [],
-    ),
-    ...tombstones.map((one) => one.key),
-  ]);
-  const taken = links.filter((id) => gone.has(id));
+  const { items } = await context.inspect(taskType, { links });
+  const goes = new Map(links.map((id) => [id, purged.has(id)]));
+  for (const item of items) {
+    const link = textOf(item, "task_id");
+    if (link !== undefined)
+      goes.set(
+        link,
+        hosts.has(item.trashed_with ?? "") && !trashedByMarfa(item),
+      );
+  }
+  const taken = links.filter((id) => goes.get(id) === true);
   for (const id of taken) deleting.add(id);
-  return [...taken, ...(await takenWith(taken, context, session))];
+  return [
+    ...taken,
+    ...(await takenWith(taken, hosts, purged, context, session)),
+  ];
 }
 
 export async function holdDeletes(
@@ -204,9 +216,11 @@ export async function holdDeletes(
   };
   const asking: ConfirmedDelete[] = [];
   const trashed = new Map<string, boolean>();
-  const purged = new Map<string, Change>();
+  const hosts = new Set<string>();
+  const purged = new Set<string>();
+  const deletedForGood = new Map<string, Change>();
   for (const change of changes) {
-    const { item, kind } = change;
+    const { item, kind, purgedWith = [] } = change;
     if (context.outbound.get(item.id) !== undefined) continue;
     if (item.type === listType) {
       const link = textOf(item, "list_id");
@@ -235,16 +249,20 @@ export async function holdDeletes(
       continue;
     }
     const link = textOf(item, "task_id");
-    if (link === undefined || seen.deleting.has(link)) continue;
+    // The purge of a row that went to the bin with another deletes nothing.
+    if (link === undefined || item.trashed_by_cascade === true) continue;
+    hosts.add(item.id);
+    for (const one of purgedWith) purged.add(one);
+    if (seen.deleting.has(link)) continue;
     seen.deleting.add(link);
     trashed.set(link, kind === "trashed");
-    if (kind === "purged") purged.set(link, change);
+    if (kind === "purged") deletedForGood.set(link, change);
   }
   if (asking.length > 0)
     context.confirmDeletes({ vendor: "Google Tasks", deletes: asking });
   if (trashed.size === 0) return;
   await session.everything();
-  for (const [link, change] of purged) {
+  for (const [link, change] of deletedForGood) {
     const held = seen.tasks.get(link);
     if (held?.task.deleted !== false || !isBack(change, held, context, session))
       continue;
@@ -253,9 +271,14 @@ export async function holdDeletes(
     trashed.delete(link);
   }
   const byList = new Map<string, Deleting[]>();
-  for (const [link, inBin] of [...trashed])
-    for (const id of await takenWith([link], context, session))
-      trashed.set(id, inBin);
+  const parents = [...trashed];
+  for (const inBin of [true, false]) {
+    const links = parents.flatMap(([link, one]) =>
+      one === inBin ? [link] : [],
+    );
+    for (const id of await takenWith(links, hosts, purged, context, session))
+      trashed.set(id, inBin && !purged.has(id));
+  }
   for (const [id, inBin] of trashed) {
     const held = seen.tasks.get(id);
     if (

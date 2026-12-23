@@ -26,6 +26,7 @@ export interface Row {
   trashed_at?: string;
   trashed_with?: string;
   trashed_by_cascade?: true;
+  trashed_by_server?: boolean;
   read_only_reason?: string | null;
 }
 
@@ -564,6 +565,9 @@ export class ScriptedServer {
   stateWriterField = true;
   // A server before 0.0.145 answers an item without `read_only_reason`.
   readOnlyReasonField = true;
+  // A server before 0.0.166 names no `trashed_by_server` on an item in the
+  // bin, and what it logged stays without it.
+  trashedByServerField = true;
   // The registration is gone: every door under it answers 404 until the
   // connector registers again.
   lost = false;
@@ -1017,6 +1021,8 @@ export class ScriptedServer {
     by: StateWriter | null = personWriter,
   ): Row {
     const row = this.byId(id);
+    if (state === "trashed" && row.state !== state)
+      row.trashed_by_server = by === null;
     if (row.state !== state) this.moved(row.id, by);
     const binned = row.state === "trashed";
     row.state = state;
@@ -1047,18 +1053,18 @@ export class ScriptedServer {
     this.moved(id, writer);
   }
 
-  /** A person bins a row. The server writes no version and announces the row as
-   *  before the trash with only its state changed, while the row it then holds
-   *  has the trash's time, so the trash frame and the purge's differ in
-   *  `updated_at`. `by` names a sign-in other than a person's. */
+  /** A person bins a row, which writes no version. `by` names a sign-in other
+   *  than a person's, or null for the server's own job. */
   trash(id: string, by: StateWriter | null = personWriter): Row {
     const row = this.byId(id);
-    const before = { ...row, state: "trashed" as const };
-    if (row.state !== "trashed") this.moved(id, by);
+    if (row.state !== "trashed") {
+      this.moved(id, by);
+      row.trashed_by_server = by === null;
+    }
     row.state = "trashed";
     row.updated_at = this.now();
     row.trashed_at = row.updated_at;
-    this.announce("item.trashed", before);
+    this.announce("item.trashed", row);
     this.cascadeFrom(id, id, by);
     return row;
   }
@@ -1097,20 +1103,16 @@ export class ScriptedServer {
     by: StateWriter | null = personWriter,
   ): Row {
     const row = this.byId(id);
-    if (row.state !== "trashed") this.moved(id, by);
-    // Announced as it was before the trash, as `trash` is.
-    const before = {
-      ...row,
-      state: "trashed" as const,
-      trashed_with: root,
-      trashed_by_cascade: true as const,
-    };
+    if (row.state !== "trashed") {
+      this.moved(id, by);
+      row.trashed_by_server = by === null;
+    }
     row.state = "trashed";
     row.trashed_with = root;
     row.trashed_by_cascade = true;
     row.updated_at = this.now();
     row.trashed_at = row.updated_at;
-    this.announce("item.trashed", before);
+    this.announce("item.trashed", row);
     return row;
   }
 
@@ -1141,6 +1143,7 @@ export class ScriptedServer {
     Reflect.deleteProperty(row, "trashed_at");
     Reflect.deleteProperty(row, "trashed_with");
     Reflect.deleteProperty(row, "trashed_by_cascade");
+    Reflect.deleteProperty(row, "trashed_by_server");
   }
 
   purge(sourceId: string): void {
@@ -1434,9 +1437,16 @@ export class ScriptedServer {
     this.log.push({
       id: this.log.length + 1,
       event,
-      item: { ...row },
+      item: this.marked(row),
       metadata: this.metadata(row),
     });
+  }
+
+  private marked(row: Row): Row {
+    const { trashed_by_server: mark, ...rest } = row;
+    return this.trashedByServerField && mark !== undefined
+      ? { ...rest, trashed_by_server: mark }
+      : rest;
   }
 
   private announceEdge(
@@ -1693,7 +1703,7 @@ export class ScriptedServer {
   }
 
   private wire(row: Row): Record<string, unknown> {
-    const { read_only_reason: mark, ...rest } = row;
+    const { read_only_reason: mark, ...rest } = this.marked(row);
     return {
       ...rest,
       ...(this.readOnlyReasonField && { read_only_reason: mark ?? null }),
