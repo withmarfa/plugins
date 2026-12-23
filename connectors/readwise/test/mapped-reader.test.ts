@@ -168,8 +168,13 @@ describe("with Reader on and sources on another type", () => {
     other.properties["canonical_key"] = "primary:source:77";
     const made = await mapped();
     made.marfa.rows.push(other);
-    await expect(made.once()).rejects.toThrow("holds its natural key");
-    expect(problems(made)).toContain("held-key:primary:source:2");
+    await made.once();
+    expect(problems(made)).toEqual(
+      expect.arrayContaining([
+        "held-key:primary:source:2",
+        "readwise:progress-held",
+      ]),
+    );
     expect(only(made, "primary:source:77").id).toBe(other.id);
     expect(linked(made, "primary:source:2")).toEqual([]);
   });

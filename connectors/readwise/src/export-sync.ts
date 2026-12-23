@@ -194,11 +194,14 @@ async function archiveGone(
       saved.gone?.[kind] ?? [],
       refusedIn(scope),
     );
-    if (archive.length > 0)
+    if (archive.length > 0) {
+      // A highlight sent again keeps the row of its old ID, so one whose write was refused stops here.
+      await checkpoint(scope, saved);
       await scope.archive(
         kinds[kind],
         archive.map((id) => identity(saved.account, kind, id)),
       );
+    }
     saved.gone = { ...saved.gone, [kind]: waiting };
   }
 }

@@ -527,15 +527,16 @@ describe("a run that stops or fails", () => {
       vendor.deleteSent(true);
       vendor.sendAgain(retitled);
       run.nextDay();
-      let failed = 0;
+      let stopped = 0;
       for (let allowed = 0; allowed < 12; allowed++) {
         let left = allowed;
         marfa.refuseWhere(routeOf(run), () => left-- <= 0, 400, "refused");
-        await run.once().catch(() => failed++);
+        await run.once().catch(() => stopped++);
+        if (problems(run).includes("readwise:progress-held")) stopped++;
         marfa.stopRefusing();
         expect(seen(run)).toEqual(before);
       }
-      expect(failed).toBeGreaterThan(0);
+      expect(stopped).toBeGreaterThan(0);
       run.nextDay();
       await run.walk();
       expect(seen(run)).toEqual(before);
