@@ -3720,23 +3720,19 @@ export async function runOnce<E extends SettingsDeclaration>(
     for (const [targetRow, connected] of found) {
       const key = keyOf.get(targetRow);
       if (key === undefined) continue;
-      answer.get(key)?.rows.push(
-        ...connected
-          .filter((row) => {
-            if (!told.has(row.id) || row.type !== type) return false;
-            const named =
-              rows.connecting.get(row.id)?.connections[connection] ??
-              answeredConnections.get(row.id)?.[connection];
-            return (
-              named === undefined ||
-              named.some((one) => one.type === targets.type && one.id === key)
-            );
-          })
-          .map((row) => {
-            rows.adopt(row);
-            return structuredClone(row);
-          }),
-      );
+      for (const row of connected) {
+        if (!told.has(row.id) || row.type !== type) continue;
+        const named =
+          rows.connecting.get(row.id)?.connections[connection] ??
+          answeredConnections.get(row.id)?.[connection];
+        if (
+          named !== undefined &&
+          !named.some((one) => one.type === targets.type && one.id === key)
+        )
+          continue;
+        rows.adopt(row);
+        answer.get(key)?.rows.push(structuredClone(row));
+      }
     }
     return answer;
   };

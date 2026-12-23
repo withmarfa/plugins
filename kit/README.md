@@ -267,7 +267,7 @@ A row that Marfa refuses for its values (`invalid_properties`) or its size (`req
   - The connector archives or purges it. Where a kind holds its archives, the row waits, without a retry, until its archive is released.
   - A person puts it in the bin or purges it in Marfa. After a purge, it still lands if the vendor changed it later.
   - Its kind is turned off.
-  - A row it hangs from goes: a file with the row it's attached to, or a part whose connection archives `with-hosts` when its last host is archived or purged. When a person bins or purges the host, a part connected by `child-of` goes too.
+  - A row it hangs from goes: a file with the row it's attached to, or a part whose connection archives `with-hosts` with its last host. When the host is in the bin or purged, a part connected by `child-of` goes too.
 - **What doesn't.** An archive in Marfa doesn't let the row go, because it tells the vendor nothing of the refused value.
 - **An edit made in Marfa.** When the connector carries a change to the vendor, the kit writes the carried values into the waiting entry, so the retry never undoes them. The other fields go on waiting. The kit saves this before the agreement, so it holds even when the run then fails.
 - **Deletions.** Marfa doesn't hold a row that never landed. `held`, `linked` and `linkedEach` therefore answer `rows`, what Marfa holds, and `waiting`, the refused rows. A connector that finds what its vendor deleted by comparing its rows with a whole listing must compare both, and `archive` what the listing lacks. Each waiting row has its `key`, as `archive` takes it, its `type`, and the entry's own fields. `waiting(type)` gives the same rows without a request, for a connector that reads by delta.

@@ -397,7 +397,7 @@ export async function proveInboundRetry(
     },
   );
   await check(
-    "kit inbound retries: a real partial 500+1 agreement ACK cannot commit speculative retry intent",
+    "kit inbound retries: a real partial 500+1 agreement ACK moves no progress, and the refused row waits all the same",
     async () => {
       const fixture = new Fixture(url, admin);
       try {
@@ -450,7 +450,7 @@ export async function proveInboundRetry(
         assert.ok(batches >= 2);
         const partial = await fixture.snapshot();
         assert.equal(partial.agreements.length, 500);
-        assert.equal(partial.state.waitingRows, undefined);
+        assert.equal(partial.state.waitingRows?.length, 1);
         assert.equal(partial.state.state?.page, undefined);
         fixture.proxy.before = () => undefined;
         const recovery = await fixture.run();
@@ -459,7 +459,7 @@ export async function proveInboundRetry(
         assert.equal(recovered.agreements.length, 501);
         assert.equal(recovered.state.waitingRows?.length, 1);
         assert.equal(recovered.state.state?.page, 1);
-        return "every first500 exact ID/record/waiting durable, secondbatch1 refused, marker/position stay old; restart ACKs complete pair";
+        return "every first500 exact ID/record/waiting durable, secondbatch1 refused, position stays old with the refused row kept; restart ACKs complete pair";
       } finally {
         await fixture.stop();
       }
