@@ -192,6 +192,8 @@ export type CheckpointResult =
         | "connection-unresolved"
         | "scope-overlap"
         | "state-oversized";
+      /** Marfa's refusal, where it refused every row of an upsert with `page` alike. */
+      refusal?: string;
     };
 
 export interface CheckpointState {
@@ -237,11 +239,21 @@ export type PendingInbound = {
     }
 );
 
+export interface ScopedUpsertOptions {
+  /** The entries are one page of the scope's read: Marfa refusing every row alike stops the scope's checkpoints and does not throw. */
+  readonly page?: boolean;
+}
+
 export type ScopedRunContext<E extends SettingsDeclaration> = Omit<
   RunContext<E>,
-  "state" | "forScope"
+  "state" | "forScope" | "upsert"
 > & {
   readonly state: CheckpointState;
+  readonly upsert: (
+    type: string,
+    entries: readonly Entry[],
+    options?: ScopedUpsertOptions,
+  ) => Promise<void>;
   readonly refusals: {
     pending(): readonly { record: PendingInbound; due: boolean }[];
   };

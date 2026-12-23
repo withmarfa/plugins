@@ -27,26 +27,38 @@ it("goes on where a first run of many books was cut off, and reads none of them 
     { length: 250 },
     () => run.books.book({ list_ids: [list.id] }).id,
   );
-  /** How many of the first 200 and of the rest have been read alone since last asked. */
-  const readAlone = () => {
-    const paths = new Set(run.marfa.requests.splice(0).map(({ path }) => path));
-    const read = ids.map((id) => paths.has(`/items/${run.row(id).id}`));
-    return [read.slice(0, 200), read.slice(200)].map(
-      (part) => part.filter(Boolean).length,
-    );
+  /** For each read of the books' connections since last asked, how many of the first 200 and of the rest it names. */
+  const connectionReads = () => {
+    const first = new Set(ids.slice(0, 200).map((id) => run.row(id).id));
+    const rest = new Set(ids.slice(200).map((id) => run.row(id).id));
+    return run.marfa.requests
+      .splice(0)
+      .filter(({ path }) => path === "/items/lookup")
+      .map(({ body }) => body as { ids?: string[]; include?: string[] })
+      .map(({ ids: named = [], include }) =>
+        [first, rest].map((part) =>
+          include === undefined ? 0 : named.filter((id) => part.has(id)).length,
+        ),
+      )
+      .filter((counts) => counts.some(Boolean));
   };
   await run.killed("Marfa", () => run.marfa.edges.length > 220);
-  const [first, rest = 0] = readAlone();
-  expect(first).toBe(200);
-  expect(rest).toBeGreaterThan(0);
+  expect(connectionReads()).toEqual([
+    [200, 0],
+    [0, 50],
+  ]);
   run.restart();
   await run.once();
-  expect(readAlone()).toEqual([0, 50]);
+  // The first is the read of what changed in Marfa since the run that was cut off.
+  expect(connectionReads()).toEqual([
+    [200, 0],
+    [0, 50],
+  ]);
   expect(
     ids.filter(
       (id) => run.joined(run.row(id).id, "in-collection").length !== 1,
     ),
   ).toEqual([]);
   await run.once();
-  expect(readAlone()).toEqual([0, 0]);
+  expect(connectionReads().filter(([first]) => first !== 0)).toEqual([]);
 });

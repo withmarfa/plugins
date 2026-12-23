@@ -222,6 +222,43 @@ it.each([true, false])(
   },
 );
 
+it("sends the edits of a look in which Marfa refuses both rows Readwise changed", async () => {
+  const extra = { readwise_reader: false };
+  const book = (id: number, highlights: number[]) => ({
+    user_book_id: id,
+    source: "kindle",
+    title: `Book ${String(id)}`,
+    highlights: highlights.map((one) => ({
+      id: one,
+      text: `Passage ${String(one)}`,
+    })),
+  });
+  const changed = book(2, [21, 22]);
+  vendor.sources.push(changed, book(3, [31]));
+  await adopted(extra);
+  await looked(() => {
+    for (const highlight of changed.highlights)
+      highlight.text = `Changed ${String(highlight.id)}`;
+    for (const id of [21, 22, 31]) {
+      const row = server.row(`primary:highlight:${String(id)}`);
+      server.edit(row.id, { note: `Mine ${String(id)}` });
+      if (id < 30)
+        server.refuseNext(`PATCH /items/${row.id}`, 400, "validation_error");
+    }
+  }, extra);
+  expect(vendor.writes.map(({ path, body }) => [path, body]).sort()).toEqual(
+    [21, 22, 31].map((id) => [
+      `/v2/highlights/${String(id)}/`,
+      { note: `Mine ${String(id)}` },
+    ]),
+  );
+  expect(Object.keys(server.problems.get("readwise") ?? {})).toEqual(
+    expect.arrayContaining(
+      [21, 22].map((id) => `refused:primary:highlight:${String(id)}`),
+    ),
+  );
+});
+
 it("leaves a change to a mapped highlight to the next scheduled run, with Reader off again", async () => {
   const built = connector();
   server.install(built);

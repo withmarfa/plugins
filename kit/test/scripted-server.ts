@@ -2564,7 +2564,7 @@ export class ScriptedServer {
     }
     if (method === "POST" && url.pathname === "/edges") {
       const source = this.rows.find((row) => row.id === input["from_id"]);
-      if (source === undefined) {
+      if (source === undefined || source.state === "trashed") {
         refuse(404, "item_not_found");
         return;
       }
