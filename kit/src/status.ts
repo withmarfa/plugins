@@ -119,7 +119,8 @@ export function settleInbound(input: {
   readonly adopted?: boolean;
   // The merge kept the row's finer literal over the vendor's word.
   readonly finer?: boolean;
-  // The word is the one the trash gave, which `paired` doesn't hold.
+  // The word is the one the trash gave, so `paired` keeps the word from before
+  // it, which the restore's answer is compared with.
   readonly fromTrash?: boolean;
 }): StatusSettlement {
   const field = input.map.statusField();
@@ -202,7 +203,13 @@ export function settleInbound(input: {
         ? landing
         : physical;
   const choice = literal === baseline ? undefined : literal;
-  const next = pairedOf(vendorWord, literal, physicalType, baseline, choice);
+  const next = pairedOf(
+    input.fromTrash === true && !take ? previous?.vendor : vendorWord,
+    literal,
+    physicalType,
+    baseline,
+    choice,
+  );
   if (
     !take &&
     repeat &&

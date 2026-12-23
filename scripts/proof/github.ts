@@ -393,7 +393,7 @@ export async function proveGitHub(
     );
 
     await check(
-      "github: a trash in Marfa closes the issue as not planned, a comment on GitHub brings it back as GitHub has it, a trash of it closed changes nothing on GitHub, and a restore reopens what a trash closed, but not an issue canceled in Marfa just before the trash",
+      "github: a trash in Marfa closes the issue as not planned, a comment on GitHub brings it back as GitHub has it, a trash of it closed changes nothing on GitHub, and a restore reopens what a trash closed, but not an issue canceled in Marfa or completed on GitHub just before the trash",
       async () => {
         await trash(marfa, (await row(child.node)).id);
         await runOnce();
@@ -424,7 +424,21 @@ export async function proveGitHub(
         const canceled = `${child.state} ${String(child.state_reason)}, the row ${String((await row(child.node)).properties["status"])}`;
         await edit(marfa, await row(child.node), { status: "open" });
         await runOnce();
+        Object.assign(child, {
+          state: "closed",
+          state_reason: "completed",
+          closed_at: github.now(),
+          updated_at: github.now(),
+        });
+        await trash(marfa, back.id);
+        await runOnce();
+        await restore(marfa, back.id);
+        await runOnce();
+        const completed = `${child.state} ${String(child.state_reason)}, the row ${String((await row(child.node)).properties["status"])}`;
+        await edit(marfa, await row(child.node), { status: "open" });
+        await runOnce();
         if (
+          completed !== "closed completed, the row completed" ||
           canceled !== "closed not_planned, the row canceled" ||
           closed !== "closed not_planned" ||
           binned !== "trashed" ||
@@ -435,10 +449,10 @@ export async function proveGitHub(
           after.properties["status"] !== "open"
         ) {
           throw new Error(
-            `closed ${closed}, then ${binned}, back ${back.state} ${String(back.properties["status"])}, ${untouched ? "untouched" : "written"} by the second trash, reopened ${reopened}, row ${String(after.properties["status"])}, then canceled in Marfa ${canceled}`,
+            `closed ${closed}, then ${binned}, back ${back.state} ${String(back.properties["status"])}, ${untouched ? "untouched" : "written"} by the second trash, reopened ${reopened}, row ${String(after.properties["status"])}, then canceled in Marfa ${canceled}, then completed on GitHub ${completed}`,
           );
         }
-        return "closed as not planned; back, canceled, on GitHub's comment; a trash of it closed wrote nothing; reopened on the restore after it was reopened and trashed, the row open; closed still after it was canceled, trashed and restored";
+        return "closed as not planned; back, canceled, on GitHub's comment; a trash of it closed wrote nothing; reopened on the restore after it was reopened and trashed, the row open; closed still after it was canceled, trashed and restored, and after it was completed on GitHub, trashed and restored, the row completed";
       },
     );
 
