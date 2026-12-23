@@ -139,6 +139,13 @@ it("reads a task changed in Marfa before it sends the change, while a create sta
   for (const id of ["newer", "quiet", "tagged", "closed"])
     todoist.put(todoist.task(id));
   await running(async (look, harness) => {
+    const closed = row("closed").id;
+    marfa.refuseNext(`PATCH /items/${closed}`, 400, "invalid_properties");
+    todoist.edit("closed", { description: "Todoist" });
+    marfa.edit(row("quiet").id, { description: "Marfa" });
+    await look();
+    expect(harness.kept()["waitingRows"]).toHaveLength(1);
+
     const made = marfa.insert(
       undefined,
       { title: "Made", status: "not_started" },
@@ -167,6 +174,7 @@ it("reads a task changed in Marfa before it sends the change, while a create sta
     expect(todoist.tasks.get("newer")?.content).toBe("Todoist, later");
     expect(row("newer").properties["title"]).toBe("Todoist, later");
     expect(todoist.tasks.get("quiet")?.content).toBe("Marfa");
+    expect(row("closed").properties["description"]).toBe("Todoist");
     expect(todoist.tasks.get("closed")?.content).toBe("Task closed");
     expect(todoist.tasks.get("tagged")?.labels.toSorted()).toEqual([
       "marfa",

@@ -628,8 +628,9 @@ export class Rows {
   private readonly buried = new Map<string, Tombstone>();
   private readonly asked = new Set<string>();
   readonly marked = new Set<string>();
-  // Rows whose copy Marfa may take later: nothing of them is carried this run.
-  readonly awaitingCopy = new Set<string>();
+  // Rows a later change of the vendor's is not written to: nothing of them is
+  // carried this run, since an older edit would replace that change there.
+  readonly behind = new Set<string>();
   private readonly lostSaid = new Map<string, string>();
   private readonly replacing = new Map<string, RowTally>();
   // What a create put on a row that an earlier run made and never agreed on.
@@ -1371,6 +1372,7 @@ export class Rows {
             continue;
           }
         }
+        if (merged.lost.length > 0) this.behind.add(row.id);
         await this.absorb(error, entry.source_id, false, entry, true);
         return;
       }
@@ -2578,7 +2580,7 @@ export class Rows {
     losing: readonly string[],
     keeping: CopyKept,
   ): void {
-    this.awaitingCopy.add(row.id);
+    this.behind.add(row.id);
     this.counts.skipped += 1;
     this.counts.conflicts += 1;
     this.hooks.omitted?.();

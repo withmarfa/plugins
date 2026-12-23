@@ -669,6 +669,64 @@ describe("a waiting change to a row that syncs both ways", () => {
     },
   );
 
+  // The first edit, then the vendor's change that Marfa refuses, then the next.
+  const editedAround = async (
+    held: Vendor,
+    next: Record<string, unknown>,
+    together: boolean,
+  ): Promise<string> => {
+    harness.server.types.set(linkedType.id, { ...linkedType });
+    held.entries = [linked("First")];
+    expect(await harness.twoWay(held)).toBe(0);
+    const { id } = harness.server.row("bad");
+    const first = harness.server.edit(id, { title: "Draft" }).updated_at;
+    const changed_at = new Date(Date.parse(first) + 5_000).toISOString();
+    refuseTitle("Too long");
+    held.entries = [{ ...linked("Too long"), changed_at }];
+    if (!together) {
+      expect(await harness.twoWay(held)).toBe(0);
+      held.entries = [];
+    }
+    harness.server.advance(10_000);
+    harness.server.edit(id, next);
+    expect(await harness.twoWay(held)).toBe(0);
+    held.entries = [];
+    harness.server.beforeAnswer = undefined;
+    for (let at = 0; at < 2; at += 1)
+      expect(await harness.twoWay(held)).toBe(0);
+    expect(waiting()).toBeUndefined();
+    return id;
+  };
+  const sent = (held: Vendor) =>
+    held.changes.map(({ item, changed }) =>
+      Object.fromEntries(
+        [...changed].map((field) => [field, item.properties[field]]),
+      ),
+    );
+
+  it.each([false, true])(
+    "gives way to the owner's edit made after it, together=%s",
+    async (together) => {
+      const held = vendor();
+      const id = await editedAround(held, { title: "Newest" }, together);
+      expect(sent(held)).toEqual([{ title: "Newest" }]);
+      expect(harness.server.byId(id).properties["title"]).toBe("Newest");
+    },
+  );
+
+  it.each([false, true])(
+    "keeps the owner's edit made before it from the vendor, though another field was edited after, together=%s",
+    async (together) => {
+      const held = vendor();
+      const id = await editedAround(held, { note: "Mine" }, together);
+      expect(sent(held)).toEqual([{ note: "Mine" }]);
+      expect(harness.server.byId(id).properties).toMatchObject({
+        title: "Too long",
+        note: "Mine",
+      });
+    },
+  );
+
   it("never undoes an edit the vendor took, though the state is not saved after it", async () => {
     harness.server.types.set(linkedType.id, { ...linkedType });
     const held = vendor([linked("First")]);

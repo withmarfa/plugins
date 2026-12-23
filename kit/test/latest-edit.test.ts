@@ -106,3 +106,47 @@ it("counts a restore from its own time where the row was archived first", async 
   await harness.twoWay(held);
   expect(held.changes.map(({ kind }) => kind)).toEqual(["trashed", "restored"]);
 });
+
+it.each([
+  ["after", 5_000, {}, ["trashed"]],
+  [
+    "after, and another field was edited later",
+    5_000,
+    { note: "Mine" },
+    ["trashed", "updated"],
+  ],
+  ["before", -5_000, {}, ["trashed", "restored"]],
+])(
+  "counts a restore from its own time where the trash got no answer and the vendor changed %s it",
+  async (_, after, edit, kinds) => {
+    const held = vendor([one]);
+    held.journaled = true;
+    await harness.twoWay(held);
+    const { id } = harness.server.row("a:1");
+    harness.server.trash(id);
+    held.unreachable = new Set([id]);
+    held.twoWayRead = () => Promise.resolve();
+    await harness.twoWay(held);
+    expect(harness.kept()["outbound"]).toHaveLength(1);
+    held.journaled = undefined;
+    held.unreachable = undefined;
+    held.twoWayRead = undefined;
+    harness.server.advance(10_000);
+    const restored = harness.server.restore(id).updated_at;
+    if ("note" in edit) {
+      harness.server.advance(10_000);
+      harness.server.edit(id, edit);
+    }
+    held.entries = [
+      {
+        ...one,
+        properties: { ...one.properties, title: "By the vendor" },
+        changed_at: new Date(Date.parse(restored) + after).toISOString(),
+      },
+    ];
+    await harness.twoWay(held);
+    expect(held.changes.map(({ kind }) => kind)).toEqual(kinds);
+    expect(harness.server.byId(id).properties["title"]).toBe("By the vendor");
+    expect(harness.agreement(id)?.["state"]).toBe("active");
+  },
+);

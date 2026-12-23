@@ -3742,6 +3742,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     retrying = true;
     try {
       for (const [type, rows] of again) {
+        const { reached } = lane(type).rows;
+        const read = new Set(reached);
         const entries = await wholeAgain(type, rows);
         await upsertRows(type, entries, {
           again: new Map(
@@ -3757,6 +3759,8 @@ export async function runOnce<E extends SettingsDeclaration>(
             ),
         );
         if (archived.length > 0) await lane(type).rows.archive(archived);
+        // The vendor may have changed the row since it said what is retried.
+        for (const id of reached) if (!read.has(id)) reached.delete(id);
       }
     } finally {
       retrying = false;
@@ -8307,6 +8311,13 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       await finishOutbound(id);
     };
+    // The log says when the row came to its state; its own time moves with any
+    // later edit.
+    const movedAt = ({ id, state, updated_at }: Item): string => {
+      const frames = read?.rows.get(id)?.frames ?? [];
+      const last = frames.findLastIndex(({ item }) => item.state !== state);
+      return frames[last + 1]?.item.updated_at ?? updated_at;
+    };
     const replay = async (
       record: OutboundRecord,
       looked?: { readonly stands: boolean; readonly live: Item },
@@ -8382,7 +8393,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             const held = agreement ?? record.agreement;
             if (held !== undefined) {
               const next: Agreement = {
-                ...stateEdited(held, live),
+                ...stateEdited(held, { ...live, updated_at: movedAt(live) }),
                 state: "trashed",
                 doubted: true,
               };
@@ -8864,13 +8875,13 @@ export async function runOnce<E extends SettingsDeclaration>(
       await carriedNow(),
     );
     if (twoWay) {
-      const awaitingCopy = new Set<string>();
+      const behind = new Set<string>();
       for (const { rows } of lanes.values()) {
         for (const id of rows.marked) order.add(id);
-        for (const id of rows.awaitingCopy) awaitingCopy.add(id);
+        for (const id of rows.behind) behind.add(id);
       }
       for (const id of order) {
-        if (done.has(id) || awaitingCopy.has(id)) continue;
+        if (done.has(id) || behind.has(id)) continue;
         const agreement = store.get(id);
         const found = await find(id);
         if (

@@ -48,6 +48,34 @@ it.each<[string, readonly string[] | undefined, readonly string[]]>([
   },
 );
 
+it("an edit waits for a run that reads its row, though a change Marfa refused is written again", async () => {
+  const held = vendor([entry(1, "Agreed")]);
+  await harness.twoWay(held);
+  const { id } = harness.server.row("a:1");
+  const change = { title: "Agreed", vendor_id: "v1", note: "Too long" };
+  held.entries = [{ source_id: "a:1", properties: change }];
+  harness.server.refuseNext(`PATCH /items/${id}`, 400, "invalid_properties");
+  await harness.twoWay(held);
+  expect(harness.kept()["waitingRows"]).toHaveLength(1);
+
+  harness.server.edit(id, { title: "Mine" });
+  held.twoWayRead = ({ unread }) => {
+    unread(type);
+    return Promise.resolve();
+  };
+  await harness.twoWay(held);
+  expect(harness.kept()["waitingRows"]).toBeUndefined();
+  expect(harness.server.byId(id).properties).toMatchObject({
+    title: "Mine",
+    note: "Too long",
+  });
+  expect(held.changes).toEqual([]);
+
+  held.twoWayRead = undefined;
+  await harness.twoWay(held);
+  expect(held.changes.map(({ changed }) => [...changed])).toEqual([["title"]]);
+});
+
 it("a tag, a favorite and a connection wait for a run that reads their row, which is told of it", async () => {
   const held = vendor([1, 2, 3].map((id) => entry(id, "Agreed")));
   held.tagKind = { tags: true, favorite: true };
