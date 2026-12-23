@@ -576,7 +576,7 @@ export class SharedRows {
           this.context.signal?.throwIfAborted();
           this.context.log.condition(
             `readwise:reader-refresh:${row.id}`,
-            untilNextRun(`What Reader changed in ${row.id}`, error),
+            untilNextRun(error),
           );
           if (error instanceof PreservationQueueFull) return false;
           complete = false;

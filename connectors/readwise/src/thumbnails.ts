@@ -2,6 +2,7 @@ import type {
   Entry,
   Item,
   RunContext,
+  ScopedUpsertOptions,
   SettingsDeclaration,
 } from "@withmarfa/connector";
 import {
@@ -121,7 +122,11 @@ export function carrying<
       name: string,
       options?: never,
     ) => {
-      upsert(type: string, entries: readonly Entry[]): Promise<void>;
+      upsert(
+        type: string,
+        entries: readonly Entry[],
+        options?: ScopedUpsertOptions,
+      ): Promise<void>;
       archive(type: string, keys: readonly string[]): Promise<void>;
     };
   },
@@ -130,13 +135,17 @@ export function carrying<
     const scope = context.forScope(name, options);
     return {
       ...scope,
-      upsert: async (type: string, entries: readonly Entry[]) => {
+      upsert: async (
+        type: string,
+        entries: readonly Entry[],
+        options?: ScopedUpsertOptions,
+      ) => {
         if (type !== of) {
-          await scope.upsert(type, entries);
+          await scope.upsert(type, entries, options);
           return;
         }
         const sent = entries.map((entry) => withThumbnail(entry, rows));
-        await scope.upsert(type, sent);
+        await scope.upsert(type, sent, options);
         wrote(rows, sent);
       },
       archive: async (type: string, keys: readonly string[]) => {

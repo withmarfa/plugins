@@ -49,7 +49,7 @@ describe("a page of the export", () => {
     expect(run.progress()?.["pendingSources"]).toEqual([101]);
     const summary = () => marfa.runs.at(-1)?.summary;
     expect(summary()).toContain(
-      "Not all of Readwise source 101 could be brought in, so the rest waits for the next scheduled run: Readwise identity conflict",
+      "Waits for the next scheduled run: Readwise identity conflict",
     );
     expect(summary()).toContain(
       "1 Readwise source waits for the next scheduled run, which reads it again: 101",
@@ -62,6 +62,26 @@ describe("a page of the export", () => {
     );
     expect(run.progress()?.["pendingSources"]).toEqual([]);
     expect(summary()).not.toContain("waits for the next scheduled run");
+  });
+
+  it("says one cause that sets 40 sources aside once", async () => {
+    const run = await library({ sources: 40, each: 1 });
+    const { marfa } = run;
+    for (let id = 100; id < 140; id++) {
+      const key = `primary:source:${String(id)}`;
+      marfa.insert(
+        `other-${String(id)}`,
+        { title: "By its link", canonical_key: key },
+        "readwise.source",
+      );
+      marfa.insert(key, { title: "By its key" }, "readwise.source");
+    }
+    await run.once();
+    const summary = marfa.runs.at(-1)?.summary ?? "";
+    expect(summary.match(/Readwise identity conflict/g)).toHaveLength(1);
+    expect(summary).toContain("(40 conditions)");
+    expect(summary).toContain("40 Readwise sources wait");
+    expect(summary).not.toContain("more conditions are in");
   });
 
   it("no longer waits for a source Readwise stopped returning", async () => {
@@ -120,7 +140,9 @@ describe("a page of the export", () => {
         expect(run.progress()).toMatchObject({ pendingSources: [101, 102] });
         expect(run.progress()?.["completed"]).toBeDefined();
         const problems = marfa.problems.get("readwise");
-        expect(problems?.["readwise:coexistence:101"]).toContain("source 101");
+        expect(problems?.["readwise:coexistence:101"]).toContain(
+          "The Reader ID of the source is",
+        );
         expect(problems?.["readwise:coexistence:102"]).toContain(
           "highlight 1006",
         );
@@ -173,6 +195,26 @@ describe("a page of the export", () => {
     expect(run.row(5_000).properties["text"]).toBe("New");
     await run.once();
     expect(marfa.row("primary:source:101").properties["title"]).toBe("Refused");
+  });
+
+  it("lands the highlights of a first sync whose sources Marfa refuses alike, and fails with its reason", async () => {
+    const run = await library({ sources: 4, each: 3 });
+    for (let id = 100; id < 104; id++)
+      run.marfa.entryRefusals.set(`primary:source:${String(id)}`, {
+        status: 400,
+        code: "validation_error",
+        message: "no source is taken",
+      });
+    for (let at = 0; at < 2; at++) {
+      await expect(run.once()).rejects.toThrow("exit 1");
+      expect(run.rows(highlightType)).toHaveLength(12);
+      const error = run.marfa.runs.at(-1)?.error;
+      expect(error).toContain("Readwise export progress was not saved");
+      expect(error).toContain(
+        "every one of the 4 rows written was refused: no source is taken",
+      );
+      expect(run.progress()?.["completed"]).toBeUndefined();
+    }
   });
 
   it("writes both of two highlights that share a natural key, in the order Readwise gave them", async () => {

@@ -138,7 +138,11 @@ function progress(
 async function checkpoint(scope: ReadScope, value: Progress): Promise<void> {
   const result = await scope.state.checkpoint(stateKey, value);
   if (!result.committed)
-    throw new ProgressNotSaved("Readwise export progress", result.reason);
+    throw new ProgressNotSaved(
+      "Readwise export progress",
+      result.reason,
+      result.refusal,
+    );
 }
 interface Reading {
   shared: SharedRows;
@@ -221,10 +225,7 @@ async function write(
   const problem = (id: number, error: unknown) => {
     context.log.condition(
       `readwise:coexistence:${String(id)}`,
-      untilNextRun(
-        `Not all of Readwise source ${String(id)} could be brought in, so the rest`,
-        error,
-      ),
+      untilNextRun(error),
     );
   };
   for (const [id, message] of unnamed) problem(id, message);

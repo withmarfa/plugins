@@ -2402,6 +2402,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     journal: Map<string, PendingInbound | null>;
     ids: Set<string>;
     blocked?: "row-refused" | "connection-unresolved";
+    refusal?: string;
   }
   const scopes = new Map<string, Scope>();
   const roomProven = new Set<string>();
@@ -3543,10 +3544,18 @@ export async function runOnce<E extends SettingsDeclaration>(
           checkpoint: (key, value) =>
             serial(scope, () => checkpoint(scope, key, value)),
         },
-        upsert: (type, entries) =>
+        upsert: (type, entries, options) =>
           off(type)
             ? Promise.resolve()
-            : serial(scope, () => upsertRows(type, entries)),
+            : serial(scope, () =>
+                upsertRows(
+                  type,
+                  entries,
+                  options?.page === true
+                    ? ({ message }) => (scope.refusal ??= message)
+                    : undefined,
+                ),
+              ),
         archive: (type, keys, options) =>
           off(type)
             ? Promise.resolve()
@@ -3596,7 +3605,11 @@ export async function runOnce<E extends SettingsDeclaration>(
   // A kind that holds its archives keeps them until the run has read the
   // vendor, and an entry the vendor sends again is not among them.
   const sentArchived = new Map<string, Set<string>>();
-  const upsertRows = (type: string, entries: readonly Entry[]) => {
+  const upsertRows = (
+    type: string,
+    entries: readonly Entry[],
+    refusedAlike?: (refusal: Refusal) => void,
+  ) => {
     const { rows, spec } = lane(type);
     if (holds.holdsArchives(type)) {
       const archived = sentArchived.get(type) ?? new Set<string>();
@@ -3614,7 +3627,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       holds.sent(type, sent);
     }
-    return rows.upsert(entries);
+    return rows.upsert(entries, refusedAlike);
   };
   // A kind that holds its archives counts every one this run reports, a retry's
   // included, among the rows a run for deliveries may archive. What goes to
@@ -4627,7 +4640,11 @@ export async function runOnce<E extends SettingsDeclaration>(
   const blocked = (scope: Scope): CheckpointResult | undefined =>
     scope.blocked === undefined
       ? undefined
-      : { committed: false, reason: scope.blocked };
+      : {
+          committed: false,
+          reason: scope.blocked,
+          ...(scope.refusal !== undefined && { refusal: scope.refusal }),
+        };
   const checkpointed = new Set<string>();
   const checkpoint = async (
     scope: Scope,
@@ -8512,12 +8529,6 @@ export async function runOnce<E extends SettingsDeclaration>(
   const all = [...lanes.values()].map(({ rows }) => rows);
   const seeded = all.reduce((sum, rows) => sum + rows.seeded, 0);
   const held = all.reduce((sum, rows) => sum + rows.held, 0);
-  // A run that read only the rows named to it says nothing of the rest.
-  const refusedWhole =
-    hints === undefined
-      ? all.find((rows) => rows.refusedWhole !== undefined)?.refusedWhole
-      : undefined;
-  failure ??= refusedWhole;
   for (const id of store.oversized) {
     raised.set(
       `oversized:${id}`,
@@ -8737,11 +8748,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     (collected?.unverified ?? 0) === 0;
   const finishedAt = clock.now();
   const counts = tallied(processed);
-  // A connector often fails for the progress the refusals kept it from saving.
-  const why = [failure, refusedWhole]
-    .filter((one, at) => one !== undefined && (at === 0 || one !== failure))
-    .map(describe)
-    .join("; ");
   // The contract knows only succeeded and failed; a stop is neither.
   const stopped = failure !== undefined && setup.stopping?.() === true;
   if (stopped) {
@@ -8752,7 +8758,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (failure === undefined) {
       logger.info(`run succeeded: ${counts}`);
     } else {
-      logger.error(`run failed: ${why}; ${counts}`);
+      logger.error(`run failed: ${describe(failure)}; ${counts}`);
     }
     try {
       await setup.marfa.report(setup.connectorId, {
@@ -8764,7 +8770,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           run_requested_at: setup.requested,
         }),
         ...(failure !== undefined && {
-          error: cap(logger.redact(why)),
+          error: cap(logger.redact(describe(failure))),
         }),
       });
     } catch (error) {

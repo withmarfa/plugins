@@ -1,4 +1,4 @@
-import type { Entry } from "@withmarfa/connector";
+import type { Entry, ScopedRunContext } from "@withmarfa/connector";
 import { validId, type Source } from "./readwise.js";
 
 /**
@@ -6,19 +6,20 @@ import { validId, type Source } from "./readwise.js";
  * upsert, and two highlights can share one: a row made again at Readwise keeps its first ID.
  */
 export async function upsertPage(
-  scope: { upsert(type: string, entries: readonly Entry[]): Promise<void> },
+  scope: Pick<ScopedRunContext<never>, "upsert">,
   type: string,
   entries: readonly Entry[],
 ): Promise<void> {
   let part = new Map<string, Entry>();
   for (const entry of entries) {
     if (part.has(entry.source_id)) {
-      await scope.upsert(type, [...part.values()]);
+      await scope.upsert(type, [...part.values()], { page: true });
       part = new Map();
     }
     part.set(entry.source_id, entry);
   }
-  if (part.size > 0) await scope.upsert(type, [...part.values()]);
+  if (part.size > 0)
+    await scope.upsert(type, [...part.values()], { page: true });
 }
 
 /**
@@ -30,10 +31,10 @@ export function withValidIds(results: readonly Source[]): {
   refused: Map<number, string>;
 } {
   const refused = new Map<number, string>();
-  const refuse = (what: string, ids: readonly number[], source: Source) =>
+  const refuse = (whose: string, source: Source) =>
     refused.set(
       source.user_book_id,
-      `The Reader ID of ${what} ${firstOf(ids)} is over 512 characters or holds a control or broken character`,
+      `The Reader ID of ${whose} is over 512 characters or holds a control or broken character`,
     );
   const usable = <T extends Pick<Source, "external_id" | "is_deleted">>(
     one: T,
@@ -45,15 +46,14 @@ export function withValidIds(results: readonly Source[]): {
     if (source.source !== "reader") return [source];
     const named = usable(source);
     if (named === undefined) {
-      refuse("source", [source.user_book_id], source);
+      refuse("the source", source);
       return [];
     }
     const highlights = source.highlights.flatMap((one) => usable(one) ?? []);
     const lost = source.highlights.filter((one) => usable(one) === undefined);
     if (lost.length > 0)
       refuse(
-        lost.length === 1 ? "highlight" : "highlights",
-        lost.map(({ id }) => id),
+        `highlight${lost.length === 1 ? "" : "s"} ${firstOf(lost.map(({ id }) => id))}`,
         source,
       );
     return [{ ...named, highlights }];
@@ -66,8 +66,8 @@ function firstOf(ids: readonly (number | string)[]): string {
   return `${ids.slice(0, 3).join(", ")}${more > 0 ? ` and ${String(more)} more` : ""}`;
 }
 
-export function untilNextRun(what: string, error: unknown): string {
-  return `${what} waits for the next scheduled run: ${error instanceof Error ? error.message : String(error)}`;
+export function untilNextRun(error: unknown): string {
+  return `Waits for the next scheduled run: ${error instanceof Error ? error.message : String(error)}`;
 }
 
 /** Says which of the vendor's items a run set aside, so that it never reads as having brought them all. */

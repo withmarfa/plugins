@@ -606,6 +606,40 @@ describe("the pictures an entry points to", () => {
     expect(filesOf("e1")[0]?.version).toBe(version);
   });
 
+  it("reads the feeds and succeeds while Marfa refuses every picture it brings back alike", async () => {
+    pictures["/a.png"] = { body: png(1) };
+    pictures["/b.png"] = { body: png(2) };
+    const one = {
+      id: "e1",
+      title: "One",
+      content_html: img(at("/a.png")) + img(at("/b.png")),
+    };
+    documents["/one.json"] = [one];
+    expect((await once()).code).toBe(0);
+    marfa.transition(entry("e1").id, "archived");
+    expect((await once()).code).toBe(0);
+    const held = filesOf("e1");
+    expect(held.map((row) => row.state)).toEqual(["archived", "archived"]);
+
+    marfa.transition(entry("e1").id, "active");
+    for (const { id } of held)
+      marfa.refuseWhere(
+        `POST /items/${id}/transition`,
+        () => true,
+        400,
+        "validation_error",
+      );
+    for (const id of ["n1", "n2", "n3"]) {
+      documents["/one.json"] = [one, { id, title: id, content_html: "New" }];
+      const run = await once();
+      expect(run.code).toBe(0);
+      expect(run.output).toContain(
+        "the pictures could not be saved this run: it failed (validation_error)",
+      );
+      expect(entry(id)).toBeDefined();
+    }
+  });
+
   it("leaves a picture that a person archived, trashed or restored where they put it", async () => {
     pictures["/a.png"] = { body: png(1) };
     pictures["/b.png"] = { body: png(2) };

@@ -747,71 +747,39 @@ describe("a row the server refuses", () => {
     expect(harness.lastRun().error).toContain("validation_error");
   });
 
-  describe("alike, two at once", () => {
-    const refuseBoth = () => {
-      for (const id of ["a:1", "a:2"])
-        harness.server.entryRefusals.set(id, {
-          status: 400,
-          code: "unknown",
-          message: "not this one",
-        });
-    };
-    const three = { source_id: "a:3", properties: { title: "Three" } };
-    const refused = ["refused:a:1", "refused:a:2"];
-
-    it("does not fail a run that finds another row as the vendor has it", async () => {
-      await harness.once(vendor([three]));
-      refuseBoth();
-      expect(await harness.once(vendor([one, two, three]))).toBe(0);
-      expect(Object.keys(harness.problems())).toEqual(
-        expect.arrayContaining(refused),
-      );
-    });
-
-    it("does not stop what the connector writes next, nor fail a run in which that lands", async () => {
-      refuseBoth();
-      const held = vendor();
-      held.token = "t1";
-      held.read = async (context) => {
-        await context.upsert(testType.id, [one, two]);
-        await context.upsert(testType.id, [three]);
-      };
-      expect(await harness.once(held)).toBe(0);
-      expect(harness.server.rows.map((row) => row.source_id)).toEqual(["a:3"]);
-      expect(harness.kept()).toHaveProperty("state", {});
-      expect(Object.keys(harness.problems())).toEqual(
-        expect.arrayContaining(refused),
-      );
-    });
-
-    it.each([false, true])(
-      "does not stop what the connector does next in a run it fails, and says why where the connector throws: %s",
-      async (throws) => {
-        refuseBoth();
-        const held = vendor();
-        let went = false;
-        held.read = async (context) => {
-          await context.upsert(testType.id, [one, two]);
-          went = true;
-          if (throws) throw new Error("its progress was not saved");
-        };
-        expect(await harness.once(held)).toBe(1);
-        expect(went).toBe(true);
-        expect(harness.lastRun().error).toContain(
+  it("lets a page whose rows are all refused alike stop only its scope's progress, and says why there", async () => {
+    for (const id of ["a:1", "a:2"])
+      harness.server.entryRefusals.set(id, {
+        status: 400,
+        code: "unknown",
+        message: "not this one",
+      });
+    const held = vendor();
+    held.read = async (context) => {
+      const scope = context.forScope("A");
+      await scope.upsert(testType.id, [one, two], { page: true });
+      await scope.upsert(testType.id, [
+        { source_id: "a:3", properties: { title: "Three" } },
+      ]);
+      expect(await scope.state.checkpoint("A", 1)).toEqual({
+        committed: false,
+        reason: "row-refused",
+        refusal: expect.stringContaining(
           "every one of the 2 rows written was refused: not this one",
-        );
-      },
+        ) as string,
+      });
+      const other = context.forScope("B");
+      expect(await other.state.checkpoint("B", 1)).toEqual({ committed: true });
+      await expect(scope.upsert(testType.id, [one, two])).rejects.toThrow(
+        "every one of the 2 rows",
+      );
+    };
+    expect(await harness.once(held)).toBe(0);
+    expect(harness.server.rows.map((row) => row.source_id)).toEqual(["a:3"]);
+    expect(harness.kept()["state"]).toEqual({ B: 1 });
+    expect(Object.keys(harness.problems())).toEqual(
+      expect.arrayContaining(["refused:a:1", "refused:a:2"]),
     );
-
-    it("does not fail a run whose calls each wrote one", async () => {
-      refuseBoth();
-      const held = vendor();
-      held.read = async (context) => {
-        for (const entry of [one, two])
-          await context.upsert(testType.id, [entry]);
-      };
-      expect(await harness.once(held)).toBe(0);
-    });
   });
 
   it("is held when its own write is refused, and the run goes on", async () => {

@@ -203,7 +203,11 @@ async function checkpoint(scope: ReaderScope, saved: Progress): Promise<void> {
     );
   const result = await scope.state.checkpoint("listing", stored);
   if (!result.committed)
-    throw new ProgressNotSaved("Reader listing progress", result.reason);
+    throw new ProgressNotSaved(
+      "Reader listing progress",
+      result.reason,
+      result.refusal,
+    );
 }
 function idFromKey(account: string, key: string): string {
   for (const kind of ["document", "highlight"]) {
@@ -318,10 +322,7 @@ export async function sync(
     )
       throw error;
     context.signal.throwIfAborted();
-    context.log.condition(
-      `readwise:reader-retry:${key}`,
-      untilNextRun(`Reader item ${key}`, error),
-    );
+    context.log.condition(`readwise:reader-retry:${key}`, untilNextRun(error));
   };
   const identities = await ReaderIdentities.load(
     config.account,
@@ -389,6 +390,10 @@ export async function sync(
       }
       combined.set(parent.id, parent);
     }
+    const settled = ({ id }: ReaderDocument): void => {
+      pending.delete(id);
+      for (const note of notes.get(id) ?? []) pending.delete(note.id);
+    };
     const entries: { type: string; entry: Entry }[] = [];
     const jobs: ContentJob[] = [];
     const sorted = [...combined.values()].sort(
@@ -399,12 +404,12 @@ export async function sync(
       context.signal.throwIfAborted();
       try {
         if (!(await inScope(document))) {
-          pending.delete(document.id);
+          settled(document);
           continue;
         }
         const resolved = await identities.resolve(document);
         if (resolved.purged) {
-          pending.delete(document.id);
+          settled(document);
           continue;
         }
         const parent =
@@ -554,9 +559,7 @@ export async function sync(
           type: resolved.type,
           entry: mapped.entry,
         });
-        pending.delete(document.id);
-        for (const note of notes.get(document.id) ?? [])
-          pending.delete(note.id);
+        settled(document);
       } catch (error) {
         if (
           error instanceof ReadwiseThrottleError ||
@@ -568,7 +571,7 @@ export async function sync(
         for (const note of notes.get(document.id) ?? []) pending.add(note.id);
         context.log.condition(
           `readwise:reader-import:${document.id}`,
-          untilNextRun(`Reader item ${document.id}`, error),
+          untilNextRun(error),
         );
       }
     }
