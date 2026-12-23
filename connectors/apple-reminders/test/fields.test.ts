@@ -168,6 +168,87 @@ describe("each field both ways", () => {
     });
   });
 
+  it("keeps the due date where the mapping leaves it out and the timezone changes", async () => {
+    w.marfa.mapping = {
+      version: 1,
+      kinds: {
+        reminder: {
+          enabled: true,
+          target_type: "core.task",
+          tier: "feed",
+          fields: { title: { from: "title" }, timezone: { from: "timezone" } },
+        },
+      },
+      rewrites: [],
+    };
+    const due = { date: "2031-01-10", time: "07:00", timeZone: "Europe/Paris" };
+    const one = w.bridge.reminder("Plan", w.inbox, { due });
+    await ok(w);
+    w.marfa.edit(reminderRow(w, one.id).id, {
+      title: "Plan it",
+      timezone: "Asia/Tokyo",
+    });
+    await ok(w);
+    expect(w.bridge.reminders.get(one.id)).toMatchObject({
+      title: "Plan it",
+      due,
+    });
+  });
+
+  it.each([
+    ["alone", {}],
+    ["beside an edit", { title: "New" }],
+  ])(
+    "sends nothing for what a person clears %s after the bridge was unavailable, where Reminders filled it meanwhile, and has it back once Reminders next sends the reminder",
+    async (_how, also) => {
+      const one = w.bridge.reminder("Plan", w.inbox);
+      await ok(w);
+      const { id } = reminderRow(w, one.id);
+      const due = {
+        date: "2031-01-10",
+        time: "07:00",
+        timeZone: "Europe/Paris",
+      };
+      w.bridge.edit(one.id, { notes: "Reminders", due });
+      w.marfa.advance(24 * 60 * 60 * 1000);
+      w.marfa.edit(id, {
+        description: "Marfa",
+        due_at: "2031-01-20T09:00:00.000Z",
+        precision: "time",
+        timezone: "Europe/Paris",
+      });
+      w.bridge.beforeWrite = () => {
+        w.bridge.unavailable = "full_disk_access";
+      };
+      await ok(w);
+      w.bridge.beforeWrite = undefined;
+      w.bridge.unavailable = undefined;
+      expect(w.bridge.reminders.get(one.id)?.notes).toBe("Reminders");
+      expect(w.marfa.byId(id).properties["description"]).toBe("Marfa");
+      w.marfa.edit(id, {
+        ...also,
+        description: null,
+        due_at: null,
+        precision: null,
+        timezone: null,
+      });
+      await ok(w);
+      await ok(w);
+      expect(w.bridge.reminders.get(one.id)).toMatchObject({
+        title: "Plan",
+        ...also,
+        notes: "Reminders",
+        due,
+      });
+      w.bridge.edit(one.id, { title: "Later" });
+      await ok(w);
+      expect(w.marfa.byId(id).properties).toMatchObject({
+        description: "Reminders",
+        due_at: "2031-01-10T06:00:00.000Z",
+      });
+    },
+  );
+
   it("never writes a due date equal to the one Reminders holds", async () => {
     const one = w.bridge.reminder("Same", w.inbox, {
       due: { date: "2031-02-02", time: "10:00", timeZone: "America/New_York" },

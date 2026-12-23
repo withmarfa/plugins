@@ -218,27 +218,34 @@ export const readerMutableSourceFields = [
   "reader_reading_progress",
   "progress",
 ] as const;
+const managedKinds: Record<string, string> = {
+  "readwise.source": "document",
+  "readwise.highlight": "highlight",
+};
+/** The Reader ID of a row Reader manages, read from its link: a type the owner's mapping chose can lack every other field that says so. */
+export function readerIdOf(
+  type: string,
+  { canonical_key: link }: Readonly<Record<string, unknown>>,
+  account?: string,
+): string | undefined {
+  if (typeof link !== "string") return undefined;
+  const [, of, kind, id] =
+    /^([A-Za-z0-9][A-Za-z0-9._-]{0,63}):reader-(document|highlight):(.+)$/.exec(
+      link,
+    ) ?? [];
+  return kind !== undefined &&
+    kind === managedKinds[type] &&
+    (account === undefined || of === account) &&
+    validId(id)
+    ? id
+    : undefined;
+}
 export function isReaderManaged(
   type: string,
   value: Readonly<Record<string, unknown>>,
   account?: string,
 ): boolean {
-  const kind =
-    type === "readwise.source"
-      ? "document"
-      : type === "readwise.highlight"
-        ? "highlight"
-        : undefined;
-  return (
-    kind !== undefined &&
-    value["reader_managed"] === true &&
-    typeof value["account"] === "string" &&
-    /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value["account"]) &&
-    (account === undefined || value["account"] === account) &&
-    validId(value["reader_id"]) &&
-    value["canonical_key"] ===
-      readerIdentity(value["account"], kind, value["reader_id"])
-  );
+  return readerIdOf(type, value, account) !== undefined;
 }
 export function foldReaderNotes(
   highlight: ReaderDocument,
@@ -366,7 +373,6 @@ function mapped(
       changed_at: date(row.updated_at),
       ...(enrichment.sourceId !== undefined &&
         old["canonical_key"] === enrichment.sourceId &&
-        old["reader_managed"] !== true &&
         enrichment.sourceId !== canonical && {
           movedFrom: enrichment.sourceId,
         }),
@@ -405,7 +411,8 @@ function mapped(
       readwise_text:
         typeof old["readwise_text"] === "string"
           ? old["readwise_text"]
-          : old["reader_managed"] !== true && typeof old["text"] === "string"
+          : !isReaderManaged("readwise.highlight", old) &&
+              typeof old["text"] === "string"
             ? old["text"]
             : undefined,
     });

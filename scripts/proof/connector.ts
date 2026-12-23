@@ -427,10 +427,16 @@ export async function edit(
   marfa: MarfaClient,
   row: Item,
   properties: Record<string, unknown>,
+  clear: string[] = [],
 ): Promise<Item> {
   const { data, error } = await marfa.PATCH("/items/{id}", {
     params: { path: { id: row.id } },
-    body: { version: row.version, properties, properties_mode: "merge" },
+    body: {
+      version: row.version,
+      properties,
+      properties_mode: "merge",
+      ...(clear.length > 0 && { clear_properties: clear }),
+    },
   });
   if (data === undefined)
     throw new Error(`the edit was refused: ${JSON.stringify(error)}`);

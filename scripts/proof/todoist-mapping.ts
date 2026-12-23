@@ -418,6 +418,98 @@ export async function proveTodoistMapping(
         return `b on ${target} reads "${landed.properties["title"]}" at ${landed.properties["status"]}; the run exited 0`;
       },
     );
+
+    await check(
+      "todoist-mapping: mapped onto core.note, an edit of the title leaves the description, the priority and the due date in Todoist",
+      async () => {
+        await save({
+          enabled: true,
+          target_type: "core.note",
+          tier: "library",
+          fields: { title: { from: "title" } },
+        });
+        todoist.put(
+          todoist.task("c", {
+            content: "Book the train",
+            description: "A window seat",
+            priority: 4,
+            due: { date: "2031-03-14" },
+          }),
+        );
+        await runOnce();
+        const note = (await rowsOf(marfa, "core.note", "todoist")).get(
+          `${account}:c`,
+        );
+        if (note === undefined) throw new Error("c is not on core.note");
+        await edit(marfa, note, { title: "Book the sleeper" });
+        await runOnce();
+        const held = todoist.tasks.get("c");
+        const sent = todoist.commands("item_update").map(({ args }) => args);
+        if (
+          held?.content !== "Book the sleeper" ||
+          held.description !== "A window seat" ||
+          held.priority !== 4 ||
+          held.due?.["date"] !== "2031-03-14"
+        )
+          throw new Error(
+            `c holds ${JSON.stringify(held)}; sent ${JSON.stringify(sent)}`,
+          );
+        return `sent ${JSON.stringify(sent)}`;
+      },
+    );
+
+    await check(
+      "todoist-mapping: a body filled on both sides while Todoist took no changes, then cleared in Marfa, stays in Todoist and is back in Marfa once Todoist next sends the task",
+      async () => {
+        await save({
+          enabled: true,
+          target_type: "core.note",
+          tier: "library",
+          fields: {
+            title: { from: "title" },
+            body: { from: "description" },
+          },
+        });
+        todoist.put(todoist.task("d", { content: "Pack" }));
+        await runOnce();
+        const note = async (): Promise<Item> => {
+          const found = (await rowsOf(marfa, "core.note", "todoist")).get(
+            `${account}:d`,
+          );
+          if (found === undefined) throw new Error("d is not on core.note");
+          return found;
+        };
+        todoist.edit("d", { description: "From Todoist" });
+        await edit(marfa, await note(), { body: "From Marfa" });
+        // As many as one run tries.
+        for (let tries = 0; tries < 4; tries += 1)
+          todoist.refuseNext(503, {
+            when: (request) => request.commands !== undefined,
+          });
+        await runOnce();
+        const waited = (await note()).properties["body"];
+        const between = todoist.tasks.get("d")?.description;
+        const sent = todoist.commands("item_update").length;
+        await edit(marfa, await note(), {}, ["body"]);
+        await runOnce();
+        const resent = todoist.commands("item_update").length - sent;
+        todoist.edit("d", { content: "Pack a bag" });
+        await runOnce();
+        const task = todoist.tasks.get("d");
+        const body = (await note()).properties["body"];
+        if (
+          waited !== "From Marfa" ||
+          between !== "From Todoist" ||
+          task?.description !== "From Todoist" ||
+          resent !== 0 ||
+          body !== "From Todoist"
+        )
+          throw new Error(
+            `Marfa held ${JSON.stringify(waited)} and Todoist ${JSON.stringify(between)}; then d holds ${JSON.stringify(task)} and its row ${JSON.stringify(body)}`,
+          );
+        return "nothing was sent, and both hold what Todoist was given";
+      },
+    );
   } finally {
     await todoist.close();
   }
