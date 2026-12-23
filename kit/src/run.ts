@@ -4759,6 +4759,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         field === kind.link ||
         field === status ||
         agreement.byHand?.includes(field) === true ||
+        rows.laterRefused.get(item.id)?.values.has(field) === true ||
         !Object.hasOwn(answer.properties, field)
       )
         continue;

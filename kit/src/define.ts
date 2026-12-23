@@ -487,7 +487,8 @@ export interface Change {
   /**
    * Fields changed in Marfa and not yet carried, read-only fields and the link
    * excluded; empty for a trash or purge. A field whose later value from the
-   * vendor Marfa refuses is left out, and `item` holds that value.
+   * vendor Marfa refuses is left out, and `item` holds that value, except in a
+   * change of the tags or the favorite alone.
    */
   readonly changed: ReadonlySet<string>;
   /**

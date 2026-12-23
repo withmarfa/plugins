@@ -819,6 +819,19 @@ describe("a waiting change to a row that syncs both ways", () => {
       await landed(held);
     });
 
+    it("holds the field back where the vendor answers a tag with its whole entry", async () => {
+      const held = await refusedLater(
+        { tagKind: { tags: true }, answer: () => linked("Too long") },
+        { tags: ["both"] },
+      );
+      harness.server.setTags(row().id, ["both", "mine"]);
+      await again(held, 3);
+      expect(held.changes.map(({ tags }) => tags?.added)).toEqual([["mine"]]);
+      expect(sent(held)).toEqual([{}]);
+      holdsTitle();
+      await landed(held);
+    });
+
     it("sends an archive", async () => {
       const held = await refusedLater();
       harness.server.transition(row().id, "archived");
