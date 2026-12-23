@@ -1017,6 +1017,13 @@ export class Connections {
       return false;
     }
     const named = [...removing, ...drawing].join(", ");
+    // By edge, since a person may have drawn another to the same row since.
+    const undone = new Map(
+      removing.flatMap((target) => {
+        const edge = current.get(target);
+        return edge === undefined ? [] : [[edge.id, target] as const];
+      }),
+    );
     try {
       if (moved !== undefined && drawn !== undefined) {
         if ((await this.freshOwned(item.id)) === undefined) return false;
@@ -1032,7 +1039,7 @@ export class Connections {
         item,
         wire.edge,
         kind.id,
-        removing,
+        undone,
         drawing,
       );
       if (whole !== "unreadable") return whole;
@@ -1046,7 +1053,7 @@ export class Connections {
       this.refused(item, kind.id, named, `${error.code}, ${error.detail}`);
       return false;
     }
-    return await this.edgeByEdge(item, kind.id, removing, drawing);
+    return await this.edgeByEdge(item, kind.id, undone, drawing);
   }
 
   // A stop between leaves the row holding both, which the next run reads as the
@@ -1054,28 +1061,16 @@ export class Connections {
   private async edgeByEdge(
     item: Item,
     type: string,
-    removing: readonly string[],
+    removing: ReadonlyMap<string, string>,
     drawing: readonly string[],
   ): Promise<boolean> {
     const refused = await this.link(
       drawing.map((target) => ({ item, type, target })),
     );
     if (refused.length > 0) return false;
-    const edges = (await this.edgesOf([item.id])).get(item.id)?.edges ?? [];
     let done = true;
-    for (const target of removing) {
-      const edge = edges.find(
-        (one) =>
-          one.edge_type === type &&
-          one.from_id === item.id &&
-          one.to_id === target,
-      );
-      if (
-        edge !== undefined &&
-        !(await this.disconnect(edge.id, item, type, target))
-      )
-        done = false;
-    }
+    for (const [edge, target] of removing)
+      if (!(await this.disconnect(edge, item, type, target))) done = false;
     return done;
   }
 
@@ -1086,7 +1081,7 @@ export class Connections {
     item: Item,
     edgeType: string,
     type: string,
-    removing: readonly string[],
+    removing: ReadonlyMap<string, string>,
     drawing: readonly string[],
   ): Promise<boolean | "unreadable"> {
     for (let attempt = 0; ; attempt += 1) {
@@ -1102,9 +1097,7 @@ export class Connections {
         (edge) => edge.edge_type === type && edge.from_id === item.id,
       );
       const targets = new Set(
-        read
-          .map((edge) => edge.to_id)
-          .filter((target) => !removing.includes(target)),
+        read.filter(({ id }) => !removing.has(id)).map((edge) => edge.to_id),
       );
       for (const target of drawing) targets.add(target);
       for (const target of targets) {
