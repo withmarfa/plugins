@@ -100,19 +100,16 @@ class Control {
         declined: 409,
         unreachable: 503,
       }[this.mode];
-      const found = required(
-        this.entries.find(
-          (value) =>
-            value.properties["vendor_id"] ===
-            pushed.item.properties["vendor_id"],
-        ),
+      const found = this.entries.find(
+        (value) =>
+          value.properties["vendor_id"] === pushed.item.properties["vendor_id"],
       );
       if (this.mode === "accept")
-        found.properties = {
+        required(found).properties = {
           ...pushed.item.properties,
           ...this.answerProperties,
         };
-      res.end(JSON.stringify(found));
+      res.end(JSON.stringify(found ?? {}));
     } else {
       res.statusCode = 404;
       res.end("{}");
@@ -611,6 +608,48 @@ export async function proveWatchCheckpoint(
         }
       }
       return "actual boundary 400/503, malformed count, lost-after-real-apply and real purge skip: reader absent, one prerequisite request, zero final state requests, original page/cursor retained; fresh processes recover non-purged cases";
+    },
+  );
+
+  await check(
+    "watch: a person's new item that leaves the type before a run is let go, and is carried once it is back",
+    async () => {
+      const test = await Fixture.create(url, "proof-watch-left");
+      try {
+        await test.succeeds();
+        const cursor = (await test.state())["cursor"];
+        const type = `proof.${test.source}.item`;
+        const made = await admin.POST("/items", {
+          body: { type, properties: { title: "Theirs" } },
+        });
+        const retype = async (item: Item, to: string) => {
+          const answer = await admin.PATCH("/items/{id}", {
+            params: { path: { id: item.id } },
+            body: { type: to, retype: true, version: item.version },
+          });
+          assert.ok(answer.data, JSON.stringify(answer.error));
+          return answer.data.item;
+        };
+        const left = await retype(required(made.data).item, "core.note");
+        test.control.entries.push(one("two", `${test.source}:two`));
+        test.reset();
+        await test.succeeds();
+        assert.equal(test.control.pushes.length, 0);
+        assert.deepEqual(await test.held([left.id]), []);
+        assert.ok((await test.rows()).has("two"));
+        assert.notEqual((await test.state())["cursor"], cursor);
+
+        await retype(left, type);
+        test.control.mode = "refused";
+        await test.succeeds();
+        assert.deepEqual(
+          test.control.pushes.map(({ item }) => item.id),
+          [left.id],
+        );
+        return "the run with the item on core.note succeeded, moved the cursor, wrote the vendor's new row, kept no agreement and sent nothing; back on the type, the item was sent once";
+      } finally {
+        await test.stop();
+      }
     },
   );
 

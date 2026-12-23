@@ -469,7 +469,8 @@ interface Tried extends RunResult {
 async function awaitChanges<E extends SettingsDeclaration>(
   setup: RunSetup<E>,
   tried: (trigger: Trigger) => Promise<Tried | undefined>,
-  previews: () => Promise<void>,
+  // Answers whether a run may start.
+  previews: () => Promise<boolean>,
   wake: Wake,
   everyMs: number,
   next: number,
@@ -486,7 +487,7 @@ async function awaitChanges<E extends SettingsDeclaration>(
     if (left <= 0) return false;
     const woken = await wake.sleep(Math.min(left, everyMs), signal);
     if (woken || stopped() || clock.now().getTime() >= next) return false;
-    await previews();
+    if (!(await previews())) continue;
     if (stopped()) return false;
     let waiting = false;
     try {
@@ -520,7 +521,7 @@ async function awaitChanges<E extends SettingsDeclaration>(
       continue;
     }
     const run = await tried("look");
-    if (run?.goesOn === true) continue;
+    if (run?.goesOn === true || run?.pauseUnread === true) continue;
     if (run === undefined || !run.succeeded || !run.settled) {
       await wake.sleep(Math.max(0, next - clock.now().getTime()), signal);
       return false;
@@ -1196,8 +1197,11 @@ async function serve<E extends SettingsDeclaration>(
   // A key that is no plugin connector's has no choices of an owner to read.
   let unowned = false;
   let controlFailing = false;
-  const controlled = async (): Promise<Control | undefined> => {
-    if (unowned) return undefined;
+  let unreadStarts = 0;
+  const controlled = async (): Promise<
+    { control?: Control } | { unread: unknown }
+  > => {
+    if (unowned) return {};
     try {
       const read = await marfa.control(
         setup.plugin ?? connector.name,
@@ -1207,25 +1211,26 @@ async function serve<E extends SettingsDeclaration>(
       if (controlFailing)
         logger.info("the connector's control door is answered again");
       controlFailing = false;
-      return read;
+      unreadStarts = 0;
+      return { control: read };
     } catch (error) {
-      if (over()) return undefined;
+      if (over()) return {};
       if (noPluginHolds(error)) {
         unowned = true;
-        return undefined;
+        return {};
       }
       const cause = causeOf(error);
       if (ends(cause)) {
         end(cause, error);
-        return undefined;
+        return {};
       }
       if (!controlFailing) {
-        logger.warn(
-          `the owner's choices to pause the connector or run it now could not be read, so it runs as scheduled until they can: ${describe(error)}`,
+        logger.error(
+          `whether the owner paused this connector could not be read, so it starts no run until Marfa says, and asks again: ${describe(error)}`,
         );
         controlFailing = true;
       }
-      return undefined;
+      return { unread: error };
     }
   };
   const answerWaiting = async (control: Control | undefined): Promise<void> => {
@@ -1241,16 +1246,32 @@ async function serve<E extends SettingsDeclaration>(
       signal: lasting,
     });
   };
-  const previewsOnLook = async (): Promise<void> => {
-    const control = await controlled();
-    if (over()) return;
-    await answerWaiting(control);
+  const previewsOnLook = async (): Promise<boolean> => {
+    const read = await controlled();
+    if (over() || "unread" in read) return false;
+    await answerWaiting(read.control);
+    return true;
   };
   const held = async (trigger: Trigger): Promise<RunResult | undefined> => {
     heldUntil = undefined;
     gate.begin();
-    const control = await controlled();
+    const read = await controlled();
     if (over()) return undefined;
+    if ("unread" in read) {
+      if (trigger === "schedule") unreadStarts += 1;
+      // The first alone may be one slow answer.
+      if (trigger === "schedule" && unreadStarts > 1)
+        await refuseStart(
+          `whether the owner paused this connector could not be read, so this run does not start: ${describe(read.unread)}`,
+        );
+      const run = failedOn(read.unread);
+      return {
+        ...run,
+        retryAfterMs: Math.min(run.retryAfterMs ?? 0, intervalMs),
+        pauseUnread: true,
+      };
+    }
+    const { control } = read;
     if (control?.paused === true) {
       if (schedule.mode === "every") {
         logger.info(
@@ -1484,7 +1505,8 @@ async function serve<E extends SettingsDeclaration>(
         }
         setup.unfinished = !run.succeeded;
         if (run.goesOn) continue;
-        failures = run.succeeded ? 0 : failures + 1;
+        if (run.pauseUnread !== true)
+          failures = run.succeeded ? 0 : failures + 1;
         if (run.succeeded) early.ran(run.moved, startedEarly);
         if (run.cause !== "marfa") hurried = false;
         if (run.cause === "marfa" && !run.limited && !hurried) {
@@ -1492,11 +1514,14 @@ async function serve<E extends SettingsDeclaration>(
           await untilMarfaAnswers(run.retryAfterMs);
           continue;
         }
-        const wait = Math.max(
-          backoff(schedule.intervalMs, failures),
-          Math.min(run.retryAfterMs ?? 0, longestWaitMs),
-        );
-        if (failures > 0) {
+        const wait =
+          run.pauseUnread === true
+            ? schedule.intervalMs
+            : Math.max(
+                backoff(schedule.intervalMs, failures),
+                Math.min(run.retryAfterMs ?? 0, longestWaitMs),
+              );
+        if (!run.succeeded) {
           logger.info(`the next run is in ${describeDuration(wait)}`);
         }
         const next = clock.now().getTime() + wait;

@@ -559,6 +559,8 @@ export interface Hooks {
   archived?(type: string, key: string, absent?: boolean): void;
   suppressed?(type: string, entry: Entry): boolean;
   omitted?(): void;
+  // A connection is not as the vendor has it, and nothing is kept to mend it.
+  unresolved?(): void;
   // The ids a new row's create connects it to, by edge type.
   connectionsOfNew?(entry: Entry): Record<string, string[]>;
   condition(key: string, message: string): void;
@@ -1593,6 +1595,7 @@ export class Rows {
       ...(was?.connections !== undefined && { connections: was.connections }),
       ...(was?.apart !== undefined && { apart: was.apart }),
       ...(was?.pending !== undefined && { pending: was.pending }),
+      ...(was?.refusals !== undefined && { refusals: was.refusals }),
       ...(was?.positions !== undefined && { positions: was.positions }),
       ...(was?.pendingAt !== undefined && { pendingAt: was.pendingAt }),
       ...(file !== undefined && { file }),
@@ -3178,6 +3181,15 @@ export class Rows {
     this.hooks.condition(
       `owner-item-link-held:${id}`,
       `${id}, one of the owner's items, names the link ${link}, which ${other} also holds, so the kit leaves ${id} alone until one of them names another. If ${other} is purged, the vendor's item is kept and ${id} syncs with it`,
+    );
+  }
+
+  async heldElsewhere(id: string, link: string): Promise<boolean> {
+    await this.know({ links: [link] });
+    const holder = this.byLink.get(link);
+    return (
+      this.kind.ownerItems?.linkHeld.has(id) === true ||
+      (holder !== undefined && holder !== id)
     );
   }
 

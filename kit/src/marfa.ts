@@ -757,6 +757,8 @@ export class Marfa {
       },
     );
     if (data === undefined) throw refusal(response, error);
+    if (typeof (data as { paused?: unknown } | null)?.paused !== "boolean")
+      throw new Error("Marfa's answer does not say whether it is paused");
     return data;
   }
 

@@ -1774,7 +1774,9 @@ export class ScriptedServer {
   ): Promise<void> {
     const url = new URL(req.url ?? "/", this.url);
     if (this.resetUploads && url.pathname === "/blobs") {
+      this.uploads += 1;
       req.once("data", () => req.socket.destroy());
+      return;
     }
     const chunks: Buffer[] = [];
     try {
