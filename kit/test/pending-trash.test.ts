@@ -13,7 +13,7 @@ afterEach(() => harness.close());
 const request = { delete: "vendor-one" };
 
 // A vendor whose connector journals each delete before it sends it.
-function fixture() {
+function fixture(under: readonly string[] = []) {
   harness.server.grants = {
     type_permissions: { [linkedType.id]: "write", [noteType.id]: "write" },
   };
@@ -46,7 +46,7 @@ function fixture() {
       if (seed)
         await context.upsert(
           linkedType.id,
-          ["one", "root"].map((name) => ({
+          ["one", "root", ...under].map((name) => ({
             source_id: name,
             properties: { title: name, vendor_id: `vendor-${name}` },
           })),
@@ -120,13 +120,8 @@ function ownersToo() {
     };
   };
   map(true);
-  const take = () =>
-    server.insert(
-      undefined,
-      { title: "one", vendor_id: "vendor-one" },
-      target,
-      "app",
-    );
+  const take = (link = "vendor-one") =>
+    server.insert(undefined, { title: "one", vendor_id: link }, target, "app");
   return { map, take };
 }
 
@@ -418,6 +413,86 @@ it.each([
     expect(f.sent()).toEqual(again ? ["trashed one"] : []);
     expect([...f.vendor].includes("vendor-one")).toBe(!again);
     expect(harness.kept()["outbound"]).toBeUndefined();
+  },
+);
+
+// The row `root` is deleted with `count` rows under it, which are purged since.
+async function emptied(count: number, purged: boolean) {
+  const { server } = harness;
+  const { take } = ownersToo();
+  const under = Array.from({ length: count }, (_, at) => `under-${String(at)}`);
+  const f = fixture(under);
+  expect(await f.once()).toBe(0);
+  const root = server.row("root").id;
+  server.trash(root);
+  for (const name of under) {
+    const { id } = server.row(name);
+    server.cascadeTrash(id, root);
+    server.purgeById(id);
+  }
+  if (purged) server.purgeById(root);
+  const asks = () =>
+    server.requests.filter(
+      ({ method, path }) =>
+        path === "/items/lookup" || (method === "GET" && path === "/items"),
+    ).length;
+  // What happens while the rows under it are first asked about after preflight.
+  const meanwhile = (act: () => void) => {
+    f.use.preflighted = () => {
+      f.use.preflighted = undefined;
+      server.beforeAnswer = ({ method, path, query }) => {
+        if (method !== "GET" || path !== "/items") return;
+        if (query.get("filter")?.includes("vendor-root") === true) return;
+        server.beforeAnswer = undefined;
+        act();
+      };
+    };
+  };
+  return { f, root, take, asks, meanwhile };
+}
+
+it.each([
+  ["in the bin", false],
+  ["purged", true],
+])(
+  "asks about hundreds of rows purged with one %s in a few requests",
+  async (_, purged) => {
+    const { f, asks } = await emptied(300, purged);
+    let before = 0;
+    f.use.preflighted = () => {
+      before = asks();
+    };
+    const start = asks();
+    expect(await f.once()).toBe(0);
+    expect(f.sent()).toEqual([purged ? "purged root" : "trashed root"]);
+    expect(f.purgedWith.flat()).toHaveLength(300);
+    expect(before - start).toBeLessThan(10);
+    expect(asks() - before).toBeLessThan(5);
+  },
+);
+
+it.each([1, 300])(
+  "is not sent where its row is restored while the %i purged with it are asked about",
+  async (count) => {
+    const { f, root, meanwhile } = await emptied(count, false);
+    meanwhile(() => harness.server.restore(root));
+    expect(await f.once()).toBe(0);
+    expect(f.sent()).toEqual([]);
+    expect(await f.once()).toBe(0);
+    expect(f.sent()).not.toContain("trashed root");
+  },
+);
+
+it.each([1, 300])(
+  "sends no purge where an owner's item takes its link while the %i purged with it are asked about",
+  async (count) => {
+    const { f, root, take, meanwhile } = await emptied(count, true);
+    meanwhile(() => take("vendor-root"));
+    expect(await f.once()).toBe(0);
+    expect(f.sent()).toEqual([]);
+    expect(harness.problems()).toHaveProperty(`purge-owner-link:${root}`);
+    expect(await f.once()).toBe(0);
+    expect(f.sent()).not.toContain("purged root");
   },
 );
 

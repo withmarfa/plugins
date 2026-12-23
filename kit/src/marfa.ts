@@ -60,6 +60,7 @@ const tablePage = 1000;
 // The server's caps on the conditions and the length of a filter.
 const filterConditions = 10;
 const filterLength = 2048;
+const filterValues = 50;
 
 function edgeCondition(inbound: boolean, edgeType: string, id: string): string {
   return `${inbound ? "backref" : "edge"}[${edgeType}] eq ${JSON.stringify(id)}`;
@@ -69,6 +70,7 @@ function filterGroups(
   ids: readonly string[],
   most: number,
   condition: (id: string) => string,
+  longest = filterLength,
 ): string[][] {
   const groups: string[][] = [];
   let group: string[] = [];
@@ -77,7 +79,7 @@ function filterGroups(
     const added = condition(id).length + (group.length === 0 ? 0 : 4);
     if (
       group.length > 0 &&
-      (group.length === most || length + added > filterLength)
+      (group.length === most || length + added > longest)
     ) {
       groups.push(group);
       group = [];
@@ -440,6 +442,10 @@ export interface TaggedRow {
   readonly tags: readonly string[];
 }
 
+// Asks again though this run has read the rows that hold a link as a plain
+// property: of every row, or of the target only, where the owner's items are.
+export type Fresh = "all" | "target";
+
 export class Marfa {
   private readonly client: MarfaClient;
   private readonly uploads: MarfaClient;
@@ -569,33 +575,42 @@ export class Marfa {
   private async lookupMapped(
     type: string,
     by:
-      | { links: readonly string[]; fresh?: boolean }
+      | { links: readonly string[]; fresh?: Fresh }
       | { source: string; source_ids: readonly string[] }
       | { ids: readonly string[] },
   ): Promise<{ data: Item[]; tombstones: Tombstone[] }> {
-    const reads = this.types?.reads(type) ?? [type];
+    const fresh = "links" in by ? by.fresh : undefined;
+    let reads = this.types?.reads(type) ?? [type];
+    if ("ids" in by || fresh === "target") reads = reads.slice(0, 1);
+    // The target last, since that is where a person can add a row.
+    else if (fresh === "all") reads.reverse();
     const found = { data: [] as Item[], tombstones: [] as Tombstone[] };
     const seen = new Set<string>();
-    for (const read of "ids" in by ? reads.slice(0, 1) : reads) {
+    for (const read of reads) {
       let answer: { data: Item[]; tombstones: Tombstone[] };
       if (this.types?.heldLink(read) !== undefined && "links" in by) {
-        // The target finds no row by a link it does not name as its own, so
-        // the rows are read by id and kept where they hold the link now.
-        if (by.fresh === true) await this.noteHolders(read, by.links);
-        const ids = await this.linksOf(read);
         const named = new Set(by.links);
-        const listed = await this.raw.lookup(read, {
-          ids: [
-            ...new Set(by.links.flatMap((link) => [...(ids.get(link) ?? [])])),
-          ],
-        });
+        let rows =
+          fresh !== undefined
+            ? await this.holdersNow(read, [...named])
+            : undefined;
+        if (rows === undefined) {
+          // The target finds no row by a link it does not name as its own, so
+          // the rows are read by id and kept where they hold the link now.
+          const ids = await this.linksOf(read);
+          const holders = by.links.flatMap((link) => [
+            ...(ids.get(link) ?? []),
+          ]);
+          rows = (await this.raw.lookup(read, { ids: [...new Set(holders)] }))
+            .data;
+        }
         answer = {
-          data: (
-            await this.sifted(listed.data.map((row) => this.seen(row)))
-          ).filter((row) => {
-            const link = this.types?.linkBy(row);
-            return link !== undefined && named.has(link);
-          }),
+          data: (await this.sifted(rows.map((row) => this.seen(row)))).filter(
+            (row) => {
+              const link = this.types?.linkBy(row);
+              return link !== undefined && named.has(link);
+            },
+          ),
           tombstones: [],
         };
       } else {
@@ -617,22 +632,27 @@ export class Marfa {
     string,
     Promise<Map<string, Set<string>>>
   >();
+  // How many pages reading those links took.
+  private readonly heldPages = new Map<string, number>();
 
   private linksOf(target: string): Promise<Map<string, Set<string>>> {
     let held = this.heldLinks.get(target);
     if (held === undefined) {
       held = (async () => {
         const ids = new Map<string, Set<string>>();
+        let rows = 0;
         for await (const { item: row, tags } of this.raw.walkOwnRows(
           target,
           "any",
           "metadata",
         )) {
+          rows += 1;
           this.noteTags(row.id, tags);
           const link = this.types?.linkBy(row);
           if (row.type === target && link !== undefined)
             ids.set(link, (ids.get(link) ?? new Set()).add(row.id));
         }
+        this.heldPages.set(target, Math.ceil(rows / listingPage));
         return ids;
       })();
       held.catch(() => this.heldLinks.delete(target));
@@ -641,25 +661,38 @@ export class Marfa {
     return held;
   }
 
-  private async noteHolders(
+  // The rows that hold one of the links now, or none where a listing by link
+  // costs more than reading every row again, which the caller then does.
+  private async holdersNow(
     target: string,
     links: readonly string[],
-  ): Promise<void> {
-    if (!this.heldLinks.has(target)) return;
-    for (const link of links) {
-      const filter = `properties.${this.types?.heldLink(target) ?? ""} eq "${link.replace(/["\\]/g, "\\$&")}"`;
+  ): Promise<Item[] | undefined> {
+    const quoted = (link: string): string =>
+      `"${link.replace(/["\\]/g, "\\$&")}"`;
+    const field = `properties.${this.types?.heldLink(target) ?? ""}`;
+    const longest = filterLength - `${field} in []`.length;
+    const groups = filterGroups(links, filterValues, quoted, longest);
+    if (
+      groups.length > Math.max(1, this.heldPages.get(target) ?? 1) ||
+      links.some((link) => quoted(link).length > longest)
+    ) {
+      this.heldLinks.delete(target);
+      return undefined;
+    }
+    const rows: Item[] = [];
+    for (const group of groups)
       for await (const { item, tags } of this.raw.walkOwnRows(
         target,
         "any",
         "metadata",
         listingPage,
-        // Without one, a link too long to ask by reads every row.
-        filter.length > filterLength ? {} : { filter },
+        { filter: `${field} in [${group.map(quoted).join(",")}]` },
       )) {
         this.noteTags(item.id, tags);
         this.noteLink(item);
+        if (item.type === target) rows.push(item);
       }
-    }
+    return rows;
   }
 
   private noteLink(
@@ -1470,12 +1503,10 @@ export class Marfa {
     return found;
   }
 
-  // `fresh` asks again though this run has read the rows that hold a link as a
-  // plain property.
   async lookup(
     type: string,
     by:
-      | { links: readonly string[]; fresh?: boolean }
+      | { links: readonly string[]; fresh?: Fresh }
       | { source: string; source_ids: readonly string[] }
       | { ids: readonly string[] },
   ): Promise<{ data: Item[]; tombstones: Tombstone[] }> {
