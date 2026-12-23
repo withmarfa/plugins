@@ -558,6 +558,8 @@ export interface Hooks {
   archived?(type: string, key: string, absent?: boolean): void;
   suppressed?(type: string, entry: Entry): boolean;
   omitted?(): void;
+  // A connection is not as the vendor has it, and nothing is kept to mend it.
+  unresolved?(): void;
   // The ids a new row's create connects it to, by edge type.
   connectionsOfNew?(entry: Entry): Record<string, string[]>;
   condition(key: string, message: string): void;
@@ -1592,6 +1594,7 @@ export class Rows {
       ...(was?.connections !== undefined && { connections: was.connections }),
       ...(was?.apart !== undefined && { apart: was.apart }),
       ...(was?.pending !== undefined && { pending: was.pending }),
+      ...(was?.refusals !== undefined && { refusals: was.refusals }),
       ...(was?.positions !== undefined && { positions: was.positions }),
       ...(was?.pendingAt !== undefined && { pendingAt: was.pendingAt }),
       ...(file !== undefined && { file }),

@@ -1924,7 +1924,7 @@ describe("a read-only connection type on a two-way kind", () => {
     expect(targets(1)).toEqual([]);
     const summary = harness.lastRun().summary;
     expect(summary).toContain(
-      `the server refused the test.blocks connection from ${one.id}`,
+      `Marfa refused the test.blocks connection from ${one.id}`,
     );
     expect(summary).not.toContain(
       `the test.blocks connections of ${one.id} were changed in Marfa and put back`,

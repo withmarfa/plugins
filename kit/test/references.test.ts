@@ -181,7 +181,7 @@ describe("built-in references", () => {
     expect(edgeWrites()).toBe(writes);
   });
 
-  it("holds the page checkpoint after a refused reference and advances after a successful retry", async () => {
+  it("fails the page where Marfa refuses its connections whole, and advances after a successful retry", async () => {
     const held = referencing();
     let fail = true;
     held.read = async (context) => {
@@ -196,14 +196,12 @@ describe("built-in references", () => {
           400,
           "edge_constraint_violation",
         );
-      expect(await page.state.checkpoint("page", 1)).toEqual(
-        fail
-          ? { committed: false, reason: "connection-unresolved" }
-          : { committed: true },
-      );
-      if (fail) throw new Error("page did not finish");
+      expect(await page.state.checkpoint("page", 1)).toEqual({
+        committed: true,
+      });
     };
     expect(await harness.once(held)).toBe(1);
+    expect(harness.lastRun().error).toContain("edge_constraint_violation");
     expect(harness.kept()["state"]).toEqual({});
     expect(targets()).toEqual([]);
     fail = false;
