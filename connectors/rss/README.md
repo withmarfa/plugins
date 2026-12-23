@@ -48,7 +48,7 @@ kinds:
 marfa plugins mapping set rss mapping.yaml
 ```
 
-The pictures are saved whatever type you map `entry` onto. A picture that was refused, such as a missing one, isn't asked for again until the entry's text changes. The exception is an entry whose picture addresses come to more than about 8 KB, on a type with no `rss_pictures` field: its refused pictures are asked for on every run, and if the type doesn't keep the entry's text either, only the picture in `image_url` is saved.
+The pictures are saved whatever type you map `entry` onto. A picture that was refused, such as a missing one, isn't asked for again until the entry's text changes. The exception is an entry whose picture addresses come to more than about 7 KB, counting the one in `image_url` twice, on a type with no `rss_pictures` field: its refused pictures are asked for on every run, and if the type doesn't keep the entry's text either, only the picture in `image_url` is saved.
 
 A kind you leave out of the file is stored as its default, so keep the choices you already made for `entry` in the file. Turn the kind off again with `enabled: false`: the pictures already saved stay where they are.
 

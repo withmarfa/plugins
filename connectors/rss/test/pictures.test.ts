@@ -310,6 +310,53 @@ describe("the pictures an entry points to", () => {
     expect(asked).toEqual([]);
   });
 
+  it("saves the pictures of an entry that left its feed before the kind was turned on, whose type keeps no text", async () => {
+    onType({ title: { type: "string" } });
+    delete marfa.mapping.kinds["picture"];
+    pictures["/a.png"] = { body: png(1) };
+    pictures["/b.png"] = { body: png(2) };
+    documents["/one.json"] = [
+      {
+        id: "e1",
+        title: "One",
+        content_html: img(at("/a.png")) + img(at("/b.png")),
+      },
+    ];
+    expect((await once()).code).toBe(0);
+    expect(saved()).toEqual([]);
+    documents["/one.json"] = [];
+    marfa.mapping.kinds["picture"] = { enabled: true };
+    marfa.mapping.version = 2;
+    expect((await once()).code).toBe(0);
+    expect(saved()).toHaveLength(2);
+  });
+
+  it("does the same with as many and as long addresses as an entry holds, refused once, as on its own type", async () => {
+    onType(texts);
+    const paths = Array.from(
+      { length: maxPicturesPerEntry },
+      (_, n) => `/${String(n)}-${"x".repeat(235)}.png`,
+    );
+    for (const path of paths) pictures[path] = { status: 503 };
+    documents["/one.json"] = [
+      {
+        id: "e1",
+        title: "One",
+        content_html: paths.map((path) => img(at(path))).join(""),
+      },
+    ];
+    const asks: number[] = [];
+    for (let run = 0; run < 4; run += 1) {
+      asked = [];
+      expect((await once()).code).toBe(0);
+      asks.push(asked.length);
+      for (const [n, path] of paths.slice(0, 10).entries())
+        pictures[path] = { body: png(n) };
+    }
+    expect(asks).toEqual([20, 20, 10, 0]);
+    expect(saved()).toHaveLength(10);
+  });
+
   it("saves the pictures of an entry as files attached to it, and accounts for them on the entry", async () => {
     pictures["/a.png"] = { body: png(1) };
     pictures["/cover.png"] = { body: png(2) };
@@ -1114,6 +1161,7 @@ describe("a picture listed at an http address", () => {
     return {
       saved,
       requested,
+      properties: entry.properties,
       manifest: () => entry.properties["rss_pictures"],
       run: () =>
         savePictures(context as never, {
@@ -1181,6 +1229,17 @@ describe("a picture listed at an http address", () => {
     expect(await one.run()).toMatchObject({ fetched: 0 });
     expect(await one.run()).toMatchObject({ fetched: 0 });
     expect(asked).toEqual(["/a.png"]);
+  });
+
+  it("asks again for a picture refused only because the feed's address was not known", async () => {
+    pictures["/a.png"] = { body: png(1) };
+    asked = [];
+    const one = session("![a](https://localhost/a.png)");
+    delete one.properties["feed_origin"];
+    expect(await one.run()).toMatchObject({ saved: 0, notKept: 1 });
+    expect(await one.run()).toMatchObject({ fetched: 0 });
+    one.properties["feed_origin"] = "http://localhost";
+    expect(await one.run()).toMatchObject({ saved: 1, notKept: 0 });
   });
 });
 

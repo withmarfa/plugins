@@ -215,18 +215,21 @@ export const restoreBytes = recordBytes / 4;
 // The same half, for the values kept of fields a row has no place for.
 const besideBytes = recordBytes / 2;
 
-// The values of these fields that fit together, the first named first.
+// The values of these fields that fit together, the first named first, and
+// `null` for one with no value or no room: only a field it does not name is
+// read off the row.
 export function besideOf(
   fields: readonly string[],
   values: Readonly<Record<string, unknown>>,
 ): Record<string, JsonValue> {
-  const kept: Record<string, JsonValue> = {};
+  const kept: Record<string, JsonValue> = Object.fromEntries(
+    fields.map((field) => [field, null]),
+  );
   for (const field of fields) {
-    const value = held(values, field);
-    if (value === undefined || value === null) continue;
+    const value = (held(values, field) ?? null) as JsonValue;
     const next = { ...kept, [field]: value };
     if (Buffer.byteLength(JSON.stringify(next)) <= besideBytes)
-      kept[field] = value as JsonValue;
+      kept[field] = value;
   }
   return kept;
 }
@@ -723,7 +726,7 @@ export class Store {
     );
     Reflect.deleteProperty(next, "moved");
     if (moved.length > 0) next.moved = Object.fromEntries(moved);
-    for (const key of ["theirs", "moved", "beside"] as const)
+    for (const key of ["beside", "theirs", "moved"] as const)
       if (next[key] !== undefined && !fits(next))
         Reflect.deleteProperty(next, key);
     this.pending.set(id, next);

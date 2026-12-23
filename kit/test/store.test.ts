@@ -72,6 +72,24 @@ it("leaves out what the vendor moved where the agreement has no room for it", as
   expect(sent).toEqual([{ ...bare, moved }, full]);
 });
 
+it("gives up the values read back before the vendor's, where the agreement has no room for both", () => {
+  const store = new Store({} as unknown as Marfa, "connector", "process");
+  const theirs = { note: "x".repeat(9_000) };
+  store.set("full", {
+    vendor: {},
+    marfa: {},
+    state: "active",
+    theirs,
+    beside: { file_url: "y".repeat(8_000) },
+  });
+  expect(store.get("full")).toEqual({
+    vendor: {},
+    marfa: {},
+    state: "active",
+    theirs,
+  });
+});
+
 describe("a refusal kept with a row", () => {
   const sized = (bytes: number): Agreement => {
     const bare: Agreement = { vendor: {}, marfa: {}, state: "active" };

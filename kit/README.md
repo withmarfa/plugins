@@ -226,7 +226,7 @@ A connector often reads back from its own rows what it needs for later work, suc
 
 - **What is kept.** Where the mapping, or an installed type older than the connector, leaves a field of `readsBack` off the row, the kit keeps its value in the row's agreement: the value in the last entry `upsert` wrote, or the one `derive` set since. An entry without the field clears it. The value is never written on the row, and it goes when the row is purged.
 - **What answers it.** `held`, `linked`, `linkedEach` and `inspect` answer the field as if the row held it, so the connector reads every row alike. A value that someone else wrote in a field of the same name on the target is never answered.
-- **After a rewrite.** The kit takes the values from the version of the row before the move, so an episode that its feed no longer lists still has its addresses.
+- **After the mapping changes.** Where a changed mapping, with or without a rewrite, leaves a field off a row that already held it, the kit takes the value from where the row held it, unless someone else has changed it there. So an episode that its feed no longer lists still has its addresses.
 - **The limit.** The values take at most 8 KiB together for each row, and less where the agreement has no room beside them. The fields named first are kept first, and a value that doesn't fit isn't answered. Don't name a field that is often long, such as a body.
 
 ### Tables

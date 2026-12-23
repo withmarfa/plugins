@@ -755,9 +755,13 @@ export class Rows {
         this.kind.ownerItems.servedAs(row.id) === this.kind.type;
       const properties = { ...row.properties };
       for (const field of fields) {
-        const value =
-          held(kept, field) ?? (unmoved ? held(properties, field) : undefined);
-        if (value === undefined) Reflect.deleteProperty(properties, field);
+        const value = Object.hasOwn(kept, field)
+          ? kept[field]
+          : unmoved
+            ? held(properties, field)
+            : undefined;
+        if (value === undefined || value === null)
+          Reflect.deleteProperty(properties, field);
         else properties[field] = value;
       }
       return { ...row, properties };
@@ -1659,11 +1663,16 @@ export class Rows {
         continue;
       }
       const agreed = kept && holds(first) && this.store.get(first.id);
-      if (agreed)
+      if (agreed) {
+        const read: Record<string, unknown> = { ...agreed.beside, ...given };
         this.store.set(first.id, {
           ...agreed,
-          beside: besideOf(beside, { ...agreed.beside, ...given }),
+          beside: besideOf(
+            beside.filter((field) => Object.hasOwn(read, field)),
+            read,
+          ),
         });
+      }
       let row: Item | undefined = first;
       let written: { item: Item; unchanged: boolean } | undefined;
       let changed: string[] = [];

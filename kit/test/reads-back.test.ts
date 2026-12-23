@@ -220,6 +220,45 @@ it("keeps the values of a row on its own type, then through each rewrite that mo
   }
 });
 
+it("does not answer a value the vendor cleared, though the row still holds it", async () => {
+  await succeeds(
+    sends({ origin: "https://a.test", file_url: "https://a.test/1" }),
+  );
+  mapped();
+  await succeeds(sends({ origin: "https://a.test" }));
+  expect(harness.server.row("a:1").properties["file_url"]).toBeDefined();
+  const less = { origin: "https://a.test" };
+  expect(await answered()).toEqual([less, less]);
+  await succeeds(sends({}));
+  expect(await answered()).toEqual([{}, {}]);
+});
+
+it("keeps the values a mapping change stops writing on the same type, but not one a person changed there", async () => {
+  harness.server.installType({
+    id: "my.link",
+    label: "Link",
+    fields: {
+      title: { type: "string" },
+      link: { type: "string" },
+      home: { type: "string" },
+    },
+  });
+  const title = { from: "title" };
+  mapped(
+    { title, link: { from: "file_url" }, home: { from: "origin" } },
+    "my.link",
+  );
+  await succeeds(
+    sends({ origin: "https://a.test", file_url: "https://a.test/1" }),
+  );
+  harness.server.edit(harness.server.row("a:1").id, {
+    home: "https://internal.test",
+  });
+  mapped({ title }, "my.link");
+  const own = { file_url: "https://a.test/1" };
+  expect(await answered(), harness.lines.join("\n")).toEqual([own, own]);
+});
+
 it("refuses to start on a field to read back that the kind does not declare", async () => {
   expect(await ran(() => Promise.resolve(), ["title", "gone"])).not.toBe(0);
   expect(harness.lines.join("\n")).toContain("gone");

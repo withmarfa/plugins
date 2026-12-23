@@ -148,7 +148,6 @@ export function connector() {
       // the manifest and the thumbnail its row holds.
       const rows = await keptBy(context);
       const thumbnails = context.written(rssEntry.id).includes(thumbnailField);
-      const pictures = context.written(pictureTypeId).length > 0;
       const keepsText = context.written(rssEntry.id).includes("body");
       const known = (state.get("feeds") ?? {}) as Record<string, FeedState>;
       const configured = new Set(feeds.map((feed) => feed.key));
@@ -442,7 +441,9 @@ export function connector() {
           rows,
           thumbnails,
         );
-        const written = pictures && !keepsText ? naming(filled) : filled;
+        // Named with the picture kind off too: an entry that has left its feed
+        // is not written again when the kind is turned on.
+        const written = keepsText ? filled : naming(filled);
         await forScope(feed.key).upsert(rssEntry.id, written);
         wrote(rows, written);
         const progress = await checkpointed(feed, id, now);
@@ -484,7 +485,7 @@ export function connector() {
           log.info(`thumbnails: not made this run: ${failureOf(error)}`);
         }
       }
-      if (!pictures) return;
+      if (context.written(pictureTypeId).length === 0) return;
       // The pictures are the last of the run, and a failure in them leaves the
       // feeds' progress as it is: the entries are read again only as they change.
       try {

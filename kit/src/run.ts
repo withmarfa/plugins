@@ -109,6 +109,7 @@ import {
   markOf,
   placeIn,
   placesBefore,
+  besideFrom,
   placesOf,
   placesOn,
   settleFields,
@@ -152,7 +153,6 @@ import {
   capBytes,
   fits,
   reasonBytes,
-  besideOf,
   Store,
   beforeTrashBytes,
   restoreBytes,
@@ -1192,15 +1192,13 @@ async function settleMoved(
         : (await marfa.versions(id)).findLast(
             ({ type }) => type === moving.from,
           )?.properties;
-    const beside = besideOf(kind.beside ?? [], {
-      ...Object.fromEntries(
-        Object.entries(before).map(([field, [place]]) => [
-          field,
-          held(former ?? {}, place ?? field),
-        ]),
-      ),
-      ...agreement.beside,
-    });
+    const beside = besideFrom(
+      kind.beside ?? [],
+      agreement.beside,
+      former ?? {},
+      before,
+      writtenIn(kind, agreement, before),
+    );
     store.set(
       id,
       settleFields(
@@ -1646,6 +1644,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           leaving: Leaving;
           own: Readonly<Record<string, unknown>>;
           was: Record<string, string>;
+          beside: Agreement["beside"];
         } => {
           // Marfa answers no agreement of a row on a former type.
           const agreement = back ? undefined : store.get(row.id);
@@ -1678,6 +1677,16 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           return {
             leaving: { wrote, former: formerType, entered: destination },
             own: back ? row.properties : ownFields(row, kind.fields, before),
+            beside:
+              written === undefined || spec.beside === undefined
+                ? undefined
+                : besideFrom(
+                    spec.beside,
+                    agreement?.beside,
+                    row.properties,
+                    before,
+                    written,
+                  ),
             was: Object.fromEntries(
               Object.entries(row.properties)
                 .filter(
@@ -1972,14 +1981,11 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             } else properties[destinationStatus.field] = choice;
             return { ...landing, properties, clear };
           };
-          const { leaving, own, was } = leaves(row);
+          const { leaving, own, was, beside } = leaves(row);
           if (!back) {
             // In the agreement before the row moves and loses them.
-            if (agreed !== undefined && spec.beside !== undefined)
-              store.set(row.id, {
-                ...agreed,
-                beside: besideOf(spec.beside, { ...own, ...agreed.beside }),
-              });
+            if (agreed !== undefined && beside !== undefined)
+              store.set(row.id, { ...agreed, beside });
             const baseline = agreed?.paired?.base;
             moves.push({
               row,
@@ -5112,13 +5118,20 @@ export async function runOnce<E extends SettingsDeclaration>(
           `edit-left:${item.id}`,
           `the change made in Marfa to ${[...unsent.keys()].join(", ")} on ${item.id} was not sent before the mapping moved it, so it is not sent now; it is still in ${[...unsent.values()].join(", ")}`,
         );
+      const beside = besideFrom(
+        kind.beside ?? [],
+        agreement.beside,
+        raw.properties,
+        before,
+        written,
+      );
       store.set(
         item.id,
         settleFields(
           kind,
           item,
           raw.properties,
-          agreement,
+          { ...agreement, beside },
           fresh,
           last.id,
           (key, message) => raised.set(key, message),
