@@ -142,10 +142,7 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     ...(kept.loggedPurges !== undefined && {
       loggedPurges: kept.loggedPurges,
     }),
-    ...(kept.purgedWith !== undefined &&
-      Object.keys(kept.purgedWith).length > 0 && {
-        purgedWith: kept.purgedWith,
-      }),
+    ...(kept.purgedWith !== undefined && { purgedWith: kept.purgedWith }),
     ...(kept.relinked !== undefined && { relinked: kept.relinked }),
     ...(kept.mapping !== undefined && { mapping: kept.mapping }),
     ...(kept.watched !== undefined && { watched: kept.watched }),

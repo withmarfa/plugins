@@ -3765,7 +3765,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     ([type]) => !turnedOff(type),
   );
   const purgedWith = new Map<string, PurgedWith>();
-  const keptPurgedWith = (): Record<string, string> => {
+  const keptPurgedWith = (): Pick<Kept, "purgedWith"> => {
     const positions = new Map(
       unreadPurgedWith.map(([type, at]) => [type, unpackPositions(at)]),
     );
@@ -3777,18 +3777,21 @@ export async function runOnce<E extends SettingsDeclaration>(
         continue;
       positions.set(type, [...(positions.get(type) ?? []), position]);
     }
-    return Object.fromEntries(
-      [...positions].map(([type, at]) => [
-        type,
-        packPositions([...new Set(at)]),
-      ]),
-    );
+    if (positions.size === 0) return {};
+    return {
+      purgedWith: Object.fromEntries(
+        [...positions].map(([type, at]) => [
+          type,
+          packPositions([...new Set(at)]),
+        ]),
+      ),
+    };
   };
   let roomForPurges = 0;
   const withPurges = (others: Kept): Kept => {
     const rest: Kept = {
       ...others,
-      purgedWith: keptPurgedWith(),
+      ...keptPurgedWith(),
       ...(outbound.size > 0 && {
         outbound: [...outbound.values()].map(withPurge),
       }),
