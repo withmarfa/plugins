@@ -109,7 +109,6 @@ import {
   markOf,
   placeIn,
   placesBefore,
-  besideFrom,
   placesOf,
   placesOn,
   settleFields,
@@ -424,7 +423,6 @@ export function specsOf<E extends SettingsDeclaration>(
       const omitted = new Set(narrowed?.fields.get(kind.type.id) ?? []);
       const kept = (names: readonly string[]): string[] =>
         names.filter((name) => !omitted.has(name));
-      const beside = (kind.readsBack ?? []).filter((name) => omitted.has(name));
       const mapped = off === undefined ? planned?.fields : undefined;
       // The fields the mapping fills are the vendor's to say, so a change
       // made to one in Marfa is put back, never carried.
@@ -451,7 +449,7 @@ export function specsOf<E extends SettingsDeclaration>(
           link,
           fields,
           omitted,
-          ...(off === undefined && beside.length > 0 && { beside }),
+          readsBack: kind.readsBack ?? [],
           readOnly,
           derived: new Set(kept(kind.derived ?? [])),
           retired: retiredOf(kind, planned),
@@ -1185,27 +1183,13 @@ async function settleMoved(
         people.has(value);
       (theirs ? byHand : quiet).push(field);
     }
-    // A row that left its own type had these agreed before it moved.
-    const former =
-      kind.beside === undefined || moving.from === moving.type
-        ? undefined
-        : (await marfa.versions(id)).findLast(
-            ({ type }) => type === moving.from,
-          )?.properties;
-    const beside = besideFrom(
-      kind.beside ?? [],
-      agreement.beside,
-      former ?? {},
-      before,
-      writtenIn(kind, agreement, before),
-    );
     store.set(
       id,
       settleFields(
         kind,
         item,
         properties,
-        { ...agreement, beside },
+        agreement,
         { quiet, byHand, wrote: fresh.wrote },
         now.id,
         (key, message) => conditions.set(key, message),
@@ -1644,7 +1628,6 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           leaving: Leaving;
           own: Readonly<Record<string, unknown>>;
           was: Record<string, string>;
-          beside: Agreement["beside"];
         } => {
           // Marfa answers no agreement of a row on a former type.
           const agreement = back ? undefined : store.get(row.id);
@@ -1677,16 +1660,6 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           return {
             leaving: { wrote, former: formerType, entered: destination },
             own: back ? row.properties : ownFields(row, kind.fields, before),
-            beside:
-              written === undefined || spec.beside === undefined
-                ? undefined
-                : besideFrom(
-                    spec.beside,
-                    agreement?.beside,
-                    row.properties,
-                    before,
-                    written,
-                  ),
             was: Object.fromEntries(
               Object.entries(row.properties)
                 .filter(
@@ -1981,11 +1954,8 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             } else properties[destinationStatus.field] = choice;
             return { ...landing, properties, clear };
           };
-          const { leaving, own, was, beside } = leaves(row);
+          const { leaving, own, was } = leaves(row);
           if (!back) {
-            // In the agreement before the row moves and loses them.
-            if (agreed !== undefined && beside !== undefined)
-              store.set(row.id, { ...agreed, beside });
             const baseline = agreed?.paired?.base;
             moves.push({
               row,
@@ -5135,20 +5105,13 @@ export async function runOnce<E extends SettingsDeclaration>(
           `edit-left:${item.id}`,
           `the change made in Marfa to ${[...unsent.keys()].join(", ")} on ${item.id} was not sent before the mapping moved it, so it is not sent now; it is still in ${[...unsent.values()].join(", ")}`,
         );
-      const beside = besideFrom(
-        kind.beside ?? [],
-        agreement.beside,
-        raw.properties,
-        before,
-        written,
-      );
       store.set(
         item.id,
         settleFields(
           kind,
           item,
           raw.properties,
-          { ...agreement, beside },
+          agreement,
           fresh,
           last.id,
           (key, message) => raised.set(key, message),

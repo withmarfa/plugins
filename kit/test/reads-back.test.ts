@@ -233,7 +233,7 @@ it("does not answer a value the vendor cleared, though the row still holds it", 
   expect(await answered()).toEqual([{}, {}]);
 });
 
-it("keeps the values a mapping change stops writing on the same type, but not one a person changed there", async () => {
+const withPlaces = (): void => {
   harness.server.installType({
     id: "my.link",
     label: "Link",
@@ -243,20 +243,103 @@ it("keeps the values a mapping change stops writing on the same type, but not on
       home: { type: "string" },
     },
   });
-  const title = { from: "title" };
+};
+const both = { origin: "https://a.test", file_url: "https://a.test/1" };
+const title = { from: "title" };
+const places = { link: { from: "file_url" }, home: { from: "origin" } };
+
+it("answers what it last wrote on its own type, whoever changed the row since and wherever a mapping then puts it", async () => {
+  await succeeds(sends(both));
+  harness.server.edit(harness.server.row("a:1").id, {
+    origin: "http://localhost",
+  });
+  // An edit is put back at the start of a run, but not once a mapping leaves
+  // its field out.
+  mapped();
+  expect(await answered()).toEqual([both, both]);
+  expect(harness.server.row("a:1").properties["origin"]).toBe(
+    "http://localhost",
+  );
+});
+
+it("answers what it last wrote when a mapping gives the fields a place, then takes it away, whoever filled the place", async () => {
+  withPlaces();
+  mapped({ title }, "my.link");
+  await succeeds(sends(both));
+  mapped({ title, link: places.link }, "my.link");
+  expect(await answered()).toEqual([both, both]);
+  harness.server.edit(harness.server.row("a:1").id, {
+    home: "http://localhost",
+  });
+  mapped({ title, ...places }, "my.link");
+  expect(await answered()).toEqual([both, both]);
+  mapped({ title }, "my.link");
+  expect(await answered()).toEqual([both, both]);
+});
+
+function forget(): void {
+  const { record } = harness.server.agreements.get(
+    harness.server.row("a:1").id,
+  ) as unknown as { record: Record<string, unknown> };
+  expect(record["beside"]).toBeDefined();
+  delete record["beside"];
+}
+
+it("answers the row where the agreement keeps no values, but only what the connector wrote there", async () => {
+  withPlaces();
+  await succeeds(sends(both));
+  forget();
+  expect(await answered()).toEqual([both, both]);
+  mapped({ title });
+  expect(await answered()).toEqual([both, both]);
+  harness.server.edit(harness.server.row("a:1").id, {
+    origin: "http://localhost",
+  });
+  const own = { file_url: "https://a.test/1" };
+  expect(await answered()).toEqual([own, own]);
+});
+
+it("answers no value written for another field, or by someone else, where the agreement keeps none", async () => {
+  withPlaces();
+  mapped({ title, link: places.link }, "my.link");
+  await succeeds(sends({ file_url: "http://localhost/1" }));
+  forget();
+  harness.server.edit(harness.server.row("a:1").id, {
+    home: "http://localhost",
+  });
   mapped(
-    { title, link: { from: "file_url" }, home: { from: "origin" } },
+    { title, link: { from: "origin" }, home: { from: "file_url" } },
     "my.link",
   );
-  await succeeds(
-    sends({ origin: "https://a.test", file_url: "https://a.test/1" }),
-  );
-  harness.server.edit(harness.server.row("a:1").id, {
-    home: "https://internal.test",
-  });
+  expect(await answered()).toEqual([{}, {}]);
+});
+
+it("answers a value there is no room to keep where the row holds it", async () => {
+  const long = { ...both, file_url: "x".repeat(9_000) };
+  await succeeds(sends(long));
+  expect(await answered()).toEqual([long, long]);
+});
+
+it("guards a derive on the value it answers, where the row holds someone else's", async () => {
+  withPlaces();
   mapped({ title }, "my.link");
-  const own = { file_url: "https://a.test/1" };
-  expect(await answered(), harness.lines.join("\n")).toEqual([own, own]);
+  await succeeds(sends(both));
+  harness.server.edit(harness.server.row("a:1").id, {
+    home: "http://localhost",
+  });
+  mapped({ title, home: places.home }, "my.link");
+  const derives = (origin: string) => (context: RunContext<[]>) =>
+    context.derive(
+      own.id,
+      ["a:1"],
+      { record: { of: origin } },
+      { when: { origin } },
+    );
+  await succeeds(derives("http://localhost"));
+  expect(await answered()).toEqual([both, both]);
+  await succeeds(derives(both.origin));
+  const derived = { ...both, record: { of: both.origin } };
+  expect(await answered()).toEqual([derived, derived]);
 });
 
 it("refuses to start on a field to read back that the kind does not declare", async () => {

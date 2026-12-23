@@ -113,6 +113,25 @@ describe("a refusal kept with a row", () => {
     expect(withRefusal(sized(16 * 1024 - 10), "mark", "why")).toBeUndefined();
   });
 
+  it("keeps its reason and what the vendor moved, and gives up the values read back for them", () => {
+    const store = new Store({} as unknown as Marfa, "connector", "process");
+    const kept = {
+      ...sized(9 * 1024),
+      vendor: { note: "b" },
+      moved: { note: "a" },
+    };
+    const marked = withRefusal(
+      { ...kept, beside: { file_url: "y".repeat(8_000) } },
+      "mark",
+      "r".repeat(150),
+    );
+    store.set("full", marked ?? kept);
+    expect(store.get("full")).toEqual({
+      ...kept,
+      refused: { change: "mark", reason: "r".repeat(150) },
+    });
+  });
+
   it("takes the room of what the vendor moved before it is given up", () => {
     const full = { ...sized(16 * 1024 - 60), moved: { note: "0".repeat(32) } };
     expect(withRefusal(full, "mark", "why")).toEqual({

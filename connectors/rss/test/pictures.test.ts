@@ -331,6 +331,32 @@ describe("the pictures an entry points to", () => {
     expect(saved()).toHaveLength(2);
   });
 
+  it("asks no listed private host for the pictures of an entry whose feed's address another app changed to it", async () => {
+    delete marfa.mapping.kinds["picture"];
+    pictures["/a.png"] = { body: png(1) };
+    documents["/one.json"] = [
+      { id: "e1", title: "One", content_html: img(at("/a.png")) },
+    ];
+    const ran = async (origin: string): Promise<string[]> => {
+      asked = [];
+      const { code } = await once([`${origin}/one.json`], {
+        rss_private_hosts: "localhost 127.0.0.1",
+      });
+      expect(code).toBe(0);
+      return asked;
+    };
+    const feed = base.replace("localhost", "127.0.0.1");
+    expect(await ran(feed)).toEqual([]);
+    documents["/one.json"] = [];
+    marfa.edit(entry("e1").id, { feed_origin: base });
+    onType(texts);
+    marfa.mapping.kinds["picture"] = { enabled: true };
+    marfa.mapping.version = 2;
+    expect(await ran(feed)).toEqual([]);
+    expect(entry("e1").properties["feed_origin"]).toBe(base);
+    expect(manifest("e1")).toBeUndefined();
+  });
+
   it.each([
     ["a type that keeps the text", texts],
     ["a type that keeps no text", { title: { type: "string" } }],

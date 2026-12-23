@@ -212,19 +212,16 @@ export const theirsBytes = recordBytes / 2;
 export const beforeTrashBytes = recordBytes / 2;
 export const restoreBytes = recordBytes / 4;
 
-// The same half, for the values kept of fields a row has no place for.
+// The same half, for the values a connector reads back.
 const besideBytes = recordBytes / 2;
 
 // The values of these fields that fit together, the first named first, and
-// `null` for one with no value or no room: only a field it does not name is
-// read off the row.
+// `null` for one with no value: only a field with no room is not named.
 export function besideOf(
   fields: readonly string[],
   values: Readonly<Record<string, unknown>>,
 ): Record<string, JsonValue> {
-  const kept: Record<string, JsonValue> = Object.fromEntries(
-    fields.map((field) => [field, null]),
-  );
+  const kept: Record<string, JsonValue> = {};
   for (const field of fields) {
     const value = (held(values, field) ?? null) as JsonValue;
     const next = { ...kept, [field]: value };
@@ -502,8 +499,11 @@ export function capBytes(text: string, bytes: number): string {
   return kept;
 }
 
+// `Store.set` gives up `beside` where it has no room, so nothing else is given
+// up for it.
 export function fits(agreement: Agreement, spare = 0): boolean {
-  return Buffer.byteLength(JSON.stringify(agreement)) <= recordBytes - spare;
+  const rest = JSON.stringify({ ...agreement, beside: undefined });
+  return Buffer.byteLength(rest) <= recordBytes - spare;
 }
 
 // The reason goes first where both would pass the instance's cap, and nothing
@@ -698,7 +698,7 @@ export class Store {
     this.hooks?.changed(id);
     // An agreement rebuilt for its fields keeps the row's agreed tags, when it
     // was settled, who wrote what, what the vendor held before its trash, and
-    // what the row has no place for.
+    // what the connector reads back.
     const was = this.get(id);
     const next: Agreement = { ...agreement };
     for (const key of [
@@ -726,7 +726,9 @@ export class Store {
     );
     Reflect.deleteProperty(next, "moved");
     if (moved.length > 0) next.moved = Object.fromEntries(moved);
-    for (const key of ["beside", "theirs", "moved"] as const)
+    if (Buffer.byteLength(JSON.stringify(next)) > recordBytes)
+      Reflect.deleteProperty(next, "beside");
+    for (const key of ["theirs", "moved"] as const)
       if (next[key] !== undefined && !fits(next))
         Reflect.deleteProperty(next, key);
     this.pending.set(id, next);

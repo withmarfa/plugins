@@ -12,7 +12,7 @@ import type { Item } from "./define.js";
 import type { Plan } from "./mapping.js";
 import { carriable, sayRows, type RowTally, type Spec } from "./rows.js";
 import { literalOf, statusTypeKey } from "./status.js";
-import { besideOf, fits } from "./store.js";
+import { fits } from "./store.js";
 import { apartTags, epochOf, fieldOf, fitTags } from "./tags.js";
 
 export const markOf = (
@@ -234,33 +234,6 @@ export function writtenIn(
     const base = field === statusOf(kind) ? agreement.paired?.base : undefined;
     return base === undefined ? at(agreement.marfa, field) : mark(base);
   };
-}
-
-// `beside` once a mapping stops writing more of these fields: what was kept,
-// and what the connector wrote where the row still holds it.
-export function besideFrom(
-  fields: readonly string[],
-  kept: Agreement["beside"],
-  properties: Readonly<Record<string, unknown>>,
-  before: Places,
-  written: (place: string, value?: unknown) => string,
-): NonNullable<Agreement["beside"]> {
-  const found = fields.flatMap((field) => {
-    const place = placeIn(before, field);
-    if (place === undefined) return [];
-    const value = held(properties, place);
-    return value !== undefined && written(place, value) === mark(value)
-      ? [[field, value] as const]
-      : [];
-  });
-  const values: Record<string, unknown> = {
-    ...Object.fromEntries(found),
-    ...kept,
-  };
-  return besideOf(
-    fields.filter((field) => Object.hasOwn(values, field)),
-    values,
-  );
 }
 
 export interface Fresh {

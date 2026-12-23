@@ -168,6 +168,44 @@ describe("the connector's transcripts and audio, run as a process", () => {
     ]);
   });
 
+  it("saves the files of an episode that left its feed, once the mapping gives their address a field", async () => {
+    onType({ title: { type: "string" }, link: { type: "string" } });
+    marfa.mapping.kinds["transcript"] = { enabled: false };
+    serve(withFiles(1));
+    serveFiles(1);
+    await once();
+    serve([]);
+    due();
+    marfa.mapping.kinds["episode"] = {
+      ...must(marfa.mapping.kinds["episode"]),
+      fields: { title: { from: "title" }, link: { from: "transcript_url" } },
+    };
+    marfa.mapping.kinds["transcript"] = { enabled: true };
+    audioKind(true);
+    await once();
+    expect(transcripts()).toHaveLength(1);
+    expect(rowsOf("podcast.audio")).toHaveLength(1);
+  });
+
+  it("saves the files of an unmapped episode that left its feed before the kit kept their addresses", async () => {
+    marfa.mapping.kinds["transcript"] = { enabled: false };
+    serve(withFiles(1));
+    serveFiles(1);
+    await once();
+    serve([]);
+    toLibrary();
+    due();
+    for (const { record } of marfa.agreements.values() as Iterable<{
+      record: { beside?: unknown };
+    }>)
+      delete record.beside;
+    marfa.mapping.kinds["transcript"] = { enabled: true };
+    audioKind(true);
+    await once();
+    expect(transcripts()).toHaveLength(1);
+    expect(rowsOf("podcast.audio")).toHaveLength(1);
+  });
+
   it("reads the chapters of an episode mapped onto a type that has no field for their address", async () => {
     onType({
       title: { type: "string" },
