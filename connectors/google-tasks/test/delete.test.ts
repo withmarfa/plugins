@@ -775,6 +775,8 @@ describe("a task binned in Marfa and restored in Google", () => {
 
   test("stays when its row was purged before a run saw it", async () => {
     restore();
+    // Marfa's clock starts behind Google's, and the purge came after.
+    w.marfa.advance(86_400_000);
     w.marfa.purgeById(id);
     await w.once();
     expect(w.problems).toContain('Google Tasks still holds \\"Task\\"');

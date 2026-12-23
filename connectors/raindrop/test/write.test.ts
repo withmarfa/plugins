@@ -623,8 +623,10 @@ describe("a trash, purge and restore made in Marfa", () => {
   });
 
   it("leaves a purged bookmark in Raindrop's Trash unless purges are carried", async () => {
-    const one = w.raindrop.bookmark("One");
-    const two = w.raindrop.bookmark("Two");
+    // Raindrop's clock runs ahead of Marfa's here, and the purges came after.
+    const before = { lastUpdate: "2026-01-01T00:00:00.000Z" };
+    const one = w.raindrop.bookmark("One", before);
+    const two = w.raindrop.bookmark("Two", before);
     await ok();
     w.marfa.trash(bookmarkRow(one._id).id);
     w.marfa.purgeById(bookmarkRow(one._id).id);
