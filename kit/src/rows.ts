@@ -630,6 +630,45 @@ export class Rows {
     return { found, purged };
   }
 
+  // Asks Marfa again about keys it held nothing under.
+  askAgain(keys: Iterable<string>): void {
+    const prefix = this.kind.link === undefined ? "key" : "link";
+    for (const key of keys) this.asked.delete(`${prefix}:${key}`);
+  }
+
+  // The keys whose rows a person put in the bin, or purged. A trash already
+  // agreed with the vendor is older than what the vendor sent since.
+  async binned(
+    keys: readonly string[],
+  ): Promise<{ trashed: string[]; purged: string[] }> {
+    const { found, purged } = await this.named(keys);
+    const inBin = [...found].filter(([, row]) => row.state === "trashed");
+    await this.store.fetch(inBin.map(([, row]) => row.id));
+    const prefix = this.kind.link === undefined ? "key" : "link";
+    return {
+      trashed: inBin
+        .filter(([, row]) => {
+          const agreement = this.store.get(row.id);
+          return (
+            agreement?.state !== "trashed" ||
+            agreement.waiting?.[stateKey] !== undefined
+          );
+        })
+        .map(([key]) => key),
+      purged: [...purged].filter((key) => {
+        const at = this.buried.get(`${prefix}:${key}`)?.purged_at;
+        return (
+          at !== undefined &&
+          this.hooks.ownTombstones?.has(
+            this.kind.type,
+            `${prefix}:${key}`,
+            at,
+          ) !== true
+        );
+      }),
+    };
+  }
+
   private narrowed(given: Entry): Entry {
     let entry = given;
     const mapped = this.kind.fieldMap;
@@ -714,13 +753,12 @@ export class Rows {
   }
 
   // `again` for entries the kit set aside, all of which Marfa may refuse again.
-  async upsert(entries: readonly Entry[], again = false): Promise<void> {
+  async upsert(sent: readonly Entry[], again = false): Promise<void> {
     this.batch = batch();
     this.again = again;
     // Copied, since the connector may change its entry while Marfa answers.
-    this.given = new Map(
-      entries.map((given) => [given.source_id, copied(given)]),
-    );
+    const entries = sent.map((entry) => copied(entry));
+    this.given = new Map(entries.map((given) => [given.source_id, given]));
     // The last of a repeated key wins, as the vendor's latest word on it.
     const latest = new Map(
       entries.map((given) => {
@@ -1200,7 +1238,7 @@ export class Rows {
             continue;
           }
         }
-        await this.absorb(error, entry.source_id, false, entry);
+        await this.absorb(error, entry.source_id, false, entry, true);
         return;
       }
     }
@@ -3020,7 +3058,7 @@ export class Rows {
       return;
     }
     // It waits on as it was: the position it came from is long past.
-    if (this.again && !unmendable.has(error.code)) return;
+    if (this.again) return;
     this.hooks.inboundRefused?.();
     if (raced.has(error.code)) {
       this.held += 1;

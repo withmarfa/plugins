@@ -235,7 +235,8 @@ export function connector() {
       // A failed lookup stops the asking, but what is certain is archived
       // first.
       let failed: Error | undefined;
-      for (const row of await held(exampleItem.id)) {
+      const { rows, waiting } = await held(exampleItem.id);
+      for (const row of [...rows, ...waiting]) {
         const id = row.properties["example_id"];
         if (typeof id !== "string" || listed.has(id)) continue;
         try {

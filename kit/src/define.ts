@@ -212,12 +212,20 @@ export type InboundEntry = Omit<Entry, "file" | "properties"> & {
   readonly properties: Readonly<Record<string, JsonValue>>;
 };
 
-/** A row Marfa refused and the kit set aside. */
-export interface Waiting {
-  /** The link value, or the `source_id` for a type with no link. */
+/** A row Marfa refused and the kit set aside, as the connector last gave it. */
+export interface Waiting extends InboundEntry {
+  /** What `archive` takes: the link value, or the `source_id` for a type with no link. */
   readonly key: string;
-  /** If absent, the connector must send the row again before it can land. */
-  readonly entry?: InboundEntry;
+  readonly type: string;
+  /** False where the kit kept no more than the key: the connector must send the row again before it can land. */
+  readonly whole: boolean;
+}
+
+/** What Marfa holds, with what it may hold later. Compare both with what the vendor lists, and `archive` what it deleted. */
+export interface HeldRows {
+  readonly rows: Item[];
+  /** The rows of the type that Marfa refused, whether or not it holds an earlier version. */
+  readonly waiting: readonly Waiting[];
 }
 
 export type ScopedRunContext<E extends SettingsDeclaration> = Omit<
@@ -283,10 +291,7 @@ export interface RunContext<E extends SettingsDeclaration> {
    * it, so `state` and `checkpoint` still move past it.
    */
   readonly upsert: (type: string, entries: readonly Entry[]) => Promise<void>;
-  /**
-   * The rows of the type that are set aside. `archive` one the vendor no longer
-   * holds, since the listing of the rows Marfa holds cannot show it.
-   */
+  /** The rows of the type that are set aside, as `held` answers them, without a read of Marfa. */
   readonly waiting: (type: string) => readonly Waiting[];
   /** A trashed row is left alone; one archived here returns when the vendor sends it again. */
   readonly archive: (
@@ -335,14 +340,14 @@ export interface RunContext<E extends SettingsDeclaration> {
     connection: string,
     target: Target,
     options?: { rows?: "told" | "all"; state?: "active" | "any" },
-  ) => Promise<Item[] | undefined>;
+  ) => Promise<HeldRows | undefined>;
   /** `linked` for many targets of one type, keyed by id (empty where none), in a few requests. */
   readonly linkedEach: (
     type: string,
     connection: string,
     targets: { type: string; ids: readonly string[] },
     options?: { rows?: "told" | "all"; state?: "active" | "any" },
-  ) => Promise<ReadonlyMap<string, Item[]> | undefined>;
+  ) => Promise<ReadonlyMap<string, HeldRows> | undefined>;
   /**
    * Whether the owner's mapping dropped this connection of the type, because
    * the edge type does not take the type one of its ends lands on, or turned off
@@ -382,7 +387,7 @@ export interface RunContext<E extends SettingsDeclaration> {
       edges?: boolean;
       most?: number;
     },
-  ) => Promise<Item[]>;
+  ) => Promise<HeldRows>;
   /** Fresh identity evidence, no agreement needed, every item state and purge tombstones. A failed read throws and never proves absence. */
   readonly inspect: (
     type: string,

@@ -16,6 +16,7 @@ export {
   type ConnectorOf,
   type Delivery,
   type Entry,
+  type HeldRows,
   type Hint,
   type Direction,
   type Setting,

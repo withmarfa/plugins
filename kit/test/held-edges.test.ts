@@ -46,7 +46,10 @@ describe("the rows a connector holds, read with their edges", () => {
     second.connections = [inCollection];
     let rows: Item[] = [];
     second.read = async (context) => {
-      rows = await context.held(testType.id, { state: "any", ...options });
+      ({ rows } = await context.held(testType.id, {
+        state: "any",
+        ...options,
+      }));
     };
     expect(await harness.once(second), harness.lines.join("\n")).toBe(0);
     return rows;

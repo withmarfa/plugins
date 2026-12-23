@@ -140,19 +140,19 @@ async function recentEntries<E extends SettingsDeclaration>(
     archive: () => Promise.resolve(),
     purge: () => Promise.resolve(),
     derive: () => Promise.resolve(),
-    linked: () => Promise.resolve([]),
+    linked: () => Promise.resolve({ rows: [], waiting: [] }),
     linkedEach: (
       _type: string,
       _connection: string,
       targets: { readonly ids: readonly string[] },
     ) =>
       Promise.resolve(
-        new Map<string, Item[]>(targets.ids.map((id) => [id, []])),
+        new Map(targets.ids.map((id) => [id, { rows: [], waiting: [] }])),
       ),
     waiting: () => [],
     drops: () => false,
     known: () => Promise.resolve(new Set<string>()),
-    held: () => Promise.resolve([]),
+    held: () => Promise.resolve({ rows: [], waiting: [] }),
     inspect: () => Promise.resolve({ items: [], tombstones: [] }),
     written: (type: string): readonly string[] =>
       connector.types.find((kind) => kind.type.id === type)?.fields ?? [],

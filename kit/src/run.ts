@@ -32,6 +32,7 @@ import type {
   SettingsDeclaration,
   SettingValues,
   Item,
+  HeldRows,
   InboundEntry,
   JsonValue,
   Log,
@@ -175,12 +176,12 @@ import {
 import {
   checkedJson,
   digest,
-  fitsJournal,
   keptEntry,
-  replaces,
+  keyOf,
+  partsOf,
   rowKey,
-  speaksFor,
-  waitingRow,
+  shownWaiting,
+  WaitingRows,
   type WaitingRow,
 } from "./inbound-retry.js";
 import { edgeTypesOf, endsOf, takesPosition, wireOf } from "./shipped.js";
@@ -2415,12 +2416,9 @@ export async function runOnce<E extends SettingsDeclaration>(
   const env = setup.values;
   interface Scope {
     name: string;
-    journal: Map<string, WaitingRow | null>;
     ids: Set<string>;
     blocked?: Extract<CheckpointResult, { committed: false }>["reason"];
   }
-  // What the run does outside any scope the connector binds.
-  const root: Scope = { name: "", journal: new Map(), ids: new Set() };
   const scopes = new Map<string, Scope>();
   const roomProven = new Set<string>();
   const owners = new Map<string, Set<Scope | undefined>>();
@@ -2872,31 +2870,14 @@ export async function runOnce<E extends SettingsDeclaration>(
     { change: Change; reason?: string; agreement?: Agreement }
   >();
   let narrowed: Promise<string[]> | undefined;
-  // The rows that wait, as saved and as the scopes named have moved them since.
-  const waitingIn = (...of: readonly Scope[]): WaitingRow[] => {
-    const rows = new Map(
-      (acknowledged.waitingRows ?? []).map((row) => [
-        rowKey(row.type, row.sourceId),
-        row,
-      ]),
-    );
-    for (const { journal } of of)
-      for (const [key, row] of journal) {
-        if (row === null) rows.delete(key);
-        else rows.set(key, row);
-      }
-    return [...rows.values()];
-  };
-  const everyScope = (): Scope[] => [root, ...scopes.values()];
-  // The last word on a row is one scope's: another's, saved later, would bring
-  // back what this one settled.
-  const keepAside = (key: string, row: WaitingRow | null): void => {
-    for (const { journal } of everyScope()) journal.delete(key);
-    (activeScope ?? root).journal.set(key, row);
-  };
-  const letGoOf = (stands: (row: WaitingRow) => boolean): void => {
-    for (const row of waitingIn(...everyScope()))
-      if (stands(row)) keepAside(rowKey(row.type, row.sourceId), null);
+  // Every save of the state holds these, whichever scope saves its progress.
+  const aside = new WaitingRows(acknowledged.waitingRows ?? []);
+  const parts = partsOf(connector.connections ?? []);
+  // Those the state holds already, as they now stand, for a save that moves no
+  // progress or has no room for more.
+  const savedWaiting = (): WaitingRow[] => {
+    const saved = new Set((acknowledged.waitingRows ?? []).map(rowKey));
+    return aside.list().filter((row) => saved.has(rowKey(row)));
   };
   const linkIn = (type: string, entry: Entry): string | undefined =>
     lane(type).rows.linkOf(cleaned(entry.properties));
@@ -2904,11 +2885,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     const link = lane(item.type).rows.linkOf(item.properties);
     return (row) =>
       row.type === item.type &&
-      (row.link === undefined
-        ? row.sourceId === item.source_id
-        : row.link === link);
+      ((item.source === lane(item.type).spec.source &&
+        row.sourceId === item.source_id) ||
+        (row.link !== undefined && row.link === link));
   };
-  // The keys of the rows this run handed to Marfa, the kit's own retries aside.
+  // The rows this run handed to Marfa, the kit's own retries aside.
   const handed = new Set<string>();
   let retrying = false;
   const hooks = {
@@ -2926,23 +2907,15 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (activeScope !== undefined) activeScope.blocked = "row-refused";
     },
     setAside: (type: string, given: Entry, error: Refusal): boolean => {
-      const link = linkIn(type, given);
-      const key = rowKey(type, given.source_id);
-      const row = waitingRow(type, given, link, {
+      const kept = aside.setAside(type, given, linkIn(type, given), {
         code: error.code,
         reason: capBytes(logger.redact(error.detail), reasonBytes),
       });
-      const earlier = (one: WaitingRow): boolean =>
-        one.type === type && replaces(given, link, one);
-      const rest = waitingIn(...everyScope()).filter((one) => !earlier(one));
-      if (rest.some((one) => rowKey(one.type, one.sourceId) === key))
-        return true;
-      if (fitsJournal([...rest, row])) {
-        letGoOf(earlier);
-        keepAside(key, row);
+      if (retrying) return true;
+      if (kept) {
+        handed.add(rowKey({ type, sourceId: given.source_id }));
         return true;
       }
-      if (retrying) return true;
       if (activeScope !== undefined) activeScope.blocked = "state-oversized";
       raised.set(
         activeScope === undefined
@@ -2953,8 +2926,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       return false;
     },
     dealtWith: (type: string, entry: Entry): void => {
-      const link = linkIn(type, entry);
-      letGoOf((row) => row.type === type && replaces(entry, link, row));
+      aside.letGo({ type, entry, link: linkIn(type, entry) });
     },
     inboundRefused: () => {
       if (activeScope !== undefined) activeScope.blocked = "row-refused";
@@ -3379,15 +3351,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     replace: (...args) => run(() => tableWriter.replace(...args)),
     read: (...args) => run(() => tableWriter.read(...args)),
   });
-  const aside: RunContext<E>["waiting"] = (type) =>
+  const waitingOf: RunContext<E>["waiting"] = (type) =>
     off(type)
       ? []
-      : waitingIn(...everyScope())
+      : aside
+          .list()
           .filter((row) => row.type === type)
-          .map(({ sourceId, link, entry }) => ({
-            key: link ?? sourceId,
-            ...(entry !== undefined && { entry: structuredClone(entry) }),
-          }));
+          .map((row) => shownWaiting(row, lane(type).spec.link));
   const context: RunContext<E> = {
     waitUntil,
     accessToken,
@@ -3404,7 +3374,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (name.length === 0) throw new Error("a scope needs a name");
       const scope: Scope = scopes.get(name) ?? {
         name,
-        journal: new Map(),
         ids: new Set<string>(),
       };
       scopes.set(name, scope);
@@ -3439,13 +3408,11 @@ export async function runOnce<E extends SettingsDeclaration>(
           off(type)
             ? Promise.resolve()
             : serial(scope, () => purgeRows(type, keys)),
-        waiting: aside,
+        waiting: waitingOf,
         derive: (type, keys, values, options) =>
           off(type)
             ? Promise.resolve()
-            : serial(scope, () =>
-                lane(type).rows.derive(keys, values, options?.when),
-              ),
+            : serial(scope, () => derive(type, keys, values, options)),
         linked: (...args) => serial(scope, () => linked(...args)),
         linkedEach: (...args) => serial(scope, () => linkedEach(...args)),
         drops,
@@ -3465,11 +3432,11 @@ export async function runOnce<E extends SettingsDeclaration>(
         : unscoped(() => archiveRows(type, keys, options)),
     purge: (type, keys) =>
       off(type) ? Promise.resolve() : unscoped(() => purgeRows(type, keys)),
-    waiting: aside,
+    waiting: waitingOf,
     derive: (type, keys, values, options) =>
       off(type)
         ? Promise.resolve()
-        : unscoped(() => lane(type).rows.derive(keys, values, options?.when)),
+        : unscoped(() => derive(type, keys, values, options)),
     linked: (...args) => unscoped(() => linked(...args)),
     linkedEach: (...args) => unscoped(() => linkedEach(...args)),
     drops,
@@ -3485,13 +3452,9 @@ export async function runOnce<E extends SettingsDeclaration>(
   const upsertRows = (type: string, entries: readonly Entry[]) => {
     const { rows, spec } = lane(type);
     if (!retrying)
-      for (const entry of entries) {
-        const link = linkIn(type, entry);
-        handed.add(rowKey(type, entry.source_id));
-        for (const row of waitingIn(...everyScope()))
-          if (row.type === type && speaksFor(entry, link, row))
-            handed.add(rowKey(type, row.sourceId));
-      }
+      for (const entry of entries)
+        for (const row of aside.replacedBy(type, entry, linkIn(type, entry)))
+          handed.add(rowKey(row));
     if (spec.archived !== undefined || holds.holdsArchives(type)) {
       const archived = sentArchived.get(type) ?? new Set<string>();
       sentArchived.set(type, archived);
@@ -3510,35 +3473,93 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     return rows.upsert(entries, retrying);
   };
+  const derive: RunContext<E>["derive"] = async (
+    type,
+    keys,
+    values,
+    options,
+  ) => {
+    await lane(type).rows.derive(keys, values, options?.when);
+    aside.derive(type, keys, values, options?.when);
+  };
   // A vendor that no longer holds a row is done with it, whether or not it ever
   // reached Marfa. One this run read as archived is still the vendor's.
-  const letGoOfKeys = (type: string, keys: readonly string[]): void => {
-    const { archivable } = lane(type).rows;
-    const gone = new Set(
-      keys.filter(
+  const letGoOfKeys = (
+    type: string,
+    named: readonly string[],
+    along: ReadonlySet<string> = parts.archived,
+  ): void => {
+    const { rows } = lane(type);
+    const keys = new Set(
+      named.filter(
         (key) =>
-          archivable?.has(key) !== false &&
+          rows.archivable?.has(key) !== false &&
           sentArchived.get(type)?.has(key) !== true,
       ),
     );
-    letGoOf((row) => row.type === type && gone.has(row.link ?? row.sourceId));
+    // One that waited may have reached Marfa another way since it was looked up.
+    rows.askAgain(
+      aside
+        .list()
+        .filter((row) => row.type === type && keys.has(keyOf(row)))
+        .map(keyOf),
+    );
+    aside.letGo({ type, keys, parts: along });
   };
-  // Run once the vendor is read, so what it says now goes before what waits.
+  // What a person put in the bin or purged, which the connector is not told of
+  // for a kind it only reads.
+  const letGoOfBinned = async (): Promise<void> => {
+    const whole = new Set<string>();
+    const asked = new Map<string, Set<string>>();
+    const ask = (type: string, key: string): void => {
+      asked.set(type, (asked.get(type) ?? new Set()).add(key));
+    };
+    for (const row of aside.list()) {
+      if (row.entry === undefined) ask(row.type, keyOf(row));
+      else whole.add(rowKey({ type: row.type, sourceId: keyOf(row) }));
+      for (const [id, hosts] of Object.entries(row.entry?.connections ?? {}))
+        if (parts.binned.has(id))
+          for (const host of hosts) ask(host.type, host.id);
+    }
+    for (const [type, keys] of asked) {
+      if (!lanes.has(type) || off(type)) continue;
+      const { trashed, purged } = await lane(type).rows.binned([...keys]);
+      aside.letGo({
+        type,
+        // Its own retry says whether the vendor changed one since its purge.
+        keys: new Set([
+          ...trashed,
+          ...purged.filter(
+            (key) => !whole.has(rowKey({ type, sourceId: key })),
+          ),
+        ]),
+        parts: parts.binned,
+      });
+    }
+  };
+  // Run once the vendor is read, so what it says now goes before what waits. A
+  // run for deliveries retries only what they named: it cannot tell whether the
+  // vendor deleted the rest.
   const retryWaiting = async (): Promise<void> => {
-    letGoOf(({ type }) => !specs.has(type) || off(type));
+    aside.letGo({ off: (type) => !specs.has(type) || off(type) });
+    await letGoOfBinned();
     const again = new Map<string, InboundEntry[]>();
-    for (const { type, sourceId, link, entry } of waitingIn(...everyScope()))
+    for (const row of aside.list())
       if (
-        entry !== undefined &&
-        !handed.has(rowKey(type, sourceId)) &&
-        !holds.archives(type, link ?? sourceId)
+        row.entry !== undefined &&
+        !handed.has(rowKey(row)) &&
+        lane(row.type).rows.archivable?.has(keyOf(row)) !== false &&
+        !holds.archives(row.type, keyOf(row)) &&
+        !aside.hangsFrom(row, parts.archived, (host) =>
+          holds.archives(host.type, host.id),
+        )
       )
-        again.set(type, [...(again.get(type) ?? []), entry]);
+        again.set(row.type, [...(again.get(row.type) ?? []), row.entry]);
     retrying = true;
     try {
       for (const [type, entries] of again) {
         await upsertRows(type, entries);
-        const still = new Set(aside(type).map(({ key }) => key));
+        const still = new Set(waitingOf(type).map(({ key }) => key));
         const archived = [...(sentArchived.get(type) ?? [])].filter(
           (key) =>
             !still.has(key) &&
@@ -3576,9 +3597,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     const now = named.filter((key) => !coveredSet.has(key));
     // One that never reached Marfa is not counted or kept, so nothing else
     // would settle it. The rest wait with their archives.
-    const waits = new Set(aside(type).map(({ key }) => key));
+    const waits = new Set(waitingOf(type).map(({ key }) => key));
     const asked = covered.filter((key) => waits.has(key));
     if (asked.length > 0) {
+      rows.askAgain(asked);
       const { found } = await rows.named(asked);
       letGoOfKeys(
         type,
@@ -3592,7 +3614,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   // has read the vendor; a run for deliveries purges only what it read.
   const purgeRows = async (type: string, keys: readonly string[]) => {
     const { rows } = lane(type);
-    letGoOfKeys(type, keys);
+    letGoOfKeys(type, keys, parts.binned);
     if (!holds.holdsArchives(type)) return rows.purge(keys);
     const named = [...new Set(keys)];
     const unread = named.filter(
@@ -3630,7 +3652,20 @@ export async function runOnce<E extends SettingsDeclaration>(
   ) => {
     const { rows } = lane(type);
     if (drops(type, connection) || off(targets.type)) return undefined;
-    const answer = new Map<string, Item[]>(targets.ids.map((id) => [id, []]));
+    const refused = waitingOf(type);
+    const answer = new Map<string, HeldRows>(
+      targets.ids.map((id) => [
+        id,
+        {
+          rows: [],
+          waiting: refused.filter((row) =>
+            row.connections?.[connection]?.some(
+              (one) => one.type === targets.type && one.id === id,
+            ),
+          ),
+        },
+      ]),
+    );
     const { found: held } = await lane(targets.type).rows.named([
       ...answer.keys(),
     ]);
@@ -3651,9 +3686,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     for (const [targetRow, connected] of found) {
       const key = keyOf.get(targetRow);
       if (key === undefined) continue;
-      answer.set(
-        key,
-        connected
+      answer.get(key)?.rows.push(
+        ...connected
           .filter((row) => {
             if (!told.has(row.id) || row.type !== type) return false;
             const named =
@@ -3799,8 +3833,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     return listed.filter(owned).map((row) => structuredClone(row));
   };
-  const heldRows: RunContext<E>["held"] = (type, options) =>
-    listHeld(type, options, options?.most);
+  const heldRows: RunContext<E>["held"] = async (type, options) => ({
+    rows: await listHeld(type, options, options?.most),
+    waiting: waitingOf(type),
+  });
   const callChange = (change: Change) => {
     if (connector.onChange === undefined)
       throw new Error("no outbound handler");
@@ -4283,7 +4319,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   const envelope = (
     vendorState: Record<string, unknown>,
-    waitingRows = acknowledged.waitingRows ?? [],
+    waitingRows: readonly WaitingRow[],
   ): Kept => ({
     ...withOwnerLinks(
       withPurges({
@@ -4292,7 +4328,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         ...(ownKeys.length > 0 && { ownKeys }),
         ...keptWithdrawn(),
         ...(outboundRetryAt !== undefined && { outboundRetryAt }),
-        ...(waitingRows.length > 0 && { waitingRows }),
+        ...(waitingRows.length > 0 && { waitingRows: [...waitingRows] }),
         state: vendorState,
         conditions: lossesFirst([
           ...[
@@ -4341,7 +4377,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       throw new Error("outbound journal operations must be awaited");
     outboundBusy = true;
     try {
-      const snapshot = envelope(acknowledged.state);
+      const snapshot = envelope(acknowledged.state, savedWaiting());
       const at = await store.save(snapshot);
       check();
       acknowledged = structuredClone(snapshot);
@@ -4374,6 +4410,38 @@ export async function runOnce<E extends SettingsDeclaration>(
     rememberVendorRetry(error, itemId);
     await saveOutbound();
   };
+  // Saved before what was agreed is, since a run that stops between the two would
+  // write what waited over what it carried.
+  const toldVendor = async (
+    change: Change,
+    operation: "change" | "remake",
+    answer?: Entry,
+  ): Promise<void> => {
+    const { item, kind } = change;
+    const { rows, spec } = lane(item.type);
+    if (operation === "remake" || kind === "trashed" || kind === "purged") {
+      const key =
+        spec.link === undefined
+          ? item.source_id
+          : (store.get(item.id)?.link ?? rows.linkOf(item.properties));
+      if (key !== undefined)
+        aside.letGo({
+          type: item.type,
+          keys: new Set([key]),
+          parts: operation === "remake" ? new Set() : parts.binned,
+        });
+    } else
+      aside.told(rowOf(item), {
+        change,
+        answer,
+        linkOf: (type, { properties }) => lane(type).rows.linkOf(properties),
+      });
+    if (
+      JSON.stringify(savedWaiting()) !==
+      JSON.stringify(acknowledged.waitingRows ?? [])
+    )
+      await saveOutbound();
+  };
   const invoke = async <T>(
     given: Change,
     operation: "change" | "remake",
@@ -4394,8 +4462,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     try {
       if (!outbound.has(change.item.id)) await verifyStatus(change);
       const result = await callback(change);
-      // The vendor holds something newer now, which the next read brings.
-      if (result !== false) letGoOf(rowOf(change.item));
       checkDurability();
       if (outboundBusy || phase.rootInFlight > 0) {
         phase.unfinishedOperations = true;
@@ -4405,6 +4471,12 @@ export async function runOnce<E extends SettingsDeclaration>(
       // One left unsettled under a trash or purge waits, named by the replay.
       if (pending !== undefined && !pending.acknowledged && !supersedes)
         throw new Error("outbound success requires a durable acknowledgment");
+      if (operation === "change" || result !== false)
+        await toldVendor(
+          change,
+          operation,
+          pending?.answer ?? (result as Entry | undefined),
+        );
       return result;
     } catch (error) {
       // A refused trash leaves the create it overtook unrefused.
@@ -4564,13 +4636,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       throw new Error("checkpoint requires acknowledged loaded state");
     const candidate = jsonValue(value);
     const vendorState = { ...acknowledged.state, [key]: candidate };
-    const waitingRows = waitingIn(scope);
-    if (!fitsJournal(waitingRows))
-      return { committed: false, reason: "state-oversized" };
     const fitsState = (): boolean =>
       Buffer.byteLength(
         JSON.stringify({
-          ...fittedState(envelope(vendorState, waitingRows)),
+          ...fittedState(envelope(vendorState, aside.list())),
           conditions: undefined,
         }),
       ) <=
@@ -4616,7 +4685,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     check();
     if (!fitsState()) return { committed: false, reason: "state-oversized" };
-    const kept = jsonValue(envelope(vendorState, waitingRows)) as Kept;
+    const kept = jsonValue(envelope(vendorState, aside.list())) as Kept;
     try {
       await store.save(kept);
     } catch (error) {
@@ -4645,7 +4714,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (ownership?.size === 0) owners.delete(id);
     }
     scope.ids.clear();
-    scope.journal.clear();
     roomProven.add(logger.redact(`${journalFull}:${scope.name}`));
     return { committed: true };
   };
@@ -6838,6 +6906,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     const change = restoreChange(record.superseding ?? record.change);
     const id = change.item.id;
     const { spec, rows } = lane(change.item.type);
+    await toldVendor(
+      change,
+      record.superseding === undefined ? record.operation : "change",
+      record.answer,
+    );
     const kind = forRow(spec, change.item);
     const meanwhile = settledMeanwhile(record);
     const before = store.get(id);
@@ -7432,7 +7505,11 @@ export async function runOnce<E extends SettingsDeclaration>(
             },
           });
           order.add(id);
-        } else if (kind.twoWay && !unlinked && !waitingIn().some(rowOf(last))) {
+        } else if (
+          kind.twoWay &&
+          !unlinked &&
+          !aside.list().some(rowOf(last))
+        ) {
           unagreed += 1;
         }
         continue;
@@ -8479,11 +8556,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       "the state is held, so the next run reads the vendor again: a write did not land",
     );
   }
-  // A run that fails reads the vendor again, so only what it had saved counts.
-  let waitingRows =
-    failure === undefined
-      ? waitingIn(...everyScope())
-      : (acknowledged.waitingRows ?? []);
+  let waitingRows = aside.list();
   // A full journal stands until its scope commits, whether or not this run
   // reached the scope.
   for (const [key, message] of Object.entries(acknowledged.conditions)) {
@@ -8535,7 +8608,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     });
   let closing = close();
   if (waitingRows.length > 0 && stateBytes(fittedState(closing)) > stateCap) {
-    waitingRows = acknowledged.waitingRows ?? [];
+    waitingRows = savedWaiting();
     landed = false;
     closing = close();
     raised.set(

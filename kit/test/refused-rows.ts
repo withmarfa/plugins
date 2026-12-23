@@ -129,6 +129,36 @@ export function refusedRows(setup: QuietRun): void {
           await held.stop();
         }
       }, 120_000);
+
+      if (setup.undeleted?.[kind.name] !== undefined) continue;
+      it(`lets go of a ${kind.name} deleted at the service, which never arrives`, async () => {
+        const held = await hold();
+        const { marfa } = held;
+        try {
+          const refused = refuseOne(marfa, kind.type.id);
+          for (let at = 0; at < refusing; at += 1)
+            expect(await failureOf(held)).toBeUndefined();
+          expect(said(marfa)).toEqual([`refused:${refused()}`]);
+
+          held.remove(kind.name, refused());
+          marfa.entryRefusals.clear();
+          const arrived: string[] = [];
+          marfa.beforeAnswer = ({ path, body }) => {
+            if (path === "/items/bulk")
+              for (const { source_id: id } of (
+                body as { items: { source_id: string }[] }
+              ).items)
+                if (id === refused()) arrived.push(id);
+          };
+          for (let at = 0; at < taking; at += 1)
+            expect(await failureOf(held)).toBeUndefined();
+          expect(arrived).toEqual([]);
+          expect(problemsOf(marfa)).not.toContain(`refused:${refused()}`);
+          expect(marfa.connectorState).not.toHaveProperty("waitingRows");
+        } finally {
+          await held.stop();
+        }
+      }, 120_000);
     }
   });
 }

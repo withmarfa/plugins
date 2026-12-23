@@ -793,7 +793,7 @@ describe("a connection after a mapping", () => {
       const to = { type: "test.entry", id: "v2" };
       answers.push([
         context.drops("test.entry", connection),
-        (await context.linked("test.entry", connection, to))?.length,
+        (await context.linked("test.entry", connection, to))?.rows.length,
         (
           await context.forScope("s").linkedEach("test.entry", connection, {
             type: to.type,

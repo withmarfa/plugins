@@ -1,11 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Entry, RunContext, SettingsDeclaration } from "../src/define.js";
+import { createClient } from "@withmarfa/client";
+import type {
+  ConnectionDefinition,
+  Entry,
+  RunContext,
+  SettingsDeclaration,
+} from "../src/define.js";
 import {
   fitsJournal,
   readJournal,
   type WaitingRow,
 } from "../src/inbound-retry.js";
-import { Harness, linkedType, testType, vendor } from "./harness.js";
+import {
+  Harness,
+  linkedType,
+  testType,
+  vendor,
+  type Vendor,
+} from "./harness.js";
 
 let harness: Harness;
 beforeEach(async () => {
@@ -46,8 +58,9 @@ function refuseTitle(title: string): void {
 async function run(
   read: (context: Context) => Promise<void>,
   code = 0,
+  over: Partial<Vendor> = {},
 ): Promise<void> {
-  const held = vendor();
+  const held = { ...vendor(), ...over };
   held.read = read;
   expect(await harness.once(held), harness.lines.join("\n")).toBe(code);
 }
@@ -104,10 +117,15 @@ describe("a row Marfa refuses for its values", () => {
     refuse();
     const entry = { source_id: "bad", properties: { title: "Too long" } };
     harness.server.beforeAnswer = ({ path }) => {
-      if (path === "/items/bulk") entry.properties.title = "Mutated";
+      if (path !== "/items/bulk") return;
+      entry.source_id = "mutated";
+      entry.properties.title = "Mutated";
     };
     await run(sends([entry]));
-    expect(waiting()?.[0]?.entry?.properties).toEqual({ title: "Too long" });
+    expect(waiting()?.[0]?.entry).toEqual({
+      source_id: "bad",
+      properties: { title: "Too long" },
+    });
   });
 
   it("is one of a page where all are refused, and the run goes on", async () => {
@@ -138,11 +156,13 @@ describe("a row Marfa refuses for its values", () => {
     const at = (day: number): string => `2026-09-0${String(day)}T00:00:00.000Z`;
     await run(sends([{ ...bad, changed_at: at(3) }]));
     harness.server.entryRefusals.clear();
-    await run(
-      sends([{ ...bad, properties: { title: "Earlier" }, changed_at: at(2) }]),
-    );
-    expect(waiting()).toHaveLength(1);
-    await run(sends([]));
+    for (let day = 0; day < 2; day += 1)
+      await run(
+        sends([
+          { ...bad, properties: { title: "Earlier" }, changed_at: at(2) },
+        ]),
+      );
+    expect(waiting()).toBeUndefined();
     expect(titleOf("bad")).toBe("Too long");
 
     refuseTitle("Too long again");
@@ -162,10 +182,38 @@ describe("a row Marfa refuses for its values", () => {
   it("keeps waiting where its retry meets another refusal, which holds nothing", async () => {
     refuse();
     await run(sends([bad, { ...bad, source_id: "more" }]));
-    refuse("bad", "unknown");
-    await run(sends([], 1));
+    for (const code of ["unknown", "type_mismatch"]) {
+      refuse("bad", code);
+      await run(sends([], 1));
+      expect(state()).toEqual({ page: 1 });
+      expect(waiting()).toHaveLength(1);
+    }
+  });
+
+  it("is saved with the progress of a scope that did not refuse it last", async () => {
+    refuse();
+    await run(async (context) => {
+      const first = context.forScope("A");
+      await first.upsert(testType.id, [bad]);
+      await context
+        .forScope("B")
+        .upsert(testType.id, [{ ...bad, properties: { title: "Longer" } }]);
+      await first.state.checkpoint("page", 1);
+      throw new Error("stopped before the other scope saved");
+    }, 1);
     expect(state()).toEqual({ page: 1 });
-    expect(waiting()).toHaveLength(1);
+    expect(waiting()?.[0]?.entry?.properties).toEqual({ title: "Longer" });
+  });
+
+  it("waits by its key alone where an update of it is too large for a request", async () => {
+    await run(sends([bad]));
+    harness.server.bodyCap = 50_000;
+    const large = { ...bad, properties: { title: "x".repeat(60_000) } };
+    await run(sends([large, good], 1));
+    expect(state()).toEqual({ page: 1 });
+    expect(waiting()).toEqual([
+      expect.objectContaining({ sourceId: "bad", code: "request_too_large" }),
+    ]);
   });
 
   it("is still there after a run that fails", async () => {
@@ -233,6 +281,105 @@ describe("a waiting row is let go", () => {
     expect(harness.server.rows.every((row) => row.state !== "active")).toBe(
       true,
     );
+  });
+
+  it("by an archive, though its row reached Marfa since the run looked for it", async () => {
+    refuse();
+    await run(sends([bad]));
+    await run(async (context) => {
+      await context.known(testType.id, ["bad"]);
+      harness.server.entryRefusals.clear();
+      await createClient({
+        baseUrl: harness.server.url,
+        credential: harness.server.key,
+      }).POST("/items", {
+        body: { type: testType.id, source: "test", ...bad } as never,
+      });
+      await context.archive(testType.id, ["bad"]);
+    });
+    expect(waiting()).toBeUndefined();
+    expect(harness.server.row("bad").state).toBe("archived");
+  });
+
+  it("for good, though the run then fails", async () => {
+    refuse();
+    await run(sends([bad]));
+    await run(async (context) => {
+      await context.archive(testType.id, ["bad"]);
+      throw new Error("the vendor stopped");
+    }, 1);
+    harness.server.entryRefusals.clear();
+    await run(sends([]));
+    expect(harness.server.rows).toEqual([]);
+  });
+
+  describe("with the row it hangs from", () => {
+    const connections: ConnectionDefinition[] = [
+      {
+        id: "attached-to",
+        cardinality: "many-to-many",
+        cascade_on_delete: "with-hosts",
+        from_type_constraints: [testType.id],
+        to_type_constraints: [testType.id],
+      },
+      {
+        id: "child-of",
+        cardinality: "many-to-one",
+        cascade_on_delete: "cascade",
+        from_type_constraints: [testType.id],
+        to_type_constraints: [testType.id],
+      },
+    ];
+    const to = (...ids: string[]) =>
+      ids.map((id) => ({ type: testType.id, id }));
+    const hosts = ["host", "other"].map((id) => ({ ...good, source_id: id }));
+    const parts: Entry[] = [
+      { ...bad, source_id: "part", connections: { "attached-to": to("host") } },
+      {
+        ...bad,
+        source_id: "shared",
+        connections: { "attached-to": to("host", "other") },
+      },
+      { ...bad, source_id: "child", connections: { "child-of": to("host") } },
+    ];
+    beforeEach(async () => {
+      harness.server.grants = {
+        type_permissions: { [testType.id]: "write" },
+        edge_permissions: { "attached-to": "write", "parent-of": "write" },
+      };
+      for (const { source_id: id } of parts) refuse(id);
+      await run(sends([...hosts, ...parts]), 0, { connections });
+      expect(waiting()).toHaveLength(3);
+      harness.server.entryRefusals.clear();
+    });
+    const arrived = async (
+      read: (context: Context) => Promise<void>,
+    ): Promise<string[]> => {
+      await run(read, 0, { connections });
+      await run(sends([]), 0, { connections });
+      expect(waiting()).toBeUndefined();
+      return parts
+        .map(({ source_id: id }) => id)
+        .filter((id) => titleOf(id) !== undefined);
+    };
+
+    it("where the connector archives it, unless another host stays", async () => {
+      expect(
+        await arrived((context) => context.archive(testType.id, ["host"])),
+      ).toEqual(["shared", "child"]);
+    });
+
+    it("where the connector purges it", async () => {
+      expect(
+        await arrived((context) => context.purge(testType.id, ["host"])),
+      ).toEqual(["shared"]);
+    });
+
+    it.each(["trashed", "purged"])("where a person has %s it", async (how) => {
+      harness.server.trash(harness.server.row("host").id);
+      if (how === "purged") harness.server.purge("host");
+      expect(await arrived(sends([]))).toEqual(["shared"]);
+    });
   });
 
   it("where its kind is turned off, and stays out once it is on again", async () => {
@@ -329,8 +476,18 @@ describe("the room for waiting rows", () => {
     );
     harness.server.entryRefusals.clear();
     await run(async (context) => {
-      expect(context.waiting(testType.id)).toEqual([{ key: "bad" }]);
-      await Promise.resolve();
+      const row = {
+        key: "bad",
+        type: testType.id,
+        source_id: "bad",
+        properties: {},
+        whole: false,
+      };
+      expect(context.waiting(testType.id)).toEqual([row]);
+      expect(await context.held(testType.id)).toMatchObject({
+        rows: [{ source_id: "good" }],
+        waiting: [row],
+      });
     });
     expect(waiting()).toHaveLength(1);
     await run(sends([large]));
@@ -350,7 +507,15 @@ describe("the room for waiting rows", () => {
     expect(fitsJournal([row])).toBe(true);
     expect(fitsJournal([{ ...row, reason: `${row.reason}x` }])).toBe(false);
     expect(() => readJournal([{ ...row, sourceId: "" }])).toThrow("read");
+    expect(() =>
+      readJournal([
+        { ...row, reason: "", entry: { ...bad, source_id: "other" } },
+      ]),
+    ).toThrow("read");
     expect(() => readJournal([row, row])).toThrow();
+    expect(() => readJournal([{ ...row, reason: "", entry: good }])).toThrow(
+      "read",
+    );
   });
 });
 
@@ -410,33 +575,101 @@ describe("a waiting change to a row that syncs both ways", () => {
     expect(waiting()).toBeUndefined();
   });
 
-  it("sends the vendor the owner's edit alone, and gives way to it", async () => {
+  it.each([false, true])(
+    "keeps what the owner did not edit, and none of what they did, journaled=%s",
+    async (journaled) => {
+      harness.server.types.set(linkedType.id, { ...linkedType });
+      const held = vendor([linked("First", "N")]);
+      held.journaled = journaled;
+      expect(await harness.twoWay(held)).toBe(0);
+      refuseTitle("Too long");
+      held.entries = [linked("Too long", "Theirs")];
+      expect(await harness.twoWay(held)).toBe(0);
+      held.entries = [];
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(held.changes).toEqual([]);
+      expect(harness.problems()).not.toHaveProperty("unagreed");
+
+      harness.server.edit(harness.server.row("bad").id, { note: "Mine" });
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(
+        held.changes.map(({ kind, changed }) => [kind, [...changed]]),
+      ).toEqual([["updated", ["note"]]]);
+      expect(waiting()?.[0]?.entry?.properties).toMatchObject({
+        title: "Too long",
+        note: "Mine",
+      });
+
+      harness.server.beforeAnswer = undefined;
+      for (let at = 0; at < 2; at += 1)
+        expect(await harness.twoWay(held)).toBe(0);
+      expect(waiting()).toBeUndefined();
+      expect(harness.server.row("bad").properties).toMatchObject({
+        title: "Too long",
+        note: "Mine",
+      });
+      expect(held.changes).toHaveLength(1);
+    },
+  );
+
+  it("never undoes an edit the vendor took, though the state is not saved after it", async () => {
     harness.server.types.set(linkedType.id, { ...linkedType });
-    const held = vendor([linked("First", "N")]);
+    const held = vendor([linked("First")]);
     expect(await harness.twoWay(held)).toBe(0);
     refuseTitle("Too long");
-    held.entries = [linked("Too long", "N")];
+    held.entries = [linked("Too long")];
     expect(await harness.twoWay(held)).toBe(0);
-    expect(waiting()).toHaveLength(1);
     held.entries = [];
-    expect(await harness.twoWay(held)).toBe(0);
-    expect(held.changes).toEqual([]);
-    expect(harness.problems()).not.toHaveProperty("unagreed");
+    harness.server.beforeAnswer = undefined;
+    harness.server.edit(harness.server.row("bad").id, { title: "Mine" });
+    held.duringChange = () => {
+      harness.server.refuseNext(
+        "PUT /connectors/connector-1/state",
+        400,
+        "validation_error",
+      );
+    };
+    expect(await harness.twoWay(held)).toBe(1);
+    held.duringChange = undefined;
+    for (let at = 0; at < 2; at += 1)
+      expect(await harness.twoWay(held)).toBe(0);
+    expect(titleOf("bad")).toBe("Mine");
+  });
 
-    harness.server.edit(harness.server.row("bad").id, { note: "Mine" });
+  it("waits on where the owner archives its row", async () => {
+    harness.server.types.set(linkedType.id, { ...linkedType });
+    const held = vendor([linked("First")]);
     expect(await harness.twoWay(held)).toBe(0);
-    expect(
-      held.changes.map(({ kind, changed }) => [kind, [...changed]]),
-    ).toEqual([["updated", ["note"]]]);
-    expect(waiting()).toBeUndefined();
-
+    refuseTitle("Too long");
+    held.entries = [linked("Too long")];
+    expect(await harness.twoWay(held)).toBe(0);
+    held.entries = [];
+    harness.server.transition(harness.server.row("bad").id, "archived");
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes.map(({ kind }) => kind)).toEqual(["archived"]);
+    expect(waiting()).toHaveLength(1);
     harness.server.beforeAnswer = undefined;
     expect(await harness.twoWay(held)).toBe(0);
-    expect(harness.server.row("bad").properties).toMatchObject({
-      title: "First",
-      note: "Mine",
+    expect(harness.server.row("bad")).toMatchObject({
+      state: "archived",
+      properties: { title: "Too long" },
     });
-    expect(held.changes).toHaveLength(1);
+  });
+
+  it("goes where the owner bins its row, though the vendor takes the trash", async () => {
+    harness.server.types.set(linkedType.id, { ...linkedType });
+    const held = vendor([linked("First")]);
+    expect(await harness.twoWay(held)).toBe(0);
+    refuseTitle("Too long");
+    held.entries = [linked("Too long")];
+    expect(await harness.twoWay(held)).toBe(0);
+    held.entries = [];
+    harness.server.beforeAnswer = undefined;
+    harness.server.trash(harness.server.row("bad").id);
+    for (let at = 0; at < 2; at += 1)
+      expect(await harness.twoWay(held)).toBe(0);
+    expect(waiting()).toBeUndefined();
+    expect(harness.server.row("bad").state).toBe("trashed");
   });
 
   it("never reads as the owner's delete where the row never reached Marfa", async () => {

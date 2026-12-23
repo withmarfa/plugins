@@ -9,6 +9,9 @@ export interface Held {
   readonly marfa: ScriptedServer;
   run(): Promise<void>;
   stop(): Promise<void>;
+  // Deletes the item with this `source_id` at the service, or whatever it goes
+  // with there, and makes any check that is not due on every run due.
+  remove(kind: string, id: string): void;
 }
 
 export interface QuietRun {
@@ -20,8 +23,29 @@ export interface QuietRun {
   setup?: string;
   // The kinds that `hold` brings no row of, each with the reason.
   without?: Readonly<Record<string, string>>;
+  // The kinds that `remove` cannot delete, each with the reason.
+  undeleted?: Readonly<Record<string, string>>;
   // The conditions that a run may raise, mapped or not.
   conditions?: readonly string[];
+}
+
+export const lastPart = (id: string): string =>
+  id.slice(id.lastIndexOf(":") + 1);
+
+// Moves the times that the connector's saved state holds under these names two
+// days back, as though it last ran then.
+export function backdate(marfa: ScriptedServer, ...names: string[]): void {
+  const twoDays = 2 * 24 * 60 * 60 * 1000;
+  const walk = (value: unknown): void => {
+    if (typeof value !== "object" || value === null) return;
+    for (const [name, held] of Object.entries(value))
+      if (names.includes(name) && typeof held === "string")
+        (value as Record<string, unknown>)[name] = new Date(
+          Date.parse(held) - twoDays,
+        ).toISOString();
+      else walk(held);
+  };
+  walk(marfa.connectorState?.["state"]);
 }
 
 export async function quietCost(
@@ -53,7 +77,8 @@ export async function quietCost(
 // Marfa no more than one request more for each 200 rows Marfa holds, and runs
 // with each kind mapped onto another type fail only as
 // `known-mapped-failures.ts` lists. A row that Marfa refuses for its values
-// stops nothing else, but for the kinds `known-refused-rows.ts` lists.
+// stops nothing else, but for the kinds `known-refused-rows.ts` lists, and never
+// arrives once the service has deleted it.
 export function quietRun(connector: QuietRun): void {
   describe("a run with nothing new at the vendor", () => {
     it("sends Marfa few requests, whatever it holds", async () => {
