@@ -1269,8 +1269,6 @@ export class Connections {
     );
   }
 
-  // As many of the refused targets as fit wait with those Marfa does not hold
-  // yet, and are tried again with them.
   private keeping(
     item: Item,
     type: string,
@@ -1292,7 +1290,7 @@ export class Connections {
     if (left > 0)
       this.hooks.condition(
         `connections-unkept:${item.id}:${type}`,
-        `${String(left)} of the ${type} connections from ${item.id} that Marfa refused are past the ${String(refusedKept)} of a type that the kit keeps for a row, or what its agreement has room for, so they are tried again only when the vendor next sends the row`,
+        `${String(left)} of the ${type} connections from ${item.id} that Marfa refused exceeded the limit of ${String(refusedKept)} per type or the space available in the agreement. The kit retries them only when the vendor sends the row again.`,
       );
     return next;
   }
@@ -1679,7 +1677,6 @@ interface Plan {
   // What the vendor holds, where it is agreed to differ from `kept`.
   readonly vendor?: Set<string>;
   readonly unresolved: readonly string[];
-  // Each target Marfa refused to connect, with the position it was to have.
   readonly refused: Map<string, number | undefined>;
   // The position to agree for each target, once its edge holds it.
   readonly placed: Map<string, number>;

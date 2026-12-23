@@ -97,7 +97,6 @@ export function mappedRuns(setup: QuietRun): void {
       coreTypes = await readCoreTypes();
     }, 60_000);
 
-    // Every field the kind's own type declares, but the link.
     const withoutLink = (
       marfa: ScriptedServer,
       { type, fields }: NamedKind,
