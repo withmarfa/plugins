@@ -5153,6 +5153,19 @@ export async function runOnce<E extends SettingsDeclaration>(
       ),
     );
   };
+  const waitsRefused = ({ refused }: Purge): boolean =>
+    refused !== undefined &&
+    clock.now().getTime() - Date.parse(refused.at) < purgeAgainMs;
+  // Marked though the vendor was not read, since a delete this run sends may
+  // bring their items back. One the vendor does not take loses the mark.
+  const unproven = new Set<string>();
+  const unmark = (id: string): void => {
+    const purge = purged.get(id);
+    if (purge === undefined || !unproven.delete(id)) return;
+    const unchecked = { ...purge };
+    Reflect.deleteProperty(unchecked, "checked");
+    purged.set(id, unchecked);
+  };
   const cameBack: string[] = [];
   const letGoOf = (purge: string, back: string): void => {
     purged.delete(purge);
@@ -5214,13 +5227,17 @@ export async function runOnce<E extends SettingsDeclaration>(
           letGoOf(id, row);
           outbound.delete(id);
           refusedOutbound.delete(id);
-        } else if (
-          hints === undefined &&
-          unread !== "all" &&
-          unread?.has(link) !== true
-        )
+        } else {
+          const read =
+            hints === undefined &&
+            unread !== "all" &&
+            unread?.has(link) !== true;
+          if (!read) {
+            if (waitsRefused(purge)) continue;
+            unproven.add(id);
+          }
           purged.set(id, { ...purge, checked: true });
-        else continue;
+        }
         changed = true;
       }
     }
@@ -9039,7 +9056,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (recovered.has(purge.id)) continue;
         const change = purgeChange(purge);
         const { item } = change;
-        const { refused } = purge;
         const spec = specs.get(item.type);
         if (spec !== undefined && !forRow(spec, item).twoWay) {
           raised.set(
@@ -9055,11 +9071,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (setup.fenced?.() === true || setup.signal.aborted) {
           throw new Stopped();
         }
-        if (
-          refused !== undefined &&
-          clock.now().getTime() - Date.parse(refused.at) < purgeAgainMs
-        ) {
-          purgeRefusedOf(item.id, refused.reason);
+        if (waitsRefused(purge)) {
+          purgeRefusedOf(item.id, purge.refused?.reason);
           continue;
         }
         if (!specs.has(item.type)) {
@@ -9085,9 +9098,13 @@ export async function runOnce<E extends SettingsDeclaration>(
           if (error instanceof Declined) {
             raised.set(`declined:${item.id}`, error.message);
             purged.delete(item.id);
-          } else if (error instanceof Unreachable) unreached(item.id, error);
-          else if (error instanceof Refused) await refusedPurge(item, error);
-          else throw error;
+          } else if (error instanceof Unreachable) {
+            unmark(item.id);
+            unreached(item.id, error);
+          } else if (error instanceof Refused) {
+            unmark(item.id);
+            await refusedPurge(item, error);
+          } else throw error;
           continue;
         }
         const intent = outbound.get(item.id);

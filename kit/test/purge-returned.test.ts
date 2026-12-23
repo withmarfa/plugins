@@ -179,14 +179,15 @@ function collection(members: number) {
     ]),
   );
   const deleted: string[] = [];
-  const use = { hold: false, stopAfter: Infinity };
+  const use = { hold: false, stopAfter: Infinity, unread: false };
   const connector = defineConnector({
     name: "test",
     source: "test",
     settings,
     types: [{ type: linkedType, fields: ["title", "note", "vendor_id"] }],
     async run(context) {
-      await context.upsert(linkedType.id, [...held.values()]);
+      if (use.unread) context.unread(linkedType.id);
+      else await context.upsert(linkedType.id, [...held.values()]);
     },
     preflight({ purges }, context) {
       if (use.hold)
@@ -250,6 +251,20 @@ describe.each([
     f.use.stopAfter = Infinity;
     expect(await f.once(), harness.lines.join("\n")).toBe(0);
     // The moved items came back, and are deleted all the same.
+    expect(names(members).filter((name) => live(name))).toHaveLength(members);
+    expect(new Set(f.deleted)).toEqual(new Set(["root", ...names(members)]));
+    expect(harness.problems()[letGo]).toBeUndefined();
+  });
+
+  it("still go after a run that left the type unread was cut short past that delete", async () => {
+    const f = collection(members);
+    expect(await f.once(), harness.lines.join("\n")).toBe(0);
+    for (const name of ["root", ...names(members)]) binAndPurge(name);
+    Object.assign(f.use, { stopAfter: 1, unread: true });
+    expect(await f.once()).toBe(1);
+    expect(f.deleted).toEqual(["root"]);
+    Object.assign(f.use, { stopAfter: Infinity, unread: false });
+    expect(await f.once(), harness.lines.join("\n")).toBe(0);
     expect(names(members).filter((name) => live(name))).toHaveLength(members);
     expect(new Set(f.deleted)).toEqual(new Set(["root", ...names(members)]));
     expect(harness.problems()[letGo]).toBeUndefined();
@@ -354,14 +369,16 @@ describe("a run that can't show whether a purge's item came back", () => {
         await harness.clock.sleeping(10_000);
         harness.stop();
         expect(await exit).toBe(0);
+        expect(sent(held)).toEqual(["purged v-e0"]);
       } else {
         await run(held);
         refuse();
         unread = true;
-        await run(held);
+        expect(await run(held)).toEqual(["purged v-e0"]);
+        // The vendor refused it just now, so it waits here.
+        expect(await run(held)).toEqual([]);
         unread = false;
       }
-      expect(sent(held)).toEqual(["purged v-e0"]);
       held.refused = undefined;
       held.entries = [entry("e0", late)];
       harness.clock.advance(day);
@@ -481,8 +498,8 @@ describe.each([
   ["that carries the link", undefined],
   ["that leaves the link out", { title: { from: "title" } }],
 ])("a mapping onto another type %s", (_, fields) => {
-  it("lets go of the purge whose item came back, and sends that of one with a copy", async () => {
-    const target = "common.plain";
+  const target = "common.plain";
+  beforeEach(() => {
     harness.server.types.set(linkedType.id, { ...linkedType });
     harness.server.installType({
       id: target,
@@ -496,6 +513,27 @@ describe.each([
       tier: "feed",
       ...(fields !== undefined && { fields }),
     };
+  });
+  const asked = (): (string[] | undefined)[] =>
+    harness.server
+      .requestsTo("POST", "/items/tombstones")
+      .map(({ body }) => (body as { source_ids?: string[] }).source_ids);
+
+  it("asks for the tombstones only of entries with no row, in batches", async () => {
+    const held = vendor(names(600).map((name) => entry(name)));
+    await run(held);
+    harness.server.requests.length = 0;
+    await run(held);
+    expect(asked()).toEqual([]);
+    for (const name of names(600)) harness.server.purge(name);
+    held.entries.push(entry("new"));
+    expect(await run(held)).toHaveLength(600);
+    expect(asked().flat()).toHaveLength(601);
+    expect(Math.max(...asked().map((keys) => keys?.length ?? 0))).toBe(500);
+    expect(harness.server.rows.map((row) => row.source_id)).toEqual(["new"]);
+  });
+
+  it("lets go of the purge whose item came back, and sends that of one with a copy", async () => {
     const held = vendor([entry("e0"), entry("e1")]);
     await run(held);
     expect(harness.server.row("e0").type).toBe(target);
@@ -507,5 +545,6 @@ describe.each([
     held.entries = [entry("e0", late), entry("e1")];
     expect(await run(held)).toEqual(["purged v-e1"]);
     expect(harness.problems()[letGo]).toContain(String(live("e0")));
+    expect(live("e1")).toBeUndefined();
   });
 });

@@ -449,6 +449,16 @@ export interface TaggedRow {
 // property: of every row, or of the target only, where the owner's items are.
 export type Fresh = "all" | "target";
 
+interface NaturalKeys {
+  source: string;
+  source_ids: readonly string[];
+  // Those whose row is known by its link, so no tombstone is asked for.
+  held?: ReadonlySet<string>;
+}
+
+// Moves no tombstone, since each was settled when its item was purged.
+const settledNever = "1970-01-01T00:00:00.000Z";
+
 export class Marfa {
   private readonly client: MarfaClient;
   private readonly uploads: MarfaClient;
@@ -579,7 +589,7 @@ export class Marfa {
     type: string,
     by:
       | { links: readonly string[]; fresh?: Fresh }
-      | { source: string; source_ids: readonly string[] }
+      | NaturalKeys
       | { ids: readonly string[] },
   ): Promise<{ data: Item[]; tombstones: Tombstone[] }> {
     const fresh = "links" in by ? by.fresh : undefined;
@@ -627,6 +637,23 @@ export class Marfa {
       }
       found.tombstones.push(...answer.tombstones);
     }
+    const target = this.out(type);
+    if (!("source" in by) || target === type) return found;
+    const rows = new Set(found.data.map((row) => row.source_id));
+    const { source, held } = by;
+    const rowless = by.source_ids.filter(
+      (key) => !rows.has(key) && held?.has(key) !== true,
+    );
+    // A lookup keeps the tombstones of a type that only the mapping opens from
+    // the key, and this door doesn't (`plugins/reach-tombstones-own`). A key
+    // that reaches the type by a grant is refused at the start.
+    found.tombstones.push(
+      ...(await this.raw.settleTombstones(
+        target,
+        { source, source_ids: rowless },
+        settledNever,
+      )),
+    );
     return found;
   }
 
@@ -1512,7 +1539,7 @@ export class Marfa {
     type: string,
     by:
       | { links: readonly string[]; fresh?: Fresh }
-      | { source: string; source_ids: readonly string[] }
+      | NaturalKeys
       | { ids: readonly string[] },
   ): Promise<{ data: Item[]; tombstones: Tombstone[] }> {
     if (this.types !== undefined) return this.lookupMapped(type, by);
@@ -1544,35 +1571,43 @@ export class Marfa {
     return found;
   }
 
+  // Answers the named tombstones as they then stand.
   async settleTombstones(
     type: string,
     by:
       | { links: readonly string[] }
       | { source: string; source_ids: readonly string[] },
     at: string,
-  ): Promise<void> {
+  ): Promise<Tombstone[]> {
+    const found: Tombstone[] = [];
     if (this.types !== undefined) {
       for (const read of this.types.reads(type)) {
         // A link's tombstone names no source, so a target that is not the
         // connector's own type settles none by link: its natural key does.
         if ("links" in by && read !== type) continue;
-        await this.raw.settleTombstones(read, by, at);
+        found.push(...(await this.raw.settleTombstones(read, by, at)));
       }
-      return;
+      return found;
     }
-    const { data, error, response } = await this.client.POST(
-      "/items/tombstones",
-      {
-        body: {
-          type,
-          settled_at: at,
-          ...("links" in by
-            ? { links: [...by.links] }
-            : { source: by.source, source_ids: [...by.source_ids] }),
+    const keys = "links" in by ? by.links : by.source_ids;
+    for (let from = 0; from < keys.length; from += lookupCap) {
+      const page = keys.slice(from, from + lookupCap);
+      const { data, error, response } = await this.client.POST(
+        "/items/tombstones",
+        {
+          body: {
+            type,
+            settled_at: at,
+            ...("links" in by
+              ? { links: page }
+              : { source: by.source, source_ids: page }),
+          },
         },
-      },
-    );
-    if (data === undefined) throw refusal(response, error);
+      );
+      if (data === undefined) throw refusal(response, error);
+      found.push(...data.data);
+    }
+    return found;
   }
 
   async transition(
