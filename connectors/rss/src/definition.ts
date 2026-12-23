@@ -427,7 +427,7 @@ export function connector() {
         kept[feed.key] = now;
         raise(feed, now);
         signal.throwIfAborted();
-        // Each feed is a scope of its own, so a refused entry in one feed holds back that feed alone.
+        // Each feed has its own scope so a blocked checkpoint affects only that feed.
         const filled = carrying(
           was.length === 0
             ? parsed.entries
@@ -463,6 +463,25 @@ export function connector() {
             : `none of the ${String(feeds.length)} feeds in rss_feeds could be read, so this run read nothing`,
         );
       }
+      // An entry of a feed that left the list stays as Marfa holds it, and one
+      // Marfa refused may not arrive.
+      const followed = Object.entries(kept).flatMap(([key, held]) => [
+        key,
+        ...(held.was ?? []),
+        ...(held.shared ?? []),
+      ]);
+      const left = context
+        .waiting(rssEntry.id)
+        .filter(
+          ({ key }) =>
+            !rows.has(key) &&
+            !followed.some((one) => key.startsWith(`${one}:`)),
+        );
+      if (left.length > 0)
+        await context.archive(
+          rssEntry.id,
+          left.map(({ key }) => key),
+        );
       state.set("feeds", { ...kept, ...Object.fromEntries(departed) });
       if (thumbnails) {
         // A thumbnail that cannot be made leaves the entry as it was and is no condition.

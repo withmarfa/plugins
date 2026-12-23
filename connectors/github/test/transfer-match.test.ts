@@ -51,7 +51,7 @@ describe("matching the comments of a moved issue", () => {
   ])("does not depend on the order of the copies: %s", async (_, reversed) => {
     const held = rows();
     const context = {
-      linked: () => Promise.resolve(held),
+      linked: () => Promise.resolve({ rows: held, waiting: [] }),
     };
     const entries = reversed ? copies().reverse() : copies();
     const matched = await withMovedComments(
@@ -72,7 +72,9 @@ describe("matching the comments of a moved issue", () => {
       const held = [
         item({ github_id: "C1", body: "First, edited", from: "alice" }, at),
       ];
-      const context = { linked: () => Promise.resolve(held) };
+      const context = {
+        linked: () => Promise.resolve({ rows: held, waiting: [] }),
+      };
       const copies = [
         comment("N1", "First", "NI"),
         comment("N2", "Other", "NI"),
@@ -98,7 +100,7 @@ describe("matching the comments of a moved issue", () => {
     };
     const raised: Record<string, string> = {};
     const context = {
-      linked: () => Promise.resolve([own, old]),
+      linked: () => Promise.resolve({ rows: [own, old], waiting: [] }),
       log: {
         condition: (key: string, message: string) => {
           raised[key] = message;
@@ -120,7 +122,9 @@ describe("matching the comments of a moved issue", () => {
       item({ github_id: "C1", body: "One, edited", from: "alice" }, at),
       item({ github_id: "C2", body: "Two, edited", from: "alice" }, at),
     ];
-    const context = { linked: () => Promise.resolve(held) };
+    const context = {
+      linked: () => Promise.resolve({ rows: held, waiting: [] }),
+    };
     const matched = await withMovedComments(
       context as never,
       [comment("N1", "One", "NI")],
@@ -168,7 +172,7 @@ describe("finding the rows of transferred issues", () => {
         expect(connection).toBe(inRepository);
         expect(target).toEqual({ type: repositoryType, id: "R_source" });
         listings += 1;
-        return Promise.resolve(rows);
+        return Promise.resolve({ rows: rows, waiting: [] });
       },
       log: {},
     };
@@ -234,7 +238,7 @@ describe("an issue that may be mid-transfer", () => {
   ): Promise<string[]> {
     const context = {
       known: () => Promise.resolve(new Set(options.held ?? [])),
-      linked: () => Promise.resolve([]),
+      linked: () => Promise.resolve({ rows: [], waiting: [] }),
       log: {},
     };
     const octokit = {};
@@ -289,13 +293,14 @@ describe("an issue that may be mid-transfer", () => {
     const context = {
       known: () => Promise.resolve(new Set<string>()),
       linked: () =>
-        Promise.resolve(
-          Array.from({ length: rows }, (_, index) => ({
+        Promise.resolve({
+          rows: Array.from({ length: rows }, (_, index) => ({
             id: `row-${String(index)}`,
             properties: { github_id: `O${String(index)}`, number: 9 },
             occurred_at: issues[0]?.createdAt,
           })),
-        ),
+          waiting: [],
+        }),
       log: {},
     };
     const octokit = {

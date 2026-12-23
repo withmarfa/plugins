@@ -68,7 +68,7 @@ export const listLink = (account: string, id: string): string =>
 
 // Read from the link alone, since a row made by hand gets its link before its account.
 function linkedId(
-  { properties: { canonical_key: link } }: Item,
+  { properties: { canonical_key: link } }: Pick<Item, "properties">,
   mark: string,
 ): string | undefined {
   return typeof link === "string" && link.startsWith(mark)
@@ -76,12 +76,17 @@ function linkedId(
     : undefined;
 }
 /** The row's book in this account, or none where it has no link or names another account. */
-export function bookId(item: Item, account: string): number | undefined {
+export function bookId(
+  item: Pick<Item, "properties">,
+  account: string,
+): number | undefined {
   const id = Number(linkedId(item, `${account}:book:`));
   return Number.isSafeInteger(id) && id > 0 ? id : undefined;
 }
-export const listId = (item: Item, account: string): string | undefined =>
-  linkedId(item, listLink(account, ""));
+export const listId = (
+  item: Pick<Item, "properties">,
+  account: string,
+): string | undefined => linkedId(item, listLink(account, ""));
 
 // The catalog writes a language as three letters, such as `eng`.
 function language(code: string | null | undefined): string | undefined {

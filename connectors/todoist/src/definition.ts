@@ -92,12 +92,12 @@ export function connector() {
       written,
       pendingOutbound,
       scheduled,
-      waiting,
+      unsent,
       unread,
     }) {
       const base = env.todoist_api_url;
       const editing = async () =>
-        (await waiting()).get(taskType) ?? new Set<string>();
+        (await unsent()).get(taskType) ?? new Set<string>();
       const readEdited = async (): Promise<void> => {
         unread(taskType);
         holdReading(log);
@@ -280,12 +280,16 @@ export function connector() {
       if (named !== undefined) state.set("timezone", named);
       // Todoist sends the user with a delta only when it changed.
       if (answer.user !== undefined) state.set("lang", langOf(answer.user));
+      const rows = async () => {
+        const { rows: landed, waiting } = await held(taskType);
+        return [...landed, ...waiting.map((row) => ({ ...row, source }))];
+      };
       const inUseNow = view.inUse;
       if (inUseNow !== undefined && (view.gone.size > 0 || view.firstList)) {
         const upserted = new Set(upserting.map((item) => item.id));
         await archive(
           taskType,
-          (await held(taskType)).flatMap((row) => {
+          (await rows()).flatMap((row) => {
             const id = row.properties["todoist_id"];
             const project = row.properties["project_id"];
             if (
@@ -316,7 +320,7 @@ export function connector() {
       const open =
         fullSync || keptUnasked.length > 0 || keptUnanswered.length > 0
           ? new Set(
-              (await held(taskType)).flatMap((row) => {
+              (await rows()).flatMap((row) => {
                 const id = row.properties["todoist_id"];
                 const project = row.properties["project_id"];
                 // A row whose project is gone is not asked about: Todoist

@@ -602,7 +602,7 @@ describe("what was agreed", () => {
     harness.server.refuseNext(
       `PATCH /items/${harness.server.row("a:2").id}`,
       400,
-      "invalid_properties",
+      "validation_error",
     );
     held.entries = [
       { ...one, properties: { ...one.properties, title: "One, changed" } },

@@ -213,7 +213,7 @@ export function captured(
         },
       },
     }),
-    held: (type) => Promise.resolve(rows.get(type) ?? []),
+    held: (type) => Promise.resolve({ rows: rows.get(type) ?? [] }),
     hints: undefined,
   };
   return {

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { quietRun } from "../../../../kit/test/quiet-run.js";
+import { lastPart, quietRun } from "../../../../kit/test/quiet-run.js";
 import { shelves } from "./shelves.js";
 
 const readerOff = "Reader is off";
@@ -7,16 +7,39 @@ const readerOff = "Reader is off";
 quietRun({
   setup: "Books on",
   without: { file: readerOff, picture: readerOff },
+  undeleted: {
+    source: "Books deletes no source",
+    highlight: "Books deletes no highlight",
+  },
   sizes: [10, 210],
   async hold(size) {
     const run = await shelves();
+    run.books.list("Autumn");
     const list = run.books.list("Winter");
     for (let at = 0; at < size; at += 1) {
       const { id } = run.books.book({ list_ids: [list.id] });
       const updated = new Date(Date.UTC(2026, 9, 1, at)).toISOString();
       run.books.session({ book_id: id, updated });
     }
-    return { marfa: run.marfa, run: run.once, stop: () => Promise.resolve() };
+    return {
+      marfa: run.marfa,
+      run: run.once,
+      stop: () => Promise.resolve(),
+      remove(kind, id) {
+        const named = lastPart(id);
+        if (kind === "book")
+          run.books.shelve(
+            run.books.books.find((one) => String(one.id) === named) ??
+              run.books.book(),
+            "deleted",
+          );
+        if (kind === "list")
+          run.books.lists.splice(
+            run.books.lists.findIndex((one) => one.id === named),
+            1,
+          );
+      },
+    };
   },
 });
 

@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { quietRun } from "../../../kit/test/quiet-run.js";
+import { lastPart, quietRun } from "../../../kit/test/quiet-run.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import {
   AppleBridgeStub,
@@ -42,6 +42,15 @@ quietRun({
     }
     return {
       marfa,
+      remove(kind, id) {
+        const named = lastPart(id);
+        if (kind === "reminder") bridge.deleteOnPhone(named);
+        else {
+          bridge.lists.delete(named);
+          for (const one of bridge.reminders.values())
+            if (one.list === named) bridge.reminders.delete(one.id);
+        }
+      },
       async run() {
         await run("node", [built, "--once"], {
           env: marfa.processEnv({

@@ -201,6 +201,35 @@ describe("a locked note", () => {
     expect(problems(w)).toEqual({});
   });
 
+  it("keeps out a file that waited when Notes locked it", async () => {
+    const folder = w.bridge.folder("Private");
+    const note = w.bridge.note(folder, "Diary", "Dear diary");
+    const scan = w.bridge.attach(
+      note,
+      "scan.pdf",
+      Buffer.from("pdf"),
+      "application/pdf",
+    );
+    const other = w.bridge.note(folder, "Shopping", "Milk");
+    w.bridge.attach(other, "list.txt", Buffer.from("milk"), "text/plain");
+    const id = `file:${scan.id}`;
+    w.marfa.entryRefusals.set(id, {
+      status: 400,
+      code: "invalid_properties",
+      message: "too long",
+    });
+    await ok(w);
+    expect(w.marfa.connectorState?.["waitingRows"]).toHaveLength(1);
+
+    w.bridge.edit(note.id, { locked: true });
+    w.marfa.advance(86_400_000);
+    w.marfa.entryRefusals.clear();
+    for (let runs = 0; runs < 2; runs += 1) await ok(w);
+    expect(w.marfa.rows.some((row) => row.source_id === id)).toBe(false);
+    expect(noteRow(w, note.id).properties["locked"]).toBe(true);
+    expect(problems(w)).toEqual({});
+  });
+
   it("has the row of a note with files and no text purged once locked", async () => {
     const folder = w.bridge.folder("Private");
     const photo = w.bridge.note(folder, "Photo", "");

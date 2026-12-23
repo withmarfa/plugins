@@ -45,7 +45,7 @@ describe("rows too big for one request", () => {
     expect(await harness.once(held)).toBe(0);
     expect(harness.server.rows.map((row) => row.source_id)).toEqual(["a:1"]);
     expect(harness.lastRun().summary).toContain("a:big");
-    expect(harness.kept()).toHaveProperty("state", {});
+    expect(harness.kept()).toHaveProperty("state", { token: "t1" });
   });
 
   it("refuse one update and leave the others landed", async () => {

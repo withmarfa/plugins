@@ -438,7 +438,10 @@ export async function proveCheckpoint(
           {
             scope: "refused",
             entries: [
-              { source_id: "invalid-title", properties: { title: 123 } },
+              {
+                source_id: "undeclared",
+                properties: { title: "Undeclared", extra: true },
+              },
             ],
           },
           {
@@ -470,7 +473,7 @@ export async function proveCheckpoint(
         assert.equal(map["refused"], undefined);
         assert.deepEqual(map["accepted"], { validator: "acknowledged" });
         assert.deepEqual(map["A"], { page: 1 });
-        return "real per-row validation refusal blocks its candidate; B builds the shared map from acknowledged state, retains A and excludes speculative refusal validator";
+        return "an entry with an undeclared field blocks its scope's candidate; B builds the shared map from acknowledged state, retains A and excludes speculative refusal validator";
       },
     );
     await check(

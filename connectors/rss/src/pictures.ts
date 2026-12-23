@@ -213,7 +213,8 @@ export async function keptBy(
   context: Pick<Context, "held">,
 ): Promise<Map<string, Kept>> {
   const kept = new Map<string, Kept>();
-  for (const row of await context.held(rssEntry.id, { state: "any" })) {
+  const { rows } = await context.held(rssEntry.id, { state: "any" });
+  for (const row of rows) {
     if (row.source_id === undefined) continue;
     const manifest = manifestOf(row.properties[manifestField]);
     const image = row.properties["image_url"];
@@ -351,15 +352,16 @@ export async function savePictures(
     swept: 0,
     revived: 0,
   };
-  const entries = await context.held(rssEntry.id, { state: "any" });
+  const { rows: entries } = await context.held(rssEntry.id, { state: "any" });
   const states = new Map(entries.map((row) => [row.id, row]));
   // The first read comes before anything is fetched or written, so when it fails the next run starts from what this one found.
   const pictures = new Map<string, Item>();
   const readPictures = async (): Promise<void> => {
-    for (const row of await context.held(pictureTypeId, {
+    const { rows } = await context.held(pictureTypeId, {
       state: "any",
       edges: true,
-    })) {
+    });
+    for (const row of rows) {
       if (row.source_id !== undefined) pictures.set(row.source_id, row);
     }
   };

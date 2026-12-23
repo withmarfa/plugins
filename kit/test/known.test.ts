@@ -214,13 +214,13 @@ it("enumerates legacy same-source rows in every retained state", async () => {
     settings: [],
     types: [{ type: linkedType, fields: ["title", "vendor_id"] }],
     async run(context) {
-      const rows = await context.held(linkedType.id, { state: "any" });
+      const { rows } = await context.held(linkedType.id, { state: "any" });
       expect(rows.map((row) => row.source_id).sort()).toEqual([
         "active",
         "archived",
         "trashed",
       ]);
-      expect(await context.held(linkedType.id)).toEqual([]);
+      expect((await context.held(linkedType.id)).rows).toEqual([]);
     },
   });
   for (const key of ["active", "archived", "trashed"])
@@ -249,8 +249,10 @@ it("explicitly includes visible unlinked rows from other sources without natural
     types: [{ type: linkedType, fields: ["title", "vendor_id"] }],
     async run(context) {
       for (const reader of [context, context.forScope("inventory")]) {
-        expect(await reader.held(linkedType.id, { state: "any" })).toEqual([]);
-        const rows = await reader.held(linkedType.id, {
+        expect(
+          (await reader.held(linkedType.id, { state: "any" })).rows,
+        ).toEqual([]);
+        const { rows } = await reader.held(linkedType.id, {
           state: "any",
           includeUnlinked: true,
         });
@@ -261,7 +263,7 @@ it("explicitly includes visible unlinked rows from other sources without natural
         const first = rows[0];
         if (first === undefined) throw new Error("held inventory is empty");
         first.properties["title"] = "Detached";
-        const active = await reader.held(linkedType.id, {
+        const { rows: active } = await reader.held(linkedType.id, {
           state: "active",
           includeUnlinked: true,
         });

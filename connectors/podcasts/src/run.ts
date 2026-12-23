@@ -1,4 +1,4 @@
-import type { Entry, RunContext } from "@withmarfa/connector";
+import type { Entry, RunContext, Waiting } from "@withmarfa/connector";
 import {
   BodyTooLarge,
   FetchRefused,
@@ -365,6 +365,38 @@ async function rowsByKey(
   return { rows, gone };
 }
 
+// A show that left the list keeps the episodes Marfa holds, and none that Marfa
+// refused may arrive.
+async function dropDeparted(
+  context: Context,
+  shows: readonly Waiting[],
+  following: ReadonlySet<string>,
+): Promise<void> {
+  const left = shows.filter(
+    ({ source_id: id }) => !following.has(showIdOfRow(id)),
+  );
+  const refused = context
+    .waiting(episodeType.id)
+    .filter(
+      ({ source_id: id }) =>
+        ![...following].some((show) => id.startsWith(`${show}:`)),
+    );
+  if (left.length > 0)
+    await context.archive(
+      showType.id,
+      left.map(({ key }) => key),
+    );
+  if (refused.length === 0) return;
+  const { rows } = await rowsByKey(
+    context,
+    refused.map(({ key }) => key),
+  );
+  await context.archive(
+    episodeType.id,
+    refused.flatMap(({ key }) => (rows.has(key) ? [] : [key])),
+  );
+}
+
 export async function readFeeds(context: Context): Promise<void> {
   const { env, signal, state, log, forScope } = context;
   const feeds = feedList(env.podcasts_feeds);
@@ -410,7 +442,8 @@ export async function readFeeds(context: Context): Promise<void> {
   )
     await attachTranscripts(forScope("transcripts"));
 
-  const shows = rowsOf(await context.held(showType.id, { state: "any" }));
+  const heldShows = await context.held(showType.id, { state: "any" });
+  const shows = rowsOf(heldShows.rows);
   const showThumbnails = context.written(showType.id).includes("thumbnail");
   const episodeThumbnails = context
     .written(episodeType.id)
@@ -1040,6 +1073,9 @@ export async function readFeeds(context: Context): Promise<void> {
         ),
       );
   }
+
+  if (unsettled.length === 0)
+    await dropDeparted(context, heldShows.waiting, following);
 
   state.set("feeds", kept);
   state.set("departed", departed);

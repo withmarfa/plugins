@@ -178,6 +178,30 @@ describe("reading the library", () => {
     expect(writes(w)).toEqual([]);
   });
 
+  it("lets go of a song Marfa refused once Music no longer holds it", async () => {
+    w.bridge.song("Staying", null);
+    const song = w.bridge.song("Refused", null);
+    w.marfa.beforeAnswer = ({ path, body }) => {
+      const { items = [] } = (body ?? {}) as {
+        items?: { source_id: string; properties: { title?: string } }[];
+      };
+      if (path !== "/items/bulk") return;
+      for (const { source_id: id, properties } of items)
+        if (properties.title === "Refused")
+          w.marfa.entryRefusals.set(id, {
+            status: 400,
+            code: "invalid_properties",
+            message: "title is too long",
+          });
+    };
+    await ok(w);
+    expect(Object.keys(problems(w))).toHaveLength(1);
+    w.bridge.songs.delete(song.id);
+    await ok(w);
+    expect(problems(w)).toEqual({});
+    expect(w.marfa.connectorState).not.toHaveProperty("waitingRows");
+  });
+
   it("reads Music as unavailable, never as an empty library", async () => {
     const song = w.bridge.song("Kept", null);
     await ok(w);

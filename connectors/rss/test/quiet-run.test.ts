@@ -17,6 +17,7 @@ const picture = png(scene(32, 32));
 afterAll(removeCertificate);
 
 quietRun({
+  undeleted: { picture: "A picture stays while Marfa holds its entry" },
   sizes: [20, 420],
   async hold(size) {
     const marfa = await new ScriptedServer("rss", {
@@ -33,6 +34,7 @@ quietRun({
       (_, at) =>
         `<item><title>Entry ${String(at)}</title><guid>${String(at)}</guid><description>${at === 0 ? pictured : "Text"}</description><pubDate>Wed, 16 Sep 2026 09:00:00 GMT</pubDate></item>`,
     ).join("");
+    let other = "";
     // Served whole each time, with no validator, so every run reads it all.
     const feed = createServer((_req, res) => {
       res
@@ -45,13 +47,17 @@ quietRun({
     const url = `http://localhost:${String((feed.address() as AddressInfo).port)}/feed.xml`;
     return {
       marfa,
+      // An entry that leaves its feed stays, so the feed leaves the list.
+      remove() {
+        other = "?other";
+      },
       async run() {
         await run("node", [built, "--once"], {
           env: marfa.processEnv({
             PATH: process.env["PATH"],
             MARFA_API_URL: marfa.url,
             MARFA_API_KEY: marfa.key,
-            rss_feeds: url,
+            rss_feeds: `${url}${other}`,
             rss_private_hosts: "localhost",
             NODE_EXTRA_CA_CERTS: certificate,
           }),

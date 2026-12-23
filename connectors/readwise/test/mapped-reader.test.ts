@@ -168,8 +168,13 @@ describe("with Reader on and sources on another type", () => {
     other.properties["canonical_key"] = "primary:source:77";
     const made = await mapped();
     made.marfa.rows.push(other);
-    await expect(made.once()).rejects.toThrow("holds its natural key");
-    expect(problems(made)).toContain("held-key:primary:source:2");
+    await made.once();
+    expect(problems(made)).toEqual(
+      expect.arrayContaining([
+        "held-key:primary:source:2",
+        "readwise:progress-held",
+      ]),
+    );
     expect(only(made, "primary:source:77").id).toBe(other.id);
     expect(linked(made, "primary:source:2")).toEqual([]);
   });
@@ -413,7 +418,7 @@ it("keeps running with Reader off while a mapped highlight Marfa refused waits f
   const source = made.vendor.sources.shift();
   const [exported] = source?.highlights ?? [];
   if (!source || !exported) throw new Error("no source");
-  // Reader names the row first, so the retry carries Reader's ID.
+  // Reader names the row first, so the entry that waits carries Reader's ID.
   await made.once();
   made.vendor.sources.push(source);
   exported.color = "yellow";
@@ -424,7 +429,8 @@ it("keeps running with Reader off while a mapped highlight Marfa refused waits f
     400,
     "invalid_properties",
   );
-  await expect(made.once()).rejects.toThrow("durable retry intent waits");
+  await made.once();
+  expect(problems(made)).toHaveLength(1);
   made.marfa.stopRefusing();
   const off = { readwise_reader: false };
   await made.once(off);

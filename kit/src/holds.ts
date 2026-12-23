@@ -345,6 +345,11 @@ export class Holds {
     this.purging.set(type, held);
   }
 
+  // Whether the vendor's archive of the key waits to be released.
+  archives(type: string, key: string): boolean {
+    return this.pending.get(type)?.has(keyHash(type, key)) === true;
+  }
+
   sent(type: string, keys: readonly string[]): void {
     const purging = this.purging.get(type);
     for (const key of keys) purging?.delete(key);

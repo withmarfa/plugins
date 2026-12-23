@@ -363,7 +363,7 @@ describe("attaching the transcripts kept for later", () => {
           tombstones: [],
         });
       },
-      held: () => Promise.resolve([listing]),
+      held: () => Promise.resolve({ rows: [listing], waiting: [] }),
       upsert: (_type: string, entries: readonly { source_id: string }[]) => {
         written.push(...entries.map((entry) => entry.source_id));
         return Promise.resolve();

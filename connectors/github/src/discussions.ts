@@ -1,10 +1,6 @@
 import { GraphqlResponseError } from "@octokit/graphql";
 import { RequestError } from "@octokit/request-error";
-import type {
-  Item,
-  RunContext,
-  SettingsDeclaration,
-} from "@withmarfa/connector";
+import type { RunContext, SettingsDeclaration } from "@withmarfa/connector";
 import {
   commentType,
   discussionCommentEntry,
@@ -14,6 +10,7 @@ import {
   linkOf,
   type Discussion,
   type DiscussionComment,
+  type Row,
 } from "./entries.js";
 import { batches, query, reads, type Client } from "./github.js";
 import { loginOf } from "./graph.js";
@@ -556,7 +553,7 @@ async function heldComments(
 // Read before anything is written: rows written by this run have no connection yet.
 async function heldOn(
   context: Placing,
-  rows: readonly Item[],
+  rows: readonly Row[],
 ): Promise<Map<string, string[]>> {
   const held = new Map<string, string[]>();
   for (const row of rows) {
@@ -696,7 +693,7 @@ async function archiveGone(
   held: ReadonlyMap<string, readonly string[]>,
   comments: ReadonlyMap<string, readonly DiscussionComment[]>,
   listed: readonly Discussion[],
-  proven: (gone: ReadonlySet<string>) => Promise<Item[]>,
+  proven: (gone: ReadonlySet<string>) => Promise<Row[]>,
 ): Promise<void> {
   const returned = new Set(listed.map((one) => one.node));
   const absent = [...held.keys()].filter((link) => !returned.has(link));

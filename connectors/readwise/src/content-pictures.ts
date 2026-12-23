@@ -276,7 +276,8 @@ export async function drainPictures(
   if (saved.backfill !== undefined && saved.queue.length < maxPictureJobs / 2) {
     const prefix = `${options.account}:reader-document:`;
     const after = saved.backfill;
-    const kept = (await context.held("readwise.source", { state: "active" }))
+    const { rows } = await context.held("readwise.source", { state: "active" });
+    const kept = rows
       .map((row) => ({ row, key: row.properties["canonical_key"] }))
       .filter(
         (one): one is { row: typeof one.row; key: string } =>

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Entry, Item, Target } from "@withmarfa/connector";
+import type { Entry, HeldRows, Item, Target } from "@withmarfa/connector";
 
 // The App ends what a row makes with a mark unseen on GitHub's page, so a later try finds what an earlier one made.
 export function markOf(rowId: string): string {
@@ -21,7 +21,35 @@ function issueBody(body: string | null): string | null {
   return text === "" ? null : text;
 }
 
-export function linkOf(row: Item): string | undefined {
+/** A row Marfa holds, or one it refused that may land yet, whose `id` is no row's in Marfa. */
+export interface Row extends Pick<
+  Item,
+  "id" | "type" | "state" | "source_id" | "properties"
+> {
+  readonly occurred_at?: string | undefined;
+  readonly waits?: true;
+}
+
+export function everyRow({ rows, waiting }: HeldRows): Row[] {
+  const active = new Set(
+    rows
+      .filter((row) => row.state === "active")
+      .map((row) => linkOf(row) ?? row.source_id),
+  );
+  return [
+    ...rows,
+    ...waiting
+      .filter((row) => !active.has(row.key))
+      .map((row): Row => ({
+        ...row,
+        id: `waits:${row.key}`,
+        state: "active",
+        waits: true,
+      })),
+  ];
+}
+
+export function linkOf(row: Pick<Item, "properties">): string | undefined {
   const value = row.properties["github_id"];
   return typeof value === "string" ? value : undefined;
 }

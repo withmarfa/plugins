@@ -30,27 +30,15 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
   const outbound: OutboundIntent[] = [];
   const checkpointBytes: number[] = [];
   const kinds = { pictures: false };
-  const inbound = [
+  const waitingRows = [
     {
-      scope: "reader-list",
-      operation: "upsert",
-      identity: {
-        type: "readwise.source",
-        sourceId: "one:reader-document:refused",
-        link: "one:reader-document:refused",
-      },
+      type: "readwise.source",
+      sourceId: "one:reader-document:refused",
+      link: "one:reader-document:refused",
       code: "invalid_properties",
       reason: "A refused item remains pending",
-      attemptedAt: stamp,
-      dueAt: stamp,
-      mode: "refetch",
-      fingerprint: "f".repeat(64),
-      context: "c".repeat(64),
     },
   ];
-  const refusals: ReturnType<
-    ReturnType<ReaderContext["forScope"]>["refusals"]["pending"]
-  >[number][] = [];
   const exports: Source[] = [];
   let pages: ReaderDocument[][] = [
     [
@@ -85,19 +73,21 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
     signal: controller.signal,
     waitUntil: () => Promise.resolve(),
     known: () => Promise.resolve(new Set<string>()),
+    waiting: () => [],
     hints,
     written: (type) =>
       type === "readwise.picture" && !kinds.pictures ? [] : ["title", "text"],
     held: (type, options) =>
-      Promise.resolve(
-        rows.filter(
+      Promise.resolve({
+        rows: rows.filter(
           (row) =>
             row.type === type &&
             (options?.includeUnlinked === true ||
               row.source === "readwise" ||
               typeof row.properties["canonical_key"] === "string"),
         ),
-      ),
+        waiting: [],
+      }),
     pendingOutbound: () => structuredClone(outbound),
     inspect: (_type, query) =>
       Promise.resolve({
@@ -131,7 +121,7 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
               JSON.stringify({
                 state: { ...vendorState, [key]: value },
                 cursor: 12345,
-                inbound,
+                waitingRows,
                 ...(outbound.length > 0 && { outbound }),
                 relinked: { rows: {} },
               }),
@@ -155,7 +145,7 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
           archives.push(...keys);
           return Promise.resolve();
         },
-        refusals: { pending: () => refusals },
+        waiting: () => [],
       };
     },
   };
@@ -207,7 +197,6 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
     context,
     kinds,
     controller,
-    refusals,
     reader,
     content,
     rows,
@@ -1127,39 +1116,6 @@ describe("Reader direct retry isolation", () => {
       pending: ["orphan"],
     });
     expect(f.conditions.has("readwise:reader-retry:orphan")).toBe(true);
-  });
-  it("retains a failed refusal retry and still imports healthy new documents", async () => {
-    const f = fixture();
-    f.refusals.push({
-      record: {
-        ...{
-          scope: "reader-list",
-          operation: "upsert",
-          identity: {
-            type: "readwise.source",
-            sourceId: "one:reader-document:bad",
-            link: "one:reader-document:bad",
-          },
-          code: "invalid_properties",
-          reason: "bad",
-          attemptedAt: stamp,
-          dueAt: stamp,
-          mode: "refetch",
-          fingerprint: "f".repeat(64),
-          context: "c".repeat(64),
-        },
-      },
-      due: true,
-    });
-    f.reader.document = () =>
-      Promise.reject(new Error("malformed direct response"));
-    await f.run();
-    expect(f.writes.map(({ entry }) => entry.source_id)).toContain(
-      "one:reader-document:doc",
-    );
-    expect(
-      f.conditions.has("readwise:reader-retry:one:reader-document:bad"),
-    ).toBe(true);
   });
   it("contains a failed note-parent lookup to that note", async () => {
     const f = fixture();

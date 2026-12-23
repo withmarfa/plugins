@@ -1,7 +1,6 @@
 import type {
   SettingsDeclaration,
   Entry,
-  Item,
   RunContext,
   State,
 } from "@withmarfa/connector";
@@ -10,6 +9,8 @@ import {
   repositoryEntry,
   repositoryType,
   type RestRepository,
+  everyRow,
+  type Row,
 } from "./entries.js";
 import {
   PermissionRequired,
@@ -74,11 +75,11 @@ function whyNot(error: unknown, reading: string): string {
 }
 
 // A row another process syncs, and one no run has said of, is only ever unmarked.
-function starOnly(row: Item | undefined): boolean {
+function starOnly(row: Row | undefined): boolean {
   return row?.properties["synced"] === false;
 }
 
-function marked(row: Item | undefined): boolean {
+function marked(row: Row | undefined): boolean {
   return (
     row?.properties["starred"] === true ||
     typeof row?.properties["starred_at"] === "string"
@@ -105,7 +106,7 @@ function missedOf(value: unknown, by: string): Set<string> {
 export class Stars {
   private constructor(
     private readonly read: ReadonlyMap<string, Star> | undefined,
-    private readonly rows: ReadonlyMap<string, Item>,
+    private readonly rows: ReadonlyMap<string, Row>,
     private readonly missed: ReadonlySet<string>,
     private readonly reader: Reader | undefined,
     private readonly state: State,
@@ -237,6 +238,11 @@ export class Stars {
       return typeof name === "string" ? name : node;
     };
     for (const node of lacking) {
+      // One Marfa refused has no row to keep, so one listing is enough.
+      if (this.rows.get(node)?.waits === true) {
+        if (!where.listed.has(node) && !where.kept.has(node)) gone.push(node);
+        continue;
+      }
       const kept = where.kept.has(node) || !starOnly(this.rows.get(node));
       if (
         this.shielded.has(node) ||
@@ -271,7 +277,9 @@ export class Stars {
     if (gone.length > 0) {
       // Another process may have taken the repository up since the rows were
       // read; its row then says so, and it only loses its mark.
-      const still = new Set<string>();
+      const still = new Set(
+        gone.filter((node) => this.rows.get(node)?.waits === true),
+      );
       for (const row of (await context.inspect(repositoryType, { links: gone }))
         .items)
         if (row.state === "active" && starOnly(row)) {
@@ -331,9 +339,11 @@ export class Stars {
   }
 }
 
-async function rowsOf(context: Context): Promise<Map<string, Item>> {
-  const rows = new Map<string, Item>();
-  for (const row of await context.held(repositoryType, { state: "active" })) {
+async function rowsOf(context: Context): Promise<Map<string, Row>> {
+  const rows = new Map<string, Row>();
+  for (const row of everyRow(
+    await context.held(repositoryType, { state: "active" }),
+  )) {
     const node = linkOf(row);
     if (node !== undefined) rows.set(node, row);
   }

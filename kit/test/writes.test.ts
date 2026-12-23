@@ -357,7 +357,7 @@ describe("the state", () => {
 
     harness.server.entryRefusals.set("a:2", {
       status: 400,
-      code: "invalid_properties",
+      code: "validation_error",
       message: "title is over its length cap",
     });
     held.entries = [one, two];
@@ -645,18 +645,18 @@ describe("a row the server refuses", () => {
     held.token = "t1";
     harness.server.entryRefusals.set("a:2", {
       status: 400,
-      code: "invalid_properties",
+      code: "validation_error",
       message: "title is over its length cap",
     });
     expect(await harness.once(held)).toBe(0);
     expect(harness.lastRun().summary).toContain("a:2");
-    expect(harness.lastRun().summary).toContain("invalid_properties");
+    expect(harness.lastRun().summary).toContain("validation_error");
     expect(harness.server.rows.map((row) => row.source_id)).toEqual(["a:1"]);
     expect(harness.kept()).toHaveProperty("state", {});
 
     await harness.once(held);
     expect(harness.lastRun().summary).toMatch(
-      /^created 0, updated 0, archived 0, unchanged 1, skipped 1\. .*a:2.*invalid_properties/,
+      /^created 0, updated 0, archived 0, unchanged 1, skipped 1\. .*a:2.*validation_error/,
     );
 
     harness.server.entryRefusals.delete("a:2");
@@ -719,12 +719,12 @@ describe("a row the server refuses", () => {
     for (const id of ["a:1", "a:2"]) {
       harness.server.entryRefusals.set(id, {
         status: 400,
-        code: "invalid_properties",
+        code: "validation_error",
         message: "title is not a string",
       });
     }
     expect(await harness.once(vendor([one, two]))).toBe(1);
-    expect(harness.lastRun().error).toContain("invalid_properties");
+    expect(harness.lastRun().error).toContain("validation_error");
   });
 
   it("fails the run when every row's own write is refused with the same code", async () => {

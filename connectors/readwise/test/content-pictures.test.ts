@@ -118,15 +118,19 @@ function marfa(documents: ReaderDocument[], tier: "feed" | "library" = "feed") {
       _connection: string,
       target: { type: string; id: string },
     ) =>
-      Promise.resolve(
-        [...rows.values()].filter(
+      Promise.resolve({
+        rows: [...rows.values()].filter(
           (row) =>
             row.state === "active" &&
             landed.get(row.source_id ?? "")?.includes(target.id),
         ),
-      ),
+        waiting: [],
+      }),
     held: (type: string) =>
-      Promise.resolve([...rows.values()].filter((row) => row.type === type)),
+      Promise.resolve({
+        rows: [...rows.values()].filter((row) => row.type === type),
+        waiting: [],
+      }),
     forScope: () => ({
       state: checkpoint(who),
       async upsert(type: string, entries: readonly Entry[]) {

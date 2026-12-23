@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { quietRun } from "../../../kit/test/quiet-run.js";
+import { lastPart, quietRun } from "../../../kit/test/quiet-run.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import { exampleType } from "./example-type.js";
 
@@ -24,6 +24,7 @@ quietRun({
       id: String(at),
       title: `Item ${String(at)}`,
       created: "2026-09-01T10:00:00.000Z",
+      deleted: false,
     }));
     const vendor = createServer((_request, response) => {
       response.writeHead(200, { "Content-Type": "application/json" });
@@ -33,6 +34,10 @@ quietRun({
     const url = `http://127.0.0.1:${String((vendor.address() as AddressInfo).port)}/`;
     return {
       marfa,
+      remove(_kind, id) {
+        for (const item of items)
+          if (item.id === lastPart(id)) item.deleted = true;
+      },
       async run() {
         await run("node", [built, "--once"], {
           env: marfa.processEnv({

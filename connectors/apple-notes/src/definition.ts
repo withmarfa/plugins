@@ -6,6 +6,7 @@ import {
 import {
   defineConnector,
   type Connector,
+  type HeldRows,
   type Item,
   type RunContext,
 } from "@withmarfa/connector";
@@ -41,14 +42,14 @@ import { carry, preflight, remake, unclaimed, type Writing } from "./write.js";
 const source = "apple-notes";
 
 async function archiveGone(
-  held: readonly Item[],
+  { rows, waiting }: HeldRows,
   context: RunContext<Settings>,
   type: string,
   link: string,
-  present: (row: Item) => boolean,
+  present: (row: Pick<Item, "properties">) => boolean,
 ): Promise<void> {
   const gone: string[] = [];
-  for (const row of held) {
+  for (const row of [...rows, ...waiting]) {
     const id = row.properties[link];
     if (typeof id === "string" && !present(row)) gone.push(id);
   }
@@ -204,8 +205,8 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
               !left.made.has(id) &&
               !memory.unfinished.has(id))) &&
           (hints === undefined || hints.get(type)?.has(id) === true);
-        const heldRows = new Map<string, Promise<Item[]>>();
-        const held = (type: string): Promise<Item[]> => {
+        const heldRows = new Map<string, Promise<HeldRows>>();
+        const held = (type: string): Promise<HeldRows> => {
           const found = heldRows.get(type);
           if (found !== undefined) return found;
           const read = context.held(type);
@@ -218,11 +219,11 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
         const everyNote =
           hints === undefined || unreadableBodies.length > 0
             ? await context.held(noteType.id, { state: "any" })
-            : [];
+            : { rows: [], waiting: [] };
         const kept = new Map<string, string>();
         // An archived note that returns has no active row, and its body is
         // the one to keep.
-        for (const row of everyNote) {
+        for (const row of [...everyNote.rows, ...everyNote.waiting]) {
           const id = row.properties["note_id"];
           const body = row.properties["body"];
           if (typeof id === "string" && typeof body === "string")
@@ -234,8 +235,11 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
                 context,
                 source,
                 view,
-                uniqueRows([...everyNote, ...(await held(noteType.id))]),
-                await context.held(fileType.id, { state: "any" }),
+                uniqueRows([
+                  ...everyNote.rows,
+                  ...(await held(noteType.id)).rows,
+                ]),
+                (await context.held(fileType.id, { state: "any" })).rows,
                 left.made,
                 recordOf(context.state),
               )
@@ -314,20 +318,25 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
               return notesHere.has(id) || locked.standing.has(id);
             },
           );
-          // The files of a purged note go with it, and a locked note's files
-          // are not listed.
+          // The files of a purged note go with it. A locked note's files are not
+          // listed: those Marfa holds stay, and none that waits may arrive.
+          const { rows, waiting } = await held(fileType.id);
+          const landed = new Set(
+            rows.map((row) => String(row.properties["attachment_id"])),
+          );
           await archiveGone(
-            await held(fileType.id),
+            { rows, waiting },
             context,
             fileType.id,
             "attachment_id",
             (row) => {
+              const id = String(row.properties["attachment_id"]);
               const note = String(row.properties["note_id"]);
               return (
-                files.has(String(row.properties["attachment_id"])) ||
+                files.has(id) ||
                 attachmentsUnreadable.has(note) ||
-                lockedNotes.has(note) ||
-                locked.standing.has(note)
+                (landed.has(id) &&
+                  (lockedNotes.has(note) || locked.standing.has(note)))
               );
             },
           );

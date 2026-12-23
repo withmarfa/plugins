@@ -48,7 +48,7 @@ export const readerArchived = (
 ): boolean => properties["reader_location"] === "archive";
 export type ReaderScope = Pick<
   ScopedRunContext<typeof settings>,
-  "state" | "upsert" | "archive" | "refusals"
+  "state" | "upsert" | "archive" | "waiting"
 >;
 export interface ReaderContext extends Pick<
   RunContext<typeof settings>,
@@ -60,14 +60,12 @@ export interface ReaderContext extends Pick<
   | "held"
   | "inspect"
   | "known"
+  | "waiting"
   | "log"
   | "pendingOutbound"
 > {
   linked?: RunContext<typeof settings>["linked"];
-  forScope(
-    name: string,
-    options?: { retry: { mode: "refetch"; context: string } },
-  ): ReaderScope;
+  forScope(name: string): ReaderScope;
 }
 export interface ContentWork {
   enqueue(
@@ -220,16 +218,52 @@ function idFromKey(account: string, key: string): string {
 function stableRevision(document: ReaderDocument): string {
   return readerContentRevision(document);
 }
+interface HeldRow extends Pick<Item, "type" | "state" | "properties"> {
+  // Marfa refused it and holds no active row of it.
+  readonly waits?: true;
+}
 async function held(
   context: ReaderContext,
   account: string,
-): Promise<Map<string, Item>> {
-  const rows = new Map<string, Item>();
-  for (const type of ["readwise.source", "readwise.highlight"])
-    for (const row of await context.held(type, { state: "any" }))
+): Promise<Map<string, HeldRow>> {
+  const found = new Map<string, HeldRow>();
+  for (const type of ["readwise.source", "readwise.highlight"]) {
+    const { rows, waiting } = await context.held(type, { state: "any" });
+    for (const row of rows)
       if (isReaderManaged(type, row.properties, account))
-        rows.set(String(row.properties["canonical_key"]), row);
-  return rows;
+        found.set(String(row.properties["canonical_key"]), row);
+    for (const row of waiting)
+      if (
+        row.key.startsWith(`${account}:reader-`) &&
+        found.get(row.key)?.state !== "active"
+      )
+        found.set(row.key, {
+          type,
+          state: "active",
+          properties: row.properties,
+          waits: true,
+        });
+  }
+  return found;
+}
+// Whether the row, or a document it is under, is in Reader's feed.
+function inFeed(
+  account: string,
+  inventory: ReadonlyMap<string, HeldRow>,
+  key: string,
+): boolean {
+  const seen = new Set<string>();
+  for (let at = key, row = inventory.get(at); row !== undefined;) {
+    if (seen.has(at))
+      throw new Error("Reader stored parent graph contains a cycle");
+    seen.add(at);
+    if (row.properties["reader_location"] === "feed") return true;
+    const parent: unknown = row.properties["reader_parent_id"];
+    if (typeof parent !== "string") return false;
+    at = readerIdentity(account, "document", parent);
+    row = inventory.get(at);
+  }
+  return false;
 }
 export async function sync(
   context: ReaderContext,
@@ -259,12 +293,7 @@ export async function sync(
     [...context.written("readwise.highlight")].sort(),
     [...context.written("readwise.file")].sort(),
   ]);
-  const scope = context.forScope("reader-list", {
-    retry: {
-      mode: "refetch",
-      context: hash([config.account, config.readerBase, fingerprint]),
-    },
-  });
+  const scope = context.forScope("reader-list");
   const queueScope = context.forScope("reader-content");
   const pictureScope = context.forScope("reader-pictures");
   let saved = progress(
@@ -609,33 +638,40 @@ export async function sync(
     if (!hinted) saved.pending = [...pending];
     return true;
   };
+  const archive = async (
+    inventory: ReadonlyMap<string, HeldRow>,
+    keys: readonly string[],
+  ): Promise<void> => {
+    for (const type of ["readwise.highlight", "readwise.source"]) {
+      const named = keys.filter((key) => inventory.get(key)?.type === type);
+      if (named.length > 0) await scope.archive(type, named);
+    }
+  };
+  // With the feed left out, what came from it stays as Marfa holds it, and what
+  // Marfa refused may not arrive.
+  const leaveFeed = async (): Promise<void> => {
+    const refused = ["readwise.source", "readwise.highlight"].some(
+      (type) => scope.waiting(type).length > 0,
+    );
+    if (config.includeFeed || !refused) return;
+    const inventory = await held(context, config.account);
+    await archive(
+      inventory,
+      [...inventory].flatMap(([key, row]) =>
+        row.waits === true && inFeed(config.account, inventory, key)
+          ? [key]
+          : [],
+      ),
+    );
+  };
   const reconcile = async (): Promise<void> => {
     if (saved.reconcile === undefined) return;
     const inventory = await held(context, config.account);
     const current = saved.reconcile;
     for (const key of [...current.remaining]) {
       const row = inventory.get(key);
-      let scoped = true;
-      if (!config.includeFeed && row !== undefined) {
-        let ancestor: Item | undefined = row;
-        const seen = new Set<string>();
-        while (ancestor !== undefined) {
-          if (seen.has(ancestor.id))
-            throw new Error("Reader stored parent graph contains a cycle");
-          seen.add(ancestor.id);
-          if (ancestor.properties["reader_location"] === "feed") {
-            scoped = false;
-            break;
-          }
-          const parent: unknown = ancestor.properties["reader_parent_id"];
-          ancestor =
-            typeof parent === "string"
-              ? inventory.get(
-                  readerIdentity(config.account, "document", parent),
-                )
-              : undefined;
-        }
-      }
+      const scoped =
+        config.includeFeed || !inFeed(config.account, inventory, key);
       if (row?.state === "active" && scoped) {
         try {
           const answer = await get(idFromKey(config.account, key));
@@ -652,7 +688,12 @@ export async function sync(
       await checkpoint(scope, saved);
     }
     if (current.remaining.length > 0) return;
-    const confirmed = [...new Set(current.confirmed)];
+    const gone = [...new Set(current.confirmed)].filter(
+      (key) => !waiting.key(key),
+    );
+    const waits = (key: string) => inventory.get(key)?.waits === true;
+    await archive(inventory, gone.filter(waits));
+    const confirmed = gone.filter((key) => !waits(key));
     if (confirmed.length > 20) {
       context.log.condition(
         "readwise:reader-delete-limit",
@@ -663,12 +704,7 @@ export async function sync(
       await checkpoint(scope, saved);
       return;
     }
-    for (const type of ["readwise.highlight", "readwise.source"]) {
-      const keys = confirmed.filter(
-        (key) => inventory.get(key)?.type === type && !waiting.key(key),
-      );
-      if (keys.length > 0) await scope.archive(type, keys);
-    }
+    await archive(inventory, confirmed);
     delete saved.reconcile;
     await checkpoint(scope, saved);
   };
@@ -702,6 +738,7 @@ export async function sync(
       return;
     }
     await reconcile();
+    await leaveFeed();
     for (const pending of [...saved.pending]) {
       let document: ReaderDocument | undefined;
       try {
@@ -718,26 +755,6 @@ export async function sync(
       if (!(await importDocuments([document]))) return;
       await checkpoint(scope, saved);
     }
-    for (const { record, due } of scope.refusals.pending()) {
-      if (!due) continue;
-      const key = record.identity.link ?? record.identity.sourceId;
-      let document: ReaderDocument | undefined;
-      try {
-        document = await get(idFromKey(config.account, key));
-      } catch (error) {
-        contain(error, key);
-        continue;
-      }
-      if (document === undefined) {
-        context.log.condition(
-          `readwise:reader-retry:${key}`,
-          "Reader retry did not return a document; identity is retained",
-        );
-        continue;
-      }
-      if (!(await importDocuments([document]))) return;
-      await checkpoint(scope, saved);
-    }
     await checkpoint(scope, saved);
     if (saved.walk === undefined) {
       const full =
@@ -746,7 +763,7 @@ export async function sync(
         now() - Date.parse(saved.fullAt) >= fullEvery;
       const inventory = full
         ? await held(context, config.account)
-        : new Map<string, Item>();
+        : new Map<string, HeldRow>();
       saved.walk = {
         start: new Date(now()).toISOString(),
         lower: full

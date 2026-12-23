@@ -159,7 +159,7 @@ async function caughtUp(
 ): Promise<{ attachments: Attachment[]; waiting: string[] }> {
   const rows = (
     await scope.held(transcriptType.id, { state: "any", edges: true })
-  ).filter((row) => row.source_id?.endsWith(transcriptSuffix) === true);
+  ).rows.filter((row) => row.source_id?.endsWith(transcriptSuffix) === true);
   const episodes = await heldBy(scope, rows);
   return {
     attachments: rows
@@ -186,7 +186,7 @@ async function restored(
       ? []
       : (
           await scope.held(transcriptType.id, { state: "any", edges: true })
-        ).filter((row) => back.has(String(row.source_id)));
+        ).rows.filter((row) => back.has(String(row.source_id)));
   const episodes = await heldBy(scope, rows);
   waiting.push(...rows.filter(waits).map((row) => String(row.source_id)));
   const attachments = rows

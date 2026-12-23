@@ -1175,7 +1175,10 @@ describe("a picture listed at an http address", () => {
     const requested: string[] = [];
     const context = {
       held: (type: string) =>
-        Promise.resolve(type === "rss.entry" ? [entry] : saved),
+        Promise.resolve({
+          rows: type === "rss.entry" ? [entry] : saved,
+          waiting: [],
+        }),
       archive: () => Promise.resolve(),
       derive: (_: string, _keys: readonly string[], values: unknown) => {
         Object.assign(entry.properties, values);
@@ -1375,7 +1378,10 @@ describe("the time a pass over pictures may take", () => {
     let n = 0;
     const context = {
       held: (type: string) =>
-        Promise.resolve(type === "rss.entry" ? entries : saved),
+        Promise.resolve({
+          rows: type === "rss.entry" ? entries : saved,
+          waiting: [],
+        }),
       archive: () => Promise.resolve(),
       derive: (_: string, keys: readonly string[], values: unknown) => {
         manifests.push([keys, values]);

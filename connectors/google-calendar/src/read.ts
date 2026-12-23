@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import type {
   Entry,
   Item,
-  PendingInbound,
   RunContext,
   ScopedRunContext,
   State,
@@ -49,7 +48,7 @@ export type Context = RunContext<typeof settings>;
 type Scoped = ScopedRunContext<typeof settings>;
 
 // Bumped when the way events are read changes, so every calendar is read whole once more.
-const version = 2;
+const version = 3;
 const day = 86_400_000;
 const horizonYears = 5;
 
@@ -92,22 +91,24 @@ export function lookAgain(
   state.setFromRead("calendars", calendars);
 }
 
-function linkIn(item: Item): string | undefined {
+type HeldEvent = Pick<Item, "properties">;
+
+function linkIn(item: HeldEvent): string | undefined {
   const link = item.properties["google_id"];
   return typeof link === "string" ? link : undefined;
 }
 
 class Holdings {
-  private rows: Promise<Map<string, Item[]>> | undefined;
+  private rows: Promise<Map<string, HeldEvent[]>> | undefined;
 
   constructor(private readonly context: Context) {}
 
-  async of(calendarId: string): Promise<readonly Item[]> {
+  async of(calendarId: string): Promise<readonly HeldEvent[]> {
     this.rows ??= this.context
       .held(eventType, { state: "active" })
-      .then((items) => {
-        const byCalendar = new Map<string, Item[]>();
-        for (const item of items) {
+      .then(({ rows: landed, waiting }) => {
+        const byCalendar = new Map<string, HeldEvent[]>();
+        for (const item of [...landed, ...waiting]) {
           const link = linkIn(item);
           const parts = link === undefined ? undefined : splitLink(link);
           if (parts === undefined) continue;
@@ -194,8 +195,6 @@ interface Run extends Reading {
   readonly holdings: Holdings;
   readonly before: ReadonlySet<string>;
   readonly claimed: Set<string>;
-  // A row Marfa refuses is kept for a retry and the token still advances; the retry asks Google again once due.
-  readonly retry: { retry: { mode: "refetch"; context: string } };
 }
 
 async function save(
@@ -220,13 +219,6 @@ async function save(
   }
 }
 
-function refusedLink(record: PendingInbound): string {
-  const { link, sourceId } = record.identity;
-  if (link !== undefined) return link;
-  const at = sourceId.indexOf(":");
-  return at === -1 ? sourceId : sourceId.slice(at + 1);
-}
-
 export async function readCalendars(reading: Reading): Promise<void> {
   const { context, api, access } = reading;
   const { log } = context;
@@ -245,10 +237,10 @@ export async function readCalendars(reading: Reading): Promise<void> {
     return;
   }
 
-  const calendarRows = await context.held(calendarType, { state: "active" });
+  const heldCalendars = await context.held(calendarType, { state: "active" });
   const progress = progressOf(context.state.get("calendars"));
   const before = new Set<string>([
-    ...calendarRows.flatMap((row) => {
+    ...[...heldCalendars.rows, ...heldCalendars.waiting].flatMap((row) => {
       const id = row.properties["calendar_id"];
       return typeof id === "string" ? [id] : [];
     }),
@@ -259,21 +251,6 @@ export async function readCalendars(reading: Reading): Promise<void> {
     holdings: new Holdings(context),
     before,
     claimed: new Set(),
-    retry: {
-      retry: {
-        mode: "refetch",
-        context: createHash("sha256")
-          .update(
-            JSON.stringify([
-              version,
-              access.account,
-              [...context.written(calendarType)].sort(),
-              [...context.written(eventType)].sort(),
-            ]),
-          )
-          .digest("hex"),
-      },
-    },
   };
 
   // A run with hints may archive only what they name, so a calendar that
@@ -328,17 +305,13 @@ export async function readCalendars(reading: Reading): Promise<void> {
 
 async function leave(run: Run, id: string): Promise<void> {
   const { context } = run;
-  const scoped = context.forScope(`calendar:${id}`, run.retry);
+  const scoped = context.forScope(`calendar:${id}`);
   const links = new Set(
     (await run.holdings.of(id)).flatMap((row) => {
       const link = linkIn(row);
       return link === undefined ? [] : [link];
     }),
   );
-  // A row kept for a retry settles with the archive.
-  for (const { record } of scoped.refusals.pending()) {
-    if (record.identity.type === eventType) links.add(refusedLink(record));
-  }
   await scoped.archive(eventType, [...links]);
   await scoped.archive(calendarType, [id]);
   await save(scoped, context, id, id, undefined);
@@ -374,7 +347,7 @@ async function syncCalendar(
   kept: Progress | undefined,
 ): Promise<void> {
   const { context, api, access } = run;
-  const scoped = context.forScope(`calendar:${calendar.id}`, run.retry);
+  const scoped = context.forScope(`calendar:${calendar.id}`);
   await scoped.upsert(calendarType, [calendarEntry(access.account, calendar)]);
   const shape = shapeOf(context, calendar);
   let token = kept?.shape === shape ? kept.token : undefined;
@@ -420,14 +393,12 @@ async function syncCalendar(
       lookups.add(parts.eventId);
     }
   }
-  // A sync token never lists again an event whose row Marfa refused, so once
-  // its retry is due, the event is asked for.
-  for (const { record, due } of scoped.refusals.pending()) {
-    if (!due || record.identity.type !== eventType) continue;
-    const link = refusedLink(record);
-    const parts = splitLink(link);
-    if (parts?.calendarId !== calendar.id) continue;
-    lookups.add(parts.eventId);
+  // A sync token never lists again an event whose row Marfa refused, so one the
+  // kit could not keep is asked for.
+  for (const { key, whole: isKept } of scoped.waiting(eventType)) {
+    const parts = splitLink(key);
+    if (!isKept && parts?.calendarId === calendar.id)
+      lookups.add(parts.eventId);
   }
   // A run a change in Marfa started names the events it waits to send, and
   // the kit sends only what this run read, so each is read from Google.
@@ -715,9 +686,7 @@ async function planEvents(
   for (const id of dropped) plan.archive.add(linkOf(calendar.id, id));
   // A series that is gone takes its changed occurrences with it. Google's cancellation carries no rule, so the row says which was a series, in any state, or a purged row may have been.
   const droppedLinks = [...dropped].map((id) => linkOf(calendar.id, id));
-  const refused = new Set(
-    scoped.refusals.pending().map(({ record }) => refusedLink(record)),
-  );
+  const refused = new Set(scoped.waiting(eventType).map(({ key }) => key));
   if (
     droppedLinks.some((link) => refused.has(link)) ||
     (await maybeSeries(scoped, droppedLinks))
@@ -748,7 +717,11 @@ async function withMoves(
   const candidates = fresh.flatMap((link) =>
     others.map((other) => linkOf(other, plan.ids.get(link) ?? "")),
   );
-  const held = await scoped.known(eventType, candidates);
+  const refused = new Set(scoped.waiting(eventType).map(({ key }) => key));
+  const known = await scoped.known(eventType, candidates);
+  const held = new Set(
+    candidates.filter((link) => known.has(link) || refused.has(link)),
+  );
   const moved = new Map<string, string>();
   for (const link of fresh) {
     const eventId = plan.ids.get(link) ?? "";

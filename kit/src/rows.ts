@@ -31,7 +31,6 @@ import {
   statusVendorKey,
 } from "./status.js";
 import { retryDeadline } from "./outbound.js";
-import type { UpsertAttempt } from "./inbound-retry.js";
 import type { Archiving, Entry, Item, JsonValue, Target } from "./define.js";
 import {
   causeOf,
@@ -62,7 +61,7 @@ import {
   withOriginalTags,
   type TagChoice,
 } from "./tags.js";
-import { cleaned, instant, uuidV7 } from "./values.js";
+import { cleaned, copied, instant, uuidV7 } from "./values.js";
 
 export interface Counts {
   created: number;
@@ -425,7 +424,7 @@ const unmendable = new Set(["type_not_permitted", "type_mismatch"]);
 interface Batch {
   tried: number;
   refused: number;
-  journaled: number;
+  setAside: number;
   codes: Map<string, Refusal>;
 }
 
@@ -442,7 +441,7 @@ function markOf(entry: Entry): string | null | undefined {
 }
 
 function batch(): Batch {
-  return { tried: 0, refused: 0, journaled: 0, codes: new Map() };
+  return { tried: 0, refused: 0, setAside: 0, codes: new Map() };
 }
 
 // A bulk request's bounds, well inside the door's 5000 entries and 16 MiB. The
@@ -548,17 +547,9 @@ export interface Hooks {
   narrowed(): Promise<string[]>;
   refused(sourceId: string, reason: string): void;
   inboundRefused?(): void;
-  captureUpsert?(type: string, entry: Entry): UpsertAttempt | undefined;
-  upsertRefused?(
-    attempt: UpsertAttempt,
-    error: Refusal,
-    singleton: boolean,
-    refusedInsert: boolean,
-  ): boolean;
-  upserted?(type: string, entry: Entry): void;
-  archivePending?(type: string, key: string): boolean;
-  archived?(type: string, key: string, absent?: boolean): void;
-  suppressed?(type: string, entry: Entry): boolean;
+  // Sets the entry aside, as the vendor gave it, unless there is no room.
+  setAside?(type: string, given: Entry, error: Refusal): boolean;
+  dealtWith?(type: string, entry: Entry): void;
   omitted?(): void;
   // A connection is not as the vendor has it, and nothing is kept to mend it.
   unresolved?(): void;
@@ -614,7 +605,10 @@ export interface OwnTombstone {
 }
 
 export class Rows {
-  private readonly attempts = new WeakMap<Entry, UpsertAttempt>();
+  private given: ReadonlyMap<string, Entry> = new Map();
+  // What the kit set aside and sends again, by source ID: the fields for which
+  // each entry says what was last agreed.
+  private again: ReadonlyMap<string, readonly string[]> | undefined;
   readonly counts: Counts = {
     created: 0,
     updated: 0,
@@ -723,6 +717,70 @@ export class Rows {
     return { found, purged };
   }
 
+  askAgain(keys: Iterable<string>): void {
+    const prefix = this.kind.link === undefined ? "key" : "link";
+    for (const key of keys) this.asked.delete(`${prefix}:${key}`);
+  }
+
+  // The keys whose rows a person put in the bin, or purged. A trash already
+  // agreed with the vendor is older than what the vendor sent since.
+  async binned(
+    keys: readonly string[],
+  ): Promise<{ trashed: string[]; purged: string[] }> {
+    const { found, purged } = await this.named(keys);
+    const inBin = [...found].filter(([, row]) => row.state === "trashed");
+    await this.store.fetch(inBin.map(([, row]) => row.id));
+    const prefix = this.kind.link === undefined ? "key" : "link";
+    return {
+      trashed: inBin
+        .filter(([, row]) => {
+          const agreement = this.store.get(row.id);
+          return (
+            agreement?.state !== "trashed" ||
+            agreement.waiting?.[stateKey] !== undefined
+          );
+        })
+        .map(([key]) => key),
+      purged: [...purged].filter((key) => {
+        const at = this.buried.get(`${prefix}:${key}`)?.purged_at;
+        return (
+          at !== undefined &&
+          this.hooks.ownTombstones?.has(
+            this.kind.type,
+            `${prefix}:${key}`,
+            at,
+          ) !== true
+        );
+      }),
+    };
+  }
+
+  // The source IDs of the entries whose rows a person purged for good.
+  async purgedOf(entries: readonly Entry[]): Promise<string[]> {
+    await this.knowOf(entries);
+    return entries.flatMap((entry) => {
+      const value = this.linkOf(cleaned(entry.properties));
+      return this.find(value, earlier(entry), entry.source_id) === undefined &&
+        this.staysPurged(entry, value)
+        ? [entry.source_id]
+        : [];
+    });
+  }
+
+  // The values the rows these keys name now hold.
+  async valuesOf(
+    keys: readonly string[],
+  ): Promise<Map<string, Readonly<Record<string, unknown>>>> {
+    const found = [...(await this.named(keys)).found];
+    const rows = await this.answered(found.map(([, row]) => row));
+    return new Map(
+      found.flatMap(([key], at) => {
+        const row = rows[at];
+        return row === undefined ? [] : [[key, row.properties] as const];
+      }),
+    );
+  }
+
   private narrowed(given: Entry): Entry {
     let entry = given;
     const mapped = this.kind.fieldMap;
@@ -808,9 +866,7 @@ export class Rows {
 
   private withBeside(given: Entry, narrowed: Entry): Entry {
     if (this.kind.readsBack.length === 0) return narrowed;
-    const beside =
-      given.properties[besideKey] ??
-      besideOf(this.kind.readsBack, cleaned(given.properties));
+    const beside = besideOf(this.kind.readsBack, cleaned(given.properties));
     return {
       ...narrowed,
       properties: { ...narrowed.properties, [besideKey]: beside },
@@ -848,38 +904,33 @@ export class Rows {
     return { ...row, properties };
   }
 
+  // Marfa may refuse every one of the entries that `again` names.
   async upsert(
-    entries: readonly Entry[],
-    refusedAlike?: (refusal: Refusal) => void,
+    sent: readonly Entry[],
+    {
+      again,
+      refusedAlike,
+    }: {
+      again?: ReadonlyMap<string, readonly string[]> | undefined;
+      refusedAlike?: ((refusal: Refusal) => void) | undefined;
+    } = {},
   ): Promise<void> {
     this.batch = batch();
+    this.again = again;
+    // Copied, since the connector may change its entry while Marfa answers.
+    const entries = sent.map((entry) => copied(entry));
+    this.given = new Map(entries.map((given) => [given.source_id, given]));
     // The last of a repeated key wins, as the vendor's latest word on it.
     const latest = new Map(
       entries.map((given) => {
-        // Narrowed first, so the fingerprint, the saved retry intent and
-        // the suppression check all describe the entry as it is written.
-        const without = withOriginalTags(
+        const entry = withOriginalTags(
           this.withBeside(given, this.narrowed(given)),
           this.kind,
         );
-        const captured = this.hooks.captureUpsert?.(this.kind.type, without);
-        const entry: Entry = captured?.intent.entry ?? without;
-        if (captured !== undefined) this.attempts.set(entry, captured);
         return [entry.source_id, entry];
       }),
     );
-    await this.know({
-      links: [...latest.values()].flatMap((entry) => [
-        ...[this.linkOf(cleaned(entry.properties))].filter(
-          (value): value is string => value !== undefined,
-        ),
-        ...earlier(entry),
-      ]),
-      keys: [...latest.values()].flatMap((entry) => [
-        entry.source_id,
-        ...(this.kind.link === undefined ? earlier(entry) : []),
-      ]),
-    });
+    await this.knowOf([...latest.values()]);
     const matched: [Entry, Item][] = [];
     const creates: [Entry, NewRow][] = [];
     for (const entry of latest.values()) {
@@ -962,59 +1013,26 @@ export class Rows {
         );
         continue;
       }
-      if (this.hooks.suppressed?.(this.kind.type, entry) === true) {
-        this.counts.skipped += 1;
-        this.held += 1;
-        continue;
-      }
       if (forRow(this.kind, row, entry).owned === false) {
         this.counts.skipped += 1;
         this.hooks.omitted?.();
+        this.hooks.dealtWith?.(this.kind.type, entry);
         continue;
       }
       if (row !== undefined) {
         matched.push([entry, row]);
         continue;
       }
-      const found = [
-        ...(value === undefined ? [] : [`link:${value}`]),
-        ...earlier(entry).map(
-          (before) =>
-            `${this.kind.link === undefined ? "key" : "link"}:${before}`,
-        ),
-        `key:${entry.source_id}`,
-      ].flatMap((key) => {
-        const tombstone = this.buried.get(key);
-        return tombstone === undefined ? [] : [[key, tombstone] as const];
-      });
-      const own = new Set(
-        found
-          .filter(
-            ([key, tombstone]) =>
-              this.hooks.ownTombstones?.has(
-                this.kind.type,
-                key,
-                tombstone.purged_at,
-              ) === true,
-          )
-          .map(([, tombstone]) => Date.parse(tombstone.purged_at)),
-      );
-      const buried = found
-        .map(([, tombstone]) => tombstone)
-        .find((tombstone) => !own.has(Date.parse(tombstone.purged_at)));
-      if (
-        buried !== undefined &&
-        !laterThan(entry.changed_at, buried.settled_at)
-      ) {
-        // A person purged the row: it comes back only once the vendor
-        // changes it after that.
+      if (this.staysPurged(entry, value)) {
         this.counts.skipped += 1;
         this.remembered += 1;
+        this.hooks.dealtWith?.(this.kind.type, entry);
         continue;
       }
       if (value !== undefined && this.ownerLinks?.has(this.kind.type, value)) {
         this.counts.skipped += 1;
         this.ownersCopies += 1;
+        this.hooks.dealtWith?.(this.kind.type, entry);
         continue;
       }
       const occurredAt = instant(entry.occurred_at);
@@ -1044,7 +1062,9 @@ export class Rows {
     for (const page of paged(making)) {
       await this.createPage(page.map((one) => this.whole(one)));
     }
-    this.judge(refusedAlike);
+    this.again = undefined;
+    this.given = new Map();
+    if (again === undefined) this.judge(refusedAlike);
   }
 
   private agreedFile(
@@ -1127,6 +1147,7 @@ export class Rows {
   private async apply(given: Entry, found: Item): Promise<void> {
     if (forRow(this.kind, found, given).owned === false) {
       this.hooks.omitted?.();
+      this.hooks.dealtWith?.(this.kind.type, given);
       return;
     }
     this.reached.add(found.id);
@@ -1140,10 +1161,12 @@ export class Rows {
     ) {
       // Older than what the two sides agreed on: a read that lagged.
       this.counts.skipped += 1;
+      this.hooks.dealtWith?.(this.kind.type, entry);
       return;
     }
     if (found.state === "trashed" && !this.revives(entry, found, agreement)) {
       this.counts.skipped += 1;
+      this.hooks.dealtWith?.(this.kind.type, entry);
       return;
     }
     let row = found;
@@ -1235,6 +1258,7 @@ export class Rows {
       const kind = forRow(this.kind, row, entry);
       if (kind.owned === false) {
         this.hooks.omitted?.();
+        this.hooks.dealtWith?.(this.kind.type, entry);
         return;
       }
       const merged = this.merged(entry, row, agreement);
@@ -1347,7 +1371,7 @@ export class Rows {
             continue;
           }
         }
-        await this.absorb(error, entry.source_id, false, entry);
+        await this.absorb(error, entry.source_id, false, entry, true);
         return;
       }
     }
@@ -1434,6 +1458,7 @@ export class Rows {
       finer: kind.finerNow,
       readBack: readBackIn(kind, row, entry),
       merges: kind.merges,
+      asAgreed: new Set(this.again?.get(entry.source_id)),
       agreement,
       row: {
         properties: row.properties,
@@ -1567,7 +1592,7 @@ export class Rows {
     entry: Entry,
     adopt?: Adopt,
   ): void {
-    this.hooks.upserted?.(this.kind.type, entry);
+    this.hooks.dealtWith?.(this.kind.type, entry);
     const value = this.linkOf(cleaned(entry.properties));
     const was = this.store.get(id);
     const file = this.files.get(entry) ?? was?.file;
@@ -1992,28 +2017,6 @@ export class Rows {
       const row = id === undefined ? undefined : this.byId.get(id);
       if (row !== undefined) rows.set(key, row);
     }
-    const pending = named.filter(
-      (key) => this.hooks.archivePending?.(this.kind.type, key) === true,
-    );
-    if (pending.length > 0) {
-      // Settling a durable retry needs current evidence, not a cached absence
-      // or state predating the explicit upstream deletion.
-      const found = await this.marfa.lookup(
-        this.kind.type,
-        this.kind.link === undefined
-          ? { source: this.kind.source, source_ids: pending }
-          : { links: pending },
-      );
-      for (const key of pending) rows.delete(key);
-      for (const row of found.data) {
-        this.adopt(row);
-        const key =
-          this.kind.link === undefined
-            ? row.source_id
-            : this.linkOf(row.properties);
-        if (key !== undefined) rows.set(key, row);
-      }
-    }
     await this.store.fetch([...rows.values()].map((row) => row.id));
     for (const key of named) {
       if (this.archivable !== undefined && !this.archivable.has(key)) {
@@ -2026,10 +2029,7 @@ export class Rows {
         continue;
       }
       const row = rows.get(key);
-      if (row === undefined) {
-        this.hooks.archived?.(this.kind.type, key, true);
-        continue;
-      }
+      if (row === undefined) continue;
       if (row.type !== this.kind.type) {
         this.counts.skipped += 1;
         this.hooks.omitted?.();
@@ -2059,7 +2059,6 @@ export class Rows {
       }
       if (row.state === "archived") {
         this.count(row.id, "unchanged");
-        this.hooks.archived?.(this.kind.type, key);
         continue;
       }
       this.checkStopped();
@@ -2078,7 +2077,6 @@ export class Rows {
           stateAt: archived.updated_at,
         });
         this.count(row.id, "archived");
-        this.hooks.archived?.(this.kind.type, key);
       } catch (error) {
         await this.absorb(error, key);
       }
@@ -2584,7 +2582,7 @@ export class Rows {
     this.counts.skipped += 1;
     this.counts.conflicts += 1;
     this.hooks.omitted?.();
-    this.held += 1;
+    if (this.again === undefined) this.held += 1;
     const copying = this.store.get(row.id)?.copying;
     this.store.set(row.id, {
       ...agreement,
@@ -3066,6 +3064,55 @@ export class Rows {
     this.store.set(item.id, next);
   }
 
+  private knowOf(entries: readonly Entry[]): Promise<void> {
+    return this.know({
+      links: entries.flatMap((entry) => [
+        ...[this.linkOf(cleaned(entry.properties))].filter(
+          (value): value is string => value !== undefined,
+        ),
+        ...earlier(entry),
+      ]),
+      keys: entries.flatMap((entry) => [
+        entry.source_id,
+        ...(this.kind.link === undefined ? earlier(entry) : []),
+      ]),
+    });
+  }
+
+  // A row a person purged comes back only once the vendor changes it after
+  // that.
+  private staysPurged(entry: Entry, value: string | undefined): boolean {
+    const found = [
+      ...(value === undefined ? [] : [`link:${value}`]),
+      ...earlier(entry).map(
+        (before) =>
+          `${this.kind.link === undefined ? "key" : "link"}:${before}`,
+      ),
+      `key:${entry.source_id}`,
+    ].flatMap((key) => {
+      const tombstone = this.buried.get(key);
+      return tombstone === undefined ? [] : [[key, tombstone] as const];
+    });
+    const own = new Set(
+      found
+        .filter(
+          ([key, tombstone]) =>
+            this.hooks.ownTombstones?.has(
+              this.kind.type,
+              key,
+              tombstone.purged_at,
+            ) === true,
+        )
+        .map(([, tombstone]) => Date.parse(tombstone.purged_at)),
+    );
+    const buried = found
+      .map(([, tombstone]) => tombstone)
+      .find((tombstone) => !own.has(Date.parse(tombstone.purged_at)));
+    return (
+      buried !== undefined && !laterThan(entry.changed_at, buried.settled_at)
+    );
+  }
+
   private async know(named: {
     links?: readonly string[];
     keys?: readonly string[];
@@ -3283,11 +3330,25 @@ export class Rows {
       created.source_id,
       true,
       entry,
-      false,
-      // Existing-row property refusals carry the resolved row's id. Hidden
-      // or retyped rows fail their authority/type gate before validation.
-      result.error?.code === "invalid_properties" && result.id === undefined,
     );
+  }
+
+  // The entry as the vendor gave it, with its file as Marfa stored it.
+  private givenAs(entry: Entry): Entry | undefined {
+    const given = this.given.get(entry.source_id);
+    const stored = this.files.get(entry);
+    if (given === undefined || stored === undefined) return given;
+    const { file, ...rest } = given;
+    return file === undefined
+      ? given
+      : {
+          ...rest,
+          properties: {
+            ...rest.properties,
+            blob_ref: stored.ref,
+            mime_type: stored.mime,
+          },
+        };
   }
 
   // Holds a row Marfa refused, whatever the code, unless every later write
@@ -3300,7 +3361,6 @@ export class Rows {
     creating = false,
     entry?: Entry,
     singleton = false,
-    refusedInsert = false,
   ): Promise<void> {
     if (!(error instanceof Refusal) || causeOf(error) !== "refused") {
       throw error;
@@ -3314,19 +3374,29 @@ export class Rows {
       }
       if (creating && error.code === "forbidden") throw error;
     }
-    const captured = entry === undefined ? undefined : this.attempts.get(entry);
-    const parked =
-      captured !== undefined &&
-      this.hooks.upsertRefused?.(captured, error, singleton, refusedInsert) ===
-        true;
-    if (!parked) this.hooks.inboundRefused?.();
+    const given = entry === undefined ? undefined : this.givenAs(entry);
     this.counts.skipped += 1;
+    if (
+      given !== undefined &&
+      given.file === undefined &&
+      (error.code === "invalid_properties" ||
+        (singleton && error.code === "request_too_large")) &&
+      this.hooks.setAside?.(this.kind.type, given, error) === true
+    ) {
+      this.batch.tried -= 1;
+      this.batch.setAside += 1;
+      return;
+    }
+    // It waits on as it was: the position it came from is long past.
+    if (this.again) return;
+    this.hooks.inboundRefused?.();
     if (raced.has(error.code)) {
       this.held += 1;
       return;
     }
     this.hooks.refused(sourceId, `${error.code}, ${error.detail}`);
     if (unmendable.has(error.code)) {
+      if (given !== undefined) this.hooks.dealtWith?.(this.kind.type, given);
       // Holds nothing back, but a batch refused whole for it is still one
       // no row of which landed.
       this.batch.refused += 1;
@@ -3334,19 +3404,14 @@ export class Rows {
       return;
     }
     this.held += 1;
-    if (parked) {
-      this.batch.tried -= 1;
-      this.batch.journaled += 1;
-      return;
-    }
     this.batch.refused += 1;
     this.batch.codes.set(error.code, error);
   }
 
-  // Refusals the retry journal took are contained by its own capacity. If every
+  // The rows set aside are contained by the room there is for them. If every
   // other write fails with one code, fail the run as systemic.
   private judge(refusedAlike?: (refusal: Refusal) => void): void {
-    const { tried, refused, journaled, codes } = this.batch;
+    const { tried, refused, setAside, codes } = this.batch;
     const [only] = codes.values();
     if (
       tried < 2 ||
@@ -3359,7 +3424,7 @@ export class Rows {
     const refusal = new Refusal(
       only.status,
       only.code,
-      `every one of the ${String(tried + journaled)} rows written was refused: ${only.detail}`,
+      `every one of the ${String(tried + setAside)} rows written was refused: ${only.detail}`,
       only.details,
     );
     if (refusedAlike === undefined) throw refusal;

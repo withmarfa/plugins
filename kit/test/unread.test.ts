@@ -76,16 +76,16 @@ it("a tag, a favorite and a connection wait for a run that reads their row, whic
   harness.server.setTags(one, ["both", "mine"]);
   harness.server.setTags(two, ["both", "favorite"]);
   harness.server.drawEdge(three, one, "test.blocks");
-  const waiting: unknown[] = [];
+  const unsent: unknown[] = [];
   held.twoWayRead = async (context) => {
-    waiting.push(await context.waiting());
+    unsent.push(await context.unsent());
     context.unread(type);
   };
   await harness.twoWay(held);
   await harness.twoWay(held);
   expect(held.changes).toEqual([]);
   const rows = new Map([[type, new Set(["v1", "v2", "v3"])]]);
-  expect(waiting).toEqual([rows, rows]);
+  expect(unsent).toEqual([rows, rows]);
 
   held.twoWayRead = ({ upsert }) => upsert(type, held.entries);
   await harness.twoWay(held);

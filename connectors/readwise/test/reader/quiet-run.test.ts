@@ -1,7 +1,11 @@
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { quietRun } from "../../../../kit/test/quiet-run.js";
+import {
+  backdate,
+  lastPart,
+  quietRun,
+} from "../../../../kit/test/quiet-run.js";
 import { ScriptedServer } from "../../../../kit/test/scripted-server.js";
 import { readwiseVendor } from "../../../../scripts/proof/readwise-vendor.js";
 import { granted } from "../support.js";
@@ -58,6 +62,20 @@ quietRun({
     }
     return {
       marfa,
+      remove(kind, id) {
+        // The export's one source and highlight are Reader's first ones.
+        const of: Record<string, string> = { "1": "doc", "11": "highlight0" };
+        const named =
+          kind === "file" ? "doc" : (of[lastPart(id)] ?? lastPart(id));
+        vendor.documents.delete(named);
+        for (const source of vendor.sources) {
+          source.is_deleted = named === "doc";
+          for (const one of source.highlights)
+            one.is_deleted = named === "doc" || named === one.external_id;
+          source.updated_at = new Date().toISOString();
+        }
+        backdate(marfa, "fullAt");
+      },
       async run() {
         await run("node", [built, "--once"], {
           env: marfa.processEnv({

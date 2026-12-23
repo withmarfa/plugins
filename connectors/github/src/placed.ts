@@ -1,5 +1,5 @@
 import type {
-  Item,
+  HeldRows,
   RunContext,
   SettingsDeclaration,
 } from "@withmarfa/connector";
@@ -7,11 +7,13 @@ import {
   commentsOn,
   commentType,
   discussionType,
+  everyRow,
   inRepository,
   issueType,
   linkOf,
   pullRequestType,
   repositoryType,
+  type Row,
 } from "./entries.js";
 
 type Run = RunContext<SettingsDeclaration>;
@@ -30,7 +32,7 @@ const address =
   /^https?:\/\/[^/]+\/([^/]+\/[^/]+)\/(?:issues|pull|discussions)\/(\d+)/;
 
 // The address stands in for a field the mapping leaves out.
-export function whereOf(row: Item): { repository?: string; number?: number } {
+export function whereOf(row: Row): { repository?: string; number?: number } {
   const { repository, number, url } = row.properties;
   const [, name, at] = address.exec(typeof url === "string" ? url : "") ?? [];
   return {
@@ -43,7 +45,7 @@ export function whereOf(row: Item): { repository?: string; number?: number } {
   };
 }
 
-const linksOf = (rows: readonly Item[]): string[] =>
+const linksOf = (rows: readonly Row[]): string[] =>
   rows.flatMap((row) => linkOf(row) ?? []);
 
 // Marfa's `comments-on` takes any type at both ends, so no mapping drops it.
@@ -52,7 +54,7 @@ export async function commentsUnder(
   type: string,
   threads: readonly string[],
   options: Options = {},
-): Promise<Item[]> {
+): Promise<Row[]> {
   const on = async (target: string, ids: readonly string[]) =>
     ids.length === 0
       ? []
@@ -65,7 +67,7 @@ export async function commentsUnder(
               options,
             )
           )?.values() ?? []),
-        ].flat();
+        ].flatMap(everyRow);
   const top = await on(type, threads);
   // A reply is on the comment it answers, and only a discussion has any.
   return type === discussionType
@@ -79,35 +81,39 @@ export type HomesOf = (
 ) => Promise<ReadonlyMap<string, string>>;
 export const refused = "refused";
 
-const isNamed = (row: Item, { name }: Home): boolean =>
+const isNamed = (row: Row, { name }: Home): boolean =>
   whereOf(row).repository?.toLowerCase() === name.toLowerCase();
 
 // The key of a file or directory starts with its repository's node ID.
-const isKeyed = (row: Item, { node }: Home): boolean =>
+const isKeyed = (row: Row, { node }: Home): boolean =>
   row.source_id?.startsWith(`${node}:`) === true;
 
-const connectedIn = (
+const connectedIn = async (
   context: Placing,
   type: string,
   { node }: Home,
   options: Options,
-): Promise<Item[] | undefined> =>
-  context.linked(
+): Promise<Row[] | undefined> => {
+  const held = await context.linked(
     type,
     inRepository,
     { type: repositoryType, id: node },
     options,
   );
+  return held && everyRow(held);
+};
 
 async function namedIn(
   context: Placing,
   type: string,
   repository: Home,
   options: Options,
-): Promise<Item[]> {
-  const keyOf = (row: Item): string | undefined =>
+): Promise<Row[]> {
+  const keyOf = (row: Row): string | undefined =>
     isKeyed(row, repository) ? row.source_id : linkOf(row);
-  const held = await context.held(type, { state: options.state ?? "active" });
+  const held = everyRow(
+    await context.held(type, { state: options.state ?? "active" }),
+  );
   const named = held.filter(
     (row) => isKeyed(row, repository) || isNamed(row, repository),
   );
@@ -120,7 +126,9 @@ async function namedIn(
         );
   const rows = new Map(
     named
-      .filter((row) => told?.has(keyOf(row) ?? "") !== false)
+      .filter(
+        (row) => row.waits === true || told?.has(keyOf(row) ?? "") !== false,
+      )
       .map((row) => [row.id, row]),
   );
   if (type === commentType)
@@ -147,7 +155,7 @@ export async function rowsIn(
   type: string,
   repository: Home,
   options: Options = {},
-): Promise<Item[]> {
+): Promise<Row[]> {
   return (
     (await connectedIn(context, type, repository, options)) ??
     (await namedIn(context, type, repository, options))
@@ -165,7 +173,7 @@ export async function rowsProvenIn(
   repository: Home,
   also: readonly (string | undefined)[],
   options: Options = {},
-): Promise<Item[]> {
+): Promise<Row[]> {
   const connected = await connectedIn(context, type, repository, options);
   const rows = new Map(
     [
@@ -188,8 +196,8 @@ export const provenIn = (
   homesOf: HomesOf,
   type: string,
   repository: Home,
-  rows: readonly Item[],
-): Promise<Item[]> =>
+  rows: readonly Row[],
+): Promise<Row[]> =>
   agreed(
     homesOf,
     repository,
@@ -201,11 +209,11 @@ export const provenIn = (
 async function agreed(
   homesOf: HomesOf,
   repository: Home,
-  rows: readonly Item[],
+  rows: readonly Row[],
   connected: ReadonlySet<string>,
   also: readonly (string | undefined)[],
-): Promise<Item[]> {
-  const isSure = (row: Item): boolean =>
+): Promise<Row[]> {
+  const isSure = (row: Row): boolean =>
     isKeyed(row, repository) ||
     (connected.has(row.id) && isNamed(row, repository));
   const unsure = rows.filter((row) => !isSure(row));
@@ -222,7 +230,7 @@ async function agreed(
   });
 }
 
-export type Listing = Map<string, Promise<Item[]>>;
+export type Listing = Map<string, Promise<HeldRows>>;
 
 export function listingOnce<T extends Pick<Run, "held">>(
   context: T,

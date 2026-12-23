@@ -1,4 +1,4 @@
-import type { Entry, Item, RunContext } from "@withmarfa/connector";
+import type { Entry, RunContext } from "@withmarfa/connector";
 import type { ThumbnailRefusals } from "@withmarfa/connector/thumbnails";
 import type { YoutubeApi } from "./api.js";
 import {
@@ -7,6 +7,7 @@ import {
   videoType,
   type Settings,
 } from "./config.js";
+import { bySourceId } from "./keys.js";
 import { read, type Held } from "./read.js";
 import {
   makeThumbnails,
@@ -19,14 +20,6 @@ export type Context = RunContext<Settings>;
 
 // A run's writes go in batches the server takes whole.
 const batch = 500;
-
-function bySourceId(items: readonly Item[]): Map<string, Item> {
-  return new Map(
-    items.flatMap((item) =>
-      item.source_id === undefined ? [] : [[item.source_id, item] as const],
-    ),
-  );
-}
 
 async function upsert(
   context: Context,

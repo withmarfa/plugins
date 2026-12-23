@@ -45,12 +45,12 @@ export interface GoogleContext {
     | ((
         type: string,
         options: { state: "any" },
-      ) => Promise<
-        readonly {
+      ) => Promise<{
+        readonly rows: readonly {
           readonly source: string;
           readonly source_id?: string | undefined;
-        }[]
-      >)
+        }[];
+      }>)
     | undefined;
   readonly hints?: unknown;
 }
@@ -308,7 +308,7 @@ export class Google {
       );
     }
     for (const type of this.types) {
-      const rows = await held(type, { state: "any" });
+      const { rows } = await held(type, { state: "any" });
       if (rows.some((row) => fromAnother(row, this.source, sub))) {
         throw otherAccount(this.settings.plugin);
       }

@@ -775,7 +775,7 @@ describe("the connector, run as a process", () => {
     });
     marfa.entryRefusals.set("2671355:b", {
       status: 400,
-      code: "invalid_properties",
+      code: "validation_error",
       message: "too long",
     });
     expect((await once()).code).toBe(0);
@@ -1440,6 +1440,21 @@ describe("a project that goes", () => {
       c: "archived",
       h: "active",
     });
+  });
+
+  it("lets go of a task Marfa refused once its project is deleted", async () => {
+    marfa.entryRefusals.set("2671355:new", {
+      status: 400,
+      code: "invalid_properties",
+      message: "too long",
+    });
+    await followed();
+    delta([], [task("new", { project_id: "pw" })]);
+    expect((await once()).code).toBe(0);
+    expect(marfa.connectorState?.["waitingRows"]).toHaveLength(1);
+    delta([{ ...work, is_deleted: true }]);
+    expect((await once()).code).toBe(0);
+    expect(marfa.connectorState).not.toHaveProperty("waitingRows");
   });
 
   it("brings an archived project's tasks back as they were when it is unarchived, asking Todoist for the completed ones it does not send again", async () => {

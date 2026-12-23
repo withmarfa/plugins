@@ -676,7 +676,7 @@ it("holds one connector emptying its kind when another maps onto the same linked
   harness.server.connectorSources.add("other");
   let listed = 0;
   f.reads(async (context) => {
-    listed = (await context.held(f.kind.id)).length;
+    listed = (await context.held(f.kind.id)).rows.length;
     await context.archive(f.kind.id, names(0, 3));
   });
   expect(await f.once(), harness.lines.join("\n")).toBe(0);

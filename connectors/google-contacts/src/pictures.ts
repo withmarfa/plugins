@@ -83,7 +83,7 @@ export class Pictures {
   private async pass(): Promise<void> {
     const { context, refusals, session, waiting } = this;
     if (this.left)
-      for (const row of await context.held(personType)) {
+      for (const row of (await context.held(personType)).rows) {
         const id = textOf(row, "contact_id");
         if (id !== undefined && !waiting.has(id))
           this.waits(id, textOf(row, "image_url"), textOf(row, "thumbnail"));
