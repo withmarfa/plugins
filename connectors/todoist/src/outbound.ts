@@ -909,11 +909,7 @@ async function remade(
           ),
         ]
       : ["item_close", { id: made }];
-    const answer = await todoist.one(
-      type,
-      uuidFor(item.id, made, type),
-      args,
-    );
+    const answer = await todoist.one(type, uuidFor(item.id, made, type), args);
     if (answer !== "ok") throw notTaken(answer, `completing task ${made}`);
   }
   if (change.beforeTrash === undefined) {
@@ -1326,7 +1322,13 @@ async function addingAgain(
   const parent =
     parentId === undefined || leavesParent(changed)
       ? undefined
-      : await standingParent(change, parentId, kept.parentRow, todoist, context);
+      : await standingParent(
+          change,
+          parentId,
+          kept.parentRow,
+          todoist,
+          context,
+        );
   if (parent !== undefined) {
     args["parent_id"] = parent.id;
     if (typeof parent.project_id === "string")
@@ -1397,7 +1399,8 @@ async function standingParent(
   const { items } = await context.inspect(todoistTask.id, { links: [id] });
   if (
     items.some(({ state }) => state === "active") &&
-    (attempted === undefined || Date.now() - Date.parse(attempted) < parentWaitMs)
+    (attempted === undefined ||
+      Date.now() - Date.parse(attempted) < parentWaitMs)
   ) {
     throw new Unreachable(
       `task ${id}, which this one is a subtask of, is to be made again in Todoist first`,

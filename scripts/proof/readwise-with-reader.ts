@@ -6,6 +6,7 @@ import {
   create,
   purge,
   registration,
+  restore,
   rowsOf,
   setTags,
   tagsOf,
@@ -1311,6 +1312,84 @@ export async function proveReadwiseWithReader(
         await once(on);
         assert.ok(!vendor.documents.has("mapped-1"));
         return "yellow, blue from Marfa, then none from Readwise; its document deleted in Reader";
+      },
+    );
+    await verify(
+      "reader fixture: with highlights mapped onto core.note, one put in the bin and restored is made again with the note, color, tags and location that no row holds",
+      async () => {
+        const owner = createClient({
+          baseUrl: url,
+          credential: installerKeyAt(url),
+        });
+        const path = { path: { name: "readwise" } };
+        const mapping = await owner.GET("/plugins/{name}/connector/mapping", {
+          params: path,
+        });
+        assert.ok(mapping.data, JSON.stringify(mapping.error));
+        const saved = await owner.PUT("/plugins/{name}/connector/mapping", {
+          params: path,
+          body: {
+            version: mapping.data.version,
+            kinds: {
+              highlight: {
+                enabled: true,
+                target_type: "core.note",
+                tier: "feed",
+                fields: { body: { from: "text" } },
+                tags: "none",
+              },
+            },
+          },
+        });
+        assert.ok(saved.data, JSON.stringify(saved.error));
+        vendor.sources.length = 0;
+        vendor.documents.clear();
+        vendor.sources.push({
+          user_book_id: 300,
+          source: "kindle",
+          title: "Book",
+          author: "A. Writer",
+          highlights: [
+            {
+              id: 301,
+              text: "Kindle passage",
+              note: "Mine",
+              color: "blue",
+              location: 42,
+              location_type: "page",
+              tags: [{ name: "craft" }],
+            },
+          ],
+        });
+        const runner = new ConnectorUnderProof(
+          "readwise",
+          url,
+          (await key()).key,
+          options("noted", false),
+        );
+        await once(runner);
+        const note = (await rowsOf(admin, "core.note", "readwise")).get(
+          "noted:highlight:301",
+        );
+        assert.ok(note);
+        await trash(admin, note.id);
+        await once(runner);
+        assert.equal(vendor.sources[0]?.highlights[0]?.is_deleted, true);
+        await restore(admin, note.id);
+        await once(runner);
+        const again = vendor.sources
+          .flatMap(({ highlights }) => highlights)
+          .filter((one) => one.is_deleted !== true);
+        assert.equal(again.length, 1);
+        assert.partialDeepStrictEqual(again[0], {
+          text: "Kindle passage",
+          note: "Mine",
+          color: "blue",
+          location: 42,
+          location_type: "page",
+        });
+        assert.ok(again[0]?.tags?.some(({ name }) => name === "craft"));
+        return `made again as ${JSON.stringify(again[0])}`;
       },
     );
     if (failures.length)

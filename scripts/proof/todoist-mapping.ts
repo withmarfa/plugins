@@ -7,7 +7,9 @@ import {
   hostMintedKey,
   lastRun,
   moved,
+  restore,
   rowsOf,
+  trash,
   type Item,
 } from "./connector.js";
 import { installerKeyAt, installTypes } from "./install.js";
@@ -318,6 +320,53 @@ export async function proveTodoistMapping(
             `c holds ${JSON.stringify(held)}; sent ${JSON.stringify(sent)}`,
           );
         return `sent ${JSON.stringify(sent)}`;
+      },
+    );
+
+    await check(
+      "todoist-mapping: mapped onto core.note, a task put in the bin and restored has its description, priority, due date, deadline and labels in Todoist again, and one completed there since the last run is completed again",
+      async () => {
+        const held = {
+          description: "Two bags",
+          priority: 3,
+          due: { date: "2031-04-01", is_recurring: false },
+          deadline: { date: "2031-04-20" },
+          labels: ["Travel"],
+        };
+        const at = "2026-09-24T08:00:00Z";
+        todoist.put(
+          todoist.task("e", { content: "Pack the car", ...held }),
+          todoist.task("f", { content: "Fill the tank" }),
+        );
+        await runOnce();
+        todoist.edit("f", { checked: true, completed_at: at });
+        const notes = await rowsOf(marfa, "core.note", "todoist");
+        const rows = ["e", "f"].map((id) => {
+          const note = notes.get(`${account}:${id}`);
+          if (note === undefined) throw new Error(`${id} is not on core.note`);
+          return note;
+        });
+        for (const { id } of rows) await trash(marfa, id);
+        await runOnce();
+        assert.deepEqual(
+          ["e", "f"].map((id) => todoist.tasks.get(id)?.is_deleted),
+          [true, true],
+        );
+        for (const { id } of rows) await restore(marfa, id);
+        await runOnce();
+        const again = (content: string) =>
+          [...todoist.tasks.values()].filter(
+            (task) => task.content === content && !task.is_deleted,
+          );
+        const [car, ...cars] = again("Pack the car");
+        const [tank, ...tanks] = again("Fill the tank");
+        assert.deepEqual([cars, tanks], [[], []]);
+        assert.partialDeepStrictEqual(car, { ...held, checked: false });
+        assert.partialDeepStrictEqual(tank, {
+          checked: true,
+          completed_at: at,
+        });
+        return `made again as ${JSON.stringify(car)}, and the other completed at ${at}`;
       },
     );
 

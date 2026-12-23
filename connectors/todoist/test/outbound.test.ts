@@ -769,7 +769,7 @@ describe("a mapping that leaves fields out", () => {
       const completedThere = async (
         inMarfa?: Record<string, unknown>,
       ): Promise<string> => {
-        const { id } = await placed("1");
+        const { id } = await placed("1", {});
         todoist.edit("1", { checked: true, completed_at: at });
         if (inMarfa !== undefined) marfa.edit(id, inMarfa);
         await binned(id);
@@ -786,7 +786,7 @@ describe("a mapping that leaves fields out", () => {
       });
 
       it("is open again where Todoist had opened a task the row calls completed", async () => {
-        const { id } = await placed("1");
+        const { id } = await placed("1", {});
         todoist.edit("1", { checked: true, completed_at: at });
         await landed();
         expect(marfa.byId(id)?.properties["status"]).toBe("completed");
