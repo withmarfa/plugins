@@ -216,7 +216,7 @@ export type InboundEntry = Omit<Entry, "file" | "properties"> & {
 export interface Waiting {
   /** The link value, or the `source_id` for a type with no link. */
   readonly key: string;
-  /** Left out where it is too large to keep, so the row lands only once the connector sends it again. */
+  /** Left out where the kit could not keep it, as when it is too large: the row lands only once the connector sends it again. */
   readonly entry?: InboundEntry;
 }
 

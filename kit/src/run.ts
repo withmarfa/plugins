@@ -8546,7 +8546,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   for (const { type, sourceId, code, reason, entry } of waitingRows)
     raised.set(
       `refused:${sourceId}`,
-      `the server refused ${type} ${sourceId}: ${code}, ${reason}; it waits, and ${entry === undefined ? "is too large to keep, so it lands only once the connector sends it again" : "is sent again on each run"}`,
+      `the server refused ${type} ${sourceId}: ${code}, ${reason}; it waits, and ${entry === undefined ? "could not be kept whole, so it lands only once the connector sends it again" : "is sent again on each run"}`,
     );
   const linksKept = ownerLinks.kept(stateBytes(closing));
   if (linksKept.givenUp > 0) {

@@ -12,7 +12,7 @@ export interface WaitingRow {
   changedAt?: string | undefined;
   code: string;
   reason: string;
-  // Left out where it is too large to keep.
+  // Left out where it cannot be kept, as when it is too large.
   entry?: InboundEntry;
 }
 
