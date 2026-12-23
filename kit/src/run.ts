@@ -2947,6 +2947,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     inboundRefused: () => {
       if (activeScope !== undefined) activeScope.blocked = "row-refused";
     },
+    connectionsOfNew: (entry: Entry): Record<string, string[]> =>
+      connections.ofNew(entry.connections),
     condition: (key: string, message: string) => {
       raised.set(key, message);
       if (activeScope !== undefined && key.startsWith("connection-refused:")) {

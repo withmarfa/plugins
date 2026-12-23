@@ -119,6 +119,12 @@ interface Refusal {
   details?: Record<string, unknown>;
 }
 
+interface EntryError {
+  code: string;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
 /** What a version held, written when a write leaves it. A state move, trash or
  *  restore writes none (`versions/state-keeps-history`). */
 interface Snapshot {
@@ -263,6 +269,17 @@ function resolve(
     }
   }
   return best;
+}
+
+// Blank as Rust's `is_whitespace` has it, which JavaScript's `\s` is not.
+function tagRefused(tag: string): boolean {
+  return (
+    /^\p{White_Space}*$/u.test(tag) ||
+    /\p{Surrogate}/u.test(tag) ||
+    Array.from(tag).length > 128 ||
+    tag === "." ||
+    tag === ".."
+  );
 }
 
 let folders: Map<string, string> | undefined;
@@ -1701,7 +1718,9 @@ export class ScriptedServer {
   setTags(id: string, tags: readonly string[]): void {
     this.tags.set(id, [...tags]);
     const row = this.rows.find((candidate) => candidate.id === id);
-    if (row !== undefined) this.announce("metadata.changed", row);
+    if (row === undefined) return;
+    row.updated_at = this.now();
+    this.announce("metadata.changed", row);
   }
 
   private metadata(row: Row): Record<string, unknown> {
@@ -1709,6 +1728,15 @@ export class ScriptedServer {
       item_id: row.id,
       tags: [...(this.tags.get(row.id) ?? [])],
       extensions: {},
+    };
+  }
+
+  private writersOf(row: Row): Record<string, unknown> {
+    return {
+      writer: this.writers.get(row.id) ?? null,
+      ...(this.stateWriterField && {
+        state_writer: this.stateWriters.get(row.id) ?? null,
+      }),
     };
   }
 
@@ -2779,6 +2807,24 @@ export class ScriptedServer {
       return;
     }
     if (method === "POST" && url.pathname === "/items/bulk") {
+      // Judged from the text of the page, so one bad tag refuses every entry.
+      const bad = (input["items"] as Record<string, unknown>[]).flatMap(
+        ({ tags = [] }, index) => {
+          const given = tags as string[];
+          const at = given.findIndex(tagRefused);
+          return at >= 0
+            ? [`/items/${String(index)}/tags/${String(at)}`]
+            : given.length > 100
+              ? [`/items/${String(index)}/tags`]
+              : [];
+        },
+      );
+      if (bad[0] !== undefined) {
+        refuse(400, "validation_error", "a tag is refused", {
+          errors: [{ path: bad[0] }],
+        });
+        return;
+      }
       send(200, this.bulk(input));
       return;
     }
@@ -2794,7 +2840,10 @@ export class ScriptedServer {
       });
       const include = Array.isArray(input["include"]) ? input["include"] : [];
       send(200, {
-        data: found.map((row) => this.wire(row)),
+        data: found.map((row) => ({
+          ...this.wire(row),
+          ...(include.includes("writer") && this.writersOf(row)),
+        })),
         ...(include.includes("metadata") && {
           metadata: found.map((row) => this.metadata(row)),
         }),
@@ -2822,12 +2871,7 @@ export class ScriptedServer {
             ...(url.searchParams
               .get("include")
               ?.split(",")
-              .includes("writer") && {
-              writer: this.writers.get(row.id) ?? null,
-              ...(this.stateWriterField && {
-                state_writer: this.stateWriters.get(row.id) ?? null,
-              }),
-            }),
+              .includes("writer") && this.writersOf(row)),
           },
           metadata: this.metadata(row),
         });
@@ -2882,13 +2926,7 @@ export class ScriptedServer {
         }
         const tags = [...new Set(input["tags"] as string[])];
         if (
-          tags.some(
-            (tag) =>
-              /^\s*$/u.test(tag) ||
-              Array.from(tag).length > 128 ||
-              tag === "." ||
-              tag === "..",
-          ) ||
+          tags.some(tagRefused) ||
           (tags.length > 100 && tags.length > now.length)
         ) {
           refuse(400, "validation_error");
@@ -3268,6 +3306,61 @@ export class ScriptedServer {
     });
   }
 
+  /** Why no new edge can run from `source`, which may not be written yet, to
+   *  the target, in the order the server judges it. */
+  private edgeRefused(
+    source: Pick<Row, "id" | "type">,
+    targetId: string,
+    edgeType: string,
+  ): EntryError | undefined {
+    const refused = (code: string, message: string, details = {}) => ({
+      code,
+      message,
+      details,
+    });
+    if (
+      !["write", "admin"].includes(
+        resolve(
+          this.grants.edge_permissions ?? this.minted.edge_permissions,
+          edgeType,
+        ) ?? "none",
+      )
+    )
+      return refused(
+        "edge_type_not_permitted",
+        `Missing edge.${edgeType}:write permission`,
+        { edge_type: edgeType, required: "write" },
+      );
+    const kind = this.edgeTypes.get(edgeType);
+    if (kind === undefined)
+      return refused("edge_type_not_found", `No edge type ${edgeType}`);
+    const target = this.rows.find((row) => row.id === targetId);
+    if (target === undefined || target.state === "trashed")
+      return refused("item_not_found", `Edge to item not found: ${targetId}`);
+    if (
+      !this.admits(kind["from_type_constraints"], source.type) ||
+      !this.admits(kind["to_type_constraints"], target.type)
+    )
+      return refused(
+        "edge_constraint_violation",
+        "an end's type is outside the edge type's constraints",
+      );
+    // As the server counts them: one-to-many or one-to-one caps a
+    // target at one inbound edge, many-to-one or one-to-one a source.
+    const cardinality = String(kind["cardinality"]);
+    const ofType = this.edges.filter((edge) => edge.edge_type === edgeType);
+    return (["one-to-many", "one-to-one"].includes(cardinality) &&
+      ofType.some((edge) => edge.to_id === target.id)) ||
+      (["many-to-one", "one-to-one"].includes(cardinality) &&
+        ofType.some((edge) => edge.from_id === source.id))
+      ? refused(
+          "edge_constraint_violation",
+          `the edge type is ${cardinality}`,
+          { constraint: "cardinality", edge_type: edgeType },
+        )
+      : undefined;
+  }
+
   /** One bulk entry, as the server upserts on `(from_id, to_id, edge_type)`:
    *  `properties` merge into a held edge, and a stale `version` errors it. */
   private upsertEdge(
@@ -3277,51 +3370,31 @@ export class ScriptedServer {
     index: number;
     outcome: "created" | "updated" | "errored";
     id?: string;
-    error?: { code: string; message: string };
+    error?: EntryError;
   } {
+    const edgeType = String(entry["edge_type"]);
+    const targetId = String(entry["to_id"]);
     const source = this.rows.find((row) => row.id === entry["from_id"]);
-    const target = this.rows.find((row) => row.id === entry["to_id"]);
-    const kind = this.edgeTypes.get(String(entry["edge_type"]));
-    if (source === undefined || target === undefined || kind === undefined) {
-      return {
-        index,
-        outcome: "errored",
-        error: { code: "item_not_found", message: "an end is missing" },
-      };
-    }
-    const allowed = (constraints: unknown, type: string) =>
-      this.admits(constraints, type);
-    if (
-      !allowed(kind["from_type_constraints"], source.type) ||
-      !allowed(kind["to_type_constraints"], target.type)
-    ) {
-      return {
-        index,
-        outcome: "errored",
-        error: {
-          code: "edge_constraint_violation",
-          message: "an end's type is outside the edge type's constraints",
-        },
-      };
-    }
-    const held = this.edges.find(
-      (edge) =>
-        edge.from_id === source.id &&
-        edge.to_id === target.id &&
-        edge.edge_type === entry["edge_type"],
-    );
     // As the server does, a held edge's properties change with its target in
     // the bin; only a new edge needs both ends out of it.
-    if (
-      source.state === "trashed" ||
-      (held === undefined && target.state === "trashed")
-    ) {
+    const held = this.edges.find(
+      (edge) =>
+        edge.from_id === source?.id &&
+        edge.to_id === targetId &&
+        edge.edge_type === edgeType,
+    );
+    const refused =
+      source === undefined || source.state === "trashed"
+        ? { code: "item_not_found", message: "an end is missing" }
+        : held === undefined
+          ? this.edgeRefused(source, targetId, edgeType)
+          : undefined;
+    if (source === undefined || refused !== undefined)
       return {
         index,
         outcome: "errored",
-        error: { code: "item_not_found", message: "an end is in the bin" },
+        ...(refused !== undefined && { error: refused }),
       };
-    }
     const properties =
       typeof entry["properties"] === "object" && entry["properties"] !== null
         ? (entry["properties"] as Record<string, unknown>)
@@ -3337,33 +3410,7 @@ export class ScriptedServer {
       if (properties !== undefined) this.updateEdge(held.id, { properties });
       return { index, outcome: "updated", id: held.id };
     }
-    // As the server counts them: one-to-many or one-to-one caps a
-    // target at one inbound edge, many-to-one or one-to-one a source.
-    const cardinality = String(kind["cardinality"]);
-    const ofType = this.edges.filter(
-      (edge) => edge.edge_type === entry["edge_type"],
-    );
-    if (
-      (["one-to-many", "one-to-one"].includes(cardinality) &&
-        ofType.some((edge) => edge.to_id === target.id)) ||
-      (["many-to-one", "one-to-one"].includes(cardinality) &&
-        ofType.some((edge) => edge.from_id === source.id))
-    ) {
-      return {
-        index,
-        outcome: "errored",
-        error: {
-          code: "edge_constraint_violation",
-          message: `the edge type is ${cardinality}`,
-        },
-      };
-    }
-    const made = this.drawEdge(
-      source.id,
-      target.id,
-      String(entry["edge_type"]),
-      properties,
-    );
+    const made = this.drawEdge(source.id, targetId, edgeType, properties);
     return { index, outcome: "created", id: made.id };
   }
 
@@ -4001,6 +4048,28 @@ export class ScriptedServer {
         );
         return { index, outcome: "updated", id: existing.id };
       }
+      const edges = Object.entries(
+        (entry["edges"] ?? {}) as Record<string, string[]>,
+      ).flatMap(([edgeType, targets]) =>
+        [...new Set(targets)].map((target) => ({ edgeType, target })),
+      );
+      for (const [at, { edgeType, target }] of edges.entries()) {
+        const limit = String(this.edgeTypes.get(edgeType)?.["cardinality"]);
+        const error =
+          this.edgeRefused(
+            { id: "", type: String(entry["type"]) },
+            target,
+            edgeType,
+          ) ??
+          (limit.endsWith("-to-one") && edges[at - 1]?.edgeType === edgeType
+            ? {
+                code: "edge_constraint_violation",
+                message: `the edge type is ${limit}`,
+                details: { constraint: "cardinality", edge_type: edgeType },
+              }
+            : undefined);
+        if (error !== undefined) return { index, outcome: "errored", error };
+      }
       if (!this.types.has(String(entry["type"]))) {
         return {
           index,
@@ -4047,7 +4116,11 @@ export class ScriptedServer {
         row.read_only_reason = entry["read_only_reason"] as string | null;
       this.reclaim(row);
       this.rows.push(row);
+      if (Array.isArray(entry["tags"]))
+        this.tags.set(row.id, [...new Set(entry["tags"] as string[])]);
       this.announce("item.created", row);
+      for (const { edgeType, target } of edges)
+        this.drawEdge(row.id, target, edgeType);
       return { index, outcome: "created", id: row.id };
     });
     const count = (outcome: string): number =>

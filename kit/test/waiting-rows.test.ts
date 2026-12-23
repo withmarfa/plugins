@@ -137,13 +137,11 @@ describe("a row Marfa refuses for its values", () => {
   });
 
   it("does not stop the page it is on where Marfa refuses the page whole", async () => {
-    harness.server.refuseNext(
+    harness.server.refuseWhere(
       "POST /items/bulk",
+      ({ body }) => JSON.stringify(body).includes('"bad"'),
       400,
       "invalid_properties",
-      "a number is not exact",
-      undefined,
-      { index: 0 },
     );
     await run(sends([bad, good], 1));
     expect(state()).toEqual({ page: 1 });

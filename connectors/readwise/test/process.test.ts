@@ -265,6 +265,16 @@ describe("Readwise process on the kit", () => {
     expect(marfa.rows).toHaveLength(4);
   });
   it("holds progress when references are refused and recovers without duplicate rows", async () => {
+    // Drawn after the create only where Marfa refuses a create that names them.
+    marfa.refuseWhere(
+      "POST /items/bulk",
+      ({ body }) =>
+        (body as { items: { edges?: unknown }[] }).items.some(
+          ({ edges }) => edges !== undefined,
+        ),
+      400,
+      "validation_error",
+    );
     marfa.refuseNext("POST /edges", 503, "internal_error");
     expect((await once()).code).not.toBe(0);
     expect(progress().completed).toBeUndefined();

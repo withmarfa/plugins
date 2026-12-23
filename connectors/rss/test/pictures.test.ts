@@ -850,10 +850,11 @@ describe("the pictures an entry points to", () => {
     child.kill("SIGTERM");
     await exited;
 
-    // The witness: the picture is there, and nothing attaches it.
     const rows = () => marfa.rows.filter((row) => row.type === "rss.picture");
     expect(rows()).toHaveLength(1);
-    expect(filesOf("e1")).toEqual([]);
+    expect(filesOf("e1")).toHaveLength(1);
+    // As a run stopped after Marfa refused the create's connection leaves it.
+    marfa.edges = [];
 
     pictures["/b.png"] = { body: png(2) };
     asked = [];
@@ -945,9 +946,8 @@ describe("the pictures an entry points to", () => {
     for (let runs = 0; runs < 3; runs += 1) {
       expect((await once()).code).toBe(0);
     }
-    // The witness for the absence below: saving does write these ways.
+    // The witness for the absence below: saving does write this way.
     expect(marfa.requestsTo("POST", "/items/bulk")).not.toEqual([]);
-    expect(marfa.requestsTo("POST", "/edges/bulk")).not.toEqual([]);
     expect(marfa.rows.filter((row) => row.type === "rss.picture")).toHaveLength(
       220,
     );
