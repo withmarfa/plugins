@@ -91,15 +91,17 @@ export function instantOf(
   return candidates[0] ?? wall - offsetAt(wall - day, timeZone);
 }
 
-/** A date no vendor can be sent, such as one `dayOf` can't read. */
+/** A date the connector can't send to the vendor. */
 export class UnsendableDate extends Error {
   override name = "UnsendableDate";
 }
 
 /**
- * The day a task's `due_at` names: a date is itself, and an instant is its day
- * in the task's `timezone`, or in UTC without one. Throws `UnsendableDate` for
- * text that is no date and a time zone `isZone` refuses.
+ * Returns the calendar day of a task's `due_at`.
+ * A plain date ignores the zone. An instant uses the task's `timezone` or UTC.
+ * Where the owner's mapping leaves `timezone` out, pass the zone the connector
+ * reads the task's instants in, such as the account's.
+ * Throws `UnsendableDate` if the instant can't be parsed or the zone is unknown.
  */
 export function dayOf(dueAt: string, timezone?: string | null): string {
   if (calendarDate.test(dueAt)) return dueAt;

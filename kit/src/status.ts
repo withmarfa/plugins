@@ -1,4 +1,5 @@
 import {
+  at,
   held,
   mark,
   type Agreement,
@@ -250,9 +251,11 @@ export function settleInbound(input: {
   return { properties, agreement, write, faults };
 }
 
-// A kept word and the shared word it reads as have one mark. Where a person
-// chose the shared word since, the marks are set apart so it counts as changed.
-export function apartFromKept(
+// Sets Marfa's side of the status so that it differs from the row's just where a
+// person changed the word. The marks alone can't say: `backlog` and
+// `not_started` can read as one word, and a new mapping can read a word that
+// nobody changed as another.
+export function statusAsSeen(
   map: StatusMap | undefined,
   agreement: Agreement,
   properties: Readonly<Record<string, unknown>>,
@@ -262,18 +265,52 @@ export function apartFromKept(
   if (map === undefined || field === undefined || paired === undefined)
     return agreement;
   const literal = literalOf(properties, field);
-  if (
-    literal === null ||
-    literal === paired.row ||
-    literal === paired.base ||
-    !map.exactLiteral(literal) ||
-    mark(held(properties, field)) !== agreement.marfa[field]
+  const now = mark(held(properties, field));
+  const was = at(agreement.marfa, field);
+  let seen = was;
+  if (literal === paired.row) {
+    if (agreement.waiting?.[field] === undefined) seen = now;
+  } else if (
+    now === was &&
+    literal !== null &&
+    literal !== paired.base &&
+    map.exactLiteral(literal)
   )
-    return agreement;
+    seen = mark(paired.base);
+  if (seen === was) return agreement;
   const marfa = { ...agreement.marfa };
-  if (paired.base == null) Reflect.deleteProperty(marfa, field);
-  else marfa[field] = mark(paired.base);
+  if (seen === "") Reflect.deleteProperty(marfa, field);
+  else marfa[field] = seen;
   return { ...agreement, marfa };
+}
+
+// An agreement can hold the row's finer word as the vendor's, which the vendor
+// never says.
+export function statusAsRead(
+  readBack: Readonly<Record<string, string>> | undefined,
+  field: string | undefined,
+  agreement: Agreement,
+): Agreement {
+  if (readBack === undefined || field === undefined) return agreement;
+  const said = new Map(
+    Object.entries(readBack).map(([word, one]) => [mark(word), mark(one)]),
+  );
+  const { moved, paired, vendor } = agreement;
+  const asSaid = (side: Record<string, string>): Record<string, string> => {
+    const one = said.get(at(side, field));
+    return one === undefined ? side : { ...side, [field]: one };
+  };
+  const word = paired?.vendor;
+  return {
+    ...agreement,
+    vendor: asSaid(vendor),
+    ...(moved !== undefined && { moved: asSaid(moved) }),
+    ...(paired !== undefined &&
+      typeof word === "string" &&
+      Object.hasOwn(readBack, word) && {
+        paired: { ...paired, vendor: readBack[word] ?? word },
+      }),
+  };
 }
 
 // Exactness only narrows: a field that was not already in `changed`, or that
@@ -284,6 +321,7 @@ export function narrowStatus(input: {
   readonly properties: Readonly<Record<string, unknown>>;
   readonly agreement: Agreement;
   readonly changed: readonly string[];
+  readonly editedAt: string;
   readonly carriable: (field: string) => boolean;
 }): { changed: string[]; agreement: Agreement } {
   const field = input.map?.statusField();
@@ -318,8 +356,15 @@ export function narrowStatus(input: {
       ? input.agreement.marfa[field] === undefined &&
         input.agreement.vendor[field] === undefined
       : paired.choice === literal)
-  )
+  ) {
+    // An edit made after the log was read isn't among those waiting yet.
+    if (paired !== undefined && agreement.waiting?.[field] === undefined)
+      agreement = {
+        ...agreement,
+        waiting: { ...agreement.waiting, [field]: input.editedAt },
+      };
     return { changed: [...input.changed], agreement };
+  }
   const changed = input.changed.filter((one) => one !== field);
   const marfa = { ...agreement.marfa };
   const marked = mark(held(input.properties, field));

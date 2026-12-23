@@ -71,16 +71,12 @@ export function connectionsOf(
 
 export const dateFields = ["due_at", "precision", "timezone"] as const;
 
-/** Where Marfa holds more than Google can: a time, `in_progress` or `canceled`. */
+/** What Google says of a task in a status it has no word for. */
+export const readBack = { in_progress: "not_started", canceled: "completed" };
+
+/** Where Marfa holds a time, which Google can't. */
 export function finerFields(row: Properties, entry: Properties): string[] {
-  const open =
-    entry["status"] === "not_started" && row["status"] === "in_progress";
-  const closed =
-    entry["status"] === "completed" && row["status"] === "canceled";
-  return [
-    ...(open || closed ? ["status"] : []),
-    ...(finerDate(row, entry) ? dateFields : []),
-  ];
+  return finerDate(row, entry) ? [...dateFields] : [];
 }
 
 export class TooLong extends Error {

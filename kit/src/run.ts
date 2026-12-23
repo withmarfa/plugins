@@ -119,8 +119,8 @@ import {
   type Places,
 } from "./carrying.js";
 import {
-  apartFromKept,
   narrowStatus,
+  statusAsSeen,
   statusBeforeMove,
   rememberMove,
   statusLiteralKey,
@@ -443,6 +443,7 @@ export function specsOf<E extends SettingsDeclaration>(
         {
           policy: kind.policy,
           finer: kind.finer,
+          readBack: kind.readBack,
           merges: kind.merges,
           unreadable: kind.unreadable,
           type: kind.type.id,
@@ -558,7 +559,7 @@ export function observe(
   const agreement =
     latest === undefined
       ? agreed
-      : apartFromKept(kind.fieldMap, agreed, latest.properties);
+      : statusAsSeen(kind.fieldMap, agreed, latest.properties);
   let waiting: Record<string, string> = { ...agreement.waiting };
   Reflect.deleteProperty(waiting, stateKey);
   let stateSince = agreement.waiting?.[stateKey];
@@ -954,10 +955,28 @@ function authorisedStatus(
     properties: item.properties,
     agreement,
     changed,
+    editedAt: item.updated_at,
     carriable: (field) =>
       !mirrors(kind, field, item.properties) &&
       kind.observed?.has(field) !== true,
   });
+}
+
+function changesOf(
+  kind: Spec,
+  item: Item,
+  agreed: Agreement,
+): { changed: string[]; agreement: Agreement } {
+  const agreement = statusAsSeen(kind.fieldMap, agreed, item.properties);
+  const carriable = watchedFields(kind).filter(
+    (field) => !mirrors(kind, field, item.properties),
+  );
+  return authorisedStatus(
+    kind,
+    item,
+    agreement,
+    changedInMarfa(agreement, carriable, item.properties),
+  );
 }
 
 function replayedStatus(
@@ -1925,7 +1944,19 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               const paired = { ...current, row: live };
               if (choice === undefined) delete paired.choice;
               else paired.choice = choice;
-              store.set(row.id, { ...stored, paired });
+              // `paired.row` holds the edit from here, so only `waiting` says
+              // that a person made it.
+              const edited =
+                statusName !== undefined &&
+                choice !== undefined &&
+                stored.paired?.row !== live;
+              store.set(row.id, {
+                ...stored,
+                paired,
+                ...(edited && {
+                  waiting: { [statusName]: row.updated_at, ...stored.waiting },
+                }),
+              });
             }
           }
           const agreed = store.get(row.id);
@@ -5760,18 +5791,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const changed =
       changeKind === "trashed"
         ? []
-        : authorisedStatus(
-            kind,
-            current,
-            agreement,
-            changedInMarfa(
-              agreement,
-              watchedFields(kind).filter(
-                (field) => !mirrors(kind, field, current.properties),
-              ),
-              current.properties,
-            ),
-          ).changed;
+        : changesOf(kind, current, agreement).changed;
     const moved =
       current.state !== "trashed" &&
       kind.connections.size > 0 &&
@@ -6531,18 +6551,12 @@ export async function runOnce<E extends SettingsDeclaration>(
       (await leftInMarfa(kind, current, agreement))
     )
       return;
-    const carriable = watchedFields(kind).filter(
-      (field) => !mirrors(kind, field, current.properties),
-    );
-    let changed =
-      changeKind === "trashed"
-        ? []
-        : changedInMarfa(agreement, carriable, current.properties);
+    let changed: string[] = [];
     if (changeKind !== "trashed") {
-      const status = authorisedStatus(kind, current, agreement, changed);
-      changed = status.changed;
-      if (status.agreement !== agreement) {
-        agreement = status.agreement;
+      const changes = changesOf(kind, current, agreement);
+      changed = changes.changed;
+      if (changes.agreement !== agreement) {
+        agreement = changes.agreement;
         store.set(current.id, agreement);
       }
     }
@@ -6662,17 +6676,12 @@ export async function runOnce<E extends SettingsDeclaration>(
         );
         return;
       }
-      if (kind.finer !== undefined && changeKind === "updated")
-        store.set(current.id, {
-          ...(store.get(current.id) ?? agreement),
-          unanswered: sideOf(changed, current.properties),
-        });
-      if (error instanceof Refused) {
-        refuse(current.id, change, error);
-        return;
-      }
       if (error instanceof Unreachable) {
         unreached(current.id, error);
+        return;
+      }
+      if (error instanceof Refused) {
+        refuse(current.id, change, error);
         return;
       }
       throw error;

@@ -54,7 +54,6 @@ const identityOwn = statusType("test.entry", "Entry", [
   ["doing", "in_progress"],
   ["done", "completed"],
 ]);
-// `later` shares `done`'s group, and the kind has no such word.
 const mixedTarget = statusType(
   "common.ticket.task",
   "Task",
@@ -591,6 +590,90 @@ describe("a one-way status", () => {
     expect(sent(given)).toEqual([["status"]]);
     expect(given.changes[0]?.item.properties["status"]).toBe("doing");
   });
+
+  it("sends nothing and raises no conflict for a word nobody changed that another vendor word lands on", async () => {
+    const own = statusType("test.entry", "Entry", [
+      ["waiting", "in_progress"],
+      ["doing", "in_progress"],
+      ["done", "completed"],
+    ]);
+    use(own, identityTarget);
+    mapFields(plain);
+    const given = held(own, [entry("waiting")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    const { id } = harness.server.row("a:1");
+    expect(harness.server.byId(id).properties["status"]).toBe("doing");
+    // Agreed while `doing` still read as `waiting`.
+    const agreed = harness.agreement(id) as { marfa: Record<string, string> };
+    agreed.marfa["status"] = mark("waiting");
+    given.entries = [entry("done")];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(given.changes).toEqual([]);
+    expect(harness.server.byId(id).properties["status"]).toBe("done");
+    expect(harness.lastRun().summary).toMatch(/conflicts 0/);
+  });
+
+  it.each([[[]], [[entry("open")]]])(
+    "does not send a word nobody changed since a new mapping reads it as another, with %j read",
+    async (read) => {
+      use(identityOwn, mixedTarget);
+      mapFields(plain, { overrides: { doing: "done", done: "later" } });
+      const given = held(identityOwn, [entry("open")]);
+      expect(await harness.twoWay(given)).toBe(0);
+      const { id } = harness.server.row("a:1");
+      harness.server.edit(id, { status: "done" });
+      expect(await quiet(given)).toBe(0);
+      expect(given.changes).toEqual([]);
+
+      mapFields(plain, { version: 2 });
+      given.entries = read;
+      harness.server.edit(id, { title: "Mine" });
+      expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+      expect(await harness.twoWay(given)).toBe(0);
+      expect(sent(given)).toEqual([["title"]]);
+      expect(harness.server.byId(id).properties["status"]).toBe("done");
+
+      harness.server.edit(id, { status: "doing" });
+      expect(await quiet(given)).toBe(0);
+      expect(sent(given)).toEqual([["status"]]);
+    },
+  );
+
+  it.each(["done", "later"])(
+    "sends an edit made after the log was read from %s, where the first try got no answer",
+    async (was) => {
+      use(identityOwn, mixedTarget);
+      mapFields(plain);
+      const two = {
+        ...entry("open", "Two"),
+        source_id: "a:2",
+      };
+      two.properties = { ...two.properties, vendor_id: "v2" };
+      const given = held(identityOwn, [entry("open"), two]);
+      given.policy = () => ({});
+      expect(await harness.twoWay(given)).toBe(0);
+      const [first, second] = ["a:1", "a:2"].map(
+        (source) => harness.server.row(source).id,
+      ) as [string, string];
+      harness.server.edit(second, { status: was });
+      given.entries = [];
+      expect(await quiet(given)).toBe(0);
+      harness.server.edit(first, { title: "First" });
+      harness.server.edit(second, { title: "Second" });
+      given.unreachable = new Set([second]);
+      given.duringChange = (change) => {
+        if (change.item.id === first)
+          harness.server.edit(second, {
+            status: was === "done" ? "open" : "done",
+          });
+      };
+      expect(await quiet(given)).toBe(0);
+      given.unreachable = undefined;
+      given.duringChange = undefined;
+      expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+      expect(sent(given)).toEqual([["title", "status"]]);
+    },
+  );
 
   it("lands a renaming override, including across groups, and does not send it back", async () => {
     use(overrideOwn, overrideTarget);
@@ -1920,6 +2003,7 @@ describe("the cost of an exact status", () => {
         properties: { title: "Renamed", status: "word-0" },
         agreement,
         changed: ["title"],
+        editedAt: "2026-11-22T00:00:00.000Z",
         carriable: () => true,
       });
       expect(narrowed.changed).toEqual(["title"]);

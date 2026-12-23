@@ -272,7 +272,6 @@ export class FieldMap {
     return this.targetWords.has(word);
   }
 
-  // A rename or a group fallback is not an exact pair.
   exactPair(kindWord: string, targetWord: string): boolean {
     if (kindWord !== targetWord) return false;
     return this.exactWords.has(kindWord);

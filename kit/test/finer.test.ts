@@ -1,8 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mark } from "../src/agreement.js";
-import { defineConnector, type Entry } from "../src/define.js";
+import {
+  defineConnector,
+  type Entry,
+  type TypeDefinition,
+} from "../src/define.js";
 import { checkDefinition } from "../src/environment.js";
-import { Harness, linkedType, vendor, type Vendor } from "./harness.js";
+import {
+  Harness,
+  linkedType,
+  testFields,
+  vendor,
+  type Vendor,
+} from "./harness.js";
 
 let harness: Harness;
 beforeEach(async () => {
@@ -169,26 +179,6 @@ describe("a finer value", () => {
     },
   );
 
-  it("stays, as no conflict, where the vendor took it and its answer was lost", async () => {
-    const given = held("low");
-    expect(await harness.twoWay(given)).toBe(0);
-    const { id } = harness.server.row("a:1");
-    harness.server.edit(id, { note: "urgent" });
-    given.unreachable = new Set([id]);
-    expect(await quiet(given)).toBe(0);
-    given.unreachable = undefined;
-    given.entries = [entry("high", "Theirs", "2099-01-01T00:00:00.000Z")];
-    expect(await quiet(given)).toBe(0);
-    expect(noteOf()).toBe("urgent");
-    expect(harness.server.row("a:1").properties["title"]).toBe("Theirs");
-    expect(given.changes).toEqual([]);
-    expect(harness.lastRun().summary).toMatch(/conflicts 0/);
-
-    given.entries = [entry("low", "Theirs", "2099-01-02T00:00:00.000Z")];
-    expect(await quiet(given)).toBe(0);
-    expect(noteOf()).toBe("low");
-  });
-
   it("stays through the vendor's coarser reading of the word it was sent", async () => {
     const given = held("low");
     expect(await harness.twoWay(given)).toBe(0);
@@ -336,5 +326,89 @@ describe("a finer value", () => {
     expect(() => {
       checkDefinition(connector);
     }).not.toThrow();
+  });
+});
+
+describe("a word the vendor reads back as another", () => {
+  const later = "2099-01-01T00:00:00.000Z";
+  const said = (status: string, title = "One", changedAt?: string): Entry => ({
+    ...entry("low", title, changedAt),
+    properties: { ...entry("low", title).properties, status },
+  });
+  const statusOf = (): unknown =>
+    harness.server.row("a:1").properties["status"];
+  const type: TypeDefinition = {
+    ...linkedType,
+    fields: {
+      ...linkedType.fields,
+      status: {
+        type: "status",
+        status_values: [
+          { value: "open", group: "not_started" },
+          { value: "done", group: "completed" },
+          { value: "dropped", group: "canceled" },
+        ],
+      },
+    },
+  };
+  let given: Vendor;
+  beforeEach(async () => {
+    harness.server.types.set(type.id, { ...type });
+    given = {
+      ...vendor([said("open")]),
+      kindType: type,
+      kindFields: [...testFields, "status"],
+      readBack: { dropped: "done" },
+    };
+    expect(await harness.twoWay(given)).toBe(0);
+  });
+
+  it("stays, as no conflict, where the vendor took it and its answer was lost", async () => {
+    const { id } = harness.server.row("a:1");
+    harness.server.edit(id, { status: "dropped" });
+    given.unreachable = new Set([id]);
+    expect(await quiet(given)).toBe(0);
+    given.unreachable = undefined;
+    given.entries = [said("done", "Theirs", later)];
+    expect(await quiet(given)).toBe(0);
+    expect(harness.server.row("a:1").properties).toMatchObject({
+      status: "dropped",
+      title: "Theirs",
+    });
+    expect(given.changes).toEqual([]);
+    expect(harness.lastRun().summary).toMatch(/conflicts 0/);
+    expect(harness.agreement(id)).toMatchObject({
+      vendor: { status: mark("done") },
+      marfa: { status: mark("dropped") },
+    });
+
+    given.entries = [said("open", "Theirs", later)];
+    expect(await quiet(given)).toBe(0);
+    expect(statusOf()).toBe("open");
+  });
+
+  it("loses to another word the vendor says later", async () => {
+    harness.server.edit(harness.server.row("a:1").id, { status: "done" });
+    given.entries = [said("dropped", "One", later)];
+    expect(await quiet(given)).toBe(0);
+    expect(statusOf()).toBe("dropped");
+    expect(harness.lastRun().summary).toMatch(/conflicts 1/);
+  });
+
+  it("is no change at the vendor where the agreement holds the row's word as the vendor's", async () => {
+    const { id } = harness.server.row("a:1");
+    harness.server.edit(id, { status: "dropped" });
+    expect(await quiet(given)).toBe(0);
+    expect(harness.agreement(id)).toMatchObject({
+      vendor: { status: mark("dropped") },
+    });
+    harness.server.edit(id, { status: "open" });
+    given.entries = [said("done", "One", later)];
+    expect(await quiet(given)).toBe(0);
+    expect(statusOf()).toBe("open");
+    expect(given.changes.map((change) => [...change.changed])).toEqual([
+      ["status"],
+    ]);
+    expect(harness.lastRun().summary).toMatch(/conflicts 0/);
   });
 });
