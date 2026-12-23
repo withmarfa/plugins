@@ -235,6 +235,24 @@ export class FieldMap {
     return this.back.get(field) === field ? field : undefined;
   }
 
+  placeOf(field: string): string {
+    if (this.isStatus(field) && this.targetStatus !== undefined)
+      return this.targetStatus.field;
+    return this.back.get(field) ?? namedField(field);
+  }
+
+  // The one the field is read from first.
+  placesOf(field: string): string[] {
+    const filled = [...this.from].filter(([, own]) => own === field);
+    return [
+      ...new Set([
+        this.placeOf(field),
+        ...filled.map(([place]) => place),
+        ...(field === this.heldLink ? [field] : []),
+      ]),
+    ];
+  }
+
   private isStatus(own: string): boolean {
     return this.ownStatus?.field === own;
   }
