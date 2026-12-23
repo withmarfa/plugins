@@ -22,7 +22,7 @@ afterEach(async () => {
   await harness.close();
 });
 
-type FieldSource = { from: string } | { fixed: unknown };
+type FieldSource = { from: string } | { fixed: unknown } | { template: string };
 
 function mapOnto(
   target: string,
@@ -116,6 +116,77 @@ describe.each([own, other])(
   },
 );
 
+describe("an item a person made whose link a run that left it out did not write", () => {
+  // The state such a run leaves: the link in the agreement alone.
+  async function madeWithoutLink(
+    target: string,
+    fields: Record<string, FieldSource>,
+  ): Promise<{ held: Vendor; id: string; link: string }> {
+    mapOnto(target, fields);
+    Object.assign(harness.server.mapping.kinds["entry"] ?? {}, {
+      owner_items: true,
+    });
+    const held = vendor([]);
+    held.direction = "both";
+    held.vendorIdFor = ({ item }) => `made-${item.id}`;
+    await runs(held);
+    const { id } = harness.server.insert(
+      undefined,
+      { title: "Theirs" },
+      target,
+      "person",
+    );
+    await runs(held);
+    expect(held.changes).toHaveLength(1);
+    // Reads the frames of the kit's own writes, which would put the link back.
+    await runs(held);
+    const link = String(harness.agreement(id)?.["link"]);
+    Reflect.deleteProperty(harness.server.byId(id).properties, "vendor_id");
+    const { carrying } = harness.kept() as {
+      carrying: Record<string, { fields: Record<string, string[]> }[]>;
+    };
+    for (const { fields: places } of carrying[own] ?? [])
+      Reflect.deleteProperty(places, "vendor_id");
+    held.entries = [
+      {
+        source_id: "a:theirs",
+        properties: { title: "Theirs", vendor_id: link },
+      },
+    ];
+    return { held, id, link };
+  }
+
+  it.each<[string, string, Record<string, FieldSource>]>([
+    ["a fixed field", own, { ...titleAlone, note: { fixed: "n" } }],
+    ["a fixed field on another type", other, { note: { fixed: "n" } }],
+    ["a template", other, { title: { template: "{{title}}" } }],
+    ["a renamed field", other, { ...titleAlone, note: { from: "link" } }],
+    ["the link filled", own, { ...titleAlone, vendor_id: { fixed: "x" } }],
+  ])("is the one the vendor's entry finds, with %s", async (_, target, map) => {
+    const { held, id, link } = await madeWithoutLink(target, map);
+    await runs(held);
+    expect(harness.server.rows.map((row) => row.id)).toEqual([id]);
+    expect(harness.server.byId(id).properties["vendor_id"]).toBe(link);
+    const { version } = harness.server.byId(id);
+    await runs(held);
+    expect(harness.server.byId(id).version).toBe(version);
+  });
+
+  it.each([other, plain])(
+    "is left without it where another row on %s holds it by now, and a condition says so",
+    async (target) => {
+      const { held, id, link } = await madeWithoutLink(target, titleAlone);
+      harness.server.insert("a:theirs", { vendor_id: link }, target);
+      await runs(held);
+      expect(harness.server.byId(id).properties).not.toHaveProperty(
+        "vendor_id",
+      );
+      expect(harness.server.rows).toHaveLength(2);
+      expect(Object.keys(harness.problems())).toContain(`link-taken:${id}`);
+    },
+  );
+});
+
 it.each([own, other, plain])(
   "a mapping that fills the kind's link on %s with something else loses to the link, and says so",
   async (target) => {
@@ -125,7 +196,7 @@ it.each([own, other, plain])(
     const row = harness.server.row("a:1");
     expect(row.properties).toEqual({ title: "One", vendor_id: "v1" });
     expect(harness.problems()).toEqual({
-      "mapping-link:entry": expect.stringContaining("vendor_id") as string,
+      "mapping-link:entry": `vendor_id on ${target} always holds the service's own ID, which is how entry items are found, so what your mapping puts there is not written. To keep that value, map it to another field.`,
     });
     const { version } = row;
     await runs(held);

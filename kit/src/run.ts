@@ -5084,11 +5084,46 @@ export async function runOnce<E extends SettingsDeclaration>(
     const listed = (await setup.marfa.taggedRows(spec.type)).filter(
       ({ item }) => item.type === spec.type,
     );
-    await lane(spec.type).rows.vetOwners(listed.map(({ item }) => item));
+    const { rows } = lane(spec.type);
+    await rows.vetOwners(listed.map(({ item }) => item));
     await store.fetch(listed.map(({ item }) => item.id));
+    // A mapping that left the link out kept it in the agreement alone, and the
+    // vendor's entry finds a row by the row's own.
+    const unwritten = new Map(
+      listed.flatMap(({ item, raw }): [string, string][] => {
+        const agreement = store.get(item.id);
+        return agreement?.link === undefined ||
+          spec.link === undefined ||
+          item.state === "trashed" ||
+          rows.linkOf(item.properties) === agreement.link ||
+          placeIn(
+            placesBefore(agreement, of, raw.type, spec.type),
+            spec.link,
+          ) !== undefined
+          ? []
+          : [[item.id, agreement.link]];
+      }),
+    );
+    if (unwritten.size > 0) await rows.named([...unwritten.values()]);
     for (const { item, raw } of listed) {
       check();
       const kind = forRow(spec, item);
+      const link = unwritten.get(item.id);
+      if (link !== undefined && kind.owned !== false) {
+        let taken = await rows.heldElsewhere(item.id, link);
+        if (!taken)
+          try {
+            await rows.setLink(item, link);
+          } catch (error) {
+            if (!(error instanceof LinkTaken)) throw error;
+            taken = true;
+          }
+        if (taken)
+          raised.set(
+            `link-taken:${item.id}`,
+            `${item.id} was made at the vendor as ${link}, which another item holds by now, so what the vendor changes there goes to that item`,
+          );
+      }
       const agreement = store.get(item.id);
       // A create the vendor has not answered sends the row as it stands.
       if (

@@ -902,7 +902,7 @@ export async function planKinds<E extends SettingsDeclaration>(
     if (fillsOver(entry?.fields, link))
       conditions.set(
         `mapping-link:${label}`,
-        `the kit uses ${link ?? ""} on ${target} to find ${label} items, so the vendor's ID takes precedence over the mapped value`,
+        `${link ?? ""} on ${target} always holds the service's own ID, which is how ${label} items are found, so what your mapping puts there is not written. To keep that value, map it to another field.`,
       );
     const needsVocabulary = kind.fields.some(
       (name) =>
