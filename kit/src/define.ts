@@ -497,6 +497,8 @@ export interface Change {
    */
   readonly made?: string;
   readonly was?: "trashed" | "archived";
+  /** On a remake, that nobody has changed the status in Marfa since the vendor last had it: `changed` names it all the same, for a vendor that starts from nothing. */
+  readonly statusAsAgreed?: true;
   /**
    * What `keepBeforeTrash` kept of the vendor's object, for a restore or remake
    * of the row and for a trash sent again. Absent where nothing was kept, as

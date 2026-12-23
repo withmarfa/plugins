@@ -974,7 +974,19 @@ function replayedStatus(
       changed.add(field);
     else changed.delete(field);
   }
-  return { ...change, item: { ...change.item, properties }, changed };
+  const replayed: Change = {
+    ...change,
+    item: { ...change.item, properties },
+    changed,
+  };
+  if (
+    remake &&
+    changed.has(field) &&
+    changedInMarfa(agreement, [field], live.properties).length === 0
+  )
+    return { ...replayed, statusAsAgreed: true };
+  Reflect.deleteProperty(replayed, "statusAsAgreed");
+  return replayed;
 }
 
 function carryingBy(

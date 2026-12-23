@@ -812,12 +812,15 @@ describe("a one-way status", () => {
     given.gone = new Map([[id, "v1-again"]]);
     given.remakeFail = { id, error: new Error("lost the answer") };
     expect(await quiet(given)).toBe(1);
+    expect(given.remakes?.at(-1)?.change.changed.has("status")).toBe(true);
+    expect(given.remakes?.at(-1)?.change.statusAsAgreed).toBe(true);
     harness.server.edit(id, { status: "done" });
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
     expect(given.remakes?.at(-1)?.change.item.properties["status"]).toBe(
       "done",
     );
     expect(given.remakes?.at(-1)?.change.changed.has("status")).toBe(true);
+    expect(given.remakes?.at(-1)?.change.statusAsAgreed).toBeUndefined();
 
     harness.server.trash(id);
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
