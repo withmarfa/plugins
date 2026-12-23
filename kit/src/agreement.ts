@@ -112,6 +112,9 @@ export interface Agreement {
     localMark: string;
   };
   tags?: AgreedTags;
+  // What the vendor held of a row in the bin, as `keepBeforeTrash` kept it.
+  // `Store.set` carries it until the row is agreed out of the bin.
+  beforeTrash?: JsonValue;
   // The `since` of the beginning of its kind the row was settled for.
   settled?: string;
   // The `Carrying` the row was last settled for, and the fields that settled.

@@ -1,4 +1,4 @@
-import { at, type Agreement } from "./agreement.js";
+import { at, stateKey, type Agreement } from "./agreement.js";
 import { readStatusReturn, type StatusReturn } from "./status-return.js";
 import { readHolds, unpacked, type KeptHolds } from "./holds.js";
 import { readJournal } from "./inbound-retry.js";
@@ -183,6 +183,12 @@ const recordBytes = 16 * 1024;
 // The vendor values an agreement keeps for a decline, at most half of it, so a
 // later refusal's reason still fits beside them.
 export const theirsBytes = recordBytes / 2;
+
+// The same half, for what `keepBeforeTrash` keeps, and the room left beside it
+// for what edits in the bin and the restore add: a time for each field, and a
+// refusal with its reason.
+export const beforeTrashBytes = recordBytes / 2;
+export const restoreBytes = recordBytes / 4;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -436,8 +442,8 @@ export function capBytes(text: string, bytes: number): string {
   return kept;
 }
 
-export function fits(agreement: Agreement): boolean {
-  return Buffer.byteLength(JSON.stringify(agreement)) <= recordBytes;
+export function fits(agreement: Agreement, spare = 0): boolean {
+  return Buffer.byteLength(JSON.stringify(agreement)) <= recordBytes - spare;
 }
 
 // The reason goes first where both would pass the instance's cap, and nothing
@@ -631,7 +637,7 @@ export class Store {
   set(id: string, agreement: Agreement): void {
     this.hooks?.changed(id);
     // An agreement rebuilt for its fields keeps the row's agreed tags, when it
-    // was settled, and who wrote what.
+    // was settled, who wrote what, and what the vendor held before its trash.
     const was = this.get(id);
     const next: Agreement = { ...agreement };
     for (const key of [
@@ -640,12 +646,15 @@ export class Store {
       "carriedAs",
       "byHand",
       "wrote",
+      "beforeTrash",
     ] as const)
       if (next[key] === undefined && was?.[key] !== undefined)
         Object.assign(next, { [key]: was[key] });
     for (const key of ["byHand", "wrote"] as const)
       if (Object.keys(next[key] ?? {}).length === 0)
         Reflect.deleteProperty(next, key);
+    if (next.state !== "trashed" && next.waiting?.[stateKey] === undefined)
+      Reflect.deleteProperty(next, "beforeTrash");
     // A move ends where the field is agreed again, or the vendor moved back.
     const moved = Object.entries(agreement.moved ?? {}).filter(
       ([field, from]) =>

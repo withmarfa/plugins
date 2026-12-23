@@ -7,6 +7,7 @@ import {
   create,
   edit,
   hostMintedKey,
+  mapKind,
   purge,
   restore,
   rowsOf,
@@ -882,6 +883,42 @@ export async function proveRaindrop(
           );
         if (output.includes(token)) throw new Error("the log names the token");
         return "exit 4, no row written, the token never logged";
+      },
+    );
+
+    await check(
+      "raindrop: a bookmark whose kind the owner maps onto core.bookmark goes back to its collection when it is restored from the bin",
+      async () => {
+        await mapKind(url, "raindrop", "bookmark", "core.bookmark", [
+          "title",
+          "url",
+        ]);
+        const kept = raindrop.bookmark("Mapped", {
+          collection: { $id: reading._id },
+        });
+        await once();
+        const mapped = (): Promise<Map<string, Item>> =>
+          rowsOf(marfa, "core.bookmark", "raindrop");
+        const row = must((await mapped()).get(keyOf(kept)), "mapped bookmark");
+        await trash(marfa, row.id);
+        await once();
+        const binnedIn = kept.collection.$id;
+        await restore(marfa, row.id);
+        await once();
+        await once();
+        const into = await targets(row, "in-collection");
+        const top = (await collections()).get(
+          `collection:${String(reading._id)}`,
+        );
+        if (
+          binnedIn !== -99 ||
+          kept.collection.$id !== reading._id ||
+          into.join() !== top?.id
+        )
+          throw new Error(
+            `in the bin it was in ${String(binnedIn)}, and restored it is in ${String(kept.collection.$id)} in Raindrop and ${into.join() || "none"} in Marfa, not ${String(reading._id)}`,
+          );
+        return "in Raindrop's Trash while in the bin, then back in Reading on both sides";
       },
     );
   } finally {

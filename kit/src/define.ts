@@ -495,6 +495,12 @@ export interface Change {
    */
   readonly made?: string;
   readonly was?: "trashed" | "archived";
+  /**
+   * What `keepBeforeTrash` kept of the vendor's object, for a restore or remake
+   * of the row and for a trash sent again. Absent where nothing was kept, as
+   * for a row trashed before the connector kept any, so check its shape.
+   */
+  readonly beforeTrash?: JsonValue;
   /** Connections made, removed or moved in Marfa since the vendor last had them, by type, each target with its agreed link. An untold target waits; a purged one is never carried. */
   readonly connections?: Readonly<Record<string, Connected>>;
   /**
@@ -522,6 +528,7 @@ export interface Change {
 
 export interface OutboundIntent {
   readonly token: string;
+  /** Without `beforeTrash`, which the change handed to the replay has. */
   readonly change: Change;
   readonly request: JsonValue;
   readonly baseline: JsonValue;
@@ -578,6 +585,18 @@ export interface WatchContext<E extends SettingsDeclaration> {
   readonly secret: Secret;
   /** Writes the vendor's id onto the link property at the change's version, retrying once if the row moved. A value another row carries is refused, naming both. */
   readonly setLink: (item: Item, value: string) => Promise<void>;
+  /**
+   * Keeps what a restore needs of the vendor's object and the row does not
+   * hold, before the trash being carried is sent. A restore of the row then has
+   * it as `change.beforeTrash`, even where the trash got no answer. `item` is
+   * the row trashed, or one in the bin with it.
+   *
+   * `false` keeps nothing: the value is over 8 KiB, or the row has no room for
+   * it beside what a restore adds, so decline a delete the vendor cannot undo.
+   * Where the vendor no longer shows the object as it was, leave what an
+   * earlier try kept. Only while a trash is carried.
+   */
+  readonly keepBeforeTrash: (item: Item, value: JsonValue) => Promise<boolean>;
   /**
    * As `RunContext.linked` does, for the rows whose connection ends at the one
    * being carried, which `change.connections` does not name, such as a list's

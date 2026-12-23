@@ -849,6 +849,83 @@ export function binnedUnanswered(context: Context, item: Item): void {
   );
 }
 
+function beforeTrashOf(
+  change: Change,
+): Readonly<Record<string, unknown>> | undefined {
+  const kept = change.beforeTrash;
+  return typeof kept === "object" && kept !== null && !Array.isArray(kept)
+    ? (kept as Readonly<Record<string, unknown>>)
+    : undefined;
+}
+
+// Whether the restore reopens the issue: only where the bin closed it, and nobody has touched that on GitHub since.
+function reopens(change: Change, issue: Issue, context: Context): boolean {
+  if (issue.open) return false;
+  const { item } = change;
+  const kept = beforeTrashOf(change);
+  const status = text(item, "status");
+  if (kept !== undefined) {
+    const closedAt = kept["closed_at"];
+    return (
+      // The bin doesn't write its own close reason to the row, so the person who set it closed the issue too.
+      status !== "canceled" &&
+      kept["open"] === true &&
+      issue.reason === "not_planned" &&
+      (typeof closedAt !== "string" ||
+        Date.parse(closedAt) === Date.parse(issue.closedAt ?? ""))
+    );
+  }
+  if (status !== undefined) return wanted(status).state === "open";
+  context.log.condition(
+    `restored-closed:${item.id}`,
+    `whether ${item.id} was open on GitHub before it went to the bin isn't known, so the restore leaves it closed there`,
+  );
+  return false;
+}
+
+// Before the App's comment is deleted: its text where the mapping leaves it out of the row, and, by being kept at all, that the App wrote it.
+export async function keepComment(
+  context: Context,
+  item: Item,
+  body: string,
+): Promise<void> {
+  const lost = text(item, "body") === undefined && unmarked(body) !== "";
+  const kept = await context.keepBeforeTrash(
+    item,
+    lost ? { body: unmarked(body) } : {},
+  );
+  if (lost && !kept) {
+    throw new Declined(
+      `the mapping leaves out the text of ${item.id}, which is too long to keep for a restore, so it stays on GitHub though it is in the bin in Marfa`,
+    );
+  }
+}
+
+// The comment to make again for a restored row, `undefined` where it isn't the App's to post.
+export async function commentAgain(
+  change: Change,
+  app: App,
+  signal: AbortSignal,
+): Promise<Change | undefined> {
+  const { item } = change;
+  const kept = beforeTrashOf(change);
+  if (kept === undefined && text(item, "from") !== (await botOf(app, signal))) {
+    return undefined;
+  }
+  const body = kept?.["body"];
+  const left =
+    typeof body === "string" &&
+    text(item, "body") === undefined &&
+    !change.changed.has("body");
+  return {
+    ...change,
+    kind: "created",
+    ...(left && {
+      item: { ...item, properties: { ...item.properties, body } },
+    }),
+  };
+}
+
 async function carryIssue(
   change: Change,
   context: Context,
@@ -881,38 +958,48 @@ async function carryIssue(
   const binned = change.kind === "trashed" || change.kind === "purged";
   // A restore is its own transition: it may reopen from the row's status even when that did not change in this run.
   const fromBin = change.kind === "restored" && change.was === "trashed";
-  const state = wanted(item.properties["status"]);
-  // A close reason is copied only when status itself is still to send; coming back from the bin still reopens a row whose status is open.
-  if (
-    change.changed.has("status") ||
-    (fromBin &&
-      typeof item.properties["status"] === "string" &&
-      state.state === "open")
-  ) {
+  // A close reason is copied only when status itself is still to send.
+  if (change.changed.has("status")) {
+    const state = wanted(item.properties["status"]);
     const closed = !issue.open;
     const reason = issue.reason;
     const moving =
       (state.state === "closed") !== closed ||
       (state.state === "closed" && reason !== state.state_reason);
     if (moving) Object.assign(patch, state);
+  } else if (fromBin && reopens(change, issue, context)) {
+    Object.assign(patch, wanted("open"));
+  }
+  const closing = binned && issue.open;
+  // One closed already may have been closed by a try whose answer was lost, which kept that it was open.
+  if (
+    change.kind === "trashed" &&
+    (closing || beforeTrashOf(change) === undefined)
+  ) {
+    await context.keepBeforeTrash(item, { open: closing });
   }
   // A trash only closes an open issue, as not planned: GitHub keeps it.
-  if (binned && issue.open) {
+  if (closing) {
     Object.assign(patch, { state: "closed", state_reason: "not_planned" });
   }
   if (patch["title"] === "") {
     throw new Refused(`${item.id} has no title, which GitHub requires`);
   }
   let unsent: unknown;
+  let closedAt: string | null | undefined;
   if (Object.keys(patch).length > 0) {
     try {
-      await octokit.request(
+      const { data } = await octokit.request(
         "PATCH /repos/{owner}/{repo}/issues/{issue_number}",
         { owner, repo, issue_number: number, ...patch },
       );
+      closedAt = (data as RestIssue).closed_at;
     } catch (error) {
       unsent = error;
     }
+  }
+  if (closing && change.kind === "trashed" && typeof closedAt === "string") {
+    await context.keepBeforeTrash(item, { open: true, closed_at: closedAt });
   }
   const related = binned
     ? none()
@@ -1097,6 +1184,9 @@ async function carryComment(
         : `${item.id} was written on GitHub by someone other than the App, so its edit in Marfa is not sent`,
     );
   }
+  if (change.kind === "trashed") {
+    await keepComment(context, item, found.comment.body);
+  }
   try {
     if (binned) {
       await deleteComment(octokit, node, { owner, repo });
@@ -1254,16 +1344,13 @@ export async function remake(
         `${item.id}'s author in Marfa is not the one GitHub gave, and putting it back failed, so its restore waits`,
       );
     }
-    if (text(item, "from") !== (await botOf(app, context.signal))) {
+    const again = await commentAgain(change, app, context.signal);
+    if (again === undefined) {
       throw new Declined(
         `${item.id} is gone from GitHub and was written there by someone other than the App, so it is not posted again under the App's name`,
       );
     }
-    const made = await createComment(
-      { ...change, kind: "created" },
-      context,
-      app,
-    );
+    const made = await createComment(again, context, app);
     // Not made, the restore waits: `false` would say GitHub still has it.
     if (made === undefined) {
       throw new Unreachable(
