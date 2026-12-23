@@ -3,7 +3,7 @@ import type {
   StubList,
   StubTask,
 } from "../../../scripts/proof/google-tasks-stub.js";
-import { later, World } from "./world.js";
+import { World } from "./world.js";
 
 let w: World;
 beforeEach(async () => {
@@ -261,7 +261,6 @@ test("a subtask restored under a parent ticked in Google's app since comes back 
 test("a task purged in Marfa is deleted in Google for good", async () => {
   const task = w.tasks.add("Task");
   await w.once();
-  w.marfa.advance(later);
   w.marfa.trash(w.row(task).id);
   w.marfa.purgeById(w.row(task).id);
   await w.settled();
@@ -735,21 +734,24 @@ describe("a list in the bin", () => {
 
 describe("a task binned in Marfa and restored in Google", () => {
   let task: StubTask;
+  let parent: StubTask;
   let id: string;
-  const restore = (one = task): void => {
+  let before: StubTask;
+  const restore = (): void => {
     w.later();
-    w.tasks.edit(one, { deleted: false });
+    w.tasks.edit(task, { deleted: false });
   };
   beforeEach(async () => {
     task = w.tasks.add("Task");
+    parent = w.tasks.add("Parent");
     await w.once();
     ({ id } = w.row(task));
-    w.marfa.advance(later);
+    before = { ...task };
+    w.marfa.trash(id);
+    await w.settled();
   });
 
   test("is not deleted when Marfa's bin empties", async () => {
-    w.marfa.trash(id);
-    await w.settled();
     restore();
     await w.once();
     if (w.marfa.byId(id).state === "trashed") w.marfa.purgeById(id);
@@ -757,10 +759,9 @@ describe("a task binned in Marfa and restored in Google", () => {
     expect(task.deleted).toBe(false);
   });
 
-  test("brings its row out of the bin and says so, and not before", async () => {
-    w.marfa.trash(id);
-    await w.settled();
+  test("brings its row out of the bin and says so, and a late list of it doesn't", async () => {
     w.later();
+    Object.assign(task, before);
     await w.once();
     expect(state(task)).toBe("trashed");
     restore();
@@ -773,8 +774,6 @@ describe("a task binned in Marfa and restored in Google", () => {
   });
 
   test("stays when its row was purged before a run saw it", async () => {
-    w.marfa.trash(id);
-    await w.settled();
     restore();
     w.marfa.purgeById(id);
     await w.once();
@@ -784,8 +783,6 @@ describe("a task binned in Marfa and restored in Google", () => {
   });
 
   test("goes once its row, back from the bin, is binned and purged again", async () => {
-    w.marfa.trash(id);
-    await w.settled();
     restore();
     await w.settled();
     w.later();
@@ -796,11 +793,6 @@ describe("a task binned in Marfa and restored in Google", () => {
   });
 
   test("as a subtask, stays when its parent is purged and goes", async () => {
-    const parent = w.tasks.add("Parent");
-    await w.once();
-    w.marfa.advance(later);
-    w.marfa.trash(id);
-    await w.settled();
     restore();
     task.parent = parent.id;
     const above = w.row(parent).id;
