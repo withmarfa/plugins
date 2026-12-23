@@ -159,109 +159,38 @@ test("another account, or one without the permission for tasks, reads and writes
   expect(task.title).toBe("Marfa");
 });
 
-test("a run between two for a change in Marfa takes what changed in Google before it, and leaves what changes during it to a later look", async () => {
+test("a change made in Marfa goes between two runs, without reading every list", async () => {
+  const task = w.tasks.add("Task");
+  const quiet = w.tasks.addList("Quiet");
+  await w.once();
+  await w.running((wake) => {
+    w.tasks.calls.length = 0;
+    w.marfa.edit(w.row(task).id, { title: "Marfa" });
+    return wake(5_000);
+  });
+  expect(task.title).toBe("Marfa");
+  expect(w.tasks.calls.filter((one) => one.includes(quiet.id))).toEqual([]);
+});
+
+test("a change made in Google before a change in Marfa is sent arrives in a run at one of the next looks", async () => {
   const mine = w.tasks.add("Mine");
   const theirs = w.tasks.add("Theirs");
-  const after = w.tasks.add("After");
   const gone = w.tasks.add("Gone");
-  w.tasks.addList("Quiet");
   await w.once();
   await w.running(async (wake) => {
     const runs = w.marfa.runs.length;
-    w.tasks.calls.length = 0;
-    w.marfa.edit(w.row(mine).id, { title: "Marfa" });
-    await wake(5_000);
-    // The lists, what changed in each of the two, and the edit.
-    expect(w.tasks.calls).toHaveLength(4);
     w.tasks.edit(theirs, { title: "Google" });
     w.tasks.remove(gone);
-    w.marfa.edit(w.row(mine).id, { title: "Marfa again" });
-    w.tasks.onCall = (call) => {
-      if (!call.startsWith("PATCH")) return;
-      w.tasks.onCall = undefined;
-      w.tasks.edit(after, { title: "Meanwhile" });
-    };
+    w.marfa.edit(w.row(mine).id, { title: "Marfa" });
     await wake(5_000);
-    expect(w.marfa.runs).toHaveLength(runs + 2);
-    expect(mine.title).toBe("Marfa again");
+    expect(mine.title).toBe("Marfa");
+    expect(w.row(theirs).properties["title"]).toBe("Theirs");
+    // Google is asked what changed at most once a minute.
+    for (let look = 0; look < 12; look += 1) await wake(5_000);
     expect(w.row(theirs).properties["title"]).toBe("Google");
     expect(w.row(gone).state).toBe("archived");
-    expect(w.row(after).properties["title"]).toBe("After");
-    for (let look = 0; look < 14; look += 1) await wake(5_000);
-    expect(w.row(after).properties["title"]).toBe("Meanwhile");
+    expect(w.marfa.runs).toHaveLength(runs + 2);
     expect(w.harness.problems()).toEqual({});
-  });
-});
-
-test.each<[string, (list: string) => void]>([
-  [
-    "lists",
-    () => {
-      for (let more = 0; more < 4; more += 1) w.tasks.addList(String(more));
-    },
-  ],
-  [
-    "tasks in one",
-    (list) => {
-      for (let more = 0; more < 1_001; more += 1)
-        w.tasks.add(String(more), { list });
-    },
-  ],
-])(
-  "a run between two for a change in Marfa doesn't read every list of an account with many %s",
-  async (_, fill) => {
-    const task = w.tasks.add("Task");
-    const quiet = w.tasks.addList("Quiet");
-    fill(quiet.id);
-    await w.once();
-    await w.running(async (wake) => {
-      w.tasks.renameList(quiet, "Moved");
-      w.tasks.calls.length = 0;
-      w.marfa.edit(w.row(task).id, { title: "Marfa" });
-      await wake(5_000);
-    });
-    expect(task.title).toBe("Marfa");
-    expect(w.tasks.calls.filter((one) => one.includes(quiet.id))).toEqual([]);
-  },
-);
-
-test("a run between two for a change in Marfa takes at most 13 requests to read Google, though every list moved", async () => {
-  const task = w.tasks.add("Task");
-  const big = w.tasks.addList("Big");
-  const lists = [big, w.tasks.addList("Second"), w.tasks.addList("Third")];
-  for (let more = 0; more < 400; more += 1)
-    w.tasks.add(String(more), { list: big.id });
-  w.later();
-  for (const list of lists) w.tasks.renameList(list, `${list.title}, old`);
-  await w.once();
-  await w.running(async (wake) => {
-    for (const list of [w.tasks.home, ...lists])
-      w.tasks.renameList(list, `${list.title}, moved`);
-    w.tasks.calls.length = 0;
-    w.marfa.edit(w.row(task).id, { title: "Marfa" });
-    await wake(5_000);
-    expect(w.tasks.calls.filter((one) => one.startsWith("GET"))).toHaveLength(
-      13,
-    );
-  });
-});
-
-test("a task changed in Marfa is read and sent while a create stays unanswered", async () => {
-  const quiet = w.tasks.add("Quiet");
-  const newer = w.tasks.add("Newer");
-  await w.once();
-  await w.running(async (wake) => {
-    const made = w.make("Made");
-    w.tasks.arm(/^POST /, { kind: "lost" });
-    await wake(5_000);
-    w.tasks.arm(/^GET .*\/tasks$/, { kind: "down" }, always);
-    w.marfa.edit(w.row(quiet).id, { title: "Marfa" });
-    w.marfa.edit(w.row(newer).id, { title: "Marfa" });
-    w.tasks.edit(newer, { title: "Google" });
-    await wake(5_000);
-    expect(w.marfa.byId(made.id).properties["task_id"]).toBeUndefined();
-    expect(quiet.title).toBe("Marfa");
-    expect(w.row(newer).properties["title"]).toBe("Google");
   });
 });
 

@@ -76,7 +76,7 @@ export function connector() {
     settings: outboundSettings,
     carries: (env) => (readOnly(env) ? [] : [taskType]),
     // One request answers what changed since the sync token.
-    readsOnCarry: () => true,
+    readsOnCarry: true,
     checkEnv(env) {
       endpoint(env.todoist_api_url);
     },
@@ -338,7 +338,10 @@ export function connector() {
         upsert,
         archive,
       });
-      if (asked.rest.some((id) => edited.has(id))) unread(taskType);
+      unread(taskType, [
+        ...asked.rest,
+        ...asked.unanswered.map(({ id }) => id),
+      ]);
       const notAsked = new Set([...asked.rest, ...(scheduled ? [] : others)]);
       const stillWaiting = [
         ...unheard.filter(({ id }) => notAsked.has(id)),

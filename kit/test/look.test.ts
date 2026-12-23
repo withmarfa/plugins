@@ -60,7 +60,9 @@ describe("the look between runs, for a connector that carries changes back", () 
     const held = vendor([one, two]);
     held.readsOnCarry = readsOnCarry;
     const read: string[][] = [];
-    held.twoWayRead = async ({ hints, upsert }) => {
+    const schedule: boolean[] = [];
+    held.twoWayRead = async ({ hints, scheduled, upsert }) => {
+      schedule.push(scheduled);
       const named = hints?.get("test.entry");
       const entries = held.entries.filter(
         ({ properties }) =>
@@ -84,6 +86,7 @@ describe("the look between runs, for a connector that carries changes back", () 
       ["a:1", "a:2"],
       readsOnCarry ? ["a:1", "a:2"] : ["a:1"],
     ]);
+    expect(schedule).toEqual([true, false]);
     expect(harness.server.row("a:2").properties["title"]).toBe(
       readsOnCarry ? "By the vendor" : "Two",
     );

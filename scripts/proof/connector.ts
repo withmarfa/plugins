@@ -111,8 +111,9 @@ function variablesOf(given: Given): Record<string, string> {
 export async function until(
   holds: () => Promise<boolean>,
   what: string,
+  withinMs = 30_000,
 ): Promise<void> {
-  const deadline = Date.now() + 30_000;
+  const deadline = Date.now() + withinMs;
   while (!(await holds())) {
     if (Date.now() > deadline) throw new Error(`${what} never happened`);
     await new Promise((done) => setTimeout(done, 200));

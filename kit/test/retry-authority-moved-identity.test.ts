@@ -27,7 +27,7 @@ it("withholds moved inbound identity while a purged row has pending work", async
         ]);
         return;
       }
-      if (!seed) return context.upsert(linkedType.id, []);
+      if (!seed) return;
       await context.upsert(
         linkedType.id,
         ["one", "two"].map((id) => ({

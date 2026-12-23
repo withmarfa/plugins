@@ -46,13 +46,9 @@ function keptOf(value: unknown): Kept {
     shape,
     read: new Map(
       Object.entries(record(read)).flatMap(([id, one]) => {
-        const [updated, cursor, pages] = Array.isArray(one)
-          ? (one as unknown[])
-          : [];
-        return typeof updated === "number" &&
-          typeof cursor === "number" &&
-          typeof pages === "number"
-          ? [[id, { updated, cursor, pages }] as const]
+        const [updated, cursor] = Array.isArray(one) ? (one as unknown[]) : [];
+        return typeof updated === "number" && typeof cursor === "number"
+          ? [[id, { updated, cursor }] as const]
           : [];
       }),
     ),

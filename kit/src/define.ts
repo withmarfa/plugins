@@ -311,7 +311,7 @@ export interface RunContext<E extends SettingsDeclaration> {
    * What to fetch, by type: the ids deliveries named and the links of rows with
    * a change waiting. Leave any sync cursor alone, since the rest was not read.
    * `undefined` means everything, as on the schedule, and on a run for a change
-   * in Marfa where `readsOnCarry` answers `true`.
+   * in Marfa where `readsOnCarry` is `true`.
    */
   readonly hints: ReadonlyMap<string, ReadonlySet<string>> | undefined;
   /**
@@ -319,17 +319,13 @@ export interface RunContext<E extends SettingsDeclaration> {
    * Work that grows with the account belongs in it alone: a look can start the others every ten seconds.
    */
   readonly scheduled: boolean;
-  /**
-   * The rows with an edit to send, by type, as `hints` names them: at most 200, and none that is being made, restored, archived or deleted.
-   * A run that can't read a type whole reads these, so their edits don't wait for it.
-   */
+  /** The rows with a change to send, by type, named as `hints` names them, for a run that can't read everything. */
   readonly waiting: () => Promise<ReadonlyMap<string, ReadonlySet<string>>>;
   /**
-   * Says that this run didn't read all it was asked to of a type, as when it stops partway or waits for a create's answer.
-   * The kit then sends an edit only over a row the run handed it, and the rest wait for a run that reads them.
-   * A run asked for everything that hands the kit nothing of a type, not even an empty list, has not read it either, so one that finds nothing new calls `upsert` with `[]`.
+   * Says that this run, asked for everything, didn't read a type, or the rows `keys` names by the vendor's id.
+   * The kit then sends no edit of such a row, its tags, favorite and connections included, unless the run hands the row over. The edit waits for a run that reads it.
    */
-  readonly unread: (type: string) => void;
+  readonly unread: (type: string, keys?: Iterable<string>) => void;
   readonly upsert: (type: string, entries: readonly Entry[]) => Promise<void>;
   /** A trashed row is left alone; one archived here returns when the vendor sends it again. */
   readonly archive: (
@@ -1047,11 +1043,10 @@ export interface Connector<
    */
   readonly carries?: (env: SettingValues<E>) => readonly string[];
   /**
-   * Says whether a run that carries a change back between scheduled runs also reads what changed at the vendor, with `context.hints` `undefined`.
-   * Without it, or where it answers `false`, that run reads only the rows it carries, and the vendor's other changes wait for `changed` or the schedule.
-   * A person's edits can start such a run at every look, so answer `true` only where a read asks for what changed since the last one in a few requests. Not asked of a connector with `inbound`.
+   * Whether a run that carries a change back between scheduled runs also reads what changed at the vendor, with `context.hints` `undefined`; otherwise it reads only the rows it carries.
+   * A person's edits can start such a run at every look, so set it only where a read asks for what changed since the last one in a few requests. It does nothing beside `inbound`.
    */
-  readonly readsOnCarry?: () => boolean;
+  readonly readsOnCarry?: boolean;
   readonly settings?: E;
   readonly signIn?: SignIn;
   /** Throws on settings it cannot run with (a malformed address list). Asked at each run start: the run stops before any read or write and the process exits 4. The message must not hold a secret. */

@@ -295,16 +295,13 @@ describe("a read of what changed", () => {
     ]);
   });
 
-  it("stops reading again after three reads Raindrop changed under, sends no change over what it missed, and reads from the same point on the next run", async () => {
+  it("stops reading again after three reads Raindrop changed under, and reads from the same point on the next run", async () => {
     const now = w.harness.clock.now().getTime();
-    w.raindrop.setClock(new Date(now - 2 * day).toISOString());
-    const [quiet] = library(1) as [StubBookmark];
     w.raindrop.setClock(new Date(now - 6 * hour).toISOString());
     library(10);
     await ok();
     w.raindrop.setClock(new Date(now).toISOString());
     const [edited] = library(1) as [StubBookmark];
-    w.marfa.edit(bookmarkRow(quiet).id, { title: "Marfa" });
     const added: StubBookmark[] = [];
     w.raindrop.beforePage = (space, page) => {
       if (space === -99 && page === 0) {
@@ -324,13 +321,11 @@ describe("a read of what changed", () => {
     expect(w.harness.lines.join("\n")).toContain(
       "Raindrop changed during each of 3 reads of what changed",
     );
-    expect(quiet.title).toBe("Bookmark 0");
     w.raindrop.beforePage = undefined;
     w.raindrop.setClock(new Date(now + 2 * hour).toISOString());
     w.raindrop.edit(edited._id, { title: "Edited later" });
     w.harness.clock.advance(hour);
     await ok();
-    expect(quiet.title).toBe("Marfa");
     expect(bookmarkRow(edited).properties["title"]).toBe("Edited later");
     expect(added.map((one) => bookmarkRow(one).state)).toEqual([
       "active",

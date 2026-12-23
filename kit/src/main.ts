@@ -473,7 +473,7 @@ async function awaitChanges<E extends SettingsDeclaration>(
   wake: Wake,
   everyMs: number,
   next: number,
-  { cursor, owes }: RunResult,
+  cursor: string | undefined,
   early: Early | undefined,
 ): Promise<boolean> {
   const { clock, signal, logger, connector } = setup;
@@ -481,7 +481,6 @@ async function awaitChanges<E extends SettingsDeclaration>(
   const stopped = (): boolean => signal.aborted;
   let unreachable = false;
   let peeked = cursor;
-  let owed = owes;
   while (!stopped()) {
     const left = next - clock.now().getTime();
     if (left <= 0) return false;
@@ -489,9 +488,9 @@ async function awaitChanges<E extends SettingsDeclaration>(
     if (woken || stopped() || clock.now().getTime() >= next) return false;
     await previews();
     if (stopped()) return false;
-    let waiting = owed;
+    let waiting = false;
     try {
-      if (!waiting && connector.inbound !== undefined) {
+      if (connector.inbound !== undefined) {
         waiting = await deliveriesNeedRun(setup, signal);
       }
       if (!waiting && watchesMarfa(setup.connector, setup.values)) {
@@ -522,7 +521,6 @@ async function awaitChanges<E extends SettingsDeclaration>(
     }
     const run = await tried("look");
     if (run?.goesOn === true) continue;
-    owed = false;
     if (run === undefined || !run.succeeded || !run.settled) {
       await wake.sleep(Math.max(0, next - clock.now().getTime()), signal);
       return false;
@@ -1071,7 +1069,6 @@ async function serve<E extends SettingsDeclaration>(
     limited: limited(error),
     settled: false,
     moved: false,
-    owes: false,
     cursor: undefined,
   });
   // A value the owner changed between runs is the next run's. Settings the
@@ -1516,7 +1513,7 @@ async function serve<E extends SettingsDeclaration>(
           wake,
           schedule.lookMs,
           next,
-          run,
+          run.cursor,
           run.succeeded ? early : undefined,
         );
         if (startsEarly) {

@@ -99,7 +99,6 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
         ),
       ),
     pendingOutbound: () => structuredClone(outbound),
-    unread: vi.fn(),
     inspect: (_type, query) =>
       Promise.resolve({
         items: rows.filter((row) =>
@@ -266,10 +265,7 @@ describe("Reader durable metadata", () => {
     expect(f.states.get("reader-list")?.get("listing")).not.toHaveProperty(
       "completed",
     );
-    expect(f.context.unread).toHaveBeenCalledWith("readwise.source");
-    vi.mocked(f.context.unread).mockClear();
     await f.run();
-    expect(f.context.unread).not.toHaveBeenCalled();
     expect(f.requests[1]?.cursor).toBe("1");
     await f.run();
     expect(f.requests.at(-1)?.updatedAfter).toBe("2026-10-14T23:55:00.000Z");

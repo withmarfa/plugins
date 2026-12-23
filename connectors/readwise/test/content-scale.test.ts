@@ -168,7 +168,6 @@ function fixture(size: number) {
     signal: new AbortController().signal,
     waitUntil: () => Promise.resolve(),
     hints: undefined,
-    unread: () => undefined,
     held: (type) =>
       Promise.resolve([...rows.values()].filter((row) => row.type === type)),
     inspect: (type, query) =>

@@ -105,7 +105,6 @@ export function connectorWith(
         throw toChangeError(error) ?? error;
       }
     },
-    readsOnCarry: () => memory.readsInFew(),
     changed: (look) =>
       memory.changed(now(), (path) =>
         readForChanged(look, name, `${base}${path}`, options),

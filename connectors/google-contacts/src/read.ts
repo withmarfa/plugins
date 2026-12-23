@@ -26,25 +26,24 @@ const keptOut = { prefixes: ["held-key:"] };
 
 // What a read would get wrong until the next run settles it: a create with no
 // answer would come in as a second row, and people not yet put back in a group
-// made again would leave it, which only a read of nobody avoids.
-function unanswered(context: Context): "create" | "fill" | undefined {
-  const waiting = context
+// made again would leave it.
+function unanswered(context: Context): boolean {
+  const first = context
     .pendingOutbound()
-    .filter(
+    .find(
       (one) =>
         !one.acknowledged &&
         (one.requestNotApplied !== true || stepOf(one).op === "fill"),
     );
-  const [first] = waiting;
-  if (first === undefined) return undefined;
+  if (first === undefined) return false;
   const row = named(first.change.item);
   context.log.condition(
     "google-contacts-unanswered",
     first.suspended === true
-      ? `Google never said whether it made ${row}, so only what you change in Marfa is read from Google Contacts while that can't be settled. If ${row} is in the bin, restore it or delete it for good.`
-      : `Google never said whether it made ${row}, so only what you change in Marfa is read from Google Contacts until the next run finds out.`,
+      ? `Google never said whether it made ${row}, so nothing is read from Google Contacts while that can't be settled. If ${row} is in the bin, restore it or delete it for good.`
+      : `Google never said whether it made ${row}, so nothing is read from Google Contacts until the next run finds out.`,
   );
-  return waiting.some((one) => stepOf(one).op === "fill") ? "fill" : "create";
+  return true;
 }
 
 export async function readContacts(
@@ -53,14 +52,13 @@ export async function readContacts(
 ): Promise<void> {
   const written = context.written(personType);
   session.seen.written = new Set(written);
-  const held = unanswered(context);
-  const pictures = new Pictures(context, session);
-  const reader = new Reader(context, session, pictures, held === undefined);
-  if (held !== undefined) {
+  if (unanswered(context)) {
     context.log.unreached(keptOut);
-    for (const type of [groupType, personType]) context.unread(type);
-    if (held === "create") await reader.named(await context.waiting());
-  } else if (context.hints !== undefined) await reader.named(context.hints);
+    return;
+  }
+  const pictures = new Pictures(context, session);
+  const reader = new Reader(context, session, pictures);
+  if (context.hints !== undefined) await reader.named(context.hints);
   else {
     const shape = createHash("sha256")
       .update([mapping, ...written].join(" "))
@@ -76,8 +74,6 @@ class Reader {
     private readonly context: Context,
     private readonly session: Session,
     private readonly pictures: Pictures,
-    // Whether a group Marfa has no row for may come in.
-    private readonly newGroups: boolean,
   ) {}
 
   async everyone(shape: string): Promise<void> {
@@ -201,13 +197,9 @@ class Reader {
     // out of it, so they stay in it in Marfa while Google doesn't list it.
     const { gone, lost } = await this.groupsGone();
     const listed = await session.groups();
-    const known = this.newGroups
-      ? undefined
-      : await context.known(groupType, [...listed.keys()]);
     await context.upsert(
       groupType,
       [...listed.values()]
-        .filter((one) => known?.has(one.id) !== false)
         .filter((one) =>
           wanted === undefined || wanted.has(one.id)
             ? isShown(one) || (isLabel(one) && labels.has(one.id))
@@ -263,7 +255,7 @@ class Reader {
         textOf(row, "thumbnail"),
       );
     });
-    await context.upsert(personType, entries);
+    if (entries.length > 0) await context.upsert(personType, entries);
     if (dead.length > 0) await context.archive(personType, dead);
     const ended = lost.filter((id) => wanted === undefined || wanted.has(id));
     if (ended.length > 0) await context.archive(groupType, ended);

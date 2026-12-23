@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { Entry, Item, RunContext } from "@withmarfa/connector";
 import type { Task, TaskList } from "./api.js";
 import { listType, taskType, type Settings } from "./config.js";
-import { pagesOf, progressOf, since, type Progress } from "./memory.js";
+import { progressOf, since, type Progress } from "./memory.js";
 import { named, record, textOf, type Session } from "./session.js";
 import { connectionsOf, listEntry, taskEntry } from "./tasks.js";
 
@@ -19,7 +19,6 @@ const mostSaves = 40;
 interface ListRead {
   readonly list: TaskList;
   readonly tasks: readonly Task[];
-  readonly pages: number;
   readonly before: Progress | undefined;
 }
 
@@ -53,8 +52,8 @@ function unanswered(context: Context): boolean {
   context.log.condition(
     "google-tasks-unanswered",
     first.suspended === true
-      ? `Google never said whether it made ${title}, so only what you change in Marfa is read from Google Tasks while that can't be settled. If ${title} is in the bin, restore it or delete it for good.`
-      : `Google never said whether it made ${title}, so only what you change in Marfa is read from Google Tasks until the next run finds out.`,
+      ? `Google never said whether it made ${title}, so nothing is read from Google Tasks while that can't be settled. If ${title} is in the bin, restore it or delete it for good.`
+      : `Google never said whether it made ${title}, so nothing is read from Google Tasks until the next run finds out.`,
   );
   return true;
 }
@@ -66,11 +65,9 @@ export async function readTasks(
 ): Promise<void> {
   const lists = await session.relist();
   dropMarks(context, lists);
+  if (unanswered(context)) return;
   const reader = new Reader(context, session, lists, now);
-  if (unanswered(context)) {
-    for (const type of [listType, taskType]) context.unread(type);
-    await reader.named(await context.waiting());
-  } else if (context.hints !== undefined) {
+  if (context.hints !== undefined) {
     await reader.named(context.hints);
   } else {
     session.memory.read(await reader.everyList(), now());
@@ -118,7 +115,7 @@ class Reader {
     ]);
     if (kept.shape !== shape)
       for (const id of kept.read.keys())
-        kept.read.set(id, { updated: 0, cursor: 0, pages: 1 });
+        kept.read.set(id, { updated: 0, cursor: 0 });
     const checked = state.get("checked");
     // With no check kept, a first sync that stopped goes on before all are read again.
     const due =
@@ -131,12 +128,12 @@ class Reader {
     const all = [...lists.values()];
     const step = Math.ceil(all.length / mostSaves);
     for (let at = 0; at < all.length; at += step)
-      for (const { list, tasks, pages, before } of await this.step(
+      for (const { list, tasks, before } of await this.step(
         all.slice(at, at + step),
         everything,
       )) {
         if (before === undefined) whole += 1;
-        reached.set(list.id, this.reach(list, tasks, pages));
+        reached.set(list.id, this.reach(list, tasks));
       }
     // Only where this run read every list whole is a task in none of them gone.
     if (whole < lists.size) return reached;
@@ -157,12 +154,8 @@ class Reader {
     return before?.cursor === 0 ? undefined : before;
   }
 
-  private reach(
-    list: TaskList,
-    tasks: readonly Task[],
-    pages: number,
-  ): Progress {
-    return progressOf(list, tasks, this.before(list.id)?.cursor, pages);
+  private reach(list: TaskList, tasks: readonly Task[]): Progress {
+    return progressOf(list, tasks, this.before(list.id)?.cursor);
   }
 
   private async save(
@@ -173,10 +166,7 @@ class Reader {
     const saved = await scope.state.checkpoint("lists", {
       shape: this.shape,
       read: Object.fromEntries(
-        [...read].map(([id, one]) => [
-          id,
-          [one.updated, one.cursor, one.pages],
-        ]),
+        [...read].map(([id, one]) => [id, [one.updated, one.cursor]]),
       ),
     });
     if (!saved.committed) return;
@@ -196,9 +186,9 @@ class Reader {
     for (const list of lists) {
       const before = everything ? undefined : this.before(list.id);
       try {
-        const found = await this.tasksOf(list, before);
+        const tasks = await this.tasksOf(list, before);
         // Deleted since it was listed: the next run misses it and looks for its tasks.
-        if (found !== undefined) read.push({ list, before, ...found });
+        if (tasks !== undefined) read.push({ list, tasks, before });
       } catch (error) {
         stopped = { error };
         break;
@@ -210,14 +200,12 @@ class Reader {
       await this.hand(scope, read);
       const next = new Map(kept.read);
       let further = false;
-      for (const { list, tasks, pages } of read) {
+      for (const { list, tasks } of read) {
         if (tasks.some((one) => returning.has(one.id))) continue;
-        const reach = this.reach(list, tasks, pages);
+        const reach = this.reach(list, tasks);
         const held = next.get(list.id);
         further ||=
-          held?.updated !== reach.updated ||
-          held.cursor !== reach.cursor ||
-          held.pages !== reach.pages;
+          held?.updated !== reach.updated || held.cursor !== reach.cursor;
         next.set(list.id, reach);
       }
       if (further) await this.save(scope, next);
@@ -250,21 +238,15 @@ class Reader {
   private async tasksOf(
     { id, updated }: TaskList,
     before: Progress | undefined,
-  ): Promise<Pick<ListRead, "tasks" | "pages"> | undefined> {
+  ): Promise<Task[] | undefined> {
     const { session } = this;
-    const moved = Date.parse(updated) !== before?.updated;
-    const whole = moved
-      ? await session.read(id, before === undefined ? "all" : "visible")
-      : [];
-    const changed =
-      before === undefined
+    if (before === undefined) return session.read(id, "all");
+    const visible =
+      Date.parse(updated) === before.updated
         ? []
-        : await session.read(id, since(before.cursor - overlapMs));
-    if (whole === undefined || changed === undefined) return undefined;
-    return {
-      tasks: [...whole, ...changed],
-      pages: moved ? pagesOf(whole) : before.pages,
-    };
+        : await session.read(id, "visible");
+    const changed = await session.read(id, since(before.cursor - overlapMs));
+    return visible && changed && [...visible, ...changed];
   }
 
   private async hand(
@@ -275,12 +257,13 @@ class Reader {
     const lists = read.filter(
       ({ list, before }) => Date.parse(list.updated) !== before?.updated,
     );
-    const defaultList =
-      lists.length > 0 ? await session.defaultList() : undefined;
-    await to.upsert(
-      listType,
-      lists.map(({ list }) => listEntry(session.account, list, defaultList)),
-    );
+    if (lists.length > 0) {
+      const defaultList = await session.defaultList();
+      await to.upsert(
+        listType,
+        lists.map(({ list }) => listEntry(session.account, list, defaultList)),
+      );
+    }
     // Read twice, a task is where its later read found it.
     const tasks = [
       ...new Map(

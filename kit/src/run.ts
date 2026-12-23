@@ -260,8 +260,6 @@ export interface RunResult {
   // Whether it changed a row, connection, tag or table row in Marfa, or
   // carried a change to the vendor.
   readonly moved: boolean;
-  // Whether an edit waits for a run that reads its row.
-  readonly owes: boolean;
   readonly failure?: unknown;
 }
 
@@ -3572,28 +3570,39 @@ export async function runOnce<E extends SettingsDeclaration>(
     replace: (...args) => run(() => tableWriter.replace(...args)),
     read: (...args) => run(() => tableWriter.read(...args)),
   });
-  const handed = new Set<string>();
-  const partlyRead = new Set<string>();
-  const unread = (type: string): void => {
-    partlyRead.add(lane(type).spec.type);
+  const unreadRows = new Map<string, "all" | ReadonlySet<string>>();
+  const unread: RunContext<E>["unread"] = (type, keys) => {
+    const { spec } = lane(type);
+    const before = unreadRows.get(spec.type);
+    if (before === "all") return;
+    unreadRows.set(
+      spec.type,
+      keys === undefined ? "all" : new Set([...(before ?? []), ...keys]),
+    );
+  };
+  const leftUnread = (type: string, id: string): boolean => {
+    const left = unreadRows.get(type);
+    if (left === undefined || lane(type).rows.reached.has(id)) return false;
+    const link = store.get(id)?.link;
+    return left === "all" || (link !== undefined && left.has(link));
   };
   const waitingRows = async (): Promise<
     ReadonlyMap<string, ReadonlySet<string>>
-  > =>
-    linksOf(
-      carrying
-        .filter((id) => {
-          const { state, waiting } = store.get(id) ?? {};
-          return (
-            state === "active" &&
-            waiting?.[stateKey] === undefined &&
-            waiting?.[createKey] === undefined &&
-            carriable(waiting) &&
-            !outbound.has(id)
-          );
-        })
-        .slice(0, wholeAbove),
+  > => {
+    // A resync names every row, so there a changed tag waits as due for the next run.
+    const tagged = read?.resync === true ? [] : [...loggedTags().keys()];
+    await store.fetch(tagged);
+    const links = await linksOf(
+      new Set([
+        ...carrying,
+        ...tagged,
+        ...waitingIds.filter((id) => store.get(id)?.tags?.due === true),
+      ]),
     );
+    for (const type of links.keys())
+      if (!lane(type).spec.twoWay) links.delete(type);
+    return links;
+  };
   // Spared the limit's refusal: a run does not fail for a derived field, such
   // as a thumbnail, that the connector makes again.
   const derive: RunContext<E>["derive"] = (type, keys, values, options) =>
@@ -3736,7 +3745,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     refusedAlike?: (refusal: Refusal) => void,
   ) => {
     const { rows, spec } = lane(type);
-    handed.add(type);
     if (holds.holdsArchives(type)) {
       const archived = sentArchived.get(type) ?? new Set<string>();
       sentArchived.set(type, archived);
@@ -3766,7 +3774,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     options?: ArchiveOptions,
   ) => {
     const { rows, spec } = lane(type);
-    handed.add(type);
     if (!holds.holdsArchives(type) || options?.confirmed === true)
       return rows.archive(keys);
     const named = [...new Set(keys)];
@@ -3809,7 +3816,6 @@ export async function runOnce<E extends SettingsDeclaration>(
   // has read the vendor; a run for deliveries purges only what it read.
   const purgeRows = async (type: string, keys: readonly string[]) => {
     const { rows } = lane(type);
-    handed.add(type);
     if (!holds.holdsArchives(type)) return rows.purge(keys);
     const named = [...new Set(keys)];
     const unread = named.filter(
@@ -4335,7 +4341,6 @@ export async function runOnce<E extends SettingsDeclaration>(
   let waitingIds: string[] = [];
   // The rows the run carries changes to, once the log is read.
   let carrying: readonly string[] = [];
-  let overUnread = 0;
   let pushed = 0;
   let own = 0;
   let collected: Collected | undefined;
@@ -6568,7 +6573,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       carries: (spec, item, entry) =>
         connector.onChange === undefined || !forRow(spec, item, entry).twoWay
           ? "never"
-          : outbound.has(item.id)
+          : outbound.has(item.id) || leftUnread(spec.type, item.id)
             ? "later"
             : "yes",
       send: async (change) => {
@@ -6738,14 +6743,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       changeKind !== "created" &&
       (changed.length > 0 || connected) &&
       !rows.reached.has(current.id) &&
-      (hints !== undefined ||
-        // What is left of a create goes before the vendor is read.
-        (agreement.waiting?.[createKey] === undefined &&
-          (partlyRead.has(kind.type) || !handed.has(kind.type))))
-    ) {
-      if (hints === undefined) overUnread += 1;
+      (hints !== undefined || leftUnread(kind.type, current.id))
+    )
       return;
-    }
     const change = await changeOf(
       { kind, current, changeKind, unlinked },
       agreement,
@@ -7458,7 +7458,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (
       !whole &&
       connector.inbound === undefined &&
-      connector.readsOnCarry?.() !== true
+      connector.readsOnCarry !== true
     )
       hints = new Map();
     const unfollowed = (type: string): boolean =>
@@ -8536,10 +8536,6 @@ export async function runOnce<E extends SettingsDeclaration>(
           continue;
         if ((await carry(found.item, agreement)) === "unplaced") heldBack(id);
       }
-      if (overUnread > 0)
-        logger.info(
-          `${String(overUnread)} ${overUnread === 1 ? "change waits" : "changes wait"} in Marfa, since this run did not read what the vendor holds of ${overUnread === 1 ? "its row" : "their rows"}`,
-        );
       await answeredBack();
       let unsent = 0;
       for (const purge of purged.values()) {
@@ -8984,7 +8980,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     ...(reportAgain !== undefined && { reportAgain }),
     settled,
     moved: given.marfa.writes > writesBefore || pushed > 0,
-    owes: overUnread > 0,
     cursor: pastLog && saved ? read?.cursor : acknowledged.cursor,
     ...(failure !== undefined && !stopped && { failure }),
   };

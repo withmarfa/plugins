@@ -105,8 +105,38 @@ it("asks only on the schedule about the tasks Todoist doesn't answer for, save o
   });
 });
 
+it("sends no change to a task Todoist refuses to show until it shows it, and holds back no other", async () => {
+  for (const id of ["mine", "closed"]) todoist.put(todoist.task(id));
+  await running(() => Promise.resolve());
+  todoist.tasks.delete("closed");
+  marfa.states.delete("todoist");
+  await running(async (look, harness) => {
+    // Not `put`, which would send it with the next delta.
+    const shown = todoist.task("closed", { description: "Todoist" });
+    todoist.tasks.set("closed", shown);
+    todoist.refuseNext(403, { when: ({ path }) => path.endsWith("/closed") });
+    marfa.edit(row("closed").id, { title: "Marfa" });
+    marfa.setTags(row("closed").id, ["marfa"]);
+    marfa.edit(row("mine").id, { title: "Marfa" });
+    await look();
+    expect(todoist.tasks.get("mine")?.content).toBe("Marfa");
+    expect(todoist.tasks.get("closed")).toMatchObject({
+      content: "Task closed",
+      labels: [],
+    });
+    expect(harness.problems()).toHaveProperty("task-unanswered:closed");
+    marfa.edit(row("mine").id, { title: "Marfa again" });
+    await look();
+    expect(todoist.tasks.get("closed")).toMatchObject({
+      content: "Marfa",
+      labels: ["marfa"],
+    });
+    expect(row("closed").properties["description"]).toBe("Todoist");
+  });
+});
+
 it("reads a task changed in Marfa before it sends the change, while a create stays unanswered", async () => {
-  for (const id of ["newer", "quiet"]) todoist.put(todoist.task(id));
+  for (const id of ["newer", "quiet", "tagged"]) todoist.put(todoist.task(id));
   await running(async (look, harness) => {
     const made = marfa.insert(
       undefined,
@@ -124,14 +154,21 @@ it("reads a task changed in Marfa before it sends the change, while a create sta
       });
     marfa.edit(row("newer").id, { title: "Marfa" });
     marfa.edit(row("quiet").id, { title: "Marfa" });
+    marfa.setTags(row("tagged").id, ["marfa"]);
     todoist.now = "2030-01-01T00:00:00.000000Z";
     todoist.edit("newer", { content: "Todoist, later" });
+    todoist.edit("tagged", { content: "Todoist", labels: ["todoist"] });
     await look();
     expect(marfa.byId(made.id).properties["todoist_id"]).toBeUndefined();
     expect(harness.problems()).toHaveProperty("create-unanswered");
     expect(todoist.tasks.get("newer")?.content).toBe("Todoist, later");
     expect(row("newer").properties["title"]).toBe("Todoist, later");
     expect(todoist.tasks.get("quiet")?.content).toBe("Marfa");
+    expect(todoist.tasks.get("tagged")?.labels.toSorted()).toEqual([
+      "marfa",
+      "todoist",
+    ]);
+    expect(row("tagged").properties["title"]).toBe("Todoist");
     expect(
       marfa.rows.filter(({ properties }) => properties["title"] === "Made"),
     ).toHaveLength(1);

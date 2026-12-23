@@ -56,7 +56,6 @@ type Scope = Pick<
   | "held"
   | "state"
   | "log"
-  | "unread"
   | "signal"
   | "inspect"
 >;
@@ -194,12 +193,7 @@ export async function read(
     started,
   });
   await thumbnailPass(scope, shared);
-  if (!finished) {
-    partlyRead(scope);
-    return;
-  }
-  for (const type of [bookmarkType, highlightType])
-    await scope.upsert(type.id, []);
+  if (!finished) return;
   await shared.files.process(context.forScope, async (scope, state) => {
     const rest = without(progressOf(scope.state.get(progressKey)), "files");
     const result = await scope.state.checkpoint(progressKey, {
@@ -208,10 +202,6 @@ export async function read(
     });
     return result.committed;
   });
-}
-
-function partlyRead(scope: Scope): void {
-  for (const type of [bookmarkType, highlightType]) scope.unread(type.id);
 }
 
 async function readLibrary(
@@ -266,7 +256,6 @@ async function readLibrary(
         stats,
       );
       // Measured from the stats it began with, so a bookmark deleted for good while it read still makes the next run sweep. One Raindrop changed under every time leaves the last read where it was.
-      if (!settled) partlyRead(scope);
       await save(
         scope,
         settled ? { ...progress, read: readOf(started, stats) } : progress,

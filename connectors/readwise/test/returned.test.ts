@@ -117,9 +117,9 @@ async function reachesLive(run: Library, live: readonly number[]) {
   marfa.edit(edited.id, { text: "Edited after the return" });
   marfa.trash(binned.id);
   marfa.restore(restored.id);
-  await run.walk();
+  await run.once();
   marfa.edit(restored.id, { note: "Back again" });
-  await run.walk();
+  await run.once();
   expect(run.live(linkedId(edited.properties))?.text).toBe(
     "Edited after the return",
   );

@@ -411,7 +411,6 @@ export async function syncBooks(
   });
   if (read === undefined) return;
   const { library, stillThere, sessions, whole } = read;
-  if (library === undefined) context.unread(bookType.id);
   const everyBook = [...(library?.found ?? []), ...stillThere];
   const writer = new Writer(context, scope, account, books, listRows, progress);
   const broughtLists = bring.lists(read.lists);

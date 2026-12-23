@@ -47,7 +47,7 @@ function fixture(options: { policy?: boolean; limit?: number } = {}) {
     ],
     async run(context) {
       reads += 1;
-      if (!seed) return context.upsert(linkedType.id, []);
+      if (!seed) return;
       await context.upsert(
         linkedType.id,
         ["one", "two", "three"].map((name) => ({

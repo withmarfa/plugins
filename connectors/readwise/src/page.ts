@@ -1,10 +1,5 @@
-import type { Entry, RunContext, ScopedRunContext } from "@withmarfa/connector";
+import type { Entry, ScopedRunContext } from "@withmarfa/connector";
 import { validId, type Source } from "./readwise.js";
-import { highlightType, sourceType } from "./types.js";
-
-export function partlyRead(context: Pick<RunContext<never>, "unread">): void {
-  for (const { id } of [sourceType, highlightType]) context.unread(id);
-}
 
 /**
  * Writes a page's entries together. The kit takes only the last entry of a natural key in one
@@ -23,7 +18,8 @@ export async function upsertPage(
     }
     part.set(entry.source_id, entry);
   }
-  await scope.upsert(type, [...part.values()], { page: true });
+  if (part.size > 0)
+    await scope.upsert(type, [...part.values()], { page: true });
 }
 
 /**

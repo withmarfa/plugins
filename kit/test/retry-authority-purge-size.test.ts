@@ -15,7 +15,7 @@ it("retains a compact failed purge while another row has journaled work", async 
     settings: [],
     types: [{ type: linkedType, fields: ["title", "vendor_id"] }],
     async run(context) {
-      if (!seed) return context.upsert(linkedType.id, []);
+      if (!seed) return;
       await context.upsert(
         linkedType.id,
         ["one", "two"].map((id) => ({

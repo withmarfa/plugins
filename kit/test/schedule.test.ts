@@ -313,7 +313,7 @@ it("renews a short hold and heartbeats while an outbound callback waits across s
           },
         ]);
         seeded = true;
-      } else await context.upsert(linkedType.id, []);
+      }
     },
     async onChange(_change, context) {
       sending = true;

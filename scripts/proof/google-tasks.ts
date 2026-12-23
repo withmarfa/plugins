@@ -593,7 +593,7 @@ export async function proveGoogleTasks(
     );
 
     await check(
-      "google-tasks: running on a schedule, the run an edit made in Marfa starts sends it and takes what changed in Google before it",
+      "google-tasks: running on a schedule, an edit made in Marfa is sent at the next look, and what changed in Google before it arrives in a run that starts within the looks after",
       async () => {
         const { reported_at } = await lastRun(owner, key.id);
         await connector.looking(async () => {
@@ -608,13 +608,16 @@ export async function proveGoogleTasks(
             () => Promise.resolve(call.title === "Changed in Marfa"),
             "the edit reaching Google",
           );
-          assert.equal(
-            (await rowOf(milk)).properties["title"],
-            "Changed in Google",
+          // The connector asks Google what changed at most once a minute.
+          await until(
+            async () =>
+              (await rowOf(milk)).properties["title"] === "Changed in Google",
+            "Google's change reaching its row",
+            90_000,
           );
         });
         await settled();
-        return "the edit was in Google and Google's change in its row after the same run, and later runs changed nothing";
+        return "the edit was in Google, Google's change was in its row within a minute and a half of an hour's interval, and later runs changed nothing";
       },
     );
 

@@ -34,13 +34,7 @@ import {
 } from "./managed.js";
 import { ProgressNotSaved, type Held } from "./held.js";
 import { ownSourceType } from "./own-source.js";
-import {
-  partlyRead,
-  untilNextRun,
-  upsertPage,
-  waitingText,
-  withValidIds,
-} from "./page.js";
+import { untilNextRun, upsertPage, waitingText, withValidIds } from "./page.js";
 import { Returns, type ReturnedState } from "./returned.js";
 import { refuseMoved } from "./saved-account.js";
 import { settings } from "./settings.js";
@@ -55,7 +49,6 @@ export interface ReadContext extends SharedContext {
   signal: AbortSignal;
   waitUntil: RunContext<typeof settings>["waitUntil"];
   hints: RunContext<typeof settings>["hints"];
-  unread: RunContext<typeof settings>["unread"];
   log: RunContext<typeof settings>["log"];
   written: RunContext<typeof settings>["written"];
   known?: RunContext<typeof settings>["known"];
@@ -607,7 +600,6 @@ export async function sync(
       "readwise:rate-limit",
       `Readwise export waits until ${saved.retryUntil}`,
     );
-    partlyRead(context);
     return;
   }
   const client =
@@ -668,7 +660,6 @@ export async function sync(
         },
       );
   };
-  let finished = false;
   try {
     await preserve();
     if (saved.retryUntil !== undefined) {
@@ -760,7 +751,6 @@ export async function sync(
       await checkpoint(scope, next);
       saved = next;
       if (saved.walk === undefined) {
-        finished = true;
         await preserve();
         return;
       }
@@ -787,7 +777,6 @@ export async function sync(
       ...(saved.pendingSources ?? []),
       ...(saved.ownSources ?? []),
     ]);
-    if (!finished || waiting.size > 0) partlyRead(context);
     if (waiting.size > 0)
       context.log.condition(
         "readwise:sources-waiting",
