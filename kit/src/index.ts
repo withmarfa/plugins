@@ -70,7 +70,13 @@ export {
 } from "./access-token.js";
 export { carriedTypes } from "./run.js";
 export { edgeTypesOf, shippedConnection } from "./shipped.js";
-export { Declined, LinkTaken, Refused, Unreachable } from "./rows.js";
+export {
+  Declined,
+  LinkTaken,
+  Refused,
+  trashedByMarfa,
+  Unreachable,
+} from "./rows.js";
 export {
   rowId,
   type RefusedRow,
