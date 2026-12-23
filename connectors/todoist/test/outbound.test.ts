@@ -764,6 +764,63 @@ describe("a mapping that leaves fields out", () => {
       expect(standing()).toMatchObject([full]);
     });
 
+    describe("completed in Todoist before any run read that", () => {
+      const at = "2026-12-20T08:00:00Z";
+      const completedThere = async (
+        inMarfa?: Record<string, unknown>,
+      ): Promise<string> => {
+        const { id } = await placed("1");
+        todoist.edit("1", { checked: true, completed_at: at });
+        if (inMarfa !== undefined) marfa.edit(id, inMarfa);
+        await binned(id);
+        return id;
+      };
+
+      it("is completed again, on its row too", async () => {
+        const id = await completedThere();
+        marfa.restore(id);
+        await landed();
+        await landed();
+        expect(standing()).toMatchObject([{ checked: true, completed_at: at }]);
+        expect(marfa.byId(id)?.properties["status"]).toBe("completed");
+      });
+
+      it("is open again where Todoist had opened a task the row calls completed", async () => {
+        const { id } = await placed("1");
+        todoist.edit("1", { checked: true, completed_at: at });
+        await landed();
+        expect(marfa.byId(id)?.properties["status"]).toBe("completed");
+        todoist.edit("1", { checked: false, completed_at: null });
+        await binned(id);
+        marfa.restore(id);
+        await landed();
+        await landed();
+        expect(standing()).toMatchObject([{ checked: false }]);
+        expect(marfa.byId(id)?.properties["status"]).toBe("not_started");
+      });
+
+      it("is open where the person set its status in the bin", async () => {
+        const id = await completedThere();
+        marfa.edit(id, { status: "in_progress" });
+        await landed();
+        marfa.restore(id);
+        await landed();
+        await landed();
+        expect(standing()).toMatchObject([{ checked: false }]);
+        expect(marfa.byId(id)?.properties["status"]).toBe("in_progress");
+      });
+
+      it("is open where the person set its status before the bin", async () => {
+        const id = await completedThere({ status: "in_progress" });
+        await landed();
+        marfa.restore(id);
+        await landed();
+        await landed();
+        expect(standing()).toMatchObject([{ checked: false }]);
+        expect(marfa.byId(id)?.properties["status"]).toBe("in_progress");
+      });
+    });
+
     it("is said to be gone from Todoist when it can't be made again", async () => {
       mapOnto();
       todoist.put(todoist.task("1", full));

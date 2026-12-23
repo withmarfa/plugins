@@ -764,6 +764,7 @@ async function keepHeld(
     parentRow == null &&
     below.length === 0 &&
     before === undefined &&
+    isCompleted(item) === (task.checked === true) &&
     leftOut(everyField, [], said).length === 0
   )
     return;
@@ -890,7 +891,11 @@ async function remade(
     await addBelow(sending.uuid, sending.below, task, todoist, context);
   }
   const wasDone = kept.task.checked === true;
-  const done = change.changed.has("status") ? isCompleted(item) : wasDone;
+  const done =
+    change.changed.has("status") &&
+    (change.statusAsAgreed !== true || change.beforeTrash === undefined)
+      ? isCompleted(item)
+      : wasDone;
   if (done && task.checked !== true) {
     // A close would move a repeating task that was completed to its next occurrence.
     const [type, args] = wasDone
@@ -898,7 +903,7 @@ async function remade(
           "item_complete",
           completing(
             made,
-            said.has("completed_at")
+            change.changed.has("completed_at")
               ? item.properties["completed_at"]
               : kept.task.completed_at,
           ),
