@@ -675,6 +675,14 @@ export class Store {
     return [...found];
   }
 
+  // Those this run read or wrote.
+  *agreements(): Iterable<[string, Agreement]> {
+    for (const id of new Set([...this.read.keys(), ...this.pending.keys()])) {
+      const agreement = this.get(id);
+      if (agreement !== undefined) yield [id, agreement];
+    }
+  }
+
   get(id: string): Agreement | undefined {
     const pending = this.pending.get(id);
     if (pending !== undefined) return pending ?? undefined;

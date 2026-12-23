@@ -1436,6 +1436,7 @@ export class Rows {
       ...(was?.connections !== undefined && { connections: was.connections }),
       ...(was?.apart !== undefined && { apart: was.apart }),
       ...(was?.pending !== undefined && { pending: was.pending }),
+      ...(was?.refusals !== undefined && { refusals: was.refusals }),
       ...(was?.positions !== undefined && { positions: was.positions }),
       ...(was?.pendingAt !== undefined && { pendingAt: was.pendingAt }),
       ...(file !== undefined && { file }),

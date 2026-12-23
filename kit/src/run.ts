@@ -3288,6 +3288,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     new Set(
       (connector.retired ?? []).map((one) => `${one.type} ${one.connection}`),
     ),
+    trigger === "schedule",
   );
   const lane = (type: string): { spec: Spec; rows: Rows } => {
     const found = lanes.get(type);
@@ -6837,6 +6838,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     for (const [type, journaled] of Object.entries(moved.connections)) {
       const carried = readConnected(journaled);
+      if (carried.added.length > 0 || carried.removed.length > 0)
+        next = connections.replaced(next, type);
       const place = (target: string, position: number | null): void => {
         const marfa = keep
           ? (agreedPosition(agreement, type, target)?.marfa ?? null)
@@ -6986,6 +6989,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           }),
           ...(base?.apart !== undefined && { apart: base.apart }),
           ...(base?.pending !== undefined && { pending: base.pending }),
+          ...(base?.refusals !== undefined && { refusals: base.refusals }),
           ...(base?.positions !== undefined && { positions: base.positions }),
           ...(base?.pendingAt !== undefined && { pendingAt: base.pendingAt }),
           ...(base?.file !== undefined && { file: base.file }),
@@ -8635,6 +8639,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     );
   }
   const pastLog = recorded && flushed && read?.cursor !== undefined;
+  connections.sayRefused();
 
   const all = [...lanes.values()].map(({ rows }) => rows);
   const seeded = all.reduce((sum, rows) => sum + rows.seeded, 0);

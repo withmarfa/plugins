@@ -88,6 +88,9 @@ export interface Agreement {
   // Naming a target on both sides would pass the cap at half the connections.
   apart?: Record<string, (string | number)[]>;
   pending?: Record<string, string[]>;
+  // The targets of a type that wait beside `pending` since Marfa refused to
+  // draw their connections.
+  refusals?: Record<string, Refusals>;
   // The `position` agreed for each connection that holds one, by type and
   // target: one number both sides hold, or Marfa's and the vendor's where they
   // were settled apart.
@@ -128,6 +131,15 @@ export interface Agreement {
   // The marks of what the connector last wrote where the mapping has since
   // stopped writing and the row still holds a value, by the row's own fields.
   wrote?: Record<string, string>;
+}
+
+export interface Refusals {
+  targets: string[];
+  why: string;
+  // How many more it refused that had no room to wait.
+  more?: number;
+  // When a run that left others untried last tried these.
+  tried?: string;
 }
 
 export function vendorConnections(
