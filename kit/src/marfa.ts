@@ -1542,6 +1542,30 @@ export class Marfa {
     return found;
   }
 
+  // The rows as they stand with who last moved each between states, less those
+  // that are gone. A bulk read leaves out the bin, so `binned` are read singly.
+  async movers(
+    ids: readonly string[],
+    binned: readonly string[],
+  ): Promise<Item[]> {
+    const found: Item[] = [];
+    for (let at = 0; at < ids.length; at += bulkGetIds) {
+      const { data, error, response } = await this.client.POST(
+        "/items/bulk-get",
+        {
+          body: { ids: ids.slice(at, at + bulkGetIds), include: ["writer"] },
+        },
+      );
+      if (data === undefined) throw refusal(response, error);
+      found.push(...data.data);
+    }
+    for (const id of binned) {
+      const item = await this.item(id, true);
+      if (item !== undefined) found.push(item);
+    }
+    return found;
+  }
+
   async replaceTags(
     id: string,
     tags: readonly string[],

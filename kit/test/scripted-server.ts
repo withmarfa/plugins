@@ -1044,6 +1044,15 @@ export class ScriptedServer {
       this.movedByOthers.add(id);
   }
 
+  private writersOf({ id }: Row): object {
+    return {
+      writer: this.writers.get(id) ?? null,
+      ...(this.stateWriterField && {
+        state_writer: this.stateWriters.get(id) ?? null,
+      }),
+    };
+  }
+
   stateWriter(id: string): StateWriter | null {
     return this.stateWriters.get(id) ?? null;
   }
@@ -2756,7 +2765,10 @@ export class ScriptedServer {
       });
       const include = Array.isArray(input["include"]) ? input["include"] : [];
       send(200, {
-        data: found.map((row) => this.wire(row)),
+        data: found.map((row) => ({
+          ...this.wire(row),
+          ...(include.includes("writer") && this.writersOf(row)),
+        })),
         ...(include.includes("metadata") && {
           metadata: found.map((row) => this.metadata(row)),
         }),
@@ -2784,12 +2796,7 @@ export class ScriptedServer {
             ...(url.searchParams
               .get("include")
               ?.split(",")
-              .includes("writer") && {
-              writer: this.writers.get(row.id) ?? null,
-              ...(this.stateWriterField && {
-                state_writer: this.stateWriters.get(row.id) ?? null,
-              }),
-            }),
+              .includes("writer") && this.writersOf(row)),
           },
           metadata: this.metadata(row),
         });

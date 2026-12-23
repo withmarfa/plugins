@@ -3344,9 +3344,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
     }
   };
+  const movedByKit = ({ state_writer: writer }: Item): boolean =>
+    writer?.kind === "key" && ownKeys.includes(writer.id);
   const isRevived = async (item: Item): Promise<boolean> => {
-    const writer = (await setup.marfa.item(item.id, true))?.state_writer;
-    return writer?.kind === "key" && ownKeys.includes(writer.id);
+    const found = await setup.marfa.item(item.id, true);
+    return found !== undefined && movedByKit(found);
   };
   const fromRead = new Map<string, unknown>();
   const state: State = {
@@ -5154,6 +5156,53 @@ export async function runOnce<E extends SettingsDeclaration>(
     const next = { ...agreement };
     Reflect.deleteProperty(next, "waiting");
     return next;
+  };
+  // A move the kit made on the vendor's word is agreed though the run that made
+  // it ended before it saved that. One that came with another row's move waits
+  // for `remake`, whoever moved it. Answers the rows agreed.
+  const agreeOwnMoves = async (ids: Iterable<string>): Promise<string[]> => {
+    const moved = [...ids].filter((id) => {
+      const agreement = store.get(id);
+      return (
+        agreement?.waiting?.[stateKey] !== undefined &&
+        agreement.stateBy !== "cascade"
+      );
+    });
+    // The kit names each row it bins in its state first.
+    const binned = moved.filter(
+      (id) => withdrawnIds.has(id) || trashing.has(id),
+    );
+    const agreed: string[] = [];
+    for (const item of await setup.marfa.movers(
+      moved.filter((id) => !binned.includes(id)),
+      binned,
+    )) {
+      const agreement = store.get(item.id);
+      if (agreement === undefined || !movedByKit(item)) continue;
+      const waiting = { ...agreement.waiting };
+      Reflect.deleteProperty(waiting, stateKey);
+      const next: Agreement = {
+        ...withoutWaiting(agreement),
+        state: agreedState(item.state),
+        ...(Object.keys(waiting).length > 0 && { waiting }),
+      };
+      for (const key of [
+        "doubted",
+        "stateBy",
+        "stateAt",
+        ...(carriable(waiting)
+          ? []
+          : (["refused", "declined", "made"] as const)),
+      ] as const)
+        Reflect.deleteProperty(next, key);
+      if (item.state !== "active") {
+        next.stateBy = "vendor";
+        next.stateAt = item.updated_at;
+      }
+      store.set(item.id, next);
+      agreed.push(item.id);
+    }
+    return agreed;
   };
   // A row's link and read-only fields put back; its mirrored connections and
   // waiting marks are left for `putBack` to finish across every row at once.
@@ -7654,6 +7703,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     for (const id of waitingIds) {
       if (carriable(store.get(id)?.waiting)) order.add(id);
     }
+    for (const id of await agreeOwnMoves(order))
+      if (!carriable(store.get(id)?.waiting)) order.delete(id);
     carrying = [...order];
     for (const id of await keptCopies(copying)) order.add(id);
     if (unagreed > 0) {

@@ -1853,6 +1853,7 @@ export class Rows {
     const rows = purging.map(([, row]) => row);
     const admitted = new Set((await this.hooks.withdrawn?.admit(rows)) ?? rows);
     this.counts.skipped += rows.length - admitted.size;
+    await this.store.fetch([...admitted].map(({ id }) => id));
     const gone: Purged[] = [];
     try {
       for (const [key, row] of purging) {
