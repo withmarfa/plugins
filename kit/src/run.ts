@@ -302,6 +302,8 @@ const moreNote = 80;
 // So one condition never crowds out the rest.
 const conditionCap = 500;
 
+const unansweredCreate = "unanswered-create:";
+
 const journalFull = "retry-journal-full:";
 
 const keptConditions = 200;
@@ -2532,9 +2534,13 @@ export async function runOnce<E extends SettingsDeclaration>(
   const unreachedKeys = new Set<string>();
   const unreachedBatches: { prefixes: string[]; exceptKeys: string[] }[] = [];
   const waiting = new Map<string, { message: string; ids: Set<string> }>();
-  const unreached = (id: string, error: Unreachable): void => {
+  const unreached = (
+    id: string,
+    error: Unreachable,
+    prefix = "unreachable:",
+  ): void => {
     if (error.scope === undefined) {
-      raised.set(`unreachable:${id}`, error.message);
+      raised.set(`${prefix}${id}`, error.message);
       return;
     }
     const scope = waiting.get(error.scope);
@@ -6692,7 +6698,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         return;
       }
       if (error instanceof Unreachable) {
-        unreached(current.id, error);
+        if (changeKind === "created" && !outbound.has(current.id))
+          unreached(current.id, error, unansweredCreate);
+        else unreached(current.id, error);
         return;
       }
       if (error instanceof Refused) {
@@ -7420,6 +7428,20 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...[...read.rows].filter(([, seen]) => !seen.purged).map(([id]) => id),
       ...waitingIds,
     ]);
+    // Marfa answers no agreement of a row the key cannot read, so only the
+    // condition still says that a create not in the journal got no answer.
+    const unanswered = Object.keys(acknowledged.conditions).flatMap((key) =>
+      key.startsWith(unansweredCreate)
+        ? [key.slice(unansweredCreate.length)]
+        : [],
+    );
+    await fetchRows(unanswered);
+    for (const id of unanswered) {
+      const key = `${unansweredCreate}${id}`;
+      if (read.rows.get(id)?.purged === true) found.add(key);
+      else if ([...lanes.values()].every(({ rows }) => !rows.known(id)))
+        unreachedKeys.add(key);
+    }
     const order = new Set<string>();
     // What was agreed of the rows whose remake a stopped run left.
     const remade = new Map<string, Record<string, string[]>>();
@@ -7558,6 +7580,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           kind.twoWay &&
           unlinked &&
           last.state === "active" &&
+          rows.known(id) !== undefined &&
           !fromBefore(last.updated_at, carriedKinds[last.type])
         ) {
           store.set(id, {

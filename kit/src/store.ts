@@ -504,8 +504,17 @@ export function withRefusal(
 }
 
 export class AgreementBlocked extends Error {
-  constructor(readonly reason: "agreement-skipped" | "agreement-oversized") {
-    super(reason);
+  constructor(
+    readonly reason: "agreement-skipped" | "agreement-oversized",
+    ids: readonly string[],
+  ) {
+    const named = ids.slice(0, 3).join(", ");
+    const more = ids.length > 3 ? ` and ${String(ids.length - 3)} more` : "";
+    super(
+      reason === "agreement-skipped"
+        ? `${reason}: Marfa did not keep what was agreed for ${named}${more}, since each is purged or of a type the connector's key cannot read`
+        : `${reason}: what was agreed for ${named}${more} is larger than Marfa keeps`,
+    );
   }
 }
 
@@ -728,16 +737,17 @@ export class Store {
     );
     // Preflight all prerequisites before writing any batch. An oversized
     // intention remains pending; replacing it with a clear loses recovery.
-    let oversized = false;
+    const oversized: string[] = [];
     for (const [id, agreement] of snapshot) {
       if (agreement !== null && !fits(agreement)) {
         this.oversized.add(id);
-        oversized = true;
+        oversized.push(id);
       } else {
         this.oversized.delete(id);
       }
     }
-    if (oversized) throw new AgreementBlocked("agreement-oversized");
+    if (oversized.length > 0)
+      throw new AgreementBlocked("agreement-oversized", oversized);
     const set = [...snapshot].flatMap(([id, agreement]) =>
       agreement === null
         ? []
@@ -756,7 +766,7 @@ export class Store {
     const clear = [...snapshot].flatMap(([id, agreement]) =>
       agreement === null ? [id] : [],
     );
-    let skippedAny = false;
+    const allSkipped: string[] = [];
     for (
       let at = 0;
       at < Math.max(set.length, clear.length);
@@ -802,7 +812,7 @@ export class Store {
       ) {
         throw new Error("invalid agreement acknowledgment counts");
       }
-      skippedAny ||= skipped.size > 0;
+      allSkipped.push(...skipped);
       for (const id of ids) {
         if (skipped.has(id)) continue;
         const agreement = snapshot.get(id);
@@ -813,6 +823,7 @@ export class Store {
         this.hooks?.acknowledged(id);
       }
     }
-    if (skippedAny) throw new AgreementBlocked("agreement-skipped");
+    if (allSkipped.length > 0)
+      throw new AgreementBlocked("agreement-skipped", allSkipped);
   }
 }
