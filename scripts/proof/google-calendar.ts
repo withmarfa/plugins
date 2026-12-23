@@ -371,7 +371,7 @@ export async function proveGoogleCalendar(
     );
 
     await check(
-      "google-calendar: an event restored in Google and binned again in Marfa before a run is deleted again, and one that was already gone from Google stays in the bin when it is back there",
+      "google-calendar: an event restored in Google and binned again in Marfa before a run is deleted again, and one that was already gone from Google stays in the bin when it is back there, renamed",
       async () => {
         const day = (date: string) => ({
           start: { date, timeZone: london },
@@ -391,7 +391,7 @@ export async function proveGoogleCalendar(
         await trash(marfa, gone.id);
         await settled();
         put("gone", {
-          summary: "Gone",
+          summary: "Back",
           ...day("2031-07-02"),
           status: "confirmed",
         });
