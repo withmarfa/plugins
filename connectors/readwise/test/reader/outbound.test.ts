@@ -493,6 +493,7 @@ describe("reading progress", () => {
       {
         held?: number;
         category?: string;
+        inRow?: boolean;
         set: Record<string, unknown>;
         sent?: number;
         answered: { fraction: number; progress?: string };
@@ -560,7 +561,19 @@ describe("reading progress", () => {
         answered: { fraction: 0.4, progress: "finished" },
       },
     ],
-  ])("%s", async (_, { held, category = "article", set, sent, answered }) => {
+    [
+      "sends nothing for a PDF whose row holds no category",
+      {
+        held: 0.4,
+        category: "pdf",
+        inRow: false,
+        set: { progress: "finished" },
+        answered: { fraction: 0.4, progress: "finished" },
+      },
+    ],
+  ])("%s", async (_, of) => {
+    const { held, category = "article", inRow = true } = of;
+    const { set, sent, answered } = of;
     const doc = rows.get("doc");
     if (doc === undefined) throw new Error("fixture document missing");
     Object.assign(doc, { category, reading_progress: held });
@@ -574,7 +587,7 @@ describe("reading progress", () => {
           ...given.item,
           properties: {
             ...given.item.properties,
-            category,
+            ...(inRow && { category }),
             reader_metadata: { reading_progress: held, progress: "started" },
           },
         },

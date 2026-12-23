@@ -221,3 +221,41 @@ it.each([true, false])(
     ).toEqual([]);
   },
 );
+
+it("leaves a change to a mapped highlight to the next scheduled run, with Reader off again", async () => {
+  const built = connector();
+  server.install(built);
+  server.types.set("core.highlight", {
+    id: "core.highlight",
+    fields: { text: { type: "string" }, note: { type: "string" } },
+  });
+  server.mapping.version += 1;
+  server.mapping.kinds["highlight"] = {
+    enabled: true,
+    target_type: "core.highlight",
+    tier: "feed",
+  };
+  server.saveMapping();
+  const once = async (readwise_reader: boolean) => {
+    expect(
+      await start(
+        built,
+        harness.runtime(["--once"], { ...settings(), readwise_reader }),
+      ),
+      harness.lines.join("\n"),
+    ).toBe(0);
+  };
+  await once(true);
+  await looked(
+    () => {
+      server.edit(server.row("primary:highlight:11").id, { note: "Mine" });
+    },
+    { readwise_reader: false },
+  );
+  expect(vendor.writes).toEqual([]);
+  expect(
+    [...server.problems.values()].flatMap((held) => Object.keys(held)),
+  ).toContain("readwise:missing:primary:reader-highlight:hi-1");
+  await once(false);
+  expect(vendor.documents.get("hi-1")?.notes).toBe("Mine");
+});

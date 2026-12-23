@@ -577,12 +577,15 @@ export class Marfa {
     return held;
   }
 
-  private noteLink(item: Item): void {
+  private noteLink(
+    item: Pick<Item, "id" | "type" | "properties">,
+    made = false,
+  ): void {
     const held = this.heldLinks.get(item.type);
     if (held === undefined) return;
     const link = this.types?.linkBy(item);
     void held.then((ids) => {
-      for (const holders of ids.values()) holders.delete(item.id);
+      if (!made) for (const holders of ids.values()) holders.delete(item.id);
       if (link !== undefined)
         ids.set(link, (ids.get(link) ?? new Set()).add(item.id));
     });
@@ -1652,27 +1655,30 @@ export class Marfa {
     source: string,
     rows: readonly NewRow[],
   ): Promise<BulkResult[]> {
+    const items = rows.map((row) => ({
+      type: this.out(type),
+      source,
+      source_id: row.source_id,
+      properties:
+        this.types?.properties(row.properties, { type }) ?? row.properties,
+      ...(row.occurred_at !== undefined && {
+        occurred_at: row.occurred_at,
+      }),
+      ...(row.read_only_reason !== undefined && {
+        read_only_reason: row.read_only_reason,
+      }),
+      version: 0,
+    }));
     const { data, error, response } = await this.client.POST("/items/bulk", {
-      body: {
-        items: rows.map((row) => ({
-          type: this.out(type),
-          source,
-          source_id: row.source_id,
-          properties:
-            this.types?.properties(row.properties, { type }) ?? row.properties,
-          ...(row.occurred_at !== undefined && {
-            occurred_at: row.occurred_at,
-          }),
-          ...(row.read_only_reason !== undefined && {
-            read_only_reason: row.read_only_reason,
-          }),
-          version: 0,
-        })),
-        atomic: false,
-      },
+      body: { items, atomic: false },
     });
     if (data === undefined) throw refusal(response, error);
     this.landed.writes += data.results.filter(changed).length;
+    for (const result of data.results) {
+      const sent = items[result.index];
+      if (sent !== undefined && result.id !== undefined && changed(result))
+        this.noteLink({ ...sent, id: result.id }, result.outcome === "created");
+    }
     return data.results;
   }
 

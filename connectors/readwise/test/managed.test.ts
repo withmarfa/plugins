@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { Item, Entry } from "@withmarfa/connector";
 import {
+  highlightFields,
   mapReaderHighlight,
   mapSource,
+  sourceFields,
   readerIdentity,
   type ReaderReader,
   type ContentJob,
@@ -69,6 +71,8 @@ function setup(
       }),
     held: (type: string) =>
       Promise.resolve(items.filter((item) => item.type === type)),
+    written: (type: string) =>
+      type === "readwise.highlight" ? highlightFields : sourceFields,
     log: { condition: () => undefined },
   };
   return {

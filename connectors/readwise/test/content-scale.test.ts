@@ -10,6 +10,7 @@ import {
   mapReaderHighlight,
   mapReaderSource,
   readerContentRevision,
+  highlightFields,
   sourceFields,
   type ReaderDocument,
   type ReaderReader,
@@ -186,7 +187,7 @@ function fixture(size: number) {
         new Set(keys.filter((key) => rows.get(key)?.type === type)),
       ),
     forScope: scope,
-    written: () => sourceFields,
+    written: () => [...sourceFields, ...highlightFields],
     log: {
       info: () => undefined,
       warn: () => undefined,
