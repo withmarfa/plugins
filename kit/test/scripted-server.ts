@@ -1542,7 +1542,7 @@ export class ScriptedServer {
     const [end] = moves;
     const invalid = (path: string) =>
       new ScriptedRefusal(400, "validation_error", {
-        errors: [{ path }],
+        errors: [{ path: `/${path}` }],
       });
     if (moves.length > 1) throw invalid("to_id");
     const kind = this.edgeTypes.get(edge.edge_type);
@@ -3504,7 +3504,12 @@ export class ScriptedServer {
     ): void => {
       refuse(status, code, message, {
         operation,
-        errors: [{ path: `operations.${String(operation)}.${path}`, message }],
+        errors: [
+          {
+            path: `/operations/${String(operation)}/${path.replaceAll(".", "/")}`,
+            message,
+          },
+        ],
       });
     };
     for (const [index, raw] of operations.entries()) {

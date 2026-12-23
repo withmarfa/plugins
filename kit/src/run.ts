@@ -88,6 +88,7 @@ import {
   type Purged,
   type Spec,
 } from "./rows.js";
+import { pointerNames } from "./pointer.js";
 import { cleaned, instant } from "./values.js";
 import {
   Holds,
@@ -741,14 +742,15 @@ function refusedFields(error: unknown, kept: readonly string[]): string[] {
   if (!(error instanceof Refusal) || error.code !== "invalid_properties")
     return [];
   const named = error.details["errors"];
-  const paths = (Array.isArray(named) ? named : []).map((one: unknown) =>
-    typeof one === "object" && one !== null
-      ? String(Reflect.get(one, "field"))
-      : "",
-  );
-  return kept.filter((field) =>
-    paths.some((path) => path === field || path.startsWith(`${field}.`)),
-  );
+  const refused = (Array.isArray(named) ? named : []).map((one: unknown) => {
+    const [root, field] = pointerNames(
+      typeof one === "object" && one !== null
+        ? Reflect.get(one, "path")
+        : undefined,
+    );
+    return root === "properties" ? field : undefined;
+  });
+  return kept.filter((field) => refused.includes(field));
 }
 
 function leavingOut(landing: Landing, fields: readonly string[]): Landing {
