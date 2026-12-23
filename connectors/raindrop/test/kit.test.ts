@@ -62,6 +62,27 @@ describe("pacing the requests", () => {
   });
 });
 
+it("lets go of what Marfa refused once Raindrop no longer holds it", async () => {
+  w.raindrop.bookmark("Staying");
+  const bookmark = w.raindrop.bookmark("Refused");
+  const collection = w.raindrop.collection("Refused");
+  for (const id of [
+    `bookmark:${String(bookmark._id)}`,
+    `collection:${String(collection._id)}`,
+  ])
+    w.marfa.entryRefusals.set(id, {
+      status: 400,
+      code: "invalid_properties",
+      message: "title is too long",
+    });
+  await ok();
+  expect(w.marfa.connectorState?.["waitingRows"]).toHaveLength(2);
+  w.raindrop.remove(bookmark._id);
+  w.raindrop.removeCollection(collection._id);
+  await ok();
+  expect(w.marfa.connectorState).not.toHaveProperty("waitingRows");
+});
+
 describe("tags and favorite", () => {
   it("land as Marfa tags, the favorite flag as the favorite tag", async () => {
     const one = w.raindrop.bookmark("One", {

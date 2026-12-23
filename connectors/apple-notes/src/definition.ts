@@ -45,10 +45,11 @@ async function archiveGone(
   context: RunContext<Settings>,
   type: string,
   link: string,
-  present: (row: Item) => boolean,
+  present: (row: Pick<Item, "properties">) => boolean,
 ): Promise<void> {
   const gone: string[] = [];
-  for (const row of held) {
+  const aside = context.waiting(type).flatMap(({ entry }) => entry ?? []);
+  for (const row of [...held, ...aside]) {
     const id = row.properties[link];
     if (typeof id === "string" && !present(row)) gone.push(id);
   }

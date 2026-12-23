@@ -222,6 +222,7 @@ class Reader {
     for (const id of new Set([
       ...kept,
       ...rows.flatMap((row) => textOf(row, "list_id") ?? []),
+      ...this.context.waiting(listType).map(({ key }) => key),
     ])) {
       if (this.lists.has(id)) continue;
       const found = await this.session.api.list(id);
@@ -349,7 +350,11 @@ class Reader {
     const { context, live, session } = this;
     const gone: string[] = [];
     const confirmed: string[] = [];
-    for (const row of await context.held(taskType)) {
+    const held = [
+      ...(await context.held(taskType)),
+      ...context.waiting(taskType).flatMap(({ entry }) => entry ?? []),
+    ];
+    for (const row of held) {
       const id = textOf(row, "task_id");
       if (id === undefined || live.has(id)) continue;
       const list = textOf(row, "list_id");

@@ -17,7 +17,7 @@ const plainType = {
   fields: { title: { type: "string" }, body: { type: "string" } },
 };
 
-type NamedKind = Kind & { readonly name: string };
+export type NamedKind = Kind & { readonly name: string };
 
 interface Mapped {
   readonly kind: string;
@@ -31,7 +31,7 @@ interface Outcome {
   readonly rows: ReadonlyMap<string, number>;
 }
 
-async function definitionBeside(testPath: string): Promise<Connector> {
+export async function definitionBeside(testPath: string): Promise<Connector> {
   let folder = dirname(testPath);
   while (!existsSync(join(folder, "package.json"))) folder = dirname(folder);
   const built = (await import(
@@ -40,7 +40,7 @@ async function definitionBeside(testPath: string): Promise<Connector> {
   return built.connector(built.widest ?? {});
 }
 
-function giveCoreTypes(
+export function giveCoreTypes(
   marfa: ScriptedServer,
   coreTypes: readonly ServedType[],
 ): void {
@@ -51,7 +51,7 @@ function giveCoreTypes(
     if (!String(type["id"]).startsWith("core.")) marfa.store(type);
 }
 
-async function failureOf(held: Held): Promise<string | undefined> {
+export async function failureOf(held: Held): Promise<string | undefined> {
   const before = held.marfa.runs.length;
   try {
     await held.run();

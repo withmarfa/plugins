@@ -1,13 +1,19 @@
 import { createHash } from "node:crypto";
-import type { Entry, InboundEntry, PendingInbound } from "./define.js";
+import type { Entry, InboundEntry } from "./define.js";
+import { laterThan } from "./agreement.js";
 import { statusVendorKey } from "./status.js";
 import { cleaned, instant } from "./values.js";
 
-export interface UpsertAttempt {
-  intent: ReturnType<typeof intentOf>;
-  fingerprint: string;
-  context: string;
-  identity: PendingInbound["identity"];
+// A row Marfa refused for its values, kept until it lands or is let go.
+export interface WaitingRow {
+  type: string;
+  sourceId: string;
+  link?: string;
+  changedAt?: string | undefined;
+  code: string;
+  reason: string;
+  // Left out where it is too large to keep.
+  entry?: InboundEntry;
 }
 
 export function checkedJson(value: unknown, seen = new Set<object>()): unknown {
@@ -15,15 +21,15 @@ export function checkedJson(value: unknown, seen = new Set<object>()): unknown {
     return value;
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value !== "object" || seen.has(value))
-    throw new Error("retry intent must be lossless JSON");
+    throw new Error("what is kept must be lossless JSON");
   if (
     !Array.isArray(value) &&
     Object.getPrototypeOf(value) !== Object.prototype &&
     Object.getPrototypeOf(value) !== null
   )
-    throw new Error("retry intent must be lossless JSON");
+    throw new Error("what is kept must be lossless JSON");
   if (Object.getOwnPropertySymbols(value).length > 0)
-    throw new Error("retry intent must be lossless JSON");
+    throw new Error("what is kept must be lossless JSON");
   seen.add(value);
   try {
     return Array.isArray(value)
@@ -42,14 +48,11 @@ export function digest(value: unknown): string {
     .update(JSON.stringify(checkedJson(value)))
     .digest("hex");
 }
-export function intentOf(
-  type: string,
-  entry: Entry,
-): { operation: "upsert"; type: string; entry: InboundEntry } {
+export function keptEntry(entry: Entry): InboundEntry {
   if (entry.file !== undefined)
-    throw new Error("file retry intent is not reconstructable JSON");
+    throw new Error("an entry with a file cannot be kept");
   if (typeof entry.source_id !== "string" || entry.source_id.length === 0)
-    throw new Error("retry identity needs a source ID");
+    throw new Error("an entry kept needs a source ID");
   const allowed = new Set([
     "source_id",
     "properties",
@@ -63,7 +66,7 @@ export function intentOf(
     "readOnlyReason",
   ]);
   if (Object.keys(entry).some((key) => !allowed.has(key)))
-    throw new Error("retry entry contains unknown operation fields");
+    throw new Error("an entry kept holds unknown fields");
   const properties = cleaned(entry.properties);
   if (
     Object.hasOwn(entry.properties, statusVendorKey) &&
@@ -72,103 +75,113 @@ export function intentOf(
     properties[statusVendorKey] = null;
   }
   return checkedJson({
-    operation: "upsert",
-    type,
-    entry: {
-      source_id: entry.source_id,
-      properties,
-      ...(entry.occurred_at !== undefined && {
-        occurred_at: instant(entry.occurred_at),
-      }),
-      ...(entry.changed_at !== undefined && {
-        changed_at: instant(entry.changed_at),
-      }),
-      ...(entry.movedFrom !== undefined && { movedFrom: entry.movedFrom }),
-      ...(entry.connections !== undefined && {
-        connections: entry.connections,
-      }),
-      ...(entry.tags !== undefined && { tags: [...entry.tags] }),
-      ...(entry.favorite !== undefined && { favorite: entry.favorite }),
-      ...(entry.readOnlyReason !== undefined && {
-        readOnlyReason: entry.readOnlyReason,
-      }),
-    },
-  }) as { operation: "upsert"; type: string; entry: InboundEntry };
+    source_id: entry.source_id,
+    properties,
+    ...(entry.occurred_at !== undefined && {
+      occurred_at: instant(entry.occurred_at),
+    }),
+    ...(entry.changed_at !== undefined && {
+      changed_at: instant(entry.changed_at),
+    }),
+    ...(entry.movedFrom !== undefined && { movedFrom: entry.movedFrom }),
+    ...(entry.connections !== undefined && {
+      connections: entry.connections,
+    }),
+    ...(entry.tags !== undefined && { tags: [...entry.tags] }),
+    ...(entry.favorite !== undefined && { favorite: entry.favorite }),
+    ...(entry.readOnlyReason !== undefined && {
+      readOnlyReason: entry.readOnlyReason,
+    }),
+  }) as InboundEntry;
 }
-export function identityKey(type: string, sourceId: string): string {
-  return JSON.stringify([type, sourceId]);
-}
-export function fitsJournal(records: readonly PendingInbound[]): boolean {
+
+export const rowKey = (type: string, sourceId: string): string =>
+  JSON.stringify([type, sourceId]);
+
+const mostRows = 128;
+const mostBytes = 64 * 1024;
+
+export function fitsJournal(rows: readonly WaitingRow[]): boolean {
   return (
-    records.length <= 128 &&
-    Buffer.byteLength(JSON.stringify(records), "utf8") <= 64 * 1024
+    rows.length <= mostRows &&
+    Buffer.byteLength(JSON.stringify(rows), "utf8") <= mostBytes
   );
 }
-export function readJournal(value: unknown): PendingInbound[] {
-  if (value === undefined) return [];
-  checkedJson(value);
-  if (!Array.isArray(value) || !fitsJournal(value as PendingInbound[]))
-    throw new Error("invalid inbound retry journal bounds");
-  const identities = new Set<string>();
-  for (const raw of value) {
-    const record = raw as Record<string, unknown> | null;
-    const identity = record?.["identity"] as
-      Record<string, unknown> | undefined;
-    if (
-      record?.["operation"] !== "upsert" ||
-      typeof record["scope"] !== "string" ||
-      record["scope"].length === 0 ||
-      typeof identity?.["type"] !== "string" ||
-      identity["type"].length === 0 ||
-      typeof identity["sourceId"] !== "string" ||
-      identity["sourceId"].length === 0 ||
-      (identity["link"] !== undefined && typeof identity["link"] !== "string")
-    )
-      throw new Error("invalid inbound retry identity");
-    for (const name of ["fingerprint", "context"])
-      if (
-        typeof record[name] !== "string" ||
-        !/^[a-f0-9]{64}$/.test(record[name])
-      )
-        throw new Error("invalid inbound retry digest");
-    for (const name of ["attemptedAt", "dueAt"])
-      if (
-        typeof record[name] !== "string" ||
-        !Number.isFinite(Date.parse(record[name]))
-      )
-        throw new Error("invalid inbound retry time");
-    if (
-      !["invalid_properties", "request_too_large"].includes(
-        String(record["code"]),
-      ) ||
-      typeof record["reason"] !== "string" ||
-      !["refetch", "replay"].includes(String(record["mode"]))
-    )
-      throw new Error("invalid inbound retry record");
-    if (
-      record["refusedInsert"] !== undefined &&
-      (record["refusedInsert"] !== true ||
-        record["code"] !== "invalid_properties")
-    )
-      throw new Error("invalid inbound insert evidence");
-    const key = identityKey(identity["type"], identity["sourceId"]);
-    if (identities.has(key))
-      throw new Error("duplicate inbound retry identity");
-    identities.add(key);
-    if (record["mode"] === "replay") {
-      const saved = record["intent"] as Record<string, unknown> | undefined;
-      if (
-        saved?.["operation"] !== "upsert" ||
-        saved["type"] !== identity["type"]
-      )
-        throw new Error("invalid inbound replay operation");
-      const intent = intentOf(identity["type"], saved["entry"] as Entry);
-      if (
-        intent.entry.source_id !== identity["sourceId"] ||
-        digest(intent) !== record["fingerprint"]
-      )
-        throw new Error("invalid inbound replay intent");
-    }
+
+export function waitingRow(
+  type: string,
+  entry: Entry,
+  link: string | undefined,
+  refusal: { code: string; reason: string },
+): WaitingRow {
+  const named: WaitingRow = {
+    type,
+    sourceId: entry.source_id,
+    ...(link !== undefined && { link }),
+    ...(entry.changed_at !== undefined && {
+      changedAt: instant(entry.changed_at),
+    }),
+    ...refusal,
+  };
+  // The state is a request as well, and would be too large with it.
+  if (refusal.code === "request_too_large") return named;
+  try {
+    const whole = { ...named, entry: keptEntry(entry) };
+    return fitsJournal([whole]) ? whole : named;
+  } catch {
+    return named;
   }
-  return structuredClone(value as PendingInbound[]);
+}
+
+export function speaksFor(
+  entry: Entry,
+  link: string | undefined,
+  row: WaitingRow,
+): boolean {
+  const before =
+    typeof entry.movedFrom === "string" ? [entry.movedFrom] : entry.movedFrom;
+  return (
+    row.sourceId === entry.source_id ||
+    (link !== undefined && row.link === link) ||
+    before?.includes(row.link ?? row.sourceId) === true
+  );
+}
+
+export function replaces(
+  entry: Entry,
+  link: string | undefined,
+  row: WaitingRow,
+): boolean {
+  return (
+    speaksFor(entry, link, row) && !laterThan(row.changedAt, entry.changed_at)
+  );
+}
+
+export function readJournal(value: unknown): WaitingRow[] {
+  checkedJson(value);
+  if (!Array.isArray(value) || !fitsJournal(value as WaitingRow[]))
+    throw new Error("the rows that wait are more than the state may hold");
+  const keys = new Set<string>();
+  for (const raw of value) {
+    const row = raw as Partial<Record<keyof WaitingRow, unknown>> | null;
+    const { type, sourceId, entry } = row ?? {};
+    if (
+      [type, sourceId, row?.code].some(
+        (one) => typeof one !== "string" || one === "",
+      ) ||
+      typeof row?.reason !== "string" ||
+      [row.link, row.changedAt].some(
+        (one) => one !== undefined && typeof one !== "string",
+      )
+    )
+      throw new Error("a row that waits cannot be read");
+    if (
+      entry !== undefined &&
+      digest(keptEntry(entry as Entry)) !== digest(entry)
+    )
+      throw new Error("the entry of a row that waits cannot be read");
+    keys.add(rowKey(String(type), String(sourceId)));
+  }
+  if (keys.size !== value.length) throw new Error("a row waits twice");
+  return structuredClone(value as WaitingRow[]);
 }

@@ -2664,7 +2664,7 @@ describe("the connector, run as a process", () => {
         ?.source_id ?? "";
     marfa.entryRefusals.set(entryKey, {
       status: 400,
-      code: "invalid_properties",
+      code: "validation_error",
       message: "too long",
     });
     expect((await once(["/atom.xml"])).code).toBe(0);
@@ -2688,7 +2688,7 @@ describe("the connector, run as a process", () => {
         ?.source_id ?? "";
     marfa.entryRefusals.set(entryKey, {
       status: 400,
-      code: "invalid_properties",
+      code: "validation_error",
       message: "too long",
     });
     expect((await once()).code).toBe(0);
@@ -2741,7 +2741,7 @@ describe("the connector, run as a process", () => {
       marfa.refuseNext(
         `PATCH /items/${row("tag:example.com,2026:entry:1").id}`,
         400,
-        "invalid_properties",
+        "validation_error",
         "too long",
       );
     }

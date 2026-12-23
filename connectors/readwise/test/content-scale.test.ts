@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import type { Entry, Item, PendingInbound } from "@withmarfa/connector";
+import type { Entry, Item } from "@withmarfa/connector";
 import {
   contentQueue,
   drainContent,
@@ -145,7 +145,7 @@ function fixture(size: number) {
         archived.push(...keys);
         return Promise.resolve();
       },
-      refusals: { pending: () => [] },
+      waiting: () => [],
     };
   };
   const context: ReadContext = {
@@ -508,6 +508,7 @@ async function readerPendingFixture(size: number) {
       readwise_content_max_bytes: 268435456,
     },
     pendingOutbound: () => [],
+    waiting: () => [],
     inspect: async (type, query) => {
       const found = await f.context.inspect(type, query);
       return { items: [...found.items], tombstones: [...found.tombstones] };
@@ -576,8 +577,8 @@ it.each([false, true])(
         : read(id);
     let armed = true;
     const scoped = f.context.forScope.bind(f.context);
-    f.context.forScope = (name, options) => {
-      const scope = scoped(name, options);
+    f.context.forScope = (name) => {
+      const scope = scoped(name);
       return {
         ...scope,
         state: {
@@ -622,64 +623,6 @@ it.each([false, true])(
     expect(f.accounted()).toHaveLength(140);
   },
 );
-
-it("checkpoints an accepted Reader refusal before a later refusal fills the queue", async () => {
-  const f = await readerPendingFixture(3);
-  await f.listing.checkpoint("listing", {
-    ...(f.listing.get("listing") as Record<string, unknown>),
-    pending: ["0000"],
-  });
-  await enqueueContent(
-    f.scope("reader-content").state,
-    Array.from({ length: 127 }, (_, index) => ({
-      id: `deferred-${String(index)}`,
-      canonical: `sample:reader-document:deferred-${String(index)}`,
-      type: "readwise.source",
-      revision: "deferred",
-      due: Date.parse("2026-10-16T00:00:00Z"),
-    })),
-  );
-  const read = f.reader.document.bind(f.reader);
-  let first = true;
-  f.reader.document = (id) => {
-    if (id === "0000" && first) {
-      first = false;
-      return Promise.reject(new Error("temporary Reader failure"));
-    }
-    return read(id);
-  };
-  const records = ["0000", "0002"].map(
-    (id): { record: PendingInbound; due: boolean } => ({
-      record: {
-        scope: "reader-list",
-        operation: "upsert",
-        mode: "refetch",
-        identity: {
-          type: "readwise.source",
-          sourceId: `sample:reader-document:${id}`,
-          link: `sample:reader-document:${id}`,
-        },
-        code: "invalid_properties",
-        reason: "Retry source metadata",
-        attemptedAt: "2026-10-15T00:00:00Z",
-        dueAt: "2026-10-15T00:00:00Z",
-        fingerprint: "f".repeat(64),
-        context: "c".repeat(64),
-      },
-      due: true,
-    }),
-  );
-  const scope = f.context.forScope.bind(f.context);
-  f.context.forScope = (name, options) => {
-    const held = scope(name, options);
-    return name === "reader-list"
-      ? { ...held, refusals: { pending: () => records } }
-      : held;
-  };
-  await f.run();
-  expect(f.pending()).toEqual([]);
-  expect(contentQueue(f.scope("reader-content").state)).toHaveLength(128);
-});
 
 async function queuedFixture(size: number) {
   const f = fixture(size);

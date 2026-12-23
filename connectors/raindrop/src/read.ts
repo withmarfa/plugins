@@ -54,6 +54,7 @@ type Scope = Pick<
   | "archive"
   | "derive"
   | "held"
+  | "waiting"
   | "state"
   | "log"
   | "signal"
@@ -512,9 +513,15 @@ async function readCollections(
   const gone: string[] = [];
   const found: Entry[] = [];
   let failed: Error | undefined;
-  for (const row of await scope.held(collectionType.id)) {
-    const id = row.properties["collection_id"];
-    if (typeof id !== "string" || present.has(Number(id))) continue;
+  const held = new Set([
+    ...(await scope.held(collectionType.id)).flatMap((row) => {
+      const id = row.properties["collection_id"];
+      return typeof id === "string" ? [id] : [];
+    }),
+    ...scope.waiting(collectionType.id).map(({ key }) => key),
+  ]);
+  for (const id of held) {
+    if (present.has(Number(id))) continue;
     try {
       const collection = await client.collection(id);
       if (collection === undefined) gone.push(id);
@@ -729,23 +736,34 @@ async function ledgerOf(scope: Scope): Promise<Ledger> {
     [everything, []],
     [trash, []],
   ]);
-  for (const row of rows) {
+  const aside = scope
+    .waiting(bookmarkType.id)
+    .flatMap(({ entry }) => entry ?? []);
+  for (const row of [...rows, ...aside]) {
     const id = row.properties["raindrop_id"];
     if (typeof id !== "string") continue;
-    linkOf.set(row.id, id);
+    if ("id" in row) linkOf.set(row.id, id);
     const savedAt = row.properties["saved_at"];
     const saved =
       typeof savedAt === "string" ? Date.parse(savedAt) : Number.NaN;
     const space = row.properties["in_trash"] === true ? trash : everything;
     spaces.get(space)?.push({
       id,
-      active: row.state === "active",
+      active: !("state" in row) || row.state === "active",
       space,
       saved: Number.isNaN(saved) ? Number.POSITIVE_INFINITY : saved,
     });
   }
   for (const list of spaces.values()) list.sort((a, b) => a.saved - b.saved);
   const highlights = new Map<string, Set<string>>();
+  for (const { key, entry } of scope.waiting(highlightType.id)) {
+    const bookmark = entry?.connections?.[excerptOf]?.[0]?.id;
+    if (bookmark !== undefined)
+      highlights.set(
+        bookmark,
+        (highlights.get(bookmark) ?? new Set()).add(key),
+      );
+  }
   for (const row of await scope.held(highlightType.id, {
     state: "active",
     edges: true,

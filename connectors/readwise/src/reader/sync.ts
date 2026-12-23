@@ -47,7 +47,7 @@ export const readerArchived = (
 ): boolean => properties["reader_location"] === "archive";
 export type ReaderScope = Pick<
   ScopedRunContext<typeof settings>,
-  "state" | "upsert" | "archive" | "refusals"
+  "state" | "upsert" | "archive" | "waiting"
 >;
 export interface ReaderContext extends Pick<
   RunContext<typeof settings>,
@@ -59,14 +59,12 @@ export interface ReaderContext extends Pick<
   | "held"
   | "inspect"
   | "known"
+  | "waiting"
   | "log"
   | "pendingOutbound"
 > {
   linked?: RunContext<typeof settings>["linked"];
-  forScope(
-    name: string,
-    options?: { retry: { mode: "refetch"; context: string } },
-  ): ReaderScope;
+  forScope(name: string): ReaderScope;
 }
 export interface ContentWork {
   enqueue(
@@ -254,12 +252,7 @@ export async function sync(
     [...context.written("readwise.highlight")].sort(),
     [...context.written("readwise.file")].sort(),
   ]);
-  const scope = context.forScope("reader-list", {
-    retry: {
-      mode: "refetch",
-      context: hash([config.account, config.readerBase, fingerprint]),
-    },
-  });
+  const scope = context.forScope("reader-list");
   const queueScope = context.forScope("reader-content");
   const pictureScope = context.forScope("reader-pictures");
   let saved = progress(
@@ -602,9 +595,21 @@ export async function sync(
     if (!hinted) saved.pending = [...pending];
     return true;
   };
+  // The type of each of Reader's rows that Marfa refused, by its key.
+  const aside = (): Map<string, string> =>
+    new Map(
+      ["readwise.source", "readwise.highlight"].flatMap((type) =>
+        scope
+          .waiting(type)
+          .flatMap(({ key }): [string, string][] =>
+            key.startsWith(`${config.account}:reader-`) ? [[key, type]] : [],
+          ),
+      ),
+    );
   const reconcile = async (): Promise<void> => {
     if (saved.reconcile === undefined) return;
     const inventory = await held(context, config.account);
+    const waits = aside();
     const current = saved.reconcile;
     for (const key of [...current.remaining]) {
       const row = inventory.get(key);
@@ -629,7 +634,7 @@ export async function sync(
               : undefined;
         }
       }
-      if (row?.state === "active" && scoped) {
+      if ((row?.state === "active" || waits.has(key)) && scoped) {
         try {
           const answer = await get(idFromKey(config.account, key));
           // An answer means the item survives: it is out of scope, never a confirmed deletion.
@@ -658,7 +663,9 @@ export async function sync(
     }
     for (const type of ["readwise.highlight", "readwise.source"]) {
       const keys = confirmed.filter(
-        (key) => inventory.get(key)?.type === type && !waiting.key(key),
+        (key) =>
+          (inventory.get(key)?.type ?? waits.get(key)) === type &&
+          !waiting.key(key),
       );
       if (keys.length > 0) await scope.archive(type, keys);
     }
@@ -711,26 +718,6 @@ export async function sync(
       if (!(await importDocuments([document]))) return;
       await checkpoint(scope, saved);
     }
-    for (const { record, due } of scope.refusals.pending()) {
-      if (!due) continue;
-      const key = record.identity.link ?? record.identity.sourceId;
-      let document: ReaderDocument | undefined;
-      try {
-        document = await get(idFromKey(config.account, key));
-      } catch (error) {
-        contain(error, key);
-        continue;
-      }
-      if (document === undefined) {
-        context.log.condition(
-          `readwise:reader-retry:${key}`,
-          "Reader retry did not return a document; identity is retained",
-        );
-        continue;
-      }
-      if (!(await importDocuments([document]))) return;
-      await checkpoint(scope, saved);
-    }
     await checkpoint(scope, saved);
     if (saved.walk === undefined) {
       const full =
@@ -750,7 +737,9 @@ export async function sync(
         total: null,
         identities: [],
         full,
-        missing: [...inventory.keys()],
+        missing: full
+          ? [...new Set([...inventory.keys(), ...aside().keys()])]
+          : [],
       };
       await checkpoint(scope, saved);
     }
@@ -779,7 +768,12 @@ export async function sync(
           seen: [],
           total: null,
           identities: [],
-          missing: [...(await held(context, config.account)).keys()],
+          missing: [
+            ...new Set([
+              ...(await held(context, config.account)).keys(),
+              ...aside().keys(),
+            ]),
+          ],
         };
         await checkpoint(scope, saved);
         restarted = true;

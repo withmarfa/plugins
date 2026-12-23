@@ -25,7 +25,6 @@ import {
   statusVendorKey,
 } from "./status.js";
 import { retryDeadline } from "./outbound.js";
-import type { UpsertAttempt } from "./inbound-retry.js";
 import type { Archiving, Entry, Item, JsonValue, Target } from "./define.js";
 import {
   causeOf,
@@ -40,7 +39,7 @@ import {
 import { AgreementBlocked, fits, theirsBytes, type Store } from "./store.js";
 import type { OwnerLinks } from "./owner-links.js";
 import { notedTags, withOriginalTags, type TagChoice } from "./tags.js";
-import { cleaned, instant, uuidV7 } from "./values.js";
+import { cleaned, copied, instant, uuidV7 } from "./values.js";
 
 export interface Counts {
   created: number;
@@ -381,7 +380,7 @@ const unmendable = new Set(["type_not_permitted", "type_mismatch"]);
 interface Batch {
   tried: number;
   refused: number;
-  journaled: number;
+  setAside: number;
   codes: Map<string, Refusal>;
 }
 
@@ -398,7 +397,7 @@ function markOf(entry: Entry): string | null | undefined {
 }
 
 function batch(): Batch {
-  return { tried: 0, refused: 0, journaled: 0, codes: new Map() };
+  return { tried: 0, refused: 0, setAside: 0, codes: new Map() };
 }
 
 // A bulk request's bounds, well inside the door's 5000 entries and 16 MiB; a
@@ -483,17 +482,10 @@ export interface Hooks {
   narrowed(): Promise<string[]>;
   refused(sourceId: string, reason: string): void;
   inboundRefused?(): void;
-  captureUpsert?(type: string, entry: Entry): UpsertAttempt | undefined;
-  upsertRefused?(
-    attempt: UpsertAttempt,
-    error: Refusal,
-    singleton: boolean,
-    refusedInsert: boolean,
-  ): boolean;
-  upserted?(type: string, entry: Entry): void;
-  archivePending?(type: string, key: string): boolean;
-  archived?(type: string, key: string, absent?: boolean): void;
-  suppressed?(type: string, entry: Entry): boolean;
+  // Sets the entry aside, as the vendor gave it, unless there is no room.
+  setAside?(type: string, given: Entry, error: Refusal): boolean;
+  // The entry is dealt with, so an earlier one of its row waits no more.
+  dealtWith?(type: string, entry: Entry): void;
   omitted?(): void;
   condition(key: string, message: string): void;
   fenced(): boolean;
@@ -545,7 +537,8 @@ export interface OwnTombstone {
 }
 
 export class Rows {
-  private readonly attempts = new WeakMap<Entry, UpsertAttempt>();
+  private given: ReadonlyMap<string, Entry> = new Map();
+  private again = false;
   readonly counts: Counts = {
     created: 0,
     updated: 0,
@@ -720,17 +713,18 @@ export class Rows {
     };
   }
 
-  async upsert(entries: readonly Entry[]): Promise<void> {
+  // `again` for entries the kit set aside, all of which Marfa may refuse again.
+  async upsert(entries: readonly Entry[], again = false): Promise<void> {
     this.batch = batch();
+    this.again = again;
+    // Copied, since the connector may change its entry while Marfa answers.
+    this.given = new Map(
+      entries.map((given) => [given.source_id, copied(given)]),
+    );
     // The last of a repeated key wins, as the vendor's latest word on it.
     const latest = new Map(
       entries.map((given) => {
-        // Narrowed first, so the fingerprint, the saved retry intent and
-        // the suppression check all describe the entry as it is written.
-        const without = withOriginalTags(this.narrowed(given), this.kind);
-        const captured = this.hooks.captureUpsert?.(this.kind.type, without);
-        const entry: Entry = captured?.intent.entry ?? without;
-        if (captured !== undefined) this.attempts.set(entry, captured);
+        const entry = withOriginalTags(this.narrowed(given), this.kind);
         return [entry.source_id, entry];
       }),
     );
@@ -828,14 +822,10 @@ export class Rows {
         );
         continue;
       }
-      if (this.hooks.suppressed?.(this.kind.type, entry) === true) {
-        this.counts.skipped += 1;
-        this.held += 1;
-        continue;
-      }
       if (forRow(this.kind, row, entry).owned === false) {
         this.counts.skipped += 1;
         this.hooks.omitted?.();
+        this.hooks.dealtWith?.(this.kind.type, entry);
         continue;
       }
       if (row !== undefined) {
@@ -876,11 +866,13 @@ export class Rows {
         // changes it after that.
         this.counts.skipped += 1;
         this.remembered += 1;
+        this.hooks.dealtWith?.(this.kind.type, entry);
         continue;
       }
       if (value !== undefined && this.ownerLinks?.has(this.kind.type, value)) {
         this.counts.skipped += 1;
         this.ownersCopies += 1;
+        this.hooks.dealtWith?.(this.kind.type, entry);
         continue;
       }
       const occurredAt = instant(entry.occurred_at);
@@ -906,7 +898,9 @@ export class Rows {
     for (const page of paged([...made.keys()])) {
       await this.createPage(page, made);
     }
-    this.judge();
+    this.again = false;
+    this.given = new Map();
+    if (!again) this.judge();
   }
 
   private agreedFile(
@@ -980,6 +974,7 @@ export class Rows {
   private async apply(given: Entry, found: Item): Promise<void> {
     if (forRow(this.kind, found, given).owned === false) {
       this.hooks.omitted?.();
+      this.hooks.dealtWith?.(this.kind.type, given);
       return;
     }
     this.reached.add(found.id);
@@ -993,10 +988,12 @@ export class Rows {
     ) {
       // Older than what the two sides agreed on: a read that lagged.
       this.counts.skipped += 1;
+      this.hooks.dealtWith?.(this.kind.type, entry);
       return;
     }
     if (found.state === "trashed" && !this.revives(entry, found, agreement)) {
       this.counts.skipped += 1;
+      this.hooks.dealtWith?.(this.kind.type, entry);
       return;
     }
     let row = found;
@@ -1091,6 +1088,7 @@ export class Rows {
       const kind = forRow(this.kind, row, entry);
       if (kind.owned === false) {
         this.hooks.omitted?.();
+        this.hooks.dealtWith?.(this.kind.type, entry);
         return;
       }
       const merged = this.merged(entry, row, agreement);
@@ -1396,7 +1394,7 @@ export class Rows {
     entry: Entry,
     adopt?: Adopt,
   ): void {
-    this.hooks.upserted?.(this.kind.type, entry);
+    this.hooks.dealtWith?.(this.kind.type, entry);
     const value = this.linkOf(cleaned(entry.properties));
     const was = this.store.get(id);
     const file = this.files.get(entry) ?? was?.file;
@@ -1531,6 +1529,20 @@ export class Rows {
       results = await this.marfa.create(this.kind.type, this.kind.source, page);
     } catch (error) {
       const first = page[0];
+      // A number Marfa cannot hold exactly refuses the whole page and names its
+      // entry, whatever `atomic` says.
+      const at =
+        error instanceof Refusal && error.code === "invalid_properties"
+          ? error.details["index"]
+          : undefined;
+      const unfit = typeof at === "number" ? page[at] : undefined;
+      if (unfit !== undefined) {
+        this.batch.tried += 1;
+        await this.absorb(error, unfit.source_id, true, made.get(unfit));
+        const rest = page.filter((one) => one !== unfit);
+        if (rest.length > 0) await this.createPage(rest, made);
+        return;
+      }
       if (
         !(error instanceof Refusal) ||
         error.status !== 413 ||
@@ -1706,28 +1718,6 @@ export class Rows {
       const row = id === undefined ? undefined : this.byId.get(id);
       if (row !== undefined) rows.set(key, row);
     }
-    const pending = named.filter(
-      (key) => this.hooks.archivePending?.(this.kind.type, key) === true,
-    );
-    if (pending.length > 0) {
-      // Settling a durable retry needs current evidence, not a cached absence
-      // or state predating the explicit upstream deletion.
-      const found = await this.marfa.lookup(
-        this.kind.type,
-        this.kind.link === undefined
-          ? { source: this.kind.source, source_ids: pending }
-          : { links: pending },
-      );
-      for (const key of pending) rows.delete(key);
-      for (const row of found.data) {
-        this.adopt(row);
-        const key =
-          this.kind.link === undefined
-            ? row.source_id
-            : this.linkOf(row.properties);
-        if (key !== undefined) rows.set(key, row);
-      }
-    }
     await this.store.fetch([...rows.values()].map((row) => row.id));
     for (const key of named) {
       if (this.archivable !== undefined && !this.archivable.has(key)) {
@@ -1740,10 +1730,7 @@ export class Rows {
         continue;
       }
       const row = rows.get(key);
-      if (row === undefined) {
-        this.hooks.archived?.(this.kind.type, key, true);
-        continue;
-      }
+      if (row === undefined) continue;
       if (row.type !== this.kind.type) {
         this.counts.skipped += 1;
         this.hooks.omitted?.();
@@ -1773,7 +1760,6 @@ export class Rows {
       }
       if (row.state === "archived") {
         this.count(row.id, "unchanged");
-        this.hooks.archived?.(this.kind.type, key);
         continue;
       }
       this.checkStopped();
@@ -1792,7 +1778,6 @@ export class Rows {
           stateAt: archived.updated_at,
         });
         this.count(row.id, "archived");
-        this.hooks.archived?.(this.kind.type, key);
       } catch (error) {
         await this.absorb(error, key);
       }
@@ -2297,7 +2282,7 @@ export class Rows {
     this.counts.skipped += 1;
     this.counts.conflicts += 1;
     this.hooks.omitted?.();
-    this.held += 1;
+    if (!this.again) this.held += 1;
     const copying = this.store.get(row.id)?.copying;
     this.store.set(row.id, {
       ...agreement,
@@ -2977,11 +2962,25 @@ export class Rows {
       created.source_id,
       true,
       entry,
-      false,
-      // Existing-row property refusals carry the resolved row's id. Hidden
-      // or retyped rows fail their authority/type gate before validation.
-      result.error?.code === "invalid_properties" && result.id === undefined,
     );
+  }
+
+  // The entry as the vendor gave it, with its file as Marfa stored it.
+  private givenAs(entry: Entry): Entry | undefined {
+    const given = this.given.get(entry.source_id);
+    const stored = this.files.get(entry);
+    if (given === undefined || stored === undefined) return given;
+    const { file, ...rest } = given;
+    return file === undefined
+      ? given
+      : {
+          ...rest,
+          properties: {
+            ...rest.properties,
+            blob_ref: stored.ref,
+            mime_type: stored.mime,
+          },
+        };
   }
 
   // Holds a row Marfa refused, whatever the code, unless every later write
@@ -2994,7 +2993,6 @@ export class Rows {
     creating = false,
     entry?: Entry,
     singleton = false,
-    refusedInsert = false,
   ): Promise<void> {
     if (!(error instanceof Refusal) || causeOf(error) !== "refused") {
       throw error;
@@ -3008,19 +3006,29 @@ export class Rows {
       }
       if (creating && error.code === "forbidden") throw error;
     }
-    const captured = entry === undefined ? undefined : this.attempts.get(entry);
-    const parked =
-      captured !== undefined &&
-      this.hooks.upsertRefused?.(captured, error, singleton, refusedInsert) ===
-        true;
-    if (!parked) this.hooks.inboundRefused?.();
+    const given = entry === undefined ? undefined : this.givenAs(entry);
     this.counts.skipped += 1;
+    if (
+      given !== undefined &&
+      given.file === undefined &&
+      (error.code === "invalid_properties" ||
+        (singleton && error.code === "request_too_large")) &&
+      this.hooks.setAside?.(this.kind.type, given, error) === true
+    ) {
+      this.batch.tried -= 1;
+      this.batch.setAside += 1;
+      return;
+    }
+    // It waits on as it was: the position it came from is long past.
+    if (this.again && !unmendable.has(error.code)) return;
+    this.hooks.inboundRefused?.();
     if (raced.has(error.code)) {
       this.held += 1;
       return;
     }
     this.hooks.refused(sourceId, `${error.code}, ${error.detail}`);
     if (unmendable.has(error.code)) {
+      if (given !== undefined) this.hooks.dealtWith?.(this.kind.type, given);
       // Holds nothing back, but a batch refused whole for it is still one
       // no row of which landed.
       this.batch.refused += 1;
@@ -3028,19 +3036,14 @@ export class Rows {
       return;
     }
     this.held += 1;
-    if (parked) {
-      this.batch.tried -= 1;
-      this.batch.journaled += 1;
-      return;
-    }
     this.batch.refused += 1;
     this.batch.codes.set(error.code, error);
   }
 
-  // Refusals the retry journal took are contained by its own capacity. If every
+  // The rows set aside are contained by the room there is for them. If every
   // other write fails with one code, fail the run as systemic.
   private judge(): void {
-    const { tried, refused, journaled, codes } = this.batch;
+    const { tried, refused, setAside, codes } = this.batch;
     const [only] = codes.values();
     if (
       tried < 2 ||
@@ -3053,7 +3056,7 @@ export class Rows {
     throw new Refusal(
       only.status,
       only.code,
-      `every one of the ${String(tried + journaled)} rows written was refused: ${only.detail}`,
+      `every one of the ${String(tried + setAside)} rows written was refused: ${only.detail}`,
       only.details,
     );
   }

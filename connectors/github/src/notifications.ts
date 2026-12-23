@@ -378,12 +378,14 @@ export async function readNotifications(
   // does not name may only have been skipped. It is gone when the listing
   // before this one lacked it too.
   const before = new Set(kept?.key === key ? kept.missing : []);
-  const lacking = (
-    await scoped.held(notificationType, { state: "active" })
-  ).flatMap((row) => {
-    const id = row.properties["github_id"];
-    return typeof id === "string" && !returned.has(id) ? [id] : [];
-  });
+  const lacking = [
+    ...new Set([
+      ...(await scoped.held(notificationType, { state: "active" })).map(
+        (row) => row.properties["github_id"],
+      ),
+      ...scoped.waiting(notificationType).map(({ key }) => key),
+    ]),
+  ].filter((id): id is string => typeof id === "string" && !returned.has(id));
   const gone = lacking.filter((id) => before.has(id));
   if (gone.length > 0) await scoped.archive(notificationType, gone);
   await save(scoped, log, {

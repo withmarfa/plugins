@@ -170,7 +170,7 @@ export interface Entry {
 
 export interface State {
   get(key: string): unknown;
-  /** Kept only if every write in the run lands. */
+  /** Kept only if every write in the run lands or is set aside, as `upsert` says. */
   set(key: string, value: unknown): void;
   /**
    * Kept at the end of the run even where a write did not land or the run
@@ -201,11 +201,6 @@ export interface CheckpointState {
   checkpoint(key: string, value: unknown): Promise<CheckpointResult>;
 }
 
-export interface InboundRetryCapability {
-  mode: "refetch" | "replay";
-  /** Full SHA-256 of caller-owned nonsecret retry context. */
-  context: string;
-}
 export type JsonValue =
   | null
   | string
@@ -217,34 +212,19 @@ export type InboundEntry = Omit<Entry, "file" | "properties"> & {
   readonly properties: Readonly<Record<string, JsonValue>>;
 };
 
-export type PendingInbound = {
-  identity: { type: string; sourceId: string; link?: string };
-  scope: string;
-  operation: "upsert";
-  /** An individual invalid-properties refusal resolved no existing item. */
-  refusedInsert?: true;
-  fingerprint: string;
-  context: string;
-  code: "invalid_properties" | "request_too_large";
-  reason: string;
-  attemptedAt: string;
-  dueAt: string;
-} & (
-  | { mode: "refetch" }
-  | {
-      mode: "replay";
-      intent: { operation: "upsert"; type: string; entry: InboundEntry };
-    }
-);
+/** A row Marfa refused for its values, which the kit sends again on each run. */
+export interface Waiting {
+  /** The link value, or the `source_id` for a type with no link. */
+  readonly key: string;
+  /** Left out where it is too large to keep, so the row lands only once the connector sends it again. */
+  readonly entry?: InboundEntry;
+}
 
 export type ScopedRunContext<E extends SettingsDeclaration> = Omit<
   RunContext<E>,
   "state" | "forScope"
 > & {
   readonly state: CheckpointState;
-  readonly refusals: {
-    pending(): readonly { record: PendingInbound; due: boolean }[];
-  };
 };
 
 export interface Log {
@@ -289,10 +269,7 @@ export interface RunContext<E extends SettingsDeclaration> {
   readonly signal: AbortSignal;
   readonly state: State;
   /** Binds a serial read scope; unfinished scopes sharing an item cannot checkpoint. */
-  readonly forScope: (
-    scope: string,
-    options?: { retry: InboundRetryCapability },
-  ) => ScopedRunContext<E>;
+  readonly forScope: (scope: string) => ScopedRunContext<E>;
   readonly log: Log;
   readonly secret: Secret;
   /**
@@ -301,7 +278,16 @@ export interface RunContext<E extends SettingsDeclaration> {
    * `undefined` means everything, as on the schedule.
    */
   readonly hints: ReadonlyMap<string, ReadonlySet<string>> | undefined;
+  /**
+   * A row Marfa refuses for its values is set aside with a condition that names
+   * it, so `state` and `checkpoint` still move past it.
+   */
   readonly upsert: (type: string, entries: readonly Entry[]) => Promise<void>;
+  /**
+   * The rows of the type that are set aside. `archive` one the vendor no longer
+   * holds, since the listing of the rows Marfa holds cannot show it.
+   */
+  readonly waiting: (type: string) => readonly Waiting[];
   /** A trashed row is left alone; one archived here returns when the vendor sends it again. */
   readonly archive: (
     type: string,

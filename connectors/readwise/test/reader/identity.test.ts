@@ -41,6 +41,7 @@ function fixture() {
         tombstones: [],
       }),
     pendingOutbound: () => [],
+    waiting: () => [],
     log: {
       info: () => undefined,
       warn: (message) => warnings.push(message),

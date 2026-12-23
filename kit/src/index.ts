@@ -2,10 +2,8 @@ export {
   defineConnector,
   type CheckpointResult,
   type CheckpointState,
-  type InboundRetryCapability,
   type InboundEntry,
   type JsonValue,
-  type PendingInbound,
   type OutboundIntent,
   type OutboundJournal,
   type ScopedRunContext,
@@ -49,6 +47,7 @@ export {
   type Tables,
   type TypeDefinition,
   type PreflightContext,
+  type Waiting,
   type WatchContext,
 } from "./define.js";
 export {

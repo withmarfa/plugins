@@ -99,6 +99,7 @@ class Reader {
       const unseen = [
         ...seen.again,
         ...rows.flatMap((row) => textOf(row, "contact_id") ?? []),
+        ...context.waiting(personType).map(({ key }) => key),
       ].filter((id) => !found.has(id));
       const photos = new Map(
         (await api.photos()).map((one) => [one.id, one.url]),

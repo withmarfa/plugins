@@ -75,12 +75,23 @@ export async function readYoutube(
   await upsert(context, channelType, written.channels);
   await upsert(context, playlistType, written.playlists);
   await upsert(context, videoType, written.videos);
-  for (const [type, keys] of [
-    [videoType, written.archive.videos],
-    [channelType, written.archive.channels],
-    [playlistType, written.archive.playlists],
-  ] as const)
-    if (keys.length > 0) await context.archive(type, keys);
+  for (const [type, keys, sent, rows] of [
+    [videoType, written.archive.videos, written.videos, held.videos],
+    [channelType, written.archive.channels, written.channels, held.channels],
+    [
+      playlistType,
+      written.archive.playlists,
+      written.playlists,
+      held.playlists,
+    ],
+  ] as const) {
+    const listed = new Set(sent.map((entry) => entry.source_id));
+    const gone = context
+      .waiting(type)
+      .flatMap(({ key }) => (listed.has(key) || rows.has(key) ? [] : [key]));
+    if (keys.length + gone.length > 0)
+      await context.archive(type, [...keys, ...gone]);
+  }
 
   const refusals = (context.state.get("thumbnail_refusals") ??
     {}) as ThumbnailRefusals;

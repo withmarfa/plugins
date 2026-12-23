@@ -47,6 +47,8 @@ async function archiveGone(
     const id = row.properties[link];
     if (typeof id === "string" && !present.has(id)) gone.push(id);
   }
+  for (const { key } of context.waiting(type))
+    if (!present.has(key)) gone.push(key);
   if (gone.length > 0) await context.archive(type, gone);
 }
 

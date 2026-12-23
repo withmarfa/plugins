@@ -22,8 +22,6 @@ import {
 } from "./agreement.js";
 import type {
   ArchiveOptions,
-  PendingInbound,
-  InboundRetryCapability,
   CheckpointResult,
   ScopedRunContext,
   Change,
@@ -34,6 +32,7 @@ import type {
   SettingsDeclaration,
   SettingValues,
   Item,
+  InboundEntry,
   JsonValue,
   Log,
   RunContext,
@@ -162,6 +161,7 @@ import {
   withdrawnBytes,
   fittedState,
   stateBytes,
+  stateCap,
   type Purge,
 } from "./store.js";
 import {
@@ -173,11 +173,15 @@ import {
   type PurgedWith,
 } from "./purges.js";
 import {
+  checkedJson,
   digest,
-  identityKey,
-  intentOf,
   fitsJournal,
-  type UpsertAttempt,
+  keptEntry,
+  replaces,
+  rowKey,
+  speaksFor,
+  waitingRow,
+  type WaitingRow,
 } from "./inbound-retry.js";
 import { edgeTypesOf, endsOf, takesPosition, wireOf } from "./shipped.js";
 import { Tables } from "./tables.js";
@@ -198,7 +202,6 @@ import {
   remadeTags,
   withHeldTags,
 } from "./tags.js";
-import { checkedJson, intentOf as checkedEntry } from "./inbound-retry.js";
 import { accessTokenOf } from "./access-token.js";
 import {
   captureChange,
@@ -294,7 +297,7 @@ const moreNote = 80;
 // So one condition never crowds out the rest.
 const conditionCap = 500;
 
-const journalFull = "retry-journal-full:";
+const journalFull = "retry-journal-full";
 
 const keptConditions = 200;
 
@@ -2412,11 +2415,12 @@ export async function runOnce<E extends SettingsDeclaration>(
   const env = setup.values;
   interface Scope {
     name: string;
-    retry?: InboundRetryCapability;
-    journal: Map<string, PendingInbound | null>;
+    journal: Map<string, WaitingRow | null>;
     ids: Set<string>;
-    blocked?: "row-refused" | "connection-unresolved";
+    blocked?: Extract<CheckpointResult, { committed: false }>["reason"];
   }
+  // What the run does outside any scope the connector binds.
+  const root: Scope = { name: "", journal: new Map(), ids: new Set() };
   const scopes = new Map<string, Scope>();
   const roomProven = new Set<string>();
   const owners = new Map<string, Set<Scope | undefined>>();
@@ -2868,75 +2872,45 @@ export async function runOnce<E extends SettingsDeclaration>(
     { change: Change; reason?: string; agreement?: Agreement }
   >();
   let narrowed: Promise<string[]> | undefined;
-  const retryOwners = new Map<string, Scope>();
-  const retryContext = (scope: Scope): string =>
-    digest({
-      caller: scope.retry?.context,
-      declarations: JSON.parse(
-        JSON.stringify(
-          connector.types.map((kind) => ({
-            type: kind.type,
-            fields: kind.fields,
-            readOnly: kind.readOnly,
-            derived: kind.derived,
-            retired: specs.get(kind.type.id)?.retired,
-          })),
-        ),
-      ) as unknown,
-      connections: JSON.parse(
-        JSON.stringify(connector.connections ?? []),
-      ) as unknown,
-      // A write the narrowing changed is a different write.
-      ...(setup.narrowed !== undefined && {
-        narrowed: Object.fromEntries(setup.narrowed.fields),
-      }),
-    });
-  const journalFor = (scope?: Scope): PendingInbound[] => {
-    const entries = new Map(
-      (acknowledged.inbound ?? []).map((record) => [
-        identityKey(record.identity.type, record.identity.sourceId),
-        record,
+  // The rows that wait, as saved and as the scopes named have moved them since.
+  const waitingIn = (...of: readonly Scope[]): WaitingRow[] => {
+    const rows = new Map(
+      (acknowledged.waitingRows ?? []).map((row) => [
+        rowKey(row.type, row.sourceId),
+        row,
       ]),
     );
-    for (const [key, record] of scope?.journal ?? []) {
-      if (record === null) entries.delete(key);
-      else entries.set(key, record);
-    }
-    return [...entries.values()];
+    for (const { journal } of of)
+      for (const [key, row] of journal) {
+        if (row === null) rows.delete(key);
+        else rows.set(key, row);
+      }
+    return [...rows.values()];
   };
-  const due = (scope: Scope, record: PendingInbound): boolean =>
-    scope.retry !== undefined &&
-    (record.context !== retryContext(scope) ||
-      clock.now().getTime() >= Date.parse(record.dueAt));
-  const ownRetry = (scope: Scope, key: string): boolean => {
-    const owner = retryOwners.get(key);
-    const saved = (acknowledged.inbound ?? []).find(
-      (record) =>
-        identityKey(record.identity.type, record.identity.sourceId) === key,
-    );
-    if (
-      (owner !== undefined && owner !== scope) ||
-      (saved !== undefined && saved.scope !== scope.name)
-    ) {
-      scope.blocked = "row-refused";
-      return false;
-    }
-    retryOwners.set(key, scope);
-    return true;
+  const everyScope = (): Scope[] => [root, ...scopes.values()];
+  // The last word on a row is one scope's: another's, saved later, would bring
+  // back what this one settled.
+  const keepAside = (key: string, row: WaitingRow | null): void => {
+    for (const { journal } of everyScope()) journal.delete(key);
+    (activeScope ?? root).journal.set(key, row);
   };
-  const archiveRetries = (type: string, key: string): PendingInbound[] => {
-    const scope = activeScope;
-    if (scope?.retry === undefined) return [];
-    return journalFor(scope).filter(
-      (record) =>
-        record.identity.type === type &&
-        (specs.get(type)?.link !== undefined
-          ? record.identity.link
-          : record.identity.sourceId) === key &&
-        record.scope === scope.name &&
-        record.mode === scope.retry?.mode,
-    );
+  const letGoOf = (stands: (row: WaitingRow) => boolean): void => {
+    for (const row of waitingIn(...everyScope()))
+      if (stands(row)) keepAside(rowKey(row.type, row.sourceId), null);
   };
+  const linkIn = (type: string, entry: Entry): string | undefined =>
+    lane(type).rows.linkOf(cleaned(entry.properties));
+  const rowOf = (item: Item): ((row: WaitingRow) => boolean) => {
+    const link = lane(item.type).rows.linkOf(item.properties);
+    return (row) =>
+      row.type === item.type &&
+      (row.link === undefined
+        ? row.sourceId === item.source_id
+        : row.link === link);
+  };
+  // The keys of the rows this run handed to Marfa, the kit's own retries aside.
+  const handed = new Set<string>();
+  let retrying = false;
   const hooks = {
     narrowed: () =>
       (narrowed ??= setup.marfa.narrower(
@@ -2951,127 +2925,36 @@ export async function runOnce<E extends SettingsDeclaration>(
     omitted: () => {
       if (activeScope !== undefined) activeScope.blocked = "row-refused";
     },
-    suppressed: (type: string, entry: Entry): boolean => {
-      const scope = activeScope;
-      if (scope?.retry === undefined) return false;
-      const key = identityKey(type, entry.source_id);
-      const saved = journalFor(scope).find(
-        (record) =>
-          identityKey(record.identity.type, record.identity.sourceId) === key,
-      );
-      if (saved === undefined) return false;
-      if (!ownRetry(scope, key)) return false;
-      if (saved.mode !== scope.retry.mode) {
-        scope.blocked = "row-refused";
-        return false;
-      }
-      try {
-        return (
-          saved.fingerprint === digest(intentOf(type, entry)) &&
-          !due(scope, saved)
-        );
-      } catch {
-        scope.blocked = "row-refused";
-        return false;
-      }
-    },
-    captureUpsert: (type: string, entry: Entry): UpsertAttempt | undefined => {
-      const scope = activeScope;
-      if (scope?.retry === undefined) return undefined;
-      try {
-        const intent = intentOf(type, entry);
-        const link = lanes.get(type)?.rows.linkOf(intent.entry.properties);
-        return {
-          intent,
-          fingerprint: digest(intent),
-          context: retryContext(scope),
-          identity: {
-            type,
-            sourceId: intent.entry.source_id,
-            ...(link !== undefined && { link }),
-          },
-        };
-      } catch {
-        return undefined;
-      }
-    },
-    upsertRefused: (
-      captured: UpsertAttempt,
-      error: Refusal,
-      singleton: boolean,
-      refusedInsert: boolean,
-    ): boolean => {
-      const scope = activeScope;
-      if (
-        scope?.retry === undefined ||
-        (error.code !== "invalid_properties" &&
-          !(singleton && error.code === "request_too_large"))
-      )
-        return false;
-      try {
-        const { intent, identity, fingerprint, context } = captured;
-        const key = identityKey(identity.type, identity.sourceId);
-        if (!ownRetry(scope, key)) return false;
-        const reason = logger.redact(error.detail);
-        const boundedReason = capBytes(reason, reasonBytes);
-        const record: PendingInbound = {
-          identity,
-          scope: scope.name,
-          operation: "upsert",
-          ...(refusedInsert && { refusedInsert: true }),
-          fingerprint,
-          context,
-          code: error.code,
-          reason:
-            boundedReason === reason
-              ? reason
-              : `${capBytes(reason, reasonBytes - 14)} [abbreviated]`,
-          attemptedAt: clock.now().toISOString(),
-          dueAt: new Date(
-            clock.now().getTime() + 24 * 60 * 60 * 1000,
-          ).toISOString(),
-          ...(scope.retry.mode === "replay"
-            ? { mode: "replay" as const, intent }
-            : { mode: "refetch" as const }),
-        };
-        scope.journal.set(key, record);
-        if (!fitsJournal(journalFor(scope))) {
-          scope.blocked = "row-refused";
-          raised.set(
-            `${journalFull}${scope.name}`,
-            `the retry journal has no room for another refusal from scope ${scope.name} (it holds at most 128 records and 64 KiB across all scopes), so the scope keeps its position until refused rows are written or archived`,
-          );
-          return false;
-        }
+    setAside: (type: string, given: Entry, error: Refusal): boolean => {
+      const link = linkIn(type, given);
+      const key = rowKey(type, given.source_id);
+      const row = waitingRow(type, given, link, {
+        code: error.code,
+        reason: capBytes(logger.redact(error.detail), reasonBytes),
+      });
+      const earlier = (one: WaitingRow): boolean =>
+        one.type === type && replaces(given, link, one);
+      const rest = waitingIn(...everyScope()).filter((one) => !earlier(one));
+      if (rest.some((one) => rowKey(one.type, one.sourceId) === key))
         return true;
-      } catch {
-        return false;
+      if (fitsJournal([...rest, row])) {
+        letGoOf(earlier);
+        keepAside(key, row);
+        return true;
       }
-    },
-    upserted: (type: string, entry: Entry): void => {
-      const scope = activeScope;
-      const key = identityKey(type, entry.source_id);
-      const saved = journalFor(scope).find(
-        (record) =>
-          identityKey(record.identity.type, record.identity.sourceId) === key,
+      if (retrying) return true;
+      if (activeScope !== undefined) activeScope.blocked = "state-oversized";
+      raised.set(
+        activeScope === undefined
+          ? journalFull
+          : `${journalFull}:${activeScope.name}`,
+        `Marfa refused more rows than can be set aside at once (128 rows and 64 KiB), so ${activeScope === undefined ? "the connector" : activeScope.name} is read again from where it was until some of them land or are archived`,
       );
-      if (saved === undefined) return;
-      if (scope?.retry === undefined) {
-        if (scope !== undefined) scope.blocked = "row-refused";
-        return;
-      }
-      if (ownRetry(scope, key)) scope.journal.set(key, null);
+      return false;
     },
-    archivePending: (type: string, key: string): boolean =>
-      archiveRetries(type, key).length > 0,
-    archived: (type: string, key: string, absent = false): void => {
-      const scope = activeScope;
-      if (scope === undefined) return;
-      for (const record of archiveRetries(type, key)) {
-        if (absent && record.refusedInsert !== true) continue;
-        const identity = identityKey(type, record.identity.sourceId);
-        if (ownRetry(scope, identity)) scope.journal.set(identity, null);
-      }
+    dealtWith: (type: string, entry: Entry): void => {
+      const link = linkIn(type, entry);
+      letGoOf((row) => row.type === type && replaces(entry, link, row));
     },
     inboundRefused: () => {
       if (activeScope !== undefined) activeScope.blocked = "row-refused";
@@ -3496,6 +3379,15 @@ export async function runOnce<E extends SettingsDeclaration>(
     replace: (...args) => run(() => tableWriter.replace(...args)),
     read: (...args) => run(() => tableWriter.read(...args)),
   });
+  const aside: RunContext<E>["waiting"] = (type) =>
+    off(type)
+      ? []
+      : waitingIn(...everyScope())
+          .filter((row) => row.type === type)
+          .map(({ sourceId, link, entry }) => ({
+            key: link ?? sourceId,
+            ...(entry !== undefined && { entry: structuredClone(entry) }),
+          }));
   const context: RunContext<E> = {
     waitUntil,
     accessToken,
@@ -3508,27 +3400,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     get hints() {
       return hints;
     },
-    forScope: (name, options) => {
+    forScope: (name) => {
       if (name.length === 0) throw new Error("a scope needs a name");
-      if (
-        options !== undefined &&
-        (!/^[a-f0-9]{64}$/.test(options.retry.context) ||
-          !["refetch", "replay"].includes(options.retry.mode))
-      )
-        throw new Error(
-          "retry capability needs a mode and full nonsecret SHA-256 context",
-        );
-      const existing = scopes.get(name);
-      if (
-        existing !== undefined &&
-        JSON.stringify(existing.retry) !== JSON.stringify(options?.retry)
-      )
-        throw new Error(
-          "scope retry capability must stay consistent within a run",
-        );
-      const scope: Scope = existing ?? {
+      const scope: Scope = scopes.get(name) ?? {
         name,
-        ...(options !== undefined && { retry: { ...options.retry } }),
         journal: new Map(),
         ids: new Set<string>(),
       };
@@ -3537,15 +3412,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         waitUntil,
         accessToken,
         pendingOutbound,
-        refusals: {
-          pending: () =>
-            (acknowledged.inbound ?? [])
-              .filter((record) => record.scope === name)
-              .map((record) => ({
-                record: structuredClone(record),
-                due: due(scope, record),
-              })),
-        },
         env,
         signal: setup.signal,
         log,
@@ -3573,6 +3439,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           off(type)
             ? Promise.resolve()
             : serial(scope, () => purgeRows(type, keys)),
+        waiting: aside,
         derive: (type, keys, values, options) =>
           off(type)
             ? Promise.resolve()
@@ -3598,6 +3465,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         : unscoped(() => archiveRows(type, keys, options)),
     purge: (type, keys) =>
       off(type) ? Promise.resolve() : unscoped(() => purgeRows(type, keys)),
+    waiting: aside,
     derive: (type, keys, values, options) =>
       off(type)
         ? Promise.resolve()
@@ -3616,7 +3484,15 @@ export async function runOnce<E extends SettingsDeclaration>(
   const sentArchived = new Map<string, Set<string>>();
   const upsertRows = (type: string, entries: readonly Entry[]) => {
     const { rows, spec } = lane(type);
-    if (holds.holdsArchives(type)) {
+    if (!retrying)
+      for (const entry of entries) {
+        const link = linkIn(type, entry);
+        handed.add(rowKey(type, entry.source_id));
+        for (const row of waitingIn(...everyScope()))
+          if (row.type === type && speaksFor(entry, link, row))
+            handed.add(rowKey(type, row.sourceId));
+      }
+    if (spec.archived !== undefined || holds.holdsArchives(type)) {
       const archived = sentArchived.get(type) ?? new Set<string>();
       sentArchived.set(type, archived);
       const sent: string[] = [];
@@ -3632,21 +3508,64 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       holds.sent(type, sent);
     }
-    return rows.upsert(entries);
+    return rows.upsert(entries, retrying);
   };
-  // A kind that holds its archives counts every one this run reports, a retry's
-  // included, among the rows a run for deliveries may archive. What goes to
-  // `archive` at once is an archive the vendor keeps itself, or writes none: a
-  // key that run did not read, which it refuses, or a retry whose row is no
-  // longer active, which it settles in its scope.
+  // A vendor that no longer holds a row is done with it, whether or not it ever
+  // reached Marfa. One this run read as archived is still the vendor's.
+  const letGoOfKeys = (type: string, keys: readonly string[]): void => {
+    const { archivable } = lane(type).rows;
+    const gone = new Set(
+      keys.filter(
+        (key) =>
+          archivable?.has(key) !== false &&
+          sentArchived.get(type)?.has(key) !== true,
+      ),
+    );
+    letGoOf((row) => row.type === type && gone.has(row.link ?? row.sourceId));
+  };
+  // Run once the vendor is read, so what it says now goes before what waits.
+  const retryWaiting = async (): Promise<void> => {
+    letGoOf(({ type }) => !specs.has(type) || off(type));
+    const again = new Map<string, InboundEntry[]>();
+    for (const { type, sourceId, link, entry } of waitingIn(...everyScope()))
+      if (
+        entry !== undefined &&
+        !handed.has(rowKey(type, sourceId)) &&
+        !holds.archives(type, link ?? sourceId)
+      )
+        again.set(type, [...(again.get(type) ?? []), entry]);
+    retrying = true;
+    try {
+      for (const [type, entries] of again) {
+        await upsertRows(type, entries);
+        const still = new Set(aside(type).map(({ key }) => key));
+        const archived = [...(sentArchived.get(type) ?? [])].filter(
+          (key) =>
+            !still.has(key) &&
+            entries.some(
+              (entry) => (linkIn(type, entry) ?? entry.source_id) === key,
+            ),
+        );
+        if (archived.length > 0) await lane(type).rows.archive(archived);
+      }
+    } finally {
+      retrying = false;
+    }
+  };
+  // A kind that holds its archives counts every one this run reports among the
+  // rows a run for deliveries may archive. What goes to `archive` at once is an
+  // archive the vendor keeps itself, or a key that run did not read, which it
+  // refuses.
   const archiveRows = async (
     type: string,
     keys: readonly string[],
     options?: ArchiveOptions,
   ) => {
-    const { rows, spec } = lane(type);
-    if (!holds.holdsArchives(type) || options?.confirmed === true)
+    const { rows } = lane(type);
+    if (!holds.holdsArchives(type) || options?.confirmed === true) {
+      letGoOfKeys(type, keys);
       return rows.archive(keys);
+    }
     const named = [...new Set(keys)];
     const covered = named.filter(
       (key) =>
@@ -3655,38 +3574,25 @@ export async function runOnce<E extends SettingsDeclaration>(
     );
     const coveredSet = new Set(covered);
     const now = named.filter((key) => !coveredSet.has(key));
-    const retried = new Set(
-      covered.filter((key) => archiveRetries(type, key).length > 0),
-    );
-    let live = new Set<string>();
-    if (retried.size > 0) {
-      const found = await setup.marfa.lookup(
+    // One that never reached Marfa is not counted or kept, so nothing else
+    // would settle it. The rest wait with their archives.
+    const waits = new Set(aside(type).map(({ key }) => key));
+    const asked = covered.filter((key) => waits.has(key));
+    if (asked.length > 0) {
+      const { found } = await rows.named(asked);
+      letGoOfKeys(
         type,
-        spec.link === undefined
-          ? { source: spec.source, source_ids: [...retried] }
-          : { links: [...retried] },
+        asked.filter((key) => !found.has(key)),
       );
-      live = new Set(
-        found.data.flatMap((row) => {
-          const key =
-            spec.link === undefined
-              ? row.source_id
-              : rows.linkOf(row.properties);
-          return row.state === "active" && typeof key === "string" ? [key] : [];
-        }),
-      );
-      for (const key of retried) if (!live.has(key)) now.push(key);
     }
-    holds.gather(
-      type,
-      covered.filter((key) => !retried.has(key) || live.has(key)),
-    );
+    holds.gather(type, covered);
     if (now.length > 0) await rows.archive(now);
   };
   // A kind that holds its archives counts its purges with them once the run
   // has read the vendor; a run for deliveries purges only what it read.
   const purgeRows = async (type: string, keys: readonly string[]) => {
     const { rows } = lane(type);
+    letGoOfKeys(type, keys);
     if (!holds.holdsArchives(type)) return rows.purge(keys);
     const named = [...new Set(keys)];
     const unread = named.filter(
@@ -4081,10 +3987,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         const held = outbound.get(id);
         if (held?.token !== token)
           throw new Error("outbound intent token does not match");
-        let entry =
-          answer === undefined
-            ? undefined
-            : checkedEntry(held.change.item.type, answer).entry;
+        let entry = answer === undefined ? undefined : keptEntry(answer);
         const field = lane(held.change.item.type).spec.outboundStatusField;
         if (
           entry !== undefined &&
@@ -4380,7 +4283,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   const envelope = (
     vendorState: Record<string, unknown>,
-    inbound = acknowledged.inbound ?? [],
+    waitingRows = acknowledged.waitingRows ?? [],
   ): Kept => ({
     ...withOwnerLinks(
       withPurges({
@@ -4389,7 +4292,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         ...(ownKeys.length > 0 && { ownKeys }),
         ...keptWithdrawn(),
         ...(outboundRetryAt !== undefined && { outboundRetryAt }),
-        ...(inbound.length > 0 && { inbound }),
+        ...(waitingRows.length > 0 && { waitingRows }),
         state: vendorState,
         conditions: lossesFirst([
           ...[
@@ -4491,6 +4394,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     try {
       if (!outbound.has(change.item.id)) await verifyStatus(change);
       const result = await callback(change);
+      // The vendor holds something newer now, which the next read brings.
+      if (result !== false) letGoOf(rowOf(change.item));
       checkDurability();
       if (outboundBusy || phase.rootInFlight > 0) {
         phase.unfinishedOperations = true;
@@ -4657,24 +4562,15 @@ export async function runOnce<E extends SettingsDeclaration>(
       throw new Error("checkpoint requires an active full vendor read");
     if (loaded === undefined)
       throw new Error("checkpoint requires acknowledged loaded state");
-    const pending = (acknowledged.inbound ?? []).filter(
-      (record) => record.scope === scope.name,
-    );
-    if (
-      pending.length > 0 &&
-      (scope.retry === undefined ||
-        pending.some((record) => record.mode !== scope.retry?.mode))
-    )
-      return { committed: false, reason: "row-refused" };
     const candidate = jsonValue(value);
     const vendorState = { ...acknowledged.state, [key]: candidate };
-    const inbound = journalFor(scope);
-    if (!fitsJournal(inbound))
+    const waitingRows = waitingIn(scope);
+    if (!fitsJournal(waitingRows))
       return { committed: false, reason: "state-oversized" };
     const fitsState = (): boolean =>
       Buffer.byteLength(
         JSON.stringify({
-          ...fittedState(envelope(vendorState, inbound)),
+          ...fittedState(envelope(vendorState, waitingRows)),
           conditions: undefined,
         }),
       ) <=
@@ -4720,7 +4616,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     check();
     if (!fitsState()) return { committed: false, reason: "state-oversized" };
-    const kept = jsonValue(envelope(vendorState, inbound)) as Kept;
+    const kept = jsonValue(envelope(vendorState, waitingRows)) as Kept;
     try {
       await store.save(kept);
     } catch (error) {
@@ -4750,9 +4646,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     scope.ids.clear();
     scope.journal.clear();
-    roomProven.add(logger.redact(`${journalFull}${scope.name}`));
-    for (const [identity, owner] of retryOwners)
-      if (owner === scope) retryOwners.delete(identity);
+    roomProven.add(logger.redact(`${journalFull}:${scope.name}`));
     return { committed: true };
   };
 
@@ -7156,7 +7050,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     save: async () => {
       await unscoped(saveOutbound);
     },
-    write: (type, keys) => unscoped(() => lane(type).rows.archive(keys)),
+    write: (type, keys) =>
+      unscoped(() => {
+        letGoOfKeys(type, keys);
+        return lane(type).rows.archive(keys);
+      }),
     purge: (type, keys) => unscoped(() => lane(type).rows.purge(keys)),
   };
 
@@ -7534,7 +7432,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             },
           });
           order.add(id);
-        } else if (kind.twoWay && !unlinked) {
+        } else if (kind.twoWay && !unlinked && !waitingIn().some(rowOf(last))) {
           unagreed += 1;
         }
         continue;
@@ -8334,6 +8232,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       phase.unfinishedOperations = phase.mutating || phase.rootInFlight > 0;
     }
     check();
+    if (!phase.unfinishedOperations) await unscoped(retryWaiting);
     // Counted once the run has read what it reads; a run that stops before
     // writes none of them.
     if (!phase.unfinishedOperations) await holds.settle(settling);
@@ -8580,61 +8479,75 @@ export async function runOnce<E extends SettingsDeclaration>(
       "the state is held, so the next run reads the vendor again: a write did not land",
     );
   }
-  for (const record of acknowledged.inbound ?? []) {
-    raised.set(
-      `inbound:${identityKey(record.identity.type, record.identity.sourceId)}`,
-      `the server refused ${record.identity.type} ${record.identity.sourceId}: ${record.code}, ${record.reason}; durable retry intent waits`,
-    );
-  }
+  // A run that fails reads the vendor again, so only what it had saved counts.
+  let waitingRows =
+    failure === undefined
+      ? waitingIn(...everyScope())
+      : (acknowledged.waitingRows ?? []);
   // A full journal stands until its scope commits, whether or not this run
   // reached the scope.
   for (const [key, message] of Object.entries(acknowledged.conditions)) {
-    if (key.startsWith(journalFull) && !roomProven.has(key) && !raised.has(key))
+    if (
+      key.startsWith(`${journalFull}:`) &&
+      !roomProven.has(key) &&
+      !raised.has(key)
+    )
       raised.set(key, message);
   }
-  const landed =
-    failure === undefined &&
-    held === 0 &&
-    (acknowledged.inbound ?? []).length === 0;
-  const closing = withPurges({
-    ...statusRecovery,
-    ...holds.kept(),
-    ...(ownKeys.length > 0 && { ownKeys }),
-    ...keptWithdrawn(),
-    ...(outboundRetryAt !== undefined && { outboundRetryAt }),
-    ...(acknowledged.inbound !== undefined && {
-      inbound: acknowledged.inbound,
-    }),
-    state: landed
-      ? draft
-      : { ...acknowledged.state, ...Object.fromEntries(fromRead) },
-    conditions: {},
-    ...(pastLog && read?.cursor !== undefined
-      ? { cursor: read.cursor, watched }
-      : {
-          ...(acknowledged.cursor !== undefined && {
-            cursor: acknowledged.cursor,
+  let landed = failure === undefined && held === 0;
+  const close = (): Kept =>
+    withPurges({
+      ...statusRecovery,
+      ...holds.kept(),
+      ...(ownKeys.length > 0 && { ownKeys }),
+      ...keptWithdrawn(),
+      ...(outboundRetryAt !== undefined && { outboundRetryAt }),
+      ...(waitingRows.length > 0 && { waitingRows }),
+      state: landed
+        ? draft
+        : { ...acknowledged.state, ...Object.fromEntries(fromRead) },
+      conditions: {},
+      ...(pastLog && read?.cursor !== undefined
+        ? { cursor: read.cursor, watched }
+        : {
+            ...(acknowledged.cursor !== undefined && {
+              cursor: acknowledged.cursor,
+            }),
+            ...(acknowledged.watched !== undefined && {
+              watched: acknowledged.watched,
+            }),
           }),
-          ...(acknowledged.watched !== undefined && {
-            watched: acknowledged.watched,
-          }),
-        }),
-    ...(acknowledged.carried !== undefined && {
-      carried: acknowledged.carried,
-    }),
-    ...(keptMapping !== undefined && { mapping: keptMapping }),
-    ...(keptLanded !== undefined && { landed: keptLanded }),
-    ...(keptLandedUnder !== undefined && {
-      landedUnder: keptLandedUnder,
-    }),
-    ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
-    ...((relinked.size > 0 || overflowed) && {
-      relinked: {
-        rows: Object.fromEntries(relinked),
-        ...(overflowed && { overflowed: true as const }),
-      },
-    }),
-  });
+      ...(acknowledged.carried !== undefined && {
+        carried: acknowledged.carried,
+      }),
+      ...(keptMapping !== undefined && { mapping: keptMapping }),
+      ...(keptLanded !== undefined && { landed: keptLanded }),
+      ...(keptLandedUnder !== undefined && {
+        landedUnder: keptLandedUnder,
+      }),
+      ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
+      ...((relinked.size > 0 || overflowed) && {
+        relinked: {
+          rows: Object.fromEntries(relinked),
+          ...(overflowed && { overflowed: true as const }),
+        },
+      }),
+    });
+  let closing = close();
+  if (waitingRows.length > 0 && stateBytes(fittedState(closing)) > stateCap) {
+    waitingRows = acknowledged.waitingRows ?? [];
+    landed = false;
+    closing = close();
+    raised.set(
+      journalFull,
+      "the state has no room for the rows Marfa refused, so the vendor is read again from where it was until some of them land or are archived",
+    );
+  }
+  for (const { type, sourceId, code, reason, entry } of waitingRows)
+    raised.set(
+      `refused:${sourceId}`,
+      `the server refused ${type} ${sourceId}: ${code}, ${reason}; it waits, and ${entry === undefined ? "is too large to keep, so it lands only once the connector sends it again" : "is sent again on each run"}`,
+    );
   const linksKept = ownerLinks.kept(stateBytes(closing));
   if (linksKept.givenUp > 0) {
     raised.set(

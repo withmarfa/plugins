@@ -482,7 +482,7 @@ describe("between scheduled runs", () => {
     await harness.clock.sleeping(10_000);
     harness.server.entryRefusals.set("a:2", {
       status: 400,
-      code: "invalid_properties",
+      code: "validation_error",
       message: "title is over its length cap",
     });
     held.entries = [one, { source_id: "a:2", properties: { title: "Two" } }];

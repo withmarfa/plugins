@@ -117,17 +117,14 @@ export function withThumbnail<
 
 export function carrying<
   C extends {
-    forScope: (
-      name: string,
-      options?: never,
-    ) => {
+    forScope: (name: string) => {
       upsert(type: string, entries: readonly Entry[]): Promise<void>;
       archive(type: string, keys: readonly string[]): Promise<void>;
     };
   },
 >(context: C, of: string, rows: ThumbnailRows): C {
-  const forScope = ((name: string, options?: never) => {
-    const scope = context.forScope(name, options);
+  const forScope = ((name: string) => {
+    const scope = context.forScope(name);
     return {
       ...scope,
       upsert: async (type: string, entries: readonly Entry[]) => {

@@ -149,6 +149,7 @@ async function recentEntries<E extends SettingsDeclaration>(
       Promise.resolve(
         new Map<string, Item[]>(targets.ids.map((id) => [id, []])),
       ),
+    waiting: () => [],
     drops: () => false,
     known: () => Promise.resolve(new Set<string>()),
     held: () => Promise.resolve([]),
@@ -169,7 +170,6 @@ async function recentEntries<E extends SettingsDeclaration>(
       get: () => undefined,
       checkpoint: () => Promise.resolve({ committed: true }),
     },
-    refusals: { pending: () => [] },
   });
   const context: RunContext<E> = {
     ...base,

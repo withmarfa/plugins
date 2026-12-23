@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mappedRuns } from "./mapped-runs.js";
+import { refusedRows } from "./refused-rows.js";
 import type { ScriptedServer } from "./scripted-server.js";
 
 export const rowsPerRequest = 200;
@@ -51,7 +52,8 @@ export async function quietCost(
 // Every connector runs this: a run that finds nothing new at the vendor sends
 // Marfa no more than one request more for each 200 rows Marfa holds, and runs
 // with each kind mapped onto another type fail only as
-// `known-mapped-failures.ts` lists.
+// `known-mapped-failures.ts` lists. A row that Marfa refuses for its values
+// stops nothing else, but for the kinds `known-refused-rows.ts` lists.
 export function quietRun(connector: QuietRun): void {
   describe("a run with nothing new at the vendor", () => {
     it("sends Marfa few requests, whatever it holds", async () => {
@@ -67,6 +69,7 @@ export function quietRun(connector: QuietRun): void {
     }, 120_000);
   });
   mappedRuns(connector);
+  refusedRows(connector);
 }
 
 function tally(asked: readonly string[]): string {

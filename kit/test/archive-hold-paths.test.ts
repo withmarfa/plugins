@@ -79,8 +79,7 @@ async function until(holds: () => boolean): Promise<void> {
   }
 }
 
-it("counts an archive that settles an inbound retry in the batch", async () => {
-  const retry = { mode: "replay" as const, context: "a".repeat(64) };
+it("keeps a refused change with its row while the archive of it is held", async () => {
   let read = async (context: Context): Promise<void> => {
     await context.upsert(
       testType.id,
@@ -89,22 +88,22 @@ it("counts an archive that settles an inbound retry in the batch", async () => {
   };
   const f = fixture((context) => read(context));
   expect(await f.start(["--once"]), harness.lines.join("\n")).toBe(0);
-  // e0's update is refused, so it waits as a retry of scope A.
+  // e0's update is refused, so it waits.
   harness.server.refuseNext(
     `PATCH /items/${harness.server.row("e0").id}`,
     400,
     "invalid_properties",
   );
   read = async (context) => {
-    const scope = context.forScope("A", { retry });
+    const scope = context.forScope("A");
     await scope.upsert(testType.id, [entry("e0", "Changed")]);
     await scope.state.checkpoint("page", 1);
   };
   expect(await f.start(["--once"])).toBe(0);
-  expect(harness.kept()["inbound"]).toHaveLength(1);
+  expect(harness.kept()["waitingRows"]).toHaveLength(1);
   // The vendor reports 21 of the 40 gone, e0 among them.
   read = async (context) => {
-    const scope = context.forScope("A", { retry });
+    const scope = context.forScope("A");
     await scope.archive(testType.id, names(0, 21));
     await scope.state.checkpoint("page", 2);
   };
@@ -112,15 +111,16 @@ it("counts an archive that settles an inbound retry in the batch", async () => {
   expect(active(names(0, 40))).toBe(40);
   const held = harness.problems()["archives-held"];
   expect(held).toContain("21 of the 40 active Entry rows");
-  expect(harness.kept()["inbound"]).toHaveLength(1);
-  // Confirmed, all 21 are archived; the retry settles once the vendor names
-  // its row again, now archived.
+  expect(harness.kept()["waitingRows"]).toHaveLength(1);
+  read = () => Promise.resolve();
+  expect(await f.start(["--once"])).toBe(0);
+  expect(active(names(0, 21))).toBe(21);
+  expect(harness.kept()["waitingRows"]).toHaveLength(1);
   const value = /test_confirm_archives=(\S+) for one run/.exec(held ?? "")?.[1];
   expect(await f.start(["--once"], { [confirm]: value })).toBe(0);
   expect(active(names(0, 21))).toBe(0);
   expect(active(names(21, 40))).toBe(19);
-  expect(await f.start(["--once"], { [confirm]: value })).toBe(0);
-  expect(harness.kept()["inbound"]).toBeUndefined();
+  expect(harness.kept()["waitingRows"]).toBeUndefined();
   expect(harness.problems()["archives-held"]).toBeUndefined();
 });
 

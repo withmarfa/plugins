@@ -512,7 +512,7 @@ export class SharedRows {
   async retry(
     scope: { upsert(type: string, entries: readonly Entry[]): Promise<void> },
     type: string,
-    named: { links: string[] } | { source_ids: string[] },
+    named: { links: string[] },
   ): Promise<boolean> {
     if (!this.readerSaysAll(type)) return false;
     const found = await this.context.inspect(type, named);

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { createClient, type MarfaClient } from "@withmarfa/client";
-import type { Entry, PendingInbound } from "@withmarfa/connector";
+import type { Entry } from "@withmarfa/connector";
 import type { RetryConfig } from "./inbound-retry-connector.js";
 import {
   ConnectorUnderProof,
@@ -19,50 +19,17 @@ function required<T>(value: T | undefined): T {
   assert.ok(value !== undefined);
   return value;
 }
+interface WaitingRow {
+  sourceId: string;
+  code: string;
+  entry?: Entry;
+}
 class Source {
-  config: RetryConfig = {
-    mode: "replay",
-    context: "a".repeat(64),
-    maxLength: 10,
-    page: 1,
-    entries: [],
-    retrySaved: false,
-  };
-  events: {
-    result: { committed: boolean };
-    pending: { record: PendingInbound; due: boolean }[];
-  }[] = [];
-  refetches: string[] = [];
-  notModified = 0;
-  answer: Entry | undefined;
+  config: RetryConfig = { page: 1, entries: [] };
   url = "";
-  error: unknown;
-  readonly server = createServer((req, res) => {
-    void (async () => {
-      res.setHeader("Content-Type", "application/json");
-      if (req.method === "POST") {
-        let text = "";
-        for await (const chunk of req) text += String(chunk);
-        this.events.push(JSON.parse(text) as Source["events"][number]);
-        res.end("{}");
-      } else if (req.url === "/entries") {
-        if (this.config.notModified === true) {
-          assert.equal(req.headers["if-none-match"], '"owned"');
-          this.notModified++;
-          res.statusCode = 304;
-          res.end();
-        } else res.end(JSON.stringify(this.config.entries));
-      } else if (req.url?.startsWith("/refetch/") === true) {
-        this.refetches.push(decodeURIComponent(req.url.slice(9)));
-        if (this.answer === undefined) {
-          res.statusCode = 503;
-          res.end("{}");
-        } else res.end(JSON.stringify(this.answer));
-      } else res.end(JSON.stringify(this.config));
-    })().catch((error: unknown) => {
-      this.error = error;
-      res.destroy();
-    });
+  readonly server = createServer((_req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify(this.config));
   });
   async start() {
     this.server.listen(0, "127.0.0.1");
@@ -104,7 +71,8 @@ class Fixture {
     this.bad = {
       source_id: "bad",
       properties: {
-        title: "A complete title longer than ten",
+        title: "Bad",
+        size: 99,
         note: "Exact note",
         vendor_id: `${this.source}:bad`,
       },
@@ -124,7 +92,6 @@ class Fixture {
     const key = await connectorKey(this.url, this.source, entry, {
       env: {
         PROOF_SOURCE: this.source,
-        PROOF_MAX_LENGTH: String(this.control.config.maxLength),
       },
     });
     this.keyId = key.id;
@@ -140,10 +107,6 @@ class Fixture {
   }
   async run() {
     const result = await this.child.once();
-    if (this.control.error !== undefined)
-      throw new Error("owned retry control failed", {
-        cause: this.control.error,
-      });
     if (
       this.proxy.error !== undefined &&
       !(
@@ -164,7 +127,7 @@ class Fixture {
       ).data,
     ).state as {
       state?: { page?: number };
-      inbound?: PendingInbound[];
+      waitingRows?: WaitingRow[];
     };
     const rows = [...(await rowsOf(this.own, this.type, this.source)).values()];
     const pages = Array.from(
@@ -182,8 +145,8 @@ class Fixture {
     const agreements = answers.flatMap((answer) => required(answer.data).data);
     return { state, rows, agreements };
   }
-  async repairSchema() {
-    this.control.config.maxLength = 100;
+  // As the owner changes the type, whatever the connector declares.
+  async limitSizes(maximum: number) {
     const result = await this.admin.PUT("/types/{id}", {
       params: { path: { id: this.type } },
       body: {
@@ -191,13 +154,20 @@ class Fixture {
         label: "Retry item",
         link_field: "vendor_id",
         fields: {
-          title: { type: "string", required: true, max_length: 100 },
+          title: { type: "string", required: true },
+          size: { type: "number", maximum },
           vendor_id: { type: "string" },
           note: { type: "string" },
         },
       },
     });
     assert.ok(result.data, JSON.stringify(result.error));
+  }
+  async problems(): Promise<Record<string, string>> {
+    const { data } = await this.own.GET("/connectors/{id}/state", {
+      params: { path: { id: this.id } },
+    });
+    return required(data).problems;
   }
   async stop() {
     await this.proxy.stop();
@@ -208,106 +178,111 @@ export async function proveInboundRetry(
   url: string,
   admin: MarfaClient,
 ): Promise<void> {
-  for (const mode of ["replay", "refetch"] as const)
-    await check(
-      `kit inbound retries: ${mode} intent survives page advancement and a separate-process recovery`,
-      async () => {
-        const fixture = new Fixture(url, admin);
-        try {
-          await fixture.start();
-          fixture.control.config.mode = mode;
-          fixture.control.config.conditions = 200;
-          const first = await fixture.run();
-          assert.equal(first.code, 0, first.output);
-          const initial = await fixture.snapshot();
-          assert.equal(initial.state.state?.page, 1);
-          assert.equal(initial.rows.length, 1);
-          assert.equal(initial.rows[0]?.source_id, "good");
-          assert.equal(initial.agreements.length, 1);
-          assert.equal(initial.state.inbound?.length, 1);
-          const record = required(initial.state.inbound[0]);
-          assert.equal(record.identity.sourceId, "bad");
-          assert.equal(record.code, "invalid_properties");
-          if (record.mode === "replay")
-            assert.deepEqual(record.intent.entry, fixture.bad);
-          fixture.control.config.entries = [];
-          fixture.control.config.notModified = true;
-          fixture.control.config.page = 2;
-          fixture.control.config.retrySaved = true;
-          const beforeDue = await fixture.run();
-          assert.equal(beforeDue.code, 0, beforeDue.output);
-          assert.ok(beforeDue.output.includes("durable retry intent waits"));
-          const unchanged = await fixture.snapshot();
-          assert.deepEqual(unchanged.state.inbound, initial.state.inbound);
-          assert.equal(fixture.control.refetches.length, 0);
-          assert.equal(fixture.control.notModified, 1);
-          if (mode === "replay") await fixture.repairSchema();
-          else
-            fixture.control.answer = {
-              ...fixture.bad,
-              properties: { ...fixture.bad.properties, title: "Fixed" },
-            };
-          fixture.control.config.context = "b".repeat(64);
-          fixture.control.config.page = 3;
-          const recovered = await fixture.run();
-          assert.equal(recovered.code, 0, recovered.output);
-          const settled = await fixture.snapshot();
-          assert.equal(settled.state.state?.page, 3);
-          assert.equal(settled.state.inbound, undefined);
-          assert.equal(settled.rows.length, 2);
-          assert.equal(settled.agreements.length, 2);
-          const row = required(
-            settled.rows.find((row) => row.source_id === "bad"),
-          );
-          assert.deepEqual(
-            row.properties,
-            mode === "replay"
-              ? fixture.bad.properties
-              : fixture.control.answer?.properties,
-          );
-          assert.equal(row.occurred_at, fixture.bad.occurred_at);
-          const edges = required(
-            (
-              await fixture.own.GET("/items/{id}/edges", {
-                params: { path: { id: row.id } },
-              })
-            ).data,
-          );
-          assert.ok(
-            JSON.stringify(edges).includes(
-              required(settled.rows.find((row) => row.source_id === "good")).id,
-            ),
-          );
-          if (mode === "refetch")
-            assert.deepEqual(fixture.control.refetches, ["bad"]);
-          console.log(JSON.stringify({ mode, initial, unchanged, settled }));
-          return "exact missing-create intent, no invented agreement, next pages and restart; row/edge/agreement land before marker clears";
-        } finally {
-          await fixture.stop();
-        }
-      },
-    );
   await check(
-    "kit inbound retries: incapable, omitted, systemic and unreachable input preserve conservative progress, and an all-refused batch is journaled",
+    "kit inbound retries: a new row and a change that a type the owner tightened refuses wait while the progress moves, and land once it takes them",
+    async () => {
+      const fixture = new Fixture(url, admin);
+      const { config } = fixture.control;
+      try {
+        await fixture.start();
+        config.entries = [fixture.good];
+        const before = await fixture.run();
+        assert.equal(before.code, 0, before.output);
+        await fixture.limitSizes(10);
+        const changed: Entry = {
+          ...fixture.good,
+          properties: {
+            ...fixture.good.properties,
+            title: "A change past the limit",
+            size: 50,
+          },
+        };
+        const other: Entry = {
+          source_id: "other",
+          properties: { title: "Other", vendor_id: `${fixture.source}:other` },
+        };
+        config.entries = [changed, fixture.bad, other];
+        config.page = 2;
+        const refused = await fixture.run();
+        assert.equal(refused.code, 0, refused.output);
+        const waits = await fixture.snapshot();
+        assert.equal(waits.state.state?.page, 2);
+        assert.deepEqual(
+          waits.state.waitingRows?.map(({ sourceId, code, entry }) => ({
+            sourceId,
+            code,
+            entry,
+          })),
+          [changed, fixture.bad].map((entry) => ({
+            sourceId: entry.source_id,
+            code: "invalid_properties",
+            entry,
+          })),
+        );
+        assert.deepEqual(waits.rows.map((row) => row.source_id).sort(), [
+          "good",
+          "other",
+        ]);
+        assert.deepEqual(Object.keys(await fixture.problems()).sort(), [
+          "refused:bad",
+          "refused:good",
+        ]);
+
+        // The vendor names neither again.
+        config.entries = [];
+        config.page = 3;
+        const again = await fixture.run();
+        assert.equal(again.code, 0, again.output);
+        const still = await fixture.snapshot();
+        assert.equal(still.state.state?.page, 3);
+        assert.deepEqual(still.state.waitingRows, waits.state.waitingRows);
+
+        await fixture.limitSizes(100);
+        const taken = await fixture.run();
+        assert.equal(taken.code, 0, taken.output);
+        const settled = await fixture.snapshot();
+        assert.equal(settled.state.waitingRows, undefined);
+        assert.deepEqual(await fixture.problems(), {});
+        assert.equal(settled.agreements.length, 3);
+        const row = (id: string) =>
+          required(settled.rows.find((one) => one.source_id === id));
+        assert.equal(
+          row("good").properties["title"],
+          "A change past the limit",
+        );
+        assert.deepEqual(row("bad").properties, fixture.bad.properties);
+        assert.equal(row("bad").occurred_at, fixture.bad.occurred_at);
+        const edges = required(
+          (
+            await fixture.own.GET("/items/{id}/edges", {
+              params: { path: { id: row("bad").id } },
+            })
+          ).data,
+        );
+        assert.ok(JSON.stringify(edges).includes(row("good").id));
+        return "both waited through two pages under a condition each, then landed whole, with the connection, in a run whose vendor named neither";
+      } finally {
+        await fixture.stop();
+      }
+    },
+  );
+  await check(
+    "kit inbound retries: an incomplete entry holds the progress, a whole page of refusals does not, and a later entry takes the place of the one that waits",
     async () => {
       for (const kind of [
-        "incapable",
         "undeclared",
         "unlinked",
-        "systemic",
         "all-refused",
-        "unreadable",
-        "capability-lost",
-        "mode-changed",
         "root-state",
-        "changed-current",
+        "later-entry",
       ]) {
         const fixture = new Fixture(url, admin);
+        const { config } = fixture.control;
         try {
           await fixture.start();
-          if (kind === "incapable") delete fixture.control.config.mode;
+          await fixture.limitSizes(10);
           if (kind === "undeclared")
-            fixture.control.config.entries = [
+            config.entries = [
               fixture.good,
               {
                 ...fixture.good,
@@ -316,14 +291,12 @@ export async function proveInboundRetry(
               },
             ];
           if (kind === "unlinked")
-            fixture.control.config.entries = [
+            config.entries = [
               fixture.good,
               { source_id: "bad", properties: { title: "Bad" } },
             ];
-          // Without a retry capability, two rows refused with one code fail the run as systemic; with one, the journal takes them.
-          if (kind === "systemic") delete fixture.control.config.mode;
-          if (kind === "systemic" || kind === "all-refused")
-            fixture.control.config.entries = [
+          if (kind === "all-refused")
+            config.entries = [
               fixture.bad,
               {
                 ...fixture.bad,
@@ -334,95 +307,49 @@ export async function proveInboundRetry(
                 },
               },
             ];
-          if (kind === "unreadable") fixture.control.config.mode = "refetch";
+          if (kind === "root-state") config.rootState = true;
           const first = await fixture.run();
-          if (
-            [
-              "capability-lost",
-              "mode-changed",
-              "root-state",
-              "changed-current",
-            ].includes(kind)
-          ) {
-            assert.equal(first.code, 0, first.output);
-            const saved = await fixture.snapshot();
-            fixture.control.config.entries = [];
-            fixture.control.config.page = 2;
-            if (kind === "capability-lost") delete fixture.control.config.mode;
-            if (kind === "mode-changed")
-              fixture.control.config.mode = "refetch";
-            if (kind === "root-state") fixture.control.config.rootState = true;
-            if (kind === "changed-current") {
-              fixture.control.config.context = "b".repeat(64);
-              fixture.control.config.retrySaved = true;
-              fixture.control.config.entries = [
-                {
-                  ...fixture.bad,
-                  properties: {
-                    ...fixture.bad.properties,
-                    title: "Current",
-                    note: "Newest",
-                  },
-                },
-              ];
-            }
-            const blocked = await fixture.run();
-            assert.equal(
-              blocked.code,
-              ["root-state", "changed-current"].includes(kind) ? 0 : 1,
-              blocked.output,
-            );
-            const after = await fixture.snapshot();
-            if (kind === "changed-current") {
-              assert.equal(after.state.state?.page, 2);
-              assert.equal(after.state.inbound, undefined);
-              assert.equal(
-                after.rows.find((row) => row.source_id === "bad")?.properties[
-                  "title"
-                ],
-                "Current",
-              );
-              assert.equal(fixture.control.refetches.length, 0);
-            } else {
-              assert.equal(after.state.state?.page, 1);
-              assert.deepEqual(after.state.inbound, saved.state.inbound);
-            }
-          } else if (kind === "unreadable") {
-            assert.equal(first.code, 0, first.output);
-            const saved = await fixture.snapshot();
-            fixture.control.config.entries = [];
-            fixture.control.config.context = "b".repeat(64);
-            fixture.control.config.page = 2;
-            fixture.control.config.retrySaved = true;
-            const retry = await fixture.run();
-            assert.equal(retry.code, 0, retry.output);
-            const after = await fixture.snapshot();
-            assert.deepEqual(after.state.inbound, saved.state.inbound);
-            assert.deepEqual(fixture.control.refetches, ["bad"]);
-          } else if (kind === "all-refused") {
-            assert.equal(first.code, 0, first.output);
-            const saved = await fixture.snapshot();
-            assert.equal(saved.state.state?.page, 1);
-            assert.deepEqual(
-              saved.state.inbound?.map((record) => record.identity.sourceId),
-              ["bad", "bad-two"],
-            );
-          } else {
+          const saved = await fixture.snapshot();
+          if (kind === "undeclared" || kind === "unlinked") {
             assert.equal(first.code, 1, first.output);
-            if (kind === "systemic")
-              assert.match(
-                first.output,
-                /every one of the 2 rows written was refused/,
-              );
-            const saved = await fixture.snapshot();
-            assert.notEqual(saved.state.state?.page, 1);
-            assert.equal(saved.state.inbound, undefined);
+            assert.equal(saved.state.state?.page, undefined);
+            assert.equal(saved.state.waitingRows, undefined);
+            continue;
           }
+          assert.equal(first.code, 0, first.output);
+          assert.equal(saved.state.state?.page, 1);
+          assert.deepEqual(
+            saved.state.waitingRows?.map((row) => row.sourceId),
+            kind === "all-refused" ? ["bad", "bad-two"] : ["bad"],
+          );
+          if (kind !== "later-entry") continue;
+          config.page = 2;
+          config.entries = [
+            {
+              ...fixture.bad,
+              properties: {
+                ...fixture.bad.properties,
+                title: "Current",
+                size: 5,
+              },
+            },
+          ];
+          const later = await fixture.run();
+          assert.equal(later.code, 0, later.output);
+          const after = await fixture.snapshot();
+          assert.equal(after.state.state?.page, 2);
+          assert.equal(after.state.waitingRows, undefined);
+          assert.equal(
+            after.rows.find((row) => row.source_id === "bad")?.properties[
+              "title"
+            ],
+            "Current",
+          );
         } finally {
           await fixture.stop();
         }
       }
-      return "no incapable advancement, no fabricated skipped intent, all-same-code failure without a capability, all-refused batch journaled with its position, unreadable refetch retains exact marker";
+      return "an undeclared field and a missing link hold the page and keep nothing; two refusals of two, and one outside a scope, wait with the page saved; the later entry lands alone";
     },
   );
   await check(
@@ -432,6 +359,7 @@ export async function proveInboundRetry(
         const fixture = new Fixture(url, admin);
         try {
           await fixture.start();
+          await fixture.limitSizes(10);
           let saves = 0;
           fixture.proxy.before = (request) => {
             if (request.method === "PUT" && request.path.endsWith("/state")) {
@@ -451,16 +379,16 @@ export async function proveInboundRetry(
           if (cut === "lost") {
             assert.equal(saves, 1);
             assert.equal(snapshot.state.state?.page, 1);
-            assert.equal(snapshot.state.inbound?.length, 1);
+            assert.equal(snapshot.state.waitingRows?.length, 1);
           } else {
             assert.equal(snapshot.state.state?.page, undefined);
-            assert.equal(snapshot.state.inbound, undefined);
+            assert.equal(snapshot.state.waitingRows, undefined);
           }
           fixture.proxy.before = () => undefined;
           fixture.proxy.after = () => false;
           const recovery = await fixture.run();
           assert.equal(recovery.code, 0, recovery.output);
-          assert.equal((await fixture.snapshot()).state.inbound?.length, 1);
+          assert.equal((await fixture.snapshot()).state.waitingRows?.length, 1);
         } finally {
           await fixture.stop();
         }
@@ -474,6 +402,7 @@ export async function proveInboundRetry(
       const fixture = new Fixture(url, admin);
       try {
         await fixture.start();
+        await fixture.limitSizes(10);
         const valid = Array.from({ length: 501 }, (_, index): Entry => ({
           source_id: `good-${String(index)}`,
           properties: {
@@ -513,7 +442,7 @@ export async function proveInboundRetry(
             assert.equal(actual.waiting, entry.waiting);
           }
           assert.equal(saved.state.state?.page, undefined);
-          assert.equal(saved.state.inbound, undefined);
+          assert.equal(saved.state.waitingRows, undefined);
           return 503;
         };
         const failed = await fixture.run();
@@ -521,14 +450,14 @@ export async function proveInboundRetry(
         assert.ok(batches >= 2);
         const partial = await fixture.snapshot();
         assert.equal(partial.agreements.length, 500);
-        assert.equal(partial.state.inbound, undefined);
+        assert.equal(partial.state.waitingRows, undefined);
         assert.equal(partial.state.state?.page, undefined);
         fixture.proxy.before = () => undefined;
         const recovery = await fixture.run();
         assert.equal(recovery.code, 0, recovery.output);
         const recovered = await fixture.snapshot();
         assert.equal(recovered.agreements.length, 501);
-        assert.equal(recovered.state.inbound?.length, 1);
+        assert.equal(recovered.state.waitingRows?.length, 1);
         assert.equal(recovered.state.state?.page, 1);
         return "every first500 exact ID/record/waiting durable, secondbatch1 refused, marker/position stay old; restart ACKs complete pair";
       } finally {
@@ -537,122 +466,74 @@ export async function proveInboundRetry(
     },
   );
   await check(
-    "kit inbound retries: mode-specific singleton413 bounds preserve a large point-refetch operation",
+    "kit inbound retries: a row too large for a request is named, and lands once the vendor sends it again",
     async () => {
-      const outcomes: unknown[] = [];
-      for (const mode of ["refetch", "replay"] as const) {
-        const fixture = new Fixture(url, admin);
-        try {
-          await fixture.start();
-          const large: Entry = {
-            ...fixture.bad,
-            properties: {
-              ...fixture.bad.properties,
-              title: "Bad",
-              note: "é".repeat(40000),
-            },
-          };
-          const operationBytes = Buffer.byteLength(
-            JSON.stringify({
-              operation: "upsert",
-              type: fixture.type,
-              entry: large,
-            }),
+      const fixture = new Fixture(url, admin);
+      const { config } = fixture.control;
+      try {
+        await fixture.start();
+        const large: Entry = {
+          ...fixture.bad,
+          properties: {
+            ...fixture.bad.properties,
+            note: "é".repeat(40000),
+          },
+        };
+        config.entries = [fixture.good, large];
+        let gatewayLimit = 32000;
+        const rejected: number[] = [];
+        fixture.proxy.before = (request) => {
+          if (request.method !== "POST" || request.path !== "/items/bulk")
+            return undefined;
+          const bytes = Buffer.byteLength(
+            JSON.stringify(request.input),
             "utf8",
           );
-          assert.ok(operationBytes > 65536);
-          fixture.control.config.mode = mode;
-          fixture.control.config.entries = [fixture.good, large];
-          fixture.control.answer = large;
-          let gatewayLimit = 32000;
-          const rejected: number[] = [];
-          fixture.proxy.before = (request) => {
-            if (request.method !== "POST" || request.path !== "/items/bulk")
-              return undefined;
-            const bytes = Buffer.byteLength(
-              JSON.stringify(request.input),
-              "utf8",
-            );
-            if (bytes <= gatewayLimit) return undefined;
-            const items = request.input["items"] as unknown[];
-            rejected.push(items.length);
-            return {
-              status: 413,
-              value: {
-                error: {
-                  code: "request_too_large",
-                  message: "owned gateway request-body limit",
-                },
+          if (bytes <= gatewayLimit) return undefined;
+          rejected.push((request.input["items"] as unknown[]).length);
+          return {
+            status: 413,
+            value: {
+              error: {
+                code: "request_too_large",
+                message: "owned gateway request-body limit",
               },
-            };
+            },
           };
-          const first = await fixture.run();
-          const initial = await fixture.snapshot();
-          assert.deepEqual(rejected, [2, 1]);
-          assert.equal(initial.rows.length, 1);
-          assert.equal(initial.rows[0]?.source_id, "good");
-          if (mode === "replay") {
-            assert.equal(first.code, 1, first.output);
-            assert.equal(initial.state.state?.page, undefined);
-            assert.equal(initial.state.inbound, undefined);
-            outcomes.push({ mode, operationBytes, rejected, initial });
-            continue;
-          }
-          assert.equal(first.code, 0, first.output);
-          assert.equal(initial.state.state?.page, 1);
-          const record = required(initial.state.inbound?.[0]);
-          assert.equal(record.mode, "refetch");
-          assert.equal(record.code, "request_too_large");
-          assert.equal(Object.hasOwn(record, "intent"), false);
-          assert.ok(
-            Buffer.byteLength(JSON.stringify(initial.state.inbound), "utf8") <=
-              65536,
-          );
-          // This owned gateway alone imposes the refusal. Repair it before the
-          // separate process point-fetches the unchanged complete operation.
-          gatewayLimit = 1000000;
-          fixture.control.config.context = "b".repeat(64);
-          fixture.control.config.page = 2;
-          fixture.control.config.entries = [];
-          fixture.control.config.retrySaved = true;
-          const recovery = await fixture.run();
-          assert.equal(recovery.code, 0, recovery.output);
-          const settled = await fixture.snapshot();
-          assert.equal(settled.state.state?.page, 2);
-          assert.equal(settled.state.inbound, undefined);
-          const row = required(
-            settled.rows.find((row) => row.source_id === "bad"),
-          );
-          assert.deepEqual(row.properties, large.properties);
-          assert.equal(row.occurred_at, large.occurred_at);
-          assert.equal(settled.agreements.length, 2);
-          const edges = required(
-            (
-              await fixture.own.GET("/items/{id}/edges", {
-                params: { path: { id: row.id } },
-              })
-            ).data,
-          );
-          assert.ok(
-            JSON.stringify(edges).includes(
-              required(settled.rows.find((row) => row.source_id === "good")).id,
-            ),
-          );
-          assert.deepEqual(fixture.control.refetches, ["bad"]);
-          outcomes.push({
-            mode,
-            operationBytes,
-            rejected,
-            initial,
-            settled,
-            refetches: fixture.control.refetches,
-          });
-        } finally {
-          await fixture.stop();
-        }
+        };
+        const first = await fixture.run();
+        assert.equal(first.code, 0, first.output);
+        const initial = await fixture.snapshot();
+        assert.deepEqual(rejected, [2, 1]);
+        assert.deepEqual(
+          initial.rows.map((row) => row.source_id),
+          ["good"],
+        );
+        assert.equal(initial.state.state?.page, 1);
+        const waits = required(initial.state.waitingRows?.[0]);
+        assert.equal(waits.code, "request_too_large");
+        assert.equal(Object.hasOwn(waits, "entry"), false);
+
+        gatewayLimit = 1000000;
+        config.page = 2;
+        config.entries = [];
+        const unsent = await fixture.run();
+        assert.equal(unsent.code, 0, unsent.output);
+        assert.equal((await fixture.snapshot()).state.waitingRows?.length, 1);
+        config.entries = [large];
+        const sent = await fixture.run();
+        assert.equal(sent.code, 0, sent.output);
+        const settled = await fixture.snapshot();
+        assert.equal(settled.state.waitingRows, undefined);
+        const row = required(
+          settled.rows.find((one) => one.source_id === "bad"),
+        );
+        assert.deepEqual(row.properties, large.properties);
+        assert.equal(settled.agreements.length, 2);
+        return "a page of two was split to the one row past the gateway's limit; the page advanced with the row's name alone, and the row landed whole when it was sent again";
+      } finally {
+        await fixture.stop();
       }
-      console.log(JSON.stringify({ modeSpecific413: outcomes }));
-      return "same complete payload above64KiB: owned byte-limit2→1 split; replay blocks, bounded refetch record advances; actual point-fetch after gateway repair lands unchanged row/edge/agreement and clears";
     },
   );
 }

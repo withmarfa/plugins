@@ -14,7 +14,6 @@ import { witnessTypeAnswers } from "./connector.js";
 import { proveAdoption } from "./adoption.js";
 import { proveAppleNotes } from "./apple-notes.js";
 import { proveAppleReminders } from "./apple-reminders.js";
-import { proveRetryArchive } from "./retry-archive.js";
 import { proveHolds } from "./holds.js";
 import { proveGoogleCalendar } from "./google-calendar.js";
 import { proveGoogleContacts } from "./google-contacts.js";
@@ -94,7 +93,6 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   "watch-checkpoint": (c) => proveWatchCheckpoint(c.marfa, c.url),
   outbound: (c) => proveOutbound(c.marfa, c.url),
   "inbound-retry": (c) => proveInboundRetry(c.url, c.marfa),
-  "retry-archive": (c) => proveRetryArchive(c.marfa, c.url),
   holds: (c) => proveHolds(c.marfa, c.url),
   plugins: (c) => provePlugins(c.url, c.socket, c.mintKey),
   "google-calendar": (c) => proveGoogleCalendar(c.marfa, c.url, c.armFault),

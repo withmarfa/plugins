@@ -411,7 +411,7 @@ it("keeps running with Reader off while a mapped highlight Marfa refused waits f
   const source = made.vendor.sources.shift();
   const [exported] = source?.highlights ?? [];
   if (!source || !exported) throw new Error("no source");
-  // Reader names the row first, so the retry carries Reader's ID.
+  // Reader names the row first, so the entry that waits carries Reader's ID.
   await made.once();
   made.vendor.sources.push(source);
   exported.color = "yellow";
@@ -422,7 +422,8 @@ it("keeps running with Reader off while a mapped highlight Marfa refused waits f
     400,
     "invalid_properties",
   );
-  await expect(made.once()).rejects.toThrow("durable retry intent waits");
+  await made.once();
+  expect(problems(made)).toHaveLength(1);
   made.marfa.stopRefusing();
   const off = { readwise_reader: false };
   await made.once(off);
