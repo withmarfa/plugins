@@ -3,6 +3,7 @@ import { defineConnector, type Change, type Item } from "../src/define.js";
 import { start } from "./installed.js";
 import { Refused, Unreachable } from "../src/rows.js";
 import { Harness, linkedType } from "./harness.js";
+import type { Row } from "./scripted-server.js";
 
 let harness: Harness;
 beforeEach(async () => {
@@ -23,6 +24,7 @@ function fixture(options: { policy?: boolean; limit?: number } = {}) {
   let limit = options.limit ?? 2;
   const seen: Seen[] = [];
   const changes: Change[] = [];
+  const purgedWith: Record<string, readonly string[]>[] = [];
   let reads = 0;
   let during: (() => void) | undefined;
   let refuse = false;
@@ -60,6 +62,15 @@ function fixture(options: { policy?: boolean; limit?: number } = {}) {
         purges: names(inventory.purges),
         trashes: names(inventory.trashes),
       });
+      purgedWith.push(
+        Object.fromEntries(
+          [...inventory.purges, ...inventory.trashes].flatMap((change) =>
+            change.purgedWith === undefined
+              ? []
+              : [[String(change.item.source_id), change.purgedWith]],
+          ),
+        ),
+      );
       for (const trash of inventory.trashes) {
         expect(trash.kind).toBe("trashed");
         expect(trash.item.state).toBe("trashed");
@@ -92,6 +103,7 @@ function fixture(options: { policy?: boolean; limit?: number } = {}) {
   return {
     seen,
     changes,
+    purgedWith,
     reads: () => reads,
     once: () => start(connector, harness.runtime(["--once"])),
     // The same connector with its write handler gone.
@@ -383,4 +395,31 @@ it("looks up no waiting row one at a time unless it is trashed", async () => {
     "updated",
     "updated",
   ]);
+});
+
+it("names the rows that went to the bin with one and were purged, until its own delete is sent", async () => {
+  const f = fixture({ limit: 0 });
+  await f.once();
+  const { server } = harness;
+  const [one, two, three] = ["one", "two", "three"].map((name) =>
+    server.row(name),
+  ) as [Row, Row, Row];
+  server.trash(one.id);
+  server.cascadeTrash(two.id, one.id);
+  server.edit(three.id, { vendor_id: "vendor-typed" });
+  server.cascadeTrash(three.id, one.id);
+  server.purgeById(two.id);
+  server.purgeById(three.id);
+  await f.once();
+  await f.once();
+  server.purgeById(one.id);
+  await f.once();
+  await f.once();
+  expect(harness.kept()).toHaveProperty("purgedWith");
+  f.limit(3);
+  await f.once();
+  const named = { one: ["vendor-two"] };
+  expect(f.purgedWith.slice(1)).toEqual([named, named, named, named, named]);
+  expect(f.changes.map(({ kind }) => kind)).toEqual(["purged"]);
+  expect(harness.kept()).not.toHaveProperty("purgedWith");
 });
