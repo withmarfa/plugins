@@ -867,10 +867,12 @@ function replayedStatus(
     item: { ...change.item, properties },
     changed,
   };
-  if (!remake) return replayed;
-  const asAgreed =
-    changedInMarfa(agreement, [field], live.properties).length === 0;
-  if (asAgreed) return { ...replayed, statusAsAgreed: true };
+  if (
+    remake &&
+    changed.has(field) &&
+    changedInMarfa(agreement, [field], live.properties).length === 0
+  )
+    return { ...replayed, statusAsAgreed: true };
   Reflect.deleteProperty(replayed, "statusAsAgreed");
   return replayed;
 }
