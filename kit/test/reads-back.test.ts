@@ -134,6 +134,18 @@ it("answers the fields the row's type has no place for in every later run, and w
   expect(await answered()).toEqual([less, less]);
 });
 
+it("answers what it answered for a field the entry keeps, on a type with no place for it", async () => {
+  mapped();
+  const both = { origin: "https://a.test", file_url: "https://a.test/1" };
+  await succeeds(sends(both));
+  await succeeds((context) =>
+    context.upsert(own.id, [
+      { ...entry({ origin: "https://a.test" }), keep: ["file_url"] },
+    ]),
+  );
+  expect(await answered()).toEqual([both, both]);
+});
+
 it("keeps what a derive sets, and answers it on a row a connection finds", async () => {
   mapped();
   await succeeds((context) =>
