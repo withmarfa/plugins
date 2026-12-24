@@ -775,7 +775,7 @@ export async function sync(
     }
     let restarted = false;
     let total: number | undefined;
-    // Someone goes on using Reader between the runs of one walk, which moves its count. What no page then listed is asked for by ID, and the next walk reads what changed since this one began.
+    // A walk of several runs goes on while someone uses Reader, which moves its count. A row that no page then listed is asked for by ID, and the next walk reads what changed since this one began.
     let moves = resumed;
     const here = new Set<string>();
     for (let at = 0; at < maxPages; at++) {

@@ -63,7 +63,7 @@ export function reportReturned(
     const one = unknown === 1;
     condition(
       "readwise:returned-unknown",
-      `${many(unknown)} deleted in Readwise or in Marfa can't be recognized if ${one ? "its source sends it" : "their sources send them"} again: the type ${one ? "it is" : "they are"} on keeps no link, place or time, and Readwise hasn't sent ${one ? "it" : "them"} since the connector began to note these. A copy comes in as a new highlight. From the next run, one that Readwise deleted is archived with your text, note and tags`,
+      `${many(unknown)} deleted in Readwise or in Marfa can't be recognized if ${one ? "its source sends it" : "their sources send them"} again: the type ${one ? "it is" : "they are"} on keeps no link, place or time, and Readwise hasn't sent ${one ? "it" : "them"} since the connector began to note these. A copy comes in as a new highlight. The next run archives any that Readwise deleted, with your text, note and tags. To keep one, set it back to active, and the connector makes it in Readwise again`,
     );
   }
   const held = saved.waiting?.length ?? 0;
