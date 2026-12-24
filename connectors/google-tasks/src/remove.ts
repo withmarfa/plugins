@@ -64,11 +64,14 @@ export async function deleteTask(
   if (task.deleted && change.delivered !== true && !wasSent)
     return settleDelete(change, context);
   const isBack = !task.deleted && isBackSince(held, versionOf(task));
-  if (kind === "purged" && !task.deleted)
-    if (isBack || wasDeleted(item, context.state))
-      throw new Declined(
-        `Google Tasks still holds ${named(item)}, which was deleted for good in Marfa: it was restored${isBack ? " or changed" : ""} there after Marfa deleted it. Delete it in Google Tasks if you don't want it.`,
-      );
+  if (
+    kind === "purged" &&
+    !task.deleted &&
+    (isBack || wasDeleted(item, context.state))
+  )
+    throw new Declined(
+      `Google Tasks still holds ${named(item)}, which was deleted for good in Marfa: it was restored${isBack ? " or changed" : ""} there after Marfa deleted it. Delete it in Google Tasks if you don't want it.`,
+    );
   const deleted =
     task.deleted ||
     isBack ||

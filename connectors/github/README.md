@@ -25,6 +25,7 @@ When you change an issue in Marfa and GitHub changes the same field before the n
 ## Issues and comments in the bin
 
 - **An issue you put in the bin** is closed on GitHub as not planned if it was open. When you restore it, the connector reopens it, whatever your mapping carries. An issue that was closed before stays closed, with its reason. So does one whose status you set to a closed one in Marfa, before the bin or in it, and one that somebody has closed again on GitHub since. When you restore an issue that was closed on GitHub, before the bin or in it, it takes that status in Marfa. If the connector doesn't know whether the issue was open, it leaves the issue closed and raises a condition.
+- **An issue that somebody reopened** on GitHub before the connector knew whether its own close arrived stays open, and its row comes out of the bin. A condition names an issue whose row was purged.
 - **A comment you put in the bin** is deleted on GitHub if the App wrote it, and posted again when you restore it. If your mapping leaves out its text and the text is too long to keep, the comment stays on GitHub, with a condition. A comment that somebody else wrote stays on GitHub.
 
 ## Add it
