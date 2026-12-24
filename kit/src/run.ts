@@ -9526,31 +9526,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         for (const id of rows.marked) order.add(id);
         for (const id of rows.awaitingCopy) awaitingCopy.add(id);
       }
-      // A vendor's delete can take what is in the thing deleted, so what a
-      // person moved out of it goes first. The rest keep the order they were
-      // changed in: an edit may need something deleted before it.
-      const isMoved = (id: string): boolean =>
-        inLane(id)?.item.state !== "trashed" &&
-        store.get(id)?.waiting?.[connectionsKey] !== undefined;
-      for (const id of [
-        ...[...order].filter(isMoved),
-        ...[...order].filter((id) => !isMoved(id)),
-      ]) {
-        if (done.has(id) || awaitingCopy.has(id)) continue;
-        const agreement = store.get(id);
-        const found = await find(id);
-        if (
-          agreement === undefined ||
-          found === undefined ||
-          (agreement.waiting === undefined && !refusedOutbound.has(id))
-        )
-          continue;
-        if ((await carry(found.item, agreement)) === "unplaced") heldBack(id);
-      }
-      await answeredBack();
       const unsent = { behind: 0, roomless: 0 };
-      for (const purge of purged.values()) {
-        if (recovered.has(purge.id)) continue;
+      const carryPurge = async (purge: Purge): Promise<void> => {
+        if (recovered.has(purge.id)) return;
         const change = purgeChange(purge);
         const { item } = change;
         const spec = specs.get(item.type);
@@ -9563,31 +9541,31 @@ export async function runOnce<E extends SettingsDeclaration>(
                 ? `the purge of ${item.id}, one of the owner's items, is retained while the owner's items of its kind do not sync`
                 : `the purge of ${item.id} is retained while the policy of its kind does not own it`,
           );
-          continue;
+          return;
         }
         if (setup.fenced?.() === true || setup.signal.aborted) {
           throw new Stopped();
         }
         if (waitsRefused(purge)) {
           purgeRefusedOf(item.id, purge.refused?.reason);
-          continue;
+          return;
         }
         if (!specs.has(item.type)) {
           raised.set(
             `purge-undeclared:${item.id}`,
             `the purge of ${item.id} is not carried, since the connector no longer declares ${item.type}`,
           );
-          continue;
+          return;
         }
         if (unsent.behind > 0 || journaledFill("purged")) {
           unsent.behind += 1;
-          continue;
+          return;
         }
         // The refusal answered the row's edit or trash, whose record holds the
         // purge until it is sent.
         if (refusedOutbound.delete(item.id)) await finishOutbound(item.id);
         if (!(await purgedWithStands(item.id)) || (await dropShared([item])))
-          continue;
+          return;
         let answered: Entry | undefined;
         try {
           answered = await invoke(change, "change", () => callChange(change));
@@ -9599,18 +9577,53 @@ export async function runOnce<E extends SettingsDeclaration>(
           else if (error instanceof Unreachable) unreached(change, error);
           else if (error instanceof Refused) await refusedPurge(item, error);
           else throw error;
-          continue;
+          return;
         }
         const intent = outbound.get(item.id);
         if (intent !== undefined) {
           await completeIntent(intent);
-          continue;
+          return;
         }
         pushed += 1;
         await settlePurge(lane(item.type).spec, item, answered);
         purged.delete(item.id);
         await saveOutbound();
+      };
+      // A vendor's delete can take what is in the thing deleted, so what a
+      // person moved out of it goes first. The rest go in the order they were
+      // changed in, a trash or purge where its row went to the bin: an edit may
+      // need something deleted before it.
+      const isMoved = (id: string): boolean =>
+        !purged.has(id) &&
+        inLane(id)?.item.state !== "trashed" &&
+        store.get(id)?.waiting?.[connectionsKey] !== undefined;
+      const placeOf = (id: string): number =>
+        read?.rows.get(id)?.changed ??
+        (purged.has(id) ? 0 : Number.MAX_SAFE_INTEGER);
+      const due = [...new Set([...purged.keys(), ...order])];
+      for (const id of [
+        ...due.filter(isMoved),
+        ...due
+          .filter((id) => !isMoved(id))
+          .sort((one, other) => placeOf(one) - placeOf(other)),
+      ]) {
+        const purge = purged.get(id);
+        if (purge !== undefined) {
+          await carryPurge(purge);
+          continue;
+        }
+        if (done.has(id) || awaitingCopy.has(id)) continue;
+        const agreement = store.get(id);
+        const found = await find(id);
+        if (
+          agreement === undefined ||
+          found === undefined ||
+          (agreement.waiting === undefined && !refusedOutbound.has(id))
+        )
+          continue;
+        if ((await carry(found.item, agreement)) === "unplaced") heldBack(id);
       }
+      await answeredBack();
       if (unsent.behind + unsent.roomless > 0)
         raised.set("purges-unsent", unsentOf(["purge", "purges"], unsent));
       for (const { type } of unreadPurges)

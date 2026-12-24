@@ -742,6 +742,90 @@ describe("a purge of an item the connector made and no run has read since", () =
   });
 });
 
+describe("a purge among a run's other changes", () => {
+  const names = ["e0", "e1", "e2", "e3"];
+
+  it.each(["before", "after"])(
+    "goes where its item went to the bin, as a trash does, purged %s the next change",
+    async (when) => {
+      const held = holding(...names);
+      await run(held);
+      const { server } = harness;
+      const [e0, id] = [idOf("e0"), idOf("e1")];
+      server.trash(e0);
+      server.trash(id);
+      if (when === "before") server.purgeById(id);
+      server.edit(idOf("e2"), { title: "e1" });
+      if (when === "after") server.purgeById(id);
+      server.edit(e0, { title: "In the bin" });
+      server.edit(idOf("e3"), { title: "Edited" });
+      expect(await run(held)).toEqual([
+        "trashed v-e0",
+        "purged v-e1",
+        "updated v-e2",
+        "updated v-e3",
+      ]);
+      expect(harness.kept()["purges"]).toBeUndefined();
+      // What was edited in the bin isn't settled by the trash.
+      expect(await run(held)).toEqual(["updated v-e0"]);
+    },
+  );
+
+  it("goes first where an earlier run kept it, or where its item was in the bin before", async () => {
+    const held = holding(...names);
+    held.journaled = false;
+    await run(held);
+    const { server } = harness;
+    const [e0, e1, e2, e3] = names.map(idOf) as [
+      string,
+      string,
+      string,
+      string,
+    ];
+    binAndPurge(e0);
+    server.trash(e1);
+    server.edit(e2, { title: "e0" });
+    held.unreachable = new Set([e0, e1, e2]);
+    expect(await run(held)).toEqual([
+      "purged v-e0",
+      "trashed v-e1",
+      "updated v-e2",
+    ]);
+    held.unreachable = undefined;
+    server.edit(e3, { title: "e1" });
+    server.purgeById(e1);
+    expect(await run(held)).toEqual([
+      "purged v-e0",
+      "purged v-e1",
+      "updated v-e3",
+      "updated v-e2",
+    ]);
+    expect(await run(held)).toEqual([]);
+  });
+
+  it("is sent once where the run then stops, and what comes after it by the next run", async () => {
+    const held = holding(...names);
+    await run(held);
+    const { server } = harness;
+    const [e1, e2, e3] = [idOf("e1"), idOf("e2"), idOf("e3")];
+    binAndPurge(e1);
+    server.edit(e2, { title: "e1" });
+    binAndPurge(e3);
+    held.pushFail = { id: e2, error: new Error("stopped") };
+    const shown: string[][] = [];
+    held.preflight = ({ purges }) => {
+      shown.push(purges.map(({ item }) => item.id));
+    };
+    expect(await run(held, 1)).toEqual(["purged v-e1", "updated v-e2"]);
+    held.pushFail = undefined;
+    held.entries = [entry("e0"), entry("e2")];
+    expect((await run(held)).sort()).toEqual(["purged v-e3", "updated v-e2"]);
+    expect(shown).toEqual([[e1, e3], [e3]]);
+    expect(await run(held)).toEqual([]);
+    expect(harness.problems()).toEqual({});
+  });
+});
+
 describe("what the state keeps of it", () => {
   it("is nothing for a connector that carries nothing", async () => {
     const held = holding("e1");
