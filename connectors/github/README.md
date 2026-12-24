@@ -22,6 +22,8 @@ Brings the repositories a token can reach into Marfa: their issues, discussions,
 
 When you change an issue in Marfa and GitHub changes the same field before the next run, the later change wins. Where GitHub's is later, the issue takes GitHub's value and your change is kept as a conflicted copy: a row tagged `conflicted-copy` beside the issue, holding the issue as you left it, with a condition that names it. Copy what you need into the issue on GitHub, then put the copy in the bin. The connector never makes a conflicted copy on GitHub, even if you remove its tag. A comment or discussion takes the later change and keeps no copy.
 
+Before the connector sends a change, it looks the item up on GitHub. If somebody changed the same field there and no run has read that yet, such as while GitHub's hourly limit is low, your change waits, and a condition names the item. The next run that reads the item settles the two. A change to a comment on a discussion can wait up to a day, because an edit of such a comment doesn't show in the discussion's own time, so only a webhook delivery or the daily check brings it.
+
 ## Issues and comments in the bin
 
 - **An issue you put in the bin** is closed on GitHub as not planned if it was open. When you restore it, the connector reopens it, whatever your mapping carries. An issue that was closed before stays closed, with its reason. So does one whose status you set to a closed one in Marfa, before the bin or in it, and one that somebody has closed again on GitHub since. When you restore an issue that was closed on GitHub, before the bin or in it, it takes that status in Marfa. If the connector doesn't know whether the issue was open, it leaves the issue closed and raises a condition.
