@@ -2251,16 +2251,7 @@ export class ScriptedServer {
         refuse(404, "type_not_found");
         return;
       }
-      const plugged = !this.ownersTypes.has(parts[1] ?? "");
-      send(200, {
-        fields: {},
-        ...type,
-        provenance: {
-          origin: plugged ? "plugin" : "registered",
-          plugin: plugged ? { name: this.source, version: "1.0.0" } : null,
-          created_by: null,
-        },
-      });
+      send(200, { fields: {}, ...type });
       return;
     }
     if (method === "POST" && url.pathname === "/connectors") {
@@ -2712,6 +2703,11 @@ export class ScriptedServer {
       return;
     }
     if (method === "GET" && url.pathname === "/items") {
+      const type = url.searchParams.get("type") ?? "";
+      if (this.closed(type)) {
+        refuse(403, "type_not_permitted", `Missing type.${type}:read`);
+        return;
+      }
       this.listItems(url.searchParams, send, refuse);
       this.afterRead?.(request);
       return;

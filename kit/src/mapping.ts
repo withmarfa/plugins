@@ -11,7 +11,7 @@ import type {
   TypeDefinition,
 } from "./define.js";
 import type { EdgeType } from "./marfa.js";
-import { updateCommand, type Narrowed } from "./own-types.js";
+import type { Narrowed } from "./own-types.js";
 import { wireOf } from "./shipped.js";
 import { loadTemplates, render, templateNames } from "./template.js";
 import { cleaned, fingerprint } from "./values.js";
@@ -520,16 +520,16 @@ export class TypeMap {
   // Finds the copies no tag tells among rows of a target.
   sift: ((rows: readonly Item[]) => Promise<void>) | undefined;
 
-  private open: string | undefined;
+  // A type the key reaches, to look rows up under by their IDs.
+  private reached: string | undefined;
 
   constructor(
     kinds: Iterable<KindPlan>,
-    // The kinds' own types that the key does not reach.
-    private readonly closed: Pick<ReadonlySet<string>, "has"> = new Set(),
+    private readonly closed: Pick<Closed, "has"> = new Map(),
   ) {
     for (const kind of kinds) {
       if (kind.off !== undefined) continue;
-      this.open ??= kind.target;
+      this.reached ??= kind.target;
       if (kind.fields !== undefined) {
         this.onTarget.set(kind.target, kind.fields);
         if (kind.target !== kind.own) this.onOwn.set(kind.own, kind.fields);
@@ -556,10 +556,9 @@ export class TypeMap {
     ];
   }
 
-  // A type to look rows up under by their IDs, whatever type each is of: Marfa
-  // refuses one the key does not reach.
+  // Marfa finds an item by its ID under any type the key reaches.
   readable(type: string): string {
-    return this.reads(type)[0] ?? this.open ?? type;
+    return this.reads(type)[0] ?? this.reached ?? type;
   }
 
   out(type: string): string {
@@ -854,21 +853,27 @@ export function kindEnabled(kind: Kind, mapping: Mapping): boolean {
   return entry?.enabled ?? kind.enabled ?? true;
 }
 
-// The kinds' own types that the key does not write, each with what Marfa says of
-// it. It says nothing of one no enabled kind lands on.
-export type Unwritten = ReadonlyMap<string, string | undefined>;
+export function landsOnOwn(kind: Kind, mapping: Mapping): boolean {
+  const target = mapping.kinds[kind.name ?? ""]?.target_type;
+  return (
+    kindEnabled(kind, mapping) && (target ?? kind.type.id) === kind.type.id
+  );
+}
 
-// A kind is stopped alone, with a condition, where the key does not write its
-// own type, or its target is gone, cannot hold its file, or is another kind's
-// type or still holds another kind's rows, since the kit could not tell their
-// rows apart.
+// The connector's own types that the key does not write and no kind lands on,
+// as this build declares them.
+export type Closed = ReadonlyMap<string, TypeDefinition>;
+
+// A kind is stopped alone, with a condition, where its target is gone, cannot
+// hold its file, or is another kind's type or still holds another kind's rows,
+// since the kit could not tell their rows apart.
 export async function planKinds<E extends SettingsDeclaration>(
   connector: Connector<E>,
   mapping: Mapping,
-  resolve: (type: string | TypeDefinition) => Promise<ResolvedType | undefined>,
+  resolve: (type: string) => Promise<ResolvedType | undefined>,
   edgeTypes: () => Promise<readonly EdgeType[]>,
   heldBy?: (target: string, own: string) => Promise<Holder | undefined>,
-  unwritten: Unwritten = new Map(),
+  closed: Closed = new Map(),
 ): Promise<Plan> {
   const conditions = new Map<string, string>();
   const notes = new Map<string, string>();
@@ -916,13 +921,6 @@ export async function planKinds<E extends SettingsDeclaration>(
       });
       continue;
     }
-    if (target === own && unwritten.has(own)) {
-      stop(
-        "type-not-written",
-        `the kind ${label} brings nothing, since the connector's key does not write the type ${own}. ${unwritten.get(own) ?? `The installed plugin may not name the kind: update it with \`${updateCommand(connector.name)}\``}`,
-      );
-      continue;
-    }
     const entry =
       kind.name === undefined ? undefined : mapping.kinds[kind.name];
     const link = kind.type.link_field;
@@ -938,7 +936,7 @@ export async function planKinds<E extends SettingsDeclaration>(
     );
     const ownType =
       needsVocabulary || entry?.fields !== undefined
-        ? await resolve(unwritten.has(own) ? kind.type : own)
+        ? await resolve(own)
         : undefined;
     if (target === own) {
       const shaped = shapeFields({
@@ -1071,10 +1069,28 @@ export async function planKinds<E extends SettingsDeclaration>(
       }
     }
   }
+  for (const connection of connections) {
+    const end = connection.to_type_constraints?.find(
+      (type) => closed.has(type) && plans.get(type)?.off !== undefined,
+    );
+    if (end === undefined) continue;
+    for (const own of connection.from_type_constraints ?? []) {
+      const plan = plans.get(own);
+      if (plan === undefined || plan.off !== undefined) continue;
+      plans.set(own, {
+        ...plan,
+        unfit: new Set([...plan.unfit, connection.id]),
+      });
+      conditions.set(
+        `mapping-connection:${plan.name ?? own}:${connection.id}`,
+        `the connection ${connection.id} from ${plan.name ?? own} is not written, since its other end can be a ${end}, whose kind is off and which the connector's key does not reach`,
+      );
+    }
+  }
   return {
     version: mapping.version,
     kinds: plans,
-    map: new TypeMap(plans.values(), unwritten),
+    map: new TypeMap(plans.values(), closed),
     conditions,
     notes,
   };

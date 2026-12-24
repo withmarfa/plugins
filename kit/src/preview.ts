@@ -14,11 +14,11 @@ import { cap, keepSecret, type Logger } from "./log.js";
 import {
   fieldMapOf,
   previewOf,
+  type Closed,
   type KindMapping,
   type Mapping,
   type PreviewResult,
   type ResolvedType,
-  type Unwritten,
 } from "./mapping.js";
 import { Refusal, type Marfa, type Preview } from "./marfa.js";
 import { describe } from "./run.js";
@@ -43,7 +43,7 @@ export interface PreviewWork<E extends SettingsDeclaration> {
   readonly marfa: Marfa;
   readonly connectorId: string;
   readonly plugin: string;
-  readonly unwritten: Unwritten;
+  readonly closed: Closed;
   readonly logger: Logger;
   readonly signal: AbortSignal;
 }
@@ -261,10 +261,7 @@ export async function answerPreviews<E extends SettingsDeclaration>(
   const typeOf = async (id: string): Promise<ResolvedType> => {
     let held = types.get(id);
     if (held === undefined) {
-      const declared = work.unwritten.has(id)
-        ? connector.types.find(({ type }) => type.id === id)?.type
-        : undefined;
-      held = marfa.resolvedType(declared ?? id);
+      held = marfa.resolvedType(work.closed.get(id) ?? id);
       types.set(id, held);
     }
     const type = await held.catch((error: unknown) => {
@@ -327,7 +324,7 @@ export async function answerPreviews<E extends SettingsDeclaration>(
     const held: KindMapping = mapping.kinds[preview.kind] ?? {};
     const chosen: KindMapping = preview.mapping ?? held;
     const target = await typeOf(chosen.target_type ?? own.id);
-    if (work.unwritten.has(target.id))
+    if (work.closed.has(target.id))
       throw new Unrenderable(
         `the connector's key does not write the type ${target.id}`,
       );

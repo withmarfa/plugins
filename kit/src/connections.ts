@@ -303,8 +303,6 @@ export class Connections {
     private readonly signal: AbortSignal,
     private readonly retired: ReadonlySet<string> = new Set(),
     private readonly tryAgain = true,
-    // The types whose rows the key can't read.
-    private readonly closed: Pick<ReadonlySet<string>, "has"> = new Set(),
   ) {}
 
   isRetired(row: string, connection: string): boolean {
@@ -679,19 +677,6 @@ export class Connections {
     const mirror =
       !this.isRetired(spec.type, type) &&
       (this.mirrored(spec, type) || seeding);
-    // The rows of a kind that is off may be out of reach, so a target named among
-    // them can be any row agreed that can't be read.
-    if (
-      sought.some(
-        (target) =>
-          this.lanes.get(target.type)?.spec.off !== undefined &&
-          !known.has(keyOf(target)),
-      )
-    )
-      for (const target of await this.absent(
-        [...agreed].filter((one) => !mirror || current.has(one)),
-      ))
-        wanted.add(target);
     // No edge is drawn to a row in the bin, so only one the row already holds
     // stays, or one a person removed, which is still to be carried.
     const standing = binned.filter(
@@ -1418,18 +1403,11 @@ export class Connections {
       // Added to a target not yet at the vendor: carried once it is, and
       // a create a mirrored one places waits for it.
       const untold = added.some((target) => told(target) === undefined);
-      // Removed from a row out of the key's reach: carried once it is read.
-      const reach = kind.to_type_constraints?.every(
-        (one) => !this.closed.has(one),
-      );
-      const unread =
-        reach === false ? removed.filter((target) => !rows.has(target)) : [];
-      deferred ||= untold || unread.length > 0;
+      deferred ||= untold;
       unplaced ||= untold && this.mirrored(spec, type);
       const next = new Set(was);
       for (const row of carried.added) next.add(row.id);
-      for (const target of removed)
-        if (!unread.includes(target)) next.delete(target);
+      for (const target of removed) next.delete(target);
       agreed[type] = [...next].sort();
       if (
         carried.added.length > 0 ||

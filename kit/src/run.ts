@@ -54,6 +54,7 @@ import {
 import { collect, type Collected } from "./inbound.js";
 import { cap, keepSecret, reportCap, type Logger } from "./log.js";
 import {
+  KeyNarrowed,
   Refusal,
   causeOf,
   limited,
@@ -141,10 +142,12 @@ import type { Narrowed } from "./own-types.js";
 import {
   defaultMapping,
   kindEnabled,
+  landsOnOwn,
   namedField,
   narrowedBy,
   planKinds,
   readOnlyTargets,
+  type Closed,
   type FieldMap,
   type KindMapping,
   type KindPlan,
@@ -152,7 +155,6 @@ import {
   type Plan,
   type ResolvedType,
   type TypeMap,
-  type Unwritten,
 } from "./mapping.js";
 import { readOnlyTypesOf } from "./read-only-types.js";
 import type { Clock } from "./runtime.js";
@@ -258,7 +260,7 @@ export interface RunSetup<E extends SettingsDeclaration> {
   fenced?: () => boolean;
   stopping?: () => boolean;
   narrowed?: Narrowed | undefined;
-  unwritten: Unwritten;
+  closed: Closed;
   plugin?: string;
   mapped?: Mapped;
   requested?: string | undefined;
@@ -984,7 +986,7 @@ function carryingBy(
 // Where the state holds no record of a kind, the mapping it holds says what the
 // kind carried. Only a kind mapped another way since has its types read.
 async function carriedBefore<E extends SettingsDeclaration>(
-  { connector, marfa, values, narrowed }: RunSetup<E>,
+  { connector, marfa, values, narrowed, closed }: RunSetup<E>,
   { carrying, carried, mapping }: Kept,
   specs: ReadonlyMap<string, Spec>,
   plan: Plan,
@@ -1021,7 +1023,7 @@ async function carriedBefore<E extends SettingsDeclaration>(
   const former = await planKinds(
     connector,
     { version, kinds: others, rewrites: [] },
-    (type) => marfa.resolvedType(type),
+    (type) => marfa.resolvedType(closed.get(type) ?? type),
     () => marfa.edgeTypes(),
   );
   const formerly = specsOf(
@@ -1249,7 +1251,7 @@ async function formerReading<E extends SettingsDeclaration>(
   const { kinds } = await planKinds(
     setup.connector,
     { version: 0, kinds: { [name]: entry }, rewrites: [] },
-    (type) => setup.marfa.resolvedType(type),
+    (type) => setup.marfa.resolvedType(setup.closed.get(type) ?? type),
     () => setup.marfa.edgeTypes(),
   );
   const planned = kinds.get(kind.type.id);
@@ -1683,7 +1685,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
       }
       for (const former of rewrite.from[name] ?? []) {
         if (former === planned.target) continue;
-        if (setup.unwritten.has(former)) {
+        if (setup.closed.has(former)) {
           unfinished.push(
             `the kind ${name}'s rows on ${former} are not moved, since the connector's key does not reach that type`,
           );
@@ -2523,13 +2525,22 @@ async function applyMapping<E extends SettingsDeclaration>(
       );
     }
   }
+  const landing = connector.types.find(
+    (kind) => setup.closed.has(kind.type.id) && landsOnOwn(kind, mapping),
+  );
+  if (landing !== undefined)
+    return failed(
+      new KeyNarrowed(
+        `the key does not write ${landing.type.id}, which its kind lands on now, so the run stops`,
+      ),
+    );
   let plan: Plan;
   let rewritten: Rewritten | undefined;
   try {
     plan = await planKinds(
       connector,
       mapping,
-      (type) => marfa.resolvedType(type),
+      (type) => marfa.resolvedType(setup.closed.get(type) ?? type),
       () => marfa.edgeTypes(),
       async (target, own) => {
         const others = connector.types.filter(({ type }) => type.id !== own);
@@ -2547,7 +2558,7 @@ async function applyMapping<E extends SettingsDeclaration>(
           command: rewriteCommand(plugin, kind, (count?.binned ?? 0) > 0),
         };
       },
-      setup.unwritten,
+      setup.closed,
     );
     for (const [key, message] of plan.conditions) conditions.set(key, message);
     const shared = setup.mapped;
@@ -3221,7 +3232,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         new Set(
           connector.types
             .map((kind) => kind.type.id)
-            .filter((type) => !setup.unwritten.has(type)),
+            .filter((type) => !setup.closed.has(type)),
         ),
         edgeTypesOf(connector.connections ?? []),
       )),
@@ -3455,7 +3466,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       (connector.retired ?? []).map((one) => `${one.type} ${one.connection}`),
     ),
     trigger === "schedule",
-    setup.unwritten,
   );
   const lane = (type: string): { spec: Spec; rows: Rows } => {
     const found = lanes.get(type);
@@ -4846,7 +4856,6 @@ export async function runOnce<E extends SettingsDeclaration>(
   const relinkedBefore = new Map(relinked);
   // Journaled purges of rows that lost the link they go by.
   const relinkedPurges = new Map<string, { type: string; link: string }>();
-  const unreadFrom = new Map(Object.entries(stored.unreadFrom ?? {}));
   let overflowed = stored.relinked?.overflowed === true;
   let overflowing = false;
   const keptCarrying = (): Pick<Kept, "carrying" | "moving"> => {
@@ -4880,9 +4889,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...(keptLanded !== undefined && { landed: keptLanded }),
       ...keptUnder(),
       ...keptOnTypes(),
-      ...(unreadFrom.size > 0 && {
-        unreadFrom: Object.fromEntries(unreadFrom),
-      }),
       ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
       ...(acknowledged.carried !== undefined && {
         carried: acknowledged.carried,
@@ -5512,52 +5518,47 @@ export async function runOnce<E extends SettingsDeclaration>(
     });
     return outbound.get(item.id) ?? record;
   };
-  // The main read of the log does not follow a kind that is off, nor go back to
-  // where one was out of the key's reach.
+  // The main read of the log does not follow a kind that is off.
   const keepPurgesWhileOff = async (): Promise<void> => {
-    const pending = new Set(
-      [...outbound.values()]
-        .filter((record) => making(record) || deleting(record))
-        .map((record) => record.change.item.type),
+    const types = new Set(
+      [...outbound.values()].flatMap((record) => {
+        const { type } = record.change.item;
+        return (making(record) || deleting(record)) &&
+          specs.get(type)?.off !== undefined
+          ? [applied.plan?.kinds.get(type)?.target ?? type, type]
+          : [];
+      }),
     );
-    for (const own of unreadFrom.keys())
-      if (!pending.has(own)) unreadFrom.delete(own);
-    for (const own of pending) {
-      const off = specs.get(own)?.off !== undefined;
-      const from = unreadFrom.get(own) ?? (off ? stored.cursor : undefined);
-      if (from === undefined) continue;
-      const target = applied.plan?.kinds.get(own)?.target ?? own;
-      let refused = false;
-      for (const type of new Set(off ? [target, own] : [own])) {
-        let logged: LogRead;
-        try {
-          logged = await new Watch(
-            setup.marfa,
-            [type],
-            from,
-            setup.signal,
-          ).read();
-        } catch (error) {
-          if (!(error instanceof Refusal)) throw error;
-          if (error.code === "type_not_permitted") refused = true;
-          // The type its owner mapped it onto may be gone from Marfa, and its
-          // rows with it.
-          else if (error.code !== "unknown_type") throw error;
+    if (stored.cursor === undefined) return;
+    for (const type of types) {
+      let logged: LogRead;
+      try {
+        logged = await new Watch(
+          setup.marfa,
+          [type],
+          stored.cursor,
+          setup.signal,
+        ).read();
+      } catch (error) {
+        // The type its owner mapped it onto may be gone from Marfa, and its
+        // rows with it, or its own out of the key's reach.
+        if (
+          error instanceof Refusal &&
+          (error.code === "unknown_type" || error.code === "type_not_permitted")
+        )
           continue;
-        }
-        // The cursor would pass a purge this read did not reach.
-        if (logged.incomplete !== undefined) throw new Error(logged.incomplete);
-        for (const [id, { frames, purged: gone }] of logged.rows) {
-          const record = outbound.get(id);
-          const last = frames.at(-1)?.item;
-          if (!gone || record === undefined) continue;
-          if (settles(record, last))
-            purged.set(id, purgeOn(await trashedAgain(record, last)));
-          else if (making(record) || deleting(record)) await finishOutbound(id);
-        }
+        throw error;
       }
-      if (refused) unreadFrom.set(own, from);
-      else unreadFrom.delete(own);
+      // The cursor would pass a purge this read did not reach.
+      if (logged.incomplete !== undefined) throw new Error(logged.incomplete);
+      for (const [id, { frames, purged: gone }] of logged.rows) {
+        const record = outbound.get(id);
+        const last = frames.at(-1)?.item;
+        if (!gone || record === undefined) continue;
+        if (settles(record, last))
+          purged.set(id, purgeOn(await trashedAgain(record, last)));
+        else if (making(record) || deleting(record)) await finishOutbound(id);
+      }
     }
   };
   // Those whose link another row names too, asked of Marfa in batches.

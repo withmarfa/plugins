@@ -109,9 +109,6 @@ export interface Kept extends KeptHolds {
   // By type, where the log holds the purges of rows that went to the bin with
   // one whose own delete is not sent yet, as `packPositions` packs them.
   purgedWith?: Record<string, string>;
-  // By type, where the log is read again for the purges of rows with a write
-  // still unanswered, once the key reaches the type.
-  unreadFrom?: Record<string, string>;
   // Past what is kept, `overflowed` says so.
   relinked?: Relinked;
   // A run applies it when Marfa does not answer its own read.
@@ -173,7 +170,6 @@ export function stateOf(kept: Kept): Record<string, unknown> {
       loggedPurges: kept.loggedPurges,
     }),
     ...(kept.purgedWith !== undefined && { purgedWith: kept.purgedWith }),
-    ...(kept.unreadFrom !== undefined && { unreadFrom: kept.unreadFrom }),
     ...(kept.relinked !== undefined && { relinked: kept.relinked }),
     ...(kept.mapping !== undefined && { mapping: kept.mapping }),
     ...(kept.watched !== undefined && { watched: kept.watched }),
@@ -312,13 +308,6 @@ function onTypesOf(value: unknown): Kept["onTypes"] {
   );
   return kinds.length > 0 ? Object.fromEntries(kinds) : undefined;
 }
-
-const textsIn = (held: Record<string, unknown>): Record<string, string> =>
-  Object.fromEntries(
-    Object.entries(held).filter(
-      (entry): entry is [string, string] => typeof entry[1] === "string",
-    ),
-  );
 
 function rejoinedOf(value: unknown): Kept["rejoined"] {
   if (!isRecord(value)) return undefined;
@@ -537,10 +526,11 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...(purges.length > 0 && { purges }),
     ...(loggedPurges.length > 0 && { loggedPurges }),
     ...(isRecord(kept["purgedWith"]) && {
-      purgedWith: textsIn(kept["purgedWith"]),
-    }),
-    ...(isRecord(kept["unreadFrom"]) && {
-      unreadFrom: textsIn(kept["unreadFrom"]),
+      purgedWith: Object.fromEntries(
+        Object.entries(kept["purgedWith"]).filter(
+          (entry): entry is [string, string] => typeof entry[1] === "string",
+        ),
+      ),
     }),
     ...((Object.keys(relinked.rows).length > 0 ||
       relinked.overflowed === true) && { relinked }),

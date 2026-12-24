@@ -514,19 +514,6 @@ describe("whose row is purged while its kind is off", () => {
           harness.server.mapping.kinds["entry"] = { enabled, tier: "feed" };
         },
       ],
-      [
-        "out of the key's reach",
-        (_, on) => {
-          const { server } = harness;
-          server.ownersTypes.add("test.entry");
-          server.grants = {
-            type_permissions: {
-              ...(on && { "test.entry": "write" }),
-              "test.note": "write",
-            },
-          };
-        },
-      ],
     ];
 
   it.each(ways)(
@@ -539,7 +526,9 @@ describe("whose row is purged while its kind is off", () => {
       expect(await f.once()).toBe(0);
       expect(await f.once()).toBe(0);
       expect(f.calls()).toEqual([]);
-      expect(harness.kept()["outbound"]).toMatchObject([{ request }]);
+      expect(harness.kept()["outbound"]).toMatchObject([
+        { request, purged: {} },
+      ]);
 
       put(f, true);
       expect(await f.once(), harness.lines.join("\n")).toBe(0);
@@ -561,10 +550,10 @@ describe("whose row is purged while its kind is off", () => {
       harness.server.cascadeTrash(id, harness.server.row("root").id);
       harness.server.purgeById(id);
       expect(await f.once()).toBe(0);
-      put(f, true);
-      expect(await f.once()).toBe(0);
       expect(harness.kept()["outbound"]).toBeUndefined();
       expect(harness.problems()).toEqual({});
+      put(f, true);
+      expect(await f.once()).toBe(0);
       expect(f.calls()).toEqual([]);
     },
   );

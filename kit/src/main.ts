@@ -4,6 +4,7 @@ import type {
   ConnectionDefinition,
   Connector,
   ConnectorOf,
+  Kind,
   SettingsDeclaration,
   SettingValues,
   TypeDefinition,
@@ -44,7 +45,13 @@ import {
   type Key,
 } from "./marfa.js";
 import { runWaiting } from "./inbound.js";
-import { kindEnabled, type Unwritten } from "./mapping.js";
+import {
+  defaultMapping,
+  kindEnabled,
+  landsOnOwn,
+  type Closed,
+  type Mapping,
+} from "./mapping.js";
 import { answerPreviews } from "./preview.js";
 import { Gate, longestWaitMs } from "./gate.js";
 import { Hold, type Ended } from "./hold.js";
@@ -80,6 +87,7 @@ import { edgeTypeDifferences } from "./type-check.js";
 import {
   checkTypes,
   differenceProblem,
+  updateCommand,
   type Narrowed,
   type TypeStep,
 } from "./own-types.js";
@@ -247,23 +255,11 @@ async function checkConnections(
     : differenceProblem(plugin, problems.join("; "));
 }
 
-const ownTypes = (connector: Pick<Connector, "types">): string[] =>
-  connector.types.map((kind) => kind.type.id);
-
-// Only these are held to what this build carries, since it writes no other.
-const typesBut = (
-  connector: Pick<Connector, "types">,
-  unwritten: readonly string[],
-): TypeDefinition[] =>
-  connector.types
-    .map((kind) => kind.type)
-    .filter(({ id }) => !unwritten.includes(id));
-
 function keyProblems<E extends SettingsDeclaration>(
   connector: Connector<E>,
   key: Key,
 ): string | undefined {
-  const types = new Set(ownTypes(connector));
+  const types = new Set(connector.types.map((kind) => kind.type.id));
   const connections = connector.connections ?? [];
   const edges = edgeTypesOf(connections);
   const named = [...types, ...edges].join(", ");
@@ -280,6 +276,98 @@ function keyProblems<E extends SettingsDeclaration>(
   ].filter((problem) => problem !== undefined);
   return problems.length === 0 ? undefined : problems.join(" ");
 }
+
+interface Judged {
+  readonly problem: string | undefined;
+  readonly closed: Closed;
+}
+
+// A kind that is off or mapped onto another type needs no write on its own.
+async function judgeKey<E extends SettingsDeclaration>(
+  connector: Connector<E>,
+  key: Key,
+  marfa: Marfa,
+  connectorId: string,
+  plugin: string,
+): Promise<Judged> {
+  const problem = keyProblems(connector, key);
+  const lacking = new Set(
+    typesNotWritten(
+      key,
+      connector.types.map((kind) => kind.type.id),
+    ),
+  );
+  if (lacking.size === 0) return { problem, closed: new Map() };
+  let mapping: Mapping;
+  try {
+    mapping = await marfa.mapping(plugin);
+  } catch (error) {
+    if (!noPluginHolds(error)) throw error;
+    mapping = defaultMapping();
+  }
+  const landing = connector.types.filter((kind) => landsOnOwn(kind, mapping));
+  const stopping = landing.filter(({ type }) => lacking.has(type.id));
+  if (stopping.length > 0)
+    return {
+      problem: [
+        problem,
+        notWritten(
+          key,
+          plugin,
+          stopping,
+          landing.length > stopping.length,
+          await marfa.typeProblems(connectorId),
+        ),
+      ]
+        .filter((one) => one !== undefined)
+        .join(" "),
+      closed: new Map(),
+    };
+  return {
+    problem,
+    closed: new Map(
+      connector.types.flatMap(({ type }) =>
+        lacking.has(type.id) ? [[type.id, type]] : [],
+      ),
+    ),
+  };
+}
+
+// Marfa gives the way out, since only it knows whether a new key would hold the
+// type.
+function notWritten(
+  key: Key,
+  plugin: string,
+  kinds: readonly Kind[],
+  others: boolean,
+  said: ReadonlyMap<string, string>,
+): string {
+  const [each, them, land] =
+    kinds.length === 1 ? ["kind", "it", "lands"] : ["kinds", "them", "land"];
+  const named = `${each} ${kinds.map(({ name, type }) => name ?? type.id).join(", ")}`;
+  return [
+    `the key ${key.id} does not write ${kinds.map(({ type }) => type.id).join(", ")}, where the ${named} ${land}, so the connector stops.`,
+    ...kinds.map(
+      ({ type }) =>
+        said.get(type.id) ??
+        `Marfa names no way out for ${type.id}, so the installed plugin may not have it: update it with \`${updateCommand(plugin)}\`.`,
+    ),
+    ...(others
+      ? [
+          `Or turn the ${named} off in the connector's mapping and run \`marfa plugins run ${plugin}\`, and the others go on without ${them}.`,
+        ]
+      : []),
+    "The connector goes on from where it stopped.",
+  ].join(" ");
+}
+
+const reachedTypes = (
+  connector: Pick<Connector, "types">,
+  closed: Closed,
+): TypeDefinition[] =>
+  connector.types
+    .map((kind) => kind.type)
+    .filter((type) => !closed.has(type.id));
 
 // A name or mark an owner chose in an app outlasts a restart, so these apply
 // only where the source has none. Marfa refusing it never stops the start,
@@ -326,19 +414,15 @@ async function registerAndCheck<E extends SettingsDeclaration>(
   if (refusal !== undefined) return { refusal };
   const readOnly =
     (keep ? await marfa.heldReadOnlyTypes(key.id) : undefined) ??
-    ownTypes(connector);
+    connector.types.map((kind) => kind.type.id);
   let id: string;
   try {
     id = await marfa.register(connector.name, connector.description, readOnly);
   } catch (error) {
-    // The registration is the connector's own door, so a 403 of Marfa's there
-    // is the key: Marfa registers only the key a host minted for the plugin's
+    // The registration is the connector's own door, so a 403 there is the
+    // key: Marfa registers only the key a host minted for the plugin's
     // connector (`plugin_install_required`).
-    if (
-      error instanceof Refusal &&
-      error.status === 403 &&
-      error.code !== "unknown"
-    ) {
+    if (error instanceof Refusal && error.status === 403) {
       return {
         refusal: `Marfa will not register this connector: ${notHostKey(connector)} (${describe(error)})`,
       };
@@ -355,19 +439,27 @@ async function registerAndCheck<E extends SettingsDeclaration>(
       held = undefined;
     }
   }
-  const problems = keyProblems(connector, key);
+  const { problem: refused, closed } = await judgeKey(
+    connector,
+    key,
+    marfa,
+    id,
+    held?.plugin ?? connector.name,
+  );
   const stopped = (problem: string, keyRefused = false): Started => ({
     id,
-    key,
+    keyId: key.id,
+    keyCreatedAt: key.created_at,
     held,
+    closed,
     narrowed: undefined,
     problem,
     keyRefused,
   });
-  if (problems !== undefined) return stopped(problems, true);
+  if (refused !== undefined) return stopped(refused, true);
   const step = await checkTypes(
     connector.name,
-    typesBut(connector, typesNotWritten(key, ownTypes(connector))),
+    reachedTypes(connector, closed),
     marfa,
   );
   if (step.problem !== undefined) return stopped(step.problem);
@@ -380,8 +472,10 @@ async function registerAndCheck<E extends SettingsDeclaration>(
   await nameSource(connector, marfa, logger);
   return {
     id,
-    key,
+    keyId: key.id,
+    keyCreatedAt: key.created_at,
     held,
+    closed,
     narrowed: step.narrowed,
     problem: undefined,
     keyRefused: false,
@@ -394,8 +488,10 @@ interface Unregistered {
 
 interface Started {
   readonly id: string;
-  readonly key: Key;
+  readonly keyId: string;
+  readonly keyCreatedAt: string;
   readonly held: HeldSettings | undefined;
+  readonly closed: Closed;
   readonly narrowed: Narrowed | undefined;
   readonly problem: string | undefined;
   readonly keyRefused: boolean;
@@ -468,7 +564,7 @@ async function deliveriesNeedRun<E extends SettingsDeclaration>(
     inbound,
     setup.values,
     enabled,
-    new Set(ownTypes(connector)),
+    new Set(connector.types.map((kind) => kind.type.id)),
     signal,
     clock,
   );
@@ -616,10 +712,7 @@ function settingsRefusal(
   connector: Pick<Connector, "name" | "readme">,
 ): string | undefined {
   if (!(error instanceof Refusal)) return undefined;
-  if (
-    (error.status === 404 || error.status === 403) &&
-    error.code !== "unknown"
-  ) {
+  if (error.status === 404 || error.status === 403) {
     return `${unhostedProblem(connector)} (${describe(error)})`;
   }
   return undefined;
@@ -809,13 +902,13 @@ async function started<E extends SettingsDeclaration>(
     const now = clock.now().getTime();
     if (lostAt !== undefined && now - lostAt < reregisterAfterMs) {
       logger.error(
-        "the server keeps losing this connector's registration, one of its types or the key's reach to one, so the connector stops; check what removes it, then start it again",
+        "this connector's registration, one of its types or its key keeps changing on the server, so the connector stops; check what changes it, then start it again",
       );
       return exitCode.failed;
     }
     lostAt = now;
     logger.warn(
-      "this connector's registration, one of its types or the key's reach to one changed on the server, so it registers again and checks its types",
+      "this connector's registration, one of its types or its key changed on the server, so it registers again and checks them",
     );
   }
 }
@@ -1076,15 +1169,15 @@ async function serve<E extends SettingsDeclaration>(
     values: {} as SettingValues<E>,
     marfa,
     connectorId,
-    keyId: started.key.id,
-    keyCreatedAt: started.key.created_at,
+    keyId: started.keyId,
+    keyCreatedAt: started.keyCreatedAt,
     process: hold.process,
     logger,
     clock,
     signal: lasting,
     stopping: stopped,
     narrowed: started.narrowed,
-    unwritten: new Map(),
+    closed: started.closed,
     plugin: started.held?.plugin ?? connector.name,
     mapped: { version: undefined, plan: undefined },
   };
@@ -1100,62 +1193,46 @@ async function serve<E extends SettingsDeclaration>(
   // A value the owner changed between runs is the next run's. Settings the
   // connector cannot run with stop the session before anything is read or
   // written.
-  let checked: Key | undefined = started.key;
-  // The types the key does not write, or why it is refused for one: only where
-  // the plugin brought the type, since a new key then writes it.
-  const unwrittenBy = async (
-    key: Key,
-  ): Promise<{ types: Unwritten } | { problem: string }> => {
-    const lacking = typesNotWritten(key, ownTypes(connector));
-    if (lacking.length === 0) return { types: new Map() };
-    const said = await marfa.typeProblems(connectorId, lasting);
-    const brought: string[] = [];
-    for (const type of said.keys())
-      if ((await marfa.bringerOf(type)) === (setup.plugin ?? connector.name))
-        brought.push(type);
-    if (brought.length > 0)
-      return {
-        problem: `the key ${key.id} does not write ${brought.join(", ")}, which the plugin brought and a new key writes, so the connector stops for its host to mint one. Where no host runs it, revoke the key and mint another as ${keyGuide(connector)} says.`,
-      };
-    return { types: new Map(lacking.map((type) => [type, said.get(type)])) };
-  };
+  let keyChecked = true;
   const prepare = async (): Promise<RunResult | undefined> => {
     // A key widened since the last run would write past its connector.
-    let problem: string | undefined;
-    try {
-      const key = checked ?? (await marfa.currentKey());
-      if (checked === undefined) problem = keyProblems(connector, key);
-      checked = undefined;
-      if (problem === undefined) {
-        const unwritten = await unwrittenBy(key);
-        if ("problem" in unwritten) problem = unwritten.problem;
-        else {
-          const { types } = unwritten;
-          // One the key writes again was never held to what this build carries.
-          if ([...setup.unwritten.keys()].some((type) => !types.has(type))) {
-            end("registration");
-            return undefined;
-          }
-          setup.unwritten = types;
+    if (!keyChecked) {
+      let judged: Judged;
+      try {
+        judged = await judgeKey(
+          connector,
+          await marfa.currentKey(),
+          marfa,
+          connectorId,
+          setup.plugin ?? connector.name,
+        );
+      } catch (error) {
+        if (over()) return undefined;
+        const cause = causeOf(error);
+        if (ends(cause)) {
+          end(cause, error);
+          return undefined;
         }
+        logger.error(
+          `the key could not be checked, so this run does not start: ${describe(error)}`,
+        );
+        return failedOn(error);
       }
-    } catch (error) {
-      if (over()) return undefined;
-      const cause = causeOf(error);
-      if (ends(cause)) {
-        end(cause, error);
+      if (judged.problem !== undefined) {
+        await refuseStart(judged.problem);
+        end("keyRefused");
         return undefined;
       }
-      logger.error(
-        `the key could not be checked, so this run does not start: ${describe(error)}`,
-      );
-      return failedOn(error);
+      // One the key writes again was not held to what this build carries.
+      if (
+        judged.closed.size !== setup.closed.size ||
+        [...judged.closed.keys()].some((type) => !setup.closed.has(type))
+      ) {
+        end("registration");
+        return undefined;
+      }
     }
-    if (problem !== undefined) {
-      await refuseStart(problem);
-      end("keyRefused");
-      return undefined;
-    }
+    keyChecked = false;
     let held: HeldSettings | undefined;
     try {
       held = await readHeld(lasting);
@@ -1297,7 +1374,7 @@ async function serve<E extends SettingsDeclaration>(
       marfa,
       connectorId: setup.connectorId,
       plugin: setup.plugin ?? connector.name,
-      unwritten: setup.unwritten,
+      closed: setup.closed,
       logger,
       signal: lasting,
     });
@@ -1479,7 +1556,7 @@ async function serve<E extends SettingsDeclaration>(
     try {
       step = await checkTypes(
         connector.name,
-        typesBut(connector, [...setup.unwritten.keys()]),
+        reachedTypes(connector, setup.closed),
         marfa,
       );
     } catch (error) {
@@ -1618,7 +1695,7 @@ async function serve<E extends SettingsDeclaration>(
   if (halted === "definition") return exitCode.definition;
   if (halted === "key") {
     logger.error(
-      `the server refused MARFA_API_KEY, so the connector stops: the key is wrong or revoked. Mint another as ${keyGuide(connector)} says, set MARFA_API_KEY, and start the connector again.`,
+      `the server refused MARFA_API_KEY, or the key no longer reaches the connector's types, so the connector stops. If the key is wrong or revoked, mint another as ${keyGuide(connector)} says and set MARFA_API_KEY. Then start the connector again: if the key still reaches too little, it says what mends that.`,
     );
     return exitCode.key;
   }
@@ -1630,7 +1707,7 @@ async function serve<E extends SettingsDeclaration>(
   }
   if (schedule.mode === "once") {
     logger.error(
-      "this connector's registration, one of its types or the key's reach to one changed on the server, so this run stops; start it again to register it anew and check its types",
+      "this connector's registration, one of its types or its key changed on the server, so this run stops; start it again to register it anew and check them",
     );
     return exitCode.failed;
   }

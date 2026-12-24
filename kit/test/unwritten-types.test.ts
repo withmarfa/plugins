@@ -6,14 +6,31 @@ let harness: Harness;
 beforeEach(async () => {
   harness = await Harness.create();
   harness.server.types.set(linkedType.id, { ...linkedType });
-  harness.server.grants = {
-    type_permissions: { "test.entry": "write", "test.note": "write" },
-    edge_permissions: { "test.about": "write" },
-  };
+  reaching("write");
 });
 afterEach(async () => {
   await harness.close();
 });
+
+function reaching(note: "write" | undefined): void {
+  harness.server.grants = {
+    type_permissions: {
+      "test.entry": "write",
+      ...(note !== undefined && { "test.note": note }),
+    },
+    edge_permissions: { "test.about": "write" },
+  };
+}
+
+function turn(enabled: boolean): void {
+  harness.server.mapping.version += 1;
+  harness.server.mapping.kinds["note"] = { enabled, tier: "feed" };
+}
+
+function restored(): void {
+  harness.server.types.set("test.note", { ...noteType });
+  reaching("write");
+}
 
 const about: ConnectionDefinition = {
   id: "test.about",
@@ -34,12 +51,10 @@ const note: Entry = {
   properties: { title: "Note", vendor_id: "n1" },
 };
 
-const stopped = "type-not-written:note";
 const naming = (type: string): number =>
   harness.server.requests.filter(
     ({ path, query, body }) =>
       path !== "/connectors" &&
-      path !== "/types/normalize" &&
       (query.get("type")?.split(",").includes(type) === true ||
         (body as { type?: unknown } | undefined)?.type === type),
   ).length;
@@ -54,84 +69,90 @@ function connected() {
   return held;
 }
 
-describe("a kind whose own type the key does not write", () => {
-  it("stops alone, with the way out Marfa gives, and nothing of it is taken for deleted", async () => {
+describe("a type that a kind lands on and the key does not write", () => {
+  it.each([
+    [
+      "is not there",
+      () => {
+        harness.server.deleteType("test.note");
+      },
+      "remove the plugin test, then install it and set up its connector again.",
+    ],
+    [
+      "is the owner's own under the same ID",
+      () => {
+        harness.server.ownersTypes.add("test.note");
+        reaching(undefined);
+      },
+      "remove the plugin test, delete the type, then install the plugin",
+    ],
+    [
+      "is the plugin's",
+      () => {
+        reaching(undefined);
+      },
+      "revoke its key, and its host makes a new one.",
+    ],
+  ])(
+    "stops the connector with exit 3 and Marfa's way out where it %s",
+    async (_, lose, way) => {
+      const held = connected();
+      lose();
+      expect(await harness.twoWay(held)).toBe(3);
+      const error = String(harness.lastRun().error);
+      expect(error).toContain(
+        "does not write test.note, where the kind note lands, so the connector stops. To let this connector write the type test.note, " +
+          way,
+      );
+      expect(error).toContain(
+        "Or turn the kind note off in the connector's mapping and run `marfa plugins run test`",
+      );
+      if (!way.startsWith("revoke")) expect(error).not.toMatch(/revoke|mint/);
+      expect([held.runs, harness.server.rows]).toEqual([0, []]);
+    },
+  );
+
+  it("loses nothing made meanwhile", async () => {
     const held = connected();
+    held.entries.push({
+      source_id: "a:2",
+      properties: { title: "Two", vendor_id: "v2" },
+    });
     expect(await harness.twoWay(held)).toBe(0);
-    const row = structuredClone(harness.server.row("n:1"));
-    const edges = structuredClone(harness.server.edges);
-    expect(edges).toHaveLength(1);
-
     harness.server.deleteType("test.note");
-    harness.server.requests.length = 0;
-    held.entries = [entry("Changed")];
-    held.notes = [];
-    expect(await harness.twoWay(held)).toBe(0);
-    expect(harness.server.row("a:1").properties["title"]).toBe("Changed");
-    expect(harness.server.edges).toEqual(edges);
-    expect(harness.server.row("n:1")).toEqual(row);
-    expect(naming("test.note")).toBe(0);
-    expect(harness.problems()[stopped]).toContain(
-      "the kind note brings nothing, since the connector's key does not write the type test.note. To let this connector write the type test.note, remove the plugin test, then install it",
-    );
+    expect(await harness.twoWay(held)).toBe(3);
 
-    harness.server.types.set("test.note", { id: "test.note", fields: {} });
-    harness.server.ownersTypes.add("test.note");
-    expect(await harness.twoWay(held)).toBe(0);
-    expect(harness.problems()[stopped]).toContain("delete the type, then");
-    expect(harness.lines.join("\n")).not.toMatch(/mint/);
-  });
-
-  it("sends what was changed in Marfa meanwhile once a key writes the type again", async () => {
-    const held = connected();
-    expect(await harness.twoWay(held)).toBe(0);
-    const { grants } = harness.server;
-    harness.server.deleteType("test.note");
-    expect(await harness.twoWay(held)).toBe(0);
+    const two = harness.server.row("a:2").id;
     harness.server.edit(harness.server.row("n:1").id, { title: "Edited" });
-    expect(await harness.twoWay(held)).toBe(0);
-    expect(held.changes).toEqual([]);
+    harness.server.removeEdge(harness.server.edges[0]?.id ?? "");
+    harness.server.trash(two);
+    harness.server.purgeById(two);
+    held.entries = [entry("Changed")];
+    expect(await harness.twoWay(held)).toBe(3);
 
-    harness.server.types.set("test.note", { ...noteType });
-    harness.server.grants = {
-      ...grants,
-      type_permissions: { "test.entry": "write", "test.note": "write" },
-    };
+    restored();
     expect(await harness.twoWay(held)).toBe(0);
-    expect(held.changes.map(({ item }) => item.properties["title"])).toEqual([
-      "Edited",
-    ]);
+    expect(
+      held.changes.map(({ kind, item }) => [
+        kind,
+        item.properties["vendor_id"],
+      ]),
+    ).toEqual(
+      expect.arrayContaining([
+        ["updated", "n1"],
+        ["purged", "v2"],
+      ]),
+    );
+    expect(
+      held.changes.flatMap(
+        ({ connections }) => connections?.["test.about"]?.removed ?? [],
+      ),
+    ).toHaveLength(1);
+    expect(harness.server.row("a:1").properties["title"]).toBe("Changed");
     expect(harness.problems()).toEqual({});
   });
 
-  it("keeps a connection removed in Marfa meanwhile, and carries it once a key writes the type again", async () => {
-    const held = connected();
-    expect(await harness.twoWay(held)).toBe(0);
-    const { grants } = harness.server;
-    harness.server.deleteType("test.note");
-    expect(await harness.twoWay(held)).toBe(0);
-    harness.server.removeEdge(harness.server.edges[0]?.id ?? "");
-    expect(await harness.twoWay(held)).toBe(0);
-    held.entries = [entry("Changed")];
-    expect(await harness.twoWay(held)).toBe(0);
-    expect(harness.server.edges).toEqual([]);
-    expect(held.changes).toEqual([]);
-
-    harness.server.types.set("test.note", { ...noteType });
-    harness.server.grants = {
-      ...grants,
-      type_permissions: { "test.entry": "write", "test.note": "write" },
-    };
-    expect(await harness.twoWay(held)).toBe(0);
-    expect(
-      held.changes.map(({ connections }) =>
-        connections?.["test.about"]?.removed.map(({ id }) => id),
-      ),
-    ).toEqual([[harness.server.row("n:1").id]]);
-    expect(harness.server.edges).toEqual([]);
-  });
-
-  it("goes on where it is mapped onto another type, and its own is asked for nowhere", async () => {
+  it("does not stop the connector while the kind is mapped onto another type", async () => {
     const held = connected();
     harness.server.mapOntoTickets("note");
     expect(await harness.twoWay(held)).toBe(0);
@@ -143,50 +164,62 @@ describe("a kind whose own type the key does not write", () => {
       type: "common.ticket.task",
       properties: { title: "New" },
     });
-    expect(Object.keys(harness.problems())).toEqual([
-      "mapping-connection:entry:test.about",
-    ]);
     expect(naming("test.note")).toBe(0);
   });
 
-  it("has its host mint a key, with exit 3, where the plugin brought the type", async () => {
-    harness.server.grants.type_permissions = { "test.entry": "write" };
+  it("does not stop the connector while the kind is off, which leaves the kind's rows and the connections to them", async () => {
     const held = connected();
-    expect(await harness.twoWay(held)).toBe(3);
-    expect(harness.lastRun().error).toContain(
-      "does not write test.note, which the plugin brought and a new key writes",
-    );
-    expect(held.runs).toBe(0);
+    expect(await harness.twoWay(held)).toBe(0);
+    const row = structuredClone(harness.server.row("n:1"));
+    const edges = structuredClone(harness.server.edges);
+    expect(edges).toHaveLength(1);
+    harness.server.deleteType("test.note");
+    turn(false);
+    harness.server.requests.length = 0;
+    held.entries = [entry("Changed")];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.row("a:1").properties["title"]).toBe("Changed");
+    expect(harness.server.row("n:1")).toEqual(row);
+    expect(harness.server.edges).toEqual(edges);
+    expect(naming("test.note")).toBe(0);
+    expect(Object.keys(harness.problems())).toEqual([
+      "mapping-connection:entry:test.about",
+    ]);
+
+    restored();
+    turn(true);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.edges).toEqual(edges);
+    expect(harness.problems()).toEqual({});
   });
 
-  it("stops alone where the type goes in the middle of a run under --every", async () => {
+  it("stops a connector that runs once the kind is turned on, and is checked again once the key writes it", async () => {
     const held = connected();
-    const exit = harness.twoWayRunning(held, [
-      "--every",
-      "15m",
-      "--look-every",
-      "15m",
-    ]);
-    await until(() => harness.server.runs.length === 1);
-    held.entries = [
-      { source_id: "a:1", properties: { title: "Later", vendor_id: "v1" } },
-    ];
-    held.notes = [
-      note,
-      { source_id: "n:2", properties: { title: "Two", vendor_id: "n2" } },
-    ];
-    harness.server.beforeAnswer = ({ path }) => {
-      if (path === "/items/bulk") harness.server.deleteType("test.note");
-    };
+    expect(await harness.twoWay(held)).toBe(0);
+    harness.server.deleteType("test.note");
+    turn(false);
+    const running = () =>
+      harness.twoWayRunning(held, ["--every", "15m", "--look-every", "15m"]);
+    let exit = running();
+    await until(() => harness.server.runs.length === 2);
+    turn(true);
     await harness.clock.wake(15 * 60_000);
-    await until(() => harness.server.runs.length === 3);
-    expect(harness.server.runs.map((run) => run.outcome)).toEqual([
-      "succeeded",
-      "failed",
-      "succeeded",
-    ]);
-    expect(harness.server.row("a:1").properties["title"]).toBe("Later");
-    expect(harness.problems()[stopped]).toBeDefined();
+    expect(await exit).toBe(3);
+    expect(harness.lastRun().error).toContain("where the kind note lands");
+
+    turn(false);
+    exit = running();
+    await until(() => harness.server.runs.length === 4);
+    restored();
+    turn(true);
+    const checks = () =>
+      harness.server.requestsTo("POST", "/types/normalize").length;
+    const before = checks();
+    await harness.clock.wake(15 * 60_000);
+    await until(() => harness.server.runs.length === 5);
+    expect(harness.lastRun().outcome).toBe("succeeded");
+    expect(checks()).toBe(before + 2);
+    expect(harness.server.row("n:1").state).toBe("active");
     harness.stop();
     expect(await exit).toBe(0);
   });

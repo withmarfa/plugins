@@ -140,7 +140,7 @@ export class MarfaUnreachable extends Error {
 }
 
 // The key no longer reaches what the connector writes, found on a run: every
-// later write would be refused too. The start's check says what to do about it.
+// later write would be refused too. The next start says what mends it.
 export class KeyNarrowed extends Error {
   override name = "KeyNarrowed";
 }
@@ -267,9 +267,9 @@ export function marfaFetch(
             : request.clone(),
           ends,
         );
-        // Read as Marfa's, a 401 would condemn the key and a 404 say that a row
-        // or a type is gone.
-        if ([401, 404].includes(response.status) && !fromMarfa(response)) {
+        // Read as Marfa's, a 401 would condemn the key, a 403 refuse a row or a
+        // file for good, and a 404 say that a row or a type is gone.
+        if ([401, 403, 404].includes(response.status) && !fromMarfa(response)) {
           await response.body?.cancel();
           throw new MarfaUnreachable(notMarfa(request.url, response.status));
         }
@@ -289,8 +289,9 @@ export function marfaFetch(
 }
 
 // Whose failure an error is, by what it is, never what it says. `registration`:
-// a connector Marfa no longer holds, a type of its own or the key's reach to
-// one, which registering again mends or judges; `key`: a key Marfa refuses.
+// a connector Marfa no longer holds or a type of its own, mended by registering
+// again; `key`: a key Marfa refuses or that no longer reaches the connector's
+// types.
 export type Cause =
   "marfa" | "refused" | "key" | "registration" | "address" | "run";
 
@@ -302,9 +303,9 @@ export function causeOf(error: unknown): Cause {
   ) {
     if (at instanceof MarfaUnreachable) return "marfa";
     if (at instanceof MarfaAddress) return "address";
-    if (at instanceof KeyNarrowed) return "registration";
+    if (at instanceof KeyNarrowed) return "key";
     if (!(at instanceof Refusal)) continue;
-    if (at.status === 401 && at.code === "unauthorized") return "key";
+    if (at.status === 401) return "key";
     if (
       (at.status === 404 && at.code === "connector_not_found") ||
       at.code === "unknown_type"
@@ -944,10 +945,6 @@ export class Marfa {
     if (response.status === 404 || response.status === 403) return undefined;
     if (data === undefined) throw refusal(response, error);
     return data;
-  }
-
-  async bringerOf(type: string): Promise<string | undefined> {
-    return (await this.typeHeld(type))?.provenance.plugin?.name;
   }
 
   async heldReadOnlyTypes(keyId: string): Promise<string[] | undefined> {
