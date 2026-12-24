@@ -226,6 +226,18 @@ describe("a field the entry keeps", () => {
     expect(harness.problems()[`replaced:${ownType.id}:body`]).toContain(id);
   });
 
+  it("goes back to what the row held where nothing is agreed and the vendor declines a person's change", async () => {
+    const given = held();
+    await ran(given);
+    const { id } = harness.server.row("a:1");
+    harness.server.agreements.delete(id);
+    given.entries = [unread("One")];
+    await ran(given);
+    harness.server.edit(id, { note: "Mine" });
+    given.declined = new Set([id]);
+    expect(await ran(given)).toMatchObject({ note: "Hello" });
+  });
+
   it("stands as a person's where nothing is agreed and the kind preserves what the row held", async () => {
     const given = {
       ...held(),

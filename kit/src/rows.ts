@@ -2524,6 +2524,8 @@ export class Rows {
         const moved =
           !mirroredOnly &&
           vendor !== agreed &&
+          // Nothing the vendor gave replaces what Marfa held before the first agreement.
+          (vendor !== "" || agreement.byHand?.includes(field) !== true) &&
           field !== kind.fieldMap?.statusField() &&
           field !== kind.statusField &&
           field !== kind.link;

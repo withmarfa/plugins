@@ -144,8 +144,8 @@ export interface Entry {
   /** An absent or `null` property is cleared on a write; an `onChange` answer changes only those it names. */
   properties: Readonly<Record<string, unknown>>;
   /**
-   * Fields the vendor couldn't give this time. Each keeps what Marfa holds, as does a
-   * target whose template reads one.
+   * Fields whose value the connector doesn't have this time. Each keeps what Marfa
+   * holds, as does a target whose template reads one.
    */
   keep?: readonly string[] | undefined;
   occurred_at?: string | undefined;
