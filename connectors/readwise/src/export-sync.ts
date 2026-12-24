@@ -42,6 +42,7 @@ import { ProgressNotSaved, type Held } from "./held.js";
 import { ownSourceType } from "./own-source.js";
 import { highlightReadsBack, sourceReadsBack } from "./read-back.js";
 import { untilNextRun, upsertPage, waitingText, withValidIds } from "./page.js";
+import { savedIds } from "./reader/checkpoint.js";
 import { Returns, type ReturnedState } from "./returned.js";
 import { refuseMoved } from "./saved-account.js";
 import { namedRows, type Asking } from "./unsent.js";
@@ -87,6 +88,10 @@ interface Progress extends ReturnedState {
   gone?: Partial<Record<Kind, number[]>>;
 }
 const stateKey = "export";
+const unlisted = (listing: unknown): ReadonlySet<string> =>
+  new Set(
+    savedIds((listing as { pending?: unknown } | undefined)?.pending ?? []),
+  );
 const fullEvery = 24 * 60 * 60 * 1000;
 const overlap = 5 * 60 * 1000;
 const goneLimit = 3_000;
@@ -585,7 +590,9 @@ export async function sync(
             );
         },
     options.held,
-    options.readerListing === true && !hinted,
+    options.readerListing === true && !hinted
+      ? unlisted(context.forScope("reader-list").state.get("listing"))
+      : undefined,
   );
   const shape = hash([
     readerBase,

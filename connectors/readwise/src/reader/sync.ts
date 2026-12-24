@@ -19,6 +19,7 @@ import {
   mapReaderHighlight,
   readerContentRevision,
   readerIdentity,
+  readerIdOf,
   type ReaderReader,
   type ExportClient,
   type ReaderDocument,
@@ -39,7 +40,7 @@ import {
 import { parseConfig } from "./config.js";
 import type { settings } from "../settings.js";
 import { ReaderIdentities } from "./identity.js";
-import { packIdentities, unpackIdentities } from "./checkpoint.js";
+import { packIdentities, savedIds } from "./checkpoint.js";
 import { Listed } from "./listed.js";
 import { heldRows, ProgressNotSaved } from "../held.js";
 import { untilNextRun, upsertPage, waitingText } from "../page.js";
@@ -127,20 +128,12 @@ function progress(
   if (typeof value !== "object" || value === null)
     throw new Error("Reader listing progress is invalid");
   const saved = structuredClone(value) as Progress;
-  const restore = (ids: unknown): string[] => {
-    const values = Array.isArray(ids)
-      ? ids
-      : unpackIdentities(ids, "listing identities");
-    if (!strings(values))
-      throw new Error("Reader saved listing identities are invalid");
-    return values;
-  };
-  saved.pending = restore(saved.pending);
+  saved.pending = savedIds(saved.pending);
   // The walk starts again for another fingerprint, whatever it held.
   if (saved.fingerprint !== fingerprint) delete saved.walk;
   if (saved.reconcile !== undefined) {
-    saved.reconcile.remaining = restore(saved.reconcile.remaining);
-    saved.reconcile.confirmed = restore(saved.reconcile.confirmed);
+    saved.reconcile.remaining = savedIds(saved.reconcile.remaining);
+    saved.reconcile.confirmed = savedIds(saved.reconcile.confirmed);
   }
   refuseMoved("listing", saved, account, endpoint);
   if (
@@ -334,6 +327,12 @@ export async function sync(
         ...(pictures && { pictures: pictureListing(pictureScope.state) }),
       }),
   };
+  const linkOf = ({ id, category }: ReaderDocument): string =>
+    readerIdentity(
+      config.account,
+      category === "highlight" ? "highlight" : "document",
+      id,
+    );
   const cached = new Map<string, ReaderDocument | undefined>();
   const get = async (id: string): Promise<ReaderDocument | undefined> => {
     if (cached.has(id)) return cached.get(id);
@@ -373,6 +372,38 @@ export async function sync(
       current = await get(current.parent_id);
     }
     return true;
+  };
+  /** The links of those of these, and of the documents they are under, whose row in Marfa follows Reader. */
+  const followed = async (
+    documents: readonly ReaderDocument[],
+  ): Promise<ReadonlySet<string>> => {
+    const links = new Set(
+      documents.flatMap((document) => [
+        linkOf(document),
+        ...(document.parent_id
+          ? [readerIdentity(config.account, "document", document.parent_id)]
+          : []),
+      ]),
+    );
+    const found = new Set<string>();
+    for (const type of [sourceType.id, highlightType.id]) {
+      const fields = context.written(type);
+      if (fields.length === 0) continue;
+      const { items } = await context.inspect(type, { links: [...links] });
+      // A link can be typed onto any item, so it doesn't say that the connector read the document.
+      const read = fields.includes("reader_id")
+        ? ({ properties }: Item) =>
+            properties["reader_id"] === readerIdOf(type, properties)
+        : ({ source, source_id }: Item) =>
+            source === "readwise" && source_id != null;
+      for (const row of items)
+        if (
+          read(row) &&
+          (row.state === "active" || readerArchived(row.properties))
+        )
+          found.add(String(row.properties["canonical_key"]));
+    }
+    return found;
   };
   const importDocuments = async (
     documents: readonly ReaderDocument[],
@@ -426,10 +457,15 @@ export async function sync(
       (a, b) =>
         Number(a.category === "highlight") - Number(b.category === "highlight"),
     );
+    // Asked for once for the whole page, and only where one of it is in the feed.
+    let rows: ReturnType<typeof followed> | undefined;
+    const isFollowed = async (document: ReaderDocument): Promise<boolean> =>
+      (await (rows ??= followed(sorted))).has(linkOf(document));
     for (const document of sorted) {
       context.signal.throwIfAborted();
       try {
-        if (!(await inScope(document))) {
+        const scoped = await inScope(document);
+        if (!scoped && !(await isFollowed(document))) {
           settled(document);
           continue;
         }
@@ -495,7 +531,10 @@ export async function sync(
             if (parentIdentity.purged) {
               mapped.entry.connections = { "excerpt-of": [], references: [] };
               mapped.conditions.push("purged-parent");
-            } else if (!combined.has(parent.id)) {
+            } else if (
+              !combined.has(parent.id) &&
+              (scoped || (await isFollowed(parent)))
+            ) {
               combined.set(parent.id, parent);
               const parentMapped = mapReaderSource(
                 config.account,
@@ -849,15 +888,8 @@ export async function sync(
         : walk.keys === undefined
           ? Listed.of(total, walk.start)
           : Listed.read(walk.keys, walk.start);
-      for (const { id, category } of page.results)
-        if (category !== "note")
-          listed?.add(
-            readerIdentity(
-              config.account,
-              category === "highlight" ? "highlight" : "document",
-              id,
-            ),
-          );
+      for (const document of page.results)
+        if (document.category !== "note") listed?.add(linkOf(document));
       walk.listed += page.results.length;
       if (listed !== undefined) walk.keys = listed.toString();
       if (page.nextPageCursor === null) {

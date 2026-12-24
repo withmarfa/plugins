@@ -38,6 +38,18 @@ export function packWithin(
     );
   }
 }
+/** IDs saved as they are, or packed where they are many. */
+export function savedIds(ids: unknown): string[] {
+  const values = Array.isArray(ids)
+    ? ids
+    : unpackIdentities(ids, "listing identities");
+  if (
+    !Array.isArray(values) ||
+    values.some((value) => typeof value !== "string")
+  )
+    throw new Error("Reader saved listing identities are invalid");
+  return values as string[];
+}
 export function unpackIdentities(value: unknown, label: string): unknown {
   if (
     typeof value !== "object" ||

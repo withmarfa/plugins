@@ -103,8 +103,8 @@ export class SharedRows {
     private readonly reader: ReaderReader,
     private readonly preserve?: (job: ContentJob) => Promise<void>,
     private readonly held: Held = nothingHeld,
-    // Set where Reader's own listing keeps the rows it manages current.
-    private readonly readerListing = false,
+    // Set where Reader's own listing keeps the rows it manages current, all but those with these Reader IDs, which it could not import.
+    private readonly unlisted?: ReadonlySet<string>,
   ) {}
   private check(row: Item): void {
     if (this.held.key(row.id))
@@ -298,7 +298,13 @@ export class SharedRows {
   }
   /** Whether asking Reader for a row would bring nothing the row lacks, so that a daily read of a large library asks it for none. */
   private saidAlready(kind: Kind, row: Item, entry: Entry): boolean {
-    if (!this.readerListing) return false;
+    const id = readerIdOf(row.type, row.properties);
+    if (
+      this.unlisted === undefined ||
+      id === undefined ||
+      this.unlisted.has(id)
+    )
+      return false;
     const { properties: held } = row;
     const written = new Set(this.context.written(kinds[kind]));
     const same = (field: string, value: unknown, was = held[field]) =>
