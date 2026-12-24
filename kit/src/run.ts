@@ -7422,7 +7422,12 @@ export async function runOnce<E extends SettingsDeclaration>(
   // past it with the next save of the state.
   const passLog = async (cursor: string | undefined): Promise<void> => {
     await keepTagsDue();
-    await store.flush(undefined, check);
+    try {
+      await store.flush(undefined, check);
+    } catch (error) {
+      phase.failedPrerequisite = true;
+      throw error;
+    }
     acknowledged = {
       ...acknowledged,
       ...(cursor !== undefined && passed(cursor)),
