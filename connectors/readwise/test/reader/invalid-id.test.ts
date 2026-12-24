@@ -1,0 +1,83 @@
+import { Pacer } from "@withmarfa/connector/pacer";
+import { expect, it, vi } from "vitest";
+import { problems } from "../returned-library.js";
+import { fixture, readerOn } from "../support.js";
+
+// A refresh of this many rows asks Reader past its 20 a minute.
+vi.mock("../../src/pacing.js", () => {
+  const pacer = new Pacer({ perMinute: 1_000_000 });
+  return { pacerFor: () => pacer };
+});
+
+const bad = "bad\u0001id";
+const said = (
+  marfa: Awaited<ReturnType<typeof fixture>>["marfa"],
+): string | undefined =>
+  marfa.problems.get("readwise")?.["readwise:reader-invalid-id"];
+const listing = (
+  marfa: Awaited<ReturnType<typeof fixture>>["marfa"],
+): Record<string, unknown> =>
+  (marfa.connectorState?.["state"] as Record<string, unknown>)[
+    "listing"
+  ] as Record<string, unknown>;
+
+it("brings in the other documents where Reader's ID of one is not valid", async () => {
+  const { marfa, vendor, once } = await fixture(readerOn, false, 1);
+  vendor.documents.set(bad, { id: bad, category: "article", title: "Bad" });
+  vendor.documents.set("under", {
+    id: "under",
+    category: "highlight",
+    parent_id: bad,
+    content: "Under the left-out document",
+  });
+  vendor.documents.set("doc-2", {
+    id: "doc-2",
+    category: "article",
+    title: "Second",
+  });
+  await once();
+  expect(marfa.row("primary:reader-document:doc-2").state).toBe("active");
+  expect(marfa.row("primary:reader-highlight:under").state).toBe("active");
+  expect(said(marfa)).toMatch(/^1 Reader document was left out: /);
+  expect(listing(marfa)).toHaveProperty("completed");
+  expect(listing(marfa)).not.toHaveProperty("walk");
+  expect(listing(marfa)["pending"]).toEqual([]);
+
+  // Stands on a run that does not list it, until a read of everything.
+  vendor.documents.delete(bad);
+  await once();
+  expect(said(marfa)).toBeDefined();
+  delete listing(marfa)["fullAt"];
+  await once();
+  expect(said(marfa)).toBeUndefined();
+  expect(marfa.rows.filter((row) => row.state === "archived")).toEqual([]);
+});
+
+// With Reader off, rows Reader manages are refreshed from a listing of it.
+it("refreshes rows from a Reader listing that holds a document whose ID is not valid", async () => {
+  const run = await fixture(readerOn);
+  const { vendor, once, rows } = run;
+  for (let at = 0; at < 30; at++) {
+    const id = `saved-${String(at)}`;
+    vendor.sources.push({
+      user_book_id: 100 + at,
+      source: "reader",
+      external_id: id,
+      title: `Export ${String(at)}`,
+      highlights: [{ id: 500 + at, text: `Passage ${String(at)}` }],
+    });
+    vendor.documents.set(id, { id, category: "article", title: id });
+  }
+  await once();
+  vendor.documents.set(bad, { id: bad, category: "article", title: "Bad" });
+  vendor.documents.set("saved-0", {
+    id: "saved-0",
+    category: "article",
+    title: "Renamed",
+  });
+  await once({ readwise_reader: false });
+  expect(problems(run)).not.toContain("refresh listing");
+  expect(
+    rows("readwise.source").map((row) => row.properties["title"]),
+  ).toContain("Renamed");
+});

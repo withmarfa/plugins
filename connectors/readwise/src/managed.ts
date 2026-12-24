@@ -102,13 +102,14 @@ export class SharedRows {
     const cursors = new Set<string>();
     let cursor: string | undefined;
     let total: number | undefined;
+    let invalid = 0;
     for (;;) {
       this.context.signal?.throwIfAborted();
       const page = parseReaderPage(
         await this.reader.page(cursor === undefined ? {} : { cursor }),
       );
       total ??= page.count;
-      if (page.count !== total - identities.size)
+      if (page.count !== total - identities.size - invalid)
         throw new Error(
           "Reader remaining count does not match the refresh listing progress",
         );
@@ -118,10 +119,12 @@ export class SharedRows {
         identities.add(document.id);
         if (wanted.has(document.id)) found.set(document.id, document);
       }
+      const listed = page.results.length + (page.invalid ?? 0);
+      invalid += page.invalid ?? 0;
       if (
-        page.results.length > page.count ||
+        listed > page.count ||
         (page.nextPageCursor === null &&
-          (page.count !== page.results.length || identities.size !== total))
+          (page.count !== listed || identities.size + invalid !== total))
       )
         throw new Error(
           "Reader refresh listing count does not match its unique documents",
@@ -134,7 +137,7 @@ export class SharedRows {
       )
         return;
       if (page.nextPageCursor === null) break;
-      if (page.results.length === 0)
+      if (listed === 0)
         throw new Error(
           "Reader returned an empty intermediate refresh listing page",
         );

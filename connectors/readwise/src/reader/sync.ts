@@ -14,6 +14,7 @@ import {
   ReadwiseThrottleError,
   ReadwiseAuthorizationError,
   parseReaderPage,
+  invalidId,
   isReaderManaged,
   mapReaderSource,
   mapReaderHighlight,
@@ -87,6 +88,8 @@ interface Walk {
   seen: string[];
   total: number | null;
   identities: string[];
+  // Documents listed that have no ID to keep in `identities`.
+  invalid?: number;
   full: boolean;
   missing: string[];
 }
@@ -104,12 +107,16 @@ interface Progress {
   walk?: Walk;
   reconcile?: Reconcile;
   pending: string[];
+  // As many documents as the last read of everything, or a walk since, left out.
+  invalid?: number;
 }
 const fullEvery = 24 * 60 * 60 * 1000;
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const timestamp = (value: unknown): value is string =>
   typeof value === "string" && Number.isFinite(Date.parse(value));
+const tally = (value: unknown): boolean =>
+  value === undefined || (Number.isSafeInteger(value) && Number(value) >= 0);
 const strings = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((item) => typeof item === "string");
 function progress(
@@ -145,6 +152,7 @@ function progress(
     typeof saved.fingerprint !== "string" ||
     !strings(saved.pending) ||
     saved.pending.length > 1000 ||
+    !tally(saved.invalid) ||
     [saved.completed, saved.fullAt, saved.retryUntil].some(
       (value) => value !== undefined && !timestamp(value),
     )
@@ -164,6 +172,7 @@ function progress(
         (!Number.isSafeInteger(walk.total) ||
           walk.total < walk.identities.length)) ||
       (walk.total === null && walk.identities.length !== 0) ||
+      !tally(walk.invalid) ||
       typeof walk.full !== "boolean"
     )
       throw new Error("Reader saved walk is invalid");
@@ -797,6 +806,7 @@ export async function sync(
           seen: [],
           total: null,
           identities: [],
+          invalid: 0,
           missing: [...(await held(context, config.account)).keys()],
         };
         await checkpoint(scope, saved);
@@ -811,7 +821,10 @@ export async function sync(
         throw new Error(message);
       };
       const total = walk.total ?? page.count;
-      if (page.count !== total - walk.identities.length)
+      const before = walk.invalid ?? 0;
+      const here = page.invalid ?? 0;
+      const listed = page.results.length + here;
+      if (page.count !== total - walk.identities.length - before)
         await incomplete(
           "Reader remaining count does not match the listing progress",
         );
@@ -821,14 +834,14 @@ export async function sync(
       ]);
       if (
         observedIds.size !== walk.identities.length + page.results.length ||
-        page.results.length > page.count ||
+        listed > page.count ||
         (page.nextPageCursor === null &&
-          (page.count !== page.results.length || observedIds.size !== total))
+          (page.count !== listed || observedIds.size + before + here !== total))
       )
         await incomplete(
           "Reader listing count does not match its unique documents",
         );
-      if (page.results.length === 0 && page.nextPageCursor !== null)
+      if (listed === 0 && page.nextPageCursor !== null)
         await incomplete("Reader returned an empty intermediate listing page");
       if (page.nextPageCursor !== null) {
         const digest = hash(page.nextPageCursor);
@@ -841,6 +854,7 @@ export async function sync(
       if (!(await importDocuments(page.results))) return false;
       walk.total = total;
       walk.identities = [...observedIds];
+      walk.invalid = before + here;
       const observed = new Set(
         page.results
           .filter((row) => row.category !== "note")
@@ -860,6 +874,10 @@ export async function sync(
         );
       if (page.nextPageCursor === null) {
         saved.completed = walk.start;
+        // Only a read of everything shows that Reader lists fewer.
+        saved.invalid = walk.full
+          ? walk.invalid
+          : Math.max(saved.invalid ?? 0, walk.invalid);
         if (walk.full) {
           saved.fullAt = walk.start;
           saved.reconcile = { remaining: walk.missing, confirmed: [] };
@@ -945,6 +963,12 @@ export async function sync(
         context.log.condition(
           "readwise:reader-waiting",
           waitingText("Reader document", saved.pending),
+        );
+      const invalid = Math.max(saved.invalid ?? 0, saved.walk?.invalid ?? 0);
+      if (invalid > 0)
+        context.log.condition(
+          "readwise:reader-invalid-id",
+          `${String(invalid)} Reader ${invalid === 1 ? "document was" : "documents were"} left out: ${invalid === 1 ? "its ID" : "the ID of each"} ${invalidId}`,
         );
       const left = saved.reconcile?.remaining ?? [];
       for (const [type, kind] of [

@@ -49,6 +49,8 @@ export interface ReaderPage {
   count: number;
   nextPageCursor: string | null;
   results: ReaderDocument[];
+  /** How many documents `count` covers that `results` leaves out, each for an ID that is not valid. */
+  invalid?: number;
 }
 const stringFields = [
   "title",
@@ -90,6 +92,8 @@ export function validId(value: unknown): value is string {
       return false;
   return true;
 }
+export const invalidId =
+  "is empty or not text, is over 512 characters or holds a control or broken character";
 export function parseReaderPage(value: unknown): ReaderPage {
   if (
     !record(value) ||
@@ -100,19 +104,28 @@ export function parseReaderPage(value: unknown): ReaderPage {
   )
     throw new Error("Reader returned an invalid page");
   const seen = new Set<string>();
+  const results: Record<string, unknown>[] = [];
+  let invalid = Number(value["invalid"] ?? 0);
   for (const row of value["results"]) {
-    if (
-      !record(row) ||
-      !validId(row["id"]) ||
-      typeof row["category"] !== "string" ||
-      row["category"] === "" ||
-      seen.has(row["id"])
-    )
+    const id: unknown = record(row) ? row["id"] : undefined;
+    if (!record(row) || (typeof id === "string" && id !== "" && seen.has(id)))
       throw new Error("Reader returned an invalid or duplicate document");
-    seen.add(row["id"]);
+    if (typeof id === "string") seen.add(id);
+    if (!validId(id)) {
+      invalid++;
+      continue;
+    }
+    if (typeof row["category"] !== "string" || row["category"] === "")
+      throw new Error("Reader returned an invalid or duplicate document");
     for (const field of stringFields)
       if (row[field] != null && typeof row[field] !== "string")
         throw new Error(`Reader returned invalid ${field}`);
+    // Only a document left out has such an ID, so what is under it has no parent here.
+    results.push(
+      row["parent_id"] != null && !validId(row["parent_id"])
+        ? { ...row, parent_id: null }
+        : row,
+    );
     for (const field of ["word_count", "highlight_offset"])
       if (row[field] != null && !Number.isSafeInteger(row[field]))
         throw new Error(`Reader returned invalid ${field}`);
@@ -130,7 +143,11 @@ export function parseReaderPage(value: unknown): ReaderPage {
     )
       throw new Error("Reader returned a child without content");
   }
-  return value as unknown as ReaderPage;
+  return {
+    ...(value as unknown as ReaderPage),
+    results: results as unknown as ReaderDocument[],
+    ...(invalid > 0 && { invalid }),
+  };
 }
 export function readerIdentity(
   account: string,

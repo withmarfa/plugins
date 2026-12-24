@@ -105,6 +105,27 @@ describe("shared Reader mapping", () => {
     ])
       expect(() => parseReaderPage(value)).toThrow();
   });
+  it("leaves out a document whose ID is not valid and still counts it", () => {
+    const parsed = parseReaderPage({
+      count: 3,
+      nextPageCursor: null,
+      results: [document, { id: "" }, { category: "article" }],
+    });
+    expect(parsed.results).toEqual([document]);
+    expect(parsed.invalid).toBe(2);
+    expect(parseReaderPage(parsed).invalid).toBe(2);
+    for (const id of [document.id, "bad\u0001id"])
+      expect(() =>
+        parseReaderPage({
+          count: 2,
+          nextPageCursor: null,
+          results: [
+            { ...document, id },
+            { ...document, id },
+          ],
+        }),
+      ).toThrow("duplicate");
+  });
   it("retains an existing natural key in every state and refuses conflicting identities", () => {
     const key = readerIdentity("one", "document", "doc");
     for (const state of ["active", "archived", "trashed", "purged"] as const) {
