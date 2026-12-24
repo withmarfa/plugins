@@ -2910,7 +2910,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const lost = leaveLog(stored);
     if (lost > 0) raised.set("purges-unread", unreadIn(lost));
   }
-  // The names of the items nothing was agreed for came with the instance.
+  // Nor does such a state name the items that nothing was agreed for.
   const unnamed = stored.cursor !== undefined && stored.instance === undefined;
   const proof = new PurgeProof(stored, connector.onChange !== undefined);
   if (

@@ -556,7 +556,11 @@ function agreementOf(value: unknown): Agreement | undefined {
   if (state !== "active" && state !== "archived" && state !== "trashed") {
     return undefined;
   }
-  return value as unknown as Agreement;
+  const agreement = { ...value } as unknown as Agreement;
+  // One that holds nothing of the vendor's names no link the vendor agreed.
+  if (Object.keys(vendor).length === 0)
+    Reflect.deleteProperty(agreement, "link");
+  return agreement;
 }
 
 export const reasonBytes = 200;

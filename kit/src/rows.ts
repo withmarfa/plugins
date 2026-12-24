@@ -2796,9 +2796,7 @@ export class Rows {
     await this.store.fetch(own.map((item) => item.id));
     return new Set(
       own
-        .filter((item) => {
-          return isTold(this.kind, item, this.store.get(item.id));
-        })
+        .filter((item) => isTold(this.kind, item, this.store.get(item.id)))
         .map((item) => item.id),
     );
   }

@@ -362,6 +362,24 @@ describe("a purge of an item the connector never agreed", () => {
     expect(unvouched(id)).toContain("is not carried");
   });
 
+  it("isn't sent for one whose agreement holds nothing of the vendor's, nor is an edit of it", async () => {
+    const held = holding("e1");
+    const id = put("e0");
+    await run(held);
+    harness.server.agreements.set(id, {
+      record: { vendor: {}, marfa: {}, state: "active", link: "v-e0" },
+      waiting: false,
+      updated_at: harness.server.byId(id).updated_at,
+    });
+    harness.server.edit(id, { title: "Edited" });
+    harness.server.edit(idOf("e1"), { title: "Edited" });
+    expect(await run(held)).toEqual(["updated v-e1"]);
+    binAndPurge(id);
+    binAndPurge(idOf("e1"));
+    held.entries = [];
+    expect(await run(held)).toEqual(["purged v-e1"]);
+  });
+
   it("isn't sent for a conflicted copy given a link, nor is an edit or a trash of it", async () => {
     const held = holding("e0");
     held.conflictedCopy = { create: false };
