@@ -72,6 +72,7 @@ export async function finishStatusReturn(
   plan: Plan | undefined,
   conditions: Map<string, string>,
 ): Promise<string | undefined> {
+  const planned = intent.own ? plan?.kinds.get(intent.own) : undefined;
   const store = new Store(marfa, connectorId, process);
   const row = await marfa.item(intent.id, true);
   const clear = async () => {
@@ -87,11 +88,20 @@ export async function finishStatusReturn(
       `${intent.id} is held because ${why}. Move it back to ${intent.from} and retry the rewrite to recover its current status`,
     );
   };
+  // The row is on a type the kind has since left, where Marfa may not show it,
+  // and the rewrite that moves it on takes over what this return holds.
+  if (
+    planned !== undefined &&
+    planned.off === undefined &&
+    planned.target !== intent.to &&
+    (row === undefined || row.type === intent.to)
+  )
+    return;
   if (row?.type !== intent.to) {
     await clear();
     return;
   }
-  const map = intent.own ? plan?.kinds.get(intent.own)?.fields : undefined;
+  const map = planned?.fields;
   if (intent.mapping !== undefined && map?.mark !== intent.mapping) {
     hold("its destination mapping changed before the agreement was saved");
     return;
@@ -126,9 +136,15 @@ export async function finishStatusReturn(
   const field = map?.statusField() ?? intent.field;
   const paired = record.paired;
   const savedAt = Date.parse(saved.get(row.id) ?? "");
+  // An edit from before a move that never settled is in the agreement alone.
+  const unsent =
+    paired?.choice !== undefined && paired.choice === intent.word
+      ? record.waiting?.[field]
+      : undefined;
+  const editAt = intent.editAt ?? unsent;
   const settledSinceEdit =
-    intent.editAt !== undefined &&
-    savedAt > Date.parse(intent.editAt) &&
+    editAt !== undefined &&
+    savedAt > Date.parse(editAt) &&
     (record.marfa[field] ?? "") === mark(intent.word) &&
     record.waiting?.[field] === undefined &&
     paired?.choice === undefined;
@@ -138,13 +154,13 @@ export async function finishStatusReturn(
     ? intent.exactWords.find((word) => mark(word) === record.marfa[field])
     : undefined;
   const agreedBase =
-    laterAgreement && paired?.type === intent.from && paired.base !== undefined
+    (unsent !== undefined ||
+      (laterAgreement && paired?.type === intent.from)) &&
+    paired?.base !== undefined
       ? paired.base
       : (markedBase ?? intent.base);
   const pending =
-    intent.editAt !== undefined &&
-    intent.word !== agreedBase &&
-    !settledSinceEdit;
+    editAt !== undefined && intent.word !== agreedBase && !settledSinceEdit;
   const confirmed =
     !intent.connectorWrite || laterAgreement || paired?.base === intent.base;
   const vendor = !confirmed
@@ -153,9 +169,7 @@ export async function finishStatusReturn(
       ? paired.vendor
       : intent.exactWords.find((word) => mark(word) === record.vendor[field]);
   const raw = paired?.sent !== undefined ? paired.sent : vendor;
-  const ownWords = intent.own
-    ? plan?.kinds.get(intent.own)?.ownStatus?.words
-    : undefined;
+  const ownWords = planned?.ownStatus?.words;
   // A return to the kind's own type often has no field map. The recorded
   // vendor word is written only when that type declares it.
   const landing = (raw: string | null): string | null | undefined => {
@@ -226,14 +240,14 @@ export async function finishStatusReturn(
   if (!localMark) Reflect.deleteProperty(agreement.marfa, field);
   else agreement.marfa[field] = localMark;
   if (!confirmed) Reflect.deleteProperty(agreement.vendor, field);
-  else if (vendor !== undefined) {
-    const physical = landing(vendor);
+  else if (raw !== undefined) {
+    const physical = landing(raw);
     const vendorMark = physical === undefined ? "" : mark(view(physical));
     if (!vendorMark) Reflect.deleteProperty(agreement.vendor, field);
     else agreement.vendor[field] = vendorMark;
   }
-  if (pending && intent.editAt !== undefined) {
-    agreement.waiting = { ...agreement.waiting, [field]: intent.editAt };
+  if (pending) {
+    agreement.waiting = { ...agreement.waiting, [field]: editAt };
     agreement.edited = {
       ...agreement.edited,
       [field]: mark(view(intent.word)),

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mappedRuns } from "./mapped-runs.js";
+import { missedRows } from "./missed-rows.js";
 import { refusedRows } from "./refused-rows.js";
 import type { ScriptedServer } from "./scripted-server.js";
 
@@ -12,6 +13,8 @@ export interface Held {
   // Deletes the item with this `source_id` at the service, or whatever it goes
   // with there, and makes any check that is not due on every run due.
   remove(kind: string, id: string): void;
+  // Makes due what the service asks the connector to wait for between runs.
+  due?(): void;
 }
 
 export interface QuietRun {
@@ -25,6 +28,10 @@ export interface QuietRun {
   without?: Readonly<Record<string, string>>;
   // The kinds that `remove` cannot delete, each with the reason.
   undeleted?: Readonly<Record<string, string>>;
+  // The kinds whose items the service never changes, each with the reason.
+  unchanging?: Readonly<Record<string, string>>;
+  // For a kind whose rows are read again only as one field changes, that field.
+  versions?: Readonly<Record<string, string>>;
   // The conditions that a run may raise, mapped or not.
   conditions?: readonly string[];
 }
@@ -78,7 +85,8 @@ export async function quietCost(
 // with each kind mapped onto another type fail only as
 // `known-mapped-failures.ts` lists. A row that Marfa refuses for its values
 // stops nothing else, but for the kinds `known-refused-rows.ts` lists, and never
-// arrives once the service has deleted it.
+// arrives once the service has deleted it. A row that missed a change takes it
+// once `written` answers something new for its type.
 export function quietRun(connector: QuietRun): void {
   describe("a run with nothing new at the vendor", () => {
     it("sends Marfa few requests, whatever it holds", async () => {
@@ -95,6 +103,7 @@ export function quietRun(connector: QuietRun): void {
   });
   mappedRuns(connector);
   refusedRows(connector);
+  missedRows(connector);
 }
 
 function tally(asked: readonly string[]): string {

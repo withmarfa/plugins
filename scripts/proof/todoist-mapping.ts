@@ -666,6 +666,141 @@ export async function proveTodoistMapping(
         return "of 3 rows the window took, Todoist kept the purged and the restored one, whose edits crossed each way, and deleted the one a person restored and binned, as it did the row a person binned";
       },
     );
+
+    await check(
+      "todoist-mapping: tasks first written on one type of the owner's wait there once the kind lands on another, with one condition and nothing sent, and a rewrite then moves them with the owner's values, takes what Todoist changed meanwhile and names those in the bin",
+      async () => {
+        const status = {
+          type: "status" as const,
+          status_values: [
+            { value: "not_started", group: "not_started" as const },
+            { value: "completed", group: "completed" as const },
+          ],
+        };
+        const text = { type: "string" as const };
+        for (const [id, body] of [
+          ["proof.first", "notes"],
+          ["proof.second", "summary"],
+        ] as const) {
+          const { error } = await marfa.POST("/types", {
+            body: {
+              id,
+              label: id,
+              description: "A type of the owner's for tasks.",
+              fields: { title: text, [body]: text, place: text, status },
+            },
+          });
+          if (error !== undefined)
+            throw new Error(`the type was refused: ${JSON.stringify(error)}`);
+        }
+        const onto = (type: string, body: string): Promise<void> =>
+          save({
+            enabled: true,
+            target_type: type,
+            tier: "feed",
+            fields: {
+              title: { from: "title" },
+              status: { from: "status" },
+              [body]: { from: "description" },
+            },
+          });
+        const onType = async (type: string): Promise<string[]> => {
+          const rows = await rowsOf(marfa, type, "todoist");
+          return ["m", "n", "o", "p"].filter(
+            (id) => rows.get(`${account}:${id}`)?.state === "active",
+          );
+        };
+        const former = async (): Promise<string> =>
+          (await problems())["mapping-former:task"] ?? "";
+        const sent = (): number => todoist.commands("item_update").length;
+
+        await onto("proof.first", "notes");
+        await askRewrite();
+        for (const id of ["m", "n", "o"])
+          todoist.put(
+            todoist.task(id, {
+              content: `Task ${id}`,
+              description: `On ${id}`,
+            }),
+          );
+        await runOnce();
+        const first = await rowsOf(marfa, "proof.first", "todoist");
+        const [m, n, o] = ["m", "n", "o"].map((id) => {
+          const row = first.get(`${account}:${id}`);
+          assert.ok(row, `${id} is not on proof.first`);
+          return row;
+        }) as [Item, Item, Item];
+        const active = [...first.values()].filter(
+          (row) => row.state !== "trashed",
+        ).length;
+
+        await onto("proof.second", "summary");
+        await edit(marfa, m, { notes: "Mine", place: "Shed" });
+        await trash(marfa, o.id);
+        todoist.edit("n", { content: "Task n, renamed" });
+        todoist.put(todoist.task("p", { content: "Task p" }));
+        const before = sent();
+        for (let runs = 0; runs < 2; runs += 1) {
+          await runOnce();
+          assert.deepEqual(await onType("proof.first"), ["m", "n"]);
+          assert.deepEqual(await onType("proof.second"), ["p"]);
+          const said = await problems();
+          assert.deepEqual(
+            Object.keys(said).filter((key) => key.startsWith("refused:")),
+            [],
+          );
+          const says = said["mapping-former:task"] ?? "";
+          assert.ok(
+            says.includes(`${String(active)} rows on proof.first`),
+            says,
+          );
+          assert.ok(
+            says.includes("marfa plugins mapping rewrite todoist --kind task"),
+            says,
+          );
+        }
+        assert.equal(sent(), before);
+        assert.equal(todoist.tasks.get("m")?.description, "On m");
+        assert.equal(todoist.tasks.get("o")?.is_deleted, false);
+        const waited = await former();
+
+        await askRewrite();
+        await runOnce();
+        assert.deepEqual(
+          await rewrites(),
+          [],
+          JSON.stringify(await problems()),
+        );
+        assert.deepEqual(await onType("proof.first"), []);
+        const moved = await rowsOf(marfa, "proof.second", "todoist");
+        const held = (id: string): Item | undefined =>
+          moved.get(`${account}:${id}`);
+        assert.deepEqual([held("m")?.id, held("n")?.id], [m.id, n.id]);
+        assert.partialDeepStrictEqual(held("m")?.properties, {
+          title: "Task m",
+          summary: "Mine",
+          place: "Shed",
+          status: "not_started",
+        });
+        assert.partialDeepStrictEqual(held("n")?.properties, {
+          title: "Task n, renamed",
+          summary: "On n",
+        });
+        assert.equal(todoist.tasks.get("m")?.description, "Mine");
+        assert.equal(sent(), before + 1);
+        const binned = await former();
+        assert.match(binned, /\d+ in the bin on proof\.first/);
+
+        await restore(marfa, o.id);
+        await askRewrite();
+        await runOnce();
+        assert.deepEqual(await rewrites(), []);
+        assert.deepEqual(await onType("proof.second"), ["m", "n", "o", "p"]);
+        await runOnce();
+        assert.equal(sent(), before + 1);
+        return `first "${waited}"; after the rewrite "${binned}"; o moved once it was restored`;
+      },
+    );
   } finally {
     await todoist.close();
   }

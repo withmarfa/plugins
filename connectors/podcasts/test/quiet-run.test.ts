@@ -18,6 +18,10 @@ quietRun({
     transcript: "A transcript stays while Marfa holds its episode",
     audio: "Audio stays while Marfa holds its episode",
   },
+  unchanging: {
+    transcript: "A transcript is saved once, by its address",
+    audio: "Audio is saved once, by its address",
+  },
   sizes: [20, 420],
   async hold(size) {
     const marfa = await scriptedMarfa();

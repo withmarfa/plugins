@@ -12,6 +12,7 @@ import {
   references,
   everyRow,
   linkOf,
+  writtenAs,
 } from "./entries.js";
 import {
   asPersonalToken,
@@ -305,7 +306,7 @@ export async function readNotifications(
     if (polled <= now && now < polled + kept.interval * 1000) return;
   }
   reached(...conditionKeys);
-  const key = `${createHash("sha256").update(token).digest("hex").slice(0, 16)} ${options.scopeText?.trim().toLowerCase() ?? ""}`;
+  const key = `${createHash("sha256").update(token).digest("hex").slice(0, 16)} ${writtenAs(context, notificationType)} ${options.scopeText?.trim().toLowerCase() ?? ""}`;
   const checked = kept === undefined ? NaN : Date.parse(kept.checked);
   // A thread missing from the last listing is confirmed or cleared by the next one, so while any is, the listing is read whole.
   const since =

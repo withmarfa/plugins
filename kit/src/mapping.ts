@@ -820,6 +820,12 @@ async function readByTemplates(
 
 const fileFields = ["blob_ref", "mime_type"];
 
+// Another kind whose rows a type still holds, and the command that moves them.
+export interface Holder {
+  readonly kind: string;
+  readonly command: string;
+}
+
 // Whether the owner's mapping has a kind on, or, where it says nothing, the
 // kind's own default.
 export function kindEnabled(kind: Kind, mapping: Mapping): boolean {
@@ -828,13 +834,14 @@ export function kindEnabled(kind: Kind, mapping: Mapping): boolean {
 }
 
 // A kind is stopped alone, with a condition, where its target is gone, cannot
-// hold its file, or is another kind's type, since the kit could not tell their
-// rows apart.
+// hold its file, or is another kind's type or still holds another kind's rows,
+// since the kit could not tell their rows apart.
 export async function planKinds<E extends SettingsDeclaration>(
   connector: Connector<E>,
   mapping: Mapping,
   resolve: (type: string) => Promise<ResolvedType | undefined>,
   edgeTypes: () => Promise<readonly EdgeType[]>,
+  heldBy?: (target: string, own: string) => Promise<Holder | undefined>,
 ): Promise<Plan> {
   const conditions = new Map<string, string>();
   const notes = new Map<string, string>();
@@ -933,6 +940,18 @@ export async function planKinds<E extends SettingsDeclaration>(
       stop(
         "mapping-shared",
         `the kind ${label} is mapped onto ${target}, which ${owns.has(target) ? "is another kind's own type" : "another kind is also mapped onto"}, so the connector could not tell their items apart, and the kind brings nothing until the mapping gives it a type of its own`,
+      );
+      continue;
+    }
+    const holder = await heldBy?.(target, own);
+    if (holder !== undefined) {
+      const first =
+        mapping.kinds[holder.kind]?.enabled === false
+          ? `turn ${holder.kind} on, map it onto another type and `
+          : "";
+      stop(
+        "mapping-held",
+        `the kind ${label} is mapped onto ${target}, which still holds rows of the kind ${holder.kind}, so the connector could not tell their items apart, and the kind brings nothing. To move those rows, ${first}run ${holder.command}, or map ${label} onto another type`,
       );
       continue;
     }
