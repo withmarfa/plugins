@@ -263,8 +263,15 @@ async function keep(
     typeof prior.row.properties["blob_ref"] === "string" &&
     typeof prior.row.properties["mime_type"] === "string";
   if (known && prior.row) {
+    const entry = fileEntry(asset.id, properties(prior.row), parents);
     await context.upsert(prior.row.type, [
-      fileEntry(asset.id, properties(prior.row), parents),
+      {
+        ...entry,
+        // An owner's mapping can leave a field out of the row's view.
+        keep: fileFields.filter(
+          (field) => !Object.hasOwn(entry.properties, field),
+        ),
+      },
     ]);
     return;
   }
