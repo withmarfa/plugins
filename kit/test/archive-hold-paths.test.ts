@@ -153,3 +153,43 @@ it("gathers in a run for deliveries only the archives of rows they named", async
   expect(f.runs()).toBe(3);
   expect(state("other")).toBe("active");
 });
+
+it("keeps a held batch and its value over a run that an edit starts, and archives it on the next scheduled run", async () => {
+  // The vendor reports each deletion once.
+  let gone: string[] = [];
+  const f = fixture(async (context) => {
+    if (context.hints !== undefined) return;
+    if (f.runs() === 1)
+      await context.upsert(
+        testType.id,
+        names(0, 40).map((name) => entry(name)),
+      );
+    await context.archive(testType.id, gone);
+    gone = [];
+  });
+  expect(await f.start(["--once"])).toBe(0);
+  gone = names(0, 30);
+  expect(await f.start(["--once"])).toBe(0);
+  const held = harness.problems()["archives-held"];
+  const value = /test_confirm_archives=(\S+) for one run/.exec(held ?? "")?.[1];
+  const exit = f.start(["--every", "15m"]);
+  await harness.clock.sleeping(10_000);
+  harness.server.settings = { ...harness.server.settings, [confirm]: value };
+  harness.server.edit(harness.server.row("e35").id, { title: "Edited" });
+  await harness.clock.wake(10_000);
+  await until(() => f.runs() === 4);
+  await harness.clock.sleeping(10_000);
+  expect(active(names(0, 40))).toBe(40);
+  expect(harness.problems()["archives-held"]).toBe(held);
+  expect(harness.problems()["unhinted:e0"]).toBeUndefined();
+  expect(harness.kept()["confirmed"]).toBeUndefined();
+  harness.clock.advance(15 * 60_000);
+  await harness.clock.wake(10_000);
+  await until(() => f.runs() === 5);
+  await harness.clock.sleeping(10_000);
+  harness.stop();
+  expect(await exit).toBe(0);
+  expect(active(names(0, 30))).toBe(0);
+  expect(active(names(30, 40))).toBe(10);
+  expect(harness.kept()["confirmed"]).toEqual({ archives: value });
+});
