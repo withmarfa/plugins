@@ -60,6 +60,11 @@ export interface JudgedBatch {
   /** Whether the batch is large enough to hold, as `overHold` says. */
   readonly over: boolean;
   readonly count: number;
+  /**
+   * What would go, by ids that don't change between runs. Where one setting
+   * confirms more than one hold, name what each hold is on too, or the value
+   * for one releases another with the same members.
+   */
   readonly members: readonly string[];
   /** The owner's setting that confirms the batch. */
   readonly given: unknown;
@@ -810,8 +815,7 @@ export class Holds {
       );
       const taken = withdrawn.filter((key) => active.keys.has(key)).length;
       const going = doomed.length + taken;
-      // A held purge is not kept, so any purge of the kind may be the batch's,
-      // and a run that reads only part may name none of them.
+      // A held purge is not kept, so any purge of the kind may be the batch's.
       const waits =
         earlier !== undefined &&
         (taken > 0 || doomed.some((key) => earlier.has(keyHash(type, key))));
