@@ -185,6 +185,12 @@ export function connectorWith(memory: Memory) {
         const handed = reminders.filter((one) =>
           wanted(reminderType.id, one.id),
         );
+        // Some of these are not handed over, such as those a run for named rows is not asked for.
+        context.stillThere(listType.id, listIds);
+        context.stillThere(
+          reminderType.id,
+          reminders.map((one) => one.id),
+        );
         await context.upsert(
           listType.id,
           handedLists.map((one) => listEntry(one, library)),

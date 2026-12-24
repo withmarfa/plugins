@@ -1449,6 +1449,28 @@ describe("a note gone from the library", () => {
     expect(noteRow(w, all[0]?.id ?? "").state).toBe("archived");
     expect(noteRow(w, all[29]?.id ?? "").state).toBe("active");
   });
+
+  it("archives no note that is back while an edit of it is not finished", async () => {
+    const folder = w.bridge.folder("Notes");
+    const all = Array.from({ length: 30 }, (_, at) =>
+      w.bridge.note(folder, `Note ${String(at)}`, "Text"),
+    );
+    await ok(w);
+    for (const one of all.slice(0, 25)) w.bridge.deleteOnPhone(one.id);
+    await ok(w);
+    for (const one of all) w.bridge.notes.set(one.id, one);
+    const id = all[0]?.id ?? "";
+    w.memory.unfinished.set(id, {
+      wanted: "Text",
+      steps: [],
+      landed: 0,
+      body: "Text",
+      unsure: false,
+    });
+    await ok(w);
+    expect(noteRow(w, id).state).toBe("active");
+    expect(problems(w)["archives-held"]).toBeUndefined();
+  });
 });
 
 describe("the bridge not answering", () => {

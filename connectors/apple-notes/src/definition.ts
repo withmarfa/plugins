@@ -254,6 +254,13 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
                 moved: new Map<string, string>(),
                 record: undefined,
               };
+        // Some of these are not handed over, such as those a run for named rows is not asked for.
+        context.stillThere(folderType.id, view.folderById.keys());
+        context.stillThere(noteType.id, [...view.noteIds, ...locked.standing]);
+        context.stillThere(
+          fileType.id,
+          view.attachments.map((one) => one.id),
+        );
         await context.upsert(
           folderType.id,
           view.folders

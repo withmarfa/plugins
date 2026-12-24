@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { start } from "../../../kit/dist/main.js";
 import { png, scene } from "../../../kit/test/picture-fixtures.js";
+import { stubKey } from "../../../scripts/proof/apple-bridge-stub.js";
+import { connectorWith } from "../src/definition.js";
 import {
   albumRow,
   albumType,
@@ -176,6 +179,30 @@ describe("reading the library", () => {
     expect(songRow(w, song.id).state).toBe("archived");
     expect(playlistRow(w, list.id).state).toBe("archived");
     expect(writes(w)).toEqual([]);
+  });
+
+  it("takes songs Music has again out of a held batch in a run that hands over none of them", async () => {
+    const songs = Array.from({ length: 30 }, (_, at) =>
+      w.bridge.song(`Song ${String(at)}`, null),
+    );
+    await ok(w);
+    for (const one of songs.slice(0, 25)) w.bridge.songs.delete(one.id);
+    await ok(w);
+    expect(w.harness.kept()["gathered"]).toBeDefined();
+    for (const one of songs) w.bridge.songs.set(one.id, one);
+    const built = connectorWith(w.memory)();
+    const code = await start(
+      () => ({
+        ...built,
+        run: (context) => built.run({ ...context, hints: new Map() }),
+      }),
+      w.harness.runtime(["--once"], {
+        apple_bridge_key: stubKey,
+        apple_bridge_port: w.bridge.port,
+      }),
+    );
+    expect(code).toBe(0);
+    expect(w.harness.kept()["gathered"]).toBeUndefined();
   });
 
   it("lets go of a song Marfa refused once Music no longer holds it", async () => {
