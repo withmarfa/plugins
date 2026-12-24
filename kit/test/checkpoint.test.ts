@@ -440,9 +440,11 @@ it.each([
       };
     held.read = async (context) => {
       const a = context.forScope("A");
-      // The envelope also keeps the mapping the run read and which kinds are off.
+      // The envelope also keeps the instance, the mapping the run read and which
+      // kinds are off.
       const overhead = Buffer.byteLength(
         JSON.stringify({
+          instance: harness.server.instanceId,
           ownKeys: ["key-1"],
           state: { A: "" },
           carried: { [testType.id]: { on: false } },

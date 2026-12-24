@@ -17,6 +17,7 @@ import type { Marfa } from "./marfa.js";
 import { isMapping, type KindMapping, type Mapping } from "./mapping.js";
 import type { Carrying, LeftOut, Moving, Places } from "./carrying.js";
 import type { ChoiceSeen } from "./tags.js";
+import type { KeptProof } from "./purge-proof.js";
 import { readUnanswered, type KeptUnanswered } from "./unanswered.js";
 
 export interface RefusedPurge {
@@ -90,7 +91,9 @@ export interface RowCount {
   readonly binned: number;
 }
 
-export interface Kept extends KeptHolds {
+export interface Kept extends KeptHolds, KeptProof {
+  // The instance whose log `cursor` and every position here are of.
+  instance?: string;
   statusReturns?: StatusReturn[];
   statusWriters?: string[];
   // Key ids this connector has run as, newest first. A successor recognizes an
@@ -197,6 +200,9 @@ export function stateOf(kept: Kept): Record<string, unknown> {
         ownTombstones: kept.ownTombstones,
       }),
     ...(kept.unanswered !== undefined && { unanswered: kept.unanswered }),
+    ...(kept.instance !== undefined && { instance: kept.instance }),
+    ...(kept.unagreed !== undefined && { unagreed: kept.unagreed }),
+    ...(kept.agreedSince !== undefined && { agreedSince: kept.agreedSince }),
   };
 }
 
@@ -534,6 +540,11 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...((Object.keys(relinked.rows).length > 0 ||
       relinked.overflowed === true) && { relinked }),
     ...(unanswered !== undefined && { unanswered }),
+    ...Object.fromEntries(
+      (["instance", "unagreed", "agreedSince"] as const).flatMap((key) =>
+        typeof kept[key] === "string" ? [[key, kept[key]]] : [],
+      ),
+    ),
   };
 }
 
@@ -612,6 +623,7 @@ export class Store {
     private readonly hooks?: {
       changed(id: string): void;
       acknowledged(id: string): void;
+      agreed(id: string, link: string): void;
       check(): void;
     },
   ) {}
@@ -773,6 +785,8 @@ export class Store {
 
   set(id: string, agreement: Agreement): void {
     this.hooks?.changed(id);
+    if (agreement.link !== undefined && agreement.link !== this.get(id)?.link)
+      this.hooks?.agreed(id, agreement.link);
     // An agreement rebuilt for its fields keeps the row's agreed tags, when it
     // was settled, who wrote what, what the vendor held before its trash, and
     // what the connector reads back.

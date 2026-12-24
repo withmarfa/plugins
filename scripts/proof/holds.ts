@@ -15,6 +15,7 @@ import {
 import { connectorKey } from "./host.js";
 import { installerKeyAt } from "./install.js";
 import { holdsType, type HeldVendor } from "./holds-connector.js";
+import type { ProofServer } from "./server.js";
 import { runMarfa } from "../release/plugins.ts";
 
 const name = "proof-holds";
@@ -26,6 +27,7 @@ export async function proveHolds(
   marfa: MarfaClient,
   url: string,
   socket: string,
+  mintKey: ProofServer["mintKey"],
 ): Promise<void> {
   const work = await mkdtemp(join(tmpdir(), "plugins-proof-holds-"));
   const log = join(work, "log");
@@ -301,6 +303,60 @@ export async function proveHolds(
         const named = (await problems())["purges-let-go:returned"];
         assert.ok(named?.includes(restored.id), named);
         return "e520, changed after its purge, and e523, restored from an archive, kept their entries; e521 and e522 were deleted";
+      },
+    );
+
+    await check(
+      "kit purge: a purge is sent only for an item the connector agreed, not for one that an archive brought back without its agreement, and a condition names that one",
+      async () => {
+        const library = { held: ["e530", "e531"], gone: [], size: 100 };
+        const seeded = await run(library);
+        assert.equal(seeded.code, 0, seeded.output);
+        const rows = await rowsOf(marfa, holdsType, name);
+        const [returned, agreed] = library.held.map((one) => rows.get(one));
+        assert.ok(returned && agreed);
+        const forGood = async (id: string): Promise<void> => {
+          await trash(marfa, id);
+          await purge(marfa, id);
+        };
+        // Without a permission over connectors, its export carries no agreement.
+        const reader = await mintKey({
+          label: "proof-holds-reader",
+          source: "proof-holds-reader",
+          type_permissions: { [holdsType]: "read" },
+          default_tier: "feed",
+          permissions: [],
+          edge_permissions: {},
+          extension_permissions: {},
+          metadata_permissions: {},
+          profile_permissions: {},
+        });
+        const archive = join(work, "items.tar");
+        const exported = await runMarfa(["export", "--output", archive], {
+          env: { MARFA_API_URL: url, MARFA_API_KEY: reader.key },
+        });
+        assert.equal(exported.code, 0, exported.stderr);
+        await forGood(returned.id);
+        const later = { ...library, held: [] };
+        const first = await run(later);
+        assert.deepEqual(first.noted, ["read", "delete e530"], first.output);
+        const written = await runMarfa([
+          "--socket",
+          socket,
+          "restore",
+          archive,
+        ]);
+        assert.equal(written.code, 0, written.stderr);
+        const read = await run(later);
+        assert.deepEqual(read.noted, ["read"], read.output);
+        await forGood(returned.id);
+        await forGood(agreed.id);
+        const sent = await run(later);
+        assert.equal(sent.code, 0, sent.output);
+        assert.deepEqual(sent.noted, ["read", "delete e531"]);
+        const said = (await problems())[`purge-unvouched:${returned.id}`];
+        assert.ok(said?.includes("is not carried"), said);
+        return "e530, back from an archive that carried no agreement, kept its entry; e531 was deleted";
       },
     );
 

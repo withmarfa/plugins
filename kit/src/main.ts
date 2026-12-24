@@ -337,9 +337,11 @@ async function registerAndCheck<E extends SettingsDeclaration>(
       held = undefined;
     }
   }
+  const instance = await marfa.instance();
   const problems = keyProblems(connector, key);
   const stopped = (problem: string, keyRefused = false): Started => ({
     id,
+    instance,
     keyId: key.id,
     keyCreatedAt: key.created_at,
     held,
@@ -363,6 +365,7 @@ async function registerAndCheck<E extends SettingsDeclaration>(
   await nameSource(connector, marfa, logger);
   return {
     id,
+    instance,
     keyId: key.id,
     keyCreatedAt: key.created_at,
     held,
@@ -378,6 +381,7 @@ interface Unregistered {
 
 interface Started {
   readonly id: string;
+  readonly instance: string;
   readonly keyId: string;
   readonly keyCreatedAt: string;
   readonly held: HeldSettings | undefined;
@@ -1052,6 +1056,7 @@ async function serve<E extends SettingsDeclaration>(
     values: {} as SettingValues<E>,
     marfa,
     connectorId,
+    instance: started.instance,
     keyId: started.keyId,
     keyCreatedAt: started.keyCreatedAt,
     process: hold.process,

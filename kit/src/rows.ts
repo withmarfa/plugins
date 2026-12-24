@@ -2102,10 +2102,11 @@ export class Rows {
         if (archived === undefined) continue;
         this.index(archived);
         const side = sideOf(this.kind.fields, archived.properties);
+        const link = this.linkOf(archived.properties);
         this.store.set(row.id, {
           vendor: side,
           marfa: side,
-          ...agreement,
+          ...(agreement ?? (link !== undefined && { link })),
           state: "archived",
           stateBy: "vendor",
           stateAt: archived.updated_at,

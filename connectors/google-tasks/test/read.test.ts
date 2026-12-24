@@ -227,7 +227,7 @@ test("as many lists as Google allows are read in a few saves, and what is kept o
   const kept = [w.marfa.connectorState, times.value()];
   const size = JSON.stringify(kept).length / 1024;
   expect(size).toBeGreaterThan(300);
-  expect(size).toBeLessThan(360);
+  expect(size).toBeLessThan(400);
 }, 60_000);
 
 test("no lists at all is taken for a failure and archives nothing", async () => {

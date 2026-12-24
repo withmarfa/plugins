@@ -946,7 +946,7 @@ describe("a purge and a transition met by what was agreed", () => {
     held.changes.length = 0;
     await harness.twoWay(held);
     expect(harness.server.rows).toHaveLength(0);
-    expect(held.changes.map((change) => change.kind)).toEqual(["purged"]);
+    expect(held.changes).toEqual([]);
     expect(harness.lastRun().summary).toMatch(/created 0, .*skipped 1/);
   });
 
