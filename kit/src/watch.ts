@@ -12,6 +12,9 @@ export interface Seen {
   readonly purged: boolean;
   // Where the log holds the last frame.
   readonly position?: number;
+  // Where it holds the change to carry: for a row in the bin or purged, the
+  // frame that put it in the bin. Absent where a purge is all it shows.
+  readonly changed?: number;
 }
 
 export interface Updated {
@@ -386,14 +389,21 @@ export class Watch {
     // The filter admits each type's subtree; a row of a subtype is not
     // this connector's.
     if (item === undefined || !this.types.has(item.type)) return;
-    const seen = rows.get(item.id) ?? { frames: [], purged: false };
-    seen.frames.push({ item, event: frame.event });
+    const seen: Seen = rows.get(item.id) ?? { frames: [], purged: false };
     const position = Number(frame.id);
+    const purged = frame.event === "item.purged";
+    const changed =
+      purged ||
+      (item.state === "trashed" && seen.frames.at(-1)?.item.state === "trashed")
+        ? seen.changed
+        : position;
+    seen.frames.push({ item, event: frame.event });
     rows.delete(item.id);
     rows.set(item.id, {
       frames: seen.frames,
-      purged: frame.event === "item.purged",
+      purged,
       ...(Number.isSafeInteger(position) && { position }),
+      ...(Number.isSafeInteger(changed) && { changed }),
     });
   }
 

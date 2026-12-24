@@ -99,7 +99,7 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   "watch-checkpoint": (c) => proveWatchCheckpoint(c.marfa, c.url),
   outbound: (c) => proveOutbound(c.marfa, c.url),
   "inbound-retry": (c) => proveInboundRetry(c.url, c.marfa),
-  holds: (c) => proveHolds(c.marfa, c.url, c.socket),
+  holds: (c) => proveHolds(c.marfa, c.url, c.socket, c.mintKey),
   plugins: (c) => provePlugins(c.url, c.socket, c.mintKey),
   "google-calendar": (c) => proveGoogleCalendar(c.marfa, c.url, c.armFault),
   "google-contacts": (c) => proveGoogleContacts(c.marfa, c.url, c.armFault),

@@ -18,6 +18,7 @@ describe("with Reader off", () => {
     ).toEqual(["primary:highlight:11", "primary:highlight:21"]);
     marfa.edit(marfa.row("primary:source:1").id, { title: "Marfa title" });
     marfa.edit(marfa.row("primary:highlight:11").id, { note: "Marfa note" });
+    marfa.trash(marfa.row("primary:highlight:21").id);
     marfa.purge("primary:highlight:21");
     await once();
     expect(vendor.writes).toEqual([

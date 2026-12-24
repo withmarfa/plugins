@@ -17,7 +17,7 @@ afterEach(async () => {
   await harness.close();
 });
 
-function fixture() {
+function fixture(names: readonly string[] = ["one"]) {
   let seed = true;
   let send: (
     change: Change,
@@ -32,16 +32,17 @@ function fixture() {
     types: [{ type: linkedType, fields: ["title", "note", "vendor_id"] }],
     async run(context) {
       if (seed) {
-        await context.upsert(linkedType.id, [
-          {
-            source_id: "one",
+        await context.upsert(
+          linkedType.id,
+          names.map((name) => ({
+            source_id: name,
             properties: {
               title: "Original",
               note: "Old note",
-              vendor_id: "vendor-one",
+              vendor_id: `vendor-${name}`,
             },
-          },
-        ]);
+          })),
+        );
         seed = false;
       }
     },
@@ -267,19 +268,14 @@ it("keeps a create's confirmed link after a lost acknowledgment and leaves newer
 });
 
 it("includes cascaded purges in preflight, and a refused one only once it is due", async () => {
-  const f = fixture();
+  const f = fixture(["one", "child"]);
   await f.once();
   harness.server.purge("one");
   f.send(() => {
     throw new Refused("try later");
   });
   await f.once();
-  const child = harness.server.insert(
-    "child",
-    { title: "Child", vendor_id: "child-id" },
-    linkedType.id,
-  );
-  harness.server.cascadeTrash(child.id, "parent");
+  harness.server.cascadeTrash(harness.server.row("child").id, "parent");
   harness.server.purge("child");
   const inventory: string[][] = [];
   f.preflight((purges) => {
