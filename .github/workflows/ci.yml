@@ -47,6 +47,7 @@ jobs:
       full: ${{ steps.classify.outputs.full }}
       scope: ${{ steps.classify.outputs.scope }}
       bundles: ${{ steps.classify.outputs.bundles }}
+      macos: ${{ steps.classify.outputs.macos }}
       node: ${{ steps.pin.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -252,6 +253,28 @@ jobs:
           MARFA_SANDBOX_BIN: ${{ runner.temp }}/cargo/x86_64-unknown-linux-musl/release/sandbox
         run: pnpm proof --group rss
 
+  # The tests that start the macOS sandbox, with the Node the host carries,
+  # which they fetch and check. `vitest.config.ts` leaves them out on a Node
+  # older than its major version, hence the pinned Node to run them.
+  macos:
+    name: Sandbox on macOS
+    needs: changes
+    if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]') && (needs.changes.result != 'success' || needs.changes.outputs.macos != 'false') }}
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          dest: ${{ runner.temp }}/setup-pnpm
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ needs.changes.outputs.node }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm exec vitest run host/test/macos-profile.test.ts host/test/sandbox-os.test.ts
+
   # On a pull request, a failed `Checks` ends the run: the slow jobs would only
   # finish a verdict that is red already. It never runs on `main`, where every
   # job reports. The cancel ends this job too, which is why `gate` does not
@@ -271,9 +294,9 @@ jobs:
         run: gh run cancel "${GITHUB_RUN_ID}"
 
   # The one required check. A skipped job passes a required check, and a draft
-  # skips the tests, `Proof`, `Plugins` and `Bundles`, so on a draft this job is named `Draft
-  # CI`: the required `Full CI` stays expected, which blocks a merge, until the
-  # run that marking the pull request ready starts has finished every job.
+  # skips every job but `Checks`, so on a draft this job is named `Draft CI`:
+  # the required `Full CI` stays expected, which blocks a merge, until the run
+  # that marking the pull request ready starts has finished every job.
   # It runs after a failed job and fails then. A cancelled run skips it, and a
   # skipped job never reports as `Full CI`, so a cancel cannot leave it green.
   # The exception is the cancel `stop` makes after a failed `Checks`: the gate
@@ -282,7 +305,7 @@ jobs:
   # required check stays expected.
   gate:
     name: ${{ github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' && 'Held CI' || (github.event.pull_request.draft && 'Draft CI' || 'Full CI') }}
-    needs: [changes, checks, tests, proof, plugins, bundles]
+    needs: [changes, checks, tests, proof, plugins, bundles, macos]
     if: ${{ (!cancelled() || needs.checks.result == 'failure') && !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
