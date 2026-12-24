@@ -30,7 +30,7 @@ import { written } from "./replaced.js";
 import { WriteRefused } from "./write-http.js";
 import {
   sourceOf,
-  identitiesOf,
+  keptIdentities,
   gone,
   refuseLong,
   readwiseAnswer,
@@ -483,7 +483,7 @@ export async function remakeHighlight(
   context: OutboundContext,
   vendor: Vendor,
 ): Promise<boolean> {
-  const { reader, highlights } = identitiesOf(change);
+  const { reader, highlights } = await keptIdentities(change, context, vendor);
   if (context.outbound.get(change.item.id) === undefined) {
     const standing =
       reader !== undefined

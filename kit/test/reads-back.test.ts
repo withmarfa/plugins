@@ -220,14 +220,24 @@ it.each([target, own.id])(
 );
 
 it("shows a policy the values the row's type has no place for", async () => {
+  harness.server.types.set(own.id, { ...linked });
   mapped();
   const origins: unknown[] = [];
-  const seen: Kind["policy"] = (_item, given) => {
-    if (given !== undefined) origins.push(given.properties["origin"]);
+  const seen: Kind["policy"] = (item, given) => {
+    origins.push((given ?? item)?.properties["origin"]);
     return {};
   };
-  await ran(sends({ origin: "https://a.test" }), readsBack, undefined, seen);
-  expect(new Set(origins)).toEqual(new Set(["https://a.test"]));
+  const twoWay = async (run: ReturnType<typeof sends>) => {
+    origins.length = 0;
+    expect(
+      await ran(run, readsBack, () => Promise.resolve(undefined), seen),
+      harness.lines.join("\n"),
+    ).toBe(0);
+    expect(new Set(origins)).toEqual(new Set(["https://a.test"]));
+  };
+  await twoWay(sends({ key: "a:1", origin: "https://a.test" }));
+  harness.server.edit(harness.server.row("a:1").id, { title: "Mine" });
+  await twoWay(() => Promise.resolve());
 });
 
 it("leaves out only the value there is no room for", async () => {

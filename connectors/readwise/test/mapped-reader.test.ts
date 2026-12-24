@@ -410,7 +410,7 @@ describe("the progress of a document on another type", () => {
   it("follows Reader again once the kind is back on its own type, however long the document's text is", async () => {
     const { made, read, row } = await reading("article", 0.3);
     const { mapping } = made.marfa;
-    read.summary = "Long ".repeat(2_000);
+    Object.assign(read, { summary: "Long ".repeat(2_000) });
     await made.once();
     mapping.kinds["source"] = { enabled: true };
     made.marfa.saveMapping();

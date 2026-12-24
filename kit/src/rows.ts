@@ -166,6 +166,8 @@ export interface Spec {
   readonly fields: readonly string[];
   readonly omitted: ReadonlySet<string>;
   readonly readsBack: readonly string[];
+  // What is kept beside a row whose agreement the run has read.
+  readonly besideOf?: (id: string) => Agreement["beside"];
   readonly readOnly: ReadonlySet<string>;
   readonly derived: ReadonlySet<string>;
   readonly retired: readonly string[];
@@ -267,6 +269,13 @@ function whole(entry: Entry): Entry {
       };
 }
 
+function wholeRow(kind: Spec, item: Item): Item {
+  const beside = kind.besideOf?.(item.id);
+  return beside === undefined
+    ? item
+    : { ...item, properties: cleaned({ ...item.properties, ...beside }) };
+}
+
 function forRowOf(
   kind: Spec,
   item: Item | undefined,
@@ -275,7 +284,11 @@ function forRowOf(
 ): Spec {
   if (suspended(kind, item, entry))
     return { ...kind, owned: false, twoWay: false };
-  const policy = kind.policy?.(item, entry && whole(entry), archiving);
+  const policy = kind.policy?.(
+    item && wholeRow(kind, item),
+    entry && whole(entry),
+    archiving,
+  );
   const finerNow = finerOf(kind, item, entry);
   const base = finerNow === undefined ? kind : { ...kind, finerNow };
   if (policy === undefined) return base;

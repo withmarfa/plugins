@@ -67,6 +67,35 @@ export function identitiesOf(change: Change): Identities {
   };
 }
 
+const originFields = ["readwise_id", "external_id", "readwise_source", "url"];
+
+/** The highlight's IDs, from what the connector keeps beside the row where its type says less. */
+export async function keptIdentities(
+  change: Change,
+  context: OutboundContext,
+  vendor: Vendor,
+): Promise<Identities> {
+  const item = await withReadBack(change.item, originFields, context);
+  const known = identitiesOf({ ...change, item });
+  if (
+    known.reader !== undefined ||
+    known.highlights === undefined ||
+    change.kind !== "purged" ||
+    context.written(item.type).includes("readwise_source")
+  )
+    return known;
+  // A purge takes what was kept along, so only the address Readwise holds still says.
+  const detail = await vendor.highlights.highlight(known.highlights);
+  const [, id] =
+    /^https:\/\/read\.readwise\.io\/read\/([^/?#]+)$/.exec(detail?.url ?? "") ??
+    [];
+  const named = id === undefined ? undefined : await vendor.reader.document(id);
+  return {
+    ...known,
+    reader: named?.category === "highlight" ? id : undefined,
+  };
+}
+
 export const gone = (api: string) =>
   new Refused(
     `${api} no longer has this highlight, so the change stays in Marfa`,
@@ -316,7 +345,7 @@ export async function updateHighlight(
   )
     return undefined;
   refuseLongTags(change);
-  const { reader, highlights } = identitiesOf(change);
+  const { reader, highlights } = await keptIdentities(change, context, vendor);
   if (reader !== undefined)
     return updateInReader(change, reader, context, vendor);
   if (highlights === undefined)

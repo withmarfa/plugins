@@ -842,9 +842,9 @@ export interface Kind<K extends string = string> {
   readonly enabled?: boolean;
   /**
    * Synchronous row ownership and field rules, re-evaluated on each concurrency
-   * retry. `entry` is set for inbound writes, creates included, and holds the
-   * fields of `readsBack` whatever type the row lands on; `item` is absent for a
-   * new row; `archiving` only when about to archive, a retry included.
+   * retry. `entry` is set for inbound writes, creates included; `item` is absent
+   * for a new row; `archiving` only when about to archive, a retry included.
+   * Both hold the fields of `readsBack` whatever type the row lands on.
    *
    * Unspecified rules keep the type defaults; the link stays mirrored.
    */
