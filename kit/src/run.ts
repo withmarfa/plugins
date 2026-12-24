@@ -5370,15 +5370,6 @@ export async function runOnce<E extends SettingsDeclaration>(
   // that none was agreed, so its purge carries no link a person may have typed.
   // So does a copy, whose purge would carry its original's.
   const keepAgreedLink = (kind: Spec, item: Item, agreement: Agreement) => {
-    // Agreed under another row's link since it lost its own, it goes back to
-    // its own once it gives that one up.
-    const before = relinked.get(item.id)?.link;
-    if (
-      before !== undefined &&
-      before !== agreement.link &&
-      claimBefore(kind.type, agreement.link, item.id) !== undefined
-    )
-      return;
     const own = lane(kind.type).rows.linkOf(item.properties);
     const copied =
       agreement.copy === true &&
@@ -8591,8 +8582,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       const settling = seen.purged && settlesPending(id);
       if (kind.owned === false && !settling) continue;
       let agreement = store.get(id);
-      // Of two rows agreed under one link, the one that gives it up is new, or
-      // goes by the link it had before.
+      // Of two rows agreed under one link, the one that gives it up is new,
+      // also where it had another: what is agreed says nothing of that one.
       if (
         !seen.purged &&
         kind.twoWay &&
@@ -8601,14 +8592,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         rows.linkOf(last.properties) !== agreement.link &&
         claimBefore(last.type, agreement.link, id) !== undefined
       ) {
-        const link = relinkedBefore.get(id)?.link;
-        if (link === undefined || link === agreement.link) {
-          store.clear(id);
-          agreement = undefined;
-        } else {
-          agreement = { ...agreement, link };
-          store.set(id, agreement);
-        }
+        store.clear(id);
+        relinked.delete(id);
+        agreement = undefined;
       }
       if (seen.purged) {
         // The instance drops a purged row's agreement and keeps its
@@ -8704,6 +8690,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             );
           } else {
             purged.set(id, placed(purgeOf(last, kind.link, link, keep)));
+            if (link !== own) relinkedPurges.set(id, { type: last.type, link });
           }
         }
         continue;

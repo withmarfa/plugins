@@ -307,7 +307,7 @@ describe("the item that took the link", () => {
     expect(harness.problems()).toEqual({});
   });
 
-  it("goes back to its own where the two were swapped and only one was read since", async () => {
+  async function swapped() {
     const held = vendor([entry(1), entry(2)]);
     await run(held);
     const [first, second] = [
@@ -321,13 +321,27 @@ describe("the item that took the link", () => {
     await run(held);
     said(first, second);
     said(second, first);
+    return { held, first, second };
+  }
+
+  it("is new also where the two were swapped, since only the other's item was read into it", async () => {
+    const { held, first, second } = await swapped();
     held.entries = [entry(2)];
     await run(held);
     harness.server.edit(first, { vendor_id: undefined });
-    expect(await run(held)).toEqual([]);
-    expect([linkOf(first), linkOf(second)]).toEqual(["v1", "v2"]);
+    held.vendorIdFor = ({ kind }) => (kind === "created" ? "v3" : undefined);
+    expect(await run(held)).toEqual([`created ${first} as undefined`]);
+    expect([linkOf(first), linkOf(second)]).toEqual(["v3", "v2"]);
     expect(await run(held)).toEqual([]);
     expect(harness.problems()).toEqual({});
+  });
+
+  it("keeps the vendor's item where the two were swapped and the first is purged, as the condition says", async () => {
+    const { held, first } = await swapped();
+    harness.server.trash(first);
+    harness.server.purgeById(first);
+    expect(await run(held)).toEqual([]);
+    expect(await run(held)).toEqual([]);
   });
 
   it("leaves the delete to the first, where that one is in the bin", async () => {
