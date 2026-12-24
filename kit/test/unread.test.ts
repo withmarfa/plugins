@@ -171,3 +171,83 @@ it("a create kept unsent holds back what it may have made, and no row the two si
   ]);
   expect(harness.server.rows).toHaveLength(2);
 });
+
+it("names no row for tags the connector wrote itself, and one for a person's change of them", async () => {
+  const held = vendor(
+    [1, 2, 3].map((id) => ({
+      ...entry(id, "Agreed"),
+      tags: ["both"],
+      favorite: false,
+    })),
+  );
+  held.tagKind = { tags: true, favorite: true };
+  await harness.twoWay(held);
+  held.entries = held.entries.map((one) => ({ ...one, tags: ["both", "new"] }));
+  await harness.twoWay(held);
+  const unsent: unknown[] = [];
+  held.twoWayRead = async (context) => {
+    unsent.push(await context.unsent());
+    context.unread(type);
+  };
+  await harness.twoWay(held);
+  harness.server.setTags(harness.server.row("a:1").id, ["both", "new", "mine"]);
+  harness.server.setTags(harness.server.row("a:2").id, []);
+  harness.server.setTags(harness.server.row("a:3").id, [
+    "both",
+    "new",
+    "favorite",
+  ]);
+  await harness.twoWay(held);
+  expect(unsent).toEqual([
+    new Map(),
+    new Map([[type, new Set(["v1", "v2", "v3"])]]),
+  ]);
+});
+
+it("names no row whose refusal stands or that the run handed over, and goes on saying what was refused", async () => {
+  const held = vendor([1, 2, 3].map((id) => entry(id, "Agreed")));
+  await harness.twoWay(held);
+  const [one, two, three] = [1, 2, 3].map(
+    (id) => harness.server.row(`a:${String(id)}`).id,
+  ) as [string, string, string];
+  harness.server.edit(one, { title: "Refused" });
+  held.refused = new Map([[one, "Not allowed"]]);
+  await harness.twoWay(held);
+  expect(harness.problems()).toHaveProperty(`change-refused:${one}`);
+
+  harness.server.edit(two, { title: "Mine two" });
+  harness.server.edit(three, { title: "Mine three" });
+  const unsent: unknown[] = [];
+  held.twoWayRead = async (context) => {
+    await context.upsert(type, [entry(2, "Agreed")]);
+    unsent.push(await context.unsent());
+    context.unread(type);
+  };
+  await harness.twoWay(held);
+  expect(unsent).toEqual([new Map([[type, new Set(["v3"])]])]);
+  expect(harness.problems()).toHaveProperty(`change-refused:${one}`);
+});
+
+it("names a row whose tags a person changed when the log is read from its start again, and only that one", async () => {
+  const held = vendor(
+    [1, 2].map((id) => ({ ...entry(id, "Agreed"), tags: ["both"] })),
+  );
+  held.tagKind = { tags: true };
+  await harness.twoWay(held);
+  harness.server.setTags(harness.server.row("a:1").id, ["both", "mine"]);
+  harness.server.tooOld = true;
+  const unsent: unknown[] = [];
+  held.twoWayRead = async (context) => {
+    const named = await context.unsent();
+    unsent.push(named);
+    context.unread(type, named.get(type));
+  };
+  await harness.twoWay(held);
+  expect(unsent).toEqual([new Map([[type, new Set(["v1"])]])]);
+  expect(held.changes).toEqual([]);
+
+  harness.server.tooOld = false;
+  held.twoWayRead = ({ upsert }) => upsert(type, held.entries);
+  await harness.twoWay(held);
+  expect(held.changes.map(({ tags }) => tags?.added)).toEqual([["mine"]]);
+});

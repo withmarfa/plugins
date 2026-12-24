@@ -839,6 +839,34 @@ export async function proveRaindrop(
     );
 
     await check(
+      "raindrop: a run whose read Raindrop keeps changing under sends an edit of a bookmark it didn't read, and keeps Raindrop's later note",
+      async () => {
+        const [changed, quiet] = [
+          must(library[20], "bookmark"),
+          must(library[21], "bookmark"),
+        ];
+        for (const one of [changed, quiet])
+          await edit(marfa, await bookmarkRow(one), { notes: "From Marfa" });
+        raindrop.edit(changed._id, { note: "From Raindrop, later" });
+        raindrop.hidden = new Set([changed._id, quiet._id]);
+        raindrop.beforePage = (space, page) => {
+          if (space === 0 && page === 0) raindrop.bookmark("Added meanwhile");
+        };
+        const sent = await sentDuring(once);
+        raindrop.beforePage = undefined;
+        raindrop.hidden = new Set();
+        const problems: string[] = [];
+        if (sent.join() !== `PUT raindrop/${String(quiet._id)}`)
+          problems.push(`it sent ${sent.join(", ") || "nothing"}`);
+        const row = await bookmarkRow(changed);
+        if (row.properties["notes"] !== "From Raindrop, later")
+          problems.push(`Marfa holds ${String(row.properties["notes"])}`);
+        if (problems.length > 0) throw new Error(problems.join("; "));
+        return "the later note is on both sides, and the other edit went in the same run";
+      },
+    );
+
+    await check(
       "raindrop: in read-only mode a change made in Marfa sends nothing to Raindrop",
       async () => {
         const quiet = must(library[16], "bookmark");

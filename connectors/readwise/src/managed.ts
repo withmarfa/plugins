@@ -1,4 +1,10 @@
-import type { Entry, HeldRows, Item } from "@withmarfa/connector";
+import type {
+  Entry,
+  HeldRows,
+  Item,
+  RunContext,
+  SettingsDeclaration,
+} from "@withmarfa/connector";
 import {
   identity,
   isReaderManaged,
@@ -39,6 +45,7 @@ export interface SharedContext {
     options?: { state: "any" | "active" },
   ): Promise<Pick<HeldRows, "rows">>;
   written(type: string): readonly string[];
+  unread: RunContext<SettingsDeclaration>["unread"];
   log: { condition(key: string, message: string): void };
 }
 export const kinds = { source: sourceType.id, highlight: highlightType.id };
@@ -563,9 +570,21 @@ export class SharedRows {
       throw new Error("Reader refresh cursor is invalid");
     await this.listing(rows);
     let complete = true;
-    for (const { type, row } of rows) {
-      if (typeof cursor === "string" && row.id.localeCompare(cursor) <= 0)
-        continue;
+    const leave = (left: typeof rows): void => {
+      for (const type of Object.values(kinds)) {
+        const keys = left.flatMap((one) =>
+          one.type === type
+            ? [String(one.row.properties["canonical_key"])]
+            : [],
+        );
+        if (keys.length > 0) this.context.unread(type, keys);
+      }
+    };
+    const readBefore = ({ row }: (typeof rows)[number]): boolean =>
+      typeof cursor === "string" && row.id.localeCompare(cursor) <= 0;
+    leave(rows.filter(readBefore));
+    for (const [at, { type, row }] of rows.entries()) {
+      if (readBefore({ type, row })) continue;
       let entry: Entry | undefined;
       if (!this.refreshed.has(row.id) && !this.held.key(row.id)) {
         try {
@@ -581,7 +600,11 @@ export class SharedRows {
             `readwise:reader-refresh:${row.id}`,
             untilNextRun(error),
           );
-          if (error instanceof PreservationQueueFull) return false;
+          if (error instanceof PreservationQueueFull) {
+            leave(rows.slice(at));
+            return false;
+          }
+          leave([{ type, row }]);
           complete = false;
         }
       }

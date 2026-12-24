@@ -15,6 +15,7 @@ import {
   PreservationQueueFull,
   SharedRows,
   type Prepared,
+  type SharedContext,
 } from "../src/managed.js";
 import { exportPolicy } from "../src/policy.js";
 const row = (sourceId = "one:source:7"): Item => ({
@@ -82,6 +83,7 @@ function setup(
       }),
     written: (type: string) =>
       type === "readwise.highlight" ? highlightFields : sourceFields,
+    unread: (() => undefined) as SharedContext["unread"],
     log: { condition: () => undefined },
   };
   const shared = new SharedRows("one", context, reader, preserve);
@@ -180,6 +182,25 @@ describe("export rows Reader manages", () => {
         .flatMap(({ entries }) => entries)
         .some((entry) => entry.source_id === "one:reader-document:0000"),
     ).toBe(true);
+  });
+  it("leaves the rows before the cursor unread in one call", async () => {
+    const items = Array.from({ length: 12 }, (_, index) => ({
+      ...row(readerIdentity("one", "document", `doc-${String(index)}`)),
+      id: `row-${String(index).padStart(2, "0")}`,
+    }));
+    const f = setup(items);
+    const calls: number[] = [];
+    f.context.unread = (_, keys) => {
+      calls.push([...(keys ?? [])].length);
+    };
+    await f.shared.refresh({
+      ...f.scope,
+      state: {
+        get: () => "row-11",
+        checkpoint: () => Promise.resolve({ committed: true }),
+      },
+    });
+    expect(calls).toEqual([12]);
   });
   it.each([false, true])(
     "refreshes a cleared annotation when its old record is absent: %s",

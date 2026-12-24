@@ -1,5 +1,6 @@
 import {
   defineConnector,
+  takeTurns,
   type Entry,
   type Item,
   type Log,
@@ -119,7 +120,11 @@ export function connector() {
           );
           return false;
         };
-        const { unanswered: silent } = await askAbout([...(await editing())], {
+        const ids = takeTurns(await editing(), state.get("edited_asked")).slice(
+          0,
+          asksPerRun,
+        );
+        const { rest, unanswered: silent } = await askAbout(ids, {
           base,
           token: env.todoist_api_token,
           account: kept,
@@ -130,6 +135,8 @@ export function connector() {
           upsert,
           archive,
         });
+        const last = rest[0] ?? ids.at(-1);
+        if (last !== undefined) state.set("edited_asked", last);
         for (const { id, answer } of silent) unanswered(log, id, answer);
       };
       const unlinked = pendingOutbound().filter(createUnanswered);

@@ -1,5 +1,6 @@
 import {
   SettingsRefused,
+  takeTurns,
   type Entry,
   type Item,
   type RunContext,
@@ -58,6 +59,7 @@ type Scope = Pick<
   | "log"
   | "signal"
   | "inspect"
+  | "unread"
 >;
 
 interface Shared {
@@ -67,16 +69,25 @@ interface Shared {
   readonly covers: Covers | undefined;
   readonly hinted: boolean;
   readonly unclaimed: Unclaimed;
+  /** What Raindrop refused to show, by the condition key that names it. */
+  readonly refused: Map<string, string>;
 }
 
 export const scopeName = "library";
 const progressKey = "library";
+const askedKey = "edited-asked";
+
+// Each takes a request, so a run that read only part asks about this many bookmarks changed in Marfa.
+export const editedPerRun = 100;
 
 const day = 24 * 60 * 60 * 1000;
 
 export const unsettledKey = "sweep-unsettled";
 export const parentMissingKey = (id: string): string =>
   `collection-parent-missing:${id}`;
+
+const unreadableKey = (kind: "collection" | "bookmark", id: string): string =>
+  `unreadable:${kind}:${id}`;
 
 function refusedOne(error: unknown): error is RaindropFailed {
   return (
@@ -130,7 +141,13 @@ function markOf(written: (type: string) => readonly string[]): string {
 export async function read(
   context: Pick<
     RunContext<SettingsDeclaration>,
-    "forScope" | "log" | "written" | "hints" | "pendingOutbound"
+    | "forScope"
+    | "log"
+    | "written"
+    | "hints"
+    | "pendingOutbound"
+    | "state"
+    | "unsent"
   >,
   options: ReadOptions,
 ): Promise<void> {
@@ -174,6 +191,7 @@ export async function read(
       : undefined,
     hinted: context.hints !== undefined,
     unclaimed: new Unclaimed(context.pendingOutbound()),
+    refused: new Map(),
   };
   if (shared.files.copies && user.pro === false) {
     context.log.condition(
@@ -183,15 +201,19 @@ export async function read(
   }
   if (context.hints !== undefined) {
     await readHinted(scope, client, shared, user, context.hints);
+    await nameRefused(context, scope, shared);
     await thumbnailPass(scope, shared);
     return;
   }
-  const finished = await readLibrary(context, scope, options, shared, {
-    user,
-    kept,
-    progress,
-    started,
-  });
+  const { finished, whole } = await readLibrary(
+    context,
+    scope,
+    options,
+    shared,
+    { user, kept, progress, started },
+  );
+  if (!whole) await readEdited(context, scope, client, shared);
+  await nameRefused(context, scope, shared);
   await thumbnailPass(scope, shared);
   if (!finished) return;
   await shared.files.process(context.forScope, async (scope, state) => {
@@ -215,7 +237,7 @@ async function readLibrary(
     progress: Progress;
     started: Date;
   },
-): Promise<boolean> {
+): Promise<{ finished: boolean; whole: boolean }> {
   const { client } = options;
   const { user, kept, progress, started } = run;
   await readCollections(scope, client, shared, user);
@@ -236,10 +258,11 @@ async function readLibrary(
   // With no read to reach back to, everything is read.
   if (due || last === undefined) {
     const resumed = progress.sweep !== undefined;
-    const finished = await sweep(scope, options, shared, progress, stats, mark);
+    const swept = await sweep(scope, options, shared, progress, stats, mark);
+    const finished = swept !== "unsettled";
     // A sweep taken up where an earlier run stopped did not list the pages before it, so what those pages raised stands.
     if (!finished || resumed) Files.unreached(context.log);
-    if (!finished) return false;
+    return { finished, whole: swept === "whole" && !resumed };
   } else {
     context.log.unreached({ keys: [unsettledKey] });
     Files.unreached(context.log);
@@ -261,9 +284,10 @@ async function readLibrary(
         settled ? { ...progress, read: readOf(started, stats) } : progress,
         shared,
       );
+      return { finished: true, whole: settled };
     }
   }
-  return true;
+  return { finished: true, whole: true };
 }
 
 async function thumbnailPass(scope: Scope, shared: Shared): Promise<void> {
@@ -385,19 +409,21 @@ async function readChanged(
   return settled;
 }
 
+type Named = ReadonlyMap<string, ReadonlySet<string>>;
+
 // Takes no checkpoint and moves no cursor, since the rest was not read; archives only a named row Raindrop no longer has.
 async function readHinted(
   scope: Scope,
   client: RaindropClient,
   shared: Shared,
   user: RaindropUser,
-  hints: ReadonlyMap<string, ReadonlySet<string>>,
+  hints: Named,
 ): Promise<void> {
   const placement = placementOf(user.groups);
   const found: Entry[] = [];
   const goneCollections: string[] = [];
   for (const id of hints.get(collectionType.id) ?? []) {
-    const collection = await oneOf(scope, "collection", id, () =>
+    const collection = await oneOf(scope, shared, "collection", id, () =>
       client.collection(id),
     );
     if (collection === null) continue;
@@ -418,37 +444,68 @@ async function readHinted(
     await scope.archive(collectionType.id, goneCollections);
   }
 
-  const ids = new Set(hints.get(bookmarkType.id) ?? []);
-  const highlights = hints.get(highlightType.id) ?? new Set<string>();
-  let bookmarks: Item[] | undefined;
-  if (highlights.size > 0) {
-    bookmarks = (await scope.held(bookmarkType.id, { state: "any" })).rows;
-    const linkOf = new Map<string, string>();
-    for (const row of bookmarks) {
-      const id = row.properties["raindrop_id"];
-      if (typeof id === "string") linkOf.set(row.id, id);
-    }
-    const { rows } = await scope.held(highlightType.id, {
-      state: "any",
-      edges: true,
-    });
-    for (const row of rows) {
-      const id = row.properties["highlight_id"];
-      if (typeof id !== "string" || !highlights.has(id)) continue;
-      const target = row.edges?.[excerptOf]?.data[0]?.to_id;
-      const bookmark = target === undefined ? undefined : linkOf.get(target);
-      if (bookmark !== undefined) ids.add(bookmark);
-    }
+  const { ids, bookmarks } = await namedBookmarks(scope, hints);
+  const failed = await readBookmarks(scope, client, shared, ids, bookmarks);
+  if (failed !== undefined) throw failed;
+}
+
+// The bookmarks to read for the rows named, since a highlight is read with its bookmark, and the bookmark rows where they were read to tell.
+async function namedBookmarks(
+  scope: Scope,
+  named: Named,
+): Promise<{ ids: Set<string>; bookmarks: Item[] | undefined }> {
+  const ids = new Set(named.get(bookmarkType.id) ?? []);
+  const highlights = named.get(highlightType.id) ?? new Set<string>();
+  if (highlights.size === 0) return { ids, bookmarks: undefined };
+  const { rows: bookmarks } = await scope.held(bookmarkType.id, {
+    state: "any",
+  });
+  const linkOf = new Map<string, string>();
+  for (const row of bookmarks) {
+    const id = row.properties["raindrop_id"];
+    if (typeof id === "string") linkOf.set(row.id, id);
   }
+  const { rows } = await scope.held(highlightType.id, {
+    state: "any",
+    edges: true,
+  });
+  for (const row of rows) {
+    const id = row.properties["highlight_id"];
+    if (typeof id !== "string" || !highlights.has(id)) continue;
+    const target = row.edges?.[excerptOf]?.data[0]?.to_id;
+    const bookmark = target === undefined ? undefined : linkOf.get(target);
+    if (bookmark !== undefined) ids.add(bookmark);
+  }
+  return { ids, bookmarks };
+}
+
+// Stops at the first that Raindrop fails to answer, which it returns, and keeps what it read before.
+async function readBookmarks(
+  scope: Scope,
+  client: RaindropClient,
+  shared: Shared,
+  ids: Iterable<string>,
+  bookmarks: readonly Item[] | undefined,
+  asking?: (id: string) => void,
+): Promise<RaindropFailed | undefined> {
   const items: RaindropBookmark[] = [];
   const gone: string[] = [];
+  let failed: RaindropFailed | undefined;
   for (const id of ids) {
-    const bookmark = await oneOf(scope, "bookmark", id, () =>
-      client.bookmark(id),
-    );
-    if (bookmark === null) continue;
-    if (bookmark === undefined) gone.push(id);
-    else items.push(bookmark);
+    asking?.(id);
+    try {
+      const bookmark = await oneOf(scope, shared, "bookmark", id, () =>
+        client.bookmark(id),
+      );
+      if (bookmark === null) continue;
+      if (bookmark === undefined) gone.push(id);
+      else items.push(bookmark);
+    } catch (error) {
+      if (scope.signal.aborted || !(error instanceof RaindropFailed))
+        throw error;
+      failed = error;
+      break;
+    }
   }
   const listed: Listed = new Map();
   await write(scope, shared, items, new Set(), listed);
@@ -457,11 +514,76 @@ async function readHinted(
     await shared.files.follow(scope, gone);
   }
   await settleHighlights(scope, listed, new Set(gone), bookmarks);
+  return failed;
+}
+
+// An edit of a bookmark this run did not read waits, so it is not sent over a later change in Raindrop: those changed in Marfa are read by ID, some each run.
+async function readEdited(
+  context: Pick<RunContext<SettingsDeclaration>, "state" | "unsent">,
+  scope: Scope,
+  client: RaindropClient,
+  shared: Shared,
+): Promise<void> {
+  for (const type of [bookmarkType.id, highlightType.id]) scope.unread(type);
+  const { ids, bookmarks } = await namedBookmarks(
+    scope,
+    await context.unsent(),
+  );
+  if (ids.size === 0) return;
+  const asked: string[] = [];
+  const failed = await readBookmarks(
+    scope,
+    client,
+    // What is read again here moves no place in the copies and files.
+    { ...shared, hinted: true },
+    takeTurns(ids, context.state.get(askedKey)).slice(0, editedPerRun),
+    bookmarks,
+    (id) => {
+      asked.push(unreadableKey("bookmark", id));
+      context.state.set(askedKey, id);
+    },
+  );
+  const answered = new Set(failed === undefined ? asked : asked.slice(0, -1));
+  scope.log.unreached({
+    keys: [...ids]
+      .map((id) => unreadableKey("bookmark", id))
+      .filter((key) => !answered.has(key)),
+  });
+  if (failed !== undefined) {
+    scope.log.warn(
+      `Raindrop did not answer for each bookmark changed in Marfa (${failed.message}), so the change to the rest waits for a later run`,
+    );
+  }
+}
+
+const waitsFor = (kind: string, id: string, { message }: Error): string =>
+  `Raindrop refuses to show the ${kind} ${id} (${message}), so the change made to it in Marfa waits until Raindrop shows it`;
+
+/** Says which edits wait for something Raindrop refuses to show, since nothing else would for as long as it does. */
+async function nameRefused(
+  context: Pick<RunContext<SettingsDeclaration>, "unsent">,
+  scope: Scope,
+  { refused }: Shared,
+): Promise<void> {
+  if (refused.size === 0) return;
+  const unsent = await context.unsent();
+  const { ids: bookmarks } = await namedBookmarks(scope, unsent);
+  const waiting = [
+    ...[...(unsent.get(collectionType.id) ?? [])].map((id) =>
+      unreadableKey("collection", id),
+    ),
+    ...[...bookmarks].map((id) => unreadableKey("bookmark", id)),
+  ];
+  for (const key of waiting) {
+    const why = refused.get(key);
+    if (why !== undefined) scope.log.condition(key, why);
+  }
 }
 
 async function oneOf<T>(
   scope: Scope,
-  kind: string,
+  { refused }: Shared,
+  kind: "collection" | "bookmark",
   id: string,
   get: () => Promise<T>,
 ): Promise<T | null> {
@@ -472,6 +594,7 @@ async function oneOf<T>(
     scope.log.warn(
       `the Raindrop ${kind} ${id} could not be read (${error.message}), so it is left as it is`,
     );
+    refused.set(unreadableKey(kind, id), waitsFor(kind, id, error));
     return null;
   }
 }
@@ -479,7 +602,7 @@ async function oneOf<T>(
 async function readCollections(
   scope: Scope,
   client: RaindropClient,
-  { account, unclaimed, collections: listed }: Shared,
+  { account, unclaimed, collections: listed, refused }: Shared,
   user: RaindropUser,
 ): Promise<void> {
   const collections = await listed();
@@ -528,6 +651,11 @@ async function readCollections(
       if (refusedOne(error)) {
         scope.log.warn(
           `the Raindrop collection ${id} was not listed and could not be read (${error.message}), so it is kept`,
+        );
+        scope.unread(collectionType.id, [id]);
+        refused.set(
+          unreadableKey("collection", id),
+          waitsFor("collection", id, error),
         );
         continue;
       }
@@ -811,7 +939,7 @@ async function sweep(
   progress: Progress,
   stats: RaindropStats,
   mark: string,
-): Promise<boolean> {
+): Promise<"whole" | "part" | "unsettled"> {
   let current = progress.sweep ?? fresh(now(), stats, 0);
   let resumed = progress.sweep !== undefined;
   // What the settle check compares against: the pass's start, or for a pass taken up after a stop, this run's start.
@@ -851,6 +979,15 @@ async function sweep(
         if (refusedOne(error)) {
           scope.log.warn(
             `the Raindrop bookmark ${String(id)} was not listed and could not be read (${error.message}), so it is kept`,
+          );
+          shared.refused.set(
+            unreadableKey("bookmark", String(id)),
+            waitsFor("bookmark", String(id), error),
+          );
+          scope.unread(bookmarkType.id, [String(id)]);
+          scope.unread(
+            highlightType.id,
+            ledger.highlights.get(String(id)) ?? [],
           );
           candidates.delete(id);
           continue;
@@ -980,7 +1117,7 @@ async function sweep(
         },
         shared,
       );
-      return false;
+      return "unsettled";
     }
     current = fresh(now(), after, current.pass + 1);
     baseline = current.started;
@@ -1011,5 +1148,5 @@ async function sweep(
     },
     shared,
   );
-  return true;
+  return more ? "part" : "whole";
 }

@@ -98,6 +98,7 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
         ),
         tombstones: [],
       }),
+    unread: () => undefined,
     log: {
       info: () => undefined,
       warn: () => undefined,

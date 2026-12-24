@@ -357,6 +357,36 @@ function agreedTest(agreed: AgreedTags): (tag: string) => boolean {
   return (tag) => marks.has(mark(tag));
 }
 
+// Whether Marfa holds a tag or favorite the two sides did not agree, less what
+// the vendor did not take.
+export function tagsChanged(
+  read: TaggedRow,
+  choice: TagChoice,
+  held: AgreedTags | undefined,
+): boolean {
+  const agreed = held?.epoch === epochOf(choice) ? held : undefined;
+  const untaken = new Set(agreed?.untaken);
+  const favorite = read.tags.includes(favoriteTag);
+  if (
+    choice.favorite &&
+    favorite !== (agreed?.favorite ?? false) &&
+    !untaken.has(mark(`favorite:${String(favorite)}`))
+  )
+    return true;
+  const tags = carriedTags(read, choice);
+  const isAgreed = agreed && agreedTest(agreed);
+  if (tags.some((tag) => !isAgreed?.(tag) && !untaken.has(mark(`+${tag}`))))
+    return true;
+  if (agreed === undefined || !tagsOn(choice)) return false;
+  if (agreed.held === undefined) {
+    const marks = new Set(tags.map((tag) => mark(tag)));
+    return (agreed.marks ?? []).some((held) => !marks.has(held));
+  }
+  return agreed.held.some(
+    (tag) => !tags.includes(tag) && !untaken.has(mark(`-${tag}`)),
+  );
+}
+
 function statesAgreed(
   agreed: AgreedTags | undefined,
   choice: TagChoice,
