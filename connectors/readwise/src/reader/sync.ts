@@ -38,7 +38,7 @@ import {
   writableHighlightFields,
   type ContentJob,
 } from "../readwise.js";
-import { parseConfig } from "./config.js";
+import { missingLimit, parseConfig } from "./config.js";
 import type { settings } from "../settings.js";
 import { ReaderIdentities } from "./identity.js";
 import { packIdentities, savedIds } from "./checkpoint.js";
@@ -116,8 +116,6 @@ interface Progress {
   invalid?: number;
 }
 const fullEvery = 24 * 60 * 60 * 1000;
-// Each is asked for by ID. The next full walk finds the rest.
-const missingLimit = 3_000;
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const timestamp = (value: unknown): value is string =>
@@ -755,22 +753,29 @@ export async function sync(
       ),
     );
   };
-  const reconcile = async (): Promise<void> => {
-    if (saved.reconcile === undefined) return;
-    const inventory = await held(context, config.account);
-    const current = saved.reconcile;
+  // Of these, the active rows to ask Reader about by ID.
+  const toConfirm = (
+    inventory: ReadonlyMap<string, HeldRow>,
+    keys: readonly string[],
+  ): string[] => {
     // Confirmed gone by an earlier read, and not found since.
     const batch = new Set(
       [sourceType.id, highlightType.id].flatMap((type) => [
-        ...context.archivesHeld(type, current.remaining),
+        ...context.archivesHeld(type, keys),
       ]),
     );
-    current.remaining = current.remaining.filter(
+    return keys.filter(
       (key) =>
         inventory.get(key)?.state === "active" &&
         !batch.has(key) &&
         (config.includeFeed || !inFeed(config.account, inventory, key)),
     );
+  };
+  const reconcile = async (): Promise<void> => {
+    if (saved.reconcile === undefined) return;
+    const inventory = await held(context, config.account);
+    const current = saved.reconcile;
+    current.remaining = toConfirm(inventory, current.remaining);
     for (const key of [...current.remaining]) {
       try {
         const answer = await get(idFromKey(config.account, key));
@@ -951,12 +956,12 @@ export async function sync(
           : Math.max(saved.invalid ?? 0, walk.invalid);
         if (listed !== undefined) {
           saved.fullAt = walk.start;
-          const missing = [...(await held(context, config.account))].flatMap(
-            ([key, { state }]) =>
-              state === "active" && !listed.has(key) ? [key] : [],
+          const inventory = await held(context, config.account);
+          const missing = [...inventory.keys()].filter(
+            (key) => !listed.has(key),
           );
           saved.reconcile = {
-            remaining: missing.slice(0, missingLimit),
+            remaining: toConfirm(inventory, missing).slice(0, missingLimit),
             confirmed: [],
           };
         }
