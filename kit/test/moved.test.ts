@@ -455,7 +455,14 @@ describe("an edit goes", () => {
     expect(took).toEqual([["title"], ["title"]]);
   });
 
-  it("where the kind merges the field", async () => {
+  it.each<[string, { title?: string }, string[]]>([
+    ["the kind merges the field", {}, []],
+    [
+      "the kind merges the field, once another that the vendor changed is settled",
+      { title: "Theirs" },
+      ["title"],
+    ],
+  ])("where %s", async (_, theirs, settled) => {
     held.kindType = labelledType;
     held.kindFields = [...testFields, "labels"];
     held.direction = "both";
@@ -463,11 +470,16 @@ describe("an edit goes", () => {
     held.merges = ["labels"];
     harness.server.types.set(labelledType.id, labelledType);
     await first({ labels: ["a"] });
-    harness.server.edit(row().id, { labels: ["a", "mine"] });
-    holds({ labels: ["a", "theirs"] });
+    harness.server.edit(row().id, {
+      labels: ["a", "mine"],
+      ...Object.fromEntries(settled.map((field) => [field, "Mine"])),
+    });
+    holds({ labels: ["a", "theirs"], ...theirs });
     cannotRead();
     await run();
     expect(took).toEqual([["labels"]]);
+    expect(held.changes.at(-1)?.agreed).toEqual({ labels: ["a"] });
+    expect(row().properties["title"]).toBe(theirs.title ?? "Agreed");
   });
 
   it("where the vendor holds the row's word as a coarser one", async () => {
