@@ -216,6 +216,19 @@ import {
 import { saysUnanswered, Unanswered } from "./unanswered.js";
 import { accessTokenOf } from "./access-token.js";
 import {
+  deleting,
+  givenBack,
+  heldFromReplay,
+  making,
+  overtaking,
+  recaptured,
+  restoredOver,
+  settles,
+  replayOutcome,
+  whyUnproven,
+  type ReplayOutcome,
+} from "./replay.js";
+import {
   captureChange,
   withoutKept,
   restoreChange,
@@ -2936,14 +2949,15 @@ export async function runOnce<E extends SettingsDeclaration>(
     refusedOf(id, change.kind, said, marked !== undefined);
     if (marked !== undefined) store.set(id, marked);
   };
+  const refusedAsIs = (agreement: Agreement, change: Change): boolean =>
+    agreement.refused?.change === tried(change, agreement);
   const refusedBefore = (
     id: string,
     agreement: Agreement,
     change: Change,
   ): boolean => {
-    const refused = agreement.refused;
-    if (refused?.change !== tried(change, agreement)) return false;
-    refusedOf(id, change.kind, refused.reason);
+    if (!refusedAsIs(agreement, change)) return false;
+    refusedOf(id, change.kind, agreement.refused?.reason);
     return true;
   };
   const declinedBefore = (
@@ -3236,18 +3250,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         supersedes?: true;
       }
     | undefined;
-  // An unanswered create or remake ends in linking its row, so a person's
-  // trash or purge of the row since overtakes it.
-  const making = (record: OutboundRecord | undefined): boolean =>
-    record !== undefined &&
-    !record.acknowledged &&
-    (record.change.kind === "created" || record.operation === "remake");
-  const deleting = (record: OutboundRecord | undefined): boolean =>
-    record !== undefined &&
-    !record.acknowledged &&
-    record.rejected === undefined &&
-    record.change.kind === "trashed" &&
-    !making(record);
   let outboundBusy = false;
   let outboundRetryAt = stored.outboundRetryAt;
   const checkVendorRetry = (): void => {
@@ -5213,36 +5215,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       noRoom = undefined;
     }
   };
-  // The journaled change becomes the live word before the handler runs, so the
-  // settlement records it and not the one first captured.
   const commitReplay = async (sending: Change): Promise<boolean> => {
-    const current = outbound.get(sending.item.id);
-    if (current === undefined || current.acknowledged) return false;
-    const change = captureChange(sending);
-    if (digest(change) === digest(current.change)) return false;
-    const content = checkedJson({
-      change,
-      request: current.request,
-      baseline: current.baseline,
-      operation: current.operation,
-      ...(current.agreement !== undefined && { agreement: current.agreement }),
-      ...(current.moved !== undefined && { moved: current.moved }),
-    }) as Omit<
-      OutboundRecord,
-      | "token"
-      | "acknowledged"
-      | "answer"
-      | "confirmationAgreement"
-      | "rejected"
-      | "requestNotApplied"
-      | "superseding"
-      | "original"
-    >;
-    outbound.set(sending.item.id, {
-      ...current,
-      ...content,
-      token: outboundToken(content),
-    });
+    const { id } = sending.item;
+    const next = recaptured(outbound.get(id), sending);
+    if (next === undefined) return false;
+    outbound.set(id, next);
     await saveOutbound();
     return true;
   };
@@ -5621,13 +5598,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         `${String(remapped)} ${remapped === 1 ? "purge" : "purges"} that waited ${remapped === 1 ? "is" : "are"} not sent, since ${remapped === 1 ? "its" : "their"} kind was mapped elsewhere first, so the vendor may still hold ${remapped === 1 ? "that row" : "those rows"}`,
       );
   };
-  // Whether the purge of a row last seen so is sent in its unanswered write's
-  // place. What a create or remake may have made is deleted though another
-  // row's trash took the row.
-  const settles = (record: OutboundRecord, last: Item | undefined): boolean =>
-    making(record)
-      ? last === undefined || !trashedByMarfa(last)
-      : deleting(record) && (last === undefined || !unchosenTrash(last));
   const settlesPending = (id: string): boolean => {
     const pending = outbound.get(id);
     return making(pending) || deleting(pending);
@@ -6972,7 +6942,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const marked = sending(change);
     return (
       refusalStands(change) ||
-      agreement.refused?.change === tried(change, agreement) ||
+      refusedAsIs(agreement, change) ||
       agreement.declined?.change === marked
     );
   };
@@ -6982,40 +6952,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     for (const id of carrying) if (!(await refusedStill(id))) sent.push(id);
     return sent;
   };
-  const replayHeld = (record: OutboundRecord): string | undefined => {
-    const { item } = record.change;
-    const declared = specs.get(item.type);
-    if (declared === undefined || connector.onChange === undefined)
-      return "its kind has no declared write handler";
-    if (declared.off !== undefined) return declared.off;
-    if (
-      !record.acknowledged &&
-      record.operation === "remake" &&
-      connector.remake === undefined
-    )
-      return "its remake handler is no longer declared";
-    const kind = forRow(declared, item);
-    if (!kind.twoWay || kind.owned === false)
-      return "its kind no longer has write authority";
-    return undefined;
-  };
-  const replayUnproven = (
-    { item, kind }: Change,
-    live: Item | undefined,
-  ): string | undefined => {
-    const declared = specs.get(item.type);
-    if (kind === "trashed" && live !== undefined && unchosenTrash(live))
-      return "its row is in the bin, though nobody chose to delete it";
-    if (kind === "purged" && live !== undefined)
-      return "its item is in Marfa again";
-    return (live === undefined && kind !== "purged") ||
-      (live !== undefined &&
-        (live.type !== item.type ||
-          declared === undefined ||
-          !forRow(declared, live).twoWay))
-      ? "the current row does not prove write authority"
-      : undefined;
-  };
+  const replayHeld = (record: OutboundRecord): string | undefined =>
+    heldFromReplay(record, specs.get(record.change.item.type), connector);
   // The purge as `onChange` sees it, with when the unanswered write was first
   // sent.
   const purgeChange = (purge: Purge): Change => {
@@ -7138,61 +7076,41 @@ export async function runOnce<E extends SettingsDeclaration>(
     const held = store.get(record.change.item.id);
     return held?.settled === record.agreement?.settled ? undefined : held;
   };
-  // What replaying a journaled write sends where a trash or purge overtook its
-  // create or remake, or a purge its trash: that trash or purge, or why it
-  // waits. A refused create whose row is in the bin is carried as any refused
-  // change is.
   const overtaken = async (
     record: OutboundRecord,
     live: Item | undefined,
   ): Promise<Change | string | undefined> => {
-    if (!making(record) && !deleting(record)) return undefined;
-    const { id, type } = record.change.item;
-    if (live === undefined) {
-      const purge = purged.get(id);
-      return purge === undefined ? undefined : purgeChange(purge);
-    }
-    if (!making(record)) return undefined;
-    if (
-      live.type !== type ||
-      live.state !== "trashed" ||
-      record.rejected !== undefined
-    )
-      return undefined;
-    if (unchosenTrash(live))
-      return "its row is in the bin, though nobody chose to delete it";
-    return trashOver(record, live);
+    const over = overtaking(record, live, purged.get(record.change.item.id));
+    if (over === undefined) return undefined;
+    if (over.by === "purge") return purgeChange(over.purge);
+    return over.by === "trash" ? trashOver(record, over.row) : over.reason;
   };
-  // A row that Marfa does not answer proves nothing, so it is not taken back.
-  const takenBack = (
-    { change: { item } }: OutboundRecord,
-    live: Item | undefined,
-  ): boolean => live?.type === item.type && live.state !== "trashed";
-  // A row restored before the overtaking trash or purge was answered gets its
-  // create or remake back with its own request, never the trash's journaled
-  // step.
   const madeAgain = async (
     record: OutboundRecord,
     live: Item | undefined,
   ): Promise<void> => {
-    const { original } = record;
-    if (
-      original === undefined ||
-      record.acknowledged ||
-      !takenBack(record, live)
-    )
-      return;
-    const back: OutboundRecord = {
-      ...record,
-      token: original.token,
-      request: original.request,
-      baseline: original.baseline,
-    };
-    Reflect.deleteProperty(back, "original");
-    Reflect.deleteProperty(back, "requestNotApplied");
-    if (original.requestNotApplied === true) back.requestNotApplied = true;
+    const back = givenBack(record, live);
+    if (back === undefined) return;
     outbound.set(record.change.item.id, back);
     await saveOutbound();
+  };
+  const outcomeOf = (
+    record: OutboundRecord,
+    change: Change,
+    live: Item | undefined,
+    overtook: boolean,
+  ): ReplayOutcome => {
+    const { id, type } = change.item;
+    const agreement = store.get(id);
+    const purge = purged.get(id);
+    return replayOutcome(record, change, live, {
+      declared: specs.get(type),
+      overtook,
+      sharesLink: sharesLink(id),
+      refused: refusedOutbound.has(id),
+      purgeWaits: purge !== undefined && waitsRefused(purge),
+      refusedAsIs: agreement !== undefined && refusedAsIs(agreement, change),
+    });
   };
   // The copies the originals' agreements name, read as loaded: the log's read
   // of a row may drop `copying` from an original that no longer waits, and the
@@ -9012,11 +8930,9 @@ export async function runOnce<E extends SettingsDeclaration>(
           : journaled(record);
         if (over === undefined) await madeAgain(record, found);
         if (typeof over !== "object" || over.kind !== "trashed") continue;
-        if (takenBack(record, found) || sharesLink(id)) continue;
-        if (replayUnproven(over, found) !== undefined) continue;
-        if (making(record)) {
-          if (store.get(id)?.refused?.change === sending(over)) continue;
-        } else over = journaled(await trashedAgain(record, found));
+        const overtook = making(record);
+        if (outcomeOf(record, over, found, overtook).does !== "sent") continue;
+        if (!overtook) over = journaled(await trashedAgain(record, found));
         trashes.set(id, over);
         offered.set(id, found ?? over.item);
       }
@@ -9118,13 +9034,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       await finishOutbound(id);
     };
-    // The log says when the row came to its state; its own time moves with any
-    // later edit.
-    const movedAt = ({ id, state, updated_at }: Item): string => {
-      const frames = read?.rows.get(id)?.frames ?? [];
-      const last = frames.findLastIndex(({ item }) => item.state !== state);
-      return frames[last + 1]?.item.updated_at ?? updated_at;
-    };
     const replay = async (
       record: OutboundRecord,
       looked?: { readonly stands: boolean; readonly live: Item },
@@ -9158,11 +9067,12 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       if (over === undefined) await madeAgain(record, live);
       const change = over ?? captured;
-      if (!record.acknowledged && sharesLink(id)) {
-        suspend("another item holds its link");
+      const outcome = outcomeOf(record, change, live, over !== undefined);
+      if (outcome.does === "waits") {
+        suspend(outcome.reason);
         return;
       }
-      if (over === undefined && refusedOutbound.has(id)) {
+      if (outcome.does === "carried") {
         if (live?.type === captured.item.type) {
           lane(live.type).rows.adopt(live);
           recovered.delete(id);
@@ -9170,50 +9080,27 @@ export async function runOnce<E extends SettingsDeclaration>(
         } else if (purged.has(id)) recovered.delete(id);
         return;
       }
-      const refusal = purged.get(id)?.refused;
-      if (
-        !record.acknowledged &&
-        change.kind === "purged" &&
-        refusal !== undefined &&
-        clock.now().getTime() - Date.parse(refusal.at) < purgeAgainMs
-      ) {
-        purgeRefusedOf(id, refusal.reason);
+      if (outcome.does === "asked later") {
+        purgeRefusedOf(id, purged.get(id)?.refused?.reason);
         return;
       }
       const agreement = store.get(id);
-      if (
-        over !== undefined &&
-        agreement !== undefined &&
-        refusedBefore(id, agreement, over)
-      )
+      if (outcome.does === "refused") {
+        refusedOf(id, change.kind, agreement?.refused?.reason);
         return;
+      }
       try {
         if (!record.acknowledged) {
-          const unproven = replayUnproven(change, live);
-          if (unproven !== undefined) {
-            suspend(unproven);
-            return;
-          }
-          if (
-            live !== undefined &&
-            change.kind === "trashed" &&
-            takenBack(record, live)
-          ) {
-            // The vendor may have taken it all the same: a restore that waits
-            // has `remake` ask it.
+          if (outcome.does === "restored") {
+            const { row } = outcome;
             const held = agreement ?? record.agreement;
-            if (held !== undefined) {
-              const next: Agreement = {
-                ...stateEdited(held, { ...live, updated_at: movedAt(live) }),
-                state: "trashed",
-                doubted: true,
-              };
-              Reflect.deleteProperty(next, "stateBy");
-              Reflect.deleteProperty(next, "stateAt");
-              store.set(id, next);
-            }
+            if (held !== undefined)
+              store.set(
+                id,
+                restoredOver(held, row, read?.rows.get(id)?.frames ?? []),
+              );
             await finishOutbound(id);
-            lane(live.type).rows.adopt(live);
+            lane(row.type).rows.adopt(row);
             recovered.delete(id);
             order.add(id);
             return;
@@ -9256,14 +9143,15 @@ export async function runOnce<E extends SettingsDeclaration>(
               change.kind !== "purged" &&
               settledMeanwhile(record) === undefined
             ) {
-              const spec = lane(change.item.type).spec;
+              const { type } = change.item;
+              const { spec } = lane(type);
               const base = store.get(id) ??
                 record.agreement ?? { vendor: {}, marfa: {}, state: "active" };
               let current = live;
               for (let attempt = 0; ; attempt += 1) {
-                const unproven = replayUnproven(change, current);
-                if (unproven !== undefined || current.state !== live.state) {
-                  suspend(unproven ?? "the row changed state during replay");
+                const reason = whyUnproven(change, current, specs.get(type));
+                if (reason !== undefined || current.state !== live.state) {
+                  suspend(reason ?? "the row changed state during replay");
                   break;
                 }
                 sending = replayedStatus(
@@ -9278,7 +9166,7 @@ export async function runOnce<E extends SettingsDeclaration>(
                   suspend("the status changed again while saving the retry");
                   break;
                 }
-                const fresh = await currentItem(change.item.type, id);
+                const fresh = await currentItem(type, id);
                 if (fresh === undefined) {
                   suspend("the row is no longer available");
                   break;
