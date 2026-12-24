@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   defineConnector,
   type ConnectionDefinition,
@@ -395,6 +395,63 @@ it("answers no value of the field a place held before, however many mapping chan
   expect(await answered()).toEqual([{}, {}]);
   mapped({ title, home: places.home, link: { from: "title" } }, "my.link");
   expect(await answered()).toEqual([{}, {}]);
+});
+
+describe("a value there is no room to keep, on a row that another type held and gave back", () => {
+  const long = { ...both, file_url: "x".repeat(9_000) };
+  const moved = async () => {
+    await succeeds(sends(long));
+    for (const type of [target, own.id]) {
+      mapped(undefined, type);
+      const { mapping } = harness.server;
+      const { version } = mapping;
+      mapping.rewrites = [
+        {
+          number: version,
+          version,
+          kinds: ["entry"],
+          requested_at: "2026-09-25T09:00:00.000Z",
+        },
+      ];
+      await succeeds(() => Promise.resolve());
+    }
+    expect(harness.server.row("a:1").type).toBe(own.id);
+  };
+
+  it("is answered again once an entry has said it, and never a value typed there before that", async () => {
+    await moved();
+    const kept = { origin: both.origin };
+    harness.server.edit(harness.server.row("a:1").id, {
+      file_url: "http://localhost",
+    });
+    expect(await answered()).toEqual([kept, kept]);
+    await succeeds(sends(long));
+    expect(await answered()).toEqual([long, long]);
+  });
+
+  it("is answered where the agreement is from before it said whether an entry came since", async () => {
+    await moved();
+    await succeeds(sends(long));
+    forget();
+    const { record } = harness.server.agreements.get(
+      harness.server.row("a:1").id,
+    ) as unknown as { record: { carriedAs: Record<string, unknown> } };
+    expect(record.carriedAs).toHaveProperty("entered");
+    delete record.carriedAs["entered"];
+    expect(await answered()).toEqual([long, long]);
+  });
+});
+
+it("answers no value another field left in its place on the kind's own type, until an entry gives its own", async () => {
+  mapped({ title, origin: { from: "file_url" } }, own.id);
+  await succeeds(sends(both));
+  forget();
+  mapped(undefined, own.id);
+  expect(await answered()).toEqual([{}, {}]);
+  expect(harness.server.row("a:1").properties["origin"]).toBe(both.file_url);
+  await succeeds(sends(both));
+  forget();
+  expect(await answered()).toEqual([both, both]);
 });
 
 it("answers a value there is no room to keep where the row holds it", async () => {

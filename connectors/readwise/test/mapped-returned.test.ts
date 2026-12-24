@@ -192,3 +192,44 @@ describe("highlights on another type since before their looks were noted", () =>
     );
   });
 });
+
+it("knows a returned highlight that was on another type and came back before its look was noted", async () => {
+  const run = await mapped();
+  const { marfa } = run;
+  marfa.edit(run.held(1_000).id, { text: "Cleaned" });
+  await run.once();
+  marfa.mapping.kinds["highlight"] = { enabled: true };
+  marfa.saveMapping();
+  const { version } = marfa.mapping;
+  marfa.mapping.rewrites = [
+    {
+      number: version,
+      version,
+      kinds: ["highlight"],
+      requested_at: "2026-09-25T09:00:00.000Z",
+    },
+  ];
+  await run.walk();
+  expect(run.held(1_000).type).toBe("readwise.highlight");
+  for (const { record } of marfa.agreements.values()) {
+    const { beside, carriedAs } = record as Record<
+      string,
+      Record<string, unknown> | undefined
+    >;
+    for (const field of ["url", "location", "location_type", "highlighted_at"])
+      Reflect.deleteProperty(beside ?? {}, field);
+    Reflect.deleteProperty(carriedAs ?? {}, "entered");
+  }
+  run.vendor.deleteSent(true);
+  stripDeleted(run);
+  run.vendor.sendAgain();
+  run.nextDay();
+  await run.walk();
+  expect(run.held(1_000)).toMatchObject({
+    state: "active",
+    properties: { text: "Cleaned" },
+  });
+  expect(
+    run.rows("readwise.highlight").filter(({ state }) => state === "active"),
+  ).toHaveLength(5);
+});

@@ -935,11 +935,19 @@ export class Rows {
     const agreement = this.store.get(row.id);
     const beside = agreement?.beside ?? {};
     const properties = { ...row.properties };
+    const { carriedAs, byHand } = agreement ?? {};
+    // A changed mapping can have put another field's value in a field's place,
+    // until an entry gives its own.
+    const inPlace =
+      carriedAs === undefined ||
+      (carriedAs.entered ??
+        (this.kind.fieldMap === undefined &&
+          this.kind.ownerItems === undefined));
     for (const field of fields) {
       const found = held(properties, field);
-      // A changed mapping can have put another field's value here.
       const wrote =
-        agreement?.carriedAs === undefined &&
+        inPlace &&
+        byHand?.includes(field) !== true &&
         at(agreement?.marfa ?? {}, field) === mark(found);
       const value = Object.hasOwn(beside, field)
         ? beside[field]
@@ -1698,6 +1706,9 @@ export class Rows {
           copying: was.copying,
         }),
       ...(was?.copy !== undefined && { copy: was.copy }),
+      ...(was?.carriedAs !== undefined && {
+        carriedAs: { ...was.carriedAs, entered: true },
+      }),
       ...(this.kind.readsBack.length > 0 && {
         beside: entry.properties[besideKey] as Record<string, JsonValue>,
       }),

@@ -407,6 +407,33 @@ describe("the progress of a document on another type", () => {
     expect(row().properties["progress"]).toBe("finished");
   });
 
+  it("follows Reader again once the kind is back on its own type, however long the document's text is", async () => {
+    const { made, read, row } = await reading("article", 0.3);
+    const { mapping } = made.marfa;
+    read.summary = "Long ".repeat(2_000);
+    await made.once();
+    mapping.kinds["source"] = { enabled: true };
+    made.marfa.saveMapping();
+    const { version } = mapping;
+    mapping.rewrites = [
+      {
+        number: version,
+        version,
+        kinds: ["source"],
+        requested_at: "2026-09-25T09:00:00.000Z",
+      },
+    ];
+    await made.once();
+    await made.once();
+    expect(row().type).toBe("readwise.source");
+    read.reading_progress = 0.97;
+    await made.once();
+    expect(row().properties["progress"]).toBe("finished");
+    made.marfa.edit(row().id, { progress: "planned" });
+    await made.once();
+    expect(read.reading_progress).toBe(0);
+  });
+
   it("never sends a PDF's, and takes Reader's once it moves", async () => {
     const { made, read, row } = await reading("pdf", 0.3, {
       title: { from: "title" },
