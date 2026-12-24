@@ -95,7 +95,7 @@ Which rows Marfa purges:
 - **A row only the connector wrote** is purged, with the files only the connector wrote. A file someone changed in Marfa stays in the bin.
 - **A row someone changed in Marfa**, such as one you edited or tagged, or whose state you or another app moved, such as one you archived and restored, is put in the bin and stays there whole, old text and files included, because Marfa purges a row for a connector only when that connector alone wrote it. The condition `purge-refused:<id>` says so at the run that puts it there.
 - **A large batch.** A purge counts with the run's archives. When a run holds a large batch of archives, the purge waits with it, and the text stays until you set `apple_notes_confirm_archives`, which confirms both.
-- **More than 1,000 rows.** A run purges at most 1,000 rows. The condition `purges-waiting` says how many wait, and the runs after purge them.
+- **More than 1,000 rows.** A run purges at most 1,000 rows. The condition `purges-waiting` says how many wait, and the runs after purge them. Where the purges are held, each value confirms at most 1,000 of them, and the next condition asks for the rest.
 
 Marfa leaves every other row of a locked note as it is, raises no condition for it and writes nothing of it to Notes:
 

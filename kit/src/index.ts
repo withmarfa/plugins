@@ -66,6 +66,7 @@ export {
   holdLimit,
   judgeBatch,
   overHold,
+  type BatchJudgment,
   type JudgedBatch,
   type ConfirmedDelete,
   type ConfirmedDeletes,
