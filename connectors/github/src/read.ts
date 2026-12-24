@@ -41,6 +41,7 @@ import {
   PermissionRequired,
   namedAtMost,
   rateLimited,
+  instantOf,
   numbersIn,
   reads,
   pagesOf,
@@ -1568,9 +1569,7 @@ async function syncRepository(
     )) {
       comments.set(comment.node_id, comment);
     }
-    // GitHub's own clock, which this machine's may run ahead of.
-    const at = began === undefined ? Number.NaN : Date.parse(began);
-    if (!Number.isNaN(at)) since = new Date(at).toISOString();
+    since = instantOf(began) ?? since;
   } else {
     const changed = await changedComments(octokit, { owner, repo: name }, last);
     if (changed !== undefined) {
@@ -1580,6 +1579,9 @@ async function syncRepository(
       }
       etag = changed.etag;
       full = changed.full;
+      // A full page has no ETag to go by, so every later run would read these again.
+      if (full && changed.at !== undefined && changed.at > since)
+        since = changed.at;
     }
     for (const number of scope) {
       if (before.has(number) || waitingNumbers.has(number)) continue;
@@ -1813,7 +1815,12 @@ async function changedComments(
   where: { owner: string; repo: string },
   last: { since: string; etag?: string; full?: boolean },
 ): Promise<
-  | { comments: RestComment[]; etag: string | undefined; full: boolean }
+  | {
+      comments: RestComment[];
+      etag: string | undefined;
+      full: boolean;
+      at: string | undefined;
+    }
   | undefined
 > {
   const route = "GET /repos/{owner}/{repo}/issues/comments";
@@ -1837,7 +1844,7 @@ async function changedComments(
     const more = await octokit.request(route, { ...parameters, page });
     comments.push(...(more.data as RestComment[]));
   }
-  return { comments, etag: first.etag, full };
+  return { comments, etag: first.etag, full, at: first.date };
 }
 
 async function settledDuplicates(context: Context): Promise<string[]> {

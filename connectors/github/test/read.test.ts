@@ -1356,6 +1356,30 @@ describe("what the adversarial review found", () => {
     expect(row(after.node).properties["body"]).toBe("After");
   });
 
+  it("asks Marfa for no more on a quiet run after a burst of comments than before it", async () => {
+    const issue = github.addIssue(github.addRepository("someone/tracker"));
+    github.addComment(issue, "Hello");
+    const cost = async (): Promise<number> => {
+      const before = marfa.requests.length;
+      await ok();
+      return marfa.requests.length - before;
+    };
+    const tenMinutes = (): void => {
+      for (let second = 0; second < 600; second += 1) github.now();
+    };
+    await ok();
+    await ok();
+    tenMinutes();
+    await ok();
+    const quiet = await cost();
+    for (let at = 0; at < 150; at += 1)
+      github.addComment(issue, `Burst ${String(at)}`);
+    await ok();
+    tenMinutes();
+    await ok();
+    expect(await cost()).toBe(quiet);
+  });
+
   it("takes a child detached on GitHub, on a page that did not change", async () => {
     const repository = github.addRepository("someone/tracker");
     const issues = Array.from({ length: 150 }, (_, at) =>

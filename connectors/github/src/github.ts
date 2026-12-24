@@ -623,12 +623,21 @@ export async function pagesOf<T extends { number: number }>(
   return { changed, pages, fresh };
 }
 
+// A `Date` header holds GitHub's own clock, which this machine's may run ahead of.
+export function instantOf(date: string | undefined): string | undefined {
+  const at = date === undefined ? Number.NaN : Date.parse(date);
+  return Number.isNaN(at) ? undefined : new Date(at).toISOString();
+}
+
 export async function unlessUnchanged(
   octokit: Client,
   route: string,
   parameters: Record<string, string | number>,
   etag: string | undefined,
-): Promise<{ data: unknown; etag: string | undefined } | undefined> {
+): Promise<
+  | { data: unknown; etag: string | undefined; date: string | undefined }
+  | undefined
+> {
   try {
     const answer = await octokit.request(route, {
       ...parameters,
@@ -638,6 +647,7 @@ export async function unlessUnchanged(
     return {
       data: answer.data,
       etag: typeof next === "string" ? next : undefined,
+      date: instantOf(answer.headers.date),
     };
   } catch (error) {
     if (status(error) === 304 && etag !== undefined) return undefined;
