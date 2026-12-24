@@ -42,9 +42,11 @@ const keys = (from: number, to: number): string[] =>
 function marfa(active: Iterable<string>, total?: number) {
   const rows = new Set(active);
   const written: string[] = [];
+  const purged: string[] = [];
   const saves: KeptHolds[] = [];
   let holder: Holds | undefined;
   const settling: Settling = {
+    whole: true,
     active: (_type, most) => {
       const listed = [...rows].slice(0, most);
       return Promise.resolve({
@@ -64,11 +66,15 @@ function marfa(active: Iterable<string>, total?: number) {
       }
       return Promise.resolve();
     },
-    purge: () => Promise.resolve(),
+    purge: (_type, named) => {
+      purged.push(...named);
+      return Promise.resolve();
+    },
   };
   return {
     rows,
     written,
+    purged,
     saves,
     settling,
     watch: (next: Holds) => {
@@ -320,6 +326,24 @@ describe("what a hold keeps", () => {
     expect(after.written.sort()).toEqual(keys(0, 16_000));
   });
 
+  it("asks again for the last few of a batch released in parts", async () => {
+    const all = marfa(keys(0, 60_000));
+    const first = holds();
+    first.holds.gather("t", keys(0, 16_005));
+    await first.holds.settle(all.settling);
+    const value = valueIn(first.conditions.get("archives-held"), "archives");
+    const next = holds({ test_confirm_archives: value }, first.holds.kept());
+    next.holds.gather("t", keys(0, 16_005));
+    await next.holds.settle(all.settling);
+    expect(all.written).toHaveLength(16_000);
+    const last = holds({}, next.holds.kept());
+    await last.holds.settle(all.settling);
+    expect(all.written).toHaveLength(16_000);
+    expect(valueIn(last.conditions.get("archives-held"), "archives")).toMatch(
+      /^5:/,
+    );
+  });
+
   it("keeps at most 16,000 keys of a released batch and those gathered together", () => {
     // A batch released and not finished, of a kind that is off this run.
     const stored: KeptHolds = {
@@ -359,6 +383,47 @@ describe("what a hold keeps", () => {
     const rows = marfa(keys(0, 40));
     await next.holds.settle(rows.settling);
     expect(rows.written.sort()).toEqual([key(0), key(2)]);
+  });
+});
+
+describe("a held batch of purges, which no state keeps", () => {
+  const settled = async (
+    named: readonly string[],
+    stored: KeptHolds,
+    { whole = true, value = "" } = {},
+  ) => {
+    const run = holds({ test_confirm_archives: value }, stored);
+    const rows = marfa(keys(0, 40));
+    run.holds.purge("t", named);
+    await run.holds.settle({ ...rows.settling, whole });
+    return {
+      purged: rows.purged,
+      kept: run.holds.kept(),
+      held: run.conditions.get("archives-held"),
+    };
+  };
+
+  it("stays held as it shrinks, over a run that reads only part, until its value is given", async () => {
+    const first = await settled(keys(0, 30), {});
+    expect(first.purged).toEqual([]);
+    const value = valueIn(first.held, "archives");
+    const part = await settled([], first.kept, { whole: false, value });
+    expect(part.held).toBeUndefined();
+    const shrunk = await settled(keys(0, 5), part.kept);
+    expect(shrunk.purged).toEqual([]);
+    expect(shrunk.held).toContain(
+      "5 of the 40 active Entry rows gone or withdrawn, which is what is left of a batch held earlier",
+    );
+    const released = await settled(keys(0, 30), part.kept, { value });
+    expect(released.purged).toHaveLength(30);
+    expect(released.kept).toEqual({ confirmed: { archives: value } });
+  });
+
+  it("ends once a run that reads everything names none", async () => {
+    const first = await settled(keys(0, 30), {});
+    const none = await settled([], first.kept);
+    expect(none.kept).toEqual({});
+    expect((await settled(keys(0, 5), none.kept)).purged).toHaveLength(5);
   });
 });
 

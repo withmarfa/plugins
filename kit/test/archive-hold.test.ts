@@ -7,7 +7,7 @@ import {
 import { archivesOverHold } from "../src/holds.js";
 import { ConfigurationError, checkDefinition } from "../src/environment.js";
 import { start } from "./installed.js";
-import { Harness, linkedType, testType } from "./harness.js";
+import { Harness, linkedType, noteType, testType } from "./harness.js";
 
 let harness: Harness;
 beforeEach(async () => {
@@ -484,6 +484,127 @@ it("ends a held batch on a later run once the vendor sends its rows again", asyn
   expect(await f.once()).toBe(0);
   expect(f.active(names(0, 40))).toBe(40);
   expect(held()).toBeUndefined();
+});
+
+it("keeps the last of a held batch until a value names it, however few are left", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once()).toBe(0);
+  f.vendor({ held: names(30, 40), gone: names(0, 30) });
+  expect(await f.once()).toBe(0);
+  const first = value();
+
+  // A read that takes several runs finds the rest a page at a time.
+  f.vendor({ held: names(0, 20) });
+  expect(await f.once({ [confirm]: first })).toBe(0);
+  expect(f.active(names(0, 40))).toBe(40);
+  expect(value()).toMatch(/^10:/);
+  expect(held()).toContain(`is ${first}, which names another batch`);
+
+  f.vendor({ held: names(20, 28) });
+  expect(await f.once()).toBe(0);
+  expect(held()).toMatch(
+    /^Set test_confirm_archives=2:\S+ for one run to archive them\. test reports 2 of the 40 active Entry rows gone, which is what is left of a batch held earlier, so none is archived and the rest of the run is written\. If they are not gone, the hold ends once test sends them again\.$/,
+  );
+
+  f.vendor({ held: ["e28"] });
+  expect(await f.once()).toBe(0);
+  expect(held()).toMatch(
+    /^Set test_confirm_archives=1:\S+ for one run to archive it\. test reports 1 of the 40 active Entry rows gone, which is what is left of a batch held earlier, so it is not archived and the rest of the run is written\. If it is not gone, the hold ends once test sends it again\.$/,
+  );
+  const last = value();
+  f.vendor({});
+  expect(await f.once()).toBe(0);
+  expect(value()).toBe(last);
+  expect(f.active(names(0, 40))).toBe(40);
+
+  expect(await f.once({ [confirm]: last }), harness.lines.join("\n")).toBe(0);
+  expect(f.active(names(0, 40))).toBe(39);
+  expect(f.state("e29")).toBe("archived");
+  expect(held()).toBeUndefined();
+  expect(harness.kept()["unconfirmed"]).toBeUndefined();
+});
+
+it("archives a small batch at once again in the run that finds the vendor has all of a held one", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once()).toBe(0);
+  f.vendor({ held: names(30, 40), gone: names(0, 30) });
+  expect(await f.once()).toBe(0);
+  f.vendor({ held: names(0, 37), gone: names(37, 40) });
+  expect(await f.once()).toBe(0);
+  expect(held()).toBeUndefined();
+  expect(f.active(names(0, 37))).toBe(37);
+  expect(f.active(names(37, 40))).toBe(0);
+});
+
+it("keeps the last of a held batch over a run that fails, and while its kind is off", async () => {
+  const f = fixture({ linked: true, name: "entry" });
+  const map = (enabled: boolean) => {
+    harness.server.mapping.kinds["entry"] = {
+      enabled,
+      target_type: f.kind.id,
+    };
+  };
+  map(true);
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  f.vendor({ held: names(30, 40), gone: names(0, 30) });
+  expect(await f.once()).toBe(0);
+  f.reads(async (context) => {
+    const scope = context.forScope("A");
+    await scope.upsert(f.kind.id, names(0, 28).map(f.entry));
+    await scope.state.checkpoint("page", 1);
+    throw new Error("vendor went away");
+  });
+  expect(await f.once()).toBe(1);
+  f.reads(() => Promise.resolve());
+  map(false);
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  map(true);
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(f.active(names(0, 40))).toBe(40);
+  expect(value()).toMatch(/^2:/);
+});
+
+it("says which kinds are over the limit and which hold the last of an earlier batch", async () => {
+  harness.server.grants = {
+    type_permissions: { [testType.id]: "write", [noteType.id]: "write" },
+  };
+  const entries = (from: number, to: number) =>
+    names(from, to).map((name) => ({
+      source_id: name,
+      properties: { title: name, vendor_id: name },
+    }));
+  let read = async (context: Context): Promise<void> => {
+    await context.upsert(testType.id, entries(0, 40));
+    await context.upsert(noteType.id, entries(40, 80));
+  };
+  const connector = defineConnector({
+    name: "test",
+    source: "test",
+    settings,
+    types: [testType, noteType].map((type) => ({
+      type,
+      fields: ["title", "vendor_id"],
+      holdArchives: true,
+    })),
+    run: (context) => read(context),
+  });
+  const once = () =>
+    start(connector, harness.runtime(["--once"], { [confirm]: undefined }));
+  expect(await once(), harness.lines.join("\n")).toBe(0);
+  read = (context) => context.archive(testType.id, names(0, 30));
+  expect(await once()).toBe(0);
+  read = async (context) => {
+    await context.upsert(testType.id, entries(0, 29));
+    await context.archive(noteType.id, names(40, 65));
+  };
+  expect(await once()).toBe(0);
+  expect(held()).toContain(
+    "test reports 1 of the 40 active Entry rows and 25 of the 40 active Note rows gone, which is every active row of a kind, more than 20 rows and a quarter of one, more than 100 rows, or what is left of a batch held earlier, so none is archived",
+  );
+  expect(value()).toMatch(/^26:/);
 });
 
 it.each([true, false])(

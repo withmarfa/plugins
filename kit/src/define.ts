@@ -706,7 +706,8 @@ export interface PreflightContext<
    * batch: every delete of every whole and what each cascade takes.
    *
    * A confirmation passes one batch; the kit spends it before anything is sent.
-   * Only from `preflight`.
+   * What is left of a held batch stays held, however few, so call this on every
+   * run with a trash or purge to send. Only from `preflight`.
    */
   readonly holdDeletes: (batch: DeleteBatch) => void;
   /**
@@ -1008,6 +1009,8 @@ export interface Kind<K extends string = string> {
    * of it, are over 20 rows and a quarter of its active rows, or are over 100
    * rows: none is written, the rest of the run is, and `archives-held` names the
    * value `<connector>_confirm_archives` needs to pass that batch once.
+   *
+   * What is left of a held batch stays held, however few, until then.
    *
    * Counted after a whole vendor read, a retry's archive included; unwritten
    * ones are counted again next run, so none is lost. Where the server names

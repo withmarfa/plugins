@@ -8095,6 +8095,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     refusedOutbound.delete(id);
   };
   const settling: Settling = {
+    whole,
     active: (type, most, among) =>
       unscoped(async () => {
         const { rows, spec } = lane(type);
@@ -8731,7 +8732,11 @@ export async function runOnce<E extends SettingsDeclaration>(
         preflighting = false;
       }
       check();
-      holds.preflighted();
+      holds.preflighted(
+        [...inventory.keys(), ...trashes.keys()].some(
+          (id) => !confirming.has(id),
+        ),
+      );
       found.add(deletesWaiting);
       deletesWait(() => true, {
         why: "It goes once every other change of the run has.",

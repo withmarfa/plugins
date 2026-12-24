@@ -10,7 +10,13 @@ vi.mock("../../src/pacing.js", () => {
 
 const id = (at: number) => `doc-${String(at + 10)}`;
 
-async function deleted(count: number) {
+type Marfa = Awaited<ReturnType<typeof fixture>>["marfa"];
+const listingOf = (marfa: Marfa): Record<string, unknown> =>
+  (marfa.connectorState?.["state"] as Record<string, unknown>)[
+    "listing"
+  ] as Record<string, unknown>;
+
+async function deleted(count: number, feed = 0) {
   const run = await fixture(readerOn);
   const { marfa, vendor, once } = run;
   const save = (
@@ -25,13 +31,13 @@ async function deleted(count: number) {
       updated_at,
       location,
     });
+  for (let at = count; at < count + feed; at++)
+    save(at, "2026-01-01T00:00:00Z", "feed");
   for (let at = 0; at < count; at++) save(at);
   await once();
+  if (feed > 0) await once();
   for (let at = 0; at < count; at++) vendor.documents.delete(id(at));
-  const listing = () =>
-    (marfa.connectorState?.["state"] as Record<string, unknown>)[
-      "listing"
-    ] as Record<string, unknown>;
+  const listing = () => listingOf(marfa);
   return {
     ...run,
     save,
@@ -50,6 +56,7 @@ async function deleted(count: number) {
       /readwise_confirm_archives=(\S+) for one run/.exec(
         marfa.problems.get("readwise")?.["archives-held"] ?? "",
       )?.[1],
+    archived: () => marfa.rows.filter((row) => row.state === "archived"),
     state: (at: number) => marfa.row(`primary:reader-document:${id(at)}`).state,
   };
 }
@@ -100,6 +107,54 @@ it("takes out of a held batch what comes back in the feed, which is left out", a
   expect(run.state(0)).toBe("active");
   expect(run.state(1)).toBe("archived");
   expect(run.value()).toBeUndefined();
+});
+
+it("archives nothing Reader has again while a listing of it takes two runs", async () => {
+  // A run lists 15 pages of 100, so the first ends 12 short of the last.
+  const run = await deleted(30, 1480);
+  await run.daily();
+  expect(run.value()).toMatch(/^30:/);
+
+  for (let at = 0; at < 30; at++) run.save(at);
+  await run.daily();
+  expect(run.value()).toMatch(/^12:/);
+  expect(run.archived()).toEqual([]);
+
+  await run.once();
+  expect(run.value()).toBeUndefined();
+  expect(run.archived()).toEqual([]);
+});
+
+it("brings an archived document back from the feed in a run that lists nothing else", async () => {
+  const at = "2026-01-01T00:00:00Z";
+  const run = await fixture(readerOn, true);
+  const { marfa, vendor, once } = run;
+  for (const source of vendor.sources) {
+    source.updated_at = at;
+    for (const highlight of source.highlights) highlight.updated_at = at;
+  }
+  for (const document of vendor.documents.values()) document.updated_at = at;
+  const document = {
+    id: id(0),
+    category: "article",
+    title: id(0),
+    updated_at: at,
+    location: "new",
+  };
+  vendor.documents.set(id(0), document);
+  await once();
+  vendor.documents.delete(id(0));
+  delete listingOf(marfa)["fullAt"];
+  await once();
+  const state = () => marfa.row(`primary:reader-document:${id(0)}`).state;
+  expect(state()).toBe("archived");
+  vendor.documents.set(id(0), {
+    ...document,
+    location: "feed",
+    updated_at: new Date().toISOString(),
+  });
+  await once();
+  expect(state()).toBe("active");
 });
 
 it("brings an archived document back when it returns in the feed, and archives it once it is deleted again", async () => {

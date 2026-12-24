@@ -400,9 +400,16 @@ describe("the holds", () => {
       }),
     );
     expect(code).toBe(0);
-    const states = all.map((one) => reminderRow(w, one.id).state);
-    expect(states.filter((state) => state === "archived")).toHaveLength(1);
-    expect(states[24]).toBe("archived");
+    expect(all.map((one) => reminderRow(w, one.id).state)).not.toContain(
+      "archived",
+    );
+    const last = confirmation(
+      w,
+      "archives-held",
+      "apple_reminders_confirm_archives",
+    );
+    expect(last).toMatch(/^1:/);
+    expect(last).not.toBe(value);
   });
 
   it("holds a large batch of deletes until the owner confirms it", async () => {
