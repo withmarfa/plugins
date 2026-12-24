@@ -1,5 +1,6 @@
 import {
   Declined,
+  unansweredDeletes,
   Unreachable,
   type Connector,
   type Item,
@@ -295,6 +296,29 @@ export class Session {
     return this.under(id).filter(
       (one) => one.list === list && !one.task.hidden,
     );
+  }
+
+  /**
+   * Throws where Google hasn't answered the delete of a task under this one:
+   * completing this one changes that one, which would read as a restore of it.
+   */
+  undecided(id: string, { outbound }: Pick<WriteContext, "outbound">): void {
+    const deleting = unansweredDeletes({ outbound });
+    if (deleting.length === 0) return;
+    const items = new Map(
+      deleting.map(({ change: { item } }) => [textOf(item, "task_id"), item]),
+    );
+    const check = (above: string): void => {
+      for (const { task } of this.follow(above)) {
+        const item = items.get(task.id);
+        if (item !== undefined)
+          throw new Unreachable(
+            `The change waits until Google has answered whether it deleted ${named(item)}, which is under it`,
+          );
+        check(task.id);
+      }
+    };
+    check(id);
   }
 
   /** What is under this task went with it, to `list` where it moved. */

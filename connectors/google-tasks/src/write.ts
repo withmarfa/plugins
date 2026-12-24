@@ -133,6 +133,7 @@ async function changeTask(
   if (changed.size === 0 && change.connections === undefined) return undefined;
   let held = await session.toChange(item, link);
   const body = bodyFor(item.properties, changed, held.task);
+  if (body["status"] === "completed") session.undecided(link, context);
   let refusal: Refused | undefined;
   const send = async (fields: ReturnType<typeof bodyFor>): Promise<void> => {
     if (Object.keys(fields).length === 0) return;
