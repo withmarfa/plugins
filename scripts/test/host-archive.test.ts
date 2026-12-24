@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
@@ -245,6 +245,19 @@ describe("the host archives", () => {
     );
     expect(help).toContain("Usage:");
     expect(help).toContain("marfa-connector-host update");
+    const checkStart = (): { status: number | null; stderr: string } =>
+      spawnSync(
+        "sh",
+        [join(unpacked, "install.sh"), "--check-start", unpacked],
+        { encoding: "utf8" },
+      );
+    expect(checkStart()).toMatchObject({ status: 0, stderr: "" });
+    await writeFile(join(unpacked, "lib", "host.mjs"), "import 'absent';\n");
+    const refused = checkStart();
+    expect(refused.status).toBe(3);
+    expect(refused.stderr).toMatch(
+      /^Its program cannot start: .*Error.*absent.*\.\n$/,
+    );
     const licenses = await readFile(
       join(unpacked, "LICENSE.third-party"),
       "utf8",
