@@ -5077,9 +5077,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     try {
       if (!outbound.has(change.item.id)) await verifyStatus(change);
       const result = await callback(change).catch((error: unknown) => {
-        // The vendor's answer names an item that another row goes by, and
-        // would again on every run.
-        throw error instanceof LinkTaken ? new Refused(error.message) : error;
+        // What the vendor made is another row's, and would be on every run.
+        const makes = operation === "remake" || change.kind === "created";
+        throw makes && error instanceof LinkTaken
+          ? new Refused(error.message)
+          : error;
       });
       checkDurability();
       if (outboundBusy || phase.rootInFlight > 0) {
