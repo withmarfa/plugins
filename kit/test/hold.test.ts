@@ -334,6 +334,8 @@ describe("the hold's window", () => {
     release();
     await until(() => harness.server.runs.length === 1);
     expect(harness.lastRun().outcome).toBe("failed");
+    // The next run is planned by then, from the time the clock says.
+    await harness.clock.sleeping(10_000);
     harness.clock.advance(30 * minute);
     await harness.clock.wake(10_000);
     await until(() => harness.server.runs.length === 2);

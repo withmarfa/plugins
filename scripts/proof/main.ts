@@ -12,6 +12,7 @@ import {
 } from "./check.js";
 import { witnessTypeAnswers } from "./connector.js";
 import { proveAdoption } from "./adoption.js";
+import { proveAppleMusic } from "./apple-music.js";
 import { proveAppleNotes } from "./apple-notes.js";
 import { proveAppleReminders } from "./apple-reminders.js";
 import { proveHolds } from "./holds.js";
@@ -98,7 +99,7 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   "watch-checkpoint": (c) => proveWatchCheckpoint(c.marfa, c.url),
   outbound: (c) => proveOutbound(c.marfa, c.url),
   "inbound-retry": (c) => proveInboundRetry(c.url, c.marfa),
-  holds: (c) => proveHolds(c.marfa, c.url, c.socket),
+  holds: (c) => proveHolds(c.marfa, c.url, c.socket, c.mintKey),
   plugins: (c) => provePlugins(c.url, c.socket, c.mintKey),
   "google-calendar": (c) => proveGoogleCalendar(c.marfa, c.url, c.armFault),
   "google-contacts": (c) => proveGoogleContacts(c.marfa, c.url, c.armFault),
@@ -106,7 +107,8 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   "google-tasks": (c) => proveGoogleTasks(c.marfa, c.url, c.armFault),
   youtube: (c) => proveYoutube(c.marfa, c.url, c.armFault),
   control: (c) => proveControl(c.url),
-  "connector-host": (c) => proveConnectorHost(c.url, c.marfa, c.manager),
+  "connector-host": (c) =>
+    proveConnectorHost(c.url, c.marfa, c.manager, c.socket),
   "todoist-mapping": (c) =>
     proveTodoistMapping(c.marfa, c.url, c.manager, c.expire),
   "owner-items": (c) => proveOwnerItems(c.marfa, c.url, c.manager),
@@ -120,6 +122,7 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   "readwise-part-read": (c) => proveReadwisePartRead(c.marfa, c.url),
   sandbox: (c) => proveSandbox(c.url, c.manager),
   raindrop: (c) => proveRaindrop(c.marfa, c.url),
+  "apple-music": (c) => proveAppleMusic(c.marfa, c.url),
   "apple-notes": (c) => proveAppleNotes(c.marfa, c.url),
   "apple-reminders": (c) => proveAppleReminders(c.marfa, c.url),
   tags: (c) => proveTags(c.url, c.marfa),

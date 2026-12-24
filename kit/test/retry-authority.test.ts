@@ -223,19 +223,20 @@ it("retains a pending write after its row is adopted, then rechecks current owne
   expect(harness.kept()["outbound"]).toBeUndefined();
 });
 
-it("keeps a missing pending target and its purge without recreating or writing it", async () => {
+it("keeps a pending write whose row's purge the log no longer holds, without recreating the row", async () => {
   const f = fixture("change");
   await f.once();
   harness.server.edit(harness.server.row("one").id, { title: "Captured" });
   await f.once();
-  const [intent] = structuredClone(harness.kept()["outbound"]) as object[];
+  const intents = structuredClone(harness.kept()["outbound"]);
   harness.server.purge("one");
+  harness.server.tooOld = true;
   harness.server.edit(harness.server.row("two").id, { title: "Healthy edit" });
   f.recover();
   expect(await f.once()).toBe(0);
   expect(f.attempts).toHaveLength(1);
   expect(f.healthy).toEqual(["Healthy edit"]);
-  expect(harness.kept()["outbound"]).toEqual([{ ...intent, purged: {} }]);
+  expect(harness.kept()["outbound"]).toEqual(intents);
   expect(
     harness.server.rows.filter((row) => row.type === linkedType.id),
   ).toEqual([]);

@@ -143,6 +143,11 @@ export interface Entry {
   source_id: string;
   /** An absent or `null` property is cleared on a write; an `onChange` answer changes only those it names. */
   properties: Readonly<Record<string, unknown>>;
+  /**
+   * Fields whose value the connector doesn't have this time. Each keeps what Marfa
+   * holds, as does a target whose template reads one.
+   */
+  keep?: readonly string[] | undefined;
   occurred_at?: string | undefined;
   /** When the vendor last changed the entry: where Marfa also changed, the later wins and no time loses. */
   changed_at?: string | undefined;
@@ -314,6 +319,18 @@ export interface RunContext<E extends SettingsDeclaration> {
    * The kit then sends no edit of such a row, its tags, favorite and connections included, unless the run hands the row over. The edit waits for a run that reads it.
    */
   readonly unread: (type: string, keys?: Iterable<string>) => void;
+  /**
+   * Says that the vendor still has these, by the keys `archive` takes, for what a run finds there and doesn't upsert.
+   * Each leaves the archives a kind with `holdArchives` holds, as an upsert of it would, unless `archive` names it later in the run.
+   * Name only what the vendor answered with in this run: a key taken out is archived only once `archive` names it again.
+   * It writes nothing: a row already archived comes back only with an upsert.
+   */
+  readonly stillThere: (type: string, keys: Iterable<string>) => void;
+  /** Of these keys, those `archive` named that a kind with `holdArchives` holds and has not archived, so the vendor need not be asked again. */
+  readonly archivesHeld: (
+    type: string,
+    keys: readonly string[],
+  ) => ReadonlySet<string>;
   /**
    * A row Marfa refuses for its values is set aside with a condition that names
    * it, so `state` and `checkpoint` still move past it.
@@ -503,6 +520,10 @@ export interface Change {
    * Set only on a kind with `agreedBase`. A field is left out where Marfa's
    * version history holds neither value. Absent for a create, where
    * `made` is set, and where `changed` is empty.
+   *
+   * A trash has it only where it overtook an edit in Marfa of a field in the
+   * kind's `merges`, and without that field (`null` for none), so keep no such
+   * value of `item` for a restore.
    */
   readonly agreed?: Readonly<Record<string, JsonValue>>;
   /**
@@ -636,14 +657,19 @@ export interface WatchContext<E extends SettingsDeclaration> {
    * Keeps what a restore needs of the vendor's object and the row does not
    * hold, before the trash being carried is sent. A restore of the row then has
    * it as `change.beforeTrash`, even where the trash got no answer. `item` is
-   * the row trashed, or one in the bin with it.
+   * the row trashed, or any row in the bin, whichever change is carried.
+   *
+   * A function is given what the row has kept, and answers what takes its
+   * place, or `undefined` to leave it. Where the vendor no longer shows the
+   * object as it was, leave what an earlier try kept.
    *
    * `false` keeps nothing: the value is over 8 KiB, or the row has no room for
    * it beside what a restore adds, so decline a delete the vendor cannot undo.
-   * Where the vendor no longer shows the object as it was, leave what an
-   * earlier try kept. Only while a trash is carried.
    */
-  readonly keepBeforeTrash: (item: Item, value: JsonValue) => Promise<boolean>;
+  readonly keepBeforeTrash: (
+    item: Pick<Item, "id">,
+    value: JsonValue | ((kept?: JsonValue) => JsonValue | undefined),
+  ) => Promise<boolean>;
   /**
    * As `RunContext.linked` does, for the rows whose connection ends at the one
    * being carried, which `change.connections` does not name, such as a list's
@@ -694,7 +720,8 @@ export interface PreflightContext<
    * batch: every delete of every whole and what each cascade takes.
    *
    * A confirmation passes one batch; the kit spends it before anything is sent.
-   * Only from `preflight`.
+   * What is left of a held batch stays held, however few, so call this on every
+   * run with a trash or purge to send. Only from `preflight`.
    */
   readonly holdDeletes: (batch: DeleteBatch) => void;
   /**
@@ -997,6 +1024,8 @@ export interface Kind<K extends string = string> {
    * rows: none is written, the rest of the run is, and `archives-held` names the
    * value `<connector>_confirm_archives` needs to pass that batch once.
    *
+   * What is left of a held batch stays held, however few, until then.
+   *
    * Counted after a whole vendor read, a retry's archive included; unwritten
    * ones are counted again next run, so none is lost. Where the server names
    * the sources connectors hold, another source on this kind's own type counts,
@@ -1077,9 +1106,9 @@ export interface Connector<
   changed?(context: ChangedContext<E>): Promise<boolean>;
   /**
    * Runs before any outbound callback with two lists, each change as `onChange`
-   * sees it: every pending purge (not-due retries, cascade observations,
-   * journaled and overtaking purges) and every trash the run would send
-   * (carried, replayed or overtaking).
+   * sees it: every pending purge whose link the kit can vouch for (not-due
+   * retries, cascade observations, journaled and overtaking purges) and every
+   * trash the run would send (carried, replayed or overtaking).
    *
    * Not among the trashes: a cascade's, a refused one still standing, a
    * journaled one answered or awaiting replay. A row trashed then purged is

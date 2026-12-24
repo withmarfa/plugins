@@ -48,6 +48,36 @@ async function trashed(group: StubGroup): Promise<string> {
   return id;
 }
 
+test("a label takes the name of one trashed just before, which a contact just left", async () => {
+  const { club, listed } = await clubbed();
+  const other = w.group("Other");
+  w.apart(w.row(listed), w.row(club));
+  w.marfa.trash(w.row(club).id);
+  w.marfa.edit(w.row(other).id, { title: "Club" });
+  await w.settled();
+  expect(w.people.groups.has(club.id)).toBe(false);
+  expect(w.group("Club").id).toBe(other.id);
+  expect(w.problems).toBe("{}");
+});
+
+test.each(["before", "after"])(
+  "a label takes the name of one that is purged %s it, in the same run",
+  async (when) => {
+    const { club, listed } = await clubbed();
+    const other = w.group("Other");
+    const { id } = w.row(club);
+    w.apart(w.row(listed), w.row(club));
+    w.marfa.trash(id);
+    if (when === "before") w.marfa.purgeById(id);
+    w.marfa.edit(w.row(other).id, { title: "Club" });
+    if (when === "after") w.marfa.purgeById(id);
+    await w.once();
+    expect(w.people.groups.has(club.id)).toBe(false);
+    expect(w.group("Club").id).toBe(other.id);
+    expect(Object.keys(w.harness.problems())).toEqual(["remembered"]);
+  },
+);
+
 test("a label is joined, left and renamed both ways", async () => {
   const { club, listed } = await clubbed();
   const other = w.group("Other");
@@ -518,4 +548,22 @@ test("with labels turned off, a labeled contact in the bin stays in Google, and 
   expect(await w.once()).toBe(0);
   expect([labeled.gone, alone.gone]).toEqual([undefined, "binned"]);
   expect(w.problems).toContain("Your mapping leaves out some of what Google");
+});
+
+test("labels that Google has again leave a held batch in a run that reads one changed contact", async () => {
+  const person = w.people.add(named("Ada"));
+  const labels = Array.from({ length: 25 }, (_, at) =>
+    w.people.addGroup(`Label ${String(at)}`),
+  );
+  await w.settled();
+  for (const label of labels) w.people.dropGroup(label);
+  w.soon();
+  await w.settled();
+  await w.running(async (wake) => {
+    expect(w.harness.kept()["gathered"]).toBeDefined();
+    for (const label of labels) w.people.groups.set(label.id, label);
+    w.marfa.edit(w.row(person).id, { notes: "Edited" });
+    await wake(5_000);
+    expect(w.harness.kept()["gathered"]).toBeUndefined();
+  });
 });

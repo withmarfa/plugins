@@ -9,12 +9,14 @@ import {
   lastRun,
   purge,
   registration,
+  restore,
   rowsOf,
   trash,
 } from "./connector.js";
 import { connectorKey } from "./host.js";
 import { installerKeyAt } from "./install.js";
 import { holdsType, type HeldVendor } from "./holds-connector.js";
+import type { ProofServer } from "./server.js";
 import { runMarfa } from "../release/plugins.ts";
 
 const name = "proof-holds";
@@ -26,6 +28,7 @@ export async function proveHolds(
   marfa: MarfaClient,
   url: string,
   socket: string,
+  mintKey: ProofServer["mintKey"],
 ): Promise<void> {
   const work = await mkdtemp(join(tmpdir(), "plugins-proof-holds-"));
   const log = join(work, "log");
@@ -155,6 +158,52 @@ export async function proveHolds(
         );
         assert.equal((await problems())["deletes-held"], undefined);
         return `33 of 100 held before any read, as ${value}; that value carried the three deletes`;
+      },
+    );
+    await check(
+      "kit holds: what is left of a held batch of archives or deletes waits for its own value, however few are left, and nothing is archived or deleted that the vendor has again or the owner restored",
+      async () => {
+        // The 40 archives the first statement left held.
+        const held = [...names(0, 38), "e40", ...names(103, 200)];
+        const shrunk = await run({ held, gone: [], size: 100 });
+        assert.equal(shrunk.code, 0, shrunk.output);
+        assert.equal(await active(names(0, 40)), 40);
+        const message = (await problems())["archives-held"];
+        assert.ok(
+          message?.includes("what is left of a batch held earlier"),
+          message,
+        );
+        const value = valueIn(message, "proof_holds_confirm_archives");
+        assert.ok(value.startsWith("2:"), value);
+
+        const rows = await rowsOf(marfa, holdsType, name);
+        const binned = names(110, 140).map((one) => rows.get(one)?.id ?? "");
+        for (const id of binned) await trash(marfa, id);
+        const vendor = { held, gone: [], size: 100 };
+        assert.equal((await run(vendor)).code, 1);
+        for (const id of binned.slice(0, 27)) await restore(marfa, id);
+        const partly = await run(vendor);
+        assert.equal(partly.code, 1, partly.output);
+        assert.deepEqual(partly.noted, []);
+        const left = (await problems())["deletes-held"];
+        assert.ok(
+          left?.includes("up to 3 of the entries in the proof vendor"),
+          left,
+        );
+        for (const id of binned.slice(27)) await restore(marfa, id);
+
+        const last = await run(vendor, { proof_holds_confirm_archives: value });
+        assert.equal(last.code, 0, last.output);
+        assert.deepEqual(
+          last.noted.filter((line) => line.startsWith("delete")),
+          [],
+        );
+        assert.equal(await active(names(0, 38)), 38);
+        assert.equal(await active(["e38", "e39"]), 0);
+        const kept = await problems();
+        assert.equal(kept["archives-held"], undefined);
+        assert.equal(kept["deletes-held"], undefined);
+        return `2 of 40 archives and 3 of 30 deletes still waited; ${value} archived those 2, and restoring the 3 deleted none`;
       },
     );
     await check(
@@ -301,6 +350,60 @@ export async function proveHolds(
         const named = (await problems())["purges-let-go:returned"];
         assert.ok(named?.includes(restored.id), named);
         return "e520, changed after its purge, and e523, restored from an archive, kept their entries; e521 and e522 were deleted";
+      },
+    );
+
+    await check(
+      "kit purge: after a backup is restored without its agreements, a purge is sent only for an item the connector agreed, and a condition names the other",
+      async () => {
+        const library = { held: ["e530", "e531"], gone: [], size: 100 };
+        const seeded = await run(library);
+        assert.equal(seeded.code, 0, seeded.output);
+        const rows = await rowsOf(marfa, holdsType, name);
+        const [returned, agreed] = library.held.map((one) => rows.get(one));
+        assert.ok(returned && agreed);
+        const forGood = async (id: string): Promise<void> => {
+          await trash(marfa, id);
+          await purge(marfa, id);
+        };
+        // Its export leaves agreements out, which take `connectors.manage`.
+        const reader = await mintKey({
+          label: "proof-holds-reader",
+          source: "proof-holds-reader",
+          type_permissions: { [holdsType]: "read" },
+          default_tier: "feed",
+          permissions: [],
+          edge_permissions: {},
+          extension_permissions: {},
+          metadata_permissions: {},
+          profile_permissions: {},
+        });
+        const archive = join(work, "items.tar");
+        const exported = await runMarfa(["export", "--output", archive], {
+          env: { MARFA_API_URL: url, MARFA_API_KEY: reader.key },
+        });
+        assert.equal(exported.code, 0, exported.stderr);
+        await forGood(returned.id);
+        const later = { ...library, held: [] };
+        const first = await run(later);
+        assert.deepEqual(first.noted, ["read", "delete e530"], first.output);
+        const written = await runMarfa([
+          "--socket",
+          socket,
+          "restore",
+          archive,
+        ]);
+        assert.equal(written.code, 0, written.stderr);
+        const read = await run(later);
+        assert.deepEqual(read.noted, ["read"], read.output);
+        await forGood(returned.id);
+        await forGood(agreed.id);
+        const sent = await run(later);
+        assert.equal(sent.code, 0, sent.output);
+        assert.deepEqual(sent.noted, ["read", "delete e531"]);
+        const said = (await problems())[`purge-unvouched:${returned.id}`];
+        assert.ok(said?.includes("is not carried"), said);
+        return "e530, which nothing was agreed for, kept its entry; e531 was deleted";
       },
     );
 

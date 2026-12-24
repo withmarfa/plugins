@@ -1,4 +1,8 @@
-import type { Agreement } from "./agreement.js";
+import {
+  agreementIn,
+  type Agreement,
+  type StoredAgreement,
+} from "./agreement.js";
 import type { Carried } from "./connections.js";
 import type {
   Change,
@@ -45,14 +49,14 @@ export interface OutboundRecord {
   change: CapturedChange;
   request: JsonValue;
   baseline: JsonValue;
-  agreement?: Agreement;
+  agreement?: StoredAgreement;
   moved?: JournaledCarried;
   operation: "change" | "remake";
   acknowledged: boolean;
   rejected?: string;
   requestNotApplied?: true;
   answer?: Entry;
-  confirmationAgreement?: Agreement;
+  confirmationAgreement?: StoredAgreement;
   superseding?: CapturedChange;
   // The unanswered create's or remake's own step, kept once a trash or purge
   // that overtook it advanced the intent, and handed back if the row is
@@ -61,6 +65,10 @@ export interface OutboundRecord {
   // The purge of the row that waits, made again from this record.
   purged?: PurgeMark;
 }
+
+export const agreedIn = (
+  record: OutboundRecord | undefined,
+): Agreement | undefined => record?.agreement && agreementIn(record.agreement);
 
 export interface PurgeMark {
   // The link the purge goes by where the record names another, `null` where it

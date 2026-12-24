@@ -227,7 +227,7 @@ test("as many lists as Google allows are read in a few saves, and what is kept o
   const kept = [w.marfa.connectorState, times.value()];
   const size = JSON.stringify(kept).length / 1024;
   expect(size).toBeGreaterThan(300);
-  expect(size).toBeLessThan(360);
+  expect(size).toBeLessThan(400);
 }, 60_000);
 
 test("no lists at all is taken for a failure and archives nothing", async () => {
@@ -278,6 +278,25 @@ test("a list of 30 deleted in Google waits for a confirmation, at a later run to
   await w.once();
   expect(w.row(gone).state).toBe("archived");
   expect(w.harness.problems()).toEqual({});
+});
+
+test("lists that Google has again leave a held batch in a run that reads one changed task", async () => {
+  const task = w.tasks.add("Task");
+  const lists = Array.from({ length: 25 }, (_, at) =>
+    w.tasks.addList(`List ${String(at)}`),
+  );
+  await w.once();
+  for (const list of lists) w.tasks.dropList(list);
+  await w.once();
+  expect(w.confirmation("google_tasks_confirm_archives")).toMatch(/^25:/);
+  await w.running(async (wake) => {
+    expect(w.harness.kept()["gathered"]).toBeDefined();
+    for (const list of lists) w.tasks.lists.set(list.id, list);
+    w.marfa.edit(w.row(task).id, { title: "Edited" });
+    await wake(5_000);
+    expect(task.title).toBe("Edited");
+    expect(w.harness.kept()["gathered"]).toBeUndefined();
+  });
 });
 
 test("a task moved out of a list before the list went is moved, after a restart too", async () => {

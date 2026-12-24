@@ -43,7 +43,7 @@ import {
   type ReleaseProof,
 } from "../src/proof.js";
 import { tarGz } from "../../scripts/release/tar.js";
-import { marfaAnswer, scratch } from "./helpers.js";
+import { marfaAnswer, scratch, until } from "./helpers.js";
 import { fixture, released } from "./proof-fixtures.js";
 
 const repo = "withmarfa/plugins";
@@ -143,9 +143,12 @@ function listen(): Promise<{
   });
 }
 
+const starts = "#!/bin/sh\n";
+
 function archiveFor(
   version: string,
   platform: string,
+  runs: { node?: string; program?: string } = {},
 ): {
   name: string;
   bytes: Buffer;
@@ -155,12 +158,12 @@ function archiveFor(
   const bytes = tarGz([
     {
       path: "marfa-connector-host/bin/marfa-connector-host",
-      bytes: Buffer.from("#!/bin/sh\n"),
+      bytes: Buffer.from(runs.program ?? starts),
       mode: 0o755,
     },
     {
       path: "marfa-connector-host/lib/node",
-      bytes: Buffer.from("node\n"),
+      bytes: Buffer.from(runs.node ?? starts),
       mode: 0o755,
     },
     {
@@ -455,7 +458,7 @@ describe("updating the connector host", () => {
     }
   });
 
-  it("asks once a day, and again after a day", async () => {
+  it("asks once a day, again after a day, and at once when the last time is still to come", async () => {
     const server = await listen();
     try {
       const prefix = `/${repo}`;
@@ -493,7 +496,10 @@ describe("updating the connector host", () => {
       expect(await dailyUpdate({ ...request, now: now + dayMs })).toEqual({
         kind: "stay",
       });
-      expect(server.paths.length).toBeGreaterThan(asked);
+      const again = server.paths.length;
+      expect(again).toBeGreaterThan(asked);
+      await dailyUpdate({ ...request, now });
+      expect(server.paths.length).toBeGreaterThan(again);
     } finally {
       await server.close();
     }
@@ -821,7 +827,8 @@ describe("run and a newer release", () => {
       version: "0.0.1",
       tickMs: 10,
       maintain: () => Promise.reject(new Error("offline")),
-      send: () => Promise.resolve(marfaAnswer(401, { code: "unauthorized" })),
+      send: () =>
+        Promise.resolve(marfaAnswer(401, { error: { code: "unauthorized" } })),
     });
     expect(exit).toBe(0);
     expect(readFileSync(home.hostLog, "utf8")).toContain(
@@ -832,8 +839,13 @@ describe("run and a newer release", () => {
 
 type Server = Awaited<ReturnType<typeof listen>>;
 
-function serveRelease(server: Server, version: string, platform: string): void {
-  const packed = archiveFor(version, platform);
+function serveRelease(
+  server: Server,
+  version: string,
+  platform: string,
+  runs?: { node?: string; program?: string },
+): void {
+  const packed = archiveFor(version, platform, runs);
   const prefix = `/${repo}`;
   server.routes.set(`${prefix}/releases/latest`, {
     status: 302,
@@ -852,6 +864,137 @@ function serveRelease(server: Server, version: string, platform: string): void {
     body: packed.proof,
   });
 }
+
+describe("a release that cannot start here", () => {
+  const platform = "darwin-arm64";
+  const hangs = "#!/bin/sh\nexec sleep 600\n";
+
+  function updating(server: Server): { root: string; request: UpdateRequest } {
+    const root = scratch();
+    plant(root, ["0.0.1"], "0.0.1");
+    return {
+      root,
+      request: {
+        root,
+        version: "0.0.1",
+        platform,
+        repository: repo,
+        ...vouched,
+        origin: server.origin,
+      },
+    };
+  }
+
+  it.each([
+    [
+      "its Node exits 1",
+      { node: "#!/bin/sh\nexit 1\n" },
+      "Its Node ended with exit code 1.",
+      60,
+    ],
+    [
+      "its Node lacks a library",
+      {
+        node: '#!/bin/sh\necho "$0: error while loading shared libraries: libatomic.so.1: cannot open shared object file" >&2\nexit 127\n',
+      },
+      "Its Node needs the system library libatomic.so.1. On Debian and Ubuntu: apt-get install libatomic1. Install it, then try again.",
+      60,
+    ],
+    [
+      "its Node hangs",
+      { node: hangs },
+      "Its Node did not end within 1 seconds.",
+      1,
+    ],
+    [
+      "its program fails",
+      { program: "#!/bin/sh\necho 'SyntaxError: bad' >&2\nexit 1\n" },
+      "Its program cannot start: SyntaxError: bad",
+      60,
+    ],
+    [
+      "its program hangs",
+      { program: hangs },
+      // The limit holds for its Node too, which has to end within it on a busy machine.
+      "Its program did not end within 5 seconds.",
+      5,
+    ],
+  ])("is refused when %s, and current stays", async (_, runs, why, limit) => {
+    const server = await listen();
+    try {
+      serveRelease(server, "0.0.4", platform, runs);
+      const { root, request } = updating(server);
+      const refused = await refusal(
+        updateRelease({ ...request, startSeconds: limit }),
+      );
+      expect(refused.message).toContain(
+        `Release 0.0.4 did not start here, so it was refused. ${why}`,
+      );
+      expect(readFileSync(new Home(root).updateError, "utf8")).toBe(
+        `${refused.message}\n`,
+      );
+      expect(readlinkSync(join(root, "current"))).toBe("versions/0.0.1");
+      expect(readdirSync(join(root, "versions"))).toEqual(["0.0.1"]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("is tried again by the daily check a day later, and by the owner's own update at once", async () => {
+    const server = await listen();
+    try {
+      serveRelease(server, "0.0.4", platform, { node: "#!/bin/sh\nexit 1\n" });
+      const { root, request } = updating(server);
+      const downloads = (): number =>
+        server.paths.filter((path) => path.endsWith(".tar.gz")).length;
+      const now = 1_700_000_000_000;
+      const daily = { ...request, env: {}, now };
+      const refused = await refusal(dailyUpdate(daily));
+      expect(await dailyUpdate({ ...daily, now: now + 3_600_000 })).toEqual({
+        kind: "stay",
+      });
+      expect(downloads()).toBe(1);
+      expect(readFileSync(new Home(root).updateError, "utf8")).toBe(
+        `${refused.message}\n`,
+      );
+      await refusal(updateRelease(request));
+      expect(downloads()).toBe(2);
+      // The same release, once this machine can start it.
+      serveRelease(server, "0.0.4", platform);
+      expect(await dailyUpdate({ ...daily, now: now + dayMs })).toEqual({
+        kind: "updated",
+        version: "0.0.4",
+      });
+      expect(existsSync(new Home(root).updateError)).toBe(false);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("is no refusal when the host stops during the try", async () => {
+    const server = await listen();
+    try {
+      serveRelease(server, "0.0.4", platform, { node: hangs });
+      const { root, request } = updating(server);
+      const stop = new AbortController();
+      const update = updateRelease({ ...request, signal: stop.signal });
+      await until(() =>
+        readdirSync(join(root, "versions")).some(
+          (name) =>
+            name.startsWith(".stage-") &&
+            existsSync(join(root, "versions", name, "lib", "host.mjs")),
+        ),
+      );
+      stop.abort();
+      expect((await refusal(update)).message).toContain(
+        "The update was stopped.",
+      );
+      expect(readlinkSync(join(root, "current"))).toBe("versions/0.0.1");
+    } finally {
+      await server.close();
+    }
+  });
+});
 
 function stageRelease(root: string, name: string, marker: string): string {
   const stage = join(root, "versions", name);
@@ -1260,7 +1403,8 @@ describe("what pruning keeps", () => {
         recorded = heldVersion(home.lock);
         return Promise.resolve({ kind: "stay" });
       },
-      send: () => Promise.resolve(marfaAnswer(401, { code: "unauthorized" })),
+      send: () =>
+        Promise.resolve(marfaAnswer(401, { error: { code: "unauthorized" } })),
     });
     expect(exit).toBe(0);
     expect(recorded).toBe("0.0.1");
@@ -1309,7 +1453,8 @@ describe("the daily check in run", () => {
           });
         });
       },
-      send: () => Promise.resolve(marfaAnswer(401, { code: "unauthorized" })),
+      send: () =>
+        Promise.resolve(marfaAnswer(401, { error: { code: "unauthorized" } })),
     });
     expect(exit).toBe(0);
     expect(signal?.aborted).toBe(true);

@@ -1038,6 +1038,11 @@ export async function readFeeds(context: Context): Promise<void> {
       held.show === undefined ? [] : [held.show],
     ),
   );
+  // A feed that did not change hands over no show.
+  context.stillThere(
+    showType.id,
+    [...following].map((show) => `show:${show}`),
+  );
   departed = departed
     .filter(
       (record) =>

@@ -710,6 +710,35 @@ describe("the connector's transcripts and audio, run as a process", () => {
     expect((held?.u ?? 0) - Date.now()).toBeLessThanOrEqual(30 * 60_000);
   });
 
+  it("keeps a templated title of a transcript it writes again from what Marfa holds", async () => {
+    marfa.mapping.version = 1;
+    marfa.mapping.kinds["transcript"] = {
+      enabled: true,
+      fields: {
+        title: { template: "{{ title }} (words)" },
+        source_url: { from: "source_url" },
+        language: { from: "language" },
+        blob_ref: { from: "blob_ref" },
+        mime_type: { from: "mime_type" },
+      },
+    };
+    marfa.saveMapping();
+    serve(withFiles(1));
+    serveFiles(1);
+    await once();
+    const titled = transcripts()[0]?.properties["title"];
+    expect(titled).toMatch(/\.vtt \(words\)$/);
+
+    toLibrary();
+    audioKind(true);
+    await once();
+    const [transcript] = transcripts();
+    expect(edgesOf(transcript?.id ?? "", "derived-from")).toContain(
+      audio()[0]?.id,
+    );
+    expect(transcript?.properties["title"]).toBe(titled);
+  });
+
   it("derives a transcript from its recording when both are saved in one run", async () => {
     serve(withFiles(1).map((episode) => ({ ...episode, transcripts: [] })));
     serveFiles(1);

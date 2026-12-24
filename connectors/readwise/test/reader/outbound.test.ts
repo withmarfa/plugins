@@ -636,13 +636,21 @@ it("holds a purge with everything Reader deletes with it, and reads nothing for 
   Object.assign(c.value, { holdDeletes: (batch: unknown) => held.push(batch) });
   const purge = { purges: [change("purged")], trashes: [] };
   rows.set("other", { id: "other", category: "article" });
-  for (const id of ["one", "two"])
+  // Reader deletes what an ID that is not valid keeps out of Marfa too.
+  const bad = "bad\u0001id";
+  for (const id of ["one", "two", bad])
     rows.set(id, {
       id,
       category: "highlight",
       parent_id: "doc",
       content: "text",
     });
+  rows.set("note", {
+    id: "note",
+    category: "note",
+    parent_id: bad,
+    content: "text",
+  });
   badCount = true;
   await expect(preflight(purge, c.value)).rejects.toThrow("complete");
   badCount = false;
@@ -654,8 +662,14 @@ it("holds a purge with everything Reader deletes with it, and reads nothing for 
       from: [
         {
           where: "in Reader",
-          size: 4,
-          deletes: [{ id: "document:doc", takes: ["one", "two"] }],
+          size: 6,
+          deletes: [
+            {
+              id: "document:doc",
+              count: 5,
+              takes: ["one", "two", bad, "note"],
+            },
+          ],
         },
       ],
     },

@@ -1,4 +1,5 @@
 import {
+  agreedLink,
   agreedState,
   at,
   besideKey,
@@ -396,6 +397,32 @@ export function linkOf(
   if (link === undefined) return undefined;
   const value = held(properties, link);
   return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+type Held = Pick<Item, "properties">;
+
+// Whether the two sides agreed on the row under the link it holds.
+export function isTold(
+  kind: Pick<Spec, "link">,
+  { properties }: Held,
+  agreement: Agreement | undefined,
+): boolean {
+  if (agreement === undefined) return false;
+  if (kind.link === undefined) return true;
+  const link = linkOf(kind, properties);
+  return link !== undefined && link === agreement.link;
+}
+
+// Whether the row holds a link and nothing was agreed under any. Nothing of
+// such a row goes to the vendor.
+export function unpaired(
+  kind: Pick<Spec, "link">,
+  { properties }: Held,
+  agreement: Agreement | undefined,
+): boolean {
+  return (
+    linkOf(kind, properties) !== undefined && agreement?.link === undefined
+  );
 }
 
 /** Whether Marfa's own clean-up put the item in the bin, as at the end of a feed window. */
@@ -820,7 +847,8 @@ export class Rows {
         field !== undefined &&
         !Object.keys(given.properties).some((key) => key.startsWith("@")) &&
         !Object.hasOwn(entry.properties, statusVendorKey) &&
-        !Object.hasOwn(given.properties, field)
+        !Object.hasOwn(given.properties, field) &&
+        given.keep?.includes(field) !== true
       ) {
         entry = {
           ...entry,
@@ -889,7 +917,10 @@ export class Rows {
 
   private withBeside(given: Entry, narrowed: Entry): Entry {
     if (this.kind.readsBack.length === 0) return narrowed;
-    const beside = besideOf(this.kind.readsBack, cleaned(given.properties));
+    const beside = besideOf(
+      this.kind.readsBack.filter((field) => !given.keep?.includes(field)),
+      cleaned(given.properties),
+    );
     return {
       ...narrowed,
       properties: { ...narrowed.properties, [besideKey]: beside },
@@ -1454,10 +1485,22 @@ export class Rows {
   }
 
   private unchangedSince(agreement: Agreement, entry: Entry): boolean {
+    const status = this.kind.fieldMap?.statusField() ?? this.kind.statusField;
+    const word = held(entry.properties, statusVendorKey);
+    const last = agreement.paired && lastVendorWord(agreement.paired);
+    // A word the row has no place for is still a word the vendor gave.
+    if (
+      status !== undefined &&
+      typeof word === "string" &&
+      !Object.hasOwn(entry.properties, status) &&
+      last !== undefined &&
+      last !== word
+    )
+      return false;
     return unchangedAtVendor(
       this.asRead(agreement),
       this.kind.fields.filter((field) => !this.kind.derived.has(field)),
-      entry.properties,
+      entry,
     );
   }
 
@@ -1515,9 +1558,26 @@ export class Rows {
     kind: Spec = this.kind,
   ): Merged {
     const map = this.kind.fieldMap;
-    if (map?.statusField() === undefined) {
-      const field = this.kind.statusField;
-      if (map !== undefined || field === undefined) return merged;
+    const field = map === undefined ? this.kind.statusField : map.statusField();
+    if (field === undefined) return merged;
+    // A status the vendor couldn't give is no observation of it. Where nothing
+    // is agreed, an edit is told from the word the row holds now.
+    if (entry.keep?.includes(field) === true) {
+      const type = rowProperties[statusTypeKey];
+      const row = literalOf(rowProperties, field);
+      const paired =
+        agreement === undefined && merged.agreement.byHand?.includes(field)
+          ? {
+              row,
+              type: typeof type === "string" ? type : this.kind.type,
+              base: row,
+            }
+          : agreement?.paired;
+      return paired === undefined
+        ? merged
+        : { ...merged, agreement: { ...merged.agreement, paired } };
+    }
+    if (map === undefined) {
       const observation = Object.hasOwn(entry.properties, statusVendorKey)
         ? entry.properties[statusVendorKey]
         : entry.properties[field];
@@ -1539,7 +1599,6 @@ export class Rows {
         },
       };
     }
-    const field = map.statusField();
     const last = agreement?.paired && lastVendorWord(agreement.paired);
     const settled = settleInbound({
       map,
@@ -1550,16 +1609,11 @@ export class Rows {
       ownType: map.own,
       targetType: map.target,
       preserveLocal:
-        field !== undefined &&
-        (kind.observed?.has(field) === true ||
-          (kind.adopt === true && !mirrors(kind, field, rowProperties))),
-      adopted:
-        field !== undefined &&
-        kind.adopt instanceof Set &&
-        kind.adopt.has(field),
-      finer: field !== undefined && merged.finerKept.includes(field),
+        kind.observed?.has(field) === true ||
+        (kind.adopt === true && !mirrors(kind, field, rowProperties)),
+      adopted: kind.adopt instanceof Set && kind.adopt.has(field),
+      finer: merged.finerKept.includes(field),
       coarser:
-        field !== undefined &&
         last !== undefined &&
         finerOf(
           this.kind,
@@ -1567,7 +1621,6 @@ export class Rows {
           entry,
         )?.has(field) === true,
       fromTrash:
-        field !== undefined &&
         agreement?.state === "trashed" &&
         agreement.waiting?.[stateKey] !== undefined &&
         agreement.vendor[field] === merged.agreement.vendor[field],
@@ -1617,7 +1670,7 @@ export class Rows {
       this.replacing.set(place, tally);
       this.hooks.condition(
         `replaced:${this.kind.type}:${place}`,
-        `the mapping now fills ${place}, so what was in it before on ${sayRows(tally)} is replaced; the earlier versions of each item still hold it`,
+        `the connector now fills ${place}, so what was in it before on ${sayRows(tally)} is replaced; the earlier versions of each item still hold it`,
       );
     }
   }
@@ -1651,7 +1704,7 @@ export class Rows {
       ...agreement,
       ...(theirs !== undefined && { theirs }),
       ...(tags !== undefined && { tags }),
-      ...(value !== undefined && { link: value }),
+      ...(value !== undefined && { link: agreedLink(value) }),
       ...(was?.connections !== undefined && { connections: was.connections }),
       ...(was?.apart !== undefined && { apart: was.apart }),
       ...(was?.pending !== undefined && { pending: was.pending }),
@@ -1673,9 +1726,17 @@ export class Rows {
         }),
       ...(was?.copy !== undefined && { copy: was.copy }),
       ...(this.kind.readsBack.length > 0 && {
-        beside: entry.properties[besideKey] as Record<string, JsonValue>,
+        beside: {
+          ...Object.fromEntries(
+            Object.entries(was?.beside ?? {}).filter(([field]) =>
+              entry.keep?.includes(field),
+            ),
+          ),
+          ...(entry.properties[besideKey] as Record<string, JsonValue>),
+        },
       }),
     });
+    if (value !== undefined) this.byLink.set(value, id);
     if (carriable(agreement.waiting)) this.marked.add(id);
     if (entry.connections !== undefined) {
       const { file, ...content } = entry;
@@ -2082,11 +2143,15 @@ export class Rows {
       }
       const agreement = this.store.get(row.id);
       // A row restored since agreed isn't put away again on the
-      // vendor's word: the restore carries and reinstates its copy.
+      // vendor's word: the restore carries and reinstates its copy. One out
+      // of another row's trash can wait for the row above it first.
       if (
         row.state === "active" &&
         agreement !== undefined &&
-        agreement.state !== "active"
+        (agreement.state !== "active" ||
+          (this.kind.twoWay &&
+            agreement.stateBy === "cascade" &&
+            agreement.waiting?.[stateKey] !== undefined))
       ) {
         this.counts.skipped += 1;
         continue;
@@ -2491,6 +2556,8 @@ export class Rows {
         const moved =
           !mirroredOnly &&
           vendor !== agreed &&
+          // Nothing the vendor gave replaces what Marfa held before the first agreement.
+          (vendor !== "" || agreement.byHand?.includes(field) !== true) &&
           field !== kind.fieldMap?.statusField() &&
           field !== kind.statusField &&
           field !== kind.link;
@@ -2769,15 +2836,7 @@ export class Rows {
     await this.store.fetch(own.map((item) => item.id));
     return new Set(
       own
-        .filter((item) => {
-          const agreement = this.store.get(item.id);
-          return (
-            agreement !== undefined &&
-            (this.kind.link === undefined ||
-              (agreement.link !== undefined &&
-                agreement.link === this.linkOf(item.properties)))
-          );
-        })
+        .filter((item) => isTold(this.kind, item, this.store.get(item.id)))
         .map((item) => item.id),
     );
   }
@@ -2820,6 +2879,7 @@ export class Rows {
         field !== this.kind.link &&
         field !== status &&
         !sent.has(field) &&
+        answered.keep?.includes(field) !== true &&
         Object.hasOwn(answered.properties, field),
     );
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -3071,7 +3131,6 @@ export class Rows {
         throw taken(again);
       }
     }
-    this.index(written);
     // Only the value sent: what the server merged in beside it is a
     // person's change, still to carry.
     const agreement = this.store.get(item.id);
@@ -3081,7 +3140,7 @@ export class Rows {
       vendor: { ...agreement?.vendor, [link]: marked },
       marfa: { ...agreement?.marfa, [link]: marked },
       state: agreement?.state ?? "active",
-      link: value,
+      link: agreedLink(value),
     };
     // The agreed link put back answers no write that still waits for its own.
     if (before?.link !== value) {
@@ -3095,6 +3154,7 @@ export class Rows {
       next.made = agreement.attempted;
     }
     this.store.set(item.id, next);
+    this.index(written);
   }
 
   private knowOf(entries: readonly Entry[]): Promise<void> {
@@ -3160,23 +3220,30 @@ export class Rows {
     // Asks though this run has asked before or a row already holds the link.
     fresh?: Fresh;
   }): Promise<void> {
-    // An owner's item may hold a link a row of the connector also holds.
     const fresh = (
       prefix: string,
       values: readonly string[] = [],
-      held: ReadonlyMap<string, string>,
+      holds: (value: string) => boolean,
     ) =>
       [...new Set(values)].filter(
         (value) =>
           named.fresh !== undefined ||
-          (!this.asked.has(`${prefix}${value}`) &&
-            (!held.has(value) || this.ownersHold(held.get(value)))),
+          (!this.asked.has(`${prefix}${value}`) && !holds(value)),
       );
-    const learn = (
+    // An owner's item may hold a link a row of the connector also holds, and so
+    // may a row that was not agreed under it.
+    const settled = (link: string): boolean => {
+      const id = this.byLink.get(link);
+      return id !== undefined && !this.ownersHold(id) && this.goesBy(id, link);
+    };
+    const learn = async (
       prefix: string,
       values: readonly string[],
       found: { data: Item[]; tombstones: Tombstone[] },
-    ): void => {
+    ): Promise<void> => {
+      // Before the rows are indexed, since the row agreed under a link takes it.
+      if (this.kind.ownerItems !== undefined)
+        await this.store.fetch(found.data.map(({ id }) => id));
       // The target alone says nothing of the kind's own type.
       if (named.fresh !== "target")
         for (const value of values) this.asked.add(`${prefix}${value}`);
@@ -3186,11 +3253,9 @@ export class Rows {
       }
     };
     const links =
-      this.kind.link === undefined
-        ? []
-        : fresh("link:", named.links, this.byLink);
+      this.kind.link === undefined ? [] : fresh("link:", named.links, settled);
     if (links.length > 0) {
-      learn(
+      await learn(
         "link:",
         links,
         await this.marfa.lookup(this.kind.type, {
@@ -3199,9 +3264,9 @@ export class Rows {
         }),
       );
     }
-    const keys = fresh("key:", named.keys, this.byKey);
+    const keys = fresh("key:", named.keys, (key) => this.byKey.has(key));
     if (keys.length > 0) {
-      learn(
+      await learn(
         "key:",
         keys,
         await this.marfa.lookup(this.kind.type, {
@@ -3255,7 +3320,21 @@ export class Rows {
       this.heldBoth(other, value, item.id);
       this.ownerLinks?.delete(this.kind.type, value);
     }
+    if (
+      !this.goesBy(item.id, value) &&
+      (this.store.get(item.id)?.link !== undefined ||
+        (other !== undefined && this.goesBy(other, value)))
+    )
+      return;
     this.byLink.set(value, item.id);
+  }
+
+  // Whether the vendor's entry under the link is the row's. A plain property
+  // lets two rows hold one link, and the entry is of the row agreed under it.
+  private goesBy(id: string, link: string): boolean {
+    return (
+      this.kind.ownerItems === undefined || this.store.get(id)?.link === link
+    );
   }
 
   private ownersHold(id: string | undefined): boolean {

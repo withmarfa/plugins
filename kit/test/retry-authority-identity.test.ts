@@ -4,7 +4,7 @@ import { start } from "./installed.js";
 import { Unreachable } from "../src/rows.js";
 import { Harness, linkedType } from "./harness.js";
 
-it("withholds the original inbound identity while a purged row has pending work", async () => {
+it("withholds the original inbound identity while a row whose purge the log no longer holds has pending work", async () => {
   const harness = await Harness.create();
   const sent: string[] = [];
   let seed = true;
@@ -57,6 +57,7 @@ it("withholds the original inbound identity while a purged row has pending work"
     expect(await once()).toBe(0);
     expect(harness.kept()["outbound"]).toHaveLength(1);
     harness.server.purge("one");
+    harness.server.tooOld = true;
     moved = true;
     fail = false;
     expect(await once()).toBe(0);
