@@ -193,6 +193,7 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     ...(kept.ownerLinks !== undefined && { ownerLinks: kept.ownerLinks }),
     ...(kept.releasing !== undefined && { releasing: kept.releasing }),
     ...(kept.confirmed !== undefined && { confirmed: kept.confirmed }),
+    ...(kept.unconfirmed !== undefined && { unconfirmed: kept.unconfirmed }),
     ...(kept.withdrawn?.length && { withdrawn: kept.withdrawn }),
     ...(kept.trashing !== undefined &&
       Object.keys(kept.trashing).length > 0 && { trashing: kept.trashing }),

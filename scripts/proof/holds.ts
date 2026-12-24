@@ -9,6 +9,7 @@ import {
   lastRun,
   purge,
   registration,
+  restore,
   rowsOf,
   trash,
 } from "./connector.js";
@@ -157,6 +158,52 @@ export async function proveHolds(
         );
         assert.equal((await problems())["deletes-held"], undefined);
         return `33 of 100 held before any read, as ${value}; that value carried the three deletes`;
+      },
+    );
+    await check(
+      "kit holds: what is left of a held batch of archives or deletes waits for its own value, however few are left, and nothing is archived or deleted that the vendor has again or the owner restored",
+      async () => {
+        // The 40 archives the first statement left held.
+        const held = [...names(0, 38), "e40", ...names(103, 200)];
+        const shrunk = await run({ held, gone: [], size: 100 });
+        assert.equal(shrunk.code, 0, shrunk.output);
+        assert.equal(await active(names(0, 40)), 40);
+        const message = (await problems())["archives-held"];
+        assert.ok(
+          message?.includes("what is left of a batch held earlier"),
+          message,
+        );
+        const value = valueIn(message, "proof_holds_confirm_archives");
+        assert.ok(value.startsWith("2:"), value);
+
+        const rows = await rowsOf(marfa, holdsType, name);
+        const binned = names(110, 140).map((one) => rows.get(one)?.id ?? "");
+        for (const id of binned) await trash(marfa, id);
+        const vendor = { held, gone: [], size: 100 };
+        assert.equal((await run(vendor)).code, 1);
+        for (const id of binned.slice(0, 27)) await restore(marfa, id);
+        const partly = await run(vendor);
+        assert.equal(partly.code, 1, partly.output);
+        assert.deepEqual(partly.noted, []);
+        const left = (await problems())["deletes-held"];
+        assert.ok(
+          left?.includes("up to 3 of the entries in the proof vendor"),
+          left,
+        );
+        for (const id of binned.slice(27)) await restore(marfa, id);
+
+        const last = await run(vendor, { proof_holds_confirm_archives: value });
+        assert.equal(last.code, 0, last.output);
+        assert.deepEqual(
+          last.noted.filter((line) => line.startsWith("delete")),
+          [],
+        );
+        assert.equal(await active(names(0, 38)), 38);
+        assert.equal(await active(["e38", "e39"]), 0);
+        const kept = await problems();
+        assert.equal(kept["archives-held"], undefined);
+        assert.equal(kept["deletes-held"], undefined);
+        return `2 of 40 archives and 3 of 30 deletes still waited; ${value} archived those 2, and restoring the 3 deleted none`;
       },
     );
     await check(

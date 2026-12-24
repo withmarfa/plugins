@@ -439,11 +439,15 @@ async function entryFor(
   body?: string,
 ): Promise<Entry> {
   await session.library();
-  const entry = noteEntry(note, session.view(), textOf(item, "body"));
+  const entry = noteEntry(note, session.view());
   if (body === undefined) return entry;
   // The person's text, so the next read, which brings Notes' own rendering
   // of it, is a change and reaches the row.
-  return { ...entry, properties: { ...entry.properties, body } };
+  return {
+    ...entry,
+    keep: undefined,
+    properties: { ...entry.properties, body },
+  };
 }
 
 function sendableTags(tags: readonly string[] | undefined): string[] {
@@ -740,15 +744,13 @@ function resumed(
 function planBody(
   item: Item,
   note: Note,
+  held: string,
   base: string | undefined,
   writing: Writing,
 ): BodyPlan {
   const { memory } = writing;
   const value = item.properties["body"];
   const wanted = typeof value === "string" ? value : "";
-  const held = note.body;
-  if (held === null)
-    throw decline(item, "Notes' text of it can't be read on this Mac");
   const record = memory.own.get(note.id);
   // A tag line Notes wrote for a tag the connector added is no change made in
   // Notes, and is no text for the edit to hold.
@@ -825,9 +827,11 @@ async function changeNote(
       );
     }
   }
-  const plan = change.changed.has("body")
-    ? planBody(item, found, baseOf(change), writing)
-    : undefined;
+  const edited = change.changed.has("body");
+  const plan =
+    edited && found.body !== null
+      ? planBody(item, found, found.body, baseOf(change), writing)
+      : undefined;
 
   let add: string[] = [];
   let remove: string[] = [];
@@ -906,6 +910,11 @@ async function changeNote(
       session,
       memory,
     );
+  if (edited && plan === undefined) {
+    const waits = `Notes' text of ${named(item)} can't be read on this Mac, so the text changed in Marfa stays there and is sent once Notes can read it`;
+    context.log.condition(`edit-waits:${item.id}`, waits);
+    throw new Declined(waits, { leave: true });
+  }
   return entryFor(note, session, item, plan?.wanted);
 }
 

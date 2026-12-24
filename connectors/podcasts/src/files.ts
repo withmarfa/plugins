@@ -195,15 +195,24 @@ export async function stored(
   return made !== undefined && current(made, address);
 }
 
-export const fieldsOf = (
+// An entry written again from what a row holds. An owner's mapping can leave a
+// field out of the row's view, so what it lacks is kept as Marfa has it.
+export function heldFields(
   held: Item,
   fields: readonly string[],
-): Record<string, unknown> =>
-  Object.fromEntries(
-    fields
-      .filter((field) => held.properties[field] !== undefined)
-      .map((field) => [field, held.properties[field]]),
-  );
+  more: Record<string, unknown> = {},
+): Pick<Entry, "properties" | "keep"> {
+  const properties: Record<string, unknown> = {
+    ...Object.fromEntries(
+      fields.map((field) => [field, held.properties[field]]),
+    ),
+    ...more,
+  };
+  return {
+    properties,
+    keep: fields.filter((field) => properties[field] === undefined),
+  };
+}
 
 // Code points, so a character is never split.
 export const cut = (text: string, length: number): string =>

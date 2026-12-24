@@ -3,9 +3,11 @@ name: Release
 # A pushed tag `v<version>` publishes a GitHub Release holding the bundle of
 # every plugin at that version, each connector's code, the connector host
 # archives and their installer, `plugins.json`, a checksums file and the
-# Sigstore bundle of the build attestation. A manual run builds all of it and
-# publishes nothing. The macOS job checks the signature on each darwin
-# archive's `lib/node` before anything is published.
+# Sigstore bundle of the build attestation. A tag on a commit whose CI run on
+# `main` hasn't passed builds nothing. A manual run builds all of it and
+# publishes nothing. Before anything is published, the macOS job checks the
+# signature on each darwin archive's `lib/node` and starts the host of its own
+# platform.
 on:
   push:
     tags: ["v*"]
@@ -26,10 +28,35 @@ concurrency:
 permissions: {}
 
 jobs:
+  # A tag can't be moved, so a tag pushed before its commit's CI run finished is
+  # released by running this workflow again once that run is green.
+  require-green-ci:
+    name: Require green CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      # Squash merges leave a pull request's head off `main`, so only the run
+      # that a push to `main` started counts.
+      - name: Require a green CI run on main for this commit
+        if: ${{ github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # GitHub's `status=success` filter can miss a run that passed on a rerun.
+          green='[.workflow_runs[] | select(.conclusion == "success" and .event == "push" and .head_branch == "main")] | length'
+          runs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&per_page=100" --jq "${green}")
+          if [ "${runs}" -lt 1 ]; then
+            echo "::error::No CI run on main has passed for ${GITHUB_SHA}, so nothing is published. Once it has, run this workflow again for the same tag with 'Re-run failed jobs'."
+            exit 1
+          fi
+
   # Builds every plugin and proves that none narrows what the latest release
   # published, against a throwaway server, before anything is published.
   build:
     name: Build
+    needs: require-green-ci
     runs-on: ubuntu-latest
     timeout-minutes: 35
     permissions:
@@ -112,7 +139,7 @@ jobs:
     name: Sign
     needs: build
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:
@@ -139,6 +166,12 @@ jobs:
             rm -rf "$dir"
           done
           test "$found" = 2
+      - name: Start the host of this runner's platform
+        run: |
+          case "$(uname -m)" in arm64) arch=arm64 ;; *) arch=x64 ;; esac
+          dir=$(mktemp -d)
+          tar -xzf release-assets/marfa-connector-host-*-darwin-"$arch".tar.gz -C "$dir" --strip-components=1
+          sh "$dir/install.sh" --check-start "$dir"
 
   publish:
     name: Publish

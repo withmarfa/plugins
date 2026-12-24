@@ -262,7 +262,7 @@ function keyProblems<E extends SettingsDeclaration>(
       : `the key ${key.id} holds more than read and write on ${named}, and is refused: ${wider.join(", ")}. Revoke it and mint another as ${keyGuide(connector)} says.`,
     narrower.length === 0
       ? undefined
-      : `the key ${key.id} may not write ${narrower.join(", ")}, which the connector writes, and is refused. Revoke it and mint another as ${keyGuide(connector)} says.`,
+      : `the key ${key.id} may not write ${narrower.join(", ")}, which the connector writes, and is refused. If a type was deleted, or registered again by hand, remove the plugin, install it again (marfa plugins install) and set up its connector again. Otherwise revoke the key and mint another as ${keyGuide(connector)} says.`,
   ].filter((problem) => problem !== undefined);
   return problems.length === 0 ? undefined : problems.join(" ");
 }
@@ -509,7 +509,13 @@ async function awaitChanges<E extends SettingsDeclaration>(
       if (stopped()) return false;
       // A type or registration the server lost is found by a run, which ends
       // the process to register again and check its types.
-      if (causeOf(error) === "registration") waiting = true;
+      // Marfa takes a deleted type out of the key too, so the look is refused
+      // before the server says that it holds no such type.
+      if (
+        causeOf(error) === "registration" ||
+        (error instanceof Refusal && error.code === "type_not_permitted")
+      )
+        waiting = true;
       else {
         if (!unreachable) {
           logger.warn(`the look between runs failed: ${describe(error)}`);

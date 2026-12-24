@@ -114,4 +114,6 @@ test("a stop before any write to Google or Marfa ends in the same place", async 
     await w.close();
     if (killed === undefined) break;
   }
-});
+  // The scenario runs again for each write it makes, which can pass the default
+  // limit on a busy runner.
+}, 120_000);

@@ -445,6 +445,10 @@ export class ReaderIdentities {
     }
     this.enriched.set(key, properties);
   }
+  // As the run began.
+  rowOf(canonical: string): Item | undefined {
+    return this.existing.get(canonical)?.[0];
+  }
   useClient(client: ExportClient): void {
     this.client = client;
   }
@@ -532,7 +536,7 @@ export class ReaderIdentities {
         held.push(source);
         collected.set(source.user_book_id, held);
         if (source.source !== "reader") continue;
-        // Reader lists nothing under an ID that is not valid.
+        // The Reader listing brings in nothing under an ID that is not valid.
         if (source.external_id && !validId(source.external_id)) continue;
         if (source.external_id) {
           const parent = readerIdentity(

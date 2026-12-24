@@ -949,25 +949,28 @@ it("holds a trash that overtakes an unanswered create, and says its type is not 
   expect(harness.problems()).toEqual({});
 });
 
+// Asks for each list, and holds more than one task.
+const listsAskedAndTasksHeld: Parameters<typeof fixture>[0] = {
+  preflight: (trashes, context, ask) => {
+    ask();
+    const tasks = trashes.filter(({ item }) => item.type === noteType.id);
+    context.holdDeletes({
+      vendor: "Test Tasks",
+      things: "tasks",
+      limit: 1,
+      from: [
+        {
+          where: "in all lists",
+          size: 3,
+          deletes: tasks.map(({ item }) => ({ id: item.id, trashed: true })),
+        },
+      ],
+    });
+  },
+};
+
 it("shares the setting with holdDeletes, neither spending the other's value", async () => {
-  const f = await seeded({
-    preflight: (trashes, context, ask) => {
-      ask();
-      const tasks = trashes.filter(({ item }) => item.type === noteType.id);
-      context.holdDeletes({
-        vendor: "Test Tasks",
-        things: "tasks",
-        limit: 1,
-        from: [
-          {
-            where: "in all lists",
-            size: 3,
-            deletes: tasks.map(({ item }) => ({ id: item.id, trashed: true })),
-          },
-        ],
-      });
-    },
-  });
+  const f = await seeded(listsAskedAndTasksHeld);
   trash("work");
   expect(await f.once(), output()).toBe(0);
   const list = value();
@@ -995,6 +998,18 @@ it("shares the setting with holdDeletes, neither spending the other's value", as
   expect(await f.once(value()), output()).toBe(0);
   expect(f.calls()).toEqual(["delete list work"]);
   expect(waits()).toBeUndefined();
+});
+
+it("ends a batch holdDeletes held once its rows are restored, though a named delete still waits", async () => {
+  const f = await seeded(listsAskedAndTasksHeld);
+  trash("work", "t2", "t3");
+  expect(await f.once()).toBe(1);
+  for (const name of ["t2", "t3"]) harness.server.restore(row(name).id);
+  expect(await f.once(), output()).toBe(0);
+  trash("t2");
+  expect(await f.once(), output()).toBe(0);
+  expect(f.calls()).toContain("delete t2");
+  expect(waits()).toBeDefined();
 });
 
 it("keeps every condition within the room one has, value first", async () => {

@@ -18,6 +18,7 @@ import { promisify } from "node:util";
 import { readIfThere, writeWhole } from "./files.js";
 import { Home } from "./home.js";
 import { alive, heldVersion, holder, takeLock, type Lock } from "./lock.js";
+import { messageOf } from "./message.js";
 import {
   maxProofBytes,
   ProofRefused,
@@ -29,6 +30,7 @@ import {
   type ReleaseProof,
   type Vouched,
 } from "./proof.js";
+import { startRefusal } from "./start-check.js";
 
 // Defined by the release build (`bundleHost`); absent in a copy built outside a release.
 declare const MARFA_PLUGINS_REPOSITORY: string | undefined;
@@ -71,6 +73,8 @@ export class UpdateRefused extends Error {
 export class UpdateWaits extends UpdateRefused {
   override name = "UpdateWaits";
 }
+
+class StartRefused extends UpdateRefused {}
 
 export type UpdateOutcome =
   { kind: "stay" } | { kind: "updated"; version: string };
@@ -196,7 +200,7 @@ function remove(path: string): void {
   try {
     rmSync(path, { recursive: true, force: true });
   } catch {
-    // Its name is never a release's or a copy set aside's.
+    // Only tidying: no release or copy set aside is removed by its own name.
   }
 }
 
@@ -268,10 +272,6 @@ class FetchFailed extends Error {
   }
 }
 
-function said(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 async function updateLock(
   root: string,
   waitMs: number,
@@ -332,7 +332,7 @@ async function placeRelease(placing: Placing): Promise<string> {
       renameSync(stage, dest);
     } catch (error) {
       if (had) renameSync(aside, dest);
-      throw refuse(`Could not put ${version} in place: ${said(error)}.`);
+      throw refuse(`Could not put ${version} in place: ${messageOf(error)}.`);
     }
     try {
       switchCurrent(root, version);
@@ -341,9 +341,10 @@ async function placeRelease(placing: Placing): Promise<string> {
       renameSync(dest, failed);
       if (had) renameSync(aside, dest);
       remove(failed);
-      throw refuse(`Could not switch to ${version}: ${said(error)}.`);
+      throw refuse(`Could not switch to ${version}: ${messageOf(error)}.`);
     }
     if (had) discard(dir, aside);
+    remove(new Home(root).updateError);
     pruneVersions(root, [placing.running, version]);
     return version;
   } finally {
@@ -460,7 +461,7 @@ async function fetchWithin(
       throw new FetchFailed(
         `${url} took longer than ${String(totalMs / 1000)} seconds`,
       );
-    throw new FetchFailed(said(error));
+    throw new FetchFailed(messageOf(error));
   } finally {
     clearTimeout(timer);
   }
@@ -501,6 +502,7 @@ export interface UpdateRequest {
   signal?: AbortSignal;
   deadlines?: Partial<Deadlines>;
   lockWaitMs?: number;
+  startSeconds?: number;
 }
 
 export type ReleaseSource = Pick<
@@ -608,6 +610,25 @@ export function checkProof(
       throw new ProofRefused(`it does not name ${file.name} at its SHA-256`);
 }
 
+async function assertStarts(
+  stage: string,
+  version: string,
+  request: UpdateRequest,
+  signal: AbortSignal,
+): Promise<void> {
+  let why: string | undefined;
+  try {
+    why = await startRefusal(stage, signal, request.startSeconds);
+  } catch (error) {
+    if (signal.aborted) throw refuse("The update was stopped.");
+    why = `It could not be tried: ${messageOf(error)}.`;
+  }
+  if (why !== undefined)
+    throw new StartRefused(
+      `Release ${version} did not start here, so it was refused. ${why} The daily check tries it again in a day; to try it now, run \`marfa-connector-host update\`. ${unchanged}`,
+    );
+}
+
 async function installNewest(request: UpdateRequest): Promise<UpdateOutcome> {
   if (!hostPlatforms.some((known) => known === request.platform)) {
     throw refuse(
@@ -648,10 +669,10 @@ async function installNewest(request: UpdateRequest): Promise<UpdateOutcome> {
       await untar(archivePath, stage, signal);
     } catch (error) {
       if (signal.aborted) throw refuse("The update was stopped.");
-      throw refuse(`Could not unpack ${name}: ${said(error)}.`);
+      throw refuse(`Could not unpack ${name}: ${messageOf(error)}.`);
     }
     assertWhole(stage, "The archive");
-    if (signal.aborted) throw refuse("The update was stopped.");
+    await assertStarts(stage, newest, request, signal);
     const current = await placeRelease({
       root: request.root,
       version: newest,
@@ -668,7 +689,7 @@ async function installNewest(request: UpdateRequest): Promise<UpdateOutcome> {
       : { kind: "updated", version: current };
   } catch (error) {
     if (error instanceof UpdateRefused) throw error;
-    throw refuse(said(error));
+    throw refuse(messageOf(error));
   } finally {
     rmSync(stage, { recursive: true, force: true });
     rmSync(scratch, { recursive: true, force: true });
@@ -679,15 +700,15 @@ async function installNewest(request: UpdateRequest): Promise<UpdateOutcome> {
 export async function updateRelease(
   request: UpdateRequest,
 ): Promise<UpdateOutcome> {
-  const record = new Home(request.root).updateError;
+  const { updateError } = new Home(request.root);
   try {
     const outcome = await installNewest(request);
-    rmSync(record, { force: true });
+    remove(updateError);
     return outcome;
   } catch (error) {
     if (request.signal?.aborted !== true) {
       try {
-        writeWhole(record, `${said(error)}\n`, 0o600);
+        writeWhole(updateError, `${messageOf(error)}\n`, 0o600);
       } catch {
         // The record only explains; the update has already failed.
       }
@@ -701,7 +722,7 @@ export interface DailyRequest extends UpdateRequest {
   now?: number;
 }
 
-// A failure writes no time, so the next check tries again.
+// A failure writes no time, so the next check tries again, unless that would download a release that did not start here once more.
 export async function dailyUpdate(
   request: DailyRequest,
 ): Promise<UpdateOutcome> {
@@ -713,11 +734,18 @@ export async function dailyUpdate(
   }
   const now = request.now ?? Date.now();
   const stamp = join(request.root, checkedName);
-  const recorded = Number(readIfThere(stamp)?.trim());
-  if (Number.isFinite(recorded) && now - recorded < dayMs) {
-    return { kind: "stay" };
+  const age = now - Number(readIfThere(stamp)?.trim());
+  // A clock that was ahead can have left a time still to come.
+  if (age >= 0 && age < dayMs) return { kind: "stay" };
+  const checked = (): void => {
+    writeWhole(stamp, `${String(now)}\n`);
+  };
+  try {
+    const outcome = await updateRelease(request);
+    checked();
+    return outcome;
+  } catch (error) {
+    if (error instanceof StartRefused) checked();
+    throw error;
   }
-  const outcome = await updateRelease(request);
-  writeWhole(stamp, `${String(now)}\n`);
-  return outcome;
 }

@@ -20,12 +20,12 @@ export function writeWhole(path: string, text: string, mode = 0o644): void {
   );
   const fd = openSync(temporary, "wx", mode);
   try {
-    writeSync(fd, text);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  try {
+    try {
+      writeSync(fd, text);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     // A umask can only narrow the mode, but a mode set here is certain.
     chmodSync(temporary, mode);
     renameSync(temporary, path);
@@ -37,6 +37,13 @@ export function writeWhole(path: string, text: string, mode = 0o644): void {
 
 export function writeSecret(path: string, text: string): void {
   writeWhole(path, text, 0o600);
+}
+
+// Tries what `writeWhole` does, so a folder that would refuse a file is found out before there is one to lose.
+export function checkWritable(folder: string): void {
+  const tried = join(folder, "tried");
+  writeWhole(tried, "\n", 0o600);
+  rmSync(tried);
 }
 
 export function readIfThere(path: string): string | undefined {

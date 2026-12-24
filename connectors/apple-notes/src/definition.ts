@@ -217,18 +217,9 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
         const unreadableBodies = bodyUnreadable(notes);
         // Read before the notes are written, so a note new to Marfa is told from one it held.
         const everyNote =
-          hints === undefined || unreadableBodies.length > 0
+          hints === undefined
             ? await context.held(noteType.id, { state: "any" })
             : { rows: [], waiting: [] };
-        const kept = new Map<string, string>();
-        // An archived note that returns has no active row, and its body is
-        // the one to keep.
-        for (const row of [...everyNote.rows, ...everyNote.waiting]) {
-          const id = row.properties["note_id"];
-          const body = row.properties["body"];
-          if (typeof id === "string" && typeof body === "string")
-            kept.set(id, body);
-        }
         const locked: Locked =
           hints === undefined
             ? await lockedOf(
@@ -254,6 +245,13 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
                 moved: new Map<string, string>(),
                 record: undefined,
               };
+        // Some of these are not handed over, such as those a run for named rows is not asked for.
+        context.stillThere(folderType.id, view.folderById.keys());
+        context.stillThere(noteType.id, [...view.noteIds, ...locked.standing]);
+        context.stillThere(
+          fileType.id,
+          view.attachments.map((one) => one.id),
+        );
         await context.upsert(
           folderType.id,
           view.folders
@@ -265,7 +263,7 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
           notes
             .filter((one) => !locked.waiting.has(one.id))
             .map((one) => ({
-              ...noteEntry(one, view, kept.get(one.id)),
+              ...noteEntry(one, view),
               movedFrom: locked.moved.get(one.id),
             })),
         );
