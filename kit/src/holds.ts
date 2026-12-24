@@ -772,7 +772,8 @@ export class Holds {
     const over: {
       type: string;
       doomed: string[];
-      purged: string[];
+      taken: string[];
+      idle: string[];
       going: number;
       total: number;
       left: boolean;
@@ -828,12 +829,13 @@ export class Holds {
       const doomed = matching(type, held, active.keys).filter(
         (key) => !purged.has(key),
       );
-      const taken = withdrawn.filter((key) => active.keys.has(key)).length;
-      const going = doomed.length + taken;
+      const taken = withdrawn.filter((key) => active.keys.has(key));
+      const going = doomed.length + taken.length;
       // A held purge is not kept, so any purge of the kind may be the batch's.
       const waits =
         earlier !== undefined &&
-        (taken > 0 || doomed.some((key) => earlier.has(keyHash(type, key))));
+        (taken.length > 0 ||
+          doomed.some((key) => earlier.has(keyHash(type, key))));
       // Where the listing stopped first there are more counted rows than this
       // batch, so it is not a hold. A key the connector holds is written, even
       // when the short listing never reached it. A key the count leaves out is
@@ -848,12 +850,8 @@ export class Holds {
         over.push({
           type,
           doomed,
-          // Active rows first: a value names only as many as one run purges, and
-          // a key Marfa holds no row for would take its place on every run.
-          purged: [
-            ...withdrawn.filter((key) => active.keys.has(key)),
-            ...withdrawn.filter((key) => !active.keys.has(key)),
-          ],
+          taken,
+          idle: withdrawn.filter((key) => !active.keys.has(key)),
           going,
           total: active.total,
           left,
@@ -879,10 +877,17 @@ export class Holds {
     }
     if (over.length > 0) {
       const setting = confirmSetting(this.options.connector, "archives");
-      const all = over.flatMap(({ type, doomed, purged }) => [
-        ...doomed.map((key) => ({ type, key, purge: false })),
-        ...purged.map((key) => ({ type, key, purge: true })),
-      ]);
+      // Purges that take no active row go last: a value names only as many as
+      // one run makes, and one for a row Marfa doesn't hold is named every run.
+      const all = [
+        ...over.flatMap(({ type, doomed, taken }) => [
+          ...doomed.map((key) => ({ type, key, purge: false, idle: false })),
+          ...taken.map((key) => ({ type, key, purge: true, idle: false })),
+        ]),
+        ...over.flatMap(({ type, idle }) =>
+          idle.map((key) => ({ type, key, purge: true, idle: true })),
+        ),
+      ];
       const withPurges = all.some(({ purge }) => purge);
       let purgeRoom = purgesPerRun;
       const part = all
@@ -901,8 +906,8 @@ export class Holds {
       // names, and a later run that hears nothing of them offers it again.
       const confirmed = new Set(given === offered ? part : []);
       const unreleased = all.filter((one) => !confirmed.has(one));
-      for (const { type, key, purge } of unreleased) {
-        unconfirmed.add(type);
+      for (const { type, key, purge, idle } of unreleased) {
+        if (!idle) unconfirmed.add(type);
         if (!purge) keep(type, [key]);
       }
       if (given === offered) {
