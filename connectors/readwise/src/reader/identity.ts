@@ -173,13 +173,40 @@ function multipleAliases(aliases: readonly Alias[]): boolean {
       ).size > 1)
   );
 }
+const naturalOf = (account: string, key: string, readwiseId: string): string =>
+  identity(
+    account,
+    key.startsWith(`${account}:reader-document:`) ? "source" : "highlight",
+    Number(readwiseId),
+  );
 function unpackAliases(
   value: unknown,
   account: string,
 ): Record<string, Alias[]> {
   const aliases = unpackIdentities(value, "identity aliases");
   validateAliases(aliases, account);
-  return aliases;
+  // A saved claim can hold the key of the row that said it, beside the export's own claim of the same ID.
+  return Object.fromEntries(
+    Object.entries(aliases).map(([key, claims]) => {
+      const observed = new Set(
+        claims
+          .filter((claim) => claim.observed !== undefined)
+          .map(({ readwiseId }) => readwiseId),
+      );
+      return [
+        key,
+        claims
+          .filter(
+            (claim) =>
+              claim.observed !== undefined || !observed.has(claim.readwiseId),
+          )
+          .map((claim) => ({
+            ...claim,
+            natural: naturalOf(account, key, claim.readwiseId),
+          })),
+      ];
+    }),
+  );
 }
 /** The Highlights ID the export last gave the Reader object a row is linked to. */
 export async function exportIdOf(
@@ -333,7 +360,7 @@ export class ReaderIdentities {
           row.properties["readwise_source"] !== "reader"
         )
           continue;
-        const exportId = row.properties["readwise_id"];
+        const readwiseId = row.properties["readwise_id"];
         const parentId = row.properties["readwise_source_id"];
         if (
           type === "readwise.highlight" &&
@@ -342,20 +369,20 @@ export class ReaderIdentities {
           (typeof parentId !== "string" || !this.readerParents.has(parentId))
         )
           continue;
-        if (type === "readwise.source" && typeof exportId === "string")
-          this.readerParents.set(exportId, id);
+        if (type === "readwise.source" && typeof readwiseId === "string")
+          this.readerParents.set(readwiseId, id);
         const key = readerIdentity(
           this.account,
           type === "readwise.source" ? "document" : "highlight",
           id,
         );
         this.existing.set(key, [...(this.existing.get(key) ?? []), row]);
-        if (typeof exportId === "string" && row.source_id) {
+        if (exportId(readwiseId) && row.source_id) {
           this.alias(
             key,
             {
-              natural: row.source_id,
-              readwiseId: exportId,
+              natural: naturalOf(this.account, key, readwiseId),
+              readwiseId,
               ...(type === "readwise.highlight" &&
               typeof parentId === "string" &&
               this.readerParents.has(parentId)
@@ -723,6 +750,28 @@ export class ReaderIdentities {
       );
     return selected;
   }
+  /** Of the export sources that claim a document, the one Readwise has not deleted, if any. */
+  private async activeSource(
+    document: ReaderDocument,
+    aliases: readonly Alias[],
+  ): Promise<Alias | undefined> {
+    const active: Alias[] = [];
+    for (const alias of aliases)
+      if (
+        (await this.sourceEvidence(Number(alias.readwiseId))).some(
+          (source) =>
+            source.source === "reader" &&
+            source.external_id === document.id &&
+            source.is_deleted !== true,
+        )
+      )
+        active.push(alias);
+    if (active.length > 1)
+      throw new Error(
+        "Reader identity conflict: multiple export IDs claim one Reader object",
+      );
+    return active[0];
+  }
   /** What the export says of an object, asked for where what was read of it had no room to keep. */
   private async aliasesOf(
     kind: "document" | "highlight",
@@ -885,10 +934,6 @@ export class ReaderIdentities {
       );
     const aliases = await this.aliasesOf(kind, document.id, document.parent_id);
     const multiple = multipleAliases(aliases);
-    if (multiple && kind !== "highlight")
-      throw new Error(
-        "Reader identity conflict: multiple export IDs claim one Reader object",
-      );
     if (multiple && kind === "highlight") {
       if (!this.bridge.complete || !this.lifecycleReady || !this.prepared)
         throw new Error("Reader lifecycle identity requires a complete export");
@@ -900,7 +945,9 @@ export class ReaderIdentities {
       }
     }
     const alias = multiple
-      ? this.activeAlias(document, aliases)
+      ? kind === "highlight"
+        ? this.activeAlias(document, aliases)
+        : await this.activeSource(document, aliases)
       : aliases.reduce<Alias | undefined>(
           (previous, value) => ({ ...previous, ...value }),
           undefined,
@@ -1013,12 +1060,15 @@ export class ReaderIdentities {
       throw new Error(
         "Reader identity conflict: existing identity has a different account or no natural key",
       );
+    // A row keeps the key of the ID it was made with once the export read moves it to the active one.
     if (
       multiple &&
       row !== undefined &&
-      ((natural !== alias?.natural && natural !== canonical) ||
-        (row.properties["readwise_id"] !== undefined &&
-          row.properties["readwise_id"] !== alias?.readwiseId))
+      ((natural !== canonical &&
+        !aliases.some((claim) => claim.natural === natural)) ||
+        (alias !== undefined &&
+          row.properties["readwise_id"] !== undefined &&
+          row.properties["readwise_id"] !== alias.readwiseId))
     )
       throw new Error(
         "Reader canonical holder differs from the verified active alias",

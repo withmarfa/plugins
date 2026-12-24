@@ -1,0 +1,121 @@
+import { expect, it } from "vitest";
+import { fixture, readerOn } from "../support.js";
+
+const old = "2026-10-01T00:00:00.000Z";
+const now = () => new Date().toISOString();
+
+const highlight = (id: number, made: string, is_deleted = false) => ({
+  id,
+  external_id: "hi-1",
+  text: "Reader passage",
+  note: "",
+  is_deleted,
+  updated_at: made,
+});
+
+/** The export names a document and its highlight, before Reader lists them or after. */
+async function library(listed: "export first" | "Reader first") {
+  const run = await fixture(readerOn, true);
+  const { vendor, marfa } = run;
+  vendor.sources.splice(0, Infinity, {
+    user_book_id: 1,
+    source: "reader",
+    external_id: "doc-1",
+    title: "Reader title",
+    is_deleted: false,
+    updated_at: old,
+    highlights: [highlight(11, old)],
+  });
+  const [source] = vendor.sources;
+  const document = vendor.documents.get("doc-1");
+  const passage = vendor.documents.get("hi-1");
+  if (!source || !document || !passage) throw new Error("no library");
+  Object.assign(document, { updated_at: old });
+  Object.assign(passage, { notes: "", updated_at: old });
+  if (listed === "Reader first") {
+    vendor.sources.length = 0;
+    await run.once();
+    vendor.sources.push(source);
+    source.updated_at = now();
+  }
+  await run.once();
+  await run.once();
+  return {
+    ...run,
+    source,
+    edit: async (of: typeof document, change: Partial<typeof document>) => {
+      Object.assign(of, change, { updated_at: now() });
+      await run.once();
+    },
+    document,
+    passage,
+    /** The next run reads the whole export, as it does once a day. */
+    nextDay: () => {
+      const state = marfa.connectorState?.["state"] as {
+        identities: { start: string };
+      };
+      state.identities.start = old;
+    },
+    problems: () =>
+      Object.keys(marfa.problems.get("readwise") ?? {}).filter(
+        (key) => !key.startsWith("readwise:reader-adoption:"),
+      ),
+  };
+}
+
+it.each(["export first", "Reader first"] as const)(
+  "goes on following Reader once the export gives a highlight a second ID, with the %s",
+  async (listed) => {
+    const run = await library(listed);
+    run.source.highlights = [highlight(11, now(), true), highlight(12, now())];
+    run.source.updated_at = now();
+    await run.once();
+    const [{ id } = { id: "" }] = run.rows("readwise.highlight");
+    const held = () => run.marfa.byId(id).properties;
+    for (const notes of ["Once", "Twice"]) {
+      await run.edit(run.passage, { notes });
+      expect(held()).toMatchObject({ note: notes, readwise_id: "12" });
+      expect(run.problems()).toEqual([]);
+    }
+    run.marfa.edit(id, { color: "blue" });
+    await run.once();
+    expect(run.source.highlights.map(({ color }) => color)).toEqual([
+      undefined,
+      "blue",
+    ]);
+  },
+);
+
+it("goes on following Reader once the export deletes a document's source and gives it another, and not while it has both", async () => {
+  const run = await library("export first");
+  const { id } = run.rows("readwise.source")[0] ?? { id: "" };
+  const again = {
+    ...run.source,
+    user_book_id: 2,
+    highlights: [highlight(12, now())],
+    updated_at: now(),
+  };
+  run.vendor.sources.push(again);
+  run.nextDay();
+  await run.edit(run.document, { title: "While it has both" });
+  expect(run.problems()).toContain("readwise:reader-import:doc-1");
+  Object.assign(run.source, {
+    is_deleted: true,
+    updated_at: now(),
+    highlights: [highlight(11, now(), true)],
+  });
+  await run.once();
+  await run.edit(run.document, { title: "Retitled" });
+  await run.edit(run.passage, { notes: "Noted" });
+  expect(run.problems()).toEqual([]);
+  expect(run.marfa.byId(id).properties).toMatchObject({
+    title: "Retitled",
+    readwise_id: "2",
+  });
+  expect(
+    run
+      .rows("readwise.highlight")
+      .filter(({ state }) => state === "active")
+      .map(({ properties }) => [properties["note"], properties["readwise_id"]]),
+  ).toEqual([["Noted", "12"]]);
+});
