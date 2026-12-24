@@ -203,6 +203,7 @@ function context(propagatePurge = false) {
   let link: string | undefined;
   let refuseSave = false;
   const value = {
+    written: () => ["reader_metadata"],
     env: {
       readwise_account: "primary",
       readwise_access_token: token,

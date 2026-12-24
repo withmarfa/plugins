@@ -23,6 +23,7 @@ import {
 import { claimedId, claimsKey, readClaims } from "./claims.js";
 import { parseConfig, type ReaderConfig } from "./config.js";
 import { text } from "../outbound-vendor.js";
+import { withReadBack } from "../read-back.js";
 import type { settings } from "../settings.js";
 import { keepingThumbnail } from "../source-outbound.js";
 import { WriteRefused } from "../write-http.js";
@@ -354,21 +355,26 @@ function equal(left: ReaderBody, right: ReaderBody): boolean {
     );
   return normal(left) === normal(right);
 }
-function answer(
+async function answer(
   change: Change,
   row: ReaderDocument,
   config: ReaderConfig,
-): Entry {
+  context: Context,
+): Promise<Entry> {
+  const { properties: held } = await withReadBack(
+    change.item,
+    ["reader_metadata"],
+    context,
+  );
   const result = mapReaderSource(config.account, row, {
     ...(change.item.source_id != null && { sourceId: change.item.source_id }),
-    properties: change.item.properties,
+    properties: held,
   });
   if (result.textFiles.length > 0)
     throw new Refused(
       "Reader write readback requires content preservation before acknowledgment",
     );
   if (change.changed.has("progress")) {
-    const { properties: held } = change.item;
     const said = result.entry.properties["reader_metadata"];
     const metadata = said as Record<string, unknown>;
     const moved =
@@ -711,7 +717,7 @@ async function performChange(
           (change.tags !== undefined ||
             change.changed.has("progress") ||
             change.changed.has("reader_reading_progress"))
-          ? answer(change, before, config)
+          ? await answer(change, before, config, context)
           : undefined;
       baseline =
         before === undefined
@@ -843,7 +849,7 @@ async function performChange(
       ...row,
       reading_progress: Number(operation.body["reading_progress"]),
     };
-  const result = answer(held.change, row, config);
+  const result = await answer(held.change, row, config, context);
   await context.outbound.acknowledge(change.item.id, held.token, result);
   return result;
 }

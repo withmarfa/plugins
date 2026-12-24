@@ -351,19 +351,61 @@ describe("the progress of a document on another type", () => {
     return { made, read, row: () => only(made, document) };
   };
 
-  it.each(["planned", "started", "finished", "abandoned"])(
-    "keeps %s set in Marfa, and never sends it",
-    async (progress) => {
-      const { made, read, row } = await reading("article", 0.3);
-      made.marfa.edit(row().id, { progress });
-      await made.once();
-      read.reading_progress = 0.97;
-      for (const readwise_reader of [true, true, false, true])
-        await made.once({ readwise_reader });
-      expect(row().properties["progress"]).toBe(progress);
-      expect(read.reading_progress).toBe(0.97);
-    },
-  );
+  it("follows Reader as someone reads", async () => {
+    const { made, read, row } = await reading("article", 0.3);
+    expect(row().properties["progress"]).toBe("started");
+    read.reading_progress = 0.97;
+    await made.once();
+    expect(row().properties["progress"]).toBe("finished");
+    read.reading_progress = 0;
+    await made.once();
+    expect(row().properties["progress"]).toBeUndefined();
+    expect(problems(made)).toEqual([]);
+  });
+
+  it.each([
+    ["finished", 0.3, 1],
+    ["planned", 0.3, 0],
+  ])("sends %s set in Marfa to Reader once", async (progress, from, to) => {
+    const { made, read, row } = await reading("article", from);
+    made.marfa.edit(row().id, { progress });
+    for (let run = 0; run < 3; run++) await made.once();
+    expect(read.reading_progress).toBe(to);
+    expect(row().properties["progress"]).toBe(progress);
+    expect(made.vendor.writes).toHaveLength(1);
+    expect(problems(made)).toEqual([]);
+  });
+
+  it("leaves a word Reader has none for until the document is read on, with Reader turned off and on between", async () => {
+    const { made, read, row } = await reading("article", 0.3);
+    made.marfa.edit(row().id, { progress: "abandoned" });
+    read.title = "Retitled in Reader";
+    for (const readwise_reader of [true, true, false, true])
+      await made.once({ readwise_reader });
+    expect(row().properties).toMatchObject({
+      title: "Retitled in Reader",
+      progress: "abandoned",
+    });
+    expect(made.vendor.writes).toEqual([]);
+    read.reading_progress = 0.97;
+    await made.once();
+    expect(row().properties["progress"]).toBe("finished");
+  });
+
+  it("keeps a word set before the connector noted what Reader last said, until the document is read on", async () => {
+    const { made, read, row } = await reading("article", 0.3);
+    for (const { record } of made.marfa.agreements.values()) {
+      const beside = record["beside"] as Record<string, unknown> | undefined;
+      if (beside !== undefined) delete record["beside"];
+    }
+    made.marfa.edit(row().id, { progress: "abandoned" });
+    await made.once();
+    await made.once();
+    expect(row().properties["progress"]).toBe("abandoned");
+    read.reading_progress = 0.97;
+    await made.once();
+    expect(row().properties["progress"]).toBe("finished");
+  });
 
   it("never sends a PDF's, and takes Reader's once it moves", async () => {
     const { made, read, row } = await reading("pdf", 0.3, {

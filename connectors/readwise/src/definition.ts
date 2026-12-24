@@ -20,6 +20,7 @@ import { parseConfig } from "./reader/config.js";
 import { readerArchived } from "./reader/sync.js";
 import { onChange, preflight, remake } from "./outbound.js";
 import { rowPolicy, type PolicyConfig } from "./policy.js";
+import { sourceReadsBack } from "./read-back.js";
 import { sync } from "./sync.js";
 import { thumbnailField } from "./thumbnails.js";
 import {
@@ -83,6 +84,7 @@ export function connector() {
           thumbnailField,
         ],
         derived: [thumbnailField],
+        readsBack: sourceReadsBack,
         policy: (item, entry, archiving) =>
           rowPolicy(sourceType.id, config, item, entry, archiving),
         archived: readerArchived,

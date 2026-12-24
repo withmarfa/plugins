@@ -316,6 +316,8 @@ function mapped(
     Object.entries(old).filter(
       ([key]) =>
         !key.startsWith("reader_") &&
+        // The kit's own marks on a mapped row, which say that an entry holds no word of the vendor's.
+        !key.startsWith("@") &&
         !(kind === "highlight" && key === "body") &&
         ![
           "canonical_key",
