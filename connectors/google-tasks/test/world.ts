@@ -60,6 +60,8 @@ export class World {
     marfa.accessToken = () => google.door();
     const harness = new Harness(marfa);
     google.now = () => harness.clock.now().getTime();
+    // Marfa's clock starts nine hours before the harness's.
+    marfa.advance(9 * 3_600_000);
     const tasks = await new GoogleTasksStub(google.now).start();
     return new World(marfa, harness, google, tasks);
   }

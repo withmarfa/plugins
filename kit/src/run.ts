@@ -399,6 +399,23 @@ function sending(change: Change): string {
 
 const purgeAgainMs = 24 * 3_600_000;
 
+// A delete is sent only once the state keeps it, which it has no room for.
+class NoRoom extends Unreachable {
+  constructor(id: string) {
+    super(
+      `the delete of ${id} waits, since the connector's state has no room to keep it until the vendor answers`,
+    );
+  }
+}
+
+const unsentOf = (
+  [one, many]: readonly [string, string],
+  { behind, roomless }: { behind: number; roomless: number },
+): string => {
+  const count = behind + roomless;
+  return `${String(count)} ${count === 1 ? `${one} waits` : `${many} wait`} for a later run, since ${behind > 0 ? "earlier ones are not settled with the vendor and the state has no room to keep more until they are" : `the connector's state has no room to keep ${count === 1 ? "it" : "them"} until the vendor answers`}`;
+};
+
 // A connector may journal each purge with its whole row, so a run starts no
 // more of them while the unanswered ones take this much of the state.
 const unansweredBytes = 96 * 1024;
@@ -4502,6 +4519,13 @@ export async function runOnce<E extends SettingsDeclaration>(
         const record = outbound.get(id);
         return record === undefined ? undefined : publicIntent(record);
       },
+      pending: () =>
+        [...outbound.values()]
+          .filter(
+            ({ acknowledged, rejected }) =>
+              !acknowledged && rejected === undefined,
+          )
+          .map(publicIntent),
       save: async (change, intent) => {
         check();
         if (
@@ -4544,7 +4568,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           token,
           acknowledged: false,
         };
-        outbound.set(change.item.id, record);
+        keepRecord(record);
         await saveOutbound();
         await verifyStatus(change);
         return publicIntent(record);
@@ -4597,7 +4621,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           acknowledged: false,
           ...(original !== undefined && { original }),
         };
-        outbound.set(id, record);
+        keepRecord(record);
         await saveOutbound();
         await verifyStatus(activeOutbound.change);
         return publicIntent(record);
@@ -5004,6 +5028,43 @@ export async function runOnce<E extends SettingsDeclaration>(
       outboundBusy = false;
     }
   };
+  let noRoom: NoRoom | undefined;
+  // Past the state's limit no run could save, and each would fail. The answer
+  // to a trash holds its item and agreement once more, so it needs room for
+  // that too.
+  const keepRecord = (record: OutboundRecord): void => {
+    const { id } = record.change.item;
+    const before = outbound.get(id);
+    const kind = activeOutbound?.change.kind;
+    const sizeOf = (one: OutboundRecord): number =>
+      Buffer.byteLength(JSON.stringify(one));
+    if (
+      (kind === "trashed" || kind === "purged") &&
+      (before === undefined || sizeOf(record) > sizeOf(before))
+    ) {
+      const { agreement, change } = record;
+      outbound.set(
+        id,
+        kind === "purged"
+          ? record
+          : {
+              ...record,
+              answer: change.item as Entry,
+              ...(agreement !== undefined && {
+                confirmationAgreement: agreement,
+              }),
+            },
+      );
+      const kept = envelope(acknowledged.state, savedWaiting());
+      if (stateBytes(fittedState(kept)) > stateCap) {
+        if (before === undefined) outbound.delete(id);
+        else outbound.set(id, before);
+        noRoom = new NoRoom(id);
+        throw noRoom;
+      }
+    }
+    outbound.set(id, record);
+  };
   const rememberVendorRetry = (error: Unreachable, itemId?: string): void => {
     if (error.retryAt === undefined) return;
     if (
@@ -5057,6 +5118,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     )
       await saveOutbound();
   };
+  // Whether this run sent a delete the vendor took, or may have taken.
+  let deleteSent = false;
   const invoke = async <T>(
     given: Change,
     operation: "change" | "remake",
@@ -5068,6 +5131,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     check();
     checkVendorRetry();
     const change = prepare === undefined ? given : await prepare(given);
+    const deletes = change.kind === "trashed" || change.kind === "purged";
     activeOutbound = {
       change: structuredClone(change),
       operation,
@@ -5098,23 +5162,35 @@ export async function runOnce<E extends SettingsDeclaration>(
           operation,
           pending?.answer ?? (result as Entry | undefined),
         );
+      if (deletes) deleteSent = true;
       return result;
     } catch (error) {
+      if (noRoom !== undefined) throw noRoom;
+      const held = outbound.get(change.item.id);
+      const isOpen = held !== undefined && !held.acknowledged;
       // A refused trash leaves the create it overtook unrefused.
-      if (error instanceof Refused && change.kind !== "purged" && !supersedes) {
-        const held = outbound.get(change.item.id);
-        if (held !== undefined && !held.acknowledged) {
+      if (
+        error instanceof Refused &&
+        change.kind !== "purged" &&
+        !supersedes &&
+        isOpen
+      ) {
+        // The agreement keeps a trash's refusal, and many whole records would
+        // fill the state.
+        if (change.kind === "trashed") outbound.delete(change.item.id);
+        else
           outbound.set(change.item.id, {
             ...held,
             rejected: capBytes(logger.redact(error.message), reasonBytes),
           });
-          await saveOutbound();
-        }
+        await saveOutbound();
       }
+      if (deletes && isOpen && error instanceof Unreachable) deleteSent = true;
       await keepVendorRetry(error, change.item.id);
       throw error;
     } finally {
       activeOutbound = undefined;
+      noRoom = undefined;
     }
   };
   // The journaled change becomes the live word before the handler runs, so the
@@ -5649,24 +5725,33 @@ export async function runOnce<E extends SettingsDeclaration>(
     refused !== undefined &&
     clock.now().getTime() - Date.parse(refused.at) < purgeAgainMs;
   // Marked though the vendor was not read, since a delete this run sends may
-  // bring their items back. One the vendor does not take loses the mark.
+  // bring their items back. A run that sent none takes the mark off again.
   const unproven = new Set<string>();
-  const unmark = (id: string): void => {
-    const purge = purged.get(id);
-    if (purge === undefined || !unproven.delete(id)) return;
-    const unchecked = { ...purge };
-    Reflect.deleteProperty(unchecked, "checked");
-    purged.set(id, unchecked);
+  const unmarkUnproven = (): void => {
+    if (deleteSent) return;
+    for (const id of unproven) {
+      const purge = purged.get(id);
+      if (purge === undefined) continue;
+      const unchecked = { ...purge };
+      Reflect.deleteProperty(unchecked, "checked");
+      purged.set(id, unchecked);
+    }
   };
   const cameBack: string[] = [];
+  const stayWith: string[] = [];
+  const someOf = (ids: readonly string[]): string => {
+    const more = ids.length - givenUpNamed;
+    return `${ids.slice(0, givenUpNamed).join(", ")}${more > 0 ? ` and ${String(more)} more` : ""}`;
+  };
   const letGoOf = (purge: string, back: string): void => {
     purged.delete(purge);
     cameBack.push(back);
+    for (const { host, item } of purgedWith.values())
+      if (host === purge) stayWith.push(item.id);
     const one = cameBack.length === 1;
-    const more = cameBack.length - givenUpNamed;
     raised.set(
       "purges-let-go:returned",
-      `${String(cameBack.length)} ${one ? "purge is" : "purges are"} not sent, since ${one ? "its item is" : "their items are"} live in Marfa after the purge, changed at the vendor, restored from a backup or taken on by another row that holds the link: ${cameBack.slice(0, givenUpNamed).join(", ")}${more > 0 ? ` and ${String(more)} more` : ""}; to delete ${one ? "it" : "them"} at the vendor too, purge ${one ? "it" : "them"} again`,
+      `${String(cameBack.length)} ${one ? "purge is" : "purges are"} not sent, since ${one ? "its item is" : "their items are"} live in Marfa after the purge, changed at the vendor, restored from a backup or taken on by another row that holds the link: ${someOf(cameBack)}; to delete ${one ? "it" : "them"} at the vendor too, purge ${one ? "it" : "them"} again${stayWith.length > 0 ? `. What was purged with ${one ? "it" : "them"} may stay at the vendor too: ${someOf(stayWith)}` : ""}`,
     );
   };
   const dropPurge = async (id: string, back: string): Promise<void> => {
@@ -5694,6 +5779,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       const spec = specs.get(type);
       if (checked === true || spec === undefined || !forRow(spec, purge).twoWay)
         continue;
+      // Not sent before the next run, by when its item may be back.
+      if (recovered.has(purge.id)) continue;
       const link = lane(type).rows.linkOf(purge.properties);
       if (link === undefined) continue;
       const due = byType.get(type);
@@ -6975,7 +7062,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (over || !(making(outbound.get(id)) || sentEarlier.has(id)))
       await finishOutbound(id);
   };
-  // Whether the journaled purges, or trashes, leave no room for one more. Those
+  // Whether the journaled purges, or trashes, leave no room for one more. Purges
   // refused since they were sent count only once the whole state is short of
   // room, and those no run replays, as of a kind turned off, hold nothing back.
   const journaledFill = (kind: "purged" | "trashed"): boolean => {
@@ -6983,7 +7070,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       (record) =>
         record.change.kind === kind &&
         !record.acknowledged &&
-        record.rejected === undefined &&
         replayHeld(record) === undefined,
     );
     const unanswered = open.filter(
@@ -7543,7 +7629,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     string,
     { kind: Spec; item: Item; answered: Entry }
   >();
-  let trashesUnsent = 0;
+  const trashesUnsent = { behind: 0, roomless: 0 };
+  const trashUnsent = (why: keyof typeof trashesUnsent): void => {
+    trashesUnsent[why] += 1;
+    raised.set("trashes-unsent", unsentOf(["trash", "trashes"], trashesUnsent));
+  };
   const carry = async (
     item: Item,
     agreement: Agreement,
@@ -7700,11 +7790,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     if (changeKind === "trashed") {
       if (!outbound.has(current.id) && journaledFill("trashed")) {
-        trashesUnsent += 1;
-        raised.set(
-          "trashes-unsent",
-          `${String(trashesUnsent)} ${trashesUnsent === 1 ? "trash waits" : "trashes wait"} for a later run, since earlier ones are not settled with the vendor and the state has no room to keep more until they are`,
-        );
+        trashUnsent("behind");
         return;
       }
       if (!(await purgedWithStands(current.id))) return;
@@ -7739,6 +7825,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
       unanswered.settle(current.id);
     } catch (error) {
+      if (error instanceof NoRoom) {
+        trashUnsent("roomless");
+        return;
+      }
       if (
         error instanceof Refused ||
         error instanceof Declined ||
@@ -9225,7 +9315,8 @@ export async function runOnce<E extends SettingsDeclaration>(
           return;
         }
         if (error instanceof Refused) {
-          raised.set(`outbound-pending:${id}`, error.message);
+          if (outbound.has(id))
+            raised.set(`outbound-pending:${id}`, error.message);
           return;
         }
         throw error;
@@ -9608,7 +9699,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         if ((await carry(found.item, agreement)) === "unplaced") heldBack(id);
       }
       await answeredBack();
-      let unsent = 0;
+      const unsent = { behind: 0, roomless: 0 };
       for (const purge of purged.values()) {
         if (recovered.has(purge.id)) continue;
         const change = purgeChange(purge);
@@ -9639,8 +9730,8 @@ export async function runOnce<E extends SettingsDeclaration>(
           );
           continue;
         }
-        if (unsent > 0 || journaledFill("purged")) {
-          unsent += 1;
+        if (unsent.behind > 0 || journaledFill("purged")) {
+          unsent.behind += 1;
           continue;
         }
         // The refusal answered the row's edit or trash, whose record holds the
@@ -9655,13 +9746,10 @@ export async function runOnce<E extends SettingsDeclaration>(
           if (error instanceof Declined) {
             raised.set(`declined:${item.id}`, error.message);
             purged.delete(item.id);
-          } else if (error instanceof Unreachable) {
-            unmark(item.id);
-            unreached(item.id, error);
-          } else if (error instanceof Refused) {
-            unmark(item.id);
-            await refusedPurge(item, error);
-          } else throw error;
+          } else if (error instanceof NoRoom) unsent.roomless += 1;
+          else if (error instanceof Unreachable) unreached(item.id, error);
+          else if (error instanceof Refused) await refusedPurge(item, error);
+          else throw error;
           continue;
         }
         const intent = outbound.get(item.id);
@@ -9674,11 +9762,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         purged.delete(item.id);
         await saveOutbound();
       }
-      if (unsent > 0)
-        raised.set(
-          "purges-unsent",
-          `${String(unsent)} ${unsent === 1 ? "purge waits" : "purges wait"} for a later run, since earlier ones are not settled with the vendor and the state has no room to keep more until they are`,
-        );
+      if (unsent.behind + unsent.roomless > 0)
+        raised.set("purges-unsent", unsentOf(["purge", "purges"], unsent));
       for (const { type } of unreadPurges)
         raised.set(
           `purges-pending:${type}`,
@@ -9738,6 +9823,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         blocked: [...blocked],
       });
     }
+    unmarkUnproven();
     checkLimit();
   } catch (error) {
     failure = error;

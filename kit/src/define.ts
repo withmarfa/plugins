@@ -578,7 +578,13 @@ export interface OutboundIntent {
 export interface OutboundJournal {
   /** A detached snapshot. */
   get(itemId: string): OutboundIntent | undefined;
-  /** Await the durable acknowledgment before sending the exact request; a pending intent is never replaced by a newer one. */
+  /** Detached snapshots of every write the vendor hasn't answered. */
+  pending(): readonly OutboundIntent[];
+  /**
+   * Await the durable acknowledgment before sending the exact request; a
+   * pending intent is never replaced by a newer one. Throws where the state has
+   * no room for a trash's or purge's, which then waits for a later run.
+   */
   save(
     change: Change,
     intent: { request: JsonValue; baseline: JsonValue },

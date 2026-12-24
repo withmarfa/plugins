@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   isDeleteIntent,
+  isUnansweredDelete,
   type Entry,
   type Item,
   type RunContext,
@@ -196,9 +197,11 @@ class Reader {
       context
         .pendingOutbound()
         .flatMap((one) =>
-          one.acknowledged || !isDeleteIntent(one)
-            ? []
-            : (textOf(one.change.item, "task_id") ?? []),
+          one.change.kind === "trashed" &&
+          !one.acknowledged &&
+          isUnansweredDelete(one)
+            ? (textOf(one.change.item, "task_id") ?? [])
+            : [],
         ),
     );
     const read: ListRead[] = [];
@@ -305,7 +308,7 @@ class Reader {
     read: readonly { task: Task; list: string }[],
   ): Promise<Entry[]> {
     const { context, session } = this;
-    const { deleting, handed, returning, times } = session.seen;
+    const { handed, returning, times } = session.seen;
     const found = read.filter(({ task }) => !returning.has(task.id));
     if (found.length === 0) return [];
     const ids = new Set(
@@ -322,8 +325,6 @@ class Reader {
     );
     return found.flatMap(({ task, list }) => {
       const row = rows.get(task.id);
-      // Purged in Marfa and about to go, so it is not made there again.
-      if (row === undefined && deleting.has(task.id)) return [];
       const entry = taskEntry(
         session.account,
         task,

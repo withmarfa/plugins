@@ -955,7 +955,7 @@ async function carryIssue(
   if (closing && isBackSince(context.outbound.get(item.id), version)) {
     if (change.kind === "purged") {
       throw new Declined(
-        `${item.id} was deleted for good in Marfa, and its issue ${owner}/${repo}#${String(number)} was reopened on GitHub after Marfa closed it, so it stays open there`,
+        `${item.id} was deleted for good in Marfa, and its issue ${owner}/${repo}#${String(number)} was reopened or changed on GitHub after Marfa tried to close it, so it stays open there`,
       );
     }
     const now = await answerIssue(context, octokit, node, none());

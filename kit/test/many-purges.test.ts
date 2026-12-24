@@ -587,7 +587,7 @@ it.each(["edit", "trash"])(
     else harness.server.trash(id);
     f.use.refuse = () => true;
     expect(await f.once(), said()).toBe(0);
-    expect(outbound()).toHaveLength(1);
+    expect(outbound()).toHaveLength(refused === "edit" ? 1 : 0);
     delete f.use.refuse;
     if (refused === "edit") harness.server.trash(id);
     harness.server.purgeById(id);

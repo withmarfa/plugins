@@ -2,6 +2,7 @@ import {
   Declined,
   isBackSince,
   isDeleteIntent,
+  journaledDelete,
   LinkTaken,
   holdLimit,
   overHold,
@@ -9,6 +10,7 @@ import {
   sendDelete,
   settleDelete,
   SettingsRefused,
+  unansweredDeletes,
   Unreachable,
   type Change,
   type Entry,
@@ -249,7 +251,7 @@ async function carried(
     case "bookmark":
       return carriedBookmark(change, link, context, session);
     case "collection":
-      return carriedCollection(change, link, session);
+      return carriedCollection(change, link, context, session);
     case "highlight":
       return carriedHighlight(change, link, context, session);
   }
@@ -576,6 +578,7 @@ async function overtaken(
     return undefined;
   }
   let undoing: Undoing | undefined;
+  let token = held.token;
   if (request.op === "delete") {
     undoing = request;
   } else {
@@ -587,41 +590,39 @@ async function overtaken(
         made: made.id,
         ...(request.kind === "highlight" && { bookmark: request.bookmark }),
       };
-      // A bookmark's goes with its version, which `undo` reads.
-      if (request.kind !== "bookmark")
-        await context.outbound.advance(item.id, held.token, {
-          request: undoing as unknown as JsonValue,
-          baseline: null,
-        });
+      const next = await context.outbound.advance(item.id, token, {
+        request: undoing as unknown as JsonValue,
+        baseline: null,
+      });
+      token = next.token;
     }
   }
-  if (undoing !== undefined) await undo(change, undoing, context, session);
-  await settleDelete(change, context);
+  if (undoing !== undefined) {
+    await undo(item, undoing, change.kind === "purged", context, session);
+  }
+  await context.outbound.acknowledge(item.id, token);
   return undefined;
 }
 
 async function undo(
-  change: Change,
+  item: Item,
   undoing: Undoing,
+  purging: boolean,
   context: WriteContext,
   session: Session,
 ): Promise<void> {
-  const { item } = change;
   const { client } = session;
   switch (undoing.kind) {
     case "bookmark": {
       const found = await client.bookmark(undoing.made);
       if (found === undefined) return;
-      if (isRestored(context.outbound.get(item.id), found))
-        throw decline(item, restoredSince);
-      const { kind, made } = undoing;
-      await sendTrash(change, made, found, { kind, made }, context, session);
+      await toTrash(undoing.made, found, purging, context, session);
       return;
     }
     case "collection": {
       const found = await client.collection(undoing.made);
       if (found === undefined) return;
-      await deleteCollection(item, found._id, session);
+      await deleteCollection(item, found._id, context, session);
       return;
     }
     case "highlight": {
@@ -902,6 +903,19 @@ async function toTrash(
 
 const versionOf = ({ lastUpdate = "" }: RaindropBookmark): string => lastUpdate;
 
+/** Throws while a move to Trash of such a bookmark has no answer, since what changes the bookmark would read as a restore. */
+function afterTrashOf(
+  item: Item,
+  isChanged: (trash: OutboundIntent) => boolean,
+  context: WriteContext,
+): void {
+  const waits = unansweredDeletes(context).find(isChanged);
+  if (waits !== undefined)
+    throw new Unreachable(
+      `The change to ${named(item)} waits until Raindrop has answered whether it moved ${named(waits.change.item)} to Trash`,
+    );
+}
+
 const isRestored = (
   held: OutboundIntent | undefined,
   current: RaindropBookmark,
@@ -915,7 +929,6 @@ function sendTrash(
   change: Change,
   link: string,
   current: RaindropBookmark,
-  more: Readonly<Record<string, JsonValue>>,
   context: WriteContext,
   session: Session,
 ): Promise<RaindropBookmark | undefined> {
@@ -928,7 +941,7 @@ function sendTrash(
   return sendDelete(
     change,
     context,
-    { ...more, version: versionOf(current) },
+    { version: versionOf(current), collection: spaceOf(current) },
     {
       send: () => toTrash(link, current, purging, context, session),
       // A purge can be refused once its bookmark is in Trash.
@@ -1026,7 +1039,7 @@ async function carriedBookmark(
       if (kind === "trashed")
         await context.keepBeforeTrash(item, { collection: space });
     }
-    const after = await sendTrash(change, link, current, {}, context, session);
+    const after = await sendTrash(change, link, current, context, session);
     return settleDelete(
       change,
       context,
@@ -1153,6 +1166,7 @@ function descendantsOf(
 async function carriedCollection(
   change: Change,
   link: string,
+  context: WriteContext,
   session: Session,
 ): Promise<Entry | undefined> {
   const { item, kind } = change;
@@ -1161,7 +1175,7 @@ async function carriedCollection(
   if (kind === "trashed" || kind === "purged") {
     if (current === undefined) return undefined;
     owned(item, current);
-    await deleteCollection(item, current._id, session);
+    await deleteCollection(item, current._id, context, session);
     return undefined;
   }
   if (current === undefined) throw gone(item);
@@ -1224,6 +1238,7 @@ async function leftIn(
 async function deleteCollection(
   item: Item,
   id: number,
+  context: WriteContext,
   session: Session,
 ): Promise<void> {
   const { client } = session;
@@ -1233,6 +1248,12 @@ async function deleteCollection(
     for (const one of descendantsOf(id, await client.collections())) {
       ids.add(one);
     }
+    afterTrashOf(
+      item,
+      ({ request }) =>
+        ids.has(Number(journaledDelete({ request })?.["collection"])),
+      context,
+    );
     for (const one of ids) {
       if (one > 0) await client.moveAll(one, unsorted);
     }
@@ -1338,6 +1359,11 @@ async function carriedHighlight(
   if (bookmark === undefined) {
     throw new Refused(`${named(item)} is on no bookmark Raindrop knows`);
   }
+  afterTrashOf(
+    item,
+    ({ change: { item } }) => textOf(item, "raindrop_id") === bookmark,
+    context,
+  );
   const found = await client.bookmark(bookmark);
   const held = found?.highlights?.find((one) => one._id === link);
   if (kind === "trashed" || kind === "purged") {

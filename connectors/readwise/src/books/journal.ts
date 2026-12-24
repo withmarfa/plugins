@@ -1,9 +1,4 @@
-import {
-  journaledDelete,
-  type Item,
-  type JsonValue,
-  type OutboundIntent,
-} from "@withmarfa/connector";
+import type { Item, JsonValue, OutboundIntent } from "@withmarfa/connector";
 import type { Book, Identity, List } from "./client.js";
 import { booksLike } from "./join.js";
 import { deletedShelf } from "./mapping.js";
@@ -87,10 +82,6 @@ export function unclaimed(intents: readonly OutboundIntent[]): {
   const waiting = intents.filter(({ acknowledged }) => !acknowledged);
   const pending = waiting.map(({ request }) => makingOf(request));
   const making = new Set(waiting.map(({ change }) => change.item.id));
-  // A trash that overtook a create deletes the book it made.
-  const deleting = new Set(
-    waiting.map((held) => journaledDelete(held)?.["book"]),
-  );
   return {
     books(found, rows) {
       const made = new Set(
@@ -105,8 +96,7 @@ export function unclaimed(intents: readonly OutboundIntent[]): {
       );
       return found.filter((book) => {
         const row = rows.get(book.id);
-        const isMade = made.has(book) || deleting.has(book.id);
-        return !isMade || (row !== undefined && !making.has(row.id));
+        return !made.has(book) || (row !== undefined && !making.has(row.id));
       });
     },
     lists(found) {

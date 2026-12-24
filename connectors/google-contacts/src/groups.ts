@@ -1,6 +1,7 @@
 import {
   Declined,
   Refused,
+  unansweredDeletes,
   Unreachable,
   type Change,
   type Entry,
@@ -239,9 +240,16 @@ export async function renameGroup(
  */
 export async function deleteGroup(
   link: string,
+  context: WriteContext,
   session: Session,
 ): Promise<void> {
   const { api, memory, seen } = session;
+  const deleting = new Map(
+    unansweredDeletes(context).map(({ change: { item } }) => [
+      linkOf(item),
+      item,
+    ]),
+  );
   // Taken before the members are read, so that nothing waits after.
   await api.permitToDelete();
   const safe = new Set<string>();
@@ -249,6 +257,12 @@ export async function deleteGroup(
     const members = await api.members(link);
     const fresh = members?.filter((one) => !safe.has(one)) ?? [];
     if (fresh.length === 0) break;
+    // Losing the label changes a contact, which would read as a restore of it.
+    const waits = fresh.flatMap((one) => deleting.get(one) ?? [])[0];
+    if (waits !== undefined)
+      throw new Unreachable(
+        `The label waits until Google has answered whether it deleted ${named(waits)}, who has it`,
+      );
     if (round === mostRounds)
       throw new Unreachable(
         "Contacts keep getting a label that is being deleted, so the next run tries again",
@@ -265,11 +279,12 @@ export async function deleteGroup(
 export async function removeGroup(
   item: Item,
   link: string,
+  context: WriteContext,
   session: Session,
 ): Promise<undefined> {
   const group = (await session.groups()).get(link);
   if (group?.builtIn === true)
     throw new Declined(`Marfa doesn't delete ${named(item)}: ${builtInStays}`);
-  await deleteGroup(link, session);
+  await deleteGroup(link, context, session);
   return undefined;
 }

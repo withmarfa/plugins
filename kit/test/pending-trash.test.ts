@@ -140,7 +140,9 @@ async function unanswered(
   expect(await f.once()).toBe(0);
   expect(f.calls()).toEqual([["trashed", request]]);
   expect(f.sent()).toEqual(["trashed one"]);
-  expect(harness.kept()["outbound"]).toHaveLength(1);
+  if (error instanceof Refused)
+    expect(harness.kept()["outbound"]).toBeUndefined();
+  else expect(harness.kept()["outbound"]).toHaveLength(1);
   if (!landed) f.vendor.add("vendor-one");
   f.use.answer = undefined;
   f.trashes.length = 0;
