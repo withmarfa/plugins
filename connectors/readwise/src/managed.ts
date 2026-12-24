@@ -299,11 +299,12 @@ export class SharedRows {
         ).filter(([field]) => !field.startsWith("reader_")),
       );
     return (
-      // On another type, Reader's daily listing notes the IDs a row lacks.
-      ["readwise_id", "readwise_source_id"].every(
-        (field) => held[field] === undefined || held[field] === said[field],
+      // On another type, Reader's daily listing brings what a row lacks.
+      exportedFields[kind].every(
+        (field) =>
+          (held[field] === undefined && !written.has(field)) ||
+          isDeepStrictEqual(held[field] ?? null, said[field] ?? null),
       ) &&
-      exportedFields[kind].every((field) => same(field, said[field])) &&
       same("original_values", refused(said), refused(held)) &&
       (kind === "source" ||
         ((written.has("readwise_color") || same("color", said["color"])) &&

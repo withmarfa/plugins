@@ -76,6 +76,8 @@ async function library() {
   ]);
   return {
     ...run,
+    source,
+    marked,
     summaries,
     /** Reader renames the document and gives the highlight another note, of which the export says nothing. */
     change: () => {
@@ -101,6 +103,25 @@ describe("a field made from a template that reads what only the export says", ()
       "Renamed: Readable",
       "Later: https://readwise.io/open/11",
     ]);
+  });
+
+  it("takes what changed in the export alone", async () => {
+    const run = await library();
+    const { highlight } = run.marfa.mapping.kinds;
+    if (highlight?.fields === undefined) throw new Error("no mapping");
+    highlight.fields["summary"] = { template: "Marked {{ highlighted_at }}" };
+    run.marfa.mapping.version += 1;
+    run.marfa.saveMapping();
+    const mark = (highlighted_at: string) => {
+      const updated_at = new Date().toISOString();
+      Object.assign(run.marked, { highlighted_at, updated_at });
+      Object.assign(run.source, { updated_at });
+    };
+    for (const at of ["2026-09-01T00:00:00Z", "2026-09-02T00:00:00Z"]) {
+      mark(at);
+      await run.once();
+      expect(run.summaries()[1]).toBe(`Marked ${at}`);
+    }
   });
 
   it("keeps it with Reader off, and follows Reader with the next full read of the export", async () => {
