@@ -2,8 +2,11 @@ import {
   defineConnector,
   LinkTaken,
   Refused,
+  SettingsRefused,
   Unreachable,
+  type Change,
   type Entry,
+  type Item,
   type TypeDefinition,
 } from "@withmarfa/connector";
 import { guardedFetch, providerAddress } from "@withmarfa/connector/fetch";
@@ -38,8 +41,8 @@ class NotTaken extends Error {
 }
 
 // A write the vendor did not take: a transient failure waits for the next run,
-// a permanent one for the row to change. A refused token stays thrown and fails
-// the run.
+// a permanent one, such as an item this account may not change, for the row to
+// change. A refused token stays thrown and stops the connector.
 function undelivered(error: unknown, signal: AbortSignal): unknown {
   if (signal.aborted) return error;
   if (error instanceof LinkTaken) return new Refused(error.message);
@@ -110,9 +113,10 @@ async function call(
   } catch (error) {
     throw unanswered(error, signal);
   }
-  if (response.status === 401 || response.status === 403) {
-    throw new Error(
-      `the example vendor refused the token: ${String(response.status)}`,
+  // Every later request would be refused too, until the owner sets a new token.
+  if (response.status === 401) {
+    throw new SettingsRefused(
+      "the example vendor refused example_token (401), so set a new one",
     );
   }
   if (!response.ok) throw new NotTaken(response.status);
@@ -123,6 +127,16 @@ async function call(
     throw unanswered(error, signal);
   }
   return text === "" ? undefined : (JSON.parse(text) as unknown);
+}
+
+async function listed(
+  env: VendorEnv,
+  signal: AbortSignal,
+): Promise<{ account: string; items: VendorItem[] }> {
+  return (await call(env, signal, "GET", "items")) as {
+    account: string;
+    items: VendorItem[];
+  };
 }
 
 async function itemOf(
@@ -143,8 +157,45 @@ async function itemOf(
   }
 }
 
-// Replace the type file, the settings, `run` and `onChange`. A read-only
-// connector leaves out `onChange` and `link_field`.
+// What the vendor says of an item its listing leaves out.
+async function lookedUp(
+  env: VendorEnv,
+  signal: AbortSignal,
+  id: string,
+): Promise<VendorItem | "gone" | "hidden"> {
+  try {
+    const found = await itemOf(env, signal, id);
+    return found === undefined || found.deleted === true ? "gone" : found;
+  } catch (error) {
+    if (error instanceof NotTaken && error.status === 403) return "hidden";
+    throw error;
+  }
+}
+
+function linkOf(item: Pick<Item, "properties">): string | undefined {
+  const id = item.properties["example_id"];
+  return typeof id === "string" && id !== "" ? id : undefined;
+}
+
+// The owner's mapping can leave a field out of the row, so a field the row lacks
+// is cleared at the vendor only where `changed` names it.
+function bodyOf(
+  { item, changed }: Pick<Change, "item" | "changed">,
+  fields: "every" | "changed",
+): Record<string, unknown> {
+  return Object.fromEntries(
+    ["title", "url", "note"]
+      .filter(
+        (field) =>
+          changed.has(field) ||
+          (fields === "every" && item.properties[field] !== undefined),
+      )
+      .map((field) => [field, item.properties[field] ?? null]),
+  );
+}
+
+// Replace the type file, the settings, `run`, `preflight` and `onChange`. A
+// read-only connector leaves out `preflight`, `onChange` and `link_field`.
 export function connector() {
   return defineConnector({
     name: "example",
@@ -167,6 +218,9 @@ export function connector() {
         // the server's types.
         type: exampleItem as TypeDefinition,
         fields: ["example_id", "title", "url", "note"],
+        // Asks the owner before a vendor that suddenly has few of its items, as
+        // for another account's token, takes their rows with them.
+        holdArchives: true,
       },
     ],
     settings: [
@@ -189,6 +243,16 @@ export function connector() {
         kind: "number",
         default: defaultTimeoutMs,
       },
+      {
+        name: "example_confirm_archives",
+        label: "Confirm a large batch of archives",
+        kind: "text",
+      },
+      {
+        name: "example_confirm_deletes",
+        label: "Confirm a large batch of deletes",
+        kind: "text",
+      },
     ],
     // One request lists every item. Leave this out where the read grows with the
     // library, and read only what `hints` names.
@@ -199,11 +263,8 @@ export function connector() {
       endpoint(env.example_url);
       timeoutOf(env.example_timeout_ms);
     },
-    async run({ env, signal, log, upsert, archive, held }) {
-      const { account, items } = (await call(env, signal, "GET", "items")) as {
-        account: string;
-        items: VendorItem[];
-      };
+    async run({ env, signal, log, upsert, archive, held, unread }) {
+      const { account, items } = await listed(env, signal);
       // The account is part of the source id, so two accounts under one source
       // never share a row.
       const key = (item: VendorItem): string => `${account}:${item.id}`;
@@ -220,70 +281,92 @@ export function connector() {
         );
       }
       // Every entry carries the link; the kit refuses one without it.
-      const entries: Entry[] = items
-        .filter((item) => item.deleted !== true && item.title !== undefined)
-        .map((item) => ({
-          source_id: key(item),
-          properties: {
-            example_id: item.id,
-            title: item.title,
-            url: item.url,
-            note: item.note,
-          },
-          occurred_at: item.created,
-          changed_at: item.updated,
-        }));
-      await upsert(exampleItem.id, entries);
+      const entriesOf = (some: readonly VendorItem[]): Entry[] =>
+        some
+          .filter((item) => item.deleted !== true && item.title !== undefined)
+          .map((item) => ({
+            source_id: key(item),
+            properties: {
+              example_id: item.id,
+              title: item.title,
+              url: item.url,
+              note: item.note,
+            },
+            occurred_at: item.created,
+            changed_at: item.updated,
+          }));
+      await upsert(exampleItem.id, entriesOf(items));
 
       // Archives what the vendor marks deleted, and what it no longer lists and
       // no longer has.
       const gone = items
         .filter((item) => item.deleted === true)
         .map((item) => item.id);
-      const listed = new Set(items.map((item) => item.id));
-      // A failed lookup stops the asking, but what is certain is archived
-      // first.
-      let failed: Error | undefined;
+      const known = new Set(items.map((item) => item.id));
+      const leftOut: VendorItem[] = [];
+      const unreadable: string[] = [];
       const { rows, waiting } = await held(exampleItem.id);
       for (const row of [...rows, ...waiting]) {
-        const id = row.properties["example_id"];
-        if (typeof id !== "string" || listed.has(id)) continue;
-        try {
-          const found = await itemOf(env, signal, id);
-          if (found === undefined || found.deleted === true) gone.push(id);
-        } catch (error) {
-          if (signal.aborted) throw error;
-          failed =
-            error instanceof Error
-              ? error
-              : new Error("a lookup failed", { cause: error });
-          break;
-        }
+        const id = linkOf(row);
+        if (id === undefined || known.has(id)) continue;
+        const found = await lookedUp(env, signal, id);
+        if (found === "gone") gone.push(id);
+        else if (found === "hidden") unreadable.push(id);
+        else leftOut.push(found);
+      }
+      await upsert(exampleItem.id, entriesOf(leftOut));
+      if (unreadable.length > 0) {
+        // An edit sent over an item this run could not read could replace a
+        // newer change at the vendor, so it waits.
+        unread(exampleItem.id, unreadable);
+        log.condition(
+          "unreadable",
+          `the example vendor refused to show ${String(unreadable.length)} ${unreadable.length === 1 ? "item" : "items"}, so each keeps its row, and an edit of it waits`,
+        );
       }
       // Archive matches the link value when the type has a `link_field`, else
       // the source id: a read-only copy that drops `link_field` must archive by
       // `key(item)`.
       await archive(exampleItem.id, gone);
-      if (failed !== undefined) throw failed;
     },
-    async onChange(
-      { kind, item, changed, attempted, refused },
-      { env, signal, setLink },
-    ) {
+    // Counts what this run would delete at the vendor, before anything is sent.
+    async preflight({ purges, trashes }, { env, signal, holdDeletes }) {
+      const doomed = [...purges, ...trashes].flatMap(({ item, kind }) => {
+        const id = linkOf(item);
+        return id === undefined ? [] : [{ id, trashed: kind === "trashed" }];
+      });
+      if (doomed.length === 0) return;
+      const { items } = await listed(env, signal);
+      const known = new Map(items.map((item) => [item.id, item]));
+      const deletes: typeof doomed = [];
+      for (const one of doomed) {
+        const item = known.get(one.id);
+        const gone =
+          item === undefined
+            ? (await lookedUp(env, signal, one.id)) === "gone"
+            : item.deleted === true;
+        if (!gone) deletes.push(one);
+      }
+      const present = new Set([
+        ...items.filter((item) => item.deleted !== true).map((item) => item.id),
+        ...deletes.map((one) => one.id),
+      ]);
+      holdDeletes({
+        vendor: "the example vendor",
+        things: "items",
+        from: [{ where: "in the account", size: present.size, deletes }],
+      });
+    },
+    async onChange(change, { env, signal, setLink }) {
+      const { kind, item, changed, attempted, refused } = change;
       // The vendor has no state for a row set aside: only what changed beside
       // it travels.
       if (kind === "archived" && changed.size === 0) return;
-      const id = item.properties["example_id"];
-      const linked = typeof id === "string" && id !== "" ? id : undefined;
-      // Null, so a value cleared in Marfa is cleared at the vendor.
-      const body = {
-        title: item.properties["title"] ?? null,
-        url: item.properties["url"] ?? null,
-        note: item.properties["note"] ?? null,
-      };
+      const linked = linkOf(item);
       try {
         if (linked === undefined) {
           if (kind === "trashed" || kind === "purged") return;
+          const body = bodyOf(change, "every");
           // The row's id is the idempotency key, so a retry after the vendor
           // answered makes no second item; a refused create takes a key of its
           // own.
@@ -317,29 +400,26 @@ export function connector() {
           return;
         }
         await call(env, signal, "PUT", path, {
-          ...body,
+          ...bodyOf(change, "changed"),
           ...(kind === "restored" && { deleted: false }),
         });
       } catch (error) {
         throw undelivered(error, signal);
       }
     },
-    async remake({ item, attempted, refused }, { env, signal, setLink }) {
-      const id = item.properties["example_id"];
-      if (typeof id !== "string" || id === "") return false;
+    async remake(change, { env, signal, setLink }) {
+      const { item, attempted, refused } = change;
+      const id = linkOf(item);
+      if (id === undefined) return false;
       try {
         if ((await itemOf(env, signal, id)) !== undefined) return false;
       } catch (error) {
         throw undelivered(error, signal);
       }
-      // A key of its own, so the vendor does not answer the first create or a
-      // refused remake's again.
-      const body = {
-        title: item.properties["title"] ?? null,
-        url: item.properties["url"] ?? null,
-        note: item.properties["note"] ?? null,
-      };
+      const body = bodyOf(change, "every");
       try {
+        // A key of its own, so the vendor does not answer the first create or a
+        // refused remake's again.
         const made = (await call(env, signal, "POST", "items", body, {
           "Idempotency-Key": `${item.id}:${id}${refused === undefined ? "" : `:${refused}`}`,
         })) as { id: string };

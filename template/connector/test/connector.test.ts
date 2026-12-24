@@ -47,6 +47,8 @@ let refuseNextPut: number | undefined;
 let hangNext: string | undefined;
 let unlisted: Set<string>;
 let failLookup: Set<string>;
+let forbidden: Set<string>;
+let tokenEnded: boolean;
 
 beforeEach(async () => {
   marfa = await new ScriptedServer("example", {
@@ -60,6 +62,8 @@ beforeEach(async () => {
   hangNext = undefined;
   unlisted = new Set();
   failLookup = new Set();
+  forbidden = new Set();
+  tokenEnded = false;
   let made = 0;
   const madeByKey = new Map<string, string>();
   // A day behind the scripted server's clock, so a change in Marfa is later
@@ -75,8 +79,13 @@ beforeEach(async () => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
-      if (req.headers.authorization !== `Bearer ${token}`) {
+      if (tokenEnded || req.headers.authorization !== `Bearer ${token}`) {
         res.writeHead(401).end();
+        return;
+      }
+      const named = /^\/items\/(.+)$/.exec(req.url ?? "/")?.[1];
+      if (named !== undefined && forbidden.has(decodeURIComponent(named))) {
+        res.writeHead(403).end();
         return;
       }
       if (hangNext === req.method) {
@@ -208,6 +217,28 @@ async function once(
   }
 }
 
+function listOf(count: number): VendorItem[] {
+  return Array.from({ length: count }, (_, at) => ({
+    id: String(at),
+    title: `Item ${String(at)}`,
+    created: "2026-09-01T10:00:00.000Z",
+  }));
+}
+
+const deleted = (): number =>
+  items.filter((item) => item.deleted === true).length;
+
+const conditions = (): Record<string, string> =>
+  marfa.problems.get("example") ?? {};
+
+/** The value a held batch asks for, from the condition that holds it. */
+function confirmation(condition: string, setting: string): string {
+  const held = conditions()[condition] ?? "";
+  const value = new RegExp(`${setting}=(\\S+) for one run`).exec(held)?.[1];
+  if (value === undefined) throw new Error(`nothing is held: ${held}`);
+  return value;
+}
+
 describe("the template, run as a process", () => {
   it("writes its rows to the installed type, and nothing on a second run", async () => {
     items = [
@@ -248,14 +279,12 @@ describe("the template, run as a process", () => {
   });
 
   it("archives an item the vendor deleted, which needs no title to be", async () => {
-    items = [{ id: "1", title: "One", created: "2026-09-01T10:00:00.000Z" }];
+    items = listOf(2);
     expect((await once()).code).toBe(0);
-    items = [{ id: "1", created: "2026-09-01T10:00:00.000Z", deleted: true }];
+    items[1] = { id: "1", created: "2026-09-01T10:00:00.000Z", deleted: true };
     expect((await once()).code).toBe(0);
     expect(marfa.row("acct:1").state).toBe("archived");
-    expect(marfa.runs.at(-1)?.summary).toBe(
-      "created 0, updated 0, archived 1, unchanged 0, skipped 0, pushed 0, its own writes 1, conflicts 0",
-    );
+    expect(marfa.runs.at(-1)?.summary).toMatch(/archived 1, /);
   });
 
   it("carries a row a person made to the vendor and links it, and a change and a trash back", async () => {
@@ -271,7 +300,7 @@ describe("the template, run as a process", () => {
       {
         method: "POST",
         path: "/items",
-        body: { title: "Theirs", url: null, note: "made in Marfa" },
+        body: { title: "Theirs", note: "made in Marfa" },
         idempotencyKey: theirs.id,
       },
     ]);
@@ -287,7 +316,7 @@ describe("the template, run as a process", () => {
       {
         method: "PUT",
         path: "/items/1",
-        body: { title: "One, edited in Marfa", url: null, note: null },
+        body: { title: "One, edited in Marfa" },
         idempotencyKey: undefined,
       },
       {
@@ -319,12 +348,7 @@ describe("the template, run as a process", () => {
     expect(writes.map((write) => [write.method, write.path])).toEqual([
       ["PUT", "/items/1"],
     ]);
-    expect(writes[0]?.body).toEqual({
-      title: "One",
-      url: null,
-      note: null,
-      deleted: false,
-    });
+    expect(writes[0]?.body).toEqual({ deleted: false });
     expect(items[0]?.deleted).toBe(false);
     expect(marfa.row("acct:1").state).toBe("active");
     expect(marfa.runs.at(-1)?.summary).toMatch(/archived 0, .*pushed 1/);
@@ -526,12 +550,12 @@ describe("the template, run as a process", () => {
     expect(marfa.row("acct:1").properties["example_id"]).toBe("made-1");
   });
 
-  it("fails the run when the vendor refuses the token, and never prints it", async () => {
+  it("exits 4 when the vendor refuses the token, naming the setting and never its value", async () => {
     const { code, output } = await once({ example_token: "wrong-token-value" });
-    expect(code).toBe(1);
+    expect(code).toBe(4);
     expect(marfa.runs.at(-1)?.outcome).toBe("failed");
-    expect(marfa.runs.at(-1)?.error).toContain("401");
-    expect(output).toContain("refused the token: 401");
+    expect(marfa.runs.at(-1)?.error).toContain("example_token");
+    expect(output).toContain("example_token");
     expect(output).not.toContain("wrong-token-value");
   });
 
@@ -564,7 +588,7 @@ describe("the template, run as a process", () => {
     marfa.rewrite("acct:1", { example_id: "1", title: "One" });
     writes.length = 0;
     expect((await once()).code).toBe(0);
-    expect(writes[0]?.body).toEqual({ title: "One", url: null, note: null });
+    expect(writes[0]?.body).toEqual({ note: null });
     expect(items[0]).not.toHaveProperty("note");
     expect((await once()).code).toBe(0);
     expect(marfa.byId(mine.id).properties).toEqual({
@@ -572,6 +596,35 @@ describe("the template, run as a process", () => {
       title: "One",
     });
     expect(marfa.runs.at(-1)?.summary).toMatch(/^created 0, updated 0, /);
+  });
+
+  it("never clears at the vendor a field the owner's mapping leaves out", async () => {
+    items = listOf(1);
+    Object.assign(items[0] ?? {}, { note: "Kept at the vendor" });
+    marfa.mapping = {
+      version: 1,
+      kinds: {
+        item: {
+          enabled: true,
+          target_type: "example.item",
+          tier: "feed",
+          fields: { title: { from: "title" }, url: { from: "url" } },
+        },
+      },
+      rewrites: [],
+    };
+    marfa.saveMapping();
+    expect((await once()).code).toBe(0);
+    const { id } = marfa.row("acct:0");
+    marfa.edit(id, { title: "Edited" });
+    expect((await once()).code).toBe(0);
+    marfa.trash(id);
+    expect((await once()).code).toBe(0);
+    marfa.restore(id);
+    expect((await once()).code).toBe(0);
+    expect(items).toMatchObject([
+      { title: "Edited", note: "Kept at the vendor", deleted: false },
+    ]);
   });
 
   it("counts a plain edit as no conflict when the vendor lists the item unchanged", async () => {
@@ -661,16 +714,97 @@ describe("the template, run as a process", () => {
     );
   });
 
-  it("fails the run on a refused token during a push, and offers the change again", async () => {
-    items = [{ id: "1", title: "One", created: "2026-09-01T10:00:00.000Z" }];
+  it("exits 4 on a refused token during a push, and offers the change again", async () => {
+    items = listOf(1);
     expect((await once()).code).toBe(0);
-    marfa.edit(marfa.row("acct:1").id, { title: "One, edited" });
-    refuseNextWrite = 403;
-    expect((await once()).code).toBe(1);
+    marfa.edit(marfa.row("acct:0").id, { title: "Edited" });
+    refuseNextWrite = 401;
+    expect((await once()).code).toBe(4);
     expect(marfa.runs.at(-1)?.outcome).toBe("failed");
-    expect(items[0]?.title).toBe("One");
+    expect(items[0]?.title).toBe("Item 0");
     expect((await once()).code).toBe(0);
-    expect(items[0]?.title).toBe("One, edited");
+    expect(items[0]?.title).toBe("Edited");
+  });
+
+  it("goes on past an item this account may not change, and says which row waits", async () => {
+    items = listOf(2);
+    expect((await once()).code).toBe(0);
+    const [barred, open] = [marfa.row("acct:0"), marfa.row("acct:1")];
+    marfa.edit(barred.id, { title: "Barred, edited" });
+    marfa.edit(open.id, { title: "Open, edited" });
+    forbidden.add("0");
+    expect((await once()).code).toBe(0);
+    expect(items.map((item) => item.title)).toEqual(["Item 0", "Open, edited"]);
+    expect(Object.values(conditions()).join()).toContain(barred.id);
+    expect(marfa.byId(barred.id).properties["title"]).toBe("Barred, edited");
+  });
+
+  it("goes on past an unlisted item this account may not read, keeping its row, and sends no edit over it", async () => {
+    items = listOf(2);
+    expect((await once()).code).toBe(0);
+    const row = marfa.row("acct:0");
+    unlisted.add("0");
+    forbidden.add("0");
+    items[0] = { ...items[0], id: "0", note: "Newer", created: "2026-09-01" };
+    marfa.edit(row.id, { title: "Edited" });
+    expect((await once()).code).toBe(0);
+    expect(marfa.byId(row.id).state).toBe("active");
+    expect(conditions()["unreadable"]).toContain("1 item");
+    expect(writes).toEqual([]);
+    forbidden.clear();
+    expect((await once()).code).toBe(0);
+    expect(items[0]).toMatchObject({ title: "Edited", note: "Newer" });
+    expect(conditions()).toEqual({});
+  });
+
+  it("holds a large batch of deletes until the owner confirms it", async () => {
+    items = listOf(30);
+    expect((await once()).code).toBe(0);
+    for (const row of marfa.rows.slice(0, 25)) marfa.trash(row.id);
+    expect((await once()).code).toBe(1);
+    expect(deleted()).toBe(0);
+    expect(conditions()["deletes-held"]).toContain(
+      "25 of the 30 items in the account",
+    );
+    const value = confirmation("deletes-held", "example_confirm_deletes");
+    expect((await once({ example_confirm_deletes: value })).code).toBe(0);
+    expect(deleted()).toBe(25);
+    expect(conditions()).toEqual({});
+  });
+
+  it("holds a large batch of deletes of items the listing leaves out", async () => {
+    items = listOf(30);
+    expect((await once()).code).toBe(0);
+    for (const row of marfa.rows.slice(0, 25)) marfa.trash(row.id);
+    for (const { id } of items.slice(0, 25)) unlisted.add(id);
+    expect((await once()).code).toBe(1);
+    expect(deleted()).toBe(0);
+  });
+
+  it("asks nothing about purges of what the vendor no longer has, listed or not", async () => {
+    items = listOf(60);
+    expect((await once()).code).toBe(0);
+    const binned = marfa.rows.slice(0, 50);
+    for (const row of binned) marfa.trash(row.id);
+    for (const item of items.slice(0, 25)) item.deleted = true;
+    items.splice(25, 25);
+    for (const row of binned) marfa.purge(String(row.source_id));
+    expect((await once()).code).toBe(0);
+    expect(conditions()).toEqual({});
+  });
+
+  it("holds a large batch of archives until the owner confirms it", async () => {
+    items = listOf(30);
+    expect((await once()).code).toBe(0);
+    const archived = (): number =>
+      marfa.rows.filter((row) => row.state === "archived").length;
+    items = items.slice(25);
+    expect((await once()).code).toBe(0);
+    expect(archived()).toBe(0);
+    const value = confirmation("archives-held", "example_confirm_archives");
+    expect((await once({ example_confirm_archives: value })).code).toBe(0);
+    expect(archived()).toBe(25);
+    expect(conditions()).toEqual({});
   });
 
   it("carries nothing for a row a person archived", async () => {
@@ -694,9 +828,9 @@ describe("the template, run as a process", () => {
   });
 
   it("archives an item the vendor no longer lists and no longer has", async () => {
-    items = [{ id: "1", title: "One", created: "2026-09-01T10:00:00.000Z" }];
+    items = listOf(2);
     expect((await once()).code).toBe(0);
-    items = [];
+    items = items.slice(0, 1);
     expect((await once()).code).toBe(0);
     expect(marfa.row("acct:1").state).toBe("archived");
     expect(marfa.runs.at(-1)?.summary).toMatch(/archived 1, /);
@@ -714,21 +848,36 @@ describe("the template, run as a process", () => {
     expect(marfa.runs.at(-1)?.summary).toMatch(/archived 0, /);
   });
 
-  it("archives what it is sure of before a failed lookup fails the run", async () => {
-    items = [
-      { id: "1", title: "One", created: "2026-09-01T10:00:00.000Z" },
-      { id: "2", title: "Two", created: "2026-09-02T10:00:00.000Z" },
-      { id: "3", title: "Three", created: "2026-09-03T10:00:00.000Z" },
-    ];
+  it("reads an item the listing left out before it sends an edit of it", async () => {
+    items = listOf(2);
     expect((await once()).code).toBe(0);
-    items = items.slice(0, 1);
+    const row = marfa.row("acct:0");
+    unlisted.add("0");
+    items[0] = { ...items[0], id: "0", note: "Newer", created: "2026-09-01" };
+    marfa.edit(row.id, { title: "Edited" });
+    expect((await once()).code).toBe(0);
+    expect(items[0]).toMatchObject({ title: "Edited", note: "Newer" });
+    expect(marfa.byId(row.id).properties).toMatchObject({
+      title: "Edited",
+      note: "Newer",
+    });
+  });
+
+  it("archives nothing on a run that a failed lookup ends, and what is gone on the next", async () => {
+    items = listOf(4);
+    expect((await once()).code).toBe(0);
+    items = items.slice(0, 2);
     failLookup.add("3");
     expect((await once()).code).toBe(1);
-    expect(marfa.row("acct:2").state).toBe("archived");
-    expect(marfa.row("acct:3").state).toBe("active");
+    expect(marfa.rows.every((row) => row.state === "active")).toBe(true);
     failLookup.clear();
     expect((await once()).code).toBe(0);
-    expect(marfa.row("acct:3").state).toBe("archived");
+    expect(marfa.rows.map((row) => row.state)).toEqual([
+      "active",
+      "active",
+      "archived",
+      "archived",
+    ]);
   });
 
   it("fails the run, to be tried again, when the vendor does not answer a read in time", async () => {
