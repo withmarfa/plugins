@@ -1,5 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
-import { at, held, stateKey, type Agreement } from "./agreement.js";
+import {
+  agreementIn,
+  at,
+  held,
+  stateKey,
+  type Agreement,
+  type StoredAgreement,
+} from "./agreement.js";
 import { readStatusReturn, type StatusReturn } from "./status-return.js";
 import { readHolds, unpacked, type KeptHolds } from "./holds.js";
 import { readJournal, type WaitingRow } from "./inbound-retry.js";
@@ -557,11 +564,7 @@ function agreementOf(value: unknown): Agreement | undefined {
   if (state !== "active" && state !== "archived" && state !== "trashed") {
     return undefined;
   }
-  const agreement = { ...value } as unknown as Agreement;
-  // One that holds nothing of the vendor's names no link the vendor agreed.
-  if (Object.keys(vendor).length === 0)
-    Reflect.deleteProperty(agreement, "link");
-  return agreement;
+  return agreementIn(value as unknown as StoredAgreement);
 }
 
 export const reasonBytes = 200;

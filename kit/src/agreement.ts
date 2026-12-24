@@ -152,6 +152,18 @@ export interface Agreement {
   beside?: Record<string, JsonValue>;
 }
 
+export type StoredAgreement = Omit<Agreement, "link"> & {
+  readonly link?: string;
+};
+
+// One that holds nothing of the vendor's names no link the vendor agreed.
+export function agreementIn(stored: StoredAgreement): Agreement {
+  const agreement = { ...stored } as Agreement;
+  if (Object.keys(agreement.vendor).length === 0)
+    Reflect.deleteProperty(agreement, "link");
+  return agreement;
+}
+
 export interface Refusals {
   targets: string[];
   why: string;

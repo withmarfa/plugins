@@ -9,7 +9,7 @@ import {
   type Agreement,
 } from "./agreement.js";
 import type { Item } from "./define.js";
-import type { OutboundRecord } from "./outbound.js";
+import { agreedIn, type OutboundRecord } from "./outbound.js";
 import type { PurgeProof } from "./purge-proof.js";
 import { changing, deleting, making, settles } from "./replay.js";
 import {
@@ -137,7 +137,7 @@ export function readPurge(
     relinked !== undefined
       ? relinked.link
       : (provenLink(kind, seen, last, proof, known.overflowed) ??
-        (changing(pending) ? pending?.agreement?.link : undefined));
+        (changing(pending) ? agreedIn(pending)?.link : undefined));
   const rest: PurgeRead = {
     ...read,
     ...((changing(pending) ||

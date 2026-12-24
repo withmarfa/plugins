@@ -3,6 +3,7 @@ import {
   agreedLink,
   agreedPosition,
   agreedState,
+  agreementIn,
   at,
   carried,
   changedInMarfa,
@@ -239,6 +240,7 @@ import {
   type ReplayOutcome,
 } from "./replay.js";
 import {
+  agreedIn,
   captureChange,
   withoutKept,
   restoreChange,
@@ -4742,10 +4744,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     );
   const keepsProperties = (kind: Spec): boolean =>
     kind.policy !== undefined || connector.preflight !== undefined;
-  const linkOn = ({ change, agreement }: OutboundRecord): string | undefined =>
-    change.kind === "purged"
-      ? lane(change.item.type).rows.linkOf(change.item.properties)
-      : agreement?.link;
+  const linkOn = (record: OutboundRecord): string | undefined => {
+    const { kind, item } = record.change;
+    return kind === "purged"
+      ? lane(item.type).rows.linkOf(item.properties)
+      : agreedIn(record)?.link;
+  };
   const purgeOn = (record: OutboundRecord): Purge => {
     const { change, purged: { link, refused, checked } = {} } = record;
     const item: Item = { ...change.item, state: "trashed" };
@@ -5108,7 +5112,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       kind === "purged" ||
       link === undefined ||
       link === store.get(item.id)?.link ||
-      link === outbound.get(item.id)?.agreement?.link
+      link === agreedIn(outbound.get(item.id))?.link
     );
   };
   // Whether this run sent a delete the vendor took, or may have taken.
@@ -7051,17 +7055,18 @@ export async function runOnce<E extends SettingsDeclaration>(
     live: Item,
   ): Promise<Change> => {
     const kind = forRow(lane(live.type).spec, live);
+    const sentWith = agreedIn(record);
     const agreement = store.get(live.id) ??
-      record.agreement ?? { vendor: {}, marfa: {}, state: "active" };
+      sentWith ?? { vendor: {}, marfa: {}, state: "active" };
     // A remake's first try is dropped from the agreement once its row
     // leaves active, so the journal's copy names it.
-    const attempted = agreement.attempted ?? record.agreement?.attempted;
+    const attempted = agreement.attempted ?? sentWith?.attempted;
     return changeOf(
       {
         kind,
         // By the link its journal agreed: the row's own may be one a person
         // typed.
-        current: linkedAs(kind, live, record.agreement?.link),
+        current: linkedAs(kind, live, sentWith?.link),
         changeKind: "trashed",
         unlinked: true,
       },
@@ -8147,12 +8152,14 @@ export async function runOnce<E extends SettingsDeclaration>(
         rows.adopt(live);
         // The create's link is confirmed separately from the captured values.
         const linked =
-          record.confirmationAgreement?.link ?? store.get(id)?.link;
+          (record.confirmationAgreement &&
+            agreementIn(record.confirmationAgreement).link) ??
+          store.get(id)?.link;
         const base: Agreement = {
           vendor: {},
           marfa: {},
           state: "active",
-          ...record.agreement,
+          ...agreedIn(record),
           ...(linked !== undefined && { link: linked }),
         };
         if (kind.link !== undefined && linked !== undefined) {
@@ -8532,13 +8539,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     for (const record of outbound.values()) {
       const change = journaled(record);
+      const agreement = agreedIn(record);
       if (record.rejected !== undefined)
         refusedOutbound.set(change.item.id, {
           change,
           reason: record.rejected,
-          ...(record.agreement !== undefined && {
-            agreement: record.agreement,
-          }),
+          ...(agreement !== undefined && { agreement }),
         });
     }
     await fetchRows([
@@ -9031,7 +9037,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (!record.acknowledged) {
           if (outcome.does === "restored") {
             const { row } = outcome;
-            const held = agreement ?? record.agreement;
+            const held = agreement ?? agreedIn(record);
             if (held !== undefined)
               store.set(
                 id,
@@ -9084,7 +9090,7 @@ export async function runOnce<E extends SettingsDeclaration>(
               const { type } = change.item;
               const { spec } = lane(type);
               const base = store.get(id) ??
-                record.agreement ?? { vendor: {}, marfa: {}, state: "active" };
+                agreedIn(record) ?? { vendor: {}, marfa: {}, state: "active" };
               let current = live;
               for (let attempt = 0; ; attempt += 1) {
                 const reason = whyUnproven(change, current, specs.get(type));
