@@ -12,6 +12,7 @@ import {
 } from "./check.js";
 import { witnessTypeAnswers } from "./connector.js";
 import { proveAdoption } from "./adoption.js";
+import { proveAppleMusic } from "./apple-music.js";
 import { proveAppleNotes } from "./apple-notes.js";
 import { proveAppleReminders } from "./apple-reminders.js";
 import { proveHolds } from "./holds.js";
@@ -121,6 +122,7 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   "readwise-part-read": (c) => proveReadwisePartRead(c.marfa, c.url),
   sandbox: (c) => proveSandbox(c.url, c.manager),
   raindrop: (c) => proveRaindrop(c.marfa, c.url),
+  "apple-music": (c) => proveAppleMusic(c.marfa, c.url),
   "apple-notes": (c) => proveAppleNotes(c.marfa, c.url),
   "apple-reminders": (c) => proveAppleReminders(c.marfa, c.url),
   tags: (c) => proveTags(c.url, c.marfa),

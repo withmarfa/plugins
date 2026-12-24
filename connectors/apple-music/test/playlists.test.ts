@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Row } from "../../../kit/test/scripted-server.js";
-import type { StubSong } from "./bridge.js";
+import type { StubSong } from "../../../scripts/proof/apple-music-stub.js";
 import {
   albumRow,
   edgeBetween,
@@ -25,6 +25,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await w.close();
 });
 
@@ -442,6 +443,60 @@ describe("a playlist made or changed in Marfa", () => {
   });
 });
 
+describe("a playlist made in Marfa that Music's library doesn't list yet", () => {
+  async function unlisted(): Promise<{ row: Row; link: string }> {
+    const [a, b] = songs("A", "B");
+    if (!a || !b) throw new Error("no songs");
+    await ok(w);
+    const row = made("New");
+    join(b, row, 1);
+    join(a, row, 2);
+    w.bridge.listsNew = false;
+    await ok(w);
+    return {
+      row,
+      link: String(w.marfa.byId(row.id).properties["playlist_id"]),
+    };
+  }
+
+  it("keeps the row and its songs, and sends them with an edit once it's listed", async () => {
+    const { row, link } = await unlisted();
+    w.marfa.edit(row.id, { title: "Renamed" });
+    await ok(w);
+    expect(members(w, row)).toHaveLength(2);
+    expect(problems(w)["archives-held"]).toBeUndefined();
+    expect(problem(w, "unreachable-in:")).toContain("doesn't list");
+    w.bridge.unlisted.clear();
+    await ok(w);
+    expect(w.bridge.playlists.get(link)?.name).toBe("Renamed");
+    expect(w.bridge.titles(link)).toEqual(["B", "A"]);
+    expect(w.bridge.playlists.size).toBe(1);
+    expect(problems(w)).toEqual({});
+  });
+
+  it("deletes it once it's listed where its row went to the bin, and makes no other when the row comes back first", async () => {
+    const { row, link } = await unlisted();
+    w.marfa.trash(row.id);
+    await ok(w);
+    w.marfa.restore(row.id);
+    await ok(w);
+    expect(w.bridge.playlists.size).toBe(1);
+    w.marfa.trash(row.id);
+    await ok(w);
+    w.bridge.unlisted.clear();
+    await ok(w);
+    expect(w.bridge.playlists.has(link)).toBe(false);
+  });
+
+  it("archives the row where the library never lists it, as one deleted at once", async () => {
+    w.bridge.playlist("Other", []);
+    const { row } = await unlisted();
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 61 * 60_000 });
+    await ok(w);
+    expect(w.marfa.byId(row.id).state).toBe("archived");
+  });
+});
+
 describe("a write whose answer is lost", () => {
   it("asks again with the same request, and links what the first one made", async () => {
     await ok(w);
@@ -517,7 +572,6 @@ describe("read-only playlists", () => {
   it("declines a rename of a Smart Playlist and puts it back", async () => {
     const smart = w.bridge.playlist("Recently Played", [], {
       kind: "smart",
-      readOnly: "smart",
     });
     await ok(w);
     const row = playlistRow(w, smart.id);
@@ -533,7 +587,6 @@ describe("read-only playlists", () => {
     if (!a || !b) throw new Error("no songs");
     const shared = w.bridge.playlist("Shared", [a], {
       published: true,
-      readOnly: "published",
     });
     await ok(w);
     const row = playlistRow(w, shared.id);
@@ -579,6 +632,11 @@ describe("deleting and restoring a playlist", () => {
     expect(link).not.toBe(list.id);
     expect(w.bridge.titles(link)).toEqual(["B", "A"]);
     expect(writes(w, /\/restore$/)).toHaveLength(1);
+    expect(problem(w, "apple-music-not-added:")).toContain(
+      "without 1 of its songs, which isn't in your library or which Music didn't add",
+    );
+    // Music holds a song outside the library only while a playlist does.
+    expect(songRow(w, borrowed.id).state).toBe("archived");
     await ok(w);
     expect(members(w, w.marfa.byId(row.id)).map((one) => one.song)).toEqual([
       b.id,
@@ -619,7 +677,6 @@ describe("deleting and restoring a playlist", () => {
   it("declines deleting a Smart Playlist", async () => {
     const smart = w.bridge.playlist("Top 25", [], {
       kind: "smart",
-      readOnly: "smart",
     });
     w.bridge.playlist("Mine", []);
     await ok(w);

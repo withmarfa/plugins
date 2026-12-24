@@ -60,7 +60,6 @@ describe("reading the library", () => {
     });
     const smart = w.bridge.playlist("Recently Added", [elsewhere], {
       kind: "smart",
-      readOnly: "smart",
       published: null,
     });
     await ok(w);
