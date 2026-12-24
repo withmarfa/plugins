@@ -50,6 +50,48 @@ export function confirmationOf(
   return `${String(count)}:${hash}`;
 }
 
+/** What a hold keeps of a batch for the next run. */
+export interface KeptBatch {
+  readonly held?: true;
+  readonly spent?: string;
+}
+
+export interface JudgedBatch {
+  /** Whether the batch is large enough to hold, as `overHold` says. */
+  readonly over: boolean;
+  readonly count: number;
+  readonly members: readonly string[];
+  /** The owner's setting that confirms the batch. */
+  readonly given: unknown;
+  readonly kept?: KeptBatch | undefined;
+}
+
+/**
+ * Whether a batch may go: held where `ask` gives the value to confirm it. What
+ * is left of a held batch stays held, however few.
+ *
+ * Give it back the `kept` it answered, on every run until a `count` of 0 ends
+ * the hold. Where the value let the batch go, keep the new `kept` only once
+ * some of the batch has gone, so a run that sends none spends no value.
+ */
+export function judgeBatch({
+  over,
+  count,
+  members,
+  given,
+  kept = {},
+}: JudgedBatch): { readonly ask?: string; readonly kept: KeptBatch } {
+  if (count === 0 || (!over && kept.held !== true)) {
+    const spent =
+      typeof given === "string" && given !== "" ? given : kept.spent;
+    return { kept: spent === undefined ? {} : { spent } };
+  }
+  const value = confirmationOf(count, members, kept.spent);
+  return given === value
+    ? { kept: { spent: value } }
+    : { ask: value, kept: { ...kept, held: true } };
+}
+
 export function confirmSetting(
   connector: string,
   what: "deletes" | "archives",
@@ -156,8 +198,8 @@ export interface KeptHolds {
   // deletion the vendor reports once is not lost.
   gathered?: Record<string, string>;
   // Archives a run released and has not yet all written, which the next run
-  // finishes first: the value that confirmed them, if one did, and the keys.
-  releasing?: { value?: string; hashes: Record<string, string> };
+  // finishes first.
+  releasing?: { hashes: Record<string, string> };
   // A spent value confirms nothing again, so the owner may leave it set or
   // clear it.
   confirmed?: { deletes?: string; archives?: string };
@@ -214,13 +256,9 @@ export function readHolds(kept: Record<string, unknown>): KeptHolds {
   let releasing: KeptHolds["releasing"];
   const release = kept["releasing"];
   if (typeof release === "object" && release !== null) {
-    const { value, hashes } = release as Record<string, unknown>;
+    const { hashes } = release as Record<string, unknown>;
     const byType = packedByType(hashes);
-    if (byType !== undefined)
-      releasing = {
-        ...(typeof value === "string" && { value }),
-        hashes: byType,
-      };
+    if (byType !== undefined) releasing = { hashes: byType };
   }
   const unconfirmed: { deletes?: true; archives?: string[] } = {};
   const waits = kept["unconfirmed"];
@@ -312,14 +350,14 @@ export class Holds {
   private readonly pending = new Map<string, Map<string, string | undefined>>();
   // Never kept: the connector names what the vendor withdrew on every run.
   private readonly purging = new Map<string, Set<string>>();
-  private releasing:
-    { value?: string; hashes: Map<string, Set<string>> } | undefined;
-  private readonly confirmed: { deletes?: string; archives?: string };
-  private deletesUnconfirmed: boolean;
+  private releasing: { hashes: Map<string, Set<string>> } | undefined;
+  private archivesSpent: string | undefined;
+  private deletes: KeptBatch;
+  // As they are once the vendor takes a delete of the batch a value released.
+  private deletesReleased: KeptBatch | undefined;
   private archivesUnconfirmed: ReadonlySet<string>;
   // By type, the hashes of a batch an earlier run held, as this run began.
   private readonly heldBefore: ReadonlyMap<string, ReadonlySet<string>>;
-  private deletesMatched = false;
   private asking = "";
   private readonly asked = new Map<string, AskedDelete>();
 
@@ -332,11 +370,7 @@ export class Holds {
         if (one !== undefined && options.archiving.has(type))
           hashes.set(type, one);
       }
-      if (hashes.size > 0)
-        this.releasing = {
-          ...(kept.value !== undefined && { value: kept.value }),
-          hashes,
-        };
+      if (hashes.size > 0) this.releasing = { hashes };
     }
     for (const [type, list] of Object.entries(options.stored.gathered ?? {})) {
       const one = unpacked(list);
@@ -346,9 +380,13 @@ export class Holds {
           new Map([...one].map((hash) => [hash, undefined])),
         );
     }
-    this.confirmed = { ...options.stored.confirmed };
-    const { deletes, archives = [] } = options.stored.unconfirmed ?? {};
-    this.deletesUnconfirmed = deletes === true;
+    const { confirmed, unconfirmed } = options.stored;
+    this.archivesSpent = confirmed?.archives;
+    this.deletes = {
+      ...(confirmed?.deletes !== undefined && { spent: confirmed.deletes }),
+      ...(unconfirmed?.deletes === true && { held: true }),
+    };
+    const { archives = [] } = unconfirmed ?? {};
     this.archivesUnconfirmed = new Set(
       archives.filter((type) => options.archiving.has(type)),
     );
@@ -397,7 +435,8 @@ export class Holds {
     if (held.size === 0) this.pending.delete(type);
   }
 
-  kept(): KeptHolds {
+  // `deleted` says whether the vendor took a delete this run.
+  kept(deleted = false): KeptHolds {
     const releasing = this.releasing;
     let room = releaseLimit;
     for (const hashes of releasing?.hashes.values() ?? []) room -= hashes.size;
@@ -408,11 +447,16 @@ export class Holds {
       room -= hashes.length;
       gathered[type] = packed(hashes);
     }
+    const { spent, held } =
+      (deleted ? this.deletesReleased : undefined) ?? this.deletes;
+    const confirmed = {
+      ...(spent !== undefined && { deletes: spent }),
+      ...(this.archivesSpent !== undefined && { archives: this.archivesSpent }),
+    };
     return {
       ...(Object.keys(gathered).length > 0 && { gathered }),
       ...(releasing !== undefined && {
         releasing: {
-          ...(releasing.value !== undefined && { value: releasing.value }),
           hashes: Object.fromEntries(
             [...releasing.hashes].map(([type, hashes]) => [
               type,
@@ -421,12 +465,10 @@ export class Holds {
           ),
         },
       }),
-      ...(Object.keys(this.confirmed).length > 0 && {
-        confirmed: { ...this.confirmed },
-      }),
-      ...((this.deletesUnconfirmed || this.archivesUnconfirmed.size > 0) && {
+      ...(Object.keys(confirmed).length > 0 && { confirmed }),
+      ...((held === true || this.archivesUnconfirmed.size > 0) && {
         unconfirmed: {
-          ...(this.deletesUnconfirmed && { deletes: true }),
+          ...(held === true && { deletes: true }),
           ...(this.archivesUnconfirmed.size > 0 && {
             archives: [...this.archivesUnconfirmed],
           }),
@@ -483,7 +525,7 @@ export class Holds {
       overHold(count, whole.size, limit),
     );
     const count = wholes.reduce((sum, one) => sum + one.count, 0);
-    if (held.length === 0 && !(this.deletesUnconfirmed && count > 0)) return;
+    if (count === 0) return;
     const members = wholes.flatMap(({ whole, byId }) =>
       [...byId].map(([id, one]) =>
         JSON.stringify([
@@ -496,17 +538,24 @@ export class Holds {
         ]),
       ),
     );
-    const value = confirmationOf(count, members, this.confirmed.deletes);
     const given = this.options.env[setting];
-    if (given === value) {
-      this.deletesMatched = true;
-      this.deletesUnconfirmed = false;
-      this.confirmed.deletes = value;
+    const { ask: value, kept } = judgeBatch({
+      over: held.length > 0,
+      count,
+      members,
+      given,
+      kept: this.deletes,
+    });
+    if (value === undefined) {
+      if (held.length === 0 && this.deletes.held !== true) return;
+      this.deletes = { ...this.deletes, held: true };
+      this.deletesReleased = kept;
       this.options.info(
         `${setting} confirms deleting ${String(count)} ${batch.things} from ${batch.vendor}`,
       );
       return;
     }
+    this.deletes = kept;
     const listed = held.map(
       ({ whole, count: one }) =>
         `${String(one)} of the ${String(whole.size)} ${batch.things} ${whole.where}`,
@@ -538,7 +587,6 @@ export class Holds {
       held.length > 0
         ? `${listed.join(" and ")} in ${batch.vendor}, more than ${String(limit)} ${batch.things} and a quarter of what holds them, or more than ${String(holdCeiling)} ${batch.things}`
         : `up to ${String(count)} of the ${batch.things} in ${batch.vendor}, left of a batch held earlier`;
-    this.deletesUnconfirmed = true;
     const message = `Set ${setting}=${value} for one run to delete ${count === 1 ? "it" : "them"}. Rows trashed or purged in Marfa would delete ${why}, so nothing is carried and the connector stops.${operations}${stale(setting, given, undefined)}${undo}`;
     this.options.condition("deletes-held", message);
     throw new Error(message);
@@ -660,18 +708,21 @@ export class Holds {
   }
 
   // Called once preflight returns, when every holdDeletes of the run has been
-  // made: a value none of them used was set for a batch that has gone, and is
-  // spent, so it cannot release the same rows if they are trashed again. A held
-  // batch ends only once no trash or purge is `left` that confirmDeletes does
-  // not name, since a connector that could not ask the vendor leaves its deletes
-  // out of holdDeletes.
+  // made. A held batch ends only once no trash or purge is `left` that
+  // confirmDeletes does not name, since a connector that could not ask the
+  // vendor leaves its deletes out of holdDeletes. A value given while none is
+  // held was set for a batch that has gone, and is spent, so it cannot release
+  // the same rows if they are trashed again.
   preflighted(left: boolean): void {
-    if (!left) this.deletesUnconfirmed = false;
-    if (this.deletesMatched) return;
-    const given =
-      this.options.env[confirmSetting(this.options.connector, "deletes")];
-    if (typeof given === "string" && given !== "")
-      this.confirmed.deletes = given;
+    if (this.deletes.held === true && left) return;
+    this.deletes = judgeBatch({
+      over: false,
+      count: 0,
+      members: [],
+      given:
+        this.options.env[confirmSetting(this.options.connector, "deletes")],
+      kept: this.deletes,
+    }).kept;
   }
 
   // Writes what an earlier run released and did not finish, before the run
@@ -718,6 +769,20 @@ export class Holds {
       const earlier = this.heldBefore.get(type);
       const held =
         this.pending.get(type) ?? new Map<string, string | undefined>();
+      const wait = (isHeld: boolean) => {
+        if (held.size > 0) uncounted.set(type, held);
+        if (isHeld) unconfirmed.add(type);
+      };
+      // Only a scheduled run asks for a value or releases a batch: another may
+      // name only part of what is gone, and archives nothing it did not name.
+      if (
+        !settling.whole &&
+        (earlier !== undefined ||
+          [...held.values()].some((key) => key === undefined))
+      ) {
+        wait(earlier !== undefined);
+        continue;
+      }
       const withdrawn = [...(purging.get(type) ?? [])].sort();
       const purged = new Set(withdrawn);
       // A batch takes every active row only when the kind holds no more rows
@@ -737,8 +802,7 @@ export class Holds {
         small ? named : undefined,
       );
       if (active === undefined) {
-        if (held.size > 0) uncounted.set(type, held);
-        if (earlier !== undefined) unconfirmed.add(type);
+        wait(earlier !== undefined);
         continue;
       }
       const doomed = matching(type, held, active.keys).filter(
@@ -751,14 +815,17 @@ export class Holds {
       const waits =
         earlier !== undefined &&
         (taken > 0 || doomed.some((key) => earlier.has(keyHash(type, key))));
-      if (earlier !== undefined && !waits && !settling.whole)
-        unconfirmed.add(type);
       // Where the listing stopped first there are more counted rows than this
       // batch, so it is not a hold. A key the connector holds is written, even
       // when the short listing never reached it. A key the count leaves out is
       // not.
       const left = !active.complete || !archivesOverHold(going, active.total);
-      if (!left || waits)
+      if (!left && !settling.whole) {
+        wait(true);
+        this.options.info(
+          `${String(going)} rows of ${type} that ${this.options.vendor} no longer holds wait for the next scheduled run, which asks before it archives so many`,
+        );
+      } else if (!left || waits)
         over.push({
           type,
           doomed,
@@ -779,14 +846,12 @@ export class Holds {
       for (const key of keys) held.set(keyHash(type, key), key);
       this.pending.set(type, held);
     };
-    let value: string | undefined;
     // A value set while nothing is held was set for a batch that has gone, and
     // is spent, so it cannot confirm the same rows going again later.
     if (over.length === 0 && uncounted.size === 0 && unconfirmed.size === 0) {
       const given =
         this.options.env[confirmSetting(this.options.connector, "archives")];
-      if (typeof given === "string" && given !== "")
-        this.confirmed.archives = given;
+      if (typeof given === "string" && given !== "") this.archivesSpent = given;
     }
     if (over.length > 0) {
       const setting = confirmSetting(this.options.connector, "archives");
@@ -802,7 +867,7 @@ export class Holds {
         part.map(({ type, key, purge }) =>
           purge ? `${type}\npurge\n${key}` : `${type}\n${key}`,
         ),
-        this.confirmed.archives,
+        this.archivesSpent,
       );
       const given = this.options.env[setting];
       // Kept in the order offered, so the state keeps the part the value
@@ -813,8 +878,7 @@ export class Holds {
         if (!purge) keep(type, [key]);
       }
       if (given === offered) {
-        value = offered;
-        this.confirmed.archives = offered;
+        this.archivesSpent = offered;
         this.options.info(
           `${setting} confirms ${withPurges ? "archiving or purging" : "archiving"} ${String(count)} rows ${this.options.vendor} no longer holds`,
         );
@@ -854,7 +918,7 @@ export class Holds {
         ]);
         this.options.condition(
           "archives-held",
-          `Set ${setting}=${offered} for one run to ${withPurges ? "archive or purge" : "archive"} ${which}. ${vendor} reports ${listed.join(" and ")} ${withPurges ? "gone or withdrawn" : "gone"}, which is ${why}, so ${one ? "it is not" : "none is"} archived and the rest of the run is written.${stale(setting, given, this.confirmed.archives)} If ${one ? "it is" : "they are"} not gone, the hold ends once ${vendor} sends ${one ? "it" : "them"} again.`,
+          `Set ${setting}=${offered} for one run to ${withPurges ? "archive or purge" : "archive"} ${which}. ${vendor} reports ${listed.join(" and ")} ${withPurges ? "gone or withdrawn" : "gone"}, which is ${why}, so ${one ? "it is not" : "none is"} archived and the rest of the run is written.${stale(setting, given, this.archivesSpent)} If ${one ? "it is" : "they are"} not gone, the hold ends once ${vendor} sends ${one ? "it" : "them"} again.`,
         );
       }
     }
@@ -878,20 +942,22 @@ export class Holds {
       else for (const [hash, key] of held) kept.set(hash, key);
     }
     if (batch.size > 0) {
+      // An earlier batch of a kind that is off this run.
+      const unfinished = this.releasing;
       // Kept before any is written, with the confirmation it spends, so a
       // stop part way leaves the rest to the start of the next run.
       this.releasing = {
-        ...(value !== undefined && { value }),
-        hashes: new Map(
-          [...batch].map(([type, keys]) => [
+        hashes: new Map([
+          ...(unfinished?.hashes ?? []),
+          ...[...batch].map(([type, keys]): [string, Set<string>] => [
             type,
             new Set(keys.map((key) => keyHash(type, key))),
           ]),
-        ),
+        ]),
       };
       await settling.save();
       for (const [type, keys] of batch) await settling.write(type, keys);
-      this.releasing = undefined;
+      this.releasing = unfinished;
     }
     for (const [type, keys] of purges)
       if (keys.length > 0) await settling.purge(type, keys);

@@ -705,7 +705,8 @@ export interface PreflightContext<
    * cascades counted, unless `<connector>_confirm_deletes` names exactly that
    * batch: every delete of every whole and what each cascade takes.
    *
-   * A confirmation passes one batch; the kit spends it before anything is sent.
+   * A confirmation passes one batch, and is spent once the vendor takes the
+   * first delete of it.
    * What is left of a held batch stays held, however few, so call this on every
    * run with a trash or purge to send. Only from `preflight`.
    */

@@ -4834,7 +4834,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   ): { kept: Kept; linksGivenUp: number } => {
     const rest = withPurges({
       ...statusRecovery,
-      ...holds.kept(),
+      ...holds.kept(deleteTaken),
       ...(ownKeys.length > 0 && { ownKeys }),
       ...keptWithdrawn(),
       ...keptUnanswered(),
@@ -5013,6 +5013,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   // Whether this run sent a delete the vendor took, or may have taken.
   let deleteSent = false;
+  let deleteTaken = false;
   const invoke = async <T>(
     given: Change,
     operation: "change" | "remake",
@@ -5055,7 +5056,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           operation,
           pending?.answer ?? (result as Entry | undefined),
         );
-      if (deletes) deleteSent = true;
+      if (deletes) deleteSent = deleteTaken = true;
       return result;
     } catch (error) {
       if (noRoom !== undefined) throw noRoom;

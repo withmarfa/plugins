@@ -24,7 +24,10 @@ function holds(
       vendor: "Test Vendor",
       settings,
       env,
-      archiving: new Map([["t", "Entry"]]),
+      archiving: new Map([
+        ["t", "Entry"],
+        ["u", "Note"],
+      ]),
       stored,
       info: () => undefined,
       condition: (key, message) => conditions.set(key, message),
@@ -373,6 +376,44 @@ describe("what a hold keeps", () => {
     await next.holds.settle(rows.settling);
     expect(rows.written.sort()).toEqual(keys(0, 3));
     expect(next.holds.kept()).toEqual({});
+  });
+
+  it("keeps what is left of a released batch while its kind is off and another kind archives", async () => {
+    const { gathered } = (() => {
+      const { holds: one } = holds();
+      one.gather("t", keys(0, 3));
+      return one.kept();
+    })();
+    const { holds: run } = holds({}, { releasing: { hashes: gathered ?? {} } });
+    run.gather("u", [key(40)]);
+    const rows = marfa(keys(40, 80));
+    const settling: Settling = {
+      ...rows.settling,
+      active: (type, most) =>
+        type === "t"
+          ? Promise.resolve(undefined)
+          : rows.settling.active(type, most),
+    };
+    await run.finish(settling);
+    await run.settle(settling);
+    expect(rows.written).toEqual([key(40)]);
+    expect(run.kept()).toEqual({ releasing: { hashes: gathered } });
+  });
+
+  it("asks for one value for every kind held, on a scheduled run only", async () => {
+    const first = holds();
+    first.holds.gather("t", keys(0, 30));
+    const rows = marfa(keys(0, 40));
+    await first.holds.settle(rows.settling);
+    const between = holds({}, first.holds.kept());
+    between.holds.gather("u", keys(0, 30));
+    await between.holds.settle({ ...rows.settling, whole: false });
+    expect(between.conditions.size).toBe(0);
+    const next = holds({}, between.holds.kept());
+    await next.holds.settle(rows.settling);
+    const value = valueIn(next.conditions.get("archives-held"), "archives");
+    expect(value).toMatch(/^60:/);
+    expect(rows.written).toEqual([]);
   });
 
   it("drops a kept key once the vendor sends its row again", async () => {

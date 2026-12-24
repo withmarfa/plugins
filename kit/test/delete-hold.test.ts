@@ -69,6 +69,7 @@ function fixture(
   let reads = 0;
   let down = false;
   let uncounted = false;
+  let unread = false;
   const deleted: string[] = [];
   const connector = defineConnector({
     name: "test",
@@ -77,6 +78,7 @@ function fixture(
     types: [{ type: linkedType, fields: ["title", "note", "vendor_id"] }],
     async run(context) {
       reads += 1;
+      if (unread) throw new Error("the vendor could not be read");
       if (reads > 1) return;
       await context.upsert(
         linkedType.id,
@@ -130,6 +132,9 @@ function fixture(
     },
     uncounted: (next: boolean) => {
       uncounted = next;
+    },
+    unread: (next: boolean) => {
+      unread = next;
     },
     once: (values: Record<string, unknown> = { [confirm]: undefined }) =>
       start(connector, harness.runtime(["--once"], values)),
@@ -280,8 +285,6 @@ it("asks again for a confirmed batch nothing was sent of, once another was held 
   restore(0, 60);
   trash(0, 30);
   expect(await f.once()).toBe(1);
-  expect(await f.once({ [confirm]: first })).toBe(1);
-  expect(value()).not.toBe(first);
   expect(f.deleted).toEqual([]);
   expect(await f.once({ [confirm]: value() }), harness.lines.join("\n")).toBe(
     0,
@@ -347,6 +350,33 @@ it("keeps the last of a held batch over a run whose connector could not count it
   expect(f.deleted).toEqual([]);
   expect(value()).toMatch(/^5:/);
 });
+
+it.each([
+  ["the read of the vendor fails", "unread"],
+  ["the vendor is down", "down"],
+  ["the connector can't count it", "uncounted"],
+] as const)(
+  "keeps a value for its batch over a run that sends none of it, as when %s",
+  async (_, fault) => {
+    const f = fixture({ size: 100 });
+    expect(await f.once()).toBe(0);
+    trash(0, 30);
+    expect(await f.once()).toBe(1);
+    const first = value();
+    f[fault](true);
+    await f.once({ [confirm]: first });
+    expect(f.deleted).toEqual([]);
+    expect(harness.kept()["confirmed"]).toBeUndefined();
+    f[fault](false);
+    expect(await f.once()).toBe(1);
+    expect(value()).toBe(first);
+    expect(await f.once({ [confirm]: first }), harness.lines.join("\n")).toBe(
+      0,
+    );
+    expect(f.deleted).toHaveLength(30);
+    expect(harness.kept()["confirmed"]).toEqual({ deletes: first });
+  },
+);
 
 it("lets a value for a batch of trashes release no purge of the same rows", async () => {
   const f = fixture({ size: 21 });

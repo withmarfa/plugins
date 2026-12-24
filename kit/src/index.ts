@@ -64,12 +64,15 @@ export {
 } from "./deletes.js";
 export {
   holdLimit,
+  judgeBatch,
   overHold,
+  type JudgedBatch,
   type ConfirmedDelete,
   type ConfirmedDeletes,
   type DeleteBatch,
   type Deleting,
   type DeletingFrom,
+  type KeptBatch,
 } from "./holds.js";
 export { main } from "./main.js";
 export { exitCode } from "./exit.js";
