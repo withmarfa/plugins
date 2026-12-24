@@ -9326,7 +9326,14 @@ export async function runOnce<E extends SettingsDeclaration>(
         for (const id of rows.marked) order.add(id);
         for (const id of rows.awaitingCopy) awaitingCopy.add(id);
       }
-      for (const id of order) {
+      const isBinned = (id: string): boolean =>
+        inLane(id)?.item.state === "trashed";
+      // A delete can take what is in the row at the vendor, so what a person
+      // moved out of it goes first.
+      for (const id of [
+        ...[...order].filter((id) => !isBinned(id)),
+        ...[...order].filter(isBinned),
+      ]) {
         if (done.has(id) || awaitingCopy.has(id)) continue;
         const agreement = store.get(id);
         const found = await find(id);

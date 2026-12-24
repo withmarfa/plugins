@@ -572,6 +572,33 @@ describe("connections made in Marfa", () => {
     expect(carried?.removed.map((row) => row.id)).toEqual([two.id]);
   });
 
+  it("are carried before the trash of the rows they left and reached, though the vendor still names the old one", async () => {
+    const held = connected([entry(1, [2]), entry(2), entry(3)]);
+    await harness.twoWay(held);
+    const one = harness.server.row("a:1");
+    const two = harness.server.row("a:2");
+    const three = harness.server.row("a:3");
+    const edge = harness.server.edges.find(({ to_id }) => to_id === two.id);
+    harness.server.removeEdge(edge?.id ?? "");
+    harness.server.drawEdge(one.id, three.id, "test.blocks");
+    harness.server.trash(two.id);
+    harness.server.trash(three.id);
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(
+      held.changes.map(({ kind, item, connections }) => [
+        kind,
+        item.id,
+        connections?.["test.blocks"]?.added.map(({ id }) => id),
+        connections?.["test.blocks"]?.removed.map(({ id }) => id),
+      ]),
+    ).toEqual([
+      ["updated", one.id, [three.id], [two.id]],
+      ["trashed", two.id, undefined, undefined],
+      ["trashed", three.id, undefined, undefined],
+    ]);
+  });
+
   it("of a type people share carry nothing for a row made at the vendor from Marfa, nor for one drawn later", async () => {
     harness.server.grants.edge_permissions = {
       "test.blocks": "write",
