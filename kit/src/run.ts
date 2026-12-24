@@ -4941,11 +4941,6 @@ export async function runOnce<E extends SettingsDeclaration>(
   const relinkedPurges = new Map<string, { type: string; link: string }>();
   let overflowed = stored.relinked?.overflowed === true;
   let overflowing = false;
-  // The owner's links take what room the rest of the state leaves.
-  const withOwnerLinks = (rest: Kept): Kept => {
-    const { ownerLinks: kept } = ownerLinks.kept(stateBytes(rest));
-    return kept === undefined ? rest : { ...rest, ownerLinks: kept };
-  };
   const keptCarrying = (): Pick<Kept, "carrying" | "moving"> => {
     const carrying =
       applied.plan && carryingKept(structuredClone(carriedUnder), applied.plan);
@@ -4954,19 +4949,65 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...(moving !== undefined && { moving }),
     };
   };
+  // Marfa replaces the state whole, so every save of the run lists it here.
+  const stateToKeep = (
+    {
+      waitingRows,
+      ...progress
+    }: Pick<Kept, "state" | "conditions" | "cursor" | "watched"> & {
+      readonly waitingRows: readonly WaitingRow[];
+    },
+    saysLeftOut: boolean,
+  ): { kept: Kept; linksGivenUp: number } => {
+    const rest = withPurges({
+      ...statusRecovery,
+      ...holds.kept(),
+      ...(ownKeys.length > 0 && { ownKeys }),
+      ...keptWithdrawn(),
+      ...keptUnanswered(),
+      ...(outboundRetryAt !== undefined && { outboundRetryAt }),
+      ...(waitingRows.length > 0 && { waitingRows: [...waitingRows] }),
+      ...progress,
+      ...(keptMapping !== undefined && { mapping: keptMapping }),
+      ...(keptLanded !== undefined && { landed: keptLanded }),
+      ...keptUnder(),
+      ...keptOnTypes(),
+      ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
+      ...(acknowledged.carried !== undefined && {
+        carried: acknowledged.carried,
+      }),
+      ...((relinked.size > 0 || overflowed) && {
+        relinked: {
+          rows: Object.fromEntries(relinked),
+          ...(overflowed && { overflowed: true as const }),
+        },
+      }),
+    });
+    // The owner's links take what room the rest of the state leaves.
+    const links = ownerLinks.kept(stateBytes(rest));
+    return {
+      kept: {
+        ...rest,
+        ...(links.ownerLinks !== undefined && { ownerLinks: links.ownerLinks }),
+        ...keptCarrying(),
+        ...(leftOut !== undefined && saysLeftOut && { leftOut }),
+      },
+      linksGivenUp: links.givenUp,
+    };
+  };
+  const followed = (): Pick<Kept, "cursor" | "watched"> => ({
+    ...(acknowledged.cursor !== undefined && { cursor: acknowledged.cursor }),
+    ...(acknowledged.watched !== undefined && {
+      watched: acknowledged.watched,
+    }),
+  });
   const envelope = (
     vendorState: Record<string, unknown>,
     waitingRows: readonly WaitingRow[],
-  ): Kept => ({
-    ...withOwnerLinks(
-      withPurges({
-        ...statusRecovery,
-        ...holds.kept(),
-        ...(ownKeys.length > 0 && { ownKeys }),
-        ...keptWithdrawn(),
-        ...keptUnanswered(),
-        ...(outboundRetryAt !== undefined && { outboundRetryAt }),
-        ...(waitingRows.length > 0 && { waitingRows: [...waitingRows] }),
+  ): Kept =>
+    stateToKeep(
+      {
+        waitingRows,
         state: vendorState,
         conditions: lossesFirst([
           ...[
@@ -4985,31 +5026,10 @@ export async function runOnce<E extends SettingsDeclaration>(
             )
             .entries(),
         ]),
-        ...(acknowledged.cursor !== undefined && {
-          cursor: acknowledged.cursor,
-        }),
-        ...(acknowledged.watched !== undefined && {
-          watched: acknowledged.watched,
-        }),
-        ...(keptMapping !== undefined && { mapping: keptMapping }),
-        ...(keptLanded !== undefined && { landed: keptLanded }),
-        ...keptUnder(),
-        ...keptOnTypes(),
-        ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
-        ...(acknowledged.carried !== undefined && {
-          carried: acknowledged.carried,
-        }),
-        ...((relinked.size > 0 || overflowed) && {
-          relinked: {
-            rows: Object.fromEntries(relinked),
-            ...(overflowed && { overflowed: true as const }),
-          },
-        }),
-      }),
-    ),
-    ...keptCarrying(),
-    ...(leftOut !== undefined && { leftOut }),
-  });
+        ...followed(),
+      },
+      true,
+    ).kept;
   const saveOutbound = async (): Promise<string> => {
     check();
     if (outboundBusy)
@@ -9947,46 +9967,25 @@ export async function runOnce<E extends SettingsDeclaration>(
       "the last scheduled run did not finish, so Marfa may lack rows that the vendor holds until the next scheduled run reads the vendor again",
     );
   let landed = failure === undefined && held === 0;
-  const close = (): Kept =>
-    withPurges({
-      ...statusRecovery,
-      ...holds.kept(),
-      ...(ownKeys.length > 0 && { ownKeys }),
-      ...keptWithdrawn(),
-      ...keptUnanswered(),
-      ...(outboundRetryAt !== undefined && { outboundRetryAt }),
-      ...(waitingRows.length > 0 && { waitingRows }),
-      state: landed
-        ? draft
-        : { ...acknowledged.state, ...Object.fromEntries(fromRead) },
-      conditions: {},
-      ...(pastLog && read?.cursor !== undefined
-        ? { cursor: read.cursor, watched }
-        : {
-            ...(acknowledged.cursor !== undefined && {
-              cursor: acknowledged.cursor,
-            }),
-            ...(acknowledged.watched !== undefined && {
-              watched: acknowledged.watched,
-            }),
-          }),
-      ...(acknowledged.carried !== undefined && {
-        carried: acknowledged.carried,
-      }),
-      ...(keptMapping !== undefined && { mapping: keptMapping }),
-      ...(keptLanded !== undefined && { landed: keptLanded }),
-      ...keptUnder(),
-      ...keptOnTypes(),
-      ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
-      ...((relinked.size > 0 || overflowed) && {
-        relinked: {
-          rows: Object.fromEntries(relinked),
-          ...(overflowed && { overflowed: true as const }),
-        },
-      }),
-    });
+  const close = () =>
+    stateToKeep(
+      {
+        waitingRows,
+        state: landed
+          ? draft
+          : { ...acknowledged.state, ...Object.fromEntries(fromRead) },
+        conditions: {},
+        ...(pastLog && read?.cursor !== undefined
+          ? { cursor: read.cursor, watched }
+          : followed()),
+      },
+      failure !== undefined,
+    );
   let closing = close();
-  if (waitingRows.length > 0 && stateBytes(fittedState(closing)) > stateCap) {
+  if (
+    waitingRows.length > 0 &&
+    stateBytes(fittedState(closing.kept)) > stateCap
+  ) {
     waitingRows = savedWaiting();
     landed = false;
     closing = close();
@@ -10000,11 +9999,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       `refused:${sourceId}`,
       `the server refused ${type} ${sourceId}: ${code}, ${reason}; it waits, and ${entry === undefined ? "could not be kept whole, so it lands only once the connector sends it again" : "is sent again on each run"}`,
     );
-  const linksKept = ownerLinks.kept(stateBytes(closing));
-  if (linksKept.givenUp > 0) {
+  if (closing.linksGivenUp > 0) {
     raised.set(
       "owner-links-given-up",
-      `${String(linksKept.givenUp)} of the oldest links of the owner's items were given up, since the state has room for no more: the vendor's copies of those items may be written as this connector's rows`,
+      `${String(closing.linksGivenUp)} of the oldest links of the owner's items were given up, since the state has room for no more: the vendor's copies of those items may be written as this connector's rows`,
     );
   }
   // Kept redacted, key and message, since the conditions are kept on the
@@ -10079,12 +10077,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   ) {
     try {
       await store.save({
-        ...closing,
-        ...keptCarrying(),
-        ...(leftOut !== undefined && failure !== undefined && { leftOut }),
-        ...(linksKept.ownerLinks !== undefined && {
-          ownerLinks: linksKept.ownerLinks,
-        }),
+        ...closing.kept,
         conditions: lossesFirst([
           ...[...standing].filter(([key]) => !shown.has(key)),
           ...[...standing].filter(([key]) => shown.has(key)),
