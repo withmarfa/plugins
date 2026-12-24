@@ -13,7 +13,9 @@ import {
   trash,
 } from "./connector.js";
 import { connectorKey } from "./host.js";
+import { installerKeyAt } from "./install.js";
 import { holdsType, type HeldVendor } from "./holds-connector.js";
+import { runMarfa } from "../release/plugins.ts";
 
 const name = "proof-holds";
 const entry = resolve(import.meta.dirname, "holds-connector.js");
@@ -23,6 +25,7 @@ const names = (from: number, to: number): string[] =>
 export async function proveHolds(
   marfa: MarfaClient,
   url: string,
+  socket: string,
 ): Promise<void> {
   const work = await mkdtemp(join(tmpdir(), "plugins-proof-holds-"));
   const log = join(work, "log");
@@ -244,6 +247,60 @@ export async function proveHolds(
         assert.deepEqual(next.noted, ["read"]);
         assert.equal((await problems())["purges-unconfirmed"], undefined);
         return `e510, purged while it waited as ${value}, and e511, binned and purged between two runs, were never sent; e512, which no one named, was`;
+      },
+    );
+
+    await check(
+      "kit purge: a purge isn't sent once its item was changed at the vendor or restored from a backup, and a condition names the row",
+      async () => {
+        const library = { held: names(520, 524), gone: [], size: 100 };
+        const seeded = await run(library);
+        assert.equal(seeded.code, 0, seeded.output);
+        const rows = await rowsOf(marfa, holdsType, name);
+        const [edited, untouched, lost, restored] = library.held.map((one) =>
+          rows.get(one),
+        );
+        assert.ok(edited && untouched && lost && restored);
+        const forGood = async (id: string): Promise<void> => {
+          await trash(marfa, id);
+          await purge(marfa, id);
+        };
+        await forGood(edited.id);
+        await forGood(untouched.id);
+        const changed = { e520: new Date().toISOString() };
+        const sent = await run({ ...library, changed });
+        assert.equal(sent.code, 0, sent.output);
+        assert.deepEqual(sent.noted, ["read", "delete e521"]);
+        const back = (await rowsOf(marfa, holdsType, name)).get("e520");
+        assert.ok(back && back.id !== edited.id);
+        const said = (await problems())["purges-let-go:returned"];
+        assert.ok(said?.includes(back.id), said);
+
+        await forGood(lost.id);
+        const archive = join(work, "backup.tar");
+        const exported = await runMarfa(["export", "--output", archive], {
+          env: { MARFA_API_URL: url, MARFA_API_KEY: installerKeyAt(url) },
+        });
+        assert.equal(exported.code, 0, exported.stderr);
+        await forGood(restored.id);
+        const later = { ...library, held: ["e520", "e522", "e523"], changed };
+        const waits = await run({ ...later, down: ["e522", "e523"] });
+        assert.deepEqual(waits.noted, ["read"], waits.output);
+        const written = await runMarfa([
+          "--socket",
+          socket,
+          "restore",
+          archive,
+        ]);
+        assert.equal(written.code, 0, written.stderr);
+        const next = await run(later);
+        assert.equal(next.code, 0, next.output);
+        assert.deepEqual(next.noted, ["read", "delete e522"]);
+        const again = (await rowsOf(marfa, holdsType, name)).get("e523");
+        assert.equal(again?.id, restored.id);
+        const named = (await problems())["purges-let-go:returned"];
+        assert.ok(named?.includes(restored.id), named);
+        return "e520, changed after its purge, and e523, restored from an archive, kept their entries; e521 and e522 were deleted";
       },
     );
 

@@ -1,4 +1,5 @@
 import {
+  isDeleteIntent,
   LinkTaken,
   Refused,
   type Change,
@@ -69,7 +70,7 @@ export function carry(
     const session = await sessionFor(context, writing);
     const deleting = kind === "trashed" || kind === "purged";
     const held = context.outbound.get(item.id);
-    if (held !== undefined) {
+    if (held !== undefined && !isDeleteIntent(held)) {
       if (held.acknowledged) return undefined;
       return deleting
         ? overtaken(held, context, session)
@@ -132,6 +133,7 @@ async function changeTask(
   if (changed.size === 0 && change.connections === undefined) return undefined;
   let held = await session.toChange(item, link);
   const body = bodyFor(item.properties, changed, held.task);
+  if (body["status"] === "completed") session.undecided(link, context);
   let refusal: Refused | undefined;
   const send = async (fields: ReturnType<typeof bodyFor>): Promise<void> => {
     if (Object.keys(fields).length === 0) return;

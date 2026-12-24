@@ -219,6 +219,54 @@ describe("a book both ways", () => {
     expect(run.problems()).toEqual({});
   });
 
+  it.each(["trash", "purge"] as const)(
+    "leaves a book put back on a shelf after its %s got no answer",
+    async (act) => {
+      const run = await shelves();
+      const book = run.books.book({ status: "finished" });
+      const { id } = book;
+      await run.once();
+      const row = run.row(id).id;
+      run.marfa.trash(row);
+      if (act === "purge") run.marfa.purgeById(row);
+      run.vendor.fail("lost", /^DELETE .*books$/);
+      await run.once();
+      expect(book.status).toBe("deleted");
+      run.books.shelve(book, "finished");
+      // Books' times are to the second.
+      book.status_changed_at = book.updated = "2030-01-01T00:00:00Z";
+      run.sent();
+      await run.once();
+      if (act === "purge")
+        expect(Object.values(run.problems()).join()).toContain(
+          "put back on a shelf",
+        );
+      await run.once();
+      expect(book.status).toBe("finished");
+      expect(run.sent()).toEqual([]);
+      if (act === "trash") expect(run.row(id).state).toBe("active");
+    },
+  );
+
+  it.each([false, true])(
+    "moves a book to the deleted shelf once more where the delete never reached Books (changed there since, on the same shelf: %s)",
+    async (changed) => {
+      const run = await shelves();
+      const book = run.books.book({ status: "finished" });
+      await run.once();
+      run.marfa.trash(run.row(book.id).id);
+      run.vendor.fail("down", /^DELETE .*books$/);
+      await run.once();
+      expect(book.status).toBe("finished");
+      if (changed) book.updated = "2030-01-01T00:00:00Z";
+      await run.once();
+      expect(book.status).toBe("deleted");
+      await run.once();
+      expect(run.row(book.id).state).toBe("trashed");
+      expect(run.problems()).toEqual({});
+    },
+  );
+
   // Lands books on a type of the owner's with a title and no shelf.
   async function unshelved(status: string, failed = false) {
     const run = await shelves();

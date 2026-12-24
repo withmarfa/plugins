@@ -302,6 +302,11 @@ export class RaindropStub {
     });
   }
 
+  /** Raindrop takes again whatever was still to be refused. */
+  recover(): void {
+    this.refusals.length = 0;
+  }
+
   lose(match: RegExp, times = 1): void {
     this.lost.push({ match, times });
   }

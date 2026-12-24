@@ -1,6 +1,12 @@
 import {
   Declined,
+  isBackSince,
+  isDeleteIntent,
+  isUnansweredDelete,
+  journaledDelete,
   overHold,
+  sendDelete,
+  settleDelete,
   trashedByMarfa,
   Unreachable,
   type Change,
@@ -10,19 +16,27 @@ import {
   type Item,
   type PreflightContext,
 } from "@withmarfa/connector";
-import { afterDelete, noteDelete, wasDeleted } from "@withmarfa/google";
+import {
+  afterDelete,
+  didNothing,
+  noteDelete,
+  wasDeleted,
+} from "@withmarfa/google";
 import type { Task } from "./api.js";
 import { listType, taskType, type Settings } from "./config.js";
 import {
   changedSince,
   named,
+  quoted,
   record,
   textOf,
   type Held,
   type Session,
   type WriteContext,
 } from "./session.js";
-import { taskEntry, untitledList } from "./tasks.js";
+import { taskEntry, taskSourceId, untitledList } from "./tasks.js";
+
+const versionOf = ({ etag, updated }: Task): string => etag ?? updated;
 
 const live = (tasks: readonly Task[]): Task[] =>
   tasks.filter((one) => !one.deleted);
@@ -45,31 +59,43 @@ export async function deleteTask(
 ): Promise<Entry | undefined> {
   const { item, kind } = change;
   const found = await session.find(link, textOf(item, "list_id"));
-  if (found === undefined) return undefined;
-  if (found.task.deleted && change.delivered !== true) return undefined;
-  if (kind === "purged" && wasDeleted(item, context.state))
+  if (found === undefined) return settleDelete(change, context);
+  const { list, task } = found;
+  const held = context.outbound.get(item.id);
+  if (task.deleted && change.delivered !== true && !isUnansweredDelete(held))
+    return settleDelete(change, context);
+  const isBack = !task.deleted && isBackSince(held, versionOf(task));
+  if (
+    kind === "purged" &&
+    !task.deleted &&
+    (isBack || wasDeleted(item, context.state))
+  )
     throw new Declined(
-      `Google Tasks still holds ${named(item)}, which was deleted for good in Marfa: it was restored there after Marfa deleted it. Delete it in Google Tasks if you don't want it.`,
+      `Google Tasks still holds ${named(item)}, which was deleted for good in Marfa: it was restored${isBack ? " or changed" : ""} there after Marfa deleted it${session.under(link).length > 0 ? ", and its subtasks stay with it" : ""}. Delete it in Google Tasks if you don't want it.`,
     );
   const deleted =
-    found.task.deleted || (await deleteFound(item, link, found, session));
-  if (kind === "purged" || !deleted) return undefined;
+    task.deleted ||
+    isBack ||
+    (await deleteFound(change, link, found, context, session));
+  if (kind === "purged" || !deleted) return settleDelete(change, context);
   noteDelete(item, context.state);
   // Only the link: a task restored as it was still has to read as changed.
-  return {
-    ...taskEntry(session.account, found.task, found.list),
-    changed_at: afterDelete(found.task.updated),
+  return settleDelete(change, context, {
+    ...taskEntry(session.account, task, list),
+    changed_at: isBack ? task.updated : afterDelete(task.updated),
     properties: { task_id: link },
-  };
+  });
 }
 
 /** Whether Google took the delete. */
 async function deleteFound(
-  item: Item,
+  change: Change,
   link: string,
   found: Held,
+  context: WriteContext,
   session: Session,
 ): Promise<boolean> {
+  const { item } = change;
   const { api, seen } = session;
   if (found.task.assigned !== undefined)
     throw declined(
@@ -78,37 +104,74 @@ async function deleteFound(
     );
   // Google deletes the visible tasks under this one with it, so one that is not
   // going too is first taken out from under it. A hidden one it leaves alone.
-  const going = [link];
+  const going = new Set([link]);
   const apart: Held[] = [];
-  for (const id of going) {
-    const follow = session.follow(id).map((one) => one.task.id);
+  // Those an earlier try deleted by themselves, by version: one at another
+  // version was restored since.
+  const sent = record(
+    journaledDelete(context.outbound.get(item.id))?.["apart"],
+  ) as Record<string, string>;
+  const above = [link];
+  for (const id of above) {
+    const follow = going.has(id)
+      ? session.follow(id).map((one) => one.task.id)
+      : [];
     for (const below of session.under(id)) {
-      const follows = follow.includes(below.task.id);
+      const { task } = below;
+      const follows = follow.includes(task.id);
       if (
-        seen.deleting.has(below.task.id) &&
-        below.task.assigned === undefined
+        seen.deleting.has(task.id) &&
+        task.assigned === undefined &&
+        (sent[task.id] ?? versionOf(task)) === versionOf(task)
       ) {
-        going.push(below.task.id);
+        going.add(task.id);
+        above.push(task.id);
         if (!follows) apart.push(below);
-      } else if (follows)
-        session.took(
-          await api.moveTask(below.list, below.task, {}),
-          below.list,
+      } else {
+        if (follows)
+          session.took(await api.moveTask(below.list, task, {}), below.list);
+        // One below it may be going all the same.
+        above.push(task.id);
+        const kept = seen.edited.get(task.id);
+        if (kept === undefined) continue;
+        context.log.condition(
+          `google-tasks-kept:${task.id}`,
+          `Google Tasks keeps ${quoted(kept.title)}, which was deleted for good in Marfa and edited in Google since, though ${named(item)} above it is deleted. It comes back to Marfa as a task of its own. Delete it there if you don't want it.`,
         );
+      }
     }
   }
-  for (const { list, task } of apart) await api.deleteTask(list, task);
-  // Read again, since a subtask added since leaves the parent's etag as it was
-  // and would be deleted with it.
-  const now = (await api.tasks(found.list, "visible")) ?? [];
-  if (
-    now.some(
-      ({ id, parent }) =>
-        parent !== undefined && going.includes(parent) && !going.includes(id),
-    )
-  )
-    throw changedSince(item);
-  const took = await api.deleteTask(found.list, found.task);
+  const took = await sendDelete(
+    change,
+    context,
+    {
+      version: versionOf(found.task),
+      apart: {
+        ...sent,
+        ...Object.fromEntries(
+          apart.map(({ task }) => [task.id, versionOf(task)]),
+        ),
+      },
+    },
+    {
+      send: async () => {
+        for (const { list, task } of apart) await api.deleteTask(list, task);
+        // Read again, since a subtask added since leaves the parent's etag as
+        // it was and would be deleted with it.
+        const now = (await api.tasks(found.list, "visible")) ?? [];
+        if (
+          now.some(
+            ({ id, parent }) =>
+              parent !== undefined && going.has(parent) && !going.has(id),
+          )
+        )
+          throw changedSince(item);
+        return api.deleteTask(found.list, found.task);
+      },
+      // `changedSince` is thrown before the delete is sent.
+      isRefused: (error) => didNothing(error) || error instanceof Unreachable,
+    },
+  );
   for (const id of going) {
     const gone = seen.tasks.get(id);
     if (gone !== undefined)
@@ -179,12 +242,43 @@ async function takenWith(
         hosts.has(item.trashed_with ?? "") && !trashedByMarfa(item),
       );
   }
-  const taken = links.filter((id) => goes.get(id) === true);
+  const edited = await editedSince(
+    links.filter((id) => goes.get(id) === true && purged.has(id)),
+    context,
+    session,
+  );
+  const taken = links.filter((id) => goes.get(id) === true && !edited.has(id));
   for (const id of taken) deleting.add(id);
   return [
     ...taken,
-    ...(await takenWith(taken, hosts, purged, context, session)),
+    ...(await takenWith(links, hosts, purged, context, session)),
   ];
+}
+
+/** Those of these purged tasks that were edited in Google since, which come back to Marfa. */
+async function editedSince(
+  ids: readonly string[],
+  context: PreflightContext<Settings>,
+  session: Session,
+): Promise<Set<string>> {
+  const { edited, tasks } = session.seen;
+  const found = new Set<string>();
+  if (ids.length === 0) return found;
+  const purges = new Map(
+    ids.map((id) => [taskSourceId(session.account, id), id]),
+  );
+  const { tombstones } = await context.inspect(taskType, {
+    source_ids: [...purges.keys()],
+  });
+  for (const { key, settled_at } of tombstones) {
+    const id = purges.get(key) ?? "";
+    const task = tasks.get(id)?.task;
+    if (task === undefined || task.deleted) continue;
+    if (Date.parse(task.updated) <= Date.parse(settled_at)) continue;
+    found.add(id);
+    edited.set(id, task);
+  }
+  return found;
 }
 
 export async function holdDeletes(
@@ -203,9 +297,10 @@ export async function holdDeletes(
   const trashed = new Map<string, boolean>();
   const hosts = new Set<string>();
   const purged = new Set<string>();
-  const deletedForGood = new Map<string, Item>();
+  const binned = new Map<string, Item>();
   for (const { item, kind, purgedWith = [] } of changes) {
-    if (context.outbound.get(item.id) !== undefined) continue;
+    const held = context.outbound.get(item.id);
+    if (held !== undefined && !isDeleteIntent(held)) continue;
     if (item.type === listType) {
       const link = textOf(item, "list_id");
       if (link === undefined) continue;
@@ -240,20 +335,33 @@ export async function holdDeletes(
     if (seen.deleting.has(link)) continue;
     seen.deleting.add(link);
     trashed.set(link, kind === "trashed");
-    if (kind === "purged") deletedForGood.set(link, item);
+    binned.set(link, item);
   }
   if (asking.length > 0)
     context.confirmDeletes({ vendor: "Google Tasks", deletes: asking });
   if (trashed.size === 0) return;
   await session.everything();
-  for (const [link, item] of deletedForGood) {
-    const held = seen.tasks.get(link);
-    if (held?.task.deleted !== false || !wasDeleted(item, context.state))
+  for (const [link, item] of binned) {
+    const task = seen.tasks.get(link)?.task;
+    if (
+      task?.deleted !== false ||
+      !(
+        isBackSince(context.outbound.get(item.id), versionOf(task)) ||
+        (trashed.get(link) === false && wasDeleted(item, context.state))
+      )
+    )
       continue;
     seen.back.add(link);
     seen.deleting.delete(link);
     trashed.delete(link);
   }
+  // The kit lets go of these once the read has brought them back, unless an
+  // earlier run could have sent them.
+  const purgedAlone = [...trashed].flatMap(([id, inBin]) =>
+    inBin ? [] : [id],
+  );
+  for (const id of await editedSince(purgedAlone, context, session))
+    seen.deleting.delete(id);
   const byList = new Map<string, Deleting[]>();
   const parents = [...trashed];
   for (const inBin of [true, false]) {

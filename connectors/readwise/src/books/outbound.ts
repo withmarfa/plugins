@@ -1,7 +1,10 @@
 import {
+  Declined,
   holdLimit,
+  isBackSince,
   LinkTaken,
   Refused,
+  sendDelete,
   Unreachable,
   type Change,
   type Deleting,
@@ -57,6 +60,7 @@ class Session {
   uncounted = false;
   private books: Promise<Book[]> | undefined;
   private listed: Promise<List[]> | undefined;
+  private standing: Promise<Book[]> | undefined;
   private readonly connected = new Map<string, Promise<Item[] | undefined>>();
 
   constructor({ env, signal, state }: OutboundContext) {
@@ -74,6 +78,15 @@ class Session {
     (this.books ??= this.client.library().then(({ found }) => found));
 
   readonly lists = (): Promise<List[]> => (this.listed ??= this.client.lists());
+
+  /** The books the run may delete, read together: one read for each would use up what Readwise allows in a minute. */
+  readonly doomed = new Set<number>();
+
+  async book(id: number): Promise<Book | undefined> {
+    if (!this.doomed.has(id)) return (await this.client.books([id]))[0];
+    this.standing ??= this.client.books([...this.doomed]);
+    return (await this.standing).find((one) => one.id === id);
+  }
 
   /** `undefined` where the owner's mapping keeps no books on lists. */
   members(
@@ -375,12 +388,33 @@ async function keepShelf(
   { item }: Change,
   id: number,
   context: OutboundContext,
-  { client }: Session,
+  session: Session,
 ): Promise<void> {
-  const shelf =
-    shelfOf(item.properties) ?? (await client.books([id]))[0]?.status;
+  const shelf = shelfOf(item.properties) ?? (await session.book(id))?.status;
   if (shelf !== undefined && shelf !== deletedShelf)
     await context.keepBeforeTrash(item, { shelf });
+}
+
+/** Puts a book on the deleted shelf, and answers whether it was put back on another since an earlier try. */
+async function shelveDeleted(
+  change: Change,
+  id: number,
+  context: OutboundContext,
+  session: Session,
+): Promise<boolean> {
+  const book = await session.book(id);
+  if (book === undefined || book.status === deletedShelf) return false;
+  // A read tells a book put back by this too.
+  const version = String(book.status_changed_at);
+  if (isBackSince(context.outbound.get(change.item.id), version)) return true;
+  await sendDelete(
+    change,
+    context,
+    { version },
+    // Books takes no precondition, so what a refusal leaves is as it was read.
+    { send: () => session.client.remove(id), isRefused: () => false },
+  );
+  return false;
 }
 
 async function removeBook(
@@ -391,9 +425,10 @@ async function removeBook(
   const { item, kind } = change;
   const id = bookId(item, session.account);
   const making = pendingMaking(change, context);
+  let isBack = false;
   if (id !== undefined) {
     if (kind === "trashed") await keepShelf(change, id, context, session);
-    await session.client.remove(id);
+    isBack = await shelveDeleted(change, id, context, session);
   } else if (making?.op === "create-book") {
     // Books answers two creates of one book with the same book, which the other row may have taken.
     const taken = new Set(remembered("taken", context));
@@ -410,6 +445,11 @@ async function removeBook(
       );
     for (const book of like) await session.client.remove(book.id);
   }
+  if (isBack && kind === "purged")
+    throw new Declined(
+      `Readwise Books still holds "${text(item, "title")}", which was deleted for good in Marfa: it was put back on a shelf or moved to another there after Marfa tried to delete it. Delete it in Readwise if you don't want it`,
+    );
+  const { canonical_key } = item.properties;
   return settle(
     change,
     context,
@@ -417,7 +457,7 @@ async function removeBook(
     kind === "trashed" && id !== undefined
       ? {
           source_id: identity(session.account, "book", id),
-          properties: { ...item.properties },
+          properties: isBack ? { canonical_key } : { ...item.properties },
         }
       : undefined,
   );
@@ -658,11 +698,12 @@ export async function deletesFrom(
     const doomed = new Map<string, Deleting>();
     for (const { item, kind } of changes) {
       const id = item.type === type ? idOf(item, account) : undefined;
-      if (id !== undefined && item.trashed_by_cascade !== true)
-        doomed.set(String(id), {
-          id: `${mark}:${String(id)}`,
-          trashed: kind === "trashed",
-        });
+      if (id === undefined || item.trashed_by_cascade === true) continue;
+      doomed.set(String(id), {
+        id: `${mark}:${String(id)}`,
+        trashed: kind === "trashed",
+      });
+      if (typeof id === "number") session.doomed.add(id);
     }
     if (doomed.size === 0) continue;
     if (doomed.size <= holdLimit) {

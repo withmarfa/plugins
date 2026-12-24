@@ -31,6 +31,9 @@ export interface RefusedPurge {
 export type Purge = Item & {
   refused?: RefusedPurge;
   logged?: LoggedAt;
+  // It was due once the vendor was read and nothing had come back under its
+  // link. What comes back later may be the work of a delete the connector sent.
+  checked?: true;
 };
 
 // A refused purge is asked again a day later, so this is about a week.
@@ -587,7 +590,7 @@ export function withRefusal(
 export class AgreementBlocked extends Error {
   constructor(
     readonly reason: "agreement-skipped" | "agreement-oversized",
-    ids: readonly string[],
+    readonly ids: readonly string[],
   ) {
     const named = ids.slice(0, 3).join(", ");
     const more = ids.length > 3 ? ` and ${String(ids.length - 3)} more` : "";

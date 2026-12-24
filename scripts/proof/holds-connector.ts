@@ -12,6 +12,8 @@ export interface HeldVendor {
   marked?: Record<string, string>;
   takes?: Record<string, string[]>;
   down?: string[];
+  // When the vendor changed an entry, by its name.
+  changed?: Record<string, string>;
 }
 
 const vendor = (): HeldVendor =>
@@ -55,13 +57,14 @@ export const connector = defineConnector({
   ],
   async run(context) {
     await note("read");
-    const { held, gone, withdrawn = [], marked = {} } = vendor();
+    const { held, gone, withdrawn = [], marked = {}, changed = {} } = vendor();
     await context.upsert(
       holdsType,
       held.map((name) => ({
         source_id: name,
         properties: { title: name, vendor_id: name },
         readOnlyReason: marked[name],
+        changed_at: changed[name],
       })),
     );
     await context.archive(holdsType, gone);

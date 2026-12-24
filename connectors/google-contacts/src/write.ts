@@ -1,4 +1,5 @@
 import {
+  isDeleteIntent,
   LinkTaken,
   Refused,
   type Change,
@@ -67,7 +68,7 @@ export function carry(
     const session = await sessionFor(context, writing);
     const deleting = kind === "trashed" || kind === "purged";
     const held = context.outbound.get(item.id);
-    if (held !== undefined) {
+    if (held !== undefined && !isDeleteIntent(held)) {
       if (held.acknowledged) return undefined;
       return deleting
         ? overtaken(held, context, session)
@@ -79,7 +80,7 @@ export function carry(
       return deleting ? undefined : create(change, context, session);
     if (item.type === groupType)
       return deleting
-        ? removeGroup(item, link, session)
+        ? removeGroup(item, link, context, session)
         : renameGroup(change, link, session);
     return deleting
       ? removePerson(change, link, context, session)

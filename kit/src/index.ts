@@ -53,6 +53,16 @@ export {
   type WatchContext,
 } from "./define.js";
 export {
+  isBackSince,
+  isDeleteIntent,
+  isUnansweredDelete,
+  journaledDelete,
+  sendDelete,
+  settleDelete,
+  unansweredDeletes,
+  type JournaledDelete,
+} from "./deletes.js";
+export {
   holdLimit,
   overHold,
   type ConfirmedDelete,

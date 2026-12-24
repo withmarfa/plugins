@@ -1,4 +1,5 @@
 import {
+  isUnansweredDelete,
   SettingsRefused,
   takeTurns,
   type Entry,
@@ -69,6 +70,9 @@ interface Shared {
   readonly covers: Covers | undefined;
   readonly hinted: boolean;
   readonly unclaimed: Unclaimed;
+  // A bookmark whose move to Trash got no answer is read again by the run that
+  // finds out whether it was restored since.
+  readonly undecided: boolean;
   /** What Raindrop refused to show, by the condition key that names it. */
   readonly refused: Map<string, string>;
 }
@@ -191,6 +195,14 @@ export async function read(
       : undefined,
     hinted: context.hints !== undefined,
     unclaimed: new Unclaimed(context.pendingOutbound()),
+    undecided: context
+      .pendingOutbound()
+      .some(
+        (one) =>
+          !one.acknowledged &&
+          isUnansweredDelete(one) &&
+          one.change.kind === "trashed",
+      ),
     refused: new Map(),
   };
   if (shared.files.copies && user.pro === false) {
@@ -281,7 +293,9 @@ async function readLibrary(
       // Measured from the stats it began with, so a bookmark deleted for good while it read still makes the next run sweep. One Raindrop changed under every time leaves the last read where it was.
       await save(
         scope,
-        settled ? { ...progress, read: readOf(started, stats) } : progress,
+        settled && !shared.undecided
+          ? { ...progress, read: readOf(started, stats) }
+          : progress,
         shared,
       );
       return { finished: true, whole: settled };

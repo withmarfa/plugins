@@ -361,6 +361,66 @@ test.each([
   expect(w.harness.problems()).toEqual({});
 });
 
+const removals = (): number =>
+  w.people.calls.filter((call) => remove.test(call)).length;
+
+test.each([
+  ["trash", "lost"],
+  ["trash", "hung"],
+  ["purge", "lost"],
+] as const)(
+  "a contact recovered after its %s was %s stays, and is not deleted again",
+  async (act, kind) => {
+    const person = w.people.add(full);
+    await w.once();
+    const { id } = w.row(person);
+    w.soon();
+    w.marfa.trash(id);
+    if (act === "purge") w.marfa.purgeById(id);
+    if (kind === "hung") await w.killedAt(remove, "after");
+    else {
+      w.people.arm(remove, { kind });
+      await w.once();
+    }
+    expect(person.gone).toBe("binned");
+    w.people.recover(person);
+    w.soon();
+    await w.once();
+    expect(w.problems).toContain(
+      act === "purge" ? "restored or changed there" : "so it was brought back",
+    );
+    await w.settled();
+    expect([person.gone, removals()]).toEqual([undefined, 1]);
+    if (act === "trash") expect(w.marfa.byId(id).state).toBe("active");
+    expect(w.harness.kept()["outbound"]).toBeUndefined();
+  },
+);
+
+test.each(["trash", "purge"] as const)(
+  "a label and a person who has it both go by a %s, though Google was down for the person",
+  async (act) => {
+    const club = w.people.addGroup("Club");
+    const [ada, bob] = ["Ada", "Bob"].map((name) =>
+      w.people.add({ names: [{ givenName: name }] }, [club]),
+    ) as [ReturnType<typeof w.people.add>, ReturnType<typeof w.people.add>];
+    await w.once();
+    const ids = [w.row(ada).id, w.row(club).id];
+    w.soon();
+    for (const id of ids) {
+      w.marfa.trash(id);
+      if (act === "purge") w.marfa.purgeById(id);
+    }
+    w.people.arm(remove, { kind: "down" });
+    await w.once();
+    w.soon();
+    await w.once();
+    await w.settled();
+    expect([ada.gone, bob.gone]).toEqual(["binned", undefined]);
+    expect(w.people.groups.has(club.id)).toBe(false);
+    expect(w.problems).not.toContain("restored");
+  },
+);
+
 test.each([
   ["lost", "after"],
   ["hung", "before"],

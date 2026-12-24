@@ -278,7 +278,7 @@ it("leaves out a journaled trash the vendor refused while the refusal stands", a
   expect(await f.once(), harness.lines.join("\n")).toBe(0);
   expect(f.seen.at(-1)?.trashes).toEqual(["one"]);
   expect(f.changes).toHaveLength(1);
-  expect(harness.kept()["outbound"]).toHaveLength(1);
+  expect(harness.kept()["outbound"]).toBeUndefined();
   for (let run = 0; run < 3; run += 1) {
     expect(await f.once(), harness.lines.join("\n")).toBe(0);
     expect(f.seen.at(-1)?.trashes).toEqual([]);

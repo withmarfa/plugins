@@ -1231,6 +1231,18 @@ export class ScriptedServer {
     this.purgeById(row.id);
   }
 
+  /** Takes a backup of a row and its agreement, and answers its restore. */
+  backup(id: string): () => void {
+    const row = structuredClone(this.byId(id));
+    const agreement = structuredClone(this.agreements.get(id));
+    return () => {
+      this.rows.push(row);
+      this.reclaim(row);
+      if (agreement !== undefined) this.agreements.set(id, agreement);
+      this.announce("item.created", row);
+    };
+  }
+
   linkOf(row: Pick<Row, "type" | "properties">): string | undefined {
     const field = this.types.get(row.type)?.["link_field"];
     if (typeof field !== "string") return undefined;
@@ -2860,13 +2872,26 @@ export class ScriptedServer {
       const type = String(input["type"]);
       const until = String(input["settled_at"]);
       const keys = this.tombstoneKeys(type, input);
+      // As `plugins/reach-tombstones-own` and `items/tombstone-settle-grant`.
+      if (
+        !this.reachedByGrant(type) &&
+        (this.permission(type) !== "write" ||
+          input["source"] !== this.keySource)
+      ) {
+        refuse(403, "type_not_permitted", `Missing type.${type}:write`);
+        return;
+      }
+      if (keys.length > 500) {
+        refuse(400, "validation_error", "more than 500 values");
+        return;
+      }
       for (const key of keys) {
         const held = this.tombstones.get(key);
         if (held !== undefined && until > held.settled_at) {
           held.settled_at = until;
         }
       }
-      send(200, { tombstones: this.tombstonesOf(keys) });
+      send(200, { data: this.tombstonesOf(keys) });
       return;
     }
     if (method === "POST" && url.pathname === "/items/bulk") {
@@ -3585,7 +3610,7 @@ export class ScriptedServer {
             : this.wire(row),
         ),
       tombstones:
-        ids === undefined
+        ids === undefined && this.reachedByGrant(type)
           ? this.tombstonesOf(this.tombstoneKeys(type, input))
           : [],
     };
@@ -3955,11 +3980,7 @@ export class ScriptedServer {
   // target (`plugins/reach-owner-read`, `plugins/reach-former-read`).
   private hidden(row: { type: string; source: string }): boolean {
     if (row.source === this.keySource) return false;
-    const granted = resolve(
-      this.grants.type_permissions ?? this.minted.type_permissions,
-      row.type,
-    );
-    if (granted === "read" || granted === "write") return false;
+    if (this.reachedByGrant(row.type)) return false;
     // A key that may read the type is answered every source on it.
     if (
       this.listReadableSources &&
@@ -4000,6 +4021,14 @@ export class ScriptedServer {
         ...this.inboundSources,
       ]),
     ].sort();
+  }
+
+  private reachedByGrant(type: string): boolean {
+    const level = resolve(
+      this.grants.type_permissions ?? this.minted.type_permissions,
+      type,
+    );
+    return level === "read" || level === "write";
   }
 
   private permission(type: string): string {

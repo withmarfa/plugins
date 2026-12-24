@@ -525,6 +525,7 @@ test("a task edited in Google while the run is on its way to it is not written o
   w.tasks.onCall = (call) => {
     if (call !== `GET /tasks/v1/lists/${task.list}/tasks/${task.id}`) return;
     w.tasks.onCall = undefined;
+    w.harness.clock.advance(60_000);
     w.tasks.edit(task, { title: "Google" });
   };
   await w.settled();

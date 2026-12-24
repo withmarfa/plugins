@@ -67,6 +67,7 @@ export interface PurgeMark {
   // goes by none.
   link?: string | null;
   refused?: RefusedPurge;
+  checked?: true;
 }
 
 export interface OriginalStep {

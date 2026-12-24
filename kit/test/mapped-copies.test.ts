@@ -96,7 +96,7 @@ function vendorSays(held: Vendor, properties: Record<string, string>): void {
     ...entry,
     properties: { ...entry.properties, ...properties },
     changed_at: new Date(
-      Date.parse(harness.server.row("a:1").updated_at) + 60_000,
+      Date.parse(harness.server.row("a:1").updated_at) + 500,
     ).toISOString(),
   };
 }
@@ -643,6 +643,7 @@ describe("a purge the vendor did not take, whose item came back meanwhile", () =
     held.unreachable = new Set([row.id]);
     harness.server.trash(row.id);
     harness.server.purgeById(row.id);
+    expect(kinds(await run(held))).toEqual([["purged", row.id]]);
     held.entries[0] = {
       ...plan,
       changed_at: new Date(

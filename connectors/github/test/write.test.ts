@@ -570,6 +570,74 @@ describe("a trash", () => {
     expect(issue).toMatchObject({ state: "open", state_reason: "reopened" });
   });
 
+  it.each(["trash", "purge"] as const)(
+    "leaves an issue open that someone reopened after its %s got no answer",
+    async (act) => {
+      const issue = github.addIssue(repository, { title: "Maybe" });
+      await ok();
+      const { id } = row(issue.node);
+      // GitHub's clock is this machine's, and the purge came after.
+      marfa.advance(Math.max(0, Date.now() - Date.parse("2026-09-25")));
+      marfa.trash(id);
+      if (act === "purge") marfa.purgeById(id);
+      github.losesCloses = true;
+      await ok();
+      github.losesCloses = false;
+      expect(issue.state).toBe("closed");
+      github.edit(issue, {
+        state: "open",
+        state_reason: "reopened",
+        closed_at: null,
+      });
+      const output = await ok();
+      expect(output).toContain(
+        act === "trash" ? "brought back" : "was reopened or changed",
+      );
+      await settled();
+      expect(issue.state).toBe("open");
+      if (act === "trash") expect(marfa.byId(id).state).toBe("active");
+    },
+  );
+
+  it("lets go of the purge of an old issue that was edited on GitHub a moment before the run", async () => {
+    const issue = github.addIssue(repository, { title: "Old" });
+    const other = github.addIssue(repository, { title: "Untouched" });
+    for (const one of [issue, other])
+      one.created_at = one.updated_at = github.ago(3);
+    await ok();
+    marfa.advance(Math.max(0, Date.now() - Date.parse("2026-09-25")) - 60_000);
+    for (const one of [issue, other]) {
+      const { id } = row(one.node);
+      marfa.trash(id);
+      marfa.purgeById(id);
+    }
+    github.edit(issue, { title: "Edited" });
+    await ok();
+    expect([issue.state, other.state]).toEqual(["open", "closed"]);
+    expect(row(issue.node)).toMatchObject({ state: "active" });
+  });
+
+  it("leaves an issue open that was reopened once before its purge and changed after a close that never reached GitHub, and says so", async () => {
+    const issue = github.addIssue(repository, { title: "Maybe" });
+    github.edit(issue, { state_reason: "reopened" });
+    await ok();
+    const { id } = row(issue.node);
+    marfa.advance(Math.max(0, Date.now() - Date.parse("2026-09-25")));
+    marfa.trash(id);
+    marfa.purgeById(id);
+    github.failsCloses = true;
+    await ok();
+    github.failsCloses = false;
+    expect(issue.state).toBe("open");
+    github.edit(issue, { title: "Maybe not" });
+    const output = await ok();
+    expect(output).toContain(
+      "was reopened or changed on GitHub after Marfa tried to close it",
+    );
+    await settled();
+    expect(issue.state).toBe("open");
+  });
+
   it("does not copy an excluded close reason when a trashed issue is restored", async () => {
     const issue = github.addIssue(repository, { title: "Open" });
     await ok();

@@ -623,8 +623,10 @@ describe("a trash, purge and restore made in Marfa", () => {
   });
 
   it("leaves a purged bookmark in Raindrop's Trash unless purges are carried", async () => {
-    const one = w.raindrop.bookmark("One");
-    const two = w.raindrop.bookmark("Two");
+    // Raindrop's clock runs ahead of Marfa's here, and the purges came after.
+    const before = { lastUpdate: "2026-01-01T00:00:00.000Z" };
+    const one = w.raindrop.bookmark("One", before);
+    const two = w.raindrop.bookmark("Two", before);
     await ok();
     w.marfa.trash(bookmarkRow(one._id).id);
     w.marfa.purgeById(bookmarkRow(one._id).id);
@@ -641,6 +643,62 @@ describe("a trash, purge and restore made in Marfa", () => {
       `DELETE raindrop/${String(two._id)}`,
     ]);
     expect(w.raindrop.bookmarks.has(two._id)).toBe(false);
+  });
+
+  describe("whose move to Trash got no answer", () => {
+    const space = (id: number) => w.raindrop.bookmarks.get(id)?.collection.$id;
+    const put = (id: number) => new RegExp(`^PUT raindrop/${String(id)}$`);
+    const moves = (id: number): number =>
+      sent("PUT", new RegExp(`^raindrop/${String(id)}$`)).length;
+    const restore = (id: number): void => {
+      w.raindrop.move(id, -1);
+    };
+    const lose = async (id: number, ...purge: true[]): Promise<string> => {
+      const row = bookmarkRow(id).id;
+      w.marfa.trash(row);
+      if (purge.length > 0) w.marfa.purgeById(row);
+      w.raindrop.lose(put(id));
+      await ok();
+      expect([space(id), moves(id)]).toEqual([-99, 1]);
+      return row;
+    };
+
+    it.each([false, true])(
+      "leaves it where someone restored it, and its row comes back (mapped onto another type: %s)",
+      async (isMapped) => {
+        if (isMapped) mapped("bookmark", "core.bookmark");
+        const one = w.raindrop.bookmark("One");
+        await ok();
+        const row = await lose(one._id);
+        restore(one._id);
+        await ok();
+        await ok();
+        expect([space(one._id), moves(one._id)]).toEqual([-1, 1]);
+        expect(w.marfa.byId(row).state).toBe("active");
+      },
+    );
+
+    it("leaves it where someone restored it after its purge, and says so", async () => {
+      const one = w.raindrop.bookmark("One");
+      await ok();
+      await lose(one._id, true);
+      restore(one._id);
+      await ok();
+      expect(Object.values(problems()).join()).toContain("restored or changed");
+      await ok();
+      expect([space(one._id), moves(one._id)]).toEqual([-1, 1]);
+    });
+
+    it("moves nothing again where nobody restored it", async () => {
+      const one = w.raindrop.bookmark("One");
+      await ok();
+      const row = await lose(one._id);
+      await ok();
+      await ok();
+      expect([space(one._id), moves(one._id)]).toEqual([-99, 1]);
+      expect(w.marfa.byId(row).state).toBe("trashed");
+      expect(problems()).toEqual({});
+    });
   });
 
   it("brings a bookmark out of Trash into the collection it was in", async () => {
@@ -890,6 +948,116 @@ describe("a large batch of deletes", () => {
   });
 });
 
+describe.each(["trash", "purge"] as const)(
+  "a collection deleted in Marfa with its bookmarks by a %s",
+  (act) => {
+    const inTrash = (id: number): boolean =>
+      w.raindrop.bookmarks.get(id)?.collection.$id === -99;
+    const remove = (id: string): void => {
+      w.marfa.trash(id);
+      if (act === "purge") w.marfa.purgeById(id);
+      // What Raindrop changes from here on is later than that.
+      w.raindrop.setClock("2026-09-25T12:00:00.000Z");
+    };
+    beforeEach(() => {
+      w.raindrop.setClock("2026-09-01T00:00:00.000Z");
+    });
+
+    it.each(["bookmark", "collection"])(
+      "takes them all to Trash though Raindrop was down for one of them (%s first)",
+      async (first) => {
+        const reading = w.raindrop.collection("Reading");
+        const inReading = {
+          collection: { $id: reading._id },
+          collectionId: reading._id,
+        };
+        const one = w.raindrop.bookmark("One", inReading);
+        const two = w.raindrop.bookmark("Two", inReading);
+        const other = w.raindrop.bookmark("Other");
+        await ok();
+        const rows = [bookmarkRow(one._id), bookmarkRow(two._id)];
+        const top = collectionRow(reading._id);
+        for (const { id } of first === "bookmark"
+          ? [...rows, top]
+          : [top, ...rows])
+          remove(id);
+        w.raindrop.refuse(new RegExp(`^PUT raindrop/${String(one._id)}$`), 503);
+        await ok();
+        await ok();
+        expect([one, two].map(({ _id }) => inTrash(_id))).toEqual([true, true]);
+        expect(w.raindrop.collections.has(reading._id)).toBe(false);
+        expect(inTrash(other._id)).toBe(false);
+        await ok();
+        const said = Object.keys(problems());
+        expect(said.filter((key) => key !== "remembered")).toEqual([]);
+      },
+    );
+
+    it("goes itself where Raindrop refused one of theirs", async () => {
+      const reading = w.raindrop.collection("Reading");
+      const one = w.raindrop.bookmark("One", {
+        collection: { $id: reading._id },
+        collectionId: reading._id,
+      });
+      await ok();
+      const top = collectionRow(reading._id).id;
+      remove(bookmarkRow(one._id).id);
+      remove(top);
+      w.raindrop.refuse(
+        new RegExp(`^PUT raindrop/${String(one._id)}$`),
+        400,
+        undefined,
+        10,
+      );
+      await ok();
+      expect(w.raindrop.collections.has(reading._id)).toBe(false);
+      expect(Object.keys(problems()).join()).toContain("change-refused:");
+    });
+  },
+);
+
+it("removes a highlight only once its bookmark's move to Trash was answered", async () => {
+  const one = w.raindrop.bookmark("One");
+  const lit = w.raindrop.highlight(one._id, "Lit");
+  await ok();
+  w.raindrop.refuse(new RegExp(`^PUT raindrop/${String(one._id)}$`), 503);
+  w.marfa.trash(bookmarkRow(one._id).id);
+  await ok();
+  w.raindrop.refuse(new RegExp(`^PUT raindrop/${String(one._id)}$`), 503);
+  w.marfa.trash(rowOf(`highlight:${lit._id}`).id);
+  await ok();
+  await ok();
+  await ok();
+  expect(w.raindrop.bookmarks.get(one._id)?.collection.$id).toBe(-99);
+  expect(problems()).toEqual({});
+});
+
+it("reads on as usual while a purge stands that Raindrop refused after giving no answer", async () => {
+  const one = w.raindrop.bookmark("One");
+  const two = w.raindrop.bookmark("Two");
+  await ok();
+  const { id } = bookmarkRow(one._id);
+  w.marfa.trash(id);
+  w.marfa.purgeById(id);
+  w.raindrop.refuse(new RegExp(`^PUT raindrop/${String(one._id)}$`), 503);
+  await ok();
+  w.raindrop.refuse(
+    new RegExp(`^PUT raindrop/${String(one._id)}$`),
+    400,
+    undefined,
+    10,
+  );
+  await ok();
+  const reads = async (): Promise<number> => {
+    const before = w.raindrop.pages().length;
+    await ok();
+    return w.raindrop.pages().length - before;
+  };
+  w.raindrop.edit(two._id, { title: "Two, edited" });
+  expect(await reads()).toBeGreaterThan(0);
+  expect(await reads()).toBe(0);
+});
+
 describe("a collection and its 300 bookmarks purged at once", () => {
   it("reach Trash whole, though the vendor stops partway and the rest is confirmed again", async () => {
     w.raindrop.setClock("2026-09-01T00:00:00.000Z");
@@ -918,10 +1086,13 @@ describe("a collection and its 300 bookmarks purged at once", () => {
     for (const one of all.slice(100))
       w.raindrop.refuse(new RegExp(`^PUT raindrop/${String(one._id)}$`), 503);
     await ok({ raindrop_confirm_deletes: value });
+    expect(problems()["purges-unsent"]).toContain("wait for a later run");
     expect(w.harness.kept()["loggedPurges"]).toBeDefined();
     expect(await run()).not.toBe(0);
     const rest = confirmation();
     expect(rest).toMatch(/^200:/);
+    // Raindrop answers the rest, so one run sends all of them.
+    w.raindrop.recover();
     await ok({ raindrop_confirm_deletes: rest });
     // Deleting the collection moved each to Unsorted, so each reads as changed
     // since its purge, and its row is made again before the purge is sent.

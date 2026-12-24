@@ -3102,7 +3102,14 @@ export class Rows {
   }
 
   private knowOf(entries: readonly Entry[]): Promise<void> {
+    const linked = new Map(
+      entries.map((entry) => [
+        entry.source_id,
+        this.linkOf(cleaned(entry.properties)),
+      ]),
+    );
     return this.know({
+      linkOfKey: (key) => linked.get(key),
       links: entries.flatMap((entry) => [
         ...[this.linkOf(cleaned(entry.properties))].filter(
           (value): value is string => value !== undefined,
@@ -3153,6 +3160,7 @@ export class Rows {
   private async know(named: {
     links?: readonly string[];
     keys?: readonly string[];
+    linkOfKey?: (key: string) => string | undefined;
     // Asks though this run has asked before or a row already holds the link.
     fresh?: Fresh;
   }): Promise<void> {
@@ -3203,6 +3211,9 @@ export class Rows {
         await this.marfa.lookup(this.kind.type, {
           source: this.kind.source,
           source_ids: keys,
+          held: new Set(
+            keys.filter((key) => this.byLink.has(named.linkOfKey?.(key) ?? "")),
+          ),
         }),
       );
     }

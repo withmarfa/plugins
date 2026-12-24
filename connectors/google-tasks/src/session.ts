@@ -1,5 +1,6 @@
 import {
   Declined,
+  unansweredDeletes,
   Unreachable,
   type Connector,
   type Item,
@@ -65,8 +66,10 @@ class Seen {
   readonly handed = new Map<string, string>();
   /** The lists and tasks this run's trashes and purges name, and those that go with them. */
   readonly deleting = new Set<string>();
-  /** Purged in Marfa and kept, since they were restored in Google. */
+  /** Deleted in Marfa and kept, since they were restored in Google. */
   readonly back = new Set<string>();
+  /** Purged in Marfa and edited in Google since. */
+  readonly edited = new Map<string, Task>();
   /** For each list the owner is asked about, the tasks named to them. */
   readonly asked = new Map<string, ReadonlySet<string>>();
   /** On their way back from the bin, not yet known to be in their place. */
@@ -125,10 +128,14 @@ export function textOf(
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
-/** A row's title for a condition, cut where it is long. */
-export function named(item: Item): string {
-  const title = Array.from(textOf(item, "title") ?? item.id);
+/** A title for a condition, cut where it is long. */
+export function quoted(said: string): string {
+  const title = Array.from(said);
   return `"${title.slice(0, 60).join("")}${title.length > 60 ? "\u2026" : ""}"`;
+}
+
+export function named(item: Item): string {
+  return quoted(textOf(item, "title") ?? item.id);
 }
 
 // Completing or moving the task above changes none of these, so another value is a person's.
@@ -289,6 +296,29 @@ export class Session {
     return this.under(id).filter(
       (one) => one.list === list && !one.task.hidden,
     );
+  }
+
+  /**
+   * Throws where Google hasn't answered the delete of a task under this one:
+   * completing this one changes that one, which would read as a restore of it.
+   */
+  undecided(id: string, { outbound }: Pick<WriteContext, "outbound">): void {
+    const deleting = unansweredDeletes({ outbound });
+    if (deleting.length === 0) return;
+    const items = new Map(
+      deleting.map(({ change: { item } }) => [textOf(item, "task_id"), item]),
+    );
+    const check = (above: string): void => {
+      for (const { task } of this.follow(above)) {
+        const item = items.get(task.id);
+        if (item !== undefined)
+          throw new Unreachable(
+            `The change waits until Google has answered whether it deleted ${named(item)}, which is under it`,
+          );
+        check(task.id);
+      }
+    };
+    check(id);
   }
 
   /** What is under this task went with it, to `list` where it moved. */
