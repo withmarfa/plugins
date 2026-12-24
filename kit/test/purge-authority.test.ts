@@ -395,7 +395,8 @@ describe("a purge of an item the connector never agreed", () => {
       const state = harness.server.connectorState ?? {};
       const [witness] = state["outbound"] as OutboundRecord[];
       if (witness === undefined) throw new Error("no write is journaled");
-      const { token: _, acknowledged, change, ...rest } = witness;
+      const { acknowledged, change, ...rest } = witness;
+      Reflect.deleteProperty(rest, "token");
       const { properties } = harness.server.byId(id);
       const typed = {
         ...rest,

@@ -68,8 +68,7 @@ export interface OutboundRecord {
 
 export const agreedIn = (
   record: OutboundRecord | undefined,
-): Agreement | undefined =>
-  record?.agreement && agreementIn(record.agreement);
+): Agreement | undefined => record?.agreement && agreementIn(record.agreement);
 
 export interface PurgeMark {
   // The link the purge goes by where the record names another, `null` where it
