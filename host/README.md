@@ -302,12 +302,24 @@ the plugin, or a run you ask for, ends the connector's wait once.
   succeeds, also when the host restarts. Code that the network keeps from the
   host, or a server's own failure (`5xx`), is in `status` only.
 
-  When the connector has no registration yet, the host makes one to report on.
-  It deletes that registration before a new version gets its key, so the failed
-  run leaves `marfa attention`. It never deletes a registration that the
-  connector made or took over. When you take the connector off this host, Marfa
-  ends the key at once, so the host can't delete the registration: use
-  `marfa connectors delete <id>`.
+  When nothing has registered with the connector's current key, as for each new
+  version, the host registers it to report on. It deletes that registration
+  before a new version gets its key, so the failed run leaves `marfa attention`.
+  It never deletes a registration that the connector made or took over.
+
+  In these cases the registration stays, and the failed run with it:
+
+  - The connector has a webhook endpoint, live or retired, or Marfa doesn't
+    answer whether it has one. Marfa deletes a connector's endpoints, and the
+    deliveries they stored, with its latest registration.
+  - Marfa doesn't delete the registration after three tries.
+  - You take the connector off this host. Marfa ends the key at once, so the
+    host can't delete the registration.
+
+  Delete the registration yourself with `marfa connectors delete <id>`.
+  `marfa attention` shows its ID. If the connector has a webhook endpoint, wait
+  until the connector runs again, on this host or another. Its endpoints and
+  deliveries then belong to its new registration, and stay.
 
 - **A folder left by a connector the host no longer runs can't be deleted:**
   the log says so once, and every connector still starts. Delete the folder
@@ -416,8 +428,9 @@ No key is printed, logged or passed on a command line.
   has (`POST /connectors`) and to report one failed run
   (`POST /connectors/<id>/runs`), so you see the failure in Marfa.
 - Before it asks for a key that replaces another, the host uses the old key to
-  look for a registration it made for such a report, and to delete it
-  (`DELETE /connectors/<id>`).
+  look for a registration it made for such a report. If the connector has no
+  webhook endpoint (`GET /connectors/<id>/endpoints`), the host deletes that
+  registration (`DELETE /connectors/<id>`).
 
 ## What a connector can do
 

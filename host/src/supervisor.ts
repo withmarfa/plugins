@@ -1081,7 +1081,11 @@ export class Supervisor {
   // Marfa ends a connector's key as it makes the next, and no other key of this host's deletes what was registered with it. So the next key waits for a few tries, but not for good, since the connector waits too.
   private async deleteReport(slot: Slot, key: string): Promise<boolean> {
     try {
-      await this.options.api.deleteStartFailure(key);
+      const kept = await this.options.api.deleteStartFailure(key);
+      if (kept !== undefined)
+        this.log(
+          `${slot.plugin}: the failed run it reported stays in Marfa, since the connector's webhook endpoints would be deleted with it; once the connector runs again, delete it with \`marfa connectors delete ${kept}\``,
+        );
     } catch (error) {
       slot.failedDeletions += 1;
       const why = `could not clear what this host reported with its last key from Marfa (${messageOf(error)})`;

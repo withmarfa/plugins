@@ -1858,6 +1858,24 @@ describe("the connector host's supervisor", () => {
       expect(spawned("rss")).toBe(2);
     });
 
+    it("starts the next version at once when its report has to stay, and says how to delete it", async () => {
+      const { api, server, lines, step, poll, spawned } = supervised();
+      const code = server.serve("rss", connectorCode());
+      api.hasEndpoints = true;
+      api.connectors = [assigned("rss", "0.0.1", { ...code, sha256: wrong })];
+      await step();
+      await poll();
+      api.connectors = [assigned("rss", "0.0.2", code)];
+      await poll();
+      expect(api.deletions).toBe(1);
+      expect(spawned("rss")).toBe(1);
+      expect(
+        lines.filter((line) =>
+          line.includes("`marfa connectors delete reg-kept`"),
+        ),
+      ).toHaveLength(1);
+    });
+
     it("reports a connector that then ends before it registers itself, also after a restart", async () => {
       const first = supervised();
       const { api, home } = first;

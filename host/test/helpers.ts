@@ -253,12 +253,16 @@ export class ScriptedApi implements HostApi {
 
   deleteFails = false;
   deletions = 0;
+  hasEndpoints = false;
 
-  deleteStartFailure(key: string): Promise<void> {
+  deleteStartFailure(key: string): Promise<string | undefined> {
     this.deletions += 1;
     if (this.deleteFails) return Promise.reject(new Error("503 unavailable"));
-    if (this.registered.get(key)?.own === false) this.registered.delete(key);
-    return Promise.resolve();
+    if (this.registered.get(key)?.own !== false)
+      return Promise.resolve(undefined);
+    if (this.hasEndpoints) return Promise.resolve("reg-kept");
+    this.registered.delete(key);
+    return Promise.resolve(undefined);
   }
 
   privateHosts(

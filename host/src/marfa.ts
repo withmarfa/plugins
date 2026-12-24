@@ -167,8 +167,8 @@ export interface HostApi {
   reportStartFailure(
     failure: StartFailure,
   ): Promise<"reported" | "known" | "key refused">;
-  // Deletes the registration `reportStartFailure` made with this key, unless the connector has registered with it since.
-  deleteStartFailure(key: string): Promise<void>;
+  // Deletes the registration `reportStartFailure` made with this key, unless the connector has registered with it since. Marfa deletes a connector's endpoints, and the deliveries they stored, with its latest registration: one that lists any, live or retired, stays, and its ID is the answer.
+  deleteStartFailure(key: string): Promise<string | undefined>;
   privateHosts(
     registration: string,
     credential: string,
@@ -326,11 +326,19 @@ export function hostApi(
       const held = await registrationOf(connector);
       if (!held.ok) {
         // A key that Marfa has ended deletes nothing.
-        if (refusedKey(held)) return;
+        if (refusedKey(held)) return undefined;
         throw new Error(held.reason);
       }
-      if (held.own?.description !== madeToReport) return;
+      if (held.own?.description !== madeToReport) return undefined;
       const { id } = held.own;
+      const endpoints = await call(origin, () =>
+        connector.GET("/connectors/{id}/endpoints", {
+          params: { path: { id } },
+          signal: timeout(),
+        }),
+      );
+      if (!endpoints.ok) throw new Error(endpoints.reason);
+      if (endpoints.data.data.length !== 0) return id;
       const deleted = await call(origin, () =>
         connector.DELETE("/connectors/{id}", {
           params: { path: { id } },
@@ -338,6 +346,7 @@ export function hostApi(
         }),
       );
       if (!deleted.ok) throw new Error(deleted.reason);
+      return undefined;
     },
     async privateHosts(registration, credential, setting, signal) {
       const answer = await call(origin, () =>

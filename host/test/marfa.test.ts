@@ -260,6 +260,11 @@ describe("the connector host's calls to Marfa", () => {
       const held: Held[] = [
         { id: "other", key_id: "key-9", description: null, runs: [] },
       ];
+      // The endpoints an earlier version made, which Marfa lists for the source's latest registration and deletes with it.
+      const source: { latest: string; endpoints: { retired_at?: string }[] } = {
+        latest: "reg-0",
+        endpoints: [],
+      };
       const own = () => held.find((one) => one.key_id === "key-1");
       const register = (body: Partial<Held>): Held => {
         const mine = own() ?? { id: "reg-1", key_id: "key-1", runs: [] };
@@ -270,9 +275,10 @@ describe("the connector host's calls to Marfa", () => {
           now,
           ...held.filter((o) => o.id !== now.id),
         );
+        source.latest = now.id;
         return now;
       };
-      const state = { status: 200 };
+      const state = { status: 200, endpointsStatus: 200 };
       const send: typeof fetch = async (input, init) => {
         const request = new Request(input, init);
         expect(request.headers.get("authorization")).toBe(
@@ -281,7 +287,7 @@ describe("the connector host's calls to Marfa", () => {
         const text = await request.text();
         const body = (text === "" ? {} : JSON.parse(text)) as Partial<Held>;
         const { pathname } = new URL(request.url);
-        const [, , id, runs] = pathname.split("/");
+        const [, , id, part] = pathname.split("/");
         if (state.status !== 200)
           return marfaAnswer(state.status, { error: { code: "unauthorized" } });
         if (pathname === "/keys/current")
@@ -291,8 +297,18 @@ describe("the connector host's calls to Marfa", () => {
             ? marfaAnswer(200, { data: held })
             : marfaAnswer(201, register(body));
         const at = held.findIndex((one) => one.id === id);
-        if (runs === undefined) held.splice(at, 1);
-        else if (request.method === "GET")
+        if (part === "endpoints")
+          return state.endpointsStatus === 200
+            ? marfaAnswer(200, {
+                data: id === source.latest ? source.endpoints : [],
+              })
+            : marfaAnswer(state.endpointsStatus, {
+                error: { code: "unavailable" },
+              });
+        if (part === undefined) {
+          held.splice(at, 1);
+          if (id === source.latest) source.endpoints = [];
+        } else if (request.method === "GET")
           return marfaAnswer(200, { data: held[at]?.runs });
         else held[at]?.runs.unshift(body as Held["runs"][number]);
         return marfaAnswer(200, { ok: true });
@@ -307,7 +323,7 @@ describe("the connector host's calls to Marfa", () => {
           error,
           ran,
         });
-      return { api, report, register, own, held, state };
+      return { api, report, register, own, held, source, state };
     }
 
     it("registers with the connector's own key, and tells each error once until a run succeeds", async () => {
@@ -362,6 +378,29 @@ describe("the connector host's calls to Marfa", () => {
       state.status = 200;
       await deleted();
       expect(ids()).toEqual(["other"]);
+    });
+
+    it("keeps the registration it made while the connector's endpoints would go with it, or while it can't tell", async () => {
+      const { api, report, own, source, state } = standIn();
+      const deleted = () => api.deleteStartFailure("marfa_k1_rss");
+      const live = {};
+      // Marfa keeps the deliveries of a retired endpoint readable.
+      const retired = { retired_at: "2026-11-22T09:00:00Z" };
+      source.endpoints = [live];
+      await report("no code");
+      for (const endpoints of [[live], [retired]]) {
+        source.endpoints = endpoints;
+        const kept = await deleted();
+        expect(source.endpoints).toEqual(endpoints);
+        expect(kept).toBe("reg-1");
+      }
+      source.endpoints = [];
+      state.endpointsStatus = 503;
+      await expect(deleted()).rejects.toThrow("503");
+      expect(own()).toBeDefined();
+      state.endpointsStatus = 200;
+      expect(await deleted()).toBeUndefined();
+      expect(own()).toBeUndefined();
     });
   });
 
