@@ -158,7 +158,11 @@ describe("a mapping preview", () => {
   });
 
   it("with a draft renders though the key does not write the kind's own type, unless the draft lands there", async () => {
-    const mapping = { enabled: true, target_type: target, tier: "feed" };
+    const mapping = {
+      enabled: true,
+      target_type: target,
+      tier: "feed",
+    } as const;
     harness.server.mapping.kinds = { entry: { ...mapping } };
     harness.server.deleteType("test.entry");
     const elsewhere = ask({ mapping });
