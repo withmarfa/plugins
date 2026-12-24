@@ -1339,7 +1339,7 @@ describe("the connector host's supervisor", () => {
       ).toEqual(["5 s", "10 s", "20 s", "40 s"]);
       const rss = supervisor.status().connectors[0];
       expect(rss?.detail).toMatch(
-        /^not started, since its key could not be kept: EACCES/,
+        /^not started, since its key could not be kept in .*rss \(EACCES\)$/,
       );
       expect(rss?.nextStart).toBeDefined();
       chmodSync(home.connector("rss"), 0o700);

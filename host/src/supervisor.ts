@@ -1003,15 +1003,18 @@ export class Supervisor {
             ? `version ${entry.version} replaces ${mintedFor ?? "an unknown version"}`
             : undefined;
     if (cause !== undefined) {
+      const folder = home.connector(plugin);
       const unkept = (error: unknown): void => {
+        // The message names a temporary file, a new one each time.
+        const { code } = error as NodeJS.ErrnoException;
         this.putOff(
           slot,
-          `not started, since its key could not be kept: ${messageOf(error)}`,
+          `not started, since its key could not be kept in ${folder} (${code ?? messageOf(error)})`,
         );
       };
       // Each mint revokes the last key and is written in the owner's audit log.
       try {
-        checkWritable(home.connector(plugin));
+        checkWritable(folder);
       } catch (error) {
         unkept(error);
         return undefined;
