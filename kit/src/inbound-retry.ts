@@ -540,7 +540,11 @@ function after(
       ...Object.fromEntries(
         [...changed].map((field) => [field, item.properties[field]]),
       ),
-      ...answer?.properties,
+      ...Object.fromEntries(
+        Object.entries(answer?.properties ?? {}).filter(
+          ([field]) => answer?.keep?.includes(field) !== true,
+        ),
+      ),
     },
     ...(laterThan(answer?.changed_at, entry.changed_at) && {
       changed_at: answer?.changed_at,

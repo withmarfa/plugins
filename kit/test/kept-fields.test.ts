@@ -16,6 +16,7 @@ const ownType: TypeDefinition = {
       type: "status",
       status_values: [
         { value: "open", group: "not_started" },
+        { value: "stuck", group: "in_progress" },
         { value: "done", group: "completed" },
       ],
     },
@@ -42,6 +43,7 @@ beforeEach(async () => {
         type: "status",
         status_values: [
           { value: "not_started", group: "not_started" },
+          { value: "open", group: "not_started" },
           { value: "completed", group: "completed" },
         ],
       },
@@ -171,6 +173,75 @@ describe("a field the entry keeps", () => {
     expect(harness.server.row("a:1").state).toBe("trashed");
   });
 
+  it("is told from a status word the mapping has no place for, which brings a row back from the bin once", async () => {
+    mapFields({ title: { from: "title" }, status: { from: "status" } });
+    const given = { ...held(), revive: true };
+    await ran(given);
+    const { id } = harness.server.row("a:1");
+    harness.server.trash(id);
+    await ran(given);
+    given.entries = [
+      { ...whole, properties: { ...whole.properties, status: "stuck" } },
+    ];
+    await ran(given);
+    expect(harness.server.byId(id)).toMatchObject({
+      state: "active",
+      properties: { status: "completed" },
+    });
+
+    harness.server.trash(id);
+    await ran(given);
+    await ran(given);
+    expect(harness.server.byId(id).state).toBe("trashed");
+  });
+
+  it("is sent only once a person changes it where nothing is agreed, and is said to be replaced by the vendor's", async () => {
+    mapFields({
+      title: { from: "title" },
+      body: { from: "note" },
+      status: { from: "status" },
+    });
+    const given = held();
+    await ran(given);
+    const { id } = harness.server.row("a:1");
+    harness.server.agreements.delete(id);
+    given.entries = [unread("One")];
+    await ran(given);
+    harness.server.edit(id, { status: "open" });
+    await ran(given);
+
+    given.entries = [
+      {
+        ...whole,
+        properties: { ...whole.properties, note: "Later", status: "open" },
+      },
+    ];
+    expect(await ran(given)).toMatchObject({
+      body: "Later",
+      status: "open",
+    });
+    expect(given.changes.map(({ changed }) => [...changed])).toEqual([
+      ["status"],
+    ]);
+    expect(harness.problems()[`replaced:${ownType.id}:body`]).toContain(id);
+  });
+
+  it("stands as a person's where nothing is agreed and the kind preserves what the row held", async () => {
+    const given = {
+      ...held(),
+      policy: () => ({ firstAgreement: "preserve" as const }),
+    };
+    await ran(given);
+    harness.server.agreements.delete(harness.server.row("a:1").id);
+    given.entries = [unread("One")];
+    await ran(given);
+    given.entries = [
+      { ...whole, properties: { ...whole.properties, note: "Later" } },
+    ];
+    expect(await ran(given)).toMatchObject({ note: "Hello" });
+    expect(given.changes.at(-1)?.changed).toContain("note");
+  });
+
   it("is still sent to the vendor where a person changed it", async () => {
     const given = held();
     await ran(given);
@@ -207,5 +278,28 @@ describe("a field the entry keeps", () => {
     await harness.twoWay(given);
     given.entries = [];
     expect(await ran(given)).toMatchObject({ title: "Two", note: "Hello" });
+  });
+
+  it("is not cleared from a refused entry by an answer that keeps it", async () => {
+    const given = held();
+    await ran(given);
+    const { id } = harness.server.row("a:1");
+    given.entries = [
+      { ...whole, properties: { ...whole.properties, note: "Later" } },
+    ];
+    harness.server.refuseNext(`PATCH /items/${id}`, 400, "invalid_properties");
+    await harness.twoWay(given);
+    given.entries = [];
+    given.answer = () => ({
+      source_id: "a:1",
+      properties: { title: "Mine", vendor_id: "v1", note: null },
+      keep: ["note"],
+    });
+    harness.server.edit(id, { title: "Mine" });
+    // The refusal still stands while the edit is sent.
+    harness.server.refuseNext(`PATCH /items/${id}`, 400, "invalid_properties");
+    await harness.twoWay(given);
+    expect(given.changes).toHaveLength(1);
+    expect(await ran(given)).toMatchObject({ title: "Mine", note: "Later" });
   });
 });

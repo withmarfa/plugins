@@ -480,6 +480,10 @@ export function merge(input: MergeInput): Merged {
       mark(held(row.properties, field)),
       row.updated_at,
     );
+  // Where nothing is agreed, the value is a person's by the kind's own rule.
+  const personsFirst = (field: string): boolean =>
+    input.observe?.(field) === true ||
+    (input.preserveFirst === true && !readOnly(field));
   const vendorMark = (field: string): string =>
     agreement !== undefined && input.asAgreed?.has(field) === true
       ? at(agreement.vendor, field)
@@ -504,20 +508,21 @@ export function merge(input: MergeInput): Merged {
     }
   };
 
-  // Where nothing is agreed and the row already holds the entry's value, as
-  // after a create, that value is agreed.
-  const unwritten = new Set(
-    [...leftAsHeld(entry)].filter(
-      (field) =>
-        agreement !== undefined ||
-        mark(held(row.properties, field)) !== mark(held(theirs, field)),
-    ),
-  );
+  const unwritten = leftAsHeld(entry);
   const unread = named(row.properties, unreadKey);
+  const byHand = [...(agreement?.byHand ?? [])];
   for (const field of fields) {
     if (unwritten.has(field)) {
-      // The row keeps what it holds, and the agreement what it held.
-      keep(field, undefined);
+      // The row keeps what it holds, and the agreement what it held. Where
+      // nothing is agreed, no one can say whose value the row holds: agreed on
+      // Marfa's side alone, it is never sent as an edit, and is not lost
+      // without a word once the vendor's replaces it.
+      const now = mark(held(row.properties, field));
+      if (agreement !== undefined) keep(field, undefined);
+      else if (now !== "" && !personsFirst(field)) {
+        marfa[field] = now;
+        if (!readOnly(field)) byHand.push(field);
+      }
       continue;
     }
     const vendorNow = vendorMark(field);
@@ -711,7 +716,7 @@ export function merge(input: MergeInput): Merged {
     ...(changedAt !== undefined && { changedAt }),
     ...(Object.keys(waiting).length > 0 && { waiting, edited }),
     ...(Object.keys(moved).length > 0 && { moved }),
-    byHand: (agreement?.byHand ?? []).filter(
+    byHand: byHand.filter(
       (field) =>
         !taken.includes(field) && at(vendor, field) !== at(marfa, field),
     ),
