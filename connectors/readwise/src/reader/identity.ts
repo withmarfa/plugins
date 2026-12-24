@@ -65,7 +65,7 @@ const maxBytes = 512 * 1024;
 const aliasBytes = 96 * 1024;
 const maxCursors = 4096;
 // 16 KiB: with 20,000 documents noted, one in 16 others is asked for too.
-const toAskRoom = 8_192;
+const toAskRoom = 4_096;
 const toAskSalt = "claims";
 const catalogVersion = "reader-claims-with-walk-evidence";
 const fullEvery = 24 * 60 * 60 * 1000;

@@ -26,6 +26,16 @@ it("keeps 50,000 listed keys across saves in under 96 KiB, and takes few others 
   expect([...first].filter((one) => second.has(one)).length).toBeLessThan(20);
 });
 
+it("takes next to none for listed where the listing is small", () => {
+  let wrong = 0;
+  for (let walk = 0; walk < 40; walk++) {
+    const listed = Listed.of(1_500, String(walk));
+    for (let n = 0; n < 1_500; n++) listed.add(key(n));
+    for (let n = 1_500; n < 2_500; n++) if (listed.has(key(n))) wrong++;
+  }
+  expect(wrong).toBeLessThan(5);
+});
+
 it("refuses a saved value that holds none", () => {
   expect(() => Listed.read("", "salt")).toThrow(/walk is invalid/);
 });
