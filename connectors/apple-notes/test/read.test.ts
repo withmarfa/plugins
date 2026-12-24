@@ -848,7 +848,9 @@ describe("a note that Notes locks under a new identifier", () => {
     );
     await ok(w, { apple_notes_confirm_archives: value });
     expect(w.harness.lastRun().summary).toContain("purged 1000");
-    expect(problems(w)["purges-waiting"]).toMatch(/^200 rows .* at most 1000$/u);
+    expect(problems(w)["purges-waiting"]).toMatch(
+      /^200 rows .* at most 1000$/u,
+    );
     await ok(w);
     expect(all.every((one) => gone(one.id))).toBe(true);
     expect(problems(w)["purges-waiting"]).toBeUndefined();
