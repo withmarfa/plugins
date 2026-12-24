@@ -329,6 +329,8 @@ export class Supervisor {
   private firstPoll = true;
   private stopping = false;
   private unlinked = false;
+  // While another Marfa answers, it refuses every key: nothing starts, and no refusal counts.
+  private stranger = false;
   private readonly halt = new AbortController();
   private readonly skipped = new Set<string>();
 
@@ -382,16 +384,20 @@ export class Supervisor {
       await this.unlink();
       return "unlinked";
     }
-    if (answer.kind === "failed") {
+    if (answer.kind !== "ok") {
       this.pollFailures += 1;
       const wait = doubling(pollRetryMs, longestPollRetryMs, this.pollFailures);
       this.nextPollAt = now + wait;
       this.pollError = answer.reason;
+      if (answer.kind === "stranger") this.stranger = true;
       this.log(
-        `could not ask Marfa what this host runs (${answer.reason}); the connectors keep running, and the host asks again in ${duration(wait)}`,
+        answer.kind === "stranger"
+          ? `${answer.reason}. The host keeps every connector's key and code, starts none, and asks again in ${duration(wait)}`
+          : `could not ask Marfa what this host runs (${answer.reason}); the connectors keep running, and the host asks again in ${duration(wait)}`,
       );
       return "ok";
     }
+    if (this.stranger) this.ownMarfaIsBack();
     this.pollFailures = 0;
     this.pollError = undefined;
     this.polledAt = wall;
@@ -431,6 +437,18 @@ export class Supervisor {
     return "ok";
   }
 
+  private ownMarfaIsBack(): void {
+    this.stranger = false;
+    this.log(
+      "the Marfa this host is linked to answers again, so its connectors go on with the keys they had",
+    );
+    for (const slot of this.slots.values()) {
+      slot.mintFor3 = false;
+      if (slot.hold?.kind === "key") slot.hold = undefined;
+      if (slot.pending?.code === 3) slot.pending = undefined;
+    }
+  }
+
   private async forgetUnassigned(seen: ReadonlySet<string>): Promise<void> {
     for (const name of await this.kept()) {
       if (seen.has(name)) continue;
@@ -463,7 +481,7 @@ export class Supervisor {
   private async unlink(): Promise<void> {
     this.unlinked = true;
     this.log(
-      "Marfa refused this host's key: the host was removed, or linked again on another machine. Its connectors stop, and their keys and code are deleted. To run connectors here again, install with a new link: marfa-connector-host install '<link>'",
+      "Marfa refused this host's key: the host was removed, or linked again on another machine, or this Marfa was put back to a copy from before the host was linked. Its connectors stop, and their keys and code are deleted. To run connectors here again, install with a new link: marfa-connector-host install '<link>'",
     );
     await this.stop();
     for (const name of await this.kept())
@@ -563,6 +581,7 @@ export class Supervisor {
     const { plugin } = slot;
     // Set aside by the removal below while `kick` had one more drive to do.
     if (this.slots.get(plugin) !== slot) return;
+    if (this.stranger) return;
     if (slot.removed) {
       await this.stopChild(slot, unassignedReason);
       await this.forget(plugin, unassignedReason);
@@ -1265,6 +1284,10 @@ export class Supervisor {
       this.log(
         `${said}; it starts again once Marfa holds another version of it`,
       );
+    } else if (exit.code === 3 && this.stranger) {
+      this.log(
+        `${said}; it starts again once the Marfa this host is linked to answers`,
+      );
     } else if (exit.code === 3 && !slot.mintedFor3) {
       slot.mintFor3 = true;
       this.log(`${said}; it starts again on a new key`);
@@ -1275,6 +1298,8 @@ export class Supervisor {
         fingerprint: entry.fingerprint,
         keyMinted: entry.key_minted,
       };
+      // Another Marfa may have refused the key, which only a poll tells.
+      this.nextPollAt = now;
       this.log(
         `${said} again, on a key minted for it just now; it starts again once Marfa holds another version or key for it`,
       );
@@ -1457,6 +1482,10 @@ export class Supervisor {
             "it stopped itself for a pause; it starts again once Marfa says it is not paused",
           );
         if (every === undefined) return stopped(intervalRefusedDetail);
+        if (this.stranger)
+          return stopped(
+            "it starts again once the Marfa this host is linked to answers",
+          );
         const hold = slot.hold;
         if (hold?.kind === "definition")
           return stopped(
