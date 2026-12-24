@@ -51,7 +51,10 @@ it("retains a compact failed purge while another row has journaled work", async 
     harness.server.purge("two");
     fail = false;
     expect(await once()).toBe(0);
-    expect(harness.kept()["purges"]).toHaveLength(1);
+    const purges = harness.kept()["purges"] as { properties: unknown }[];
+    expect(purges.map(({ properties }) => properties)).toEqual([
+      { vendor_id: "vendor-two" },
+    ]);
   } finally {
     await harness.close();
   }

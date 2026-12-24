@@ -164,7 +164,7 @@ const personWriter: StateWriter = {
 
 const words = ["not_started", "in_progress", "completed", "canceled"];
 
-/** Marfa's own task, which `stub-against-marfa.test.ts` holds to the server's. */
+// `stub-against-marfa.test.ts` holds these fields to the server's.
 export const coreTask = {
   id: "core.task",
   fields: {
@@ -4099,8 +4099,6 @@ export class ScriptedServer {
     );
   }
 
-  /** One item of a create or a bulk write, which the natural key makes an
-   *  update of the row that holds it. */
   private land(entry: Record<string, unknown>): Landing {
     const refused = (
       code: string,

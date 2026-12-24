@@ -110,8 +110,7 @@ function takes(field: Values, value: unknown): boolean {
 const valueOf = (values: Values, name: string): unknown =>
   Object.hasOwn(values, name) ? (values[name] ?? undefined) : undefined;
 
-/** The properties of `left` that Marfa refuses, judging a value only where it
- *  differs from the one in `held`. */
+// A declared value the same as the one in `held` is not judged again.
 export function refusedProperties(
   fields: Fields,
   left: Values,

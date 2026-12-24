@@ -120,7 +120,6 @@ export const linkedType: TypeDefinition = {
   link_field: "vendor_id",
 };
 
-/** The entry's type with a list the owner added to it. */
 export const labelledType: TypeDefinition = {
   ...linkedType,
   fields: {
