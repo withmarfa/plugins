@@ -1120,6 +1120,10 @@ export class ScriptedServer {
       this.movedByOthers.add(id);
   }
 
+  setWriter(id: string, key: string): void {
+    this.writers.set(id, { ...connectorWriter, id: key });
+  }
+
   stateWriter(id: string): StateWriter | null {
     return this.stateWriters.get(id) ?? null;
   }
@@ -1521,6 +1525,10 @@ export class ScriptedServer {
   private now(): string {
     this.clock += 1000;
     return new Date(this.clock).toISOString();
+  }
+
+  get time(): number {
+    return this.clock;
   }
 
   advance(ms: number): void {

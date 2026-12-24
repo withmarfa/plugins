@@ -1700,9 +1700,9 @@ export class Marfa {
     return found;
   }
 
-  // The rows as they stand with who last moved each between states, less those
+  // The rows as Marfa holds them with who last wrote and moved each, less those
   // that are gone. A bulk read leaves out the bin, so `binned` are read singly.
-  async movers(
+  async withWriters(
     ids: readonly string[],
     binned: readonly string[],
   ): Promise<Item[]> {
@@ -1718,7 +1718,7 @@ export class Marfa {
       found.push(...data.data);
     }
     for (const id of binned) {
-      const item = await this.item(id, true);
+      const item = await this.raw.item(id, true);
       if (item !== undefined) found.push(item);
     }
     return found;

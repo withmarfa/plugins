@@ -25,6 +25,9 @@ export default defineConfig({
       ".claude/**",
       "_trash/**",
       "_archive/**",
+      ...(process.env["RANDOM_SEQUENCES"] === undefined
+        ? ["kit/test/random-sequences.test.ts"]
+        : []),
       ...(onPinnedMajor && process.platform === "darwin"
         ? []
         : ["host/test/macos-profile.test.ts"]),

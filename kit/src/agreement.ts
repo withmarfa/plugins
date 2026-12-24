@@ -722,21 +722,56 @@ export function merge(input: MergeInput): Merged {
   };
 }
 
-// An answer that moved the vendor's side of these fields, which an edit it did
-// not answer waits on: `was` is the agreement from before it. `Store.set` drops
-// those that did not move.
-export function movedByAnswer(
-  was: Agreement,
-  next: Agreement,
-  fields: readonly string[],
+// What was agreed when a write was journaled, with what has been agreed since of
+// all that the write does not carry.
+export function asAgreedSince(
+  journaled: Agreement,
+  now: Agreement | undefined,
+  sent: ReadonlySet<string>,
+  carries: { readonly status: boolean; readonly connections: boolean },
 ): Agreement {
-  const moved: Record<string, string> = {};
-  for (const field of fields) moved[field] = at(was.vendor, field);
-  return { ...next, moved: { ...moved, ...next.moved } };
+  if (now === undefined) return journaled;
+  const next = { ...journaled };
+  for (const key of [
+    "file",
+    ...(carries.status ? [] : (["paired"] as const)),
+    ...(carries.connections
+      ? []
+      : ([
+          "connections",
+          "apart",
+          "pending",
+          "refusals",
+          "positions",
+          "pendingAt",
+        ] as const)),
+  ] as const) {
+    Reflect.deleteProperty(next, key);
+    if (now[key] !== undefined) Object.assign(next, { [key]: now[key] });
+  }
+  for (const key of [
+    "vendor",
+    "marfa",
+    "waiting",
+    "edited",
+    "moved",
+    "theirs",
+  ] as const) {
+    const side = Object.fromEntries([
+      ...Object.entries(journaled[key] ?? {}).filter(([one]) => sent.has(one)),
+      ...Object.entries(now[key] ?? {}).filter(([one]) => !sent.has(one)),
+    ]);
+    if (key === "vendor" || key === "marfa" || Object.keys(side).length > 0)
+      Object.assign(next, { [key]: side });
+    else Reflect.deleteProperty(next, key);
+  }
+  return next;
 }
 
 export interface CarriedInput {
   readonly fields: readonly string[];
+  readonly link?: string | undefined;
+  readonly observe?: (field: string) => boolean;
   readonly agreement: Agreement | undefined;
   readonly properties: Readonly<Record<string, unknown>>;
   readonly state: AgreedState;
@@ -745,9 +780,16 @@ export interface CarriedInput {
 }
 
 export function carried(input: CarriedInput): Agreement {
-  const { fields, agreement, properties, state, changed, answered } = input;
+  const { fields, link, agreement, properties, state, changed, answered } =
+    input;
   const marfa = { ...agreement?.marfa };
   const vendor = { ...agreement?.vendor };
+  // The row never took what the vendor stated as it took the trash.
+  if (agreement?.state === "trashed" && state !== "trashed")
+    for (const field of fields)
+      if (agreement.byHand?.includes(field) === true) continue;
+      else if (at(marfa, field) === "") Reflect.deleteProperty(vendor, field);
+      else vendor[field] = at(marfa, field);
   for (const field of changed) {
     const value = mark(held(properties, field));
     if (value === "") Reflect.deleteProperty(marfa, field);
@@ -756,25 +798,27 @@ export function carried(input: CarriedInput): Agreement {
     if (value === "") Reflect.deleteProperty(vendor, field);
     else vendor[field] = value;
   }
-  const answeredSide =
-    answered === undefined
-      ? undefined
-      : sideOf(fields, cleaned(answered.properties));
-  if (answeredSide !== undefined) {
-    for (const field of fields) Reflect.deleteProperty(vendor, field);
-    Object.assign(vendor, answeredSide);
+  if (answered !== undefined) {
+    // An answer states the whole item, so a field the change did not carry can
+    // be one the vendor changed. It stays as last agreed until the row takes it,
+    // which a row in the bin never does. A field that is only observed is never
+    // sent, so where the answer leaves it out the vendor holds none.
+    const stated = fields.filter(
+      (field) =>
+        field === link ||
+        changed.includes(field) ||
+        (state === "trashed" && agreement?.byHand?.includes(field) !== true) ||
+        (input.observe?.(field) === true &&
+          !Object.hasOwn(answered.properties, field)),
+    );
+    const said = sideOf(stated, cleaned(answered.properties));
+    for (const field of stated) Reflect.deleteProperty(vendor, field);
+    Object.assign(vendor, said);
   }
-  // The row does not take the answer over a person's value, so the vendor's
-  // next read still has to find it changed.
   const byHand = (agreement?.byHand ?? []).filter(
     (field) =>
       !changed.includes(field) && at(vendor, field) !== at(marfa, field),
   );
-  for (const field of byHand) {
-    const was = at(agreement?.vendor ?? {}, field);
-    if (was === "") Reflect.deleteProperty(vendor, field);
-    else vendor[field] = was;
-  }
   const changedAt = answered?.changed_at ?? agreement?.changedAt;
   const moved = Object.fromEntries(
     Object.entries(agreement?.moved ?? {}).filter(

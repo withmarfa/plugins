@@ -136,6 +136,8 @@ export interface Kept extends KeptHolds {
   // For each kind's own type, as `carryingNow` lists them.
   carrying?: Record<string, Carrying[]>;
   moving?: Moving;
+  // A rewrite wrote rows since the cursor, which the log shows as any write.
+  rewritten?: true;
   // What rewrites left out, by condition, until a run that ends well says it.
   leftOut?: Record<string, LeftOut>;
   carried?: Record<string, CarriedKind>;
@@ -173,6 +175,7 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     ...(kept.relinked !== undefined && { relinked: kept.relinked }),
     ...(kept.mapping !== undefined && { mapping: kept.mapping }),
     ...(kept.watched !== undefined && { watched: kept.watched }),
+    ...(kept.rewritten === true && { rewritten: true }),
     ...(kept.landed !== undefined && { landed: kept.landed }),
     ...(kept.landedUnder !== undefined && {
       landedUnder: kept.landedUnder,
@@ -509,6 +512,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...(isMapping(mapping) && { mapping }),
     ...(Array.isArray(watched) &&
       watched.every((type) => typeof type === "string") && { watched }),
+    ...(kept["rewritten"] === true && { rewritten: true }),
     ...(Object.keys(landed).length > 0 && { landed }),
     ...(Object.keys(landedUnder).length > 0 && { landedUnder }),
     ...(onTypes !== undefined && { onTypes }),
@@ -603,6 +607,7 @@ export class AgreementBlocked extends Error {
 export class Store {
   private readonly read = new Map<string, Agreement | null>();
   private readonly pending = new Map<string, Agreement | null>();
+  private readonly kept = new Map<string, string>();
   readonly oversized = new Set<string>();
 
   constructor(
@@ -670,6 +675,7 @@ export class Store {
             null,
         );
         savedAt?.set(row.item_id, row.updated_at);
+        this.kept.set(row.item_id, row.updated_at);
       }
     }
   }
@@ -763,6 +769,11 @@ export class Store {
       const agreement = this.get(id);
       if (agreement !== undefined) yield [id, agreement];
     }
+  }
+
+  // When Marfa last took the row's agreement, as this run first read it.
+  keptAt(id: string): string | undefined {
+    return this.kept.get(id);
   }
 
   get(id: string): Agreement | undefined {

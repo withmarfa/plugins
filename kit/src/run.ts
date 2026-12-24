@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   agreedPosition,
+  asAgreedSince,
   agreedState,
   at,
   carried,
@@ -8,7 +9,6 @@ import {
   createKey,
   held,
   mark,
-  movedByAnswer,
   noteEdited,
   noteWaiting,
   occurredKey,
@@ -98,6 +98,7 @@ import {
   type Settling,
 } from "./holds.js";
 import { OwnerLinks } from "./owner-links.js";
+import { agreeOwnWrites, type Written } from "./own-writes.js";
 import {
   observe,
   placedInLog,
@@ -2305,6 +2306,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                   ]),
                 ),
               };
+              kept.rewritten = true;
               await store.save(kept);
             }
           }
@@ -3510,8 +3512,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
     }
   };
-  const movedByKit = ({ state_writer: writer }: Item): boolean =>
+  const isOwn = (writer: Item["writer" | "state_writer"]): boolean =>
     writer?.kind === "key" && ownKeys.includes(writer.id);
+  const movedByKit = (item: Item): boolean => isOwn(item.state_writer);
   const isRevived = async (item: Item): Promise<boolean> => {
     const found = await setup.marfa.item(item.id, true);
     return found !== undefined && movedByKit(found);
@@ -4816,7 +4819,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     {
       waitingRows,
       ...progress
-    }: Pick<Kept, "state" | "conditions" | "cursor" | "watched"> & {
+    }: Pick<
+      Kept,
+      "state" | "conditions" | "cursor" | "watched" | "rewritten"
+    > & {
       readonly waitingRows: readonly WaitingRow[];
     },
     saysLeftOut: boolean,
@@ -4857,11 +4863,12 @@ export async function runOnce<E extends SettingsDeclaration>(
       linksGivenUp: links.givenUp,
     };
   };
-  const followed = (): Pick<Kept, "cursor" | "watched"> => ({
+  const followed = (): Pick<Kept, "cursor" | "watched" | "rewritten"> => ({
     ...(acknowledged.cursor !== undefined && { cursor: acknowledged.cursor }),
     ...(acknowledged.watched !== undefined && {
       watched: acknowledged.watched,
     }),
+    ...(acknowledged.rewritten === true && { rewritten: true }),
   });
   const envelope = (
     vendorState: Record<string, unknown>,
@@ -5098,47 +5105,21 @@ export async function runOnce<E extends SettingsDeclaration>(
     await saveOutbound();
   };
   // A change to the tags alone sends no field, so a field its answer holds
-  // other than as agreed is one the vendor changed as it took the tags. Only
-  // those move: an agreed field can read back in a form Marfa keeps another
-  // way, such as a priority the vendor holds more coarsely.
+  // other than as agreed is one the vendor changed as it took the tags.
   const tagAnswer = async (item: Item, answered: Entry): Promise<void> => {
     const agreement = store.get(item.id);
     if (agreement === undefined || item.state === "trashed") return;
     const { spec, rows } = lane(item.type);
     const answer = withHeldTags(answered, item, spec);
-    const kind = forRow(spec, item, answer);
-    const status = kind.fieldMap?.statusField() ?? kind.statusField;
-    const said = cleaned(answer.properties);
-    const vendor = { ...agreement.vendor };
-    const moved = new Set<string>();
-    for (const field of kind.fields) {
-      if (
-        field === kind.link ||
-        field === status ||
-        agreement.byHand?.includes(field) === true ||
-        rows.laterRefused.get(item.id)?.values.has(field) === true ||
-        !Object.hasOwn(answer.properties, field)
-      )
-        continue;
-      const value = sideOf([field], said)[field];
-      if (value === (agreement.vendor[field] ?? undefined)) continue;
-      moved.add(field);
-      if (value === undefined) Reflect.deleteProperty(vendor, field);
-      else vendor[field] = value;
-    }
-    if (moved.size === 0) return;
-    const next: Agreement = {
-      ...agreement,
-      vendor,
-      ...(answer.changed_at !== undefined && { changedAt: answer.changed_at }),
-    };
-    const edited = changedInMarfa(agreement, [...moved], item.properties);
-    store.set(item.id, movedByAnswer(agreement, next, edited));
+    const { changed_at: changedAt } = answer;
+    if (changedAt !== undefined)
+      store.set(item.id, { ...agreement, changedAt });
     rows.adopt(item);
+    const status = spec.fieldMap?.statusField() ?? spec.statusField;
     await rows.adoptAnswer(
       item.id,
       answer,
-      new Set(kind.fields.filter((field) => !moved.has(field))),
+      new Set(status === undefined ? [] : [status]),
       item,
     );
   };
@@ -6005,6 +5986,38 @@ export async function runOnce<E extends SettingsDeclaration>(
     Reflect.deleteProperty(next, "waiting");
     return next;
   };
+  const writtenSince = (
+    { rows, resync }: LogRead,
+    settled: ReadonlyMap<string, unknown>,
+  ): Map<string, Written> => {
+    const written = new Map<string, Written>();
+    for (const [id, seen] of rows) {
+      const last = seen.frames.at(-1)?.item;
+      const agreement = store.get(id);
+      if (last === undefined || seen.purged || agreement === undefined)
+        continue;
+      const kind = forRow(lane(last.type).spec, last);
+      const status = kind.fieldMap?.statusField() ?? kind.statusField;
+      // Nothing is agreed of a create until its row is linked.
+      if (
+        kind.owned === false ||
+        (kind.link !== undefined && agreement.link === undefined) ||
+        agreement.made !== undefined
+      )
+        continue;
+      const begun = settled.has(last.type);
+      written.set(id, {
+        // What was settled is as the row stands, so no version before counts.
+        seen: begun ? { ...seen, frames: seen.frames.slice(-1) } : seen,
+        fields: kind.fields.filter(
+          (field) => field !== kind.link && field !== status,
+        ),
+        unnoted: kind.observed,
+        whole: !begun && !resync && stored.rewritten !== true,
+      });
+    }
+    return written;
+  };
   // A move the kit made on the vendor's word is agreed though the run that made
   // it ended before it saved that. One that came with another row's move waits
   // for `remake`, whoever moved it. Answers the rows agreed.
@@ -6021,7 +6034,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       (id) => withdrawnIds.has(id) || trashing.has(id),
     );
     const agreed: string[] = [];
-    for (const item of await setup.marfa.movers(
+    for (const item of await setup.marfa.withWriters(
       moved.filter((id) => !binned.includes(id)),
       binned,
     )) {
@@ -6116,10 +6129,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       ),
       current.properties,
     );
-    const own = stale.length === 0 ? [] : await rows.agreeOwn(id, stale);
-    const edited = stale.filter((field) => !own.includes(field));
-    const back =
-      edited.length === 0 ? [] : await rows.putBack(id, edited, true);
+    const back = stale.length === 0 ? [] : await rows.putBack(id, stale, true);
     if (back.length > 0) {
       raised.set(`put-back:${id}`, putBackText(id, back));
     }
@@ -7309,6 +7319,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...(cursor !== undefined && { cursor, watched }),
       carried: carriedKinds,
     };
+    if (cursor !== undefined) Reflect.deleteProperty(acknowledged, "rewritten");
   };
   // Last, once every field write has landed: each row the vendor sent this
   // run, and each whose tags were written in Marfa since the last.
@@ -7772,6 +7783,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     const later = changeKind === "created" && item.state !== "active";
     const next = carried({
       fields: kind.fields,
+      link: kind.link,
+      observe: (field) => kind.observed?.has(field) === true,
       agreement: base,
       properties: item.properties,
       state: later ? "active" : agreedState(item.state),
@@ -7863,9 +7876,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         leftOut = true;
         const last = base.edited?.[field];
         if (last !== undefined) edited[field] = last;
-        const known = base.vendor[field];
-        if (known === undefined) Reflect.deleteProperty(next.vendor, field);
-        else next.vendor[field] = known;
       }
     }
     store.set(
@@ -7978,11 +7988,28 @@ export async function runOnce<E extends SettingsDeclaration>(
         // The create's link is confirmed separately from the captured values.
         const linked =
           record.confirmationAgreement?.link ?? store.get(id)?.link;
+        const sent =
+          record.operation === "remake"
+            ? new Set(
+                watchedFields(kind).filter(
+                  (field) =>
+                    field !== kind.outboundStatusField ||
+                    change.changed.has(field),
+                ),
+              )
+            : change.changed;
+        const status = kind.fieldMap?.statusField() ?? kind.statusField;
         const base: Agreement = {
-          vendor: {},
-          marfa: {},
-          state: "active",
-          ...record.agreement,
+          ...asAgreedSince(
+            record.agreement ?? { vendor: {}, marfa: {}, state: "active" },
+            before,
+            sent,
+            {
+              status: status !== undefined && sent.has(status),
+              connections:
+                record.moved !== undefined || record.operation === "remake",
+            },
+          ),
           ...(linked !== undefined && { link: linked }),
         };
         if (kind.link !== undefined && linked !== undefined) {
@@ -8009,16 +8036,6 @@ export async function runOnce<E extends SettingsDeclaration>(
               agreed[type] = [...new Set([...(agreed[type] ?? []), ...ids])];
           base.connections = agreed;
         }
-        const sent =
-          record.operation === "remake"
-            ? new Set(
-                watchedFields(kind).filter(
-                  (field) =>
-                    field !== kind.outboundStatusField ||
-                    change.changed.has(field),
-                ),
-              )
-            : change.changed;
         settle(
           kind,
           change.item,
@@ -8036,14 +8053,19 @@ export async function runOnce<E extends SettingsDeclaration>(
         )
           store.set(id, keepCarrying(before, answered, sent));
         if (record.answer !== undefined && live.state !== "trashed") {
-          await rows.adoptAnswer(id, record.answer, sent, change.item, true);
+          await rows.adoptAnswer(id, record.answer, sent, change.item);
           live = rows.known(id) ?? live;
         }
         const agreed = store.get(id);
         if (agreed === undefined)
           throw new Error("outbound settlement has no agreement");
         const { waiting, edited } = noteWaiting(
-          agreed,
+          // The write's own row does not hold an edit made since.
+          {
+            ...agreed,
+            waiting: { ...base.waiting, ...agreed.waiting },
+            edited: { ...base.edited, ...agreed.edited },
+          },
           watchedFields(kind),
           live.properties,
           live.updated_at,
@@ -8063,14 +8085,10 @@ export async function runOnce<E extends SettingsDeclaration>(
           (await connections.differ(live, agreed, edges))
         )
           waiting[connectionsKey] ??= live.updated_at;
-        const settled = movedByAnswer(
-          base,
-          {
-            ...agreed,
-            ...(Object.keys(waiting).length > 0 && { waiting, edited }),
-          },
-          Object.keys(waiting).filter((field) => !sent.has(field)),
-        );
+        const settled: Agreement = {
+          ...agreed,
+          ...(Object.keys(waiting).length > 0 && { waiting, edited }),
+        };
         store.set(
           id,
           meanwhile === undefined &&
@@ -8427,6 +8445,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       }),
     );
     await store.fetch([...relinked.keys()]);
+    await agreeOwnWrites(writtenSince(read, settledKinds), {
+      store,
+      marfa: setup.marfa,
+      isOwn,
+    });
     for (const [id, seen] of read.rows) {
       if (ownPurges.has(id)) continue;
       const last = seen.frames.at(-1)?.item;

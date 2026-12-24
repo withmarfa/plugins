@@ -34,6 +34,16 @@ The Node pin moves the same way. `.github/workflows/follow-node.yml` runs from `
 
 `host/test/macos-profile.test.ts`, `host/test/sandbox-os.test.ts` and the bundles' `--help` check in `scripts/test/bundle-connectors.test.ts` start a connector in the operating-system sandbox with the Node the host carries, never the Node that runs the tests: the sandbox lets the process read only the Node binary it names, so a Node that loads `libnode` from beside it, as Homebrew's does, can't start in it. `scripts/test/pinned-node.ts` finds that Node for this machine through `node-pin.ts`: the first `pnpm test` fetches the archive `host/node.json` pins from nodejs.org, checks it as above and keeps it in the cache, and later runs and the release build use the copy kept there. When it can't be fetched, those tests fail with a message that names the pinned version and why. CI fetches it the same way.
 
+## The random sequences of the kit
+
+`kit/test/random-sequences.test.ts` runs sequences of edits in Marfa and at a service, with failed sends, trashes and runs cut off at any request to Marfa, and lists each value that a side lost. It runs only where `RANDOM_SEQUENCES` says how many to run, so CI leaves it out. Run it after a change to how the kit agrees, writes or sends:
+
+```sh
+RANDOM_SEQUENCES=500 pnpm exec vitest run kit/test/random-sequences.test.ts
+```
+
+It prints the seed it began at. Set `RANDOM_SEED` to that number to run the same sequences again.
+
 ## What each job runs
 
 `scripts/ci-changes.ts` decides what a pull request or a push to `main` runs, and `scripts/test/ci-changes.test.ts` pins the rules. These are the jobs and what each runs for a change that can affect it.
