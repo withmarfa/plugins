@@ -5,6 +5,7 @@ import {
   held,
   stateKey,
   type Agreement,
+  type Conflicts,
   type StoredAgreement,
 } from "./agreement.js";
 import { readStatusReturn, type StatusReturn } from "./status-return.js";
@@ -630,6 +631,7 @@ export class AgreementBlocked extends Error {
 }
 
 export class Store {
+  private readonly conflicts = new Map<string, Conflicts>();
   private readonly read = new Map<string, Agreement | null>();
   private readonly pending = new Map<string, Agreement | null>();
   readonly oversized = new Set<string>();
@@ -814,11 +816,38 @@ export class Store {
     return this.read.get(id) ?? undefined;
   }
 
+  // Kept with the row's agreement until the run is about to report, and answers
+  // all of that side which the run has settled of the row.
+  settled(
+    id: string,
+    side: keyof Conflicts,
+    fields: readonly string[],
+  ): readonly string[] {
+    const known = this.conflicts.get(id);
+    const all = [...new Set([...(known?.[side] ?? []), ...fields])];
+    const unsaid = { ...known, [side]: all };
+    this.conflicts.set(id, unsaid);
+    const agreement = this.get(id);
+    if (agreement !== undefined) this.set(id, { ...agreement, unsaid });
+    return all;
+  }
+
+  // The run says them now, so the last save leaves none to the next.
+  said(): void {
+    for (const id of this.conflicts.keys()) {
+      const agreement = this.get(id);
+      if (agreement === undefined) continue;
+      const left = { ...agreement };
+      Reflect.deleteProperty(left, "unsaid");
+      this.pending.set(id, left);
+    }
+  }
+
   set(id: string, agreement: Agreement): void {
     this.hooks?.changed(id);
     // An agreement rebuilt for its fields keeps the row's agreed tags, when it
-    // was settled, who wrote what, what the vendor held before its trash, and
-    // what the connector reads back.
+    // was settled, who wrote what, what the vendor held before its trash, what
+    // the connector reads back, and what is yet to be said.
     const was = this.get(id);
     const next: Agreement = { ...agreement };
     for (const key of [
@@ -829,6 +858,7 @@ export class Store {
       "wrote",
       "beforeTrash",
       "beside",
+      "unsaid",
     ] as const)
       if (next[key] === undefined && was?.[key] !== undefined)
         Object.assign(next, { [key]: was[key] });
@@ -938,6 +968,7 @@ export class Store {
               waiting:
                 agreement.waiting !== undefined ||
                 agreement.tags?.due === true ||
+                agreement.unsaid !== undefined ||
                 agreement.copy === true,
               record: agreement,
             },

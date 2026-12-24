@@ -52,6 +52,12 @@ export type AgreedLink = string & { readonly [agreed]: true };
 // vendor had made the item: never for the one a row is found to hold.
 export const agreedLink = (link: string): AgreedLink => link as AgreedLink;
 
+// Fields kept as Marfa has them over the vendor's change, and the reverse.
+export interface Conflicts {
+  readonly kept?: readonly string[];
+  readonly lost?: readonly string[];
+}
+
 export interface Agreement {
   vendor: Record<string, string>;
   marfa: Record<string, string>;
@@ -107,9 +113,8 @@ export interface Agreement {
   // until the row is next read: a vendor that then states it took it, though
   // its answer was lost.
   sent?: Record<string, string[]>;
-  // Fields that a run kept as Marfa has them over the vendor's change, and was
-  // yet to say as it saved what it was about to send.
-  unsaid?: readonly string[];
+  // The conflicts that a run had settled and was yet to say.
+  unsaid?: Conflicts;
   // The vendor's marks from before the trash it took, `""` for none, of the
   // fields its answer to that trash moved. The row never took those.
   beforeBin?: Record<string, string>;
@@ -946,6 +951,7 @@ export function asAgreedSince(
   const next = { ...journaled };
   for (const key of [
     "file",
+    "unsaid",
     ...(carries.status ? [] : (["paired"] as const)),
     ...(carries.connections
       ? []

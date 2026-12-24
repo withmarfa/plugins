@@ -40,6 +40,7 @@ describe("the store", () => {
 it.each<[string, Partial<Agreement>]>([
   ["what the vendor moved", { moved: { note: "2" } }],
   ["the marks of what waits", { edited: { note: "2" } }],
+  ["a conflict yet to be said", { unsaid: { kept: ["note"] } }],
 ])("leaves out %s where the agreement has no room for it", async (_, extra) => {
   const bare: Agreement = {
     vendor: { note: "1" },

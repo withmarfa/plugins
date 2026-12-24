@@ -428,6 +428,7 @@ describe("asAgreedSince", () => {
       ...agreed(base),
       sent: { title: ["a"], body: ["b"] },
       beforeBin: { body: "b" },
+      unsaid: { kept: ["body"] },
     };
     const now: Agreement = {
       ...agreed({ ...base, body: "Later" }),

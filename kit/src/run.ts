@@ -6950,23 +6950,16 @@ export async function runOnce<E extends SettingsDeclaration>(
     sends: Iterable<readonly [string, Readonly<Record<string, string>>]>,
   ): Promise<ReadonlySet<string>> => {
     const keeping: string[] = [];
-    const said = new Map<string, Agreement>();
     for (const [id, marks] of sends) {
       const agreement = store.get(id);
-      const { type } = inLane(id)?.item ?? {};
-      if (agreement === undefined || type === undefined) continue;
+      if (agreement === undefined) continue;
       const next = withSent(agreement, marks);
       if (next === agreement) continue;
       if (!sentBefore.has(id)) sentBefore.set(id, agreement.sent);
-      const unsaid = lane(type).rows.keptSaid.get(id);
-      if (unsaid !== undefined) said.set(id, next);
-      store.set(id, unsaid === undefined ? next : { ...next, unsaid });
+      store.set(id, next);
       keeping.push(id);
     }
-    const unkept = await store.keep(keeping, check);
-    // Only a run that stops before its report leaves the rest to the next.
-    for (const [id, next] of said) if (!unkept.has(id)) store.set(id, next);
-    return unkept;
+    return store.keep(keeping, check);
   };
   // The vendor took none of it, so a value of it there is the vendor's own.
   const notSent = (id: string): void => {
@@ -8764,10 +8757,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       const agreement = store.get(id);
       const type = inLane(id)?.item.type;
       if (agreement?.unsaid === undefined || type === undefined) continue;
-      lane(type).rows.sayKept(id, agreement.unsaid);
-      const next = { ...agreement };
-      Reflect.deleteProperty(next, "unsaid");
-      store.set(id, next);
+      const { kept, lost } = agreement.unsaid;
+      if (kept !== undefined) lane(type).rows.sayKept(id, kept);
+      if (lost !== undefined) lane(type).rows.sayLost(id, lost);
     }
     // A log that no longer says leaves it to what the row holds now.
     if (!read.resync)
@@ -9906,6 +9898,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     // Another process may hold what this run read; the next run reads it again.
     checkDurability();
     if (fenced) throw new Error("the hold was lost, so nothing more is kept");
+    store.said();
     await store.flush();
     if (failure !== undefined && recorded) {
       await keepTagsDue();

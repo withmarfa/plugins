@@ -752,7 +752,6 @@ export class Rows {
   // Changes of the vendor's that Marfa refused, by row: the vendor's value of
   // each field where sending an older edit would replace it there.
   readonly laterRefused = new Map<string, LaterRefused>();
-  readonly keptSaid = new Map<string, readonly string[]>();
   private readonly lostSaid = new Map<string, string>();
   private readonly replacing = new Map<string, RowTally>();
   private readonly vendorSaid = new Map<string, Entry>();
@@ -3073,14 +3072,15 @@ export class Rows {
   }
 
   sayKept(id: string, fields: readonly string[]): void {
-    this.keptSaid.set(id, fields);
+    const kept = this.store.settled(id, "kept", fields);
     this.hooks.condition(
       `conflict-kept:${id}`,
-      `the change made in Marfa to ${fields.join(", ")} on ${id} is the later one, so the vendor's is not written and Marfa's is carried back`,
+      `the change made in Marfa to ${kept.join(", ")} on ${id} is the later one, so the vendor's is not written and Marfa's is carried back`,
     );
   }
 
   sayLost(id: string, fields: readonly string[], more = ""): void {
+    this.store.settled(id, "lost", fields);
     this.raiseLost(
       id,
       `the vendor's change to ${fields.join(", ")} on ${id} is the later one, so the change made in Marfa is not carried back${more}`,

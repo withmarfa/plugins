@@ -51,6 +51,8 @@ interface Made {
   // Not one from the other side that no run is known to have carried here: this
   // may have been made over it or beside it, and nothing says which.
   readonly over: Made | undefined;
+  // What it was made over, though no run may know it.
+  readonly beneath: Made | undefined;
   readonly before: Value;
   // The other side has held it.
   reached: boolean;
@@ -111,6 +113,7 @@ class Unit {
         side === "service" && from?.side === "marfa" && !from.known
           ? undefined
           : from,
+      beneath: from,
       before: this.here[side].value,
       reached: false,
       known: false,
@@ -200,9 +203,13 @@ class Unit {
   }
 }
 
-function follows(one: Made, other: Made): boolean {
-  for (let over = one.over; over !== undefined; over = over.over)
-    if (over === other) return true;
+function follows(
+  one: Made,
+  other: Made,
+  by: "over" | "beneath" = "over",
+): boolean {
+  for (let last = one[by]; last !== undefined; last = last[by])
+    if (last === other) return true;
   return false;
 }
 
@@ -550,7 +557,14 @@ class Sequence {
           const lost = wanted.filter(({ value }) => value !== there);
           if (wanted.length > 0 && lost.length === wanted.length)
             for (const { side } of lost) lose(side);
-          else if (field && lost.length > 0 && !this.words.has(key))
+          else if (
+            field &&
+            lost.length > 0 &&
+            !this.words.has(key) &&
+            !wanted.some((one) =>
+              lost.some((other) => follows(one, other, "beneath")),
+            )
+          )
             this.find(
               one,
               lost[0]?.side === "marfa"

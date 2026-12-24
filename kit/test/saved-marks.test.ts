@@ -744,7 +744,8 @@ describe("another write that a run was cut off after", () => {
     held.entries = [entry({ note: "third" })];
     expect(await run(held)).toEqual([]);
     expect(note()).toBe("third");
-    expect(conflicts()).toEqual([]);
+    // The one from before the decline, which no run has said.
+    expect(conflicts()).toEqual([`conflict-kept:${row().id}`]);
   });
 
   it.each(["preserve", "hold", undefined] as const)(
@@ -1145,6 +1146,81 @@ describe("an edit whose answer was lost", () => {
     expect(conflicts()).toEqual([`conflict-kept:${row().id}`]);
     await run(held);
     expect(conflicts()).toEqual([]);
+  });
+
+  it("says once what it had replaced with the service's change, and what it had not", async () => {
+    const { held, item } = service();
+    await run(held);
+    harness.server.edit(row().id, { note: "mine" });
+    const theirs = entry({ note: "theirs", title: "Theirs" }, later());
+    Object.assign(item, theirs.properties);
+    harness.server.advance(60_000);
+    harness.server.edit(row().id, { title: "Mine" });
+    held.twoWayRead = (context) => context.upsert("test.entry", [theirs]);
+    await cutOff(held, afterSaved('"sent"'));
+    expect([item["note"], item["title"]]).toEqual(["theirs", "Mine"]);
+    held.twoWayRead = () => Promise.resolve();
+    await run(held);
+    expect(conflicts().sort()).toEqual([
+      `conflict-kept:${row().id}`,
+      `conflict-lost:${row().id}`,
+    ]);
+    await run(held);
+    expect(conflicts()).toEqual([]);
+  });
+
+  it("says it though the run saved more of the row since, and one that said it was cut off", async () => {
+    const { held } = service();
+    held.tagKind = { tags: true };
+    const read = (note: string, changedAt?: string) => {
+      held.twoWayRead = (context) =>
+        context.upsert("test.entry", [
+          { ...entry({ note }, changedAt), tags: ["a"] },
+        ]);
+    };
+    read("first");
+    await run(held);
+    const { id } = row();
+    harness.server.edit(id, { note: "mine" });
+    harness.server.setTags(id, ["a", "b"]);
+    read("theirs", later());
+    await cutOff(held, (one) => saves(one) && held.changes.length > 0);
+    expect(note()).toBe("theirs");
+    await cutOff(held, ({ path }) => path === "/items/lookup");
+    await run(held);
+    expect(conflicts()).toEqual([`conflict-lost:${id}`]);
+  });
+
+  it("says it though nothing of the row waits, once an answer was written on it", async () => {
+    const { held } = service();
+    await run(held);
+    const { id } = row();
+    harness.server.edit(id, { note: "mine" });
+    held.twoWayRead = (context) =>
+      context.upsert("test.entry", [entry({ note: "theirs" }, later())]);
+    held.answer = () => entry({ note: "stamped", title: "Mine" });
+    harness.server.edit(id, { title: "Mine" });
+    await cutOff(held, (one) => saves(one) && note() === "stamped");
+    held.twoWayRead = () => Promise.resolve();
+    await run(held);
+    expect(conflicts()).toEqual([`conflict-lost:${id}`]);
+  });
+
+  it("names every field kept, whether at the read or just before the write", async () => {
+    const { held, item } = service();
+    await run(held);
+    const { id } = row();
+    harness.server.edit(id, { note: "mine", title: "Mine" });
+    item["note"] = "theirs";
+    held.now = () => entry(item);
+    held.duringChange = () => {
+      held.duringChange = undefined;
+      item["title"] = "Theirs";
+    };
+    await run(held);
+    expect(harness.problems()[`conflict-kept:${id}`]).toMatch(
+      /to note, title on|to title, note on/,
+    );
   });
 
   it("says a conflict in no later run than the one that reports it", async () => {
