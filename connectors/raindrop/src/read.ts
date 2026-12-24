@@ -61,6 +61,7 @@ type Scope = Pick<
   | "signal"
   | "inspect"
   | "unread"
+  | "stillThere"
 >;
 
 interface Shared {
@@ -171,7 +172,14 @@ export async function read(
   let collections: Promise<RaindropCollection[]> | undefined;
   const shared: Shared = {
     account,
-    collections: () => (collections ??= client.collections()),
+    collections: () =>
+      (collections ??= client.collections().then((found) => {
+        scope.stillThere(
+          collectionType.id,
+          found.map(({ _id }) => String(_id)),
+        );
+        return found;
+      })),
     files: new Files({
       client,
       account,
@@ -689,6 +697,13 @@ async function write(
   seen: Set<number>,
   listed: Listed,
 ): Promise<void> {
+  // One that a pending create may have made is not handed over.
+  scope.stillThere(
+    bookmarkType.id,
+    items
+      .filter((item) => spaceOf(item) !== trash)
+      .map(({ _id }) => String(_id)),
+  );
   const fresh = items.filter(
     (item) => !seen.has(item._id) && !shared.unclaimed.bookmark(item),
   );

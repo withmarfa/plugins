@@ -395,6 +395,24 @@ describe("carried", () => {
   });
 });
 
+it("agrees nothing on a field that the answer to a trash keeps", () => {
+  const agreement = agreed(base);
+  const next = carried({
+    fields,
+    agreement,
+    properties: base,
+    state: "trashed",
+    changed: [],
+    answered: {
+      source_id: "a:1",
+      properties: { title: "Closed", labels: ["a"] },
+      keep: ["body"],
+    },
+  });
+  expect(next.vendor).toEqual(sideOf(fields, { ...base, title: "Closed" }));
+  expect(next.beforeBin).toEqual({ title: mark("One") });
+});
+
 describe("asAgreedSince", () => {
   it("keeps of what was journaled only what the write carried", () => {
     const journaled: Agreement = {

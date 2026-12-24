@@ -165,6 +165,7 @@ export async function writeHostRelease(
     );
     const hostBytes = await readFile(bundled);
     const license = await readFile(join(root, "LICENSE"));
+    const installer = await readFile(join(root, "host/install.sh"));
     const wrapper = Buffer.from(wrapperScript);
     const nodeOf = parts.node ?? ((platform: Platform) => nodeFor(platform));
     for (const platform of targets) {
@@ -183,6 +184,12 @@ export async function writeHostRelease(
         {
           path: `${archiveDirectory}/lib/host.mjs`,
           bytes: hostBytes,
+          mode: 0o644,
+        },
+        // The host runs its `--check-start` on a release it would update to.
+        {
+          path: `${archiveDirectory}/install.sh`,
+          bytes: installer,
           mode: 0o644,
         },
       ];

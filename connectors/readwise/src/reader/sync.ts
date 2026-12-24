@@ -14,6 +14,7 @@ import {
   ReadwiseThrottleError,
   ReadwiseAuthorizationError,
   parseReaderPage,
+  invalidId,
   isReaderManaged,
   mapReaderSource,
   mapReaderHighlight,
@@ -63,6 +64,8 @@ export interface ReaderContext extends Pick<
   | "known"
   | "waiting"
   | "unread"
+  | "stillThere"
+  | "archivesHeld"
   | "log"
   | "pendingOutbound"
 > {
@@ -87,6 +90,8 @@ interface Walk {
   seen: string[];
   total: number | null;
   identities: string[];
+  // Documents listed that have no ID to keep in `identities`.
+  invalid?: number;
   full: boolean;
   missing: string[];
 }
@@ -104,12 +109,16 @@ interface Progress {
   walk?: Walk;
   reconcile?: Reconcile;
   pending: string[];
+  // As many documents as the last read of everything, or a walk since, left out.
+  invalid?: number;
 }
 const fullEvery = 24 * 60 * 60 * 1000;
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const timestamp = (value: unknown): value is string =>
   typeof value === "string" && Number.isFinite(Date.parse(value));
+const tally = (value: unknown): boolean =>
+  value === undefined || (Number.isSafeInteger(value) && Number(value) >= 0);
 const strings = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((item) => typeof item === "string");
 function progress(
@@ -145,6 +154,7 @@ function progress(
     typeof saved.fingerprint !== "string" ||
     !strings(saved.pending) ||
     saved.pending.length > 1000 ||
+    !tally(saved.invalid) ||
     [saved.completed, saved.fullAt, saved.retryUntil].some(
       (value) => value !== undefined && !timestamp(value),
     )
@@ -164,6 +174,7 @@ function progress(
         (!Number.isSafeInteger(walk.total) ||
           walk.total < walk.identities.length)) ||
       (walk.total === null && walk.identities.length !== 0) ||
+      !tally(walk.invalid) ||
       typeof walk.full !== "boolean"
     )
       throw new Error("Reader saved walk is invalid");
@@ -331,6 +342,7 @@ export async function sync(
       { waitUntil: (until) => context.waitUntil(until) },
     );
   const pictures = context.written(readerPictureType.id).length > 0;
+  const reached = new Set<string>();
   const content: ContentWork = options.content ?? {
     enqueue: enqueueContent,
     drain: (ctx, client, state) =>
@@ -338,14 +350,33 @@ export async function sync(
         now,
         exportClient,
         maxBytes: config.contentMaxBytes,
+        reached,
         ...(pictures && { pictures: pictureListing(pictureScope.state) }),
       }),
   };
+  const linkOf = ({ id, category }: ReaderDocument): string =>
+    readerIdentity(
+      config.account,
+      category === "highlight" ? "highlight" : "document",
+      id,
+    );
   const cached = new Map<string, ReaderDocument | undefined>();
+  // Reader has these, whatever then keeps one out of Marfa, such as the feed or a full queue.
+  const found = (documents: readonly ReaderDocument[]): void => {
+    for (const document of documents) cached.set(document.id, document);
+    const links = new Set(documents.map(linkOf));
+    for (const type of [sourceType.id, highlightType.id])
+      context.stillThere(type, links);
+    if (saved.reconcile !== undefined)
+      saved.reconcile.confirmed = saved.reconcile.confirmed.filter(
+        (key) => !links.has(key),
+      );
+  };
   const get = async (id: string): Promise<ReaderDocument | undefined> => {
     if (cached.has(id)) return cached.get(id);
     const value = await reader.document(id);
-    cached.set(id, value);
+    if (value === undefined) cached.set(id, value);
+    else found([value]);
     return value;
   };
   const contain = (error: unknown, key: string): void => {
@@ -381,10 +412,33 @@ export async function sync(
     }
     return true;
   };
+  // A row archived while Reader had no such document comes back with it, though
+  // the feed is left out. It keeps the place it had, since a row in the feed is
+  // never found gone.
+  const returned = (document: ReaderDocument): ReaderDocument | undefined => {
+    const row = identities.rowOf(linkOf(document));
+    const parent = document.parent_id
+      ? identities.rowOf(
+          readerIdentity(config.account, "document", document.parent_id),
+        )
+      : undefined;
+    const place = (one: Item | undefined) => one?.properties["reader_location"];
+    if (
+      row?.state !== "archived" ||
+      readerArchived(row.properties) ||
+      [row, parent].some((one) => place(one) === "feed")
+    )
+      return undefined;
+    const location = place(row);
+    return {
+      ...document,
+      location: typeof location === "string" ? location : null,
+    };
+  };
   const importDocuments = async (
     documents: readonly ReaderDocument[],
   ): Promise<boolean> => {
-    for (const document of documents) cached.set(document.id, document);
+    found(documents);
     const combined = new Map<string, ReaderDocument>();
     const notes = new Map<string, ReaderDocument[]>();
     const pending = new Set(saved.pending);
@@ -436,7 +490,8 @@ export async function sync(
     for (const document of sorted) {
       context.signal.throwIfAborted();
       try {
-        if (!(await inScope(document))) {
+        const shown = (await inScope(document)) ? document : returned(document);
+        if (shown === undefined) {
           settled(document);
           continue;
         }
@@ -461,8 +516,8 @@ export async function sync(
           );
         const mapped =
           document.category === "highlight"
-            ? mapReaderHighlight(config.account, document, enrichment)
-            : mapReaderSource(config.account, document, enrichment);
+            ? mapReaderHighlight(config.account, shown, enrichment)
+            : mapReaderSource(config.account, shown, enrichment);
         if (
           waiting.entry(mapped.entry) ||
           (document.category === "highlight" &&
@@ -502,7 +557,7 @@ export async function sync(
             if (parentIdentity.purged) {
               mapped.entry.connections = { "excerpt-of": [], references: [] };
               mapped.conditions.push("purged-parent");
-            } else if (!combined.has(parent.id)) {
+            } else if (shown === document && !combined.has(parent.id)) {
               combined.set(parent.id, parent);
               const parentMapped = mapReaderSource(
                 config.account,
@@ -629,7 +684,7 @@ export async function sync(
     const sources = entriesOf(sourceType.id);
     await upsertPage(scope, sourceType.id, sources);
     // Reader's archive is Marfa's archived state. Highlights and pictures
-    // keep their own state, and the missing-document guard never sees it.
+    // keep their own state, and the kit's hold never counts it.
     const archived = sources.filter(({ properties }) =>
       readerArchived(properties),
     );
@@ -672,19 +727,26 @@ export async function sync(
     if (saved.reconcile === undefined) return;
     const inventory = await held(context, config.account);
     const current = saved.reconcile;
+    // Confirmed gone by an earlier read, and not found since.
+    const batch = new Set(
+      [sourceType.id, highlightType.id].flatMap((type) => [
+        ...context.archivesHeld(type, current.remaining),
+      ]),
+    );
+    current.remaining = current.remaining.filter(
+      (key) =>
+        inventory.get(key)?.state === "active" &&
+        !batch.has(key) &&
+        (config.includeFeed || !inFeed(config.account, inventory, key)),
+    );
     for (const key of [...current.remaining]) {
-      const row = inventory.get(key);
-      const scoped =
-        config.includeFeed || !inFeed(config.account, inventory, key);
-      if (row?.state === "active" && scoped) {
-        try {
-          const answer = await get(idFromKey(config.account, key));
-          // An answer means the item survives: it is out of scope, never a confirmed deletion.
-          if (answer === undefined) current.confirmed.push(key);
-        } catch (error) {
-          contain(error, key);
-          continue;
-        }
+      try {
+        const answer = await get(idFromKey(config.account, key));
+        // An answer means the item survives: it is out of scope, never a confirmed deletion.
+        if (answer === undefined) current.confirmed.push(key);
+      } catch (error) {
+        contain(error, key);
+        continue;
       }
       current.remaining = current.remaining.filter(
         (candidate) => candidate !== key,
@@ -692,23 +754,11 @@ export async function sync(
       await checkpoint(scope, saved);
     }
     if (current.remaining.length > 0) return;
-    const gone = [...new Set(current.confirmed)].filter(
-      (key) => !waiting.key(key),
+    // The kit keeps the keys of a large batch until it is confirmed.
+    await archive(
+      inventory,
+      current.confirmed.filter((key) => !waiting.key(key)),
     );
-    const waits = (key: string) => inventory.get(key)?.waits === true;
-    await archive(inventory, gone.filter(waits));
-    const confirmed = gone.filter((key) => !waits(key));
-    if (confirmed.length > 20) {
-      context.log.condition(
-        "readwise:reader-delete-limit",
-        `${String(confirmed.length)} missing Reader items exceed the safety limit; none are archived`,
-      );
-      delete saved.reconcile;
-      delete saved.fullAt;
-      await checkpoint(scope, saved);
-      return;
-    }
-    await archive(inventory, confirmed);
     delete saved.reconcile;
     await checkpoint(scope, saved);
   };
@@ -808,6 +858,7 @@ export async function sync(
           seen: [],
           total: null,
           identities: [],
+          invalid: 0,
           missing: [...(await held(context, config.account)).keys()],
         };
         await checkpoint(scope, saved);
@@ -822,7 +873,10 @@ export async function sync(
         throw new Error(message);
       };
       const total = walk.total ?? page.count;
-      if (page.count !== total - walk.identities.length)
+      const before = walk.invalid ?? 0;
+      const here = page.leftOut?.length ?? 0;
+      const listed = page.results.length + here;
+      if (page.count !== total - walk.identities.length - before)
         await incomplete(
           "Reader remaining count does not match the listing progress",
         );
@@ -832,14 +886,14 @@ export async function sync(
       ]);
       if (
         observedIds.size !== walk.identities.length + page.results.length ||
-        page.results.length > page.count ||
+        listed > page.count ||
         (page.nextPageCursor === null &&
-          (page.count !== page.results.length || observedIds.size !== total))
+          (page.count !== listed || observedIds.size + before + here !== total))
       )
         await incomplete(
           "Reader listing count does not match its unique documents",
         );
-      if (page.results.length === 0 && page.nextPageCursor !== null)
+      if (listed === 0 && page.nextPageCursor !== null)
         await incomplete("Reader returned an empty intermediate listing page");
       if (page.nextPageCursor !== null) {
         const digest = hash(page.nextPageCursor);
@@ -852,20 +906,17 @@ export async function sync(
       if (!(await importDocuments(page.results))) return false;
       walk.total = total;
       walk.identities = [...observedIds];
+      walk.invalid = before + here;
       const observed = new Set(
-        page.results
-          .filter((row) => row.category !== "note")
-          .map((row) =>
-            readerIdentity(
-              config.account,
-              row.category === "highlight" ? "highlight" : "document",
-              row.id,
-            ),
-          ),
+        page.results.filter((row) => row.category !== "note").map(linkOf),
       );
       walk.missing = walk.missing.filter((key) => !observed.has(key));
       if (page.nextPageCursor === null) {
         saved.completed = walk.start;
+        // Only a read of everything shows that Reader lists fewer.
+        saved.invalid = walk.full
+          ? walk.invalid
+          : Math.max(saved.invalid ?? 0, walk.invalid);
         if (walk.full) {
           saved.fullAt = walk.start;
           saved.reconcile = { remaining: walk.missing, confirmed: [] };
@@ -951,6 +1002,12 @@ export async function sync(
         context.log.condition(
           "readwise:reader-waiting",
           waitingText("Reader document", saved.pending),
+        );
+      const invalid = Math.max(saved.invalid ?? 0, saved.walk?.invalid ?? 0);
+      if (invalid > 0)
+        context.log.condition(
+          "readwise:reader-invalid-id",
+          `At least ${String(invalid)} Reader ${invalid === 1 ? "document was" : "documents were"} left out: ${invalid === 1 ? "its ID" : "the ID of each"}, or that of the highlight it is under, ${invalidId}`,
         );
       const left = saved.reconcile?.remaining ?? [];
       for (const [type, kind] of [

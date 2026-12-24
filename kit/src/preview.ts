@@ -116,6 +116,8 @@ async function recentEntries<E extends SettingsDeclaration>(
     scheduled: true,
     unsent: () => Promise.resolve(new Map()),
     unread: () => undefined,
+    stillThere: () => undefined,
+    archivesHeld: () => new Set<string>(),
     waitUntil: (retryAt: string): Promise<void> =>
       Promise.reject(
         new Error(`the vendor asked the connector to wait until ${retryAt}`),

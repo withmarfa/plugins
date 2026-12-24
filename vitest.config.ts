@@ -6,7 +6,7 @@ import { RetriedTests } from "./scripts/retried-tests.js";
 // Connectors run with `--allow-net`, which Node before the pinned major
 // refuses, so the tests that start them under the permission flags run only on
 // the pin (the `Tests` job runs on it as well as on Node 22). The sandbox tests
-// start the pinned Node whatever Node runs them, so they too run once, there.
+// start the pinned Node whatever Node runs them, so they too run only there.
 const pinned = (
   JSON.parse(
     readFileSync(new URL("host/node.json", import.meta.url), "utf8"),

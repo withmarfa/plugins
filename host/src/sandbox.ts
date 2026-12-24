@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import { inputPaths, takeInputs, type Inputs } from "./inputs.js";
 import type { Log } from "./log.js";
 import { probeOperatingSystem, type Shortfalls } from "./probe.js";
-import { SandboxUnavailable } from "./sandbox-plan.js";
+import { CheckFailed, SandboxUnavailable } from "./sandbox-plan.js";
 import type { MachineReach } from "./this-machine.js";
 
 export const sandboxWarning =
@@ -15,6 +15,8 @@ export interface Decision {
   inputs?: Inputs;
   // Why it is not `on`, or how `on` falls short.
   reason?: string;
+  // What may leave this machine of why it is `unknown`: a system error's message can name its owner in a path.
+  reported?: string;
 }
 
 export interface Machine {
@@ -65,7 +67,10 @@ export class ConnectorSandbox {
       const mode = error instanceof SandboxUnavailable ? "off" : "unknown";
       const reason = error instanceof Error ? error.message : String(error);
       this.say(mode, reason);
-      return { mode, reason };
+      if (mode === "off") return { mode, reason };
+      const { code } = error as NodeJS.ErrnoException;
+      const reported = error instanceof CheckFailed ? error.reported : code;
+      return { mode, reason, ...(reported !== undefined && { reported }) };
     }
   }
 

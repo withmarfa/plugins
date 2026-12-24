@@ -605,6 +605,67 @@ it("retains content work when a direct answer has an inconsistent count", async 
   expect(contentQueue(f.checkpoint)).toHaveLength(1);
 });
 
+it.each(["its row", "no row"])(
+  "lets go of the job of a document Reader no longer has, with %s",
+  async (row) => {
+    const f = fixture();
+    const job = {
+      id: document.id,
+      canonical: f.canonical,
+      type: "readwise.source",
+      revision: "old",
+    };
+    await enqueueContent(f.checkpoint, [job]);
+    await drainContent(f.context, client(document), f.checkpoint, {
+      fetch: () => Promise.resolve(new Response("%PDF-1.7 saved")),
+    });
+    const saved = [...f.files.keys()];
+    expect(saved).not.toEqual([]);
+    if (row === "no row") f.rows.delete(f.canonical);
+    f.conditions.clear();
+    await enqueueContent(f.checkpoint, [{ ...job, revision: "new" }]);
+    await drainContent(
+      f.context,
+      {
+        page: () =>
+          Promise.resolve({ results: [], count: 0, nextPageCursor: null }),
+        document: () => Promise.resolve(undefined),
+      },
+      f.checkpoint,
+    );
+    expect(contentQueue(f.checkpoint)).toEqual([]);
+    expect(f.conditions).toEqual(new Map());
+    expect([...f.files.keys()]).toEqual(saved);
+  },
+);
+
+it("empties a queue full of jobs for deleted documents, which then takes new work", async () => {
+  const f = fixture();
+  const job = (id: string) => ({
+    id,
+    canonical: f.canonical,
+    type: "readwise.source",
+    revision: "new",
+  });
+  await enqueueContent(
+    f.checkpoint,
+    Array.from({ length: 128 }, (_, at) => job(`gone-${String(at)}`)),
+  );
+  expect(await enqueueContent(f.checkpoint, [job("next")])).toBe(false);
+  for (let run = 0; run < 16; run++)
+    await drainContent(
+      f.context,
+      {
+        page: () =>
+          Promise.resolve({ results: [], count: 0, nextPageCursor: null }),
+        document: () => Promise.resolve(undefined),
+      },
+      f.checkpoint,
+    );
+  expect(contentQueue(f.checkpoint)).toEqual([]);
+  expect(await enqueueContent(f.checkpoint, [job("next")])).toBe(true);
+});
+
 it.each([
   {
     label: "active",

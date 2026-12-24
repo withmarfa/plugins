@@ -1358,6 +1358,40 @@ describe("a note whose text the bridge cannot read", () => {
     expect(problems(w)["body-unreadable"]).toContain("1 note has a body");
   });
 
+  it("keeps a templated body, and takes the rest of the note", async () => {
+    w.marfa.mapping.version = 1;
+    w.marfa.mapping.kinds["note"] = {
+      enabled: true,
+      target_type: "core.note",
+      tier: "feed",
+      fields: {
+        title: { from: "title" },
+        body: { template: "{{ body }} (note)" },
+      },
+    };
+    w.marfa.saveMapping();
+    const folder = w.bridge.folder("Notes");
+    const note = w.bridge.note(folder, "Plan", "First draft");
+    await ok(w);
+    const row = () => {
+      const found = w.marfa.rows.find((one) => one.type === "core.note");
+      if (found === undefined) throw new Error("no note");
+      return found;
+    };
+
+    w.bridge.edit(note.id, { title: "Plan v2", unreadable: ["body"] });
+    await ok(w);
+    await ok(w);
+    expect(row().properties).toMatchObject({
+      title: "Plan v2",
+      body: "First draft (note)",
+    });
+
+    w.bridge.edit(note.id, { body: "Second draft", unreadable: [] });
+    await ok(w);
+    expect(row().properties["body"]).toBe("Second draft (note)");
+  });
+
   it("has no body to keep when Marfa never held one, and does not blank the rest", async () => {
     const folder = w.bridge.folder("Notes");
     const note = w.bridge.note(folder, "New", "Text", {
@@ -1448,6 +1482,28 @@ describe("a note gone from the library", () => {
     await ok(w, { apple_notes_confirm_archives: value });
     expect(noteRow(w, all[0]?.id ?? "").state).toBe("archived");
     expect(noteRow(w, all[29]?.id ?? "").state).toBe("active");
+  });
+
+  it("archives no note that is back while an edit of it is not finished", async () => {
+    const folder = w.bridge.folder("Notes");
+    const all = Array.from({ length: 30 }, (_, at) =>
+      w.bridge.note(folder, `Note ${String(at)}`, "Text"),
+    );
+    await ok(w);
+    for (const one of all.slice(0, 25)) w.bridge.deleteOnPhone(one.id);
+    await ok(w);
+    for (const one of all) w.bridge.notes.set(one.id, one);
+    const id = all[0]?.id ?? "";
+    w.memory.unfinished.set(id, {
+      wanted: "Text",
+      steps: [],
+      landed: 0,
+      body: "Text",
+      unsure: false,
+    });
+    await ok(w);
+    expect(noteRow(w, id).state).toBe("active");
+    expect(problems(w)["archives-held"]).toBeUndefined();
   });
 });
 

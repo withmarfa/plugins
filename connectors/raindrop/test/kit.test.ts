@@ -149,6 +149,29 @@ describe("a large batch of archives", () => {
     expect(state(kept._id)).toBe("active");
   });
 
+  it("lets go of collections Raindrop has again in a run that reads one changed bookmark", async () => {
+    const kept = w.raindrop.collection("Kept");
+    const one = w.raindrop.bookmark("One");
+    w.raindrop.move(one._id, kept._id);
+    const gone = Array.from({ length: 30 }, (_, at) =>
+      w.raindrop.collection(`Gone ${String(at)}`),
+    );
+    await ok();
+    for (const collection of gone) w.raindrop.removeCollection(collection._id);
+    await ok();
+    const exit = w.begin({}, ["--every", "1h", "--look-every", "5s"]);
+    await w.harness.clock.sleeping(5_000);
+    expect(w.harness.kept()["gathered"]).toBeDefined();
+    for (const collection of gone)
+      w.raindrop.collections.set(collection._id, collection);
+    w.marfa.edit(rowOf(`bookmark:${String(one._id)}`).id, { title: "Edited" });
+    await w.harness.clock.wake(5_000);
+    await w.harness.clock.sleeping(5_000);
+    expect(w.harness.kept()["gathered"]).toBeUndefined();
+    w.harness.stop();
+    expect(await exit).toBe(0);
+  });
+
   it("holds the last collection, whatever the library's size, until confirmed", async () => {
     const only = w.raindrop.collection("Only");
     await ok();

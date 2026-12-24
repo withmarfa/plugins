@@ -313,6 +313,19 @@ describe("a run cut off between saving what it is about to write and the write",
     expect(marks()?.["writing"]).toBeUndefined();
   });
 
+  it("saves nothing of a field that the entry keeps", async () => {
+    const held = vendor([entry({ note: "first" })]);
+    await run(held);
+    harness.server.edit(row().id, { note: "mine" });
+    held.entries = [{ ...entry({ title: "Two" }), keep: ["note"] }];
+    await cutOff(held, patches);
+    expect(marks()?.["writing"]).toMatchObject({
+      marks: { title: expect.any(String) as string },
+    });
+    expect(marks()?.["writing"]).not.toHaveProperty(["marks", "note"]);
+    expect(await run(held)).toEqual([{ note: "mine" }]);
+  });
+
   it("leaves nothing to go by once a run has read the log", async () => {
     const held = vendor([entry({ note: "first" })]);
     await run(held);
@@ -801,6 +814,76 @@ describe("an edit whose answer was lost", () => {
       expect(conflicts()).toEqual([]);
     },
   );
+
+  describe("and that no entry since has stated", () => {
+    // The person undid it, and only the last run reads what the service holds.
+    const undone = async (before: Entry[], between: Entry[]) => {
+      const { held, item, lose, find } = service();
+      const { twoWayRead } = held;
+      const reads = (entries: Entry[]) => {
+        held.twoWayRead = (context) => context.upsert("test.entry", entries);
+      };
+      await run(held);
+      reads(before);
+      harness.server.beforeAnswer = ({ method, path, body }) => {
+        const said = (body as Partial<Entry> | undefined)?.properties;
+        if (method === "PATCH" && said?.["title"] === "Refused")
+          harness.server.refuseNext(`PATCH ${path}`, 400, "invalid_properties");
+      };
+      await run(held);
+      reads([]);
+      harness.server.edit(row().id, { note: "sent" });
+      lose();
+      await run(held);
+      expect(item["note"]).toBe("sent");
+      find();
+      harness.server.edit(row().id, { note: "first" });
+      harness.server.beforeAnswer = undefined;
+      reads(between);
+      expect(await run(held)).toEqual([]);
+      held.twoWayRead = (context) => twoWayRead?.(context) ?? Promise.resolve();
+      expect(await run(held)).toEqual([{ note: "first" }]);
+      expect([item["note"], note()]).toEqual(["first", "first"]);
+    };
+
+    it("gives way to an undo where they keep the field", () =>
+      undone([], [{ ...entry({}), keep: ["note"] }]));
+
+    it("gives way to an undo where one from before it was written again", async () => {
+      await undone([entry({ title: "Refused", note: "first" })], []);
+    });
+
+    it("is sent again where it cleared a field that they keep", async () => {
+      const { held, item } = service();
+      await run(held);
+      harness.server.edit(row().id, { note: null });
+      held.unreachable = new Set([row().id]);
+      await run(held);
+      expect(item["note"]).toBe("first");
+      held.unreachable = undefined;
+      held.twoWayRead = (context) =>
+        context.upsert("test.entry", [{ ...entry({}), keep: ["note"] }]);
+      expect(await run(held)).toEqual([{ note: undefined }]);
+      expect(item["note"]).toBeUndefined();
+    });
+
+    it("is not taken for the answer to a change of another field", async () => {
+      const { held } = service();
+      await run(held);
+      harness.server.edit(row().id, { note: null });
+      held.unreachable = new Set([row().id]);
+      await run(held);
+      held.unreachable = undefined;
+      held.twoWayRead = () => Promise.resolve();
+      harness.server.edit(row().id, { note: "first", title: "Mine" });
+      held.answer = () => ({
+        source_id: "a:1",
+        properties: { title: "Mine", vendor_id: "v1" },
+      });
+      expect(await run(held)).toEqual([{ title: "Mine" }]);
+      expect(await run(held)).toEqual([]);
+    });
+  });
 
   it("is no word against what the service changed since", async () => {
     const { held, item, lose, find } = service();

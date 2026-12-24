@@ -956,6 +956,18 @@ describe("the release workflow", () => {
     expect(workflow.jobs["sign"]?.["runs-on"]).toBe("macos-latest");
   });
 
+  it("starts the host of the macOS runner's own platform before it publishes", () => {
+    const start = workflow.jobs["sign"]?.steps.find((step) =>
+      step.run?.includes("--check-start"),
+    );
+    expect(start?.run).toContain(
+      'release-assets/marfa-connector-host-*-darwin-"$arch".tar.gz',
+    );
+    expect(start?.run?.trimEnd().split("\n").at(-1)).toBe(
+      'sh "$dir/install.sh" --check-start "$dir"',
+    );
+  });
+
   it("runs on standard GitHub-hosted runners", () => {
     for (const job of Object.values(workflow.jobs)) {
       expect(["ubuntu-latest", "macos-latest"]).toContain(job["runs-on"]);

@@ -47,10 +47,6 @@ export function priorityNumber(word: unknown): number {
   }
 }
 
-export function priorityWordOf(word: unknown): Priority | null {
-  return priorityOf(priorityNumber(word));
-}
-
 // Reminders holds a reminder open or completed, and a priority only as low, medium or high.
 export function finerFields(
   row: Readonly<Record<string, unknown>>,

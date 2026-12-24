@@ -93,6 +93,20 @@ async function confirm(question: string): Promise<boolean> {
   }
 }
 
+function explain(error: unknown): void {
+  if (
+    error instanceof Refused ||
+    error instanceof LinkRefused ||
+    error instanceof RedeemRefused ||
+    error instanceof ServiceRefused
+  )
+    io.err(error.message);
+  else
+    io.err(
+      `marfa-connector-host failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
+    );
+}
+
 async function main(args: string[]): Promise<number> {
   const home = new Home(homeFolder(process.env, process.platform, homedir()));
   const [command, ...rest] = args;
@@ -281,6 +295,9 @@ async function main(args: string[]): Promise<number> {
           io.out(line);
         },
         stopped,
+      }).catch((error: unknown) => {
+        explain(error);
+        return 1;
       });
       // Once stopped, nothing left pending, such as a socket a fetch left
       // open, keeps the process alive.
@@ -346,17 +363,6 @@ async function main(args: string[]): Promise<number> {
 try {
   process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
-  if (
-    error instanceof Refused ||
-    error instanceof LinkRefused ||
-    error instanceof RedeemRefused ||
-    error instanceof ServiceRefused
-  ) {
-    io.err(error.message);
-  } else {
-    io.err(
-      `marfa-connector-host failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
-    );
-  }
+  explain(error);
   process.exitCode = 1;
 }

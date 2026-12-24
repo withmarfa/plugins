@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   readdirSync,
   readFileSync,
@@ -7,7 +8,7 @@ import {
   mkdirSync,
 } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { CodeRefused, CodeStore } from "../src/code.js";
+import { CodeRefused, CodeStore, CodeUnavailable } from "../src/code.js";
 import { Home } from "../src/home.js";
 import { CodeServer, scratch, sha256 } from "./helpers.js";
 
@@ -104,6 +105,37 @@ describe("the connector host's code store", () => {
       }),
     ).rejects.toThrow("answered 404 for the code");
     expect(readdirSync(home.code("rss"))).toEqual([]);
+  });
+
+  it("tells what the plugin names wrong from what may pass", async () => {
+    const home = new Home(scratch());
+    const refusal = async (status: number): Promise<unknown> =>
+      new CodeStore(home, () =>
+        Promise.resolve({
+          status,
+          location: null,
+          body: null,
+          discard: () => Promise.resolve(),
+        }),
+      )
+        .ensure("rss", {
+          url: "https://code.example.com/rss?token=secret",
+          sha256: "0".repeat(64),
+          size: 1,
+        })
+        .catch((error: unknown) => error);
+    for (const status of [302, 403, 404, 410])
+      expect(await refusal(status)).toBeInstanceOf(CodeRefused);
+    for (const status of [408, 429, 500, 503])
+      expect(await refusal(status)).toBeInstanceOf(CodeUnavailable);
+    mkdirSync(home.code("rss"), { recursive: true });
+    chmodSync(home.code("rss"), 0o500);
+    const server = new CodeServer();
+    const kept = await new CodeStore(home, server.transport)
+      .ensure("rss", server.serve("rss", "code"))
+      .catch((error: unknown) => error);
+    chmodSync(home.code("rss"), 0o700);
+    expect(String(kept)).toMatch(/^Error: EACCES/);
   });
 
   it("deletes every code file but the one it keeps", async () => {

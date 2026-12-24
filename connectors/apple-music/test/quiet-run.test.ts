@@ -6,7 +6,11 @@ import { lastPart, quietRun } from "../../../kit/test/quiet-run.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import { stubKey } from "../../../scripts/proof/apple-bridge-stub.js";
 import { connector } from "../src/definition.js";
-import { MusicStub, type StubAlbum, type StubSong } from "./bridge.js";
+import {
+  MusicStub,
+  type StubAlbum,
+  type StubSong,
+} from "../../../scripts/proof/apple-music-stub.js";
 import { coreTypes, edges, types } from "./world.js";
 
 const run = promisify(execFile);
@@ -42,7 +46,6 @@ quietRun({
     bridge.playlist("Evening", songs.slice(size / 4));
     bridge.playlist("Smart", songs.slice(0, 5), {
       kind: "smart",
-      readOnly: "smart",
     });
     return {
       marfa,
@@ -52,8 +55,9 @@ quietRun({
         bridge.albums.delete(named);
         bridge.playlists.delete(named);
         bridge.folders.delete(named);
+        const other = [...bridge.albums.keys()][0];
         for (const song of bridge.songs.values())
-          if (song.album === named) song.album = null;
+          if (song.album === named && other !== undefined) song.album = other;
         for (const list of bridge.playlists.values()) {
           if (list.folder === named) list.folder = null;
           list.entries = list.entries.filter((one) => one !== named);

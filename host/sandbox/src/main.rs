@@ -1168,15 +1168,27 @@ mod linux {
         fn the_kernel_signals_no_other_process_for_a_connector() {
             for way in ["F_SETOWN", "F_SETOWN_EX", "FIOSETOWN", "SIOCSPGRP"] {
                 for filtered in [false, true] {
+                    let mut ready = [0; 2];
+                    assert_eq!(unsafe { libc::pipe(ready.as_mut_ptr()) }, 0);
                     let target = unsafe { libc::fork() };
                     assert!(target >= 0);
                     if target == 0 {
+                        unsafe { libc::write(ready[1], b"x".as_ptr().cast(), 1) };
                         loop {
                             unsafe { libc::pause() };
                         }
                     }
+                    // From glibc 2.41, a child blocks every signal until it returns from
+                    // `fork`: a `SIGIO` sent before then waits, and the later `SIGKILL`
+                    // ends the target first.
+                    let mut byte = 0u8;
+                    let read = unsafe { libc::read(ready[0], ptr::from_mut(&mut byte).cast(), 1) };
+                    assert_eq!(read, 1);
+                    for end in ready {
+                        unsafe { libc::close(end) };
+                    }
                     let status = forked(|| owner_signal(way, target, filtered) != filtered);
-                    // The first fatal signal to arrive is the one reported.
+                    // The first fatal signal a process does not block is the one reported.
                     unsafe { libc::kill(target, libc::SIGKILL) };
                     let mut ended = 0;
                     assert_eq!(unsafe { libc::waitpid(target, &mut ended, 0) }, target);

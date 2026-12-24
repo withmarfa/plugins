@@ -85,6 +85,7 @@ process.exit(${String(behavior.exit)});
 export class CodeServer {
   readonly files = new Map<string, Buffer>();
   readonly redirects = new Map<string, string>();
+  readonly unreachable = new Set<string>();
   readonly asked: string[] = [];
   // Chunks the last answer handed out, so a test can see a fetch was cut.
   handedOut = 0;
@@ -102,6 +103,12 @@ export class CodeServer {
   readonly transport: Transport = (url) => {
     const address = url.toString();
     this.asked.push(address);
+    if (this.unreachable.has(address))
+      return Promise.reject(
+        new TypeError("fetch failed", {
+          cause: new Error("getaddrinfo ENOTFOUND code.example.com"),
+        }),
+      );
     const redirect = this.redirects.get(address);
     const bytes = this.files.get(address);
     let cancelled = false;
@@ -224,9 +231,38 @@ export class ScriptedApi implements HostApi {
       : Promise.resolve("accepted");
   }
 
-  reportStartFailure(failure: StartFailure): Promise<void> {
+  reportAnswer: "reported" | "key refused" | Error = "reported";
+  // What each key registered: the errors told on it, and whether the connector registered itself.
+  readonly registered = new Map<string, { own: boolean; errors: string[] }>();
+
+  reportStartFailure(
+    failure: StartFailure,
+  ): Promise<"reported" | "known" | "key refused"> {
+    if (this.reportAnswer !== "reported")
+      return this.reportAnswer instanceof Error
+        ? Promise.reject(this.reportAnswer)
+        : Promise.resolve(this.reportAnswer);
+    const held = this.registered.get(failure.key) ?? { own: false, errors: [] };
+    this.registered.set(failure.key, held);
+    if ((failure.ran && held.own) || held.errors.includes(failure.error))
+      return Promise.resolve("known");
+    held.errors.push(failure.error);
     this.reports.push(failure);
-    return Promise.resolve();
+    return Promise.resolve("reported");
+  }
+
+  deleteFails = false;
+  deletions = 0;
+  hasEndpoints = false;
+
+  deleteStartFailure(key: string): Promise<string | undefined> {
+    this.deletions += 1;
+    if (this.deleteFails) return Promise.reject(new Error("503 unavailable"));
+    if (this.registered.get(key)?.own !== false)
+      return Promise.resolve(undefined);
+    if (this.hasEndpoints) return Promise.resolve("reg-kept");
+    this.registered.delete(key);
+    return Promise.resolve(undefined);
   }
 
   privateHosts(
@@ -388,8 +424,9 @@ export function everyFile(folder: string): string {
 export async function until(
   done: () => boolean | Promise<boolean>,
   said = "the condition never held",
+  seconds = 10,
 ): Promise<void> {
-  for (let tries = 0; tries < 400; tries++) {
+  for (let tries = 0; tries < seconds * 40; tries++) {
     if (await done()) return;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }

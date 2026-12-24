@@ -52,6 +52,7 @@ interface FeedState {
   was?: string[];
   shared?: string[];
   unkeyed?: number;
+  repeated?: number;
   dropped?: number;
   unconverted?: number;
   substituted?: number;
@@ -215,16 +216,27 @@ export function connector() {
       // the kit would otherwise take them as cleared.
       const raise = (feed: Feed, held: FeedState): void => {
         const name = feedName(feed);
+        // An unnamed feed is known by its address, so a new one would read as a
+        // new feed.
+        const unnamed = feed.key === feed.address;
+        const steps =
+          "give it a name no other feed has had (name=address) in rss_feeds, let it run once, then change the address";
         if (held.moved === true) {
           log.condition(
             `moved:${feed.key}`,
-            `${name} has moved permanently, and is followed; update its address in rss_feeds`,
+            unnamed
+              ? `${name} has moved permanently, and is followed. To update its address, ${steps}`
+              : `${name} has moved permanently, and is followed; update its address in rss_feeds`,
           );
         }
         if (held.gone === true && held.address === feed.address) {
           log.condition(
             `gone:${feed.key}`,
-            `${name} answered 410, so it is not read again while its address stays the same; remove it from rss_feeds, or change its address if the feed has a new one`,
+            `${name} answered 410, so it is not read again while its address stays the same. ${
+              unnamed
+                ? `Remove it from rss_feeds, or, if the feed has a new address, ${steps}`
+                : "Remove it from rss_feeds, or change its address if the feed has a new one"
+            }`,
           );
         }
         const long = held.dropped ?? 0;
@@ -261,6 +273,15 @@ export function connector() {
             late === 1
               ? `${name} ran out of time to convert its markup, so an entry is not written yet and the feed is read again next run`
               : `${name} ran out of time to convert its markup, so ${String(late)} entries are not written yet and the feed is read again next run`,
+          );
+        }
+        const repeated = held.repeated ?? 0;
+        if (repeated > 0) {
+          log.condition(
+            `repeated:${feed.key}`,
+            repeated === 1
+              ? `an entry in ${name} shares an ID with another entry and is left out; of entries with one ID, the latest dated is kept, or the last listed where their dates don't tell them apart`
+              : `${String(repeated)} entries in ${name} share an ID with another entry and are left out; of entries with one ID, the latest dated is kept, or the last listed where their dates don't tell them apart`,
           );
         }
         const count = held.unkeyed ?? 0;
@@ -331,6 +352,9 @@ export function connector() {
           ...(shared.length > 0 && { shared }),
         };
         kept[feed.key] = carried;
+        // Saved before the read, so a new name holds though no feed can be read.
+        if (id !== undefined && id !== feed.key)
+          await checkpointed(feed, id, carried);
         if (held.gone === true && held.address === feed.address) {
           raise(feed, carried);
           continue;
@@ -421,6 +445,7 @@ export function connector() {
           ...(shared.length > 0 && { shared }),
           ...(fetched.moved && { moved: true as const }),
           ...(parsed.unkeyed > 0 && { unkeyed: parsed.unkeyed }),
+          ...(parsed.repeated > 0 && { repeated: parsed.repeated }),
           ...(parsed.dropped > 0 && { dropped: parsed.dropped }),
           ...(parsed.unconverted > 0 && { unconverted: parsed.unconverted }),
           ...(parsed.substituted > 0 && { substituted: parsed.substituted }),

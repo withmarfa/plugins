@@ -354,6 +354,12 @@ export async function run(options: RunOptions): Promise<number> {
   let nextCheck = performance.now();
   try {
     while (!asked.stop) {
+      if (lock.lost()) {
+        log(`another run took over ${home.root}, so this one is stopping`);
+        await supervisor.stop();
+        // A service would start any other exit again, and the two would take the folder from each other in turn.
+        return 0;
+      }
       if (
         version !== undefined &&
         (updatedTo !== undefined || currentPointsElsewhere(home.root, version))
@@ -401,10 +407,20 @@ export async function run(options: RunOptions): Promise<number> {
     await supervisor.stop();
     log("stopped");
     return 0;
+  } catch (error) {
+    log(
+      `failed, so it stops every connector and exits for its service to start it again: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
+    );
+    await supervisor.stop();
+    return 1;
   } finally {
     checks.abort();
     await checking;
-    rmSync(home.status, { force: true });
+    try {
+      if (!lock.lost()) rmSync(home.status, { force: true });
+    } catch {
+      // `status` reads it only while a live `run` holds the lock.
+    }
     lock.release();
   }
 }
@@ -436,6 +452,7 @@ function connectorLines(status: HostStatus): string[] {
     ...(one.state === "running" && one.sandboxed === false
       ? [sandboxWarning]
       : []),
+    ...(one.waiting === undefined ? [] : [`  ${one.waiting}`]),
     ...(one.lastExit === undefined ? [] : [`  last exit: ${one.lastExit}`]),
     ...(one.nextStart === undefined ? [] : [`  next start: ${one.nextStart}`]),
   ]);

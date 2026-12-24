@@ -16,7 +16,6 @@ import {
   folderEntry,
   folderType,
   inCollection,
-  keepsBody,
   recordingEntry,
   recordingType,
 } from "./rows.js";
@@ -135,26 +134,10 @@ export function connectorWith(memory: Memory) {
         });
         const library = await readWhole(bridge, context);
         const folders = new Map(library.folders.map((one) => [one.id, one]));
-        const kept = new Map<string, string>();
-        if (library.recordings.some(keepsBody)) {
-          // An archived recording that returns has no active row, and its
-          // body is the one to keep.
-          const { rows, waiting } = await context.held(recordingType.id, {
-            state: "any",
-          });
-          for (const row of [...rows, ...waiting]) {
-            const id = row.properties["recording_id"];
-            const body = row.properties["body"];
-            if (typeof id === "string" && typeof body === "string")
-              kept.set(id, body);
-          }
-        }
         await context.upsert(folderType.id, library.folders.map(folderEntry));
         await context.upsert(
           recordingType.id,
-          library.recordings.map((one) =>
-            recordingEntry(one, folders, kept.get(one.id)),
-          ),
+          library.recordings.map((one) => recordingEntry(one, folders)),
         );
         const unreadable = library.recordings.filter(
           (one) => one.transcriptState === "unreadable",
