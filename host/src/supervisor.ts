@@ -611,7 +611,13 @@ export class Supervisor {
     this.endWait(slot, entry.version, code, asked ? request : undefined);
     if (slot.hold !== undefined) {
       if (!this.lifted(slot.hold, entry, code, now, asked)) return;
-      if (slot.hold.kind === "key") slot.mintedFor3 = false;
+      // Each mint leaves the last key's failed registration in Marfa's
+      // attention list, so a run asked for tries a key that still stands.
+      if (
+        slot.hold.kind === "key" &&
+        (!entry.key_minted || this.lifted(slot.hold, entry, code, now, false))
+      )
+        slot.mintedFor3 = false;
       this.log(`${plugin}: what held it back changed, so it starts again`);
       slot.hold = undefined;
       slot.restartAt = undefined;
@@ -1277,7 +1283,7 @@ export class Supervisor {
         keyMinted: entry.key_minted,
       };
       this.log(
-        `${said} again, on a key minted for it just now; it starts again once Marfa holds another version or key for it, or when the owner asks it to run`,
+        `${said} again, on a key minted since the first refusal; it starts again once Marfa holds another version or key for it, or when the owner asks it to run`,
       );
     } else if (exit.code === 4) {
       slot.hold = {
