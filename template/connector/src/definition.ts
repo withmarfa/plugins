@@ -1,13 +1,15 @@
 import {
   defineConnector,
+  holdLimit,
   LinkTaken,
   Refused,
   SettingsRefused,
   Unreachable,
   type Change,
-  type Entry,
   type Item,
+  type SettingsDeclaration,
   type TypeDefinition,
+  type WatchContext,
 } from "@withmarfa/connector";
 import { guardedFetch, providerAddress } from "@withmarfa/connector/fetch";
 import exampleItem from "./example.item.json" with { type: "json" };
@@ -40,14 +42,17 @@ class NotTaken extends Error {
   }
 }
 
-// A write the vendor did not take: a transient failure waits for the next run,
-// a permanent one, such as an item this account may not change, for the row to
-// change. A refused token stays thrown and stops the connector.
-function undelivered(error: unknown, signal: AbortSignal): unknown {
+// A write the vendor did not take: a failure that may pass waits for the next
+// run, a permanent one for the row to change. A refused token stays thrown and
+// stops the connector.
+function undelivered(error: unknown, item: Item, signal: AbortSignal): unknown {
   if (signal.aborted) return error;
   if (error instanceof LinkTaken) return new Refused(error.message);
   if (!(error instanceof NotTaken)) return error;
   const { status } = error;
+  // Another token, or access given at the vendor, lets the same change through.
+  if (status === 403)
+    return new Unreachable(`${error.message} to the change to ${item.id}`);
   return status === undefined || status === 429 || status >= 500
     ? new Unreachable(error.message, { scope: "the example vendor" })
     : new Refused(error.message);
@@ -81,6 +86,10 @@ function unanswered(error: unknown, signal: AbortSignal): unknown {
   return signal.aborted ? error : new NotTaken(undefined);
 }
 
+const listPath = "items";
+
+const pathOf = (id: string): string => `items/${encodeURIComponent(id)}`;
+
 // The time limit covers the body too. A vendor that does not answer in time is
 // `NotTaken` with no status, the same transient failure as a dropped
 // connection.
@@ -113,13 +122,16 @@ async function call(
   } catch (error) {
     throw unanswered(error, signal);
   }
-  // Every later request would be refused too, until the owner sets a new token.
-  if (response.status === 401) {
+  const { status } = response;
+  // Until the owner sets a new token, the vendor refuses the rest too. A 403 on
+  // the list, a create's included, is taken as the token's, and one on an item
+  // as that item's: read in your vendor's answer which it is.
+  if (status === 401 || (status === 403 && path === listPath)) {
     throw new SettingsRefused(
-      "the example vendor refused example_token (401), so set a new one",
+      `the example vendor refused example_token (${String(status)}), so set a new one`,
     );
   }
-  if (!response.ok) throw new NotTaken(response.status);
+  if (!response.ok) throw new NotTaken(status);
   let text: string;
   try {
     text = await response.text();
@@ -133,7 +145,7 @@ async function listed(
   env: VendorEnv,
   signal: AbortSignal,
 ): Promise<{ account: string; items: VendorItem[] }> {
-  return (await call(env, signal, "GET", "items")) as {
+  return (await call(env, signal, "GET", listPath)) as {
     account: string;
     items: VendorItem[];
   };
@@ -145,29 +157,9 @@ async function itemOf(
   id: string,
 ): Promise<VendorItem | undefined> {
   try {
-    return (await call(
-      env,
-      signal,
-      "GET",
-      `items/${encodeURIComponent(id)}`,
-    )) as VendorItem;
+    return (await call(env, signal, "GET", pathOf(id))) as VendorItem;
   } catch (error) {
     if (error instanceof NotTaken && error.status === 404) return undefined;
-    throw error;
-  }
-}
-
-// What the vendor says of an item its listing leaves out.
-async function lookedUp(
-  env: VendorEnv,
-  signal: AbortSignal,
-  id: string,
-): Promise<VendorItem | "gone" | "hidden"> {
-  try {
-    const found = await itemOf(env, signal, id);
-    return found === undefined || found.deleted === true ? "gone" : found;
-  } catch (error) {
-    if (error instanceof NotTaken && error.status === 403) return "hidden";
     throw error;
   }
 }
@@ -178,25 +170,64 @@ function linkOf(item: Pick<Item, "properties">): string | undefined {
 }
 
 // The owner's mapping can leave a field out of the row, so a field the row lacks
-// is cleared at the vendor only where `changed` names it.
-function bodyOf(
-  { item, changed }: Pick<Change, "item" | "changed">,
-  fields: "every" | "changed",
-): Record<string, unknown> {
+// is empty only where the change's `changed` or the context's `written` names it.
+function bodyOf(item: Item, fields: Iterable<string>): Record<string, unknown> {
+  const named = new Set(fields);
   return Object.fromEntries(
     ["title", "url", "note"]
-      .filter(
-        (field) =>
-          changed.has(field) ||
-          (fields === "every" && item.properties[field] !== undefined),
-      )
+      .filter((field) => named.has(field))
       .map((field) => [field, item.properties[field] ?? null]),
   );
+}
+
+type Writing = Pick<
+  WatchContext<SettingsDeclaration>,
+  "setLink" | "signal" | "written"
+> & { readonly env: VendorEnv };
+
+// The vendor answers a key it has seen with the item the first try made, so a
+// create sent again makes no second one. A refused create made nothing, so the
+// next takes a key of its own.
+async function posted(
+  { item, refused }: Change,
+  key: string,
+  { env, signal, written }: Writing,
+): Promise<string> {
+  const body = bodyOf(item, written(exampleItem.id));
+  const made = (await call(env, signal, "POST", listPath, body, {
+    "Idempotency-Key": refused === undefined ? key : `${key}:${refused}`,
+  })) as { id: string };
+  return made.id;
+}
+
+async function make(
+  change: Change,
+  key: string,
+  context: Writing,
+): Promise<void> {
+  const { item, attempted } = change;
+  const id = await posted(change, key, context);
+  // Linked first, so what follows changes this item and never makes another. A
+  // retried create may be answered with the first try's values, so it is brought
+  // up to date.
+  await context.setLink(item, id);
+  if (attempted === undefined) return;
+  const body = bodyOf(item, context.written(exampleItem.id));
+  await call(context.env, context.signal, "PUT", pathOf(id), body);
 }
 
 // Replace the type file, the settings, `run`, `preflight` and `onChange`. A
 // read-only connector leaves out `preflight`, `onChange` and `link_field`.
 export function connector() {
+  // Whether a create of this run got no answer, so the vendor may list an item
+  // that no row is linked to yet.
+  let unclaimed = false;
+  const unmade = (error: unknown, item: Item, signal: AbortSignal): unknown => {
+    const failure = undelivered(error, item, signal);
+    if (failure instanceof Unreachable) unclaimed = true;
+    return failure;
+  };
+
   return defineConnector({
     name: "example",
     // `mark` is an Iconify icon ID from Marfa's sets.
@@ -263,15 +294,59 @@ export function connector() {
       endpoint(env.example_url);
       timeoutOf(env.example_timeout_ms);
     },
-    async run({ env, signal, log, upsert, archive, held, unread }) {
+    async run(context) {
+      const { env, signal, log, held, scheduled, unread } = context;
       const { account, items } = await listed(env, signal);
       // The account is part of the source id, so two accounts under one source
       // never share a row.
       const key = (item: VendorItem): string => `${account}:${item.id}`;
+      const listing = new Set(items.map((item) => item.id));
 
-      const untitled = items.filter(
-        (item) => item.deleted !== true && item.title === undefined,
+      // Read in, what an unanswered create made would make a second row and take
+      // the link from the first.
+      const known = unclaimed
+        ? await context.known(exampleItem.id, [...listing])
+        : listing;
+      unclaimed = false;
+      const found = items.filter(
+        (item) => item.deleted === true || known.has(item.id),
       );
+      if (found.length < items.length) {
+        log.condition(
+          "unclaimed",
+          `new items wait (${String(items.length - found.length)}), because the example vendor may have made one for a create it did not answer`,
+        );
+      }
+
+      const gone: string[] = [];
+      const unshown: string[] = [];
+      const { rows, waiting } = await held(exampleItem.id);
+      for (const id of new Set([...rows, ...waiting].map(linkOf))) {
+        if (id === undefined || listing.has(id)) continue;
+        // A request each, so a run that a change in Marfa starts leaves them, and
+        // their edits, to the scheduled one.
+        if (!scheduled) {
+          unread(exampleItem.id, [id]);
+          continue;
+        }
+        try {
+          const item = await itemOf(env, signal, id);
+          if (item === undefined) gone.push(id);
+          else found.push(item);
+        } catch (error) {
+          if (!(error instanceof NotTaken)) throw error;
+          unshown.push(id);
+        }
+      }
+      if (unshown.length > 0) {
+        log.condition(
+          "unreadable",
+          `the example vendor did not show ${String(unshown.length)} ${unshown.length === 1 ? "item" : "items"} that its list leaves out, so each keeps its row, and an edit of it waits`,
+        );
+      }
+
+      const live = found.filter((item) => item.deleted !== true);
+      const untitled = live.filter((item) => item.title === undefined);
       if (untitled.length > 0) {
         log.condition(
           "untitled",
@@ -280,10 +355,14 @@ export function connector() {
             : `${String(untitled.length)} items have no title and are left out`,
         );
       }
+      // An edit sent over an item this run did not hand over could replace a
+      // newer change at the vendor, so it waits.
+      unread(exampleItem.id, [...unshown, ...untitled.map((item) => item.id)]);
       // Every entry carries the link; the kit refuses one without it.
-      const entriesOf = (some: readonly VendorItem[]): Entry[] =>
-        some
-          .filter((item) => item.deleted !== true && item.title !== undefined)
+      await context.upsert(
+        exampleItem.id,
+        live
+          .filter((item) => item.title !== undefined)
           .map((item) => ({
             source_id: key(item),
             properties: {
@@ -294,147 +373,94 @@ export function connector() {
             },
             occurred_at: item.created,
             changed_at: item.updated,
-          }));
-      await upsert(exampleItem.id, entriesOf(items));
-
-      // Archives what the vendor marks deleted, and what it no longer lists and
-      // no longer has.
-      const gone = items
-        .filter((item) => item.deleted === true)
-        .map((item) => item.id);
-      const known = new Set(items.map((item) => item.id));
-      const leftOut: VendorItem[] = [];
-      const unreadable: string[] = [];
-      const { rows, waiting } = await held(exampleItem.id);
-      for (const row of [...rows, ...waiting]) {
-        const id = linkOf(row);
-        if (id === undefined || known.has(id)) continue;
-        const found = await lookedUp(env, signal, id);
-        if (found === "gone") gone.push(id);
-        else if (found === "hidden") unreadable.push(id);
-        else leftOut.push(found);
-      }
-      await upsert(exampleItem.id, entriesOf(leftOut));
-      if (unreadable.length > 0) {
-        // An edit sent over an item this run could not read could replace a
-        // newer change at the vendor, so it waits.
-        unread(exampleItem.id, unreadable);
-        log.condition(
-          "unreadable",
-          `the example vendor refused to show ${String(unreadable.length)} ${unreadable.length === 1 ? "item" : "items"}, so each keeps its row, and an edit of it waits`,
-        );
-      }
+          })),
+      );
       // Archive matches the link value when the type has a `link_field`, else
       // the source id: a read-only copy that drops `link_field` must archive by
       // `key(item)`.
-      await archive(exampleItem.id, gone);
+      await context.archive(exampleItem.id, [
+        ...gone,
+        ...found.filter((item) => item.deleted === true).map(({ id }) => id),
+      ]);
     },
     // Counts what this run would delete at the vendor, before anything is sent.
+    // What the list leaves out counts too: to look up each could take every
+    // request the vendor allows, on every run.
     async preflight({ purges, trashes }, { env, signal, holdDeletes }) {
       const doomed = [...purges, ...trashes].flatMap(({ item, kind }) => {
         const id = linkOf(item);
         return id === undefined ? [] : [{ id, trashed: kind === "trashed" }];
       });
-      if (doomed.length === 0) return;
+      // No batch this small is held, so nothing is read.
+      if (doomed.length <= holdLimit) return;
       const { items } = await listed(env, signal);
-      const known = new Map(items.map((item) => [item.id, item]));
-      const deletes: typeof doomed = [];
-      for (const one of doomed) {
-        const item = known.get(one.id);
-        const gone =
-          item === undefined
-            ? (await lookedUp(env, signal, one.id)) === "gone"
-            : item.deleted === true;
-        if (!gone) deletes.push(one);
-      }
-      const present = new Set([
-        ...items.filter((item) => item.deleted !== true).map((item) => item.id),
-        ...deletes.map((one) => one.id),
-      ]);
+      const gone = new Set(
+        items.filter((item) => item.deleted === true).map((item) => item.id),
+      );
+      const deletes = doomed.filter((one) => !gone.has(one.id));
+      const present = new Set([...items, ...deletes].map((one) => one.id));
       holdDeletes({
         vendor: "the example vendor",
         things: "items",
-        from: [{ where: "in the account", size: present.size, deletes }],
+        from: [
+          {
+            where: "in the account",
+            size: present.size - gone.size,
+            deletes,
+          },
+        ],
       });
     },
-    async onChange(change, { env, signal, setLink }) {
+    async onChange(change, context) {
       const { kind, item, changed, attempted, refused } = change;
+      const { env, signal } = context;
       // The vendor has no state for a row set aside: only what changed beside
       // it travels.
       if (kind === "archived" && changed.size === 0) return;
       const linked = linkOf(item);
       try {
-        if (linked === undefined) {
-          if (kind === "trashed" || kind === "purged") return;
-          const body = bodyOf(change, "every");
-          // The row's id is the idempotency key, so a retry after the vendor
-          // answered makes no second item; a refused create takes a key of its
-          // own.
-          const made = (await call(env, signal, "POST", "items", body, {
-            "Idempotency-Key":
-              refused === undefined ? item.id : `${item.id}:${refused}`,
-          })) as { id: string };
-          // Linked first, so what follows changes this item and never makes
-          // another. A retried create may be answered with the first try's
-          // values, so it is brought up to date.
-          await setLink(item, made.id);
-          if (attempted !== undefined) {
-            await call(
-              env,
-              signal,
-              "PUT",
-              `items/${encodeURIComponent(made.id)}`,
-              body,
-            );
-          }
-          return;
-        }
-        const path = `items/${encodeURIComponent(linked)}`;
         if (kind === "trashed" || kind === "purged") {
+          // A create that got no answer may have made an item, which its key
+          // finds.
+          const lost = attempted !== undefined && refused === undefined;
+          const id =
+            linked ??
+            (lost ? await posted(change, item.id, context) : undefined);
+          if (id === undefined) return;
           // A trash and a purge can reach the connector together, as the purge
           // alone, so both delete. A 404 is what either asked for.
-          await call(env, signal, "DELETE", path).catch((error: unknown) => {
-            if (!(error instanceof NotTaken) || error.status !== 404)
-              throw error;
+          await call(env, signal, "DELETE", pathOf(id)).catch(
+            (error: unknown) => {
+              if (!(error instanceof NotTaken) || error.status !== 404)
+                throw error;
+            },
+          );
+        } else if (linked === undefined) {
+          await make(change, item.id, context);
+        } else {
+          await call(env, signal, "PUT", pathOf(linked), {
+            ...bodyOf(item, changed),
+            ...(kind === "restored" && { deleted: false }),
           });
-          return;
         }
-        await call(env, signal, "PUT", path, {
-          ...bodyOf(change, "changed"),
-          ...(kind === "restored" && { deleted: false }),
-        });
       } catch (error) {
-        throw undelivered(error, signal);
+        throw linked === undefined
+          ? unmade(error, item, signal)
+          : undelivered(error, item, signal);
       }
     },
-    async remake(change, { env, signal, setLink }) {
-      const { item, attempted, refused } = change;
+    async remake(change, context) {
+      const { item } = change;
+      const { env, signal } = context;
       const id = linkOf(item);
       if (id === undefined) return false;
       try {
         if ((await itemOf(env, signal, id)) !== undefined) return false;
+        // A key of its own, so the vendor does not answer the first create's
+        // again.
+        await make(change, `${item.id}:${id}`, context);
       } catch (error) {
-        throw undelivered(error, signal);
-      }
-      const body = bodyOf(change, "every");
-      try {
-        // A key of its own, so the vendor does not answer the first create or a
-        // refused remake's again.
-        const made = (await call(env, signal, "POST", "items", body, {
-          "Idempotency-Key": `${item.id}:${id}${refused === undefined ? "" : `:${refused}`}`,
-        })) as { id: string };
-        await setLink(item, made.id);
-        if (attempted !== undefined) {
-          await call(
-            env,
-            signal,
-            "PUT",
-            `items/${encodeURIComponent(made.id)}`,
-            body,
-          );
-        }
-      } catch (error) {
-        throw undelivered(error, signal);
+        throw unmade(error, item, signal);
       }
       return true;
     },
