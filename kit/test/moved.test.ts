@@ -624,6 +624,34 @@ describe("on a mapped kind", () => {
     expect(row().properties["name"]).toBe("Theirs");
   });
 
+  it.each([
+    ["reads nothing", "the edit", "done", []],
+    ["reads the change", "the edit", "done", []],
+    ["reads nothing", "the change", "doing", ["conflict-lost"]],
+    ["reads the change", "the change", "doing", ["conflict-lost"]],
+  ])(
+    "takes the later of an edit and a change between two words that the row shows as one: a run that %s, %s later",
+    async (reads, later, shown, said) => {
+      holds({ status: "doing" });
+      await run();
+      const edits = () => harness.server.edit(row().id, { status: "done" });
+      const changes = () => {
+        holds({ status: "waiting" });
+      };
+      for (const step of later === "the edit"
+        ? [changes, edits]
+        : [edits, changes]) {
+        harness.server.advance(60_000);
+        step();
+      }
+      if (reads === "reads nothing") cannotRead();
+      await run();
+      expect(row().properties["status"]).toBe(shown);
+      expect(took).toEqual(later === "the edit" ? [["status"]] : []);
+      expect(conditions()).toEqual(expect.arrayContaining(said));
+    },
+  );
+
   it("is not held by a field the mapping leaves out", async () => {
     harness.server.edit(row().id, { name: "Mine" });
     holds({ note: "Theirs", status: "open" });

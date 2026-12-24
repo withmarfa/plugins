@@ -1522,7 +1522,7 @@ export class Rows {
       agreed === undefined
         ? undefined
         : statusAsSeen(this.kind.fieldMap, this.asRead(agreed), row.properties);
-    const merged = merge({
+    const plain = merge({
       fields: (fields ?? kind.fields).filter((field) =>
         kind.fields.includes(field),
       ),
@@ -1548,7 +1548,41 @@ export class Rows {
       },
       entry,
     });
+    const merged = this.byOwnWord(entry, agreement, plain, kind);
     return this.withStatus(entry, row.properties, agreement, merged, kind);
+  }
+
+  // Two of the vendor's words can read as one of the row's, so the marks miss a
+  // change between them. The later of it and the edit still wins.
+  private byOwnWord(
+    entry: Entry,
+    agreement: Agreement | undefined,
+    merged: Merged,
+    kind: Spec,
+  ): Merged {
+    const status = this.kind.fieldMap?.statusField();
+    const word = entry.properties[statusVendorKey];
+    const last = agreement?.paired && lastVendorWord(agreement.paired);
+    if (
+      status === undefined ||
+      typeof word !== "string" ||
+      last === undefined ||
+      last === word ||
+      entry.keep?.includes(status) === true ||
+      kind.observed?.has(status) === true ||
+      kind.merges?.includes(status) === true ||
+      [
+        ...merged.kept,
+        ...merged.lost,
+        ...merged.taken,
+        ...merged.finerKept,
+      ].includes(status)
+    )
+      return merged;
+    const since = merged.agreement.waiting?.[status];
+    if (since === undefined) return merged;
+    const side = laterThan(entry.changed_at, since) ? "lost" : "kept";
+    return { ...merged, [side]: [...merged[side], status] };
   }
 
   // The entry as it speaks for these fields alone, once it is mapped whole.
