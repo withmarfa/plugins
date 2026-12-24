@@ -231,6 +231,28 @@ it.each([target, own.id])(
   },
 );
 
+it("keeps what was kept of a field that an answer to an edit keeps", async () => {
+  harness.server.types.set(own.id, { ...linked });
+  const all = { key: "a:1", ...both };
+  const answers: Connector<[]>["onChange"] = ({ item }) =>
+    Promise.resolve({
+      source_id: "a:1",
+      properties: { ...item.properties, file_url: null },
+      keep: ["file_url"],
+    });
+  const twoWay = (run: ReturnType<typeof sends>) =>
+    ran(run, readsBack, answers);
+  expect(await twoWay(sends(all)), harness.lines.join("\n")).toBe(0);
+  harness.server.edit(harness.server.row("a:1").id, { title: "Mine" });
+  expect(await twoWay(() => Promise.resolve())).toBe(0);
+  expect(harness.server.row("a:1").properties["title"]).toBe("Mine");
+  let found: Item[] = [];
+  await twoWay(async (context) => {
+    found = (await context.held(own.id)).rows;
+  });
+  expect(found.map(({ properties }) => properties)).toMatchObject([both]);
+});
+
 it("shows a policy the values the row's type has no place for", async () => {
   harness.server.types.set(own.id, { ...linked });
   mapped();
@@ -248,6 +270,11 @@ it("shows a policy the values the row's type has no place for", async () => {
     expect(new Set(origins)).toEqual(new Set(["https://a.test"]));
   };
   await twoWay(sends({ key: "a:1", origin: "https://a.test" }));
+  await twoWay((context) =>
+    context.upsert(own.id, [
+      { ...entry({ key: "a:1", title: "Two" }), keep: ["origin"] },
+    ]),
+  );
   harness.server.edit(harness.server.row("a:1").id, { title: "Mine" });
   await twoWay(() => Promise.resolve());
 });
@@ -404,6 +431,21 @@ it("answers no value written for another field, or by someone else, where the ag
   mapped(
     { title, link: { from: "origin" }, home: { from: "file_url" } },
     "my.link",
+  );
+  expect(await answered()).toEqual([{}, {}]);
+});
+
+it("answers no value written for another field once an entry comes that keeps the field", async () => {
+  withPlaces();
+  mapped({ title, home: { from: "file_url" } }, "my.link");
+  await succeeds(sends({ file_url: "http://localhost/1" }));
+  forget();
+  mapped({ title, home: places.home }, "my.link");
+  await succeeds((context) =>
+    context.upsert(own.id, [{ ...entry({}), keep: ["origin"] }]),
+  );
+  expect(harness.server.row("a:1").properties["home"]).toBe(
+    "http://localhost/1",
   );
   expect(await answered()).toEqual([{}, {}]);
 });

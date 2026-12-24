@@ -257,16 +257,19 @@ export function forRow(
   };
 }
 
-// With the values its type has no place for, which are kept beside the row.
-function whole(entry: Entry): Entry {
+// With the values its type has no place for, which are kept beside the row, and
+// the row's own value of each field the entry keeps.
+function whole(kind: Spec, entry: Entry, row: Item | undefined): Entry {
   const beside = entry.properties[besideKey] as
     Readonly<Record<string, unknown>> | undefined;
-  return beside === undefined
-    ? entry
-    : {
-        ...entry,
-        properties: { ...cleaned(beside), ...entry.properties },
-      };
+  if (beside === undefined) return entry;
+  const values: Record<string, unknown> = { ...beside };
+  for (const field of kind.readsBack)
+    if (entry.keep?.includes(field)) values[field] = row?.properties[field];
+  return {
+    ...entry,
+    properties: { ...cleaned(values), ...entry.properties },
+  };
 }
 
 function wholeRow(kind: Spec, item: Item): Item {
@@ -284,9 +287,10 @@ function forRowOf(
 ): Spec {
   if (suspended(kind, item, entry))
     return { ...kind, owned: false, twoWay: false };
+  const row = item && wholeRow(kind, item);
   const policy = kind.policy?.(
-    item && wholeRow(kind, item),
-    entry && whole(entry),
+    row,
+    entry && whole(kind, entry, row),
     archiving,
   );
   const finerNow = finerOf(kind, item, entry);
@@ -1720,6 +1724,14 @@ export class Rows {
     }
     this.vendorSaid.set(id, entry);
     const theirs = this.theirsOf(agreement, entry, was);
+    // Kept with nothing beside the row, so what stands in its place there can
+    // be another field's still.
+    const unsaid = this.kind.readsBack.some(
+      (field) =>
+        entry.keep?.includes(field) === true &&
+        !Object.hasOwn(was?.beside ?? {}, field) &&
+        at(agreement.marfa, field) !== "",
+    );
     this.store.set(id, {
       ...agreement,
       ...(theirs !== undefined && { theirs }),
@@ -1746,7 +1758,7 @@ export class Rows {
         }),
       ...(was?.copy !== undefined && { copy: was.copy }),
       ...(was?.carriedAs !== undefined && {
-        carriedAs: { ...was.carriedAs, entered: true },
+        carriedAs: { ...was.carriedAs, ...(!unsaid && { entered: true }) },
       }),
       ...(this.kind.readsBack.length > 0 && {
         beside: {
@@ -2870,6 +2882,7 @@ export class Rows {
     // An answer can repeat what the row holds, which a person may have changed.
     const given = this.kind.readsBack.filter(
       (field) =>
+        answered.keep?.includes(field) !== true &&
         Object.hasOwn(answered.properties, field) &&
         mark(held(answered.properties, field)) !==
           mark(held(captured.properties, field)),
