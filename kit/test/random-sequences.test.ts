@@ -250,6 +250,12 @@ class Sequence {
     this.held.duringChange = () => {
       if (this.chance(0.15)) this.edit(this.pick(["marfa", "service"]));
     };
+    const compares = this.chance(0.5);
+    if (compares)
+      this.held.now = ({ item, changed }) => {
+        const one = this.things.get(String(item.properties["vendor_id"]));
+        return one && changed.size > 0 ? this.entry(one, changed) : undefined;
+      };
     this.held.answer = (change) => this.take(change);
     this.held.twoWayRead = async (context) => {
       await context.upsert(
@@ -258,7 +264,7 @@ class Sequence {
       );
     };
     this.steps.push(
-      `seed ${String(seed)}: ${this.timed ? "timed" : "untimed"}, answers ${this.answers}, ${this.held.journaled ? "journaled" : "direct"}`,
+      `seed ${String(seed)}: ${this.timed ? "timed" : "untimed"}, answers ${this.answers}, ${this.held.journaled ? "journaled" : "direct"}${compares ? ", compared before each write" : ""}`,
     );
   }
 
@@ -289,12 +295,19 @@ class Sequence {
   }
 
   // The whole item, or all but a field that could not be read this time, which
-  // the row then holds from an earlier one.
-  private entry(one: Thing): Entry {
+  // the row then holds from an earlier one. Of one read to compare some fields,
+  // the kit takes nothing else.
+  private entry(one: Thing, compared?: ReadonlySet<string>): Entry {
     const at = this.now();
-    const keeps = this.chance(0.15) && this.faulty && !one.fresh;
+    const keeps =
+      compared === undefined && this.chance(0.15) && this.faulty && !one.fresh;
     const kept = keeps ? [this.pick(fields)] : [];
-    const value = (name: string) => one.units.get(name)?.stated(at);
+    const value = (name: string) => {
+      const unit = one.units.get(name);
+      return compared === undefined || compared.has(name)
+        ? unit?.stated(at)
+        : unit?.value("service");
+    };
     return {
       source_id: one.id,
       properties: {
