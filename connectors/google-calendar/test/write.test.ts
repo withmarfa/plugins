@@ -4405,6 +4405,59 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
     }
   }
 
+  it("sends no edit over a later change in a calendar Google refuses to list, though the mapping leaves out the etag", async () => {
+    mapTo(
+      from("title", "place", "starts_at", "ends_at", "timezone", "recurrence"),
+    );
+    const event = (id: string, more: Record<string, unknown> = {}) => {
+      calendar.put(me, {
+        id,
+        ...self,
+        summary: "First",
+        location: "Here",
+        start: at("2026-10-24T09:00:00Z"),
+        end: at("2026-10-24T10:00:00Z"),
+        ...more,
+      });
+    };
+    event("both");
+    event("other");
+    event("alone");
+    event("weekly", weekly);
+    await landed();
+    server.edit(dated("both").id, { title: "From Marfa" });
+    server.edit(dated("other").id, { title: "From Marfa" });
+    server.edit(dated("alone").id, { starts_at: "2026-10-24T09:30:00Z" });
+    server.edit(dated("weekly").id, {
+      title: "From Marfa",
+      recurrence: [...weekly.recurrence, "EXDATE:20261031T090000Z"],
+    });
+    calendar.advance(60 * 86_400);
+    calendar.put(me, { ...calendar.event(me, "both"), summary: "Later" });
+    calendar.put(me, { ...calendar.event(me, "other"), location: "There" });
+    calendar.failNext(({ path }) => path === eventPath(me), 403, {
+      error: { errors: [{ reason: "forbidden" }] },
+    });
+
+    await landed();
+
+    expect(calendar.event(me, "both")).toMatchObject({ summary: "Later" });
+    expect(calendar.event(me, "other")).toMatchObject({
+      summary: "From Marfa",
+      location: "There",
+    });
+    expect(calendar.event(me, "alone")).toMatchObject({
+      start: at("2026-10-24T09:30:00Z"),
+    });
+    expect(calendar.event(me, "weekly")).toMatchObject({
+      summary: "From Marfa",
+    });
+    expect(dated("both").properties["title"]).toBe("Later");
+    expect(
+      Object.keys(conditions()).filter((key) => key.startsWith("unreachable:")),
+    ).toEqual([]);
+  });
+
   it("keeps the elapsed length of an event moved past its old end and a clock change when the end is left out", async () => {
     mapTo(from("title", "starts_at"));
     const ids = putThree({

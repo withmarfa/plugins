@@ -33,6 +33,7 @@ import {
   subIssueOf,
   type Comment,
   type Issue,
+  type Relations,
   type RestComment,
   type RestIssue,
 } from "./entries.js";
@@ -294,6 +295,7 @@ export function looker(
       access,
       ...(repositoryIds.length === held.length && { repositoryIds }),
       orWhole: true,
+      forWrite: true,
     },
     context.secret,
     context.signal,
@@ -385,27 +387,32 @@ export async function seek<T>(
   return undefined;
 }
 
+interface IssueNow {
+  readonly issue: Issue;
+  readonly relations: Relations;
+}
+
 // Resolved by the agreed node id wherever GitHub says it sits, so a renamed or transferred repository, or a reused name, cannot misroute a write.
 async function issueAt(
   context: Context,
   app: App,
   node: string,
-): Promise<{ place: Place; issue: Issue } | undefined> {
-  const issue = await issueFound(context, app, node);
-  return issue === undefined
+): Promise<(IssueNow & { place: Place }) | undefined> {
+  const found = await issueFound(context, app, node);
+  return found === undefined
     ? undefined
-    : { place: placeIn(context, app, issue.repository), issue };
+    : { ...found, place: placeIn(context, app, found.issue.repository) };
 }
 
 async function issueFound(
   context: Context,
   app: App,
   node: string,
-): Promise<Issue | undefined> {
+): Promise<IssueNow | undefined> {
   return seek(
     context,
     app,
-    async (octokit) => (await issuesByNode(octokit, [node]))[0]?.issue,
+    async (octokit) => (await issuesByNode(octokit, [node]))[0],
   );
 }
 
@@ -577,6 +584,16 @@ function none(): Related {
   return { added: new Map(), removed: new Map() };
 }
 
+function entryNow(context: Context, { issue, relations }: IssueNow): Entry {
+  const kept = allKept(context);
+  return issueEntry(
+    issue,
+    relations,
+    new Set(Object.keys(kept)),
+    kept[issue.repository.node]?.private,
+  );
+}
+
 // Includes the relations this carry made, whatever a lagging read says.
 async function answerIssue(
   context: Context,
@@ -586,12 +603,7 @@ async function answerIssue(
 ): Promise<Entry | undefined> {
   const [found] = await issuesByNode(octokit, [node]);
   if (found === undefined) return undefined;
-  const entry = issueEntry(
-    found.issue,
-    found.relations,
-    new Set(Object.keys(allKept(context))),
-    allKept(context)[found.issue.repository.node]?.private,
-  );
+  const entry = entryNow(context, found);
   const connections: Record<string, readonly Target[]> = {
     ...entry.connections,
   };
@@ -666,7 +678,7 @@ async function relations(
     for (const row of change.connections?.[type]?.[side] ?? []) {
       const other = text(row, "github_id");
       if (other === undefined) continue;
-      const far = await issueFound(context, app, other);
+      const far = (await issueFound(context, app, other))?.issue;
       const kept =
         far === undefined ? undefined : allKept(context)[far.repository.node];
       if (far === undefined) {
@@ -1040,6 +1052,7 @@ async function carryIssue(
   if (patch["title"] === "") {
     throw new Refused(`${item.id} has no title, which GitHub requires`);
   }
+  context.holdIfMoved(change, entryNow(context, found));
   const rows = binned ? {} : rowLists(context, item, change.changed);
   const lists = await listChanges(change, context, app, place, issue, rows);
   let unsent: unknown;
@@ -1263,6 +1276,7 @@ async function carryComment(
   if (change.kind === "trashed") {
     await keepComment(context, item, found.comment.body);
   }
+  context.holdIfMoved(change, answerOf(context, found.comment));
   try {
     if (binned) {
       await deleteComment(octokit, node, { owner, repo });

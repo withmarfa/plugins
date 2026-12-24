@@ -21,6 +21,7 @@ import {
   describeError,
   dueFor,
   dueOf,
+  entryOf,
   firstSync,
   getProject,
   getTask,
@@ -728,6 +729,12 @@ async function carried(
 
   const task = await held(taskId, kind, todoist);
   if (task === undefined) return;
+  context.holdIfMoved(
+    change,
+    entryOf(String(context.state.get("account")), timeZone, task),
+    // Todoist takes no completion time.
+    [...change.changed].filter((field) => field !== "completed_at"),
+  );
   await sync(
     item,
     kind,

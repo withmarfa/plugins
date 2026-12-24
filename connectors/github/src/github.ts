@@ -301,6 +301,8 @@ export interface Reach {
   readonly access: Access;
   readonly repositoryIds?: readonly number[];
   readonly orWhole?: boolean;
+  /** Reads for a write, so that a low limit doesn't keep the write from the requests held back for it. */
+  readonly forWrite?: boolean;
 }
 
 export const skewAtMost = 10 * 60;
@@ -507,7 +509,9 @@ export function asInstallation(
   const octokit = counted(
     client(app, signal),
     `${app.base} ${app.appId} ${String(installationId)}`,
-    reach.access !== "write" && reach.access !== "discussions-write",
+    reach.forWrite !== true &&
+      reach.access !== "write" &&
+      reach.access !== "discussions-write",
   );
   octokit.hook.wrap("request", async (request, options) => {
     const sign = async (refresh: boolean): Promise<string> => {

@@ -90,6 +90,7 @@ export function connector() {
       upsert,
       archive,
       held,
+      inspect,
       written,
       pendingOutbound,
       scheduled,
@@ -283,6 +284,28 @@ export function connector() {
           .filter((item) => item.is_deleted === true)
           .map((item) => item.id),
       );
+      // The kit writes nothing to a row in the bin, and Todoist sends the change
+      // once, so a task that stays there is asked about when its row is back.
+      const keptBinned = idsOf(state.get("binned"));
+      const changed = [
+        ...new Set([...keptBinned, ...upserting.map(({ id }) => id)]),
+      ];
+      const { items: changedRows } =
+        changed.length === 0
+          ? { items: [] }
+          : await inspect(taskType, { links: changed });
+      const binned = new Set(
+        changedRows
+          .filter((row) => row.state === "trashed")
+          .map((row) => row.properties["todoist_id"]),
+      );
+      const back = keptBinned.filter((id) => !binned.has(id));
+      state.set(
+        "binned",
+        binned.size > 0
+          ? changed.filter((id) => binned.has(id)).slice(-heldAtMost)
+          : undefined,
+      );
       state.set("account", account);
       if (named !== undefined) state.set("timezone", named);
       // Todoist sends the user with a delta only when it changed.
@@ -322,7 +345,9 @@ export function connector() {
       // run, first, and named until it answers or its row is no longer open.
       // Any run asks about one changed in Marfa, which it sends a change to.
       const listed = new Set(answer.items.map((item) => item.id));
-      const keptUnasked = idsOf(state.get("unasked"));
+      const keptUnasked = [
+        ...new Set([...idsOf(state.get("unasked")), ...back]),
+      ];
       const keptUnanswered = unansweredOf(state.get("unanswered"));
       const open =
         fullSync || keptUnasked.length > 0 || keptUnanswered.length > 0

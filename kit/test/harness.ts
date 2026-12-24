@@ -169,6 +169,10 @@ export interface Vendor {
   journaled?: boolean;
   duringRemake?: (() => void) | undefined;
   duringChange?: ((change: Change) => void) | undefined;
+  // The vendor's item as `onChange` reads it before it writes, handed to
+  // `holdIfMoved` with the fields the write sends.
+  now?: ((change: Change) => Entry | undefined) | undefined;
+  sends?: string[];
   failAfter?: Error | undefined;
   pushFail?: { id: string; error: Error } | undefined;
   // Thrown once the row is linked, as a step after the create fails.
@@ -257,6 +261,7 @@ export interface Vendor {
   finer?: Kind["finer"];
   readBack?: Kind["readBack"];
   merges?: string[];
+  readsBack?: string[];
   // The types the two-way connector carries back; every one where unset.
   carries?: string[] | undefined;
   carriesFrom?: string | undefined;
@@ -327,6 +332,7 @@ export function twoWayConnector(held: Vendor) {
         ...(held.finer !== undefined && { finer: held.finer }),
         ...(held.readBack !== undefined && { readBack: held.readBack }),
         ...(held.merges !== undefined && { merges: held.merges }),
+        ...(held.readsBack !== undefined && { readsBack: held.readsBack }),
         ...(held.conflictedCopy !== undefined && {
           conflictedCopy: held.conflictedCopy,
         }),
@@ -419,6 +425,8 @@ export function twoWayConnector(held: Vendor) {
     async onChange(change, context) {
       held.changes.push(change);
       held.duringChange?.(change);
+      const now = held.now?.(change);
+      if (now !== undefined) context.holdIfMoved(change, now, held.sends);
       if (held.askMembers !== undefined) {
         const found = await context.members(
           held.askMembers.connection,
