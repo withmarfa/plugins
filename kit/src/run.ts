@@ -2684,20 +2684,26 @@ export async function runOnce<E extends SettingsDeclaration>(
     const { gaveUp } = setup.marfa;
     if (gaveUp !== undefined) throw gaveUp;
   };
-  const store = new Store(setup.marfa, setup.connectorId, setup.process, {
-    changed: (id) => {
-      const ownership = owners.get(id) ?? new Set<Scope | undefined>();
-      ownership.add(activeScope);
-      owners.set(id, ownership);
-      activeScope?.ids.add(id);
+  const store: Store = new Store(
+    setup.marfa,
+    setup.connectorId,
+    setup.process,
+    {
+      changed: (id) => {
+        const ownership = owners.get(id) ?? new Set<Scope | undefined>();
+        ownership.add(activeScope);
+        owners.set(id, ownership);
+        activeScope?.ids.add(id);
+      },
+      isUnanswered: (id) => outbound.get(id)?.acknowledged === false,
+      acknowledged: (id) => {
+        const ownership = owners.get(id);
+        ownership?.delete(undefined);
+        if (ownership?.size === 0) owners.delete(id);
+      },
+      check: checkDurability,
     },
-    acknowledged: (id) => {
-      const ownership = owners.get(id);
-      ownership?.delete(undefined);
-      if (ownership?.size === 0) owners.delete(id);
-    },
-    check: checkDurability,
-  });
+  );
   const serial = async <T>(
     scope: Scope | undefined,
     work: () => Promise<T>,
@@ -4558,19 +4564,28 @@ export async function runOnce<E extends SettingsDeclaration>(
     isRevived,
     keepBeforeTrash: async (item, value) => {
       check();
-      if (activeOutbound?.change.kind !== "trashed")
-        throw new Error("keepBeforeTrash is called only while a trash is sent");
+      if (activeOutbound === undefined)
+        throw new Error(
+          "keepBeforeTrash is called only while a change is sent",
+        );
       if (outboundBusy)
         throw new Error("outbound journal operations must be awaited");
-      const kept = checkedJson(value) as JsonValue;
-      if (Buffer.byteLength(JSON.stringify(kept)) > beforeTrashBytes)
-        return false;
+      const { kind } = activeOutbound.change;
       outboundBusy = true;
       try {
         await store.fetch([item.id]);
         const agreement = store.get(item.id);
         if (agreement === undefined) return false;
+        const wanted =
+          typeof value === "function"
+            ? value(structuredClone(agreement.beforeTrash))
+            : value;
+        if (wanted === undefined) return true;
+        const kept = checkedJson(wanted) as JsonValue;
+        if (Buffer.byteLength(JSON.stringify(kept)) > beforeTrashBytes)
+          return false;
         const trashing = agreement.state !== "trashed";
+        if (trashing && kind !== "trashed") return false;
         if (trashing && agreement.waiting?.[stateKey] === undefined)
           throw new Unreachable(
             `${item.id} went to the bin after this run read Marfa, so the trash waits for the next run`,
@@ -6667,13 +6682,19 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (
       kind.agreedBase !== true ||
       change.kind === "created" ||
-      change.made !== undefined ||
-      change.changed.size === 0
+      change.made !== undefined
     )
       return change;
+    // Once the trash is answered nothing is agreed, and a restore still has to
+    // merge the edit it overtook.
+    const fields =
+      change.kind === "trashed"
+        ? changedInMarfa(agreement, kind.merges ?? [], change.item.properties)
+        : [...change.changed];
+    if (fields.length === 0) return change;
     const agreed: Record<string, JsonValue> = {};
     const wanted = new Map<string, string[]>();
-    for (const field of change.changed) {
+    for (const field of fields) {
       const vendor = agreement.moved?.[field] ?? agreement.vendor[field] ?? "";
       const marfa = agreement.marfa[field] ?? "";
       if (vendor === "") agreed[field] = null;

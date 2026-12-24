@@ -881,6 +881,22 @@ describe("a kind that names fields to merge", () => {
     expect(defined({})).not.toThrow();
   });
 
+  it.each([
+    ["note", { note: "a" }],
+    ["title", undefined],
+  ])(
+    "hands a trash that overtook an edit of the %s its base where the field is merged",
+    async (field, base) => {
+      const given = merging();
+      const row = await bothChanged(given, { [field]: "Mine" }, {});
+      harness.server.trash(row.id);
+      await run(given);
+      expect(given.changes.map(({ kind, agreed }) => [kind, agreed])).toEqual([
+        ["trashed", base],
+      ]);
+    },
+  );
+
   it("is refused without an agreed base, onChange or both directions", () => {
     const said = /merges fields/;
     expect(defined({ agreedBase: false })).toThrow(said);

@@ -502,7 +502,8 @@ export interface Change {
    *
    * Set only on a kind with `agreedBase`. A field is left out where Marfa's
    * version history holds neither value. Absent for a create, where
-   * `made` is set, and where `changed` is empty.
+   * `made` is set, and where `changed` is empty. A trash has it for each of the
+   * kind's `merges` whose edit in Marfa it overtook, to keep for a restore.
    */
   readonly agreed?: Readonly<Record<string, JsonValue>>;
   /**
@@ -636,14 +637,19 @@ export interface WatchContext<E extends SettingsDeclaration> {
    * Keeps what a restore needs of the vendor's object and the row does not
    * hold, before the trash being carried is sent. A restore of the row then has
    * it as `change.beforeTrash`, even where the trash got no answer. `item` is
-   * the row trashed, or one in the bin with it.
+   * the row trashed, or any row in the bin, whichever change is carried.
+   *
+   * A function is given what the row has kept, and answers what takes its
+   * place, or `undefined` to leave it. Where the vendor no longer shows the
+   * object as it was, leave what an earlier try kept.
    *
    * `false` keeps nothing: the value is over 8 KiB, or the row has no room for
    * it beside what a restore adds, so decline a delete the vendor cannot undo.
-   * Where the vendor no longer shows the object as it was, leave what an
-   * earlier try kept. Only while a trash is carried.
    */
-  readonly keepBeforeTrash: (item: Item, value: JsonValue) => Promise<boolean>;
+  readonly keepBeforeTrash: (
+    item: Pick<Item, "id">,
+    value: JsonValue | ((kept?: JsonValue) => JsonValue | undefined),
+  ) => Promise<boolean>;
   /**
    * As `RunContext.linked` does, for the rows whose connection ends at the one
    * being carried, which `change.connections` does not name, such as a list's

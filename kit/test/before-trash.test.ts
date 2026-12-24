@@ -5,6 +5,8 @@ import {
   type ConnectionDefinition,
   type JsonValue,
   type OutboundJournal,
+  type SettingsDeclaration,
+  type WatchContext,
 } from "../src/define.js";
 import { Declined, Unreachable } from "../src/rows.js";
 import { Harness, linkedType } from "./harness.js";
@@ -43,6 +45,10 @@ function fixture(quotes: Record<string, Quote>) {
   const changes: Change[] = [];
   const fault: {
     sent?: "before" | "after";
+    linked?: string;
+    onSend?: (
+      context: Pick<WatchContext<SettingsDeclaration>, "keepBeforeTrash">,
+    ) => Promise<void>;
     down?: boolean;
     journals?: boolean;
     carriesFrom?: string;
@@ -101,6 +107,7 @@ function fixture(quotes: Record<string, Quote>) {
         const link = linkOf(change);
         const quote = held.get(link);
         if (change.kind !== "trashed") {
+          await fault.onSend?.(context);
           if (quote !== undefined)
             quote.title = String(change.item.properties["title"]);
           return undefined;
@@ -141,6 +148,10 @@ function fixture(quotes: Record<string, Quote>) {
             color: colorOf(change.beforeTrash),
           });
           await context.setLink(change.item, id);
+          if (fault.linked === link) {
+            delete fault.linked;
+            throw new Unreachable("the answer was lost");
+          }
         });
         return true;
       },
@@ -288,6 +299,59 @@ it("keeps one for each row a trash takes with it", async () => {
     "blue",
   ]);
   expect(kept("b")).toBeUndefined();
+});
+
+it.each(["a", "b"])(
+  "hands it to the replay of %s's restore after a read of the row",
+  async (id) => {
+    const f = await seeded({
+      a: { title: "One", color: "red" },
+      b: { title: "Two", color: "blue", under: "a" },
+    });
+    f.fault.journals = true;
+    harness.server.trash(row("a").id);
+    await f.once();
+    harness.server.restore(row("a").id);
+    f.fault.linked = id;
+    await f.once();
+    f.changes();
+    await f.once();
+    expect(
+      f
+        .changes()
+        .filter(({ item }) => item.id === row(id).id)
+        .map(({ beforeTrash }) => beforeTrash),
+    ).toEqual([{ color: id === "a" ? "red" : "blue" }]);
+    expect(kept("a")).toBeUndefined();
+    expect(kept("b")).toBeUndefined();
+  },
+);
+
+it("gives a function what the row has kept, and lets it change or leave it", async () => {
+  const f = await seeded({
+    a: { title: "One", color: "red" },
+    b: { title: "Two", color: "blue" },
+    c: { title: "Three", color: "green" },
+  });
+  harness.server.trash(row("a").id);
+  await f.once();
+  const given: (JsonValue | undefined)[] = [];
+  f.fault.onSend = async ({ keepBeforeTrash }) => {
+    for (const id of ["a", "b", "c"])
+      await keepBeforeTrash(row(id), (kept) => {
+        given.push(kept);
+        return kept === undefined ? undefined : { color: "violet" };
+      });
+    await keepBeforeTrash(row("c"), { color: "never" });
+  };
+  harness.server.edit(row("b").id, { title: "Mine" });
+  await f.once();
+  expect(given).toEqual([{ color: "red" }, undefined, undefined]);
+  expect(["a", "b", "c"].map(kept)).toEqual([
+    { color: "violet" },
+    undefined,
+    undefined,
+  ]);
 });
 
 it("keeps it while its kind is settled anew with the row in the bin", async () => {
