@@ -42,6 +42,7 @@ import { ReaderIdentities } from "./identity.js";
 import { packIdentities, unpackIdentities } from "./checkpoint.js";
 import { heldRows, ProgressNotSaved } from "../held.js";
 import { untilNextRun, upsertPage, waitingText } from "../page.js";
+import { highlightReadsBack, sourceReadsBack } from "../read-back.js";
 import { refuseMoved } from "../saved-account.js";
 import { namedRows, type Asking } from "../unsent.js";
 export const readerArchived = (
@@ -296,6 +297,8 @@ export async function sync(
     [...context.written("readwise.source")].sort(),
     [...context.written("readwise.highlight")].sort(),
     [...context.written("readwise.file")].sort(),
+    sourceReadsBack,
+    highlightReadsBack,
   ]);
   const scope = context.forScope("reader-list");
   const queueScope = context.forScope("reader-content");

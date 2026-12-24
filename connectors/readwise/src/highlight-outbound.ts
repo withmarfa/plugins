@@ -26,6 +26,7 @@ import {
 } from "./reader.js";
 import { exportIdOf } from "./reader/identity.js";
 import type { ReaderBody } from "./reader/reader-write-client.js";
+import { withReadBack } from "./read-back.js";
 import { digestOf, replacedWith, written, type Written } from "./replaced.js";
 
 const excerptOf = "excerpt-of";
@@ -135,11 +136,13 @@ function updateOf(request: JsonValue | undefined): Update | undefined {
 async function updateInReadwise(
   change: Change,
   id: number,
-  { outbound }: OutboundContext,
+  context: OutboundContext,
   { highlights }: Vendor,
 ): Promise<Entry> {
+  const { outbound } = context;
   const { item } = change;
   const wanted = wantedOf(change);
+  const kept = await withReadBack(item, ["readwise_replaced"], context);
   let intent = outbound.get(item.id);
   const saved = updateOf(intent?.request);
   const before = await highlights.highlight(id);
@@ -164,7 +167,7 @@ async function updateInReadwise(
   const replaced =
     saved?.replaced ??
     replacedWith(
-      item,
+      kept,
       Object.fromEntries(
         differing
           .filter((field) => before[field].trim() !== "")
@@ -174,7 +177,7 @@ async function updateInReadwise(
   if (
     intent === undefined &&
     replaced !== undefined &&
-    !isDeepStrictEqual(replaced, item.properties["readwise_replaced"])
+    !isDeepStrictEqual(replaced, kept.properties["readwise_replaced"])
   ) {
     const request = {
       op: "update",

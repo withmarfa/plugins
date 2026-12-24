@@ -1,12 +1,26 @@
 import type { Item } from "@withmarfa/connector";
 import type { OutboundContext } from "./outbound-vendor.js";
 
-/** What the connector reads back from a source, the IDs first: on another type, a row holds none of them itself. */
+/** What the connector reads back from a source, the IDs first. */
 export const sourceReadsBack = [
   "readwise_id",
   "external_id",
   "readwise_source",
   "reader_metadata",
+] as const;
+
+/** Of a highlight: its IDs, then what tells it when its app sends it again. */
+export const highlightReadsBack = [
+  "readwise_id",
+  "readwise_source_id",
+  "external_id",
+  "readwise_source",
+  "readwise_replaced",
+  "highlighted_at",
+  "location_type",
+  "location",
+  "url",
+  "readwise_updated_at",
 ] as const;
 
 /** The row being carried with these fields as the connector last gave them, since a change holds only what its type does. */

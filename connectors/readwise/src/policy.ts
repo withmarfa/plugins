@@ -130,6 +130,18 @@ function fromReader(item: Item | undefined, entry: Entry | undefined): boolean {
   return (entry ?? item)?.properties["readwise_source"] === "reader";
 }
 
+// A row on another type lacks the field, so its entry repeats what was kept.
+function replacedFor(item: Item, entry: Entry): Item {
+  const replaced = [item, entry].flatMap(
+    ({ properties: { readwise_replaced: held } }) =>
+      Array.isArray(held) ? (held as unknown[]) : [],
+  );
+  return {
+    ...item,
+    properties: { ...item.properties, readwise_replaced: replaced },
+  };
+}
+
 function settling(
   { keepMine }: PolicyConfig,
   item: Item,
@@ -139,7 +151,7 @@ function settling(
   const fields: readonly string[] = returned
     ? writableHighlightFields
     : keepMine
-      ? putBack(item, entry.properties)
+      ? putBack(replacedFor(item, entry), entry.properties)
       : [];
   return {
     adopt: [

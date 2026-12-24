@@ -148,19 +148,31 @@ export class Recognition {
     private readonly now: () => number,
   ) {}
 
-  addRow(id: number, row: Item): void {
+  /** False where nothing says how the highlight looked, so that no copy of it can be known. */
+  addRow(id: number, row: Item): boolean {
     const { properties: values, state } = row;
-    const text = this.exported.get(id)?.one.text;
-    this.known.add({
-      ...looks(id, Number(values["readwise_source_id"]), values, [
-        ...replacedIn(row, "text"),
-        ...(text ? [digestOf(text)] : []),
-      ]),
+    const exported = this.exported.get(id);
+    const text = exported?.one.text;
+    const known: Known = {
+      ...looks(
+        id,
+        Number(values["readwise_source_id"] ?? exported?.source.user_book_id),
+        { ...exported?.one, ...values },
+        [...replacedIn(row, "text"), ...(text ? [digestOf(text)] : [])],
+      ),
       state: state === "active" || state === "archived" ? state : "removed",
       removedAt: Date.parse(row.trashed_at ?? ""),
       standing: this.standing(id),
-      marfa: values["readwise_source"] === ownSourceType,
-    });
+      marfa:
+        (values["readwise_source"] ?? exported?.source.source) ===
+        ownSourceType,
+    };
+    this.known.add(known);
+    return (
+      known.moment !== undefined ||
+      known.url !== undefined ||
+      known.external !== undefined
+    );
   }
 
   addPurged(id: number, { source, one }: Exported, at: string): void {
