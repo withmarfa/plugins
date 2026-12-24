@@ -513,12 +513,10 @@ export function merge(input: MergeInput): Merged {
   const byHand = [...(agreement?.byHand ?? [])];
   for (const field of fields) {
     if (unwritten.has(field)) {
-      // The row keeps what it holds, and the agreement what it held. Where
-      // nothing is agreed, no one can say whose value the row holds: agreed on
-      // Marfa's side alone, it is never sent as an edit, and is not lost
-      // without a word once the vendor's replaces it.
       const now = mark(held(row.properties, field));
       if (agreement !== undefined) keep(field, undefined);
+      // Whose value the row holds can't be told, so it is never sent, and is
+      // named once the vendor's replaces it.
       else if (now !== "" && !personsFirst(field)) {
         marfa[field] = now;
         if (!readOnly(field)) byHand.push(field);
