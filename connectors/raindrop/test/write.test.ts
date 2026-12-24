@@ -1566,6 +1566,38 @@ describe("a collection", () => {
     });
 
     it.each([
+      ["put in the bin", false],
+      ["restored after that", true],
+    ])(
+      "takes no bookmark made in it that Raindrop failed to make before it was %s, and holds it once restored",
+      async (_, isRestored) => {
+        const top = w.raindrop.collection("Top");
+        await ok();
+        const { id } = collectionRow(top._id);
+        const row = person(bookmarkType, { url: "https://example.org/a" });
+        w.marfa.drawEdge(row.id, id, "in-collection");
+        w.marfa.trash(id);
+        w.raindrop.refuse(/^POST raindrop$/, 503);
+        await run();
+        expect(w.raindrop.collections.size).toBe(0);
+        if (!isRestored) {
+          await ok();
+          expect(sent("POST", "raindrop").at(-1)?.body).toMatchObject({
+            collection: { $id: -1 },
+          });
+        }
+        w.marfa.restore(id);
+        await ok();
+        await ok();
+        expect(w.raindrop.bookmarks.size).toBe(1);
+        const [made] = [...w.raindrop.bookmarks.values()];
+        expect(made?.collection.$id).toBe(called("Top"));
+        expect(w.marfa.targetsOf(row.id, "in-collection")).toEqual([id]);
+        expect(problems()).toEqual({});
+      },
+    );
+
+    it.each([
       [
         "its create lost its answer",
         () => {

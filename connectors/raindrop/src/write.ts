@@ -408,7 +408,7 @@ async function settle(
     }
   }
   if (found === undefined) {
-    found = await send(sending, session);
+    found = await sendPlaced(sending, context, session);
     await context.setLink(item, found.id);
   }
   const entry = found.entry;
@@ -426,6 +426,23 @@ async function settle(
 interface Made {
   readonly id: string;
   readonly entry: Entry;
+}
+
+async function sendPlaced(
+  request: Making,
+  context: WriteContext,
+  session: Session,
+): Promise<Made> {
+  if (request.kind !== "bookmark") return send(request, session);
+  const { $id } = request.body["collection"] as { $id: number };
+  // It can have been deleted or made again since the request was kept.
+  const wanted = madeAgain($id, context);
+  const place = await placeIn(wanted, undefined, context, session);
+  const body = { ...request.body, collection: { $id: place } };
+  const made = await send({ ...request, body }, session);
+  // Files it for the collection's restore, now that it has an ID.
+  if (place !== wanted) await placeIn(wanted, made.id, context, session);
+  return made;
 }
 
 async function send(request: Making, session: Session): Promise<Made> {
