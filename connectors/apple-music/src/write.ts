@@ -135,6 +135,13 @@ function answerFor(error: unknown, item: Item): unknown {
   return error;
 }
 
+// What the change to `item` waits for. Throws what no wait settles.
+function waitingFor(error: unknown, item: Item): Unreachable {
+  const met = answerFor(error, item);
+  if (met instanceof Unreachable) return met;
+  throw met;
+}
+
 async function guarded<T>(item: Item, work: () => Promise<T>): Promise<T> {
   try {
     return await work();
@@ -238,22 +245,23 @@ async function carriedSong(
   let wrote = plan.took;
   const entry = (): Entry =>
     songEntry(session.song(link) ?? song, session.places(), session.albums());
-  // One value confirms one playlist, so its songs go though another holds them.
+  // What one playlist takes goes though another's part must wait: one value
+  // confirms the removals of one playlist.
   const place = async (): Promise<void> => {
-    try {
-      for (const step of plan.steps)
+    let { waits } = plan;
+    for (const step of plan.steps)
+      try {
         if (await sent(step, link, context, session, refused)) wrote = true;
-      if (plan.held !== undefined) throw plan.held;
-    } catch (error) {
-      const met = answerFor(error, item);
-      if (!wrote || !(met instanceof Unreachable)) throw met;
-      throw new Unreachable(met.message, {
-        ...(met.scope !== undefined && { scope: met.scope }),
-        connections: entry().connections,
-      });
-    }
+      } catch (error) {
+        waits = waitingFor(error, item);
+      }
+    if (waits === undefined) return;
+    throw new Unreachable(waits.message, {
+      ...(waits.scope !== undefined && { scope: waits.scope }),
+      ...(wrote && { connections: entry().connections }),
+    });
   };
-  if (plan.held !== undefined) await place();
+  if (plan.waits !== undefined) await place();
 
   const wanted: { favorite?: boolean; disliked?: boolean; rating?: number } =
     {};
@@ -333,7 +341,7 @@ async function membership(
   context: WriteContext,
   session: Session,
   refused: string[],
-): Promise<{ steps: Step[]; took: boolean; held?: Unreachable }> {
+): Promise<{ steps: Step[]; took: boolean; waits?: Unreachable }> {
   const connected = change.connections?.[inCollection];
   if (connected === undefined) return { steps: [], took: false };
   const byPlaylist = new Map<string, Wanted>();
@@ -370,7 +378,7 @@ async function membership(
   }
   const steps: Step[] = [];
   let took = false;
-  let held: Unreachable | undefined;
+  let waits: Unreachable | undefined;
   for (const [link, wanted] of byPlaylist) {
     try {
       const step = await playlistStep(
@@ -384,12 +392,10 @@ async function membership(
       if (step === "took") took = true;
       else if (step !== undefined) steps.push(step);
     } catch (error) {
-      const removals = session.removals.get(link);
-      if (error !== removals || !(removals instanceof Unreachable)) throw error;
-      held = removals;
+      waits = waitingFor(error, change.item);
     }
   }
-  return { steps, took, ...(held !== undefined && { held }) };
+  return { steps, took, ...(waits !== undefined && { waits }) };
 }
 
 // The change to the playlist `link` names, or "took" where an earlier change

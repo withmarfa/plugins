@@ -154,6 +154,41 @@ describe("a playlist made or changed in Marfa", () => {
     expect(writes(w)).toHaveLength(sent);
   });
 
+  it.each([0, 1])(
+    "takes a song out of the one of two playlists that took it, where playlist %i couldn't",
+    async (failing) => {
+      const [song] = songs("Added");
+      if (song === undefined) throw new Error("no song");
+      const lists = ["One", "Two"].map((name) => w.bridge.playlist(name, []));
+      await ok(w);
+      const rows = lists.map(({ id }) => playlistRow(w, id));
+      for (const row of rows) join(song, row, 1);
+      w.bridge.refusals.push({
+        target: new RegExp(`${String(lists[failing]?.id)}/change$`),
+        status: 503,
+        body: {
+          error: "unavailable",
+          message: "The bridge can't reach Music.",
+          reason: "music_not_running",
+          retry: false,
+        },
+      });
+      await ok(w);
+      const took = lists.findIndex(
+        ({ id }) => w.bridge.playlists.get(id)?.entries.length === 1,
+      );
+      expect(took).toBe(1 - failing);
+      leave(song, rows[took] as Row);
+      await ok(w);
+      const held = lists.map(
+        ({ id }) => w.bridge.playlists.get(id)?.entries.length,
+      );
+      expect(held[took]).toBe(0);
+      expect(held[failing]).toBe(1);
+      expect(rows.map((row) => members(w, row).length)).toEqual(held);
+    },
+  );
+
   it("never removes a song Music holds that Marfa doesn't show", async () => {
     const [a, b, c, d] = songs("A", "B", "C", "D");
     if (!a || !b || !c || !d) throw new Error("no songs");
