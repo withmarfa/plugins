@@ -69,6 +69,23 @@ it("brings in the other documents where Reader's ID of one is not valid", async 
   expect(marfa.rows.filter((row) => row.state === "archived")).toEqual([]);
 });
 
+it("completes a listing of two pages whose first leaves a document out", async () => {
+  const { marfa, vendor, once, rows } = await fixture(readerOn);
+  vendor.documents.set(bad, { id: bad, category: "article", title: "Bad" });
+  for (let at = 0; at < 100; at++) {
+    const id = `passage-${String(at)}`;
+    vendor.documents.set(id, {
+      id,
+      category: "highlight",
+      parent_id: "doc-1",
+      content: id,
+    });
+  }
+  await once();
+  expect(listing(marfa)).toHaveProperty("completed");
+  expect(rows("readwise.highlight")).toHaveLength(102);
+});
+
 // With Reader off, rows Reader manages are refreshed from a listing of it.
 it("refreshes rows from a Reader listing that holds a document whose ID is not valid", async () => {
   const run = await fixture(readerOn);
