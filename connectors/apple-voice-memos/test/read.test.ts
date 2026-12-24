@@ -176,6 +176,84 @@ describe("a recording's transcript", () => {
     },
   );
 
+  it.each(["unknown", "unreadable"] as const)(
+    "keeps a templated body when the state turns %s, and takes the rest of the recording",
+    async (state) => {
+      w.marfa.mapping.version = 1;
+      w.marfa.mapping.kinds["recording"] = {
+        enabled: true,
+        target_type: "core.note",
+        tier: "feed",
+        fields: {
+          title: { from: "title" },
+          body: { template: "{{ body }} (voice)" },
+        },
+      };
+      w.marfa.saveMapping();
+      const note = () => {
+        const row = w.marfa.rows.find((one) => one.type === "core.note");
+        if (row === undefined) throw new Error("no note");
+        return row;
+      };
+      const talk = w.bridge.recording(null, "Talk", {
+        state: "present",
+        transcript: "Hello there.",
+      });
+      await ok();
+      w.bridge.edit(talk.id, { state, transcript: "", title: "Talk, again" });
+      await ok();
+      await ok();
+      expect(note().properties).toMatchObject({
+        title: "Talk, again",
+        body: "Hello there. (voice)",
+      });
+
+      w.bridge.edit(talk.id, { state: "present", transcript: "Hello again." });
+      await ok();
+      expect(note().properties["body"]).toBe("Hello again. (voice)");
+
+      w.bridge.edit(talk.id, { state: "none", transcript: "" });
+      await ok();
+      expect(note().properties["body"]).toBe(" (voice)");
+    },
+  );
+
+  it("writes a new recording's templated body with no text, and the text once it can be read", async () => {
+    w.marfa.mapping.version = 1;
+    w.marfa.mapping.kinds["recording"] = {
+      enabled: true,
+      target_type: "core.note",
+      tier: "feed",
+      fields: {
+        title: { from: "title" },
+        body: { template: "{{ body }} (voice)" },
+      },
+    };
+    w.marfa.saveMapping();
+    const talk = w.bridge.recording(null, "Talk", { state: "unknown" });
+    await ok();
+    const note = () => w.marfa.rows.find((one) => one.type === "core.note");
+    expect(note()?.properties["body"]).toBe(" (voice)");
+
+    w.bridge.edit(talk.id, { state: "present", transcript: "Hello there." });
+    await ok();
+    expect(note()?.properties["body"]).toBe("Hello there. (voice)");
+    expect(problems()).toEqual({});
+  });
+
+  it("leaves a binned recording binned when its transcript can't be read", async () => {
+    const one = w.bridge.recording(null, "Binned", {
+      state: "present",
+      transcript: "Words",
+    });
+    await ok();
+    const row = recordingRow(one.id);
+    w.marfa.trash(row.id);
+    w.bridge.edit(one.id, { state: "unknown" });
+    await ok();
+    expect(recordingRow(one.id).state).toBe("trashed");
+  });
+
   it("is cleared when the audio then holds none", async () => {
     const one = w.bridge.recording(null, "Cleared", {
       state: "present",

@@ -5,7 +5,7 @@ import {
   cappedRefusals,
   movedByEdge,
   cut,
-  fieldsOf,
+  heldFields,
   planned,
   refuse,
   stillRefused,
@@ -379,10 +379,11 @@ export function audioEntry(
 ): Entry {
   return {
     source_id: `${episode}${audioSuffix}`,
-    properties: {
-      ...fieldsOf(held, audioFields),
-      ...(address !== undefined && { source_url: address }),
-    },
+    ...heldFields(
+      held,
+      audioFields,
+      address === undefined ? {} : { source_url: address },
+    ),
     connections: { "attached-to": [{ type: episodeType.id, id: episode }] },
   };
 }

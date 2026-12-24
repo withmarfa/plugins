@@ -46,6 +46,7 @@ export interface SharedContext {
   ): Promise<Pick<HeldRows, "rows">>;
   written(type: string): readonly string[];
   unread: RunContext<SettingsDeclaration>["unread"];
+  stillThere: RunContext<SettingsDeclaration>["stillThere"];
   log: { condition(key: string, message: string): void };
 }
 export const kinds = { source: sourceType.id, highlight: highlightType.id };
@@ -102,13 +103,14 @@ export class SharedRows {
     const cursors = new Set<string>();
     let cursor: string | undefined;
     let total: number | undefined;
+    let leftOut = 0;
     for (;;) {
       this.context.signal?.throwIfAborted();
       const page = parseReaderPage(
         await this.reader.page(cursor === undefined ? {} : { cursor }),
       );
       total ??= page.count;
-      if (page.count !== total - identities.size)
+      if (page.count !== total - identities.size - leftOut)
         throw new Error(
           "Reader remaining count does not match the refresh listing progress",
         );
@@ -118,10 +120,12 @@ export class SharedRows {
         identities.add(document.id);
         if (wanted.has(document.id)) found.set(document.id, document);
       }
+      const listed = page.results.length + (page.leftOut?.length ?? 0);
+      leftOut += page.leftOut?.length ?? 0;
       if (
-        page.results.length > page.count ||
+        listed > page.count ||
         (page.nextPageCursor === null &&
-          (page.count !== page.results.length || identities.size !== total))
+          (page.count !== listed || identities.size + leftOut !== total))
       )
         throw new Error(
           "Reader refresh listing count does not match its unique documents",
@@ -134,7 +138,7 @@ export class SharedRows {
       )
         return;
       if (page.nextPageCursor === null) break;
-      if (page.results.length === 0)
+      if (listed === 0)
         throw new Error(
           "Reader returned an empty intermediate refresh listing page",
         );
@@ -147,6 +151,12 @@ export class SharedRows {
     }
     for (const id of wanted)
       this.fetched.set(id, Promise.resolve(found.get(id)));
+    for (const { row } of rows)
+      if (found.has(readerIdOf(row.type, row.properties) ?? ""))
+        this.stillThere(row);
+  }
+  private stillThere({ type, properties }: Item): void {
+    this.context.stillThere(type, [String(properties["canonical_key"])]);
   }
   private namedSource(source: Source): Named {
     return {
@@ -278,6 +288,7 @@ export class SharedRows {
       throw new Error(
         "Reader did not return the managed row; only Reader's complete reconciliation can confirm deletion",
       );
+    this.stillThere(current);
     const notes: ReaderDocument[] = [];
     const priorNotes = current.properties["reader_notes"];
     if (

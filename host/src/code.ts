@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import type { Code } from "./marfa.js";
+import { messageOf } from "./message.js";
 import { safeDigest, type Home } from "./home.js";
 
 export interface Fetched {
@@ -35,8 +36,25 @@ export const httpsTransport: Transport = async (url, signal) => {
   };
 };
 
+// What the plugin names cannot be its code, however often it is fetched.
 export class CodeRefused extends Error {
   override name = "CodeRefused";
+
+  constructor(
+    message: string,
+    // The same words each time, whatever was served.
+    readonly reported = message,
+  ) {
+    super(message);
+  }
+}
+
+export class CodeUnavailable extends Error {
+  override name = "CodeUnavailable";
+}
+
+function mayPass(status: number): boolean {
+  return status >= 500 || [408, 425, 429].includes(status);
 }
 
 const maxRedirects = 5;
@@ -46,7 +64,12 @@ function https(text: string, base?: URL): URL {
   try {
     url = base === undefined ? new URL(text) : new URL(text, base);
   } catch {
-    throw new CodeRefused(`${text} is not an address`);
+    throw new CodeRefused(
+      `${text} is not an address`,
+      base === undefined
+        ? undefined
+        : `${base.origin} sent the host on to something that is not an address`,
+    );
   }
   if (url.protocol !== "https:")
     throw new CodeRefused(
@@ -105,13 +128,16 @@ export class CodeStore {
     const signal =
       stop === undefined ? timeout : AbortSignal.any([timeout, stop]);
     let file: FileHandle | undefined;
+    // A query can hold a token.
+    let named = "its address";
     try {
       let url = https(code.url);
+      named = `${url.origin}${url.pathname}`;
       let answer = await this.transport(url, signal);
       for (let hops = 0; answer.status >= 300 && answer.status < 400; hops++) {
         await answer.discard();
         if (hops === maxRedirects)
-          throw new CodeRefused(`${code.url} redirected too many times`);
+          throw new CodeRefused(`${named} redirected too many times`);
         if (answer.location === null)
           throw new CodeRefused(
             `${url.origin} answered ${String(answer.status)} with no address`,
@@ -121,9 +147,10 @@ export class CodeStore {
       }
       if (answer.status !== 200 || answer.body === null) {
         await answer.discard();
-        throw new CodeRefused(
-          `${url.origin} answered ${String(answer.status)} for the code`,
-        );
+        const said = `${url.origin} answered ${String(answer.status)} for the code`;
+        throw mayPass(answer.status)
+          ? new CodeUnavailable(said)
+          : new CodeRefused(said);
       }
       file = await open(temporary, "wx", 0o600);
       const hash = createHash("sha256");
@@ -134,7 +161,7 @@ export class CodeStore {
         if (size > code.size) {
           await answer.discard();
           throw new CodeRefused(
-            `the code at ${code.url} is larger than the ${String(code.size)} bytes the plugin names, so it was not kept`,
+            `the code at ${named} is larger than the ${String(code.size)} bytes the plugin names, so it was not kept`,
           );
         }
         hash.update(chunk);
@@ -146,15 +173,22 @@ export class CodeStore {
       const sha256 = hash.digest("hex");
       if (sha256 !== code.sha256)
         throw new CodeRefused(
-          `the code at ${code.url} has SHA-256 ${sha256} where the plugin names ${code.sha256}, so it was not kept`,
+          `the code at ${named} has SHA-256 ${sha256} where the plugin names ${code.sha256}, so it was not kept`,
+          `the code at ${named} does not have the SHA-256 the plugin names, ${code.sha256}`,
         );
       await rename(temporary, path);
     } catch (error) {
       await file?.close().catch(() => undefined);
       await rm(temporary, { force: true });
-      if (error instanceof CodeRefused) throw error;
-      throw new CodeRefused(
-        `could not fetch ${code.url}: ${error instanceof Error ? error.message : String(error)}`,
+      if (
+        error instanceof CodeRefused ||
+        error instanceof CodeUnavailable ||
+        // A file here, not the network, so the address is not why.
+        (error as NodeJS.ErrnoException).syscall !== undefined
+      )
+        throw error;
+      throw new CodeUnavailable(
+        `could not fetch ${named}: ${messageOf(error)}`,
       );
     }
   }

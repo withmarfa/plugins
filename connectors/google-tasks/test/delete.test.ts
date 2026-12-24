@@ -442,7 +442,13 @@ test("many deleted tasks are looked under together", async () => {
     for (const parent of parents) w.marfa.trash(w.row(parent).id);
     const before = w.marfa.requests.length;
     await w.once();
-    return w.marfa.requests.length - before;
+    const requests = w.marfa.requests.length - before;
+    await w.once({
+      google_tasks_confirm_deletes: w.confirmation(
+        "google_tasks_confirm_deletes",
+      ),
+    });
+    return requests;
   };
   const few = await asked(13);
   expect((await asked(40)) - few).toBeLessThan(13);

@@ -34,7 +34,7 @@ Apple makes a transcript in Voice Memos. The bridge reads it from the audio file
 | `unknown`          | The audio isn't on the Mac, is empty, or changed in the last few seconds. | The body Marfa already holds. A new row has none.                                    |
 | `unreadable`       | The audio is settled, but the bridge couldn't decode its transcript.      | The body Marfa already holds. One condition, `transcript-unreadable`, says how many. |
 
-A body is never blanked for a transcript that couldn't be read. A recording that comes in without a transcript gets its body at the first run after Voice Memos makes one; nothing has to open the recording.
+A body is never blanked for a transcript that couldn't be read, under any mapping: a template that reads `body` leaves its field as it is until the transcript can be read. A recording that comes in without a transcript gets its body at the first run after Voice Memos makes one; nothing has to open the recording.
 
 ## What happens when something is missing
 

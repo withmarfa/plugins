@@ -94,7 +94,7 @@ it.each([2100, 8246])(
     const outbound = f.reader();
     const work = completeInventory(outbound);
     const [result] = await Promise.all([work, vi.runAllTimersAsync()]);
-    expect(result).toHaveLength(count);
+    expect(result.documents).toHaveLength(count);
     const direct = outbound.document("0");
     await vi.runAllTimersAsync();
     await expect(direct).resolves.toMatchObject({ id: "0" });
@@ -125,7 +125,7 @@ it("cancels a budget wait without fetching or retaining a partial proof, then re
   expect(f.cursors).toHaveLength(20);
   const restarted = completeInventory(f.reader());
   const [result] = await Promise.all([restarted, vi.runAllTimersAsync()]);
-  expect(result).toHaveLength(2100);
+  expect(result.documents).toHaveLength(2100);
   expect(f.cursors[20]).toBe(null);
   expect(f.cursors).toHaveLength(41);
 });
@@ -142,8 +142,8 @@ it("waits through an external token consumer's 429 and retries the same inventor
   };
   const work = completeInventory(f.reader(), context);
   const [result] = await Promise.all([work, vi.runAllTimersAsync()]);
-  expect(result).toHaveLength(2100);
-  expect(new Set(result.map((row) => row.id)).size).toBe(2100);
+  expect(result.documents).toHaveLength(2100);
+  expect(new Set(result.documents.map((row) => row.id)).size).toBe(2100);
   expect(context.waitUntil).toHaveBeenCalledExactlyOnceWith(
     "2026-10-15T00:01:00.000Z",
   );
@@ -163,7 +163,7 @@ it("waits the default and retries the same inventory cursor when throttling has 
   };
   const work = completeInventory(f.reader(), context);
   const [result] = await Promise.all([work, vi.runAllTimersAsync()]);
-  expect(result).toHaveLength(2100);
+  expect(result.documents).toHaveLength(2100);
   expect(context.waitUntil).toHaveBeenCalledExactlyOnceWith(
     "2026-10-15T00:01:00.000Z",
   );

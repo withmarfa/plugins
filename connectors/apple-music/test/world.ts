@@ -7,7 +7,10 @@ import { ScriptedServer, type Row } from "../../../kit/test/scripted-server.js";
 import { stubKey } from "../../../scripts/proof/apple-bridge-stub.js";
 import { connectorWith } from "../src/definition.js";
 import { newMemory, type Memory } from "../src/session.js";
-import { MusicStub, type StubWrite } from "./bridge.js";
+import {
+  MusicStub,
+  type StubWrite,
+} from "../../../scripts/proof/apple-music-stub.js";
 
 export const songType = "apple.music.song";
 export const albumType = "apple.music.album";
@@ -129,13 +132,18 @@ export const playlistRow = (w: World, id: string): Row =>
 export const folderRow = (w: World, id: string): Row =>
   rowOf(w, `folder:${id}`);
 
-/** The `in-collection` edges into `to`, as song id and position, by position. */
+/** The active songs' `in-collection` edges into `to`, as song id and position, by position. */
 export function members(
   w: World,
   to: Row,
 ): { song: string; position: unknown }[] {
   return w.marfa.edges
-    .filter((one) => one.to_id === to.id && one.edge_type === "in-collection")
+    .filter(
+      (one) =>
+        one.to_id === to.id &&
+        one.edge_type === "in-collection" &&
+        w.marfa.byId(one.from_id).state === "active",
+    )
     .map((one) => ({
       song: String(w.marfa.byId(one.from_id).properties["song_id"]),
       position: one.properties["position"],

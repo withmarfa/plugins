@@ -213,6 +213,7 @@ class Reader {
     // out of it, so they stay in it in Marfa while Google doesn't list it.
     const { gone, lost } = await this.groupsGone();
     const listed = await session.groups();
+    context.stillThere(groupType, listed.keys());
     await context.upsert(
       groupType,
       [...listed.values()]

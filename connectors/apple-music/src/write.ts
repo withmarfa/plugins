@@ -23,6 +23,7 @@ import {
   type OutboundIntent,
   type PreflightContext,
   type RunContext,
+  type State,
   type WatchContext,
 } from "@withmarfa/connector";
 import {
@@ -143,6 +144,41 @@ async function guarded<T>(item: Item, work: () => Promise<T>): Promise<T> {
 function notKept(item: Item): Unreachable {
   return new Unreachable(
     `Music didn't show the change to ${named(item)} when the Apple bridge read it back, so the next run reads Music and sends what is missing`,
+  );
+}
+
+// When the bridge made each playlist that Music's library hasn't listed yet.
+const unlistedKey = "unlisted_playlists";
+// One not listed by then was deleted in Music before it could be.
+const listedWithinMs = 60 * 60_000;
+
+const unlistedIn = (state: State): Readonly<Record<string, number>> =>
+  (state.get(unlistedKey) as Record<string, number> | undefined) ?? {};
+
+function awaitListing(state: State, id: string): void {
+  state.setFromRead(unlistedKey, { ...unlistedIn(state), [id]: Date.now() });
+}
+
+// The playlists the bridge made that Music's library doesn't list yet. Called
+// once the library is read, so the writes after it find only those in the state.
+export function unlisted(state: State, library: Library): string[] {
+  const made = Object.entries(unlistedIn(state));
+  if (made.length === 0) return [];
+  const listed = new Set(library.playlists.map((one) => one.id));
+  const left = made.filter(
+    ([id, at]) => !listed.has(id) && Date.now() - at < listedWithinMs,
+  );
+  state.setFromRead(unlistedKey, Object.fromEntries(left));
+  return left.map(([id]) => id);
+}
+
+const isUnlisted = (link: string, { state }: WriteContext): boolean =>
+  Object.hasOwn(unlistedIn(state), link);
+
+function notListed(playlist: Item): Unreachable {
+  return new Unreachable(
+    `Music's library doesn't list the playlist ${named(playlist)} yet, so changes to it and its songs wait`,
+    { scope: `apple-music-playlist:${linkOf(playlist) ?? playlist.id}` },
   );
 }
 
@@ -290,6 +326,7 @@ async function membership(
     }
     const link = linkOf(target);
     if (target.type !== playlistType.id || link === undefined) return undefined;
+    if (isUnlisted(link, context)) throw notListed(target);
     const held = byPlaylist.get(link) ?? {
       remove: false,
       add: false,
@@ -753,6 +790,7 @@ async function settle(
         request: { ...kept, id },
         baseline: null,
       });
+    awaitListing(context.state, id);
     await context.setLink(item, id);
   };
   let answer: Answer;
@@ -769,6 +807,7 @@ async function settle(
       `The Apple bridge made ${named(item)} without naming it, so the next run asks again`,
     );
   session.took(answer);
+  if (answer.made !== "deleted") awaitListing(context.state, answer.id);
   await context.setLink(item, answer.id);
   if (answer.made === "deleted") {
     await context.outbound.acknowledge(item.id, held.token);
@@ -779,10 +818,11 @@ async function settle(
       `apple-music-not-kept:${item.id}`,
       `Music made ${named(item)}, but holds it otherwise than Marfa asked, as when it changed in Music meanwhile. Marfa and Music each keep what they hold until it changes again.`,
     );
-  if (answer.notAdded.length > 0)
+  const { length: missing } = answer.notAdded;
+  if (missing > 0)
     context.log.condition(
       `apple-music-not-added:${item.id}`,
-      `Music made ${named(item)} without ${String(answer.notAdded.length)} of its songs, which are no longer in your library`,
+      `Music made ${named(item)} without ${String(missing)} of its songs, which ${missing === 1 ? "isn't" : "aren't"} in your library or which Music didn't add`,
     );
   const entry =
     answer.playlist === null ? undefined : playlistEntry(answer.playlist);
@@ -867,6 +907,8 @@ async function carriedPlaylist(
     return (await createPlaylist(change, context, session)).entry;
   }
   const playlist = session.playlist(link);
+  if (playlist === undefined && isUnlisted(link, context))
+    throw notListed(item);
   if (deleting) {
     if (playlist === undefined) return undefined;
     // The kit doesn't say whether the trash reached Music, so a live playlist
@@ -1002,7 +1044,8 @@ async function remade(
   }
   const link = linkOf(item);
   if (link === undefined) return false;
-  if (session.playlist(link) !== undefined) return false;
+  if (session.playlist(link) !== undefined || isUnlisted(link, context))
+    return false;
   const again = change.attempted === undefined ? [] : [change.attempted];
   const restoring = await context.outbound.save(change, {
     request: {

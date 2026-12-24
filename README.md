@@ -34,7 +34,7 @@ A connector is a small process that holds a key to a Marfa instance. It register
 
 ## Run a connector by hand
 
-The connector runtime needs Node 22.12 or later. Repository tooling uses pnpm 11, which needs Node 22.13 or later. You also need Rust (for the `marfa` CLI), a Marfa server and a key for the connector.
+The connector runtime needs Node 22.12 or later. Repository tooling uses pnpm 11, which needs Node 22.13 or later.
 
 The kit and proof use the published `@withmarfa/client` version pinned in their manifests and the lockfile. Install and build without a server checkout:
 
@@ -43,26 +43,11 @@ pnpm install --frozen-lockfile
 pnpm build
 ```
 
-The proof server is independently pinned in `scripts/monorepo.commit`. Run `scripts/monorepo.sh` before `pnpm proof`. It downloads `marfa-server` from the Marfa release whose tag names that commit, checks it against the release's checksums and leaves it in `vendor/marfa-server`. The proof boots that server on a free port with a temporary database, claims the owner through its control socket, links a connector host that mints each plugin connector's key, uses the installed registry client against it, and stops it afterward. Set `MARFA_SERVER_BIN` to a `marfa-server` of your own to boot that instead.
+The proof server is independently pinned in `scripts/monorepo.commit`. Run `scripts/monorepo.sh` before `pnpm proof`. It downloads `marfa-server` and the `marfa` command from the Marfa release whose tag names that commit, checks them against the release's checksums and leaves them in `vendor/marfa-server` and `vendor/marfa`. The proof boots that server on a free port with a temporary database, claims the owner through its control socket, links a connector host that mints each plugin connector's key, uses the installed registry client against it, and stops it afterward. Set `MARFA_SERVER_BIN` to a `marfa-server` of your own to boot that instead.
 
 A release server is built without test hooks, so it cannot shorten the connector hold, which two proof groups need. Run `scripts/monorepo.sh hooks` to build the pinned commit's server with test hooks into `vendor/marfa-server-hooks`, or set `MARFA_HOOKS_SERVER_BIN` to one you built. This needs Rust.
 
-To run a connector against a server of your own, follow the Quick start in the Marfa repository's README, and use the `marfa` command line from the same release so its commands match the server.
-
-Install the connector's plugin, assign it to a connector host, and set its settings, as [the template's README](./template/README.md#run-it-under-a-host) describes. The host mints the connector's key. Then run the connector once with that key:
-
-```bash
-marfa plugins install connectors/<name>/plugin
-marfa plugins settings <name> --set <setting>=<value>
-printf '%s' '<token>' | marfa plugins secret <name> <secret-setting>
-export MARFA_API_URL=<the server's address>
-export MARFA_API_KEY=<the key its host minted>
-node connectors/<name>/dist/main.js --once
-```
-
-The connector's README names its settings, such as a vendor token. The connector reads them from Marfa at the start of every run, so a change takes effect on the next run.
-
-The CLI and a connector read the server's address and the key from the same two variables, `MARFA_API_URL` and `MARFA_API_KEY`. A connector's key is its own, so set the connector's key in the connector's environment, not the one you use for the CLI.
+To run a connector of this repository against a Marfa, such as one that isn't released yet, follow [Run it against a real Marfa](./template/README.md#run-it-against-a-real-marfa) in the template's README. The connector's own README names its settings, such as a vendor token. The connector reads them from Marfa at the start of every run, so a change takes effect on the next run.
 
 A connector keeps no file and holds no secret of its own: its state and its settings are on the instance.
 

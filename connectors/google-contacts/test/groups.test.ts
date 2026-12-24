@@ -531,3 +531,21 @@ test("with labels turned off, a labeled contact in the bin stays in Google, and 
   expect([labeled.gone, alone.gone]).toEqual([undefined, "binned"]);
   expect(w.problems).toContain("Your mapping leaves out some of what Google");
 });
+
+test("labels that Google has again leave a held batch in a run that reads one changed contact", async () => {
+  const person = w.people.add(named("Ada"));
+  const labels = Array.from({ length: 25 }, (_, at) =>
+    w.people.addGroup(`Label ${String(at)}`),
+  );
+  await w.settled();
+  for (const label of labels) w.people.dropGroup(label);
+  w.soon();
+  await w.settled();
+  await w.running(async (wake) => {
+    expect(w.harness.kept()["gathered"]).toBeDefined();
+    for (const label of labels) w.people.groups.set(label.id, label);
+    w.marfa.edit(w.row(person).id, { notes: "Edited" });
+    await wake(5_000);
+    expect(w.harness.kept()["gathered"]).toBeUndefined();
+  });
+});

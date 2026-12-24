@@ -75,6 +75,7 @@ export async function readTasks(
   now: () => number,
 ): Promise<void> {
   const lists = await session.relist();
+  context.stillThere(listType, lists.keys());
   dropMarks(context, lists);
   if (unanswered(context)) return;
   const reader = new Reader(context, session, lists, now);
@@ -250,7 +251,10 @@ class Reader {
       if (this.lists.has(id)) continue;
       const found = await this.session.api.list(id);
       if (found === undefined) gone.add(id);
-      else this.lists.set(id, found);
+      else {
+        this.lists.set(id, found);
+        this.context.stillThere(listType, [id]);
+      }
     }
     return gone;
   }
@@ -309,6 +313,10 @@ class Reader {
   ): Promise<Entry[]> {
     const { context, session } = this;
     const { handed, returning, times } = session.seen;
+    context.stillThere(
+      taskType,
+      read.map(({ task }) => task.id),
+    );
     const found = read.filter(({ task }) => !returning.has(task.id));
     if (found.length === 0) return [];
     const ids = new Set(
@@ -379,6 +387,7 @@ class Reader {
       const asked =
         list === undefined ? undefined : await session.api.task(list, id);
       if (asked === undefined || asked.deleted) gone.push(id);
+      else context.stillThere(taskType, [id]);
     }
     if (
       gone.length + confirmed.length + vanished.size > 0 &&

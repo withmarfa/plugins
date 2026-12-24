@@ -3739,6 +3739,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     unreadRows.set(spec.type, left);
     for (const key of keys) left.add(key);
   };
+  const stillThere: RunContext<E>["stillThere"] = (type, keys) => {
+    holds.stillThere(lane(type).spec.type, keys);
+  };
+  const archivesHeld: RunContext<E>["archivesHeld"] = (type, keys) => {
+    const { spec } = lane(type);
+    return new Set(keys.filter((key) => holds.archives(spec.type, key)));
+  };
   const leftUnread = (type: string, id: string): boolean => {
     const left = unreadRows.get(type);
     if (left === undefined || lane(type).rows.reached.has(id)) return false;
@@ -3802,6 +3809,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     scheduled: trigger === "schedule",
     unsent: () => unscoped(unsentRows),
     unread,
+    stillThere,
+    archivesHeld,
     forScope: (name) => {
       if (name.length === 0) throw new Error("a scope needs a name");
       const scope: Scope = scopes.get(name) ?? {
@@ -3823,6 +3832,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         scheduled: trigger === "schedule",
         unsent: () => serial(scope, unsentRows),
         unread,
+        stillThere,
+        archivesHeld,
         state: {
           get: (key) =>
             Object.hasOwn(acknowledged.state, key)
@@ -5137,6 +5148,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         field === status ||
         agreement.byHand?.includes(field) === true ||
         rows.laterRefused.get(item.id)?.values.has(field) === true ||
+        answer.keep?.includes(field) === true ||
         !Object.hasOwn(answer.properties, field)
       )
         continue;
@@ -8117,6 +8129,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     refusedOutbound.delete(id);
   };
   const settling: Settling = {
+    whole,
     active: (type, most, among) =>
       unscoped(async () => {
         const { rows, spec } = lane(type);
@@ -8753,7 +8766,11 @@ export async function runOnce<E extends SettingsDeclaration>(
         preflighting = false;
       }
       check();
-      holds.preflighted();
+      holds.preflighted(
+        [...inventory.keys(), ...trashes.keys()].some(
+          (id) => !confirming.has(id),
+        ),
+      );
       found.add(deletesWaiting);
       deletesWait(() => true, {
         why: "It goes once every other change of the run has.",
