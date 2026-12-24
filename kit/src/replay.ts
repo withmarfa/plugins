@@ -1,4 +1,4 @@
-import { at, held, mark, stateEdited, type Agreement } from "./agreement.js";
+import { at, marksOf, stateEdited, type Agreement } from "./agreement.js";
 import type { Change, Connector, Item, SettingsDeclaration } from "./define.js";
 import { checkedJson, digest } from "./inbound-retry.js";
 import {
@@ -118,23 +118,21 @@ const takenBack = (
   live: Item | undefined,
 ): live is Item => live?.type === item.type && live.state !== "trashed";
 
-// The row holds what the vendor was last agreed to hold in place of each value
-// of the edit, as where the vendor's later change replaced it.
+// Nothing of the edit is on the row any more, and the vendor's later change has
+// replaced some of it, which sending it again would undo.
 function isReplaced(
   { kind, item, changed }: Change,
   live: Item | undefined,
   agreement: Agreement | undefined,
 ): boolean {
+  if (kind !== "updated" || live === undefined) return false;
+  const now = marksOf(changed, live.properties);
+  const sent = marksOf(changed, item.properties);
   return (
-    kind === "updated" &&
-    changed.size > 0 &&
-    [...changed].every((field) => {
-      const now = mark(held(live?.properties ?? item.properties, field));
-      return (
-        now !== mark(held(item.properties, field)) &&
-        now === at(agreement?.vendor ?? {}, field)
-      );
-    })
+    [...changed].every((field) => now[field] !== sent[field]) &&
+    [...changed].some(
+      (field) => now[field] === at(agreement?.vendor ?? {}, field),
+    )
   );
 }
 

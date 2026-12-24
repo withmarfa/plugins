@@ -115,9 +115,13 @@ describe("an edit sent again, whose answer states another field as the service h
     expect(await run()).toEqual([["title"]]);
   });
 
-  it("is not sent over what replaced it since", async () => {
-    const { held, id, row, run, change, item } = await replayed();
+  it("is not sent over what replaced it since, though another field of it was edited again", async () => {
+    const one = await service(true);
+    const { held, row, run, change, item } = one;
+    const { id } = row();
+    harness.server.edit(id, { title: "Mine", note: "sent" });
     held.unreachable = new Set([id]);
+    await run();
     change("title", "theirs");
     await run();
     expect(row().properties["title"]).toBe("theirs");

@@ -1187,12 +1187,14 @@ export class TagSync {
       } else {
         const test = agreed === undefined ? undefined : agreedTest(agreed);
         const vendor = vendorTags;
-        // One the answer shows the vendor changed meanwhile stays as agreed too,
-        // for the next settle to bring in.
+        // One the answer shows the vendor changed meanwhile stays as the two
+        // sides held it before the answer, for the next settle to bring in.
         const both = new Set([...inMarfa].filter((tag) => vendor.has(tag)));
-        for (const tag of new Set([...inMarfa, ...vendor]))
-          if (tags.has(tag) !== vendor.has(tag) && test?.(tag) === true)
-            both.add(tag);
+        for (const tag of new Set([...inMarfa, ...vendor])) {
+          if (tags.has(tag) === vendor.has(tag)) continue;
+          const met = settling.vendorTags?.has(tag) === inMarfa.has(tag);
+          if (met ? inMarfa.has(tag) : test?.(tag) === true) both.add(tag);
+        }
         const sorted = [...both].sort();
         agreedTags =
           unknown.length > 0
@@ -1206,7 +1208,10 @@ export class TagSync {
     }
     let agreedFavorite: boolean | undefined;
     if (vendorFavorite === undefined) agreedFavorite = agreed?.favorite;
-    else if (vendorFavorite === favoriteInMarfa && favorite === favoriteInMarfa)
+    else if (
+      settling.vendorFavorite === favoriteInMarfa ||
+      (vendorFavorite === favoriteInMarfa && favorite === favoriteInMarfa)
+    )
       agreedFavorite = favoriteInMarfa;
     else agreedFavorite = agreed?.favorite;
 

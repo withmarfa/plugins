@@ -611,6 +611,23 @@ describe("a tag or favorite a run was about to write when it was cut off", () =>
   });
 });
 
+it("brings back a tag and a favorite that the service took off, and set again as it took another", async () => {
+  const held = bookmarks({ one: ["a", "x"] });
+  const one = thing(held, "one");
+  one.favorite = true;
+  expect(await harness.twoWay(held)).toBe(0);
+  const { id } = harness.server.row("one");
+  Object.assign(one, { tags: ["a"], favorite: false });
+  harness.server.setTags(id, ["a", "x", "m", "favorite"]);
+  held.answer = () =>
+    Object.assign(one, { tags: ["a", "m", "x"], favorite: true });
+  expect(await harness.twoWay(held)).toBe(0);
+  held.changes = [];
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(held.changes).toEqual([]);
+  expect(tagsOf(id)).toEqual(["a", "favorite", "m", "x"]);
+});
+
 it("removes in Marfa a tag the service took off as it took another", async () => {
   const held = bookmarks({ one: ["a", "x"] });
   thing(held, "one").favorite = true;
