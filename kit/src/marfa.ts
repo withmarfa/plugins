@@ -925,11 +925,8 @@ export class Marfa {
 
   // What Marfa says of each type of the connector's own that an enabled kind
   // lands on and the key does not write.
-  async typeProblems(
-    id: string,
-    signal?: AbortSignal,
-  ): Promise<Map<string, string>> {
-    const { problems } = await this.registration(id, signal);
+  async typeProblems(id: string): Promise<Map<string, string>> {
+    const { problems } = await this.registration(id);
     const named = "type_not_written:";
     return new Map(
       Object.entries(problems).flatMap(([key, said]) =>

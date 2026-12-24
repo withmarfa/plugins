@@ -4030,9 +4030,6 @@ export class ScriptedServer {
     );
   }
 
-  // On a type only the mapping opens, another source's row is the key's only
-  // as an owner's item a two-way kind's `owner_items` opens on its current
-  // target (`plugins/reach-owner-read`, `plugins/reach-former-read`).
   // One of the connector's own types, which the key alone opens.
   private closed(type: string): boolean {
     return (
@@ -4041,6 +4038,9 @@ export class ScriptedServer {
     );
   }
 
+  // On a type only the mapping opens, another source's row is the key's only
+  // as an owner's item a two-way kind's `owner_items` opens on its current
+  // target (`plugins/reach-owner-read`, `plugins/reach-former-read`).
   private hidden(row: { type: string; source: string }): boolean {
     if (this.closed(row.type)) return true;
     if (row.source === this.keySource) return false;
