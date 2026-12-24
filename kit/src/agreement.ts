@@ -44,6 +44,14 @@ export interface PairedStatus {
   choice?: string | null;
 }
 
+declare const agreed: unique symbol;
+
+export type AgreedLink = string & { readonly [agreed]: true };
+
+// Only for a link that the vendor sent, or that the connector wrote once the
+// vendor had made the item: never for the one a row is found to hold.
+export const agreedLink = (link: string): AgreedLink => link as AgreedLink;
+
 export interface Agreement {
   vendor: Record<string, string>;
   marfa: Record<string, string>;
@@ -57,7 +65,7 @@ export interface Agreement {
   // A trash of the row may have landed at the vendor, unanswered, so a restore
   // is offered to `remake`. Gone once no state change waits.
   doubted?: true;
-  link?: string;
+  link?: AgreedLink;
   changedAt?: string;
   // When the value each of these holds in Marfa was last changed.
   waiting?: Record<string, string>;
@@ -160,6 +168,18 @@ export interface Agreement {
   // What the connector last wrote of the fields of `readsBack`, `null` for a
   // cleared one. One with no room is not named.
   beside?: Record<string, JsonValue>;
+}
+
+export type StoredAgreement = Omit<Agreement, "link"> & {
+  readonly link?: string;
+};
+
+// One that holds nothing of the vendor's names no link the vendor agreed.
+export function agreementIn(stored: StoredAgreement): Agreement {
+  const agreement = { ...stored } as Agreement;
+  if (Object.keys(agreement.vendor).length === 0)
+    Reflect.deleteProperty(agreement, "link");
+  return agreement;
 }
 
 export interface Refusals {

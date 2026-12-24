@@ -1,4 +1,12 @@
-import { at, held, stateKey, type Agreement } from "./agreement.js";
+import { isDeepStrictEqual } from "node:util";
+import {
+  agreementIn,
+  at,
+  held,
+  stateKey,
+  type Agreement,
+  type StoredAgreement,
+} from "./agreement.js";
 import { readStatusReturn, type StatusReturn } from "./status-return.js";
 import { readHolds, unpacked, type KeptHolds } from "./holds.js";
 import { readJournal, type WaitingRow } from "./inbound-retry.js";
@@ -17,6 +25,7 @@ import type { Marfa } from "./marfa.js";
 import { isMapping, type KindMapping, type Mapping } from "./mapping.js";
 import type { Carrying, LeftOut, Moving, Places } from "./carrying.js";
 import type { ChoiceSeen } from "./tags.js";
+import type { KeptProof } from "./purge-proof.js";
 import { readUnanswered, type KeptUnanswered } from "./unanswered.js";
 
 export interface RefusedPurge {
@@ -90,7 +99,9 @@ export interface RowCount {
   readonly binned: number;
 }
 
-export interface Kept extends KeptHolds {
+export interface Kept extends KeptHolds, KeptProof {
+  // The instance whose log `cursor` and every position here are of.
+  instance?: string;
   statusReturns?: StatusReturn[];
   statusWriters?: string[];
   // Key ids this connector has run as, newest first. A successor recognizes an
@@ -198,6 +209,9 @@ export function stateOf(kept: Kept): Record<string, unknown> {
         ownTombstones: kept.ownTombstones,
       }),
     ...(kept.unanswered !== undefined && { unanswered: kept.unanswered }),
+    ...(kept.instance !== undefined && { instance: kept.instance }),
+    ...(kept.unagreed !== undefined && { unagreed: kept.unagreed }),
+    ...(kept.agreedSince !== undefined && { agreedSince: kept.agreedSince }),
   };
 }
 
@@ -535,6 +549,11 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...((Object.keys(relinked.rows).length > 0 ||
       relinked.overflowed === true) && { relinked }),
     ...(unanswered !== undefined && { unanswered }),
+    ...Object.fromEntries(
+      (["instance", "unagreed", "agreedSince"] as const).flatMap((key) =>
+        typeof kept[key] === "string" ? [[key, kept[key]]] : [],
+      ),
+    ),
   };
 }
 
@@ -545,7 +564,7 @@ function agreementOf(value: unknown): Agreement | undefined {
   if (state !== "active" && state !== "archived" && state !== "trashed") {
     return undefined;
   }
-  return value as unknown as Agreement;
+  return agreementIn(value as unknown as StoredAgreement);
 }
 
 export const reasonBytes = 200;
@@ -623,6 +642,8 @@ export class Store {
       changed(id: string): void;
       isUnanswered(id: string): boolean;
       acknowledged(id: string): void;
+      agreed(id: string, link: string, changed: boolean): void;
+      unagreed(id: string): void;
       check(): void;
     },
   ) {}
@@ -685,10 +706,10 @@ export class Store {
         ),
       );
       for (const { item_id: id, agreement, updated_at: at } of found) {
-        this.read.set(
-          id,
-          (await this.recoverStatus(id, agreement, live.get(id))) ?? null,
-        );
+        const agreed = await this.recoverStatus(id, agreement, live.get(id));
+        this.read.set(id, agreed ?? null);
+        if (agreed?.link !== undefined)
+          this.hooks?.agreed(id, agreed.link, false);
         savedAt?.set(id, at);
       }
     }
@@ -841,6 +862,9 @@ export class Store {
       if (next[key] !== undefined && !fits(next))
         Reflect.deleteProperty(next, key);
     this.pending.set(id, next);
+    if (next.link !== undefined)
+      this.hooks?.agreed(id, next.link, !isDeepStrictEqual(next, was));
+    else if (was?.link !== undefined) this.hooks?.unagreed(id);
   }
 
   // A purged row's agreement goes with it on the instance.
@@ -851,6 +875,7 @@ export class Store {
 
   clear(id: string): void {
     this.hooks?.changed(id);
+    if (this.get(id)?.link !== undefined) this.hooks?.unagreed(id);
     this.pending.set(id, null);
   }
 

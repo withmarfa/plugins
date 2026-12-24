@@ -193,7 +193,7 @@ describe("what is carried back", () => {
       [["created", theirs.id]],
     );
     expect(harness.lastRun().summary).toContain(
-      "2 rows the log named have nothing agreed with the vendor yet",
+      "2 rows have nothing agreed with the vendor yet",
     );
 
     held.entries = [one, two];
@@ -947,7 +947,7 @@ describe("a purge and a transition met by what was agreed", () => {
     held.changes.length = 0;
     await harness.twoWay(held);
     expect(harness.server.rows).toHaveLength(0);
-    expect(held.changes.map((change) => change.kind)).toEqual(["purged"]);
+    expect(held.changes).toEqual([]);
     expect(harness.lastRun().summary).toMatch(/created 0, .*skipped 1/);
   });
 

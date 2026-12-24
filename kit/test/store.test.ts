@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Agreement } from "../src/agreement.js";
+import { agreedLink, type Agreement } from "../src/agreement.js";
 import type { Marfa } from "../src/marfa.js";
 import { fits, Store, withRefusal } from "../src/store.js";
 
@@ -45,7 +45,7 @@ it.each<[string, Partial<Agreement>]>([
     vendor: { note: "1" },
     marfa: { note: "0" },
     state: "active",
-    link: "",
+    link: agreedLink(""),
     waiting: { note: "2026-09-28T10:05:00.000Z" },
   };
   const sent: Agreement[] = [];
@@ -68,7 +68,7 @@ it.each<[string, Partial<Agreement>]>([
     "process",
   );
   const room = 16 * 1024 - Buffer.byteLength(JSON.stringify(bare));
-  const full = { ...bare, link: "x".repeat(room - 10) };
+  const full = { ...bare, link: agreedLink("x".repeat(room - 10)) };
   store.set("roomy", { ...bare, ...extra });
   store.set("full", { ...full, ...extra });
   await store.flush();
@@ -97,7 +97,7 @@ describe("a refusal kept with a row", () => {
   const sized = (bytes: number): Agreement => {
     const bare: Agreement = { vendor: {}, marfa: {}, state: "active" };
     const pad = bytes - Buffer.byteLength(JSON.stringify(bare)) - 20;
-    return { ...bare, link: "x".repeat(pad) };
+    return { ...bare, link: agreedLink("x".repeat(pad)) };
   };
   const size = (agreement: Agreement | undefined): number =>
     Buffer.byteLength(JSON.stringify(agreement));
@@ -214,7 +214,7 @@ describe("agreement acknowledgments", () => {
     ]);
     store.set("ok", agreement);
     store.set("gone", agreement);
-    const large = { ...agreement, link: "x".repeat(17_000) };
+    const large = { ...agreement, link: agreedLink("x".repeat(17_000)) };
     store.set("large", large);
     const unkept = await store.keep(["ok", "gone", "large"], () => undefined);
     expect([...unkept].sort()).toEqual(["gone", "large"]);
@@ -287,7 +287,7 @@ it("accepts exactly 16 KiB, retaining one byte over without a clear", async () =
     vendor: {},
     marfa: {},
     state: "active",
-    link: "",
+    link: agreedLink(""),
   };
   const padding = 16 * 1024 - Buffer.byteLength(JSON.stringify(agreement));
   const calls: string[][] = [];
@@ -309,9 +309,15 @@ it("accepts exactly 16 KiB, retaining one byte over without a clear", async () =
     "connector",
     "process",
   );
-  store.set("boundary", { ...agreement, link: "x".repeat(padding) });
+  store.set("boundary", {
+    ...agreement,
+    link: agreedLink("x".repeat(padding)),
+  });
   await store.flush();
-  store.set("over", { ...agreement, link: "x".repeat(padding + 1) });
+  store.set("over", {
+    ...agreement,
+    link: agreedLink("x".repeat(padding + 1)),
+  });
   await expect(store.flush()).rejects.toThrow("agreement-oversized");
   expect(calls).toEqual([["boundary"]]);
 });

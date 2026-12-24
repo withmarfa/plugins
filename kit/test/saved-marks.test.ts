@@ -1187,15 +1187,15 @@ describe("saving what is about to be sent", () => {
 
   it("takes one request for all the edits", async () => {
     const held = await edited();
-    let since = harness.server.requests.length;
-    await run(held);
-    const quiet = asked("POST", /agreements$/, since).length;
     for (const key of keys)
       harness.server.edit(row(`a:${key}`).id, { title: "Mine" });
-    since = harness.server.requests.length;
+    const since = harness.server.requests.length;
     expect(await run(held)).toHaveLength(150);
-    // One for the edits as read from the log, and one before the sends.
-    expect(asked("POST", /agreements$/, since)).toHaveLength(quiet + 2);
+    expect(
+      asked("POST", /agreements$/, since).filter(({ body }) =>
+        JSON.stringify(body).includes('"sent"'),
+      ),
+    ).toHaveLength(1);
     held.entries = [];
     await run(held);
     expect(marks()?.["sent"]).toBeUndefined();

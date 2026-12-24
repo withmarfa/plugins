@@ -24,6 +24,15 @@ export const deleting = (record: OutboundRecord | undefined): boolean =>
   record.change.kind === "trashed" &&
   !making(record);
 
+// A purge of the row leaves nothing of such a write to finish.
+export const changing = (record: OutboundRecord | undefined): boolean =>
+  record !== undefined &&
+  !record.acknowledged &&
+  record.rejected === undefined &&
+  !making(record) &&
+  !deleting(record) &&
+  record.change.kind !== "purged";
+
 // Whether the purge of a row last seen so is sent in its unanswered write's
 // place. What a create or remake may have made is deleted though another
 // row's trash took the row.
