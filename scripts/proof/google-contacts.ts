@@ -11,6 +11,7 @@ import {
   edit,
   hostMintedKey,
   item,
+  purge,
   registration,
   restore,
   setTags,
@@ -19,6 +20,7 @@ import {
   type Item,
 } from "./connector.js";
 import {
+  kept,
   PeopleStub,
   type Form,
   type StubGroup,
@@ -517,7 +519,7 @@ export async function proveGoogleContacts(
     );
 
     await check(
-      "google-contacts: a contact in Marfa's bin is deleted in Google, and a restore makes it again whole, in its labels and starred",
+      "google-contacts: a contact edited and put in Marfa's bin before a run is deleted in Google, and a restore makes it again whole, with the edit, in its labels and starred",
       async () => {
         const row = await rowOf(ada);
         google.join(ada, climbing);
@@ -526,6 +528,11 @@ export async function proveGoogleContacts(
         await settled();
         const held = structuredClone(ada.fields);
         const groups = [...ada.groups].sort();
+        const { phones } = (await rowOf(ada)).properties;
+        const added = { value: "+44 20 7946 0999", label: "home" };
+        await edit(marfa, await rowOf(ada), {
+          phones: [...(phones as unknown[]), added],
+        });
         await trash(marfa, row.id);
         await settled();
         assert.equal(ada.gone, "binned");
@@ -539,7 +546,13 @@ export async function proveGoogleContacts(
             ...again.fields,
             clientData: again.fields["clientData"]?.slice(0, 1),
           },
-          held,
+          kept({
+            ...held,
+            phoneNumbers: [
+              ...(held["phoneNumbers"] ?? []),
+              { value: added.value, type: added.label },
+            ],
+          }),
         );
         assert.deepEqual([...again.groups].sort(), groups);
         assert.equal(await stateOf(row), "active");
@@ -589,6 +602,26 @@ export async function proveGoogleContacts(
         await move("active");
         assert.equal(await problems(), "");
         return "the contact in no other label stayed, and the label came back with it and the archived one beside it";
+      },
+    );
+
+    await check(
+      "google-contacts: a label takes the name of one binned before it and purged after it, in one run",
+      async () => {
+        const old = google.addGroup("Allotment");
+        const plot = google.addGroup("Plot");
+        await settled();
+        const binned = await rowOf(old);
+        await trash(marfa, binned.id);
+        await edit(marfa, await rowOf(plot), { title: "Allotment" });
+        await purge(marfa, binned.id);
+        await run();
+        assert.equal(google.groups.has(old.id), false);
+        assert.equal(google.group(plot.id).name, "Allotment");
+        assert.doesNotMatch(await problems(), /change-refused/);
+        await settled();
+        assert.equal(await problems(), "");
+        return "Google deleted the one before it renamed the other";
       },
     );
 

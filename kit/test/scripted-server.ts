@@ -1523,6 +1523,10 @@ export class ScriptedServer {
     return new Date(this.clock).toISOString();
   }
 
+  get time(): number {
+    return this.clock;
+  }
+
   advance(ms: number): void {
     this.clock += ms;
     this.wall += ms;
@@ -1782,6 +1786,7 @@ export class ScriptedServer {
     return row;
   }
 
+  instanceId = "scripted-instance";
   tagWrites = 0;
   /** Runs once, as the next tag write arrives: another writer's change. */
   beforeTagWrite: ((id: string) => void) | undefined;
@@ -1952,6 +1957,10 @@ export class ScriptedServer {
     const parts = url.pathname.split("/").filter((part) => part !== "");
     const input = (body ?? {}) as Record<string, unknown>;
 
+    if (method === "GET" && url.pathname === "/") {
+      send(200, { name: "scripted", instance_id: this.instanceId });
+      return;
+    }
     if (method === "GET" && url.pathname === "/keys/current") {
       send(200, {
         id: "key-1",
@@ -2972,7 +2981,7 @@ export class ScriptedServer {
         return;
       }
       if (method === "GET" && parts[2] === "versions") {
-        if (row === undefined) {
+        if (row === undefined || row.state === "trashed") {
           refuse(404, "item_not_found");
           return;
         }

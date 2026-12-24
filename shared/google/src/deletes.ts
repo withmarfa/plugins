@@ -1,5 +1,4 @@
 import type { Item, State } from "@withmarfa/connector";
-import { GoogleError } from "./errors.js";
 
 const key = "deletes";
 const most = 1_000;
@@ -23,14 +22,6 @@ export function noteDelete(item: Item, state: State): void {
     Object.fromEntries([...others, [item.id, binnedAt(item)]].slice(-most)),
   );
 }
-
-/** Whether an error is Google's own answer that it did nothing with a request. */
-export const didNothing = (error: unknown): boolean =>
-  error instanceof GoogleError &&
-  error.status !== undefined &&
-  error.status >= 400 &&
-  error.status < 500 &&
-  error.status !== 408;
 
 /**
  * The `changed_at` to answer a delete with. The delete moves Google's own time

@@ -395,6 +395,23 @@ it(
   },
 );
 
+it("asks again for refused purges kept by a state that names no instance", async () => {
+  const f = fixture();
+  expect(await f.once(), said()).toBe(0);
+  const expected = emptyBin(400);
+  f.use.before = () => {
+    throw new Refused("not yours");
+  };
+  expect(await f.once(), said()).toBe(0);
+  expect(harness.kept()).toHaveProperty("loggedPurges");
+  Reflect.deleteProperty(harness.server.connectorState ?? {}, "instance");
+  f.use.before = undefined;
+  harness.clock.advance(25 * 3_600_000);
+  expect(await f.once(), said()).toBe(0);
+  expect([...f.deleted].sort()).toEqual([...expected].sort());
+  expect(harness.problems()).not.toHaveProperty("purges-unread");
+});
+
 it("asks for a refused purge again a day after, and gives it up after seven", async () => {
   const f = fixture();
   expect(await f.once(), said()).toBe(0);

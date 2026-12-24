@@ -514,12 +514,16 @@ export interface Change {
   /**
    * For each field in `changed`, the value the vendor held when the two sides
    * last agreed, or the row's where Marfa's history doesn't hold that, `null`
-   * for none: diff the person's edit against it, and compare it with the
-   * vendor's object to see whether the vendor moved since.
+   * for none: diff the person's edit against it. `holdIfMoved` tells whether
+   * the vendor changed the item since.
    *
    * Set only on a kind with `agreedBase`. A field is left out where Marfa's
    * version history holds neither value. Absent for a create, where
    * `made` is set, and where `changed` is empty.
+   *
+   * A trash has it only where it overtook an edit in Marfa of a field in the
+   * kind's `merges`, and without that field (`null` for none), so keep no such
+   * value of `item` for a restore.
    */
   readonly agreed?: Readonly<Record<string, JsonValue>>;
   /**
@@ -645,6 +649,28 @@ export interface WatchContext<E extends SettingsDeclaration> {
   /** Writes the vendor's id onto the link property at the change's version, retrying once if the row moved. A value another row carries is refused, naming both. */
   readonly setLink: (item: Item, value: string) => Promise<void>;
   /**
+   * Keeps an edit from replacing a field the vendor has changed since the two
+   * sides last agreed, by throwing. Call it once the change is known to be one
+   * to send and nothing is sent yet, and let the error through.
+   *
+   * The kit then settles the fields with `now`, as a read of it would, and
+   * calls `onChange` once more with what is left of the change. Where the
+   * vendor has changed a field again by then, the edit waits for the next run,
+   * with a condition.
+   *
+   * `now` is the vendor's item as read just before the write, mapped as `run`
+   * maps it. Name in `sends` the fields the write sends, where it leaves out
+   * some of `change.changed`: only those are compared.
+   *
+   * It never throws for a field of `merges`, or for a create or the rest of
+   * one, a trash, a purge or a change of no field.
+   */
+  readonly holdIfMoved: (
+    change: Change,
+    now: Entry,
+    sends?: Iterable<string>,
+  ) => void;
+  /**
    * Whether the row left the bin because the vendor brought it back, or the
    * row whose trash took it, and not because a person restored it.
    */
@@ -653,14 +679,19 @@ export interface WatchContext<E extends SettingsDeclaration> {
    * Keeps what a restore needs of the vendor's object and the row does not
    * hold, before the trash being carried is sent. A restore of the row then has
    * it as `change.beforeTrash`, even where the trash got no answer. `item` is
-   * the row trashed, or one in the bin with it.
+   * the row trashed, or any row in the bin, whichever change is carried.
+   *
+   * A function is given what the row has kept, and answers what takes its
+   * place, or `undefined` to leave it. Where the vendor no longer shows the
+   * object as it was, leave what an earlier try kept.
    *
    * `false` keeps nothing: the value is over 8 KiB, or the row has no room for
    * it beside what a restore adds, so decline a delete the vendor cannot undo.
-   * Where the vendor no longer shows the object as it was, leave what an
-   * earlier try kept. Only while a trash is carried.
    */
-  readonly keepBeforeTrash: (item: Item, value: JsonValue) => Promise<boolean>;
+  readonly keepBeforeTrash: (
+    item: Pick<Item, "id">,
+    value: JsonValue | ((kept?: JsonValue) => JsonValue | undefined),
+  ) => Promise<boolean>;
   /**
    * As `RunContext.linked` does, for the rows whose connection ends at the one
    * being carried, which `change.connections` does not name, such as a list's
@@ -1099,9 +1130,9 @@ export interface Connector<
   changed?(context: ChangedContext<E>): Promise<boolean>;
   /**
    * Runs before any outbound callback with two lists, each change as `onChange`
-   * sees it: every pending purge (not-due retries, cascade observations,
-   * journaled and overtaking purges) and every trash the run would send
-   * (carried, replayed or overtaking).
+   * sees it: every pending purge whose link the kit can vouch for (not-due
+   * retries, cascade observations, journaled and overtaking purges) and every
+   * trash the run would send (carried, replayed or overtaking).
    *
    * Not among the trashes: a cascade's, a refused one still standing, a
    * journaled one answered or awaiting replay. A row trashed then purged is

@@ -11,6 +11,8 @@ Reads the calendars and events of one Google account into Marfa, and carries cha
 
 Marfa marks an event read only, with the reason, when Google or the event's guests keep Marfa from changing it: an event on a calendar the account can only view, a kind of event Google reserves, a locked event, an event someone else organizes, or an event with a guest other than the account. The connector declines an edit to it and puts the edit back.
 
+Just before the connector changes an event, it asks Google for the event. If the event changed there since Marfa last read it, your change waits for the next read, which settles the two field by field, and a condition names the event. Where your mapping leaves out `etag`, only a field that you also changed matters, and the later change of it wins at once. The connector then can't tell whether the `recurrence` of a series changed.
+
 ## Deleting and restoring
 
 An event you move to Marfa's bin is deleted in Google Calendar, and a purge after that sends nothing. Restore the row in Marfa, and the same event comes back in Google.
@@ -21,6 +23,15 @@ Restore the event in Google Calendar instead, and the next run brings its row ou
 - **A row purged before a run saw the restore** isn't made again, and the connector leaves the event in Google Calendar, with a condition that names it.
 - **A delete that Google never answered** is sent again only if the event is still as it was just before the delete. If someone restored or changed it in Google by then, it stays, and its row comes out of the bin the same way.
 - **An event the connector may not delete,** such as one with guests, stays in Google, and its row stays in the bin whatever changes there.
+
+## Changing a repeating event
+
+A series is one row whose `recurrence` holds its rule and an `EXDATE` for each date it skips, however the date was cancelled.
+
+- **Add an `EXDATE`** and that occurrence is cancelled in Google. **Take one out** and the occurrence comes back, if Marfa and Google both had it cancelled when they last agreed.
+- **A date that someone cancelled or brought back in Google** since the last run stays as they left it, even if you edit the series in Marfa before the next run. The row takes the date after your edit is sent.
+- **A rule changed on both sides** since the last run goes to Marfa's change, whichever was later, and Google's rule is gone from Google Calendar. The condition `repeat-overruled:<id>` holds Google's rule, because nothing else in Marfa keeps it: no conflicted copy is made. To use Google's rule instead, copy it into the event before the next run clears the condition. If you changed only dates in Marfa, Google's rule stays. An extra date (`RDATE`) is part of the rule.
+- **Where the connector can't tell** which of the two happened, such as when Marfa no longer keeps the version you both agreed on, when you put back a date after a run in which Google never answered, or when you edit the series and put it in the bin before the next run, the date stays cancelled. Take it out again to bring it back. Marfa's rule goes to Google, with the same condition if Google's differs.
 
 ## Add it
 

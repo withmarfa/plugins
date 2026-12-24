@@ -85,7 +85,7 @@ Google's Trash has the contact whole for 30 days. Recover it there, and its row 
 - **Large batches.** A run that would archive more than 20 contacts and more than a quarter of them, or more than 100, or every one, holds the batch until you set `google_contacts_confirm_archives` to the value its condition names. Trashes and purges that would delete more than 20 contacts and more than a quarter of them, or more than 100, hold until you set `google_contacts_confirm_deletes` the same way.
 - **Google turns requests away.** Nothing is lost. What Google turned away is tried again in a later run, and a read that was cut off starts again. The connector stays under Google's limits for each minute, with room for your other apps, so it sends about 25 edits and 25 deletes or label changes a minute.
 - **Google refuses a value.** The condition says why, and the change waits in Marfa until you correct it. A contact holds about 128 KB, and most single values about 1 KB.
-- **Access ended, or another account.** The connector reads and writes nothing and stops with exit code `4` until you sign in again with the account it started with. What you changed meanwhile then goes.
+- **Access ended, or another account.** The connector reads and writes nothing and stops with exit code `4` until you sign in again with the account it started with. What you changed meanwhile then goes. Where Google ends the access early, such as when you remove it in your Google Account, each run fails for up to an hour before that, and what you change waits in the same way.
 - **Read only.** Turn on `google_contacts_read_only` to send Google nothing. When you turn it off again, nothing you did in Marfa before that is sent.
 
 ## Known limits

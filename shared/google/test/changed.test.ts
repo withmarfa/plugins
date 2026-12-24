@@ -100,7 +100,7 @@ describe("readForChanged", () => {
     });
     const error = await failed(google(look().context));
     expect(error).toBeInstanceOf(GoogleError);
-    expect((error as GoogleError).kind).toBe("refused");
+    expect((error as GoogleError).kind).toBe("access");
     expect((error as GoogleError).status).toBe(401);
     expect(stub.api).toHaveLength(2);
   });

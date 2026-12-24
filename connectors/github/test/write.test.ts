@@ -175,13 +175,13 @@ async function settled(env: Record<string, unknown> = {}): Promise<string> {
 }
 
 describe("an issue changed in Marfa", () => {
-  it("keeps a change waiting when its lookup hits the read reserve", async () => {
+  it("keeps a change waiting when its lookup runs out of GitHub's limit", async () => {
     const issue = github.addIssue(repository, { title: "Before" });
     await ok();
     marfa.edit(row(issue.node).id, { title: "After" });
     const other = github.addRepository("someone/other");
     github.addIssue(other);
-    github.budget("graphql").remaining = 100;
+    github.budget("graphql").remaining = 0;
     const output = await ok();
     expect(output).toContain("rate limit ran out");
     expect(issue.title).toBe("Before");

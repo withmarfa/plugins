@@ -48,6 +48,36 @@ async function trashed(group: StubGroup): Promise<string> {
   return id;
 }
 
+test("a label takes the name of one trashed just before, which a contact just left", async () => {
+  const { club, listed } = await clubbed();
+  const other = w.group("Other");
+  w.apart(w.row(listed), w.row(club));
+  w.marfa.trash(w.row(club).id);
+  w.marfa.edit(w.row(other).id, { title: "Club" });
+  await w.settled();
+  expect(w.people.groups.has(club.id)).toBe(false);
+  expect(w.group("Club").id).toBe(other.id);
+  expect(w.problems).toBe("{}");
+});
+
+test.each(["before", "after"])(
+  "a label takes the name of one that is purged %s it, in the same run",
+  async (when) => {
+    const { club, listed } = await clubbed();
+    const other = w.group("Other");
+    const { id } = w.row(club);
+    w.apart(w.row(listed), w.row(club));
+    w.marfa.trash(id);
+    if (when === "before") w.marfa.purgeById(id);
+    w.marfa.edit(w.row(other).id, { title: "Club" });
+    if (when === "after") w.marfa.purgeById(id);
+    await w.once();
+    expect(w.people.groups.has(club.id)).toBe(false);
+    expect(w.group("Club").id).toBe(other.id);
+    expect(Object.keys(w.harness.problems())).toEqual(["remembered"]);
+  },
+);
+
 test("a label is joined, left and renamed both ways", async () => {
   const { club, listed } = await clubbed();
   const other = w.group("Other");
@@ -537,3 +567,28 @@ test("labels that Google has again leave a held batch in a run that reads one ch
     expect(w.harness.kept()["gathered"]).toBeUndefined();
   });
 });
+
+test.each([false, true])(
+  "keeps Google's later name of a label, and sends one Google didn't change, where a create got no answer: %s",
+  async (lost) => {
+    const group = w.people.addGroup("First");
+    const other = w.people.addGroup("Second");
+    await w.once();
+    w.marfa.edit(w.row(group).id, { title: "From Marfa" });
+    w.marfa.edit(w.row(other).id, { title: "From Marfa too" });
+    w.later();
+    group.name = "From Google, later";
+    group.updated = new Date(w.google.now()).toISOString();
+    if (lost) {
+      w.make({ title: "Made in Marfa" }, groupType);
+      w.people.arm(createGroup, { kind: "lost" });
+    }
+    await w.once();
+    const names = ["From Google, later", "From Marfa too"];
+    expect([group.name, other.name]).toEqual(names);
+    expect([group, other].map((one) => w.row(one).properties["title"])).toEqual(
+      names,
+    );
+    await w.settled();
+  },
+);
