@@ -437,6 +437,7 @@ A person or an app can move the agreed link of a row onto another item of the sa
   - **What the change carried** is agreed as the answer states it, so a value the vendor normalizes is then no change.
   - **Any other field** that the answer states other than as last agreed is one the vendor changed. It's written onto the row and agreed. Where Marfa changed the same field, or the answer leaves the field out, it stays as last agreed, and the read that follows settles it as any change of the vendor's. A connector that reads only what changed must therefore still read an item it has just written.
   - **A trash** agrees the whole answer, so the vendor's own close echoed back is no change.
+  - **A field that a `policy` observes** is never sent. An answer that leaves one out says that the vendor holds none.
   - A `null` states a clear. A read-only field is written whatever Marfa holds, such as the number a vendor gave a row it just made, or its reopening on a restore. A field that the change carried keeps the person's value.
   - An answer's `connections` are what the vendor holds for each type it names, so a connection the vendor would not take, such as one past its limit, is taken back in Marfa once the run's carries are done. The connector says why with a condition.
   - For a purge, the answer's `changed_at` keeps the purge remembered past the vendor's change carrying it made, such as a close where the vendor cannot delete. That of a trash or an edit does the same where its row was purged before the vendor answered.

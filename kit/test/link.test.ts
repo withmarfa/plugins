@@ -562,14 +562,11 @@ describe("a row the vendor moved, relinked by its entry", () => {
     expect(harness.lastRun().summary).toContain("skipped 1");
     expect(harness.server.row("a:1")).toEqual(before);
     held.entries = [{ ...one, movedFrom: "a:1" }];
-    const agreed = harness.agreement(before.id);
+    const agreements = structuredClone([...harness.server.agreements]);
     harness.server.refuseNext(`PATCH /items/${before.id}`, 503, "unavailable");
     expect(await harness.twoWay(held)).toBe(1);
     expect(harness.server.row("a:1")).toEqual(before);
-    expect(harness.agreement(before.id)).toEqual({
-      ...agreed,
-      writing: expect.anything() as unknown,
-    });
+    expect([...harness.server.agreements]).toEqual(agreements);
     expect(await harness.twoWay(held)).toBe(0);
     expect(harness.lastRun().summary).not.toContain("skipped 1");
     expect(harness.server.rows).toHaveLength(1);

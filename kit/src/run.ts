@@ -5130,7 +5130,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (changedAt !== undefined)
       store.set(item.id, { ...agreement, changedAt });
     rows.adopt(item);
-    rows.answer({
+    await rows.adoptAnswer({
       id: item.id,
       answered: answer,
       sent: new Set(),
@@ -7689,14 +7689,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     // A carried field keeps its value over the answer's.
     if (answered !== undefined && current.state !== "trashed") {
-      rows.answer({
+      await rows.adoptAnswer({
         id: current.id,
         answered,
         sent: new Set(changed),
         captured: current,
       });
-      // The next row made can name what the vendor gave this one.
-      if (changeKind === "created") await rows.adoptAnswers();
     }
     await finishOutbound(current.id);
   };
@@ -7800,9 +7798,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     answeredConnections.clear();
     await connections.connect(answers, [], new Map(), await carriedNow());
   };
-  const adoptAnswers = async (): Promise<void> => {
-    for (const { rows } of lanes.values()) await rows.adoptAnswers();
-  };
   const settle = (
     kind: Spec,
     item: Item,
@@ -7828,6 +7823,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const later = changeKind === "created" && item.state !== "active";
     const next = carried({
       fields: kind.fields,
+      observe: (field) => kind.observed?.has(field) === true,
       agreement: base,
       properties: item.properties,
       state: later ? "active" : agreedState(item.state),
@@ -8094,14 +8090,12 @@ export async function runOnce<E extends SettingsDeclaration>(
         )
           store.set(id, keepCarrying(before, answered, sent));
         if (record.answer !== undefined && live.state !== "trashed") {
-          rows.answer({
+          await rows.adoptAnswer({
             id,
             answered: record.answer,
             sent,
             captured: change.item,
           });
-          if (change.kind === "created" || record.operation === "remake")
-            await rows.adoptAnswers();
           live = rows.known(id) ?? live;
         }
         const agreed = store.get(id);
@@ -9373,7 +9367,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       for (const id of held) heldBack(id);
     }
-    await adoptAnswers();
     // Watch observations and completed early carries must be durable before
     // a scoped reader can safely rescan their rows. Ownership leaves only on
     // ACK.
@@ -9443,7 +9436,6 @@ export async function runOnce<E extends SettingsDeclaration>(
           continue;
         if ((await carry(found.item, agreement)) === "unplaced") heldBack(id);
       }
-      await adoptAnswers();
       await answeredBack();
       const unsent = { behind: 0, roomless: 0 };
       for (const purge of purged.values()) {
@@ -9517,7 +9509,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         );
     }
     await settleTags();
-    await adoptAnswers();
     // After every other change, since one of them may move a thing out of what
     // a confirmed delete takes with it.
     sendingConfirmed = true;

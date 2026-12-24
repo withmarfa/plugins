@@ -62,9 +62,10 @@ interface Made {
 class Unit {
   private here: Record<Side, { value: Value; from: Made | undefined }>;
   private made: Made[] = [];
-  // Sent over a change that the run could not have read, which only the
-  // connector's own check at the service can prevent.
+  // Sent over a change that no run has read, which only the connector's own
+  // check at the service can prevent.
   raced = false;
+  private read = 0;
 
   constructor(
     readonly name: string,
@@ -74,6 +75,12 @@ class Unit {
       marfa: { value, from: undefined },
       service: { value, from: undefined },
     };
+  }
+
+  // An entry or an answer states it.
+  stated(at: number): Value {
+    this.read = at;
+    return this.here.service.value;
   }
 
   value(side: Side): Value {
@@ -134,6 +141,12 @@ class Unit {
         [...undone, last].some(({ reached }) => reached)
       );
     });
+  }
+
+  sent(value: Value): void {
+    const theirs = this.last("service");
+    if (theirs !== undefined && theirs.at > this.read) this.raced = true;
+    this.carried("service", value);
   }
 
   // The connector wrote this on one side.
@@ -208,7 +221,7 @@ class Sequence {
   private made = 0;
   private failing: "before" | "after" | "killed" | undefined;
   private down = false;
-  private readAt = 0;
+  private faulty = false;
   // The fields and tags of a send that got no answer.
   private unanswered: { id: string; name: string }[] = [];
   private words = new Set<string>();
@@ -227,7 +240,6 @@ class Sequence {
     };
     this.held.answer = (change) => this.take(change);
     this.held.twoWayRead = async (context) => {
-      this.readAt = this.now();
       await context.upsert(
         testType.id,
         [...this.things.values()].map((one) => this.entry(one)),
@@ -264,14 +276,22 @@ class Sequence {
     return server.time;
   }
 
+  // The whole item, or all but a field that could not be read this time.
   private entry(one: Thing): Entry {
-    const value = (name: string) => one.units.get(name)?.value("service");
+    const at = this.now();
+    const kept = this.chance(0.15) && this.faulty ? [this.pick(fields)] : [];
+    const value = (name: string) => one.units.get(name)?.stated(at);
     return {
       source_id: one.id,
       properties: {
-        ...Object.fromEntries(fields.map((name) => [name, value(name)])),
+        ...Object.fromEntries(
+          fields
+            .filter((name) => !kept.includes(name))
+            .map((name) => [name, value(name)]),
+        ),
         vendor_id: one.id,
       },
+      ...(kept.length > 0 && { keep: kept }),
       tags: tagNames.filter((name) => value(name) === true),
       favorite: value(favorite) === true,
       ...(this.timed && { changed_at: new Date(one.changed).toISOString() }),
@@ -389,9 +409,7 @@ class Sequence {
             : "a tag or favorite sent that no one changed",
           `${name}: ${String(value)}`,
         );
-      const theirs = unit.last("service");
-      if (theirs !== undefined && theirs.at > this.readAt) unit.raced = true;
-      unit.carried("service", value);
+      unit.sent(value);
     }
     if (sent.length > 0) one.changed = this.now();
     if (failing !== undefined)
@@ -403,6 +421,7 @@ class Sequence {
 
   private async sync(faulty: boolean): Promise<void> {
     const { server } = this.harness;
+    this.faulty = faulty;
     let left = Infinity;
     if (faulty && this.chance(0.5)) left = Math.floor(this.random() * 24);
     if (faulty && this.chance(0.4))

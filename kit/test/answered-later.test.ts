@@ -245,6 +245,42 @@ describe("the answer to an edit the service took after it changed another field"
   });
 });
 
+it.each([
+  [
+    "leaves out, which the service then holds no value of",
+    "first",
+    {},
+    undefined,
+  ],
+  [
+    "states as the row holds it, though the service holds another",
+    "mine",
+    { note: "mine" },
+    "theirs, later",
+  ],
+])(
+  "keeps a field only observed that an answer %s",
+  async (_, mine, stated, later) => {
+    const { held, row, run, item, change } = await service(false);
+    held.policy = () => ({ fields: { note: "observe" } });
+    harness.server.edit(row().id, { note: mine });
+    await run();
+    harness.server.edit(row().id, { title: "Mine" });
+    held.answer = () => ({
+      source_id: "a:1",
+      properties: {
+        title: (item.properties["title"] = "Mine"),
+        vendor_id: "v1",
+        ...stated,
+      },
+    });
+    expect(await run()).toEqual([["title"]]);
+    change("note", later);
+    expect(await run()).toEqual([]);
+    expect(row().properties["note"]).toBe(mine);
+  },
+);
+
 describe("the answer to a change of tags alone", () => {
   const tagged = async () => {
     const one = await service(false);

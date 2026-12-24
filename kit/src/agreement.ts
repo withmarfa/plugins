@@ -953,6 +953,7 @@ export function outOfBin<A extends Agreement | undefined>(agreement: A): A {
 
 export interface CarriedInput {
   readonly fields: readonly string[];
+  readonly observe?: (field: string) => boolean;
   readonly agreement: Agreement | undefined;
   readonly properties: Readonly<Record<string, unknown>>;
   readonly state: AgreedState;
@@ -980,10 +981,15 @@ export function carried(input: CarriedInput): Agreement {
   if (answered !== undefined) {
     // An answer states the whole item, so a field the change did not carry can
     // be one the vendor changed. It stays as last agreed until the row takes it,
-    // which a row in the bin never does.
+    // which a row in the bin never does. A field that is only observed is never
+    // sent, so where the answer leaves it out the vendor holds none.
     const stated = fields.filter(
       (field) =>
-        !unknown.has(field) && (state === "trashed" || changed.includes(field)),
+        !unknown.has(field) &&
+        (state === "trashed" ||
+          changed.includes(field) ||
+          (input.observe?.(field) === true &&
+            !Object.hasOwn(answered.properties, field))),
     );
     const said = marksOf(stated, cleaned(answered.properties));
     for (const [field, value] of Object.entries(said)) {

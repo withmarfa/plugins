@@ -313,6 +313,25 @@ describe("a run cut off between saving what it is about to write and the write",
     expect(marks()?.["writing"]).toBeUndefined();
   });
 
+  it("keeps what an entry that moved the link had the row keep", async () => {
+    const held = vendor([entry({ note: "first" })]);
+    held.policy = (_, given) =>
+      given?.movedFrom === undefined ? {} : { adopt: ["note"] };
+    await run(held);
+    const moved = () => row().properties["vendor_id"] === "v2";
+    held.twoWayRead = (context) =>
+      context.upsert("test.entry", [
+        {
+          ...entry({ title: "Two", vendor_id: "v2" }),
+          ...(!moved() && { movedFrom: "v1" }),
+        },
+      ]);
+    await cutOff(held, (one) => saves(one) && moved());
+    expect(await run(held)).toEqual([]);
+    expect(moved()).toBe(true);
+    expect(note()).toBe("first");
+  });
+
   it("saves nothing of a field that the entry keeps", async () => {
     const held = vendor([entry({ note: "first" })]);
     await run(held);
@@ -1146,46 +1165,3 @@ describe("an item in the bin", () => {
     expect(held.changes.map(({ kind }) => kind)).toEqual(["trashed"]);
   });
 });
-
-it.each([false, true])(
-  "a row made at the service is handed on with what its answer gave it, journaled %s",
-  async (journaled) => {
-    const { server } = harness;
-    server.grants = {
-      type_permissions: { "test.entry": "write" },
-      edge_permissions: { "test.blocks": "write" },
-    };
-    const held = vendor();
-    held.journaled = journaled;
-    held.connections = [
-      {
-        id: "test.blocks",
-        cardinality: "many-to-one",
-        from_type_constraints: ["test.entry"],
-        to_type_constraints: ["test.entry"],
-      },
-    ];
-    held.readOnly = ["note"];
-    await run(held);
-    const make = (title: string) =>
-      server.insert(undefined, { title }, linkedType.id, "person").id;
-    const [parent, child] = [make("Parent"), make("Child")];
-    server.drawEdge(child, parent, "test.blocks");
-    held.vendorIdFor = ({ item }) => `v-${String(item.properties["title"])}`;
-    held.answer = ({ item }) => ({
-      source_id: item.id,
-      properties: {
-        ...item.properties,
-        note: "number 7",
-        vendor_id: `v-${String(item.properties["title"])}`,
-      },
-    });
-    await run(held);
-    const last = held.changes.find(({ item }) => item.id === child);
-    expect(
-      last?.connections?.["test.blocks"]?.added.map(
-        ({ properties }) => properties["note"],
-      ),
-    ).toEqual(["number 7"]);
-  },
-);

@@ -488,7 +488,6 @@ export interface Answer {
 }
 
 interface Adoption {
-  readonly answer: Answer;
   readonly row: Item;
   readonly agreement: Agreement;
   readonly properties: Readonly<Record<string, unknown>>;
@@ -709,7 +708,6 @@ export class Rows {
     Entry,
     { key: string; ref: string; mime: string }
   >();
-  private readonly answers: Answer[] = [];
   readonly connecting = new Map<
     string,
     Entry & { connections: Readonly<Record<string, readonly Target[]>> }
@@ -1389,7 +1387,12 @@ export class Rows {
     const before = marksOf(this.kind.fields, row.properties);
     const marks = Object.fromEntries(
       Object.entries(marksOf(this.kind.fields, properties)).filter(
-        ([field, value]) => field !== status && value !== before[field],
+        ([field, value]) =>
+          field !== status &&
+          // Agreed alone, a moved link would lose what the entry that moved it had
+          // the row keep, so the next run puts it back and moves it again.
+          field !== this.kind.link &&
+          value !== before[field],
       ),
     );
     const { paired } = next;
@@ -3017,17 +3020,43 @@ export class Rows {
     );
   }
 
-  answer(answer: Answer): void {
-    this.answers.push(answer);
-  }
-
-  async adoptAnswers(): Promise<void> {
-    const adoptions = this.answers
-      .splice(0)
-      .flatMap((answer) => this.adopting(answer, this.known(answer.id)) ?? []);
-    const unkept = await this.keepWrites(adoptions);
-    for (const adoption of adoptions)
-      if (!unkept.has(adoption.row.id)) await this.adoptAnswer(adoption);
+  async adoptAnswer(answer: Answer): Promise<void> {
+    const { id } = answer;
+    for (let attempt = 0; ; attempt += 1) {
+      const adoption = this.adopting(
+        answer,
+        attempt === 0 ? this.known(id) : await this.marfa.item(id),
+      );
+      if (adoption === undefined || (await this.keepWrites([adoption])).has(id))
+        return;
+      const { row, properties, next, back } = adoption;
+      this.checkStopped();
+      try {
+        const written = await this.marfa.update(
+          id,
+          row.version,
+          properties,
+          undefined,
+          undefined,
+          this.kind.policy !== undefined || this.statusField() !== undefined,
+        );
+        this.index(written.item);
+        this.store.set(id, next);
+        this.count(id, written.unchanged ? "unchanged" : "updated");
+        if (back.length > 0)
+          this.hooks.condition(`put-back:${id}`, putBackText(id, back));
+        return;
+      } catch (error) {
+        if (
+          attempt === 0 &&
+          error instanceof Refusal &&
+          error.code === "version_conflict"
+        )
+          continue;
+        await this.absorb(error, row.source_id ?? id);
+        return;
+      }
+    }
   }
 
   // Agrees on what the row holds already, and answers what is left to write.
@@ -3080,7 +3109,13 @@ export class Rows {
       mark(held(said, field)) === mark(held(row.properties, field));
     const agreement = agreedOn(
       this.afterSent(known, row, said, (field) => taken.includes(field)),
-      marksOf(taken.filter(holds), said),
+      // A connector may answer an observed field, never sent, as the row holds it.
+      marksOf(
+        taken.filter(
+          (field) => holds(field) && kind.observed?.has(field) !== true,
+        ),
+        said,
+      ),
     );
     const { marfa, vendor } = agreement;
     const differing = taken.filter(
@@ -3144,7 +3179,6 @@ export class Rows {
       return undefined;
     }
     return {
-      answer,
       row,
       agreement,
       properties,
@@ -3153,44 +3187,6 @@ export class Rows {
         (field) => mark(held(row.properties, field)) !== at(marfa, field),
       ),
     };
-  }
-
-  private async adoptAnswer(first: Adoption): Promise<void> {
-    let adoption = first;
-    const { id } = first.row;
-    for (let attempt = 0; ; attempt += 1) {
-      const { row, properties, next, back } = adoption;
-      this.checkStopped();
-      try {
-        const written = await this.marfa.update(
-          id,
-          row.version,
-          properties,
-          undefined,
-          undefined,
-          this.kind.policy !== undefined || this.statusField() !== undefined,
-        );
-        this.index(written.item);
-        this.store.set(id, next);
-        this.count(id, written.unchanged ? "unchanged" : "updated");
-        if (back.length > 0)
-          this.hooks.condition(`put-back:${id}`, putBackText(id, back));
-        return;
-      } catch (error) {
-        if (
-          attempt > 0 ||
-          !(error instanceof Refusal) ||
-          error.code !== "version_conflict"
-        ) {
-          await this.absorb(error, row.source_id ?? id);
-          return;
-        }
-      }
-      const again = this.adopting(adoption.answer, await this.marfa.item(id));
-      if (again === undefined || (await this.keepWrites([again])).has(id))
-        return;
-      adoption = again;
-    }
   }
 
   async setLink(item: Item, value: string): Promise<void> {
