@@ -183,6 +183,17 @@ export function connectorWith(memory: Memory) {
           hints === undefined || hints.get(type)?.has(id) === true;
         const albums = new Set(library.albums.map((one) => one.id));
         const places = session.places();
+        // Some of these are not handed over, such as those a run for named rows is not asked for.
+        for (const [type, found] of [
+          [folderType.id, library.folders],
+          [playlistType.id, library.playlists],
+          [albumType.id, library.albums],
+          [songType.id, library.songs],
+        ] as const)
+          context.stillThere(
+            type,
+            found.map((one) => one.id),
+          );
         await context.upsert(
           folderType.id,
           library.folders

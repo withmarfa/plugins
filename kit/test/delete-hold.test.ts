@@ -68,6 +68,7 @@ function fixture(
   let size = options.size ?? 40;
   let reads = 0;
   let down = false;
+  let uncounted = false;
   const deleted: string[] = [];
   const connector = defineConnector({
     name: "test",
@@ -89,6 +90,7 @@ function fixture(
       );
     },
     preflight(inventory, context) {
+      if (uncounted) return Promise.resolve();
       const changes: Change[] = [...inventory.trashes, ...inventory.purges];
       context.holdDeletes({
         vendor: "Test Vendor",
@@ -111,7 +113,7 @@ function fixture(
       return Promise.resolve();
     },
     onChange(change) {
-      if (down) throw new Unreachable("down", { scope: "vendor" });
+      if (down || uncounted) throw new Unreachable("down", { scope: "vendor" });
       if (change.kind === "trashed" || change.kind === "purged")
         deleted.push(change.item.source_id ?? change.item.id);
       return Promise.resolve(undefined);
@@ -126,6 +128,9 @@ function fixture(
     down: (next: boolean) => {
       down = next;
     },
+    uncounted: (next: boolean) => {
+      uncounted = next;
+    },
     once: (values: Record<string, unknown> = { [confirm]: undefined }) =>
       start(connector, harness.runtime(["--once"], values)),
   };
@@ -134,6 +139,10 @@ function fixture(
 const trash = (from: number, to: number): void => {
   for (let at = from; at < to; at += 1)
     harness.server.trash(harness.server.row(`e${String(at)}`).id);
+};
+const restore = (from: number, to: number): void => {
+  for (let at = from; at < to; at += 1)
+    harness.server.restore(harness.server.row(`e${String(at)}`).id);
 };
 const held = (): string | undefined => harness.problems()["deletes-held"];
 const value = (): string => {
@@ -226,8 +235,7 @@ it("spends a value its batch never used, so the same rows trashed again are held
   trash(0, 30);
   expect(await f.once()).toBe(1);
   const first = value();
-  for (let at = 0; at < 30; at += 1)
-    harness.server.restore(harness.server.row(`e${String(at)}`).id);
+  restore(0, 30);
   expect(await f.once({ [confirm]: first }), harness.lines.join("\n")).toBe(0);
   expect(harness.kept()["confirmed"]).toEqual({ deletes: first });
   trash(0, 30);
@@ -269,8 +277,7 @@ it("asks again for a confirmed batch nothing was sent of, once another was held 
   trash(30, 60);
   expect(await f.once()).toBe(1);
   expect(held()).toContain("60 of the 100 entries");
-  for (let at = 0; at < 60; at += 1)
-    harness.server.restore(harness.server.row(`e${String(at)}`).id);
+  restore(0, 60);
   trash(0, 30);
   expect(await f.once()).toBe(1);
   expect(await f.once({ [confirm]: first })).toBe(1);
@@ -280,6 +287,65 @@ it("asks again for a confirmed batch nothing was sent of, once another was held 
     0,
   );
   expect(f.deleted).toHaveLength(30);
+});
+
+it("keeps the last of a held batch until its value is given, whoever makes it smaller", async () => {
+  const f = fixture({ size: 100 });
+  expect(await f.once()).toBe(0);
+  trash(0, 30);
+  expect(await f.once()).toBe(1);
+  const first = value();
+  // Its share falls under a quarter because the vendor gains entries.
+  f.size(1000);
+  expect(await f.once()).toBe(1);
+  expect(value()).toBe(first);
+  // The owner restores one row after another, and a run starts part way.
+  restore(0, 20);
+  expect(await f.once({ [confirm]: first })).toBe(1);
+  expect(f.deleted).toEqual([]);
+  expect(held()).toMatch(
+    /^Set test_confirm_deletes=10:\S+ for one run to delete them\. Rows trashed or purged in Marfa would delete up to 10 of the entries in Test Vendor, left of a batch held earlier, so nothing is carried and the connector stops\. test_confirm_deletes is 30:\S+, which names another batch\. To keep the entries, restore the trashed rows in Marfa\.$/,
+  );
+  restore(20, 29);
+  expect(await f.once()).toBe(1);
+  expect(held()).toMatch(
+    /^Set test_confirm_deletes=1:\S+ for one run to delete it\. Rows trashed or purged in Marfa would delete up to 1 of the entries in Test Vendor, left of a batch held earlier,/,
+  );
+  expect(await f.once({ [confirm]: value() }), harness.lines.join("\n")).toBe(
+    0,
+  );
+  expect(f.deleted).toEqual(["e29"]);
+  expect(held()).toBeUndefined();
+  trash(0, 3);
+  expect(await f.once()).toBe(0);
+  expect(f.deleted).toHaveLength(4);
+});
+
+it("sends a small batch at once again after every row of a held one is restored", async () => {
+  const f = fixture({ size: 100 });
+  expect(await f.once()).toBe(0);
+  trash(0, 30);
+  expect(await f.once()).toBe(1);
+  restore(0, 30);
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(held()).toBeUndefined();
+  trash(0, 3);
+  expect(await f.once()).toBe(0);
+  expect(f.deleted).toHaveLength(3);
+});
+
+it("keeps the last of a held batch over a run whose connector could not count it", async () => {
+  const f = fixture({ size: 100 });
+  expect(await f.once()).toBe(0);
+  trash(0, 30);
+  expect(await f.once()).toBe(1);
+  f.uncounted(true);
+  await f.once();
+  f.uncounted(false);
+  restore(0, 25);
+  expect(await f.once()).toBe(1);
+  expect(f.deleted).toEqual([]);
+  expect(value()).toMatch(/^5:/);
 });
 
 it("lets a value for a batch of trashes release no purge of the same rows", async () => {

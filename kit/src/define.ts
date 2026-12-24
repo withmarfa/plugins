@@ -315,6 +315,18 @@ export interface RunContext<E extends SettingsDeclaration> {
    */
   readonly unread: (type: string, keys?: Iterable<string>) => void;
   /**
+   * Says that the vendor still has these, by the keys `archive` takes, for what a run finds there and doesn't upsert.
+   * Each leaves the archives a kind with `holdArchives` holds, as an upsert of it would, unless `archive` names it later in the run.
+   * Name only what the vendor answered with in this run: a key taken out is archived only once `archive` names it again.
+   * It writes nothing: a row already archived comes back only with an upsert.
+   */
+  readonly stillThere: (type: string, keys: Iterable<string>) => void;
+  /** Of these keys, those `archive` named that a kind with `holdArchives` holds and has not archived, so the vendor need not be asked again. */
+  readonly archivesHeld: (
+    type: string,
+    keys: readonly string[],
+  ) => ReadonlySet<string>;
+  /**
    * A row Marfa refuses for its values is set aside with a condition that names
    * it, so `state` and `checkpoint` still move past it.
    */
@@ -694,7 +706,8 @@ export interface PreflightContext<
    * batch: every delete of every whole and what each cascade takes.
    *
    * A confirmation passes one batch; the kit spends it before anything is sent.
-   * Only from `preflight`.
+   * What is left of a held batch stays held, however few, so call this on every
+   * run with a trash or purge to send. Only from `preflight`.
    */
   readonly holdDeletes: (batch: DeleteBatch) => void;
   /**
@@ -996,6 +1009,8 @@ export interface Kind<K extends string = string> {
    * of it, are over 20 rows and a quarter of its active rows, or are over 100
    * rows: none is written, the rest of the run is, and `archives-held` names the
    * value `<connector>_confirm_archives` needs to pass that batch once.
+   *
+   * What is left of a held batch stays held, however few, until then.
    *
    * Counted after a whole vendor read, a retry's archive included; unwritten
    * ones are counted again next run, so none is lost. Where the server names

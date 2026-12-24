@@ -192,6 +192,7 @@ function fixture(size: number) {
     forScope: scope,
     written: () => [...sourceFields, ...highlightFields],
     unread: () => undefined,
+    stillThere: () => undefined,
     log: {
       info: () => undefined,
       warn: () => undefined,
@@ -504,6 +505,7 @@ async function readerPendingFixture(size: number) {
       : Promise.resolve({ count: 0, nextPageCursor: null, results: [] });
   const context: ReaderContext = {
     ...f.context,
+    archivesHeld: () => new Set(),
     env: {
       ...f.context.env,
       readwise_reader_include_feed: false,
@@ -646,18 +648,14 @@ async function queuedFixture(size: number) {
   return f;
 }
 
+const contentKey = (id: string): string =>
+  `readwise:content:${digest(`sample:reader-document:${id}`)}`;
+
 it("reports the final empty content queue after two productive drains", async () => {
   const f = await queuedFixture(11);
   const unreached = vi.spyOn(f.context.log, "unreached");
   await f.run();
-  expect(unreached.mock.calls).toHaveLength(1);
-  expect(unreached).toHaveBeenCalledWith({
-    prefixes: ["readwise:content:"],
-    exceptKeys: f.documents.map(
-      (document) =>
-        `readwise:content:${digest(`sample:reader-document:${document.id}`)}`,
-    ),
-  });
+  expect(unreached.mock.calls).toEqual([[{ keys: [] }]]);
   expect(contentQueue(f.scope("reader-content").state)).toEqual([]);
   expect(f.conditions.has("readwise:content-pending")).toBe(false);
   expect(
@@ -670,7 +668,9 @@ it("reports the final empty content queue after two productive drains", async ()
 it("reports only the final remaining content count after two drains", async () => {
   const f = await queuedFixture(17);
   const condition = vi.spyOn(f.context.log, "condition");
+  const unreached = vi.spyOn(f.context.log, "unreached");
   await f.run();
+  expect(unreached.mock.calls).toEqual([[{ keys: [contentKey("0016")] }]]);
   expect(
     condition.mock.calls.filter(([key]) => key === "readwise:content-pending"),
   ).toHaveLength(1);
@@ -734,19 +734,20 @@ it("reports without requests, resources, or writes when the job limit is zero", 
   expect(contentQueue(state)).toEqual([]);
 });
 
-it.each([1, 11])(
-  "clears a prior document warning after successful preservation of %i documents",
+// A run reaches 16 documents, so the last of 17 waits for the next.
+it.each([1, 17])(
+  "clears a prior document warning after successful preservation, of %i documents",
   async (size) => {
     const { Harness, vendor } = await import("../../../kit/test/harness.js");
     const harness = await Harness.create();
     try {
       const f = await queuedFixture(size);
-      const key = `readwise:content:${digest("sample:reader-document:0000")}`;
+      const last = contentKey("0016");
       const message = "Previous document preservation was incomplete";
       const held = vendor([]);
       held.conditions = [
-        [key, message],
-        ["readwise:content:unattempted", "Unattempted content remains pending"],
+        [contentKey("0000"), message],
+        [last, "Unattempted content remains pending"],
       ];
       expect(await harness.once(held)).toBe(0);
       expect(harness.lastRun().summary).toContain(message);
@@ -756,14 +757,13 @@ it.each([1, 11])(
         await f.run();
       };
       expect(await harness.once(held)).toBe(0);
-      expect(contentQueue(f.scope("reader-content").state)).toEqual([]);
-      expect(
-        [...f.rows.values()].filter(
-          (row) => row.properties["preservation"] === "accounted",
-        ),
-      ).toHaveLength(size);
-      expect(harness.lastRun().summary).toContain(
-        "Unattempted content remains pending",
+      const waits = size > 16;
+      expect(contentQueue(f.scope("reader-content").state)).toHaveLength(
+        waits ? 1 : 0,
+      );
+      const { summary = "" } = harness.lastRun();
+      expect(summary.includes("Unattempted content remains pending")).toBe(
+        waits,
       );
       expect(harness.lastRun().summary).not.toContain(message);
     } finally {
@@ -778,14 +778,13 @@ it.each(["job failure", "hints", "rate limit"])(
     const { Harness, vendor } = await import("../../../kit/test/harness.js");
     const harness = await Harness.create();
     try {
-      const f = await queuedFixture(2);
-      const key = `readwise:content:${digest("sample:reader-document:0000")}`;
+      const f = await queuedFixture(17);
       const prior = "Previous document preservation was incomplete";
       const unattempted = "Unattempted content remains pending";
       const held = vendor([]);
       held.conditions = [
-        [key, prior],
-        ["readwise:content:unattempted", unattempted],
+        [contentKey("0000"), prior],
+        [contentKey("0016"), unattempted],
       ];
       expect(await harness.once(held)).toBe(0);
       held.conditions = [];
@@ -810,11 +809,11 @@ it.each(["job failure", "hints", "rate limit"])(
         expect(harness.lastRun().summary).toContain(
           "Reader preservation is incomplete",
         );
-        expect(contentQueue(f.scope("reader-content").state)).toHaveLength(1);
+        expect(contentQueue(f.scope("reader-content").state)).toHaveLength(2);
       } else expect(harness.lastRun().summary).toContain(prior);
       if (mode === "rate limit") {
         expect(harness.lastRun().summary).toContain("Readwise rate limit");
-        expect(contentQueue(f.scope("reader-content").state)).toHaveLength(1);
+        expect(contentQueue(f.scope("reader-content").state)).toHaveLength(16);
       }
     } finally {
       await harness.close();

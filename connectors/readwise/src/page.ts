@@ -1,5 +1,5 @@
 import type { Entry, ScopedRunContext } from "@withmarfa/connector";
-import { validId, type Source } from "./readwise.js";
+import { invalidId, validId, type Source } from "./readwise.js";
 
 /**
  * Writes a page's entries together. The kit takes only the last entry of a natural key in one
@@ -32,10 +32,7 @@ export function withValidIds(results: readonly Source[]): {
 } {
   const refused = new Map<number, string>();
   const refuse = (whose: string, source: Source) =>
-    refused.set(
-      source.user_book_id,
-      `The Reader ID of ${whose} is over 512 characters or holds a control or broken character`,
-    );
+    refused.set(source.user_book_id, `The Reader ID of ${whose} ${invalidId}`);
   const usable = <T extends Pick<Source, "external_id" | "is_deleted">>(
     one: T,
   ): T | undefined => {
