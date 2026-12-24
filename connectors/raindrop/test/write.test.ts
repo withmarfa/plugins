@@ -1479,28 +1479,48 @@ describe("a collection", () => {
       expect(problems()).toEqual({});
     });
 
-    it("leaves out a bookmark taken out of it in Marfa just before, and takes in one put there", async () => {
-      const top = w.raindrop.collection("Top");
-      const [stays, leaves] = many(2, top._id) as [StubBookmark, StubBookmark];
-      const [comes] = many(1, -1) as [StubBookmark];
-      await ok();
-      const { id } = collectionRow(top._id);
-      w.marfa.removeEdge(edgeOf(bookmarkRow(leaves._id).id, "in-collection"));
-      w.marfa.drawEdge(bookmarkRow(comes._id).id, id, "in-collection");
-      w.marfa.trash(id);
-      // Read again in the same run.
-      for (const one of [leaves, comes])
-        w.raindrop.edit(one._id, { note: "Changed" });
-      await ok();
-      w.marfa.restore(id);
-      await ok();
-      expect([stays, leaves, comes].map(spaceNow)).toEqual([
-        called("Top"),
-        -1,
-        called("Top"),
-      ]);
-      expect(problems()).toEqual({});
-    });
+    it.each([
+      ["once", 0],
+      ["again after Raindrop failed it", 1],
+    ])(
+      "leaves out a bookmark taken out of it in Marfa just before, sent %s, and takes in one put there",
+      async (_, failures) => {
+        const top = w.raindrop.collection("Top");
+        const [stays, leaves] = many(2, top._id) as [
+          StubBookmark,
+          StubBookmark,
+        ];
+        const [comes] = many(1, -1) as [StubBookmark];
+        await ok();
+        const { id } = collectionRow(top._id);
+        w.marfa.removeEdge(edgeOf(bookmarkRow(leaves._id).id, "in-collection"));
+        w.marfa.drawEdge(bookmarkRow(comes._id).id, id, "in-collection");
+        w.marfa.trash(id);
+        // Read again in the same run.
+        for (const one of [leaves, comes])
+          w.raindrop.edit(one._id, { note: "Changed" });
+        if (failures > 0) {
+          w.raindrop.refuse(
+            new RegExp(`^PUT raindrop/${String(leaves._id)}$`),
+            503,
+            undefined,
+            failures,
+          );
+          await run();
+          expect(w.raindrop.collections.has(top._id)).toBe(true);
+        }
+        await ok();
+        expect(w.raindrop.collections.has(top._id)).toBe(false);
+        w.marfa.restore(id);
+        await ok();
+        expect([stays, leaves, comes].map(spaceNow)).toEqual([
+          called("Top"),
+          -1,
+          called("Top"),
+        ]);
+        expect(problems()).toEqual({});
+      },
+    );
 
     it.each([false, true])(
       "gives a bookmark to the collection it was in last, restored later: %s",
@@ -1714,6 +1734,26 @@ describe("a collection", () => {
         expect(spaceNow(one)).toBe(called("Top"));
       },
     );
+
+    it("takes back a bookmark restored with it that waited until Raindrop had it again", async () => {
+      const top = w.raindrop.collection("Top");
+      const [one] = many(1, top._id) as [StubBookmark];
+      await ok();
+      const ids = [bookmarkRow(one._id).id, collectionRow(top._id).id];
+      for (const id of ids) w.marfa.trash(id);
+      await ok();
+      for (const id of ids) w.marfa.restore(id);
+      w.raindrop.refuse(/^POST collection$/, 503);
+      await run();
+      expect(spaceNow(one)).toBe(-99);
+      expect(problems()[`unreachable:${ids[0] ?? ""}`]).toContain(
+        "waits until Raindrop has",
+      );
+      await ok();
+      expect(spaceNow(one)).toBe(called("Top"));
+      expect(placeInMarfa(one)).toEqual([ids[1]]);
+      expect(problems()).toEqual({});
+    });
 
     it("keeps the newest where it held more than there is room for, and counts the rest, with room of its own for a nested one's", async () => {
       const top = w.raindrop.collection("Top");

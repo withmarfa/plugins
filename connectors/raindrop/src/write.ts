@@ -864,7 +864,7 @@ function collectionBefore(change: Change): number | undefined {
   return Number.isSafeInteger(was) ? was : undefined;
 }
 
-/** The collection where Raindrop has it, or `unsorted` where a trash deleted it, whose restore then takes the bookmark. */
+/** The collection where Raindrop has it, or `unsorted` where a trash deleted it, whose restore then takes the bookmark. Throws while one restored isn't made again. */
 async function placeIn(
   collection: number,
   bookmark: string | undefined,
@@ -880,6 +880,11 @@ async function placeIn(
   const { items } = await context.inspect(collectionType.id, {
     links: [String(collection)],
   });
+  const back = items.find((one) => one.state === "active");
+  if (back !== undefined)
+    throw new Unreachable(
+      `A bookmark waits until Raindrop has ${named(back)}, which it goes in`,
+    );
   const row = items.find((one) => one.state === "trashed");
   if (row !== undefined && bookmark !== undefined)
     await file(
