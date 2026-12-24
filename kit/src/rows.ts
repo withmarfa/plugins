@@ -103,15 +103,28 @@ export class Unreachable extends Error {
   /** Pauses all vendor callbacks until this deadline, across restarts. */
   readonly retryAt: string | undefined;
   readonly requestNotApplied: true | undefined;
+  /**
+   * The row's connections as the vendor holds them now, where it took some of
+   * the ones the change carried. Those are agreed, so what a person changes of
+   * them next is sent, and the next run sends only the rest. Ignored for a
+   * create and for a change with a pending intent.
+   */
+  readonly connections: Entry["connections"];
 
   constructor(
     message: string,
-    options?: { scope?: string; retryAt?: string; requestNotApplied?: true },
+    options?: {
+      scope?: string;
+      retryAt?: string;
+      requestNotApplied?: true;
+      connections?: Entry["connections"];
+    },
   ) {
     super(message);
     this.scope = options?.scope;
     this.retryAt = retryDeadline(options?.retryAt);
     this.requestNotApplied = options?.requestNotApplied;
+    this.connections = options?.connections;
     if (this.requestNotApplied && this.retryAt === undefined)
       throw new Error("known-no-apply evidence requires a retry deadline");
   }

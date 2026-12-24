@@ -460,6 +460,30 @@ describe("a held batch of purges, which no state keeps", () => {
     expect(released.kept).toEqual({ confirmed: { archives: value } });
   });
 
+  it("asks for no more than one run purges, the active rows first", async () => {
+    const rows = marfa(keys(1_000, 2_500));
+    const run = async (value: string, stored: KeptHolds) => {
+      const one = holds({ test_confirm_archives: value }, stored);
+      one.holds.purge("t", keys(0, 2_500));
+      await one.holds.settle(rows.settling);
+      for (const purged of rows.purged) rows.rows.delete(purged);
+      return {
+        kept: one.holds.kept(),
+        held: one.conditions.get("archives-held"),
+      };
+    };
+    let last = await run("", {});
+    expect(last.held).toContain("purge the first 1000 of them");
+    for (const left of [500, 0]) {
+      const value = valueIn(last.held, "archives");
+      expect(value).toMatch(/^1000:/);
+      last = await run(value, last.kept);
+      expect(rows.rows.size).toBe(left);
+      last = await run("", last.kept);
+    }
+    expect(last.held).toBeUndefined();
+  });
+
   it("ends once a run that reads everything names none", async () => {
     const first = await settled(keys(0, 30), {});
     const none = await settled([], first.kept);

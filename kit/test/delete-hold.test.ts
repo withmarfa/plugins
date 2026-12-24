@@ -5,7 +5,7 @@ import {
   type SettingsDeclaration,
 } from "../src/define.js";
 import { confirmationOf, confirmSetting, overHold } from "../src/holds.js";
-import { Unreachable } from "../src/rows.js";
+import { Refused, Unreachable } from "../src/rows.js";
 import { start } from "./installed.js";
 import { Harness, linkedType } from "./harness.js";
 
@@ -70,6 +70,8 @@ function fixture(
   let down = false;
   let uncounted = false;
   let unread = false;
+  let refused = false;
+  let lost = false;
   const deleted: string[] = [];
   const connector = defineConnector({
     name: "test",
@@ -93,7 +95,10 @@ function fixture(
     },
     preflight(inventory, context) {
       if (uncounted) return Promise.resolve();
-      const changes: Change[] = [...inventory.trashes, ...inventory.purges];
+      const changes: Change[] = [
+        ...inventory.trashes,
+        ...inventory.purges,
+      ].filter(({ item }) => !deleted.includes(item.source_id ?? item.id));
       context.holdDeletes({
         vendor: "Test Vendor",
         things: "entries",
@@ -116,8 +121,14 @@ function fixture(
     },
     onChange(change) {
       if (down || uncounted) throw new Unreachable("down", { scope: "vendor" });
-      if (change.kind === "trashed" || change.kind === "purged")
-        deleted.push(change.item.source_id ?? change.item.id);
+      if (refused) throw new Refused("the account may not delete");
+      const id = change.item.source_id ?? change.item.id;
+      if (
+        (change.kind === "trashed" || change.kind === "purged") &&
+        !deleted.includes(id)
+      )
+        deleted.push(id);
+      if (lost) throw new Unreachable("no answer", { scope: "vendor" });
       return Promise.resolve(undefined);
     },
   });
@@ -136,6 +147,12 @@ function fixture(
     unread: (next: boolean) => {
       unread = next;
     },
+    refused: (next: boolean) => {
+      refused = next;
+    },
+    lost: (next: boolean) => {
+      lost = next;
+    },
     once: (values: Record<string, unknown> = { [confirm]: undefined }) =>
       start(connector, harness.runtime(["--once"], values)),
   };
@@ -144,6 +161,9 @@ function fixture(
 const trash = (from: number, to: number): void => {
   for (let at = from; at < to; at += 1)
     harness.server.trash(harness.server.row(`e${String(at)}`).id);
+};
+const purge = (from: number, to: number): void => {
+  for (let at = from; at < to; at += 1) harness.server.purge(`e${String(at)}`);
 };
 const restore = (from: number, to: number): void => {
   for (let at = from; at < to; at += 1)
@@ -377,6 +397,60 @@ it.each([
     expect(harness.kept()["confirmed"]).toEqual({ deletes: first });
   },
 );
+
+it("asks once for the last of a held batch, though the vendor refuses it", async () => {
+  const f = fixture({ size: 100 });
+  expect(await f.once()).toBe(0);
+  trash(0, 30);
+  expect(await f.once()).toBe(1);
+  restore(0, 29);
+  purge(29, 30);
+  expect(await f.once()).toBe(1);
+  f.refused(true);
+  expect(await f.once({ [confirm]: value() })).toBe(0);
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  f.refused(false);
+  harness.clock.advance(24 * 3_600_000);
+  expect(await f.once()).toBe(0);
+  expect(f.deleted).toEqual(["e29"]);
+});
+
+it.each([
+  ["refuses each delete of a confirmed batch", "refused"],
+  ["takes each delete of a confirmed batch and no answer arrives", "lost"],
+] as const)(
+  "sends a small batch at once after the vendor %s",
+  async (_, fault) => {
+    const f = fixture({ size: 100 });
+    expect(await f.once()).toBe(0);
+    trash(0, 30);
+    expect(await f.once()).toBe(1);
+    f[fault](true);
+    expect(await f.once({ [confirm]: value() })).toBe(0);
+    f[fault](false);
+    trash(30, 31);
+    expect(await f.once(), harness.lines.join("\n")).toBe(0);
+    expect(f.deleted).toContain("e30");
+  },
+);
+
+it("runs while many refused purges are not due, and asks again once they are", async () => {
+  const f = fixture({ size: 30 });
+  expect(await f.once()).toBe(0);
+  trash(0, 25);
+  purge(0, 25);
+  expect(await f.once()).toBe(1);
+  f.refused(true);
+  expect(await f.once({ [confirm]: value() })).toBe(0);
+  f.refused(false);
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(f.deleted).toEqual([]);
+  harness.clock.advance(24 * 3_600_000);
+  expect(await f.once()).toBe(1);
+  expect(value()).toMatch(/^25:/);
+  expect(await f.once({ [confirm]: value() })).toBe(0);
+  expect(f.deleted).toHaveLength(25);
+});
 
 it("lets a value for a batch of trashes release no purge of the same rows", async () => {
   const f = fixture({ size: 21 });

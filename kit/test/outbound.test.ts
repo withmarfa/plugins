@@ -266,7 +266,7 @@ it("keeps a create's confirmed link after a lost acknowledgment and leaves newer
   expect(sent).toBe(2);
 });
 
-it("includes not-due purge retries and cascaded purges in preflight", async () => {
+it("includes cascaded purges in preflight, and a refused one only once it is due", async () => {
   const f = fixture();
   await f.once();
   harness.server.purge("one");
@@ -285,11 +285,15 @@ it("includes not-due purge retries and cascaded purges in preflight", async () =
   f.preflight((purges) => {
     inventory.push(purges.map((p) => p.item.source_id ?? "").sort());
   });
-  f.send(() => {
-    throw new Error("not due, never send");
+  f.send(({ item }) => {
+    if (item.source_id === "one") throw new Error("not due, never send");
   });
   expect(await f.once()).toBe(0);
-  expect(inventory).toEqual([["child", "one"]]);
+  expect(inventory).toEqual([["child"]]);
+  harness.clock.advance(24 * 3_600_000);
+  f.send(() => undefined);
+  expect(await f.once()).toBe(0);
+  expect(inventory).toEqual([["child"], ["one"]]);
 });
 
 it("refuses oversized intents before HTTP and cannot replace a pending request", async () => {
@@ -407,7 +411,7 @@ it("does not replace a newer unsent local field with recovered readback", async 
   await f.once();
   expect(harness.server.row("one").properties["note"]).toBe("Newer local note");
 });
-it("honors a journaled purge refusal cooldown while keeping it in preflight", async () => {
+it("shows preflight a journaled purge the vendor refused only on the run that sends it again", async () => {
   const f = fixture();
   await f.once();
   harness.server.purge("one");
@@ -427,7 +431,10 @@ it("honors a journaled purge refusal cooldown while keeping it in preflight", as
   });
   await f.once();
   expect(calls).toBe(1);
-  expect(inventory[0]).toHaveLength(1);
+  harness.clock.advance(24 * 3_600_000);
+  await f.once();
+  expect(calls).toBe(2);
+  expect(inventory.map((purges) => purges.length)).toEqual([0, 1]);
 });
 it.each([false, true])(
   "keeps a vendor retry deadline across processes with a pending intent=%s",

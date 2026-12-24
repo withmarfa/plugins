@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Setting, SettingsDeclaration } from "./define.js";
+import { purgesPerRun } from "./store.js";
 
 /**
  * The default `limit` of a hold: a batch of more than this, and of more than a
@@ -52,7 +53,8 @@ export function confirmationOf(
 
 /** What a hold keeps of a batch for the next run. */
 export interface KeptBatch {
-  readonly held?: true;
+  /** `true` while the batch waits for a value, `false` once its value let it go and none of it has gone. */
+  readonly held?: boolean;
   readonly spent?: string;
 }
 
@@ -71,13 +73,21 @@ export interface JudgedBatch {
   readonly kept?: KeptBatch | undefined;
 }
 
+export interface BatchJudgment {
+  /** The value to ask the owner for, where the batch is held. */
+  readonly ask?: string;
+  /** What to keep at once, and give back on the next run. */
+  readonly kept: KeptBatch;
+  /** Where the owner's value let the batch go, what to keep in place of `kept` once some of it has gone. */
+  readonly gone?: KeptBatch;
+}
+
 /**
  * Whether a batch may go: held where `ask` gives the value to confirm it. What
- * is left of a held batch stays held, however few.
+ * is left of a held batch stays held, however few, until its value is given.
  *
- * Give it back the `kept` it answered, on every run until a `count` of 0 ends
- * the hold. Where the value let the batch go, keep the new `kept` only once
- * some of the batch has gone, so a run that sends none spends no value.
+ * Call it on every run until a `count` of 0 ends the hold. A value is spent
+ * once some of its batch has gone, so a run that sends none spends no value.
  */
 export function judgeBatch({
   over,
@@ -85,7 +95,7 @@ export function judgeBatch({
   members,
   given,
   kept = {},
-}: JudgedBatch): { readonly ask?: string; readonly kept: KeptBatch } {
+}: JudgedBatch): BatchJudgment {
   if (count === 0 || (!over && kept.held !== true)) {
     const spent =
       typeof given === "string" && given !== "" ? given : kept.spent;
@@ -93,7 +103,7 @@ export function judgeBatch({
   }
   const value = confirmationOf(count, members, kept.spent);
   return given === value
-    ? { kept: { spent: value } }
+    ? { kept: { ...kept, held: false }, gone: { spent: value } }
     : { ask: value, kept: { ...kept, held: true } };
 }
 
@@ -359,7 +369,7 @@ export class Holds {
   private archivesSpent: string | undefined;
   private deletes: KeptBatch;
   // As they are once the vendor takes a delete of the batch a value released.
-  private deletesReleased: KeptBatch | undefined;
+  private deletesGone: KeptBatch | undefined;
   private archivesUnconfirmed: ReadonlySet<string>;
   // By type, the hashes of a batch an earlier run held, as this run began.
   private readonly heldBefore: ReadonlyMap<string, ReadonlySet<string>>;
@@ -453,7 +463,7 @@ export class Holds {
       gathered[type] = packed(hashes);
     }
     const { spent, held } =
-      (deleted ? this.deletesReleased : undefined) ?? this.deletes;
+      (deleted ? this.deletesGone : undefined) ?? this.deletes;
     const confirmed = {
       ...(spent !== undefined && { deletes: spent }),
       ...(this.archivesSpent !== undefined && { archives: this.archivesSpent }),
@@ -544,23 +554,26 @@ export class Holds {
       ),
     );
     const given = this.options.env[setting];
-    const { ask: value, kept } = judgeBatch({
+    const {
+      ask: value,
+      kept,
+      gone,
+    } = judgeBatch({
       over: held.length > 0,
       count,
       members,
       given,
       kept: this.deletes,
     });
+    this.deletes = kept;
+    this.deletesGone = gone;
     if (value === undefined) {
-      if (held.length === 0 && this.deletes.held !== true) return;
-      this.deletes = { ...this.deletes, held: true };
-      this.deletesReleased = kept;
-      this.options.info(
-        `${setting} confirms deleting ${String(count)} ${batch.things} from ${batch.vendor}`,
-      );
+      if (gone !== undefined)
+        this.options.info(
+          `${setting} confirms deleting ${String(count)} ${batch.things} from ${batch.vendor}`,
+        );
       return;
     }
-    this.deletes = kept;
     const listed = held.map(
       ({ whole, count: one }) =>
         `${String(one)} of the ${String(whole.size)} ${batch.things} ${whole.where}`,
@@ -592,7 +605,11 @@ export class Holds {
       held.length > 0
         ? `${listed.join(" and ")} in ${batch.vendor}, more than ${String(limit)} ${batch.things} and a quarter of what holds them, or more than ${String(holdCeiling)} ${batch.things}`
         : `up to ${String(count)} of the ${batch.things} in ${batch.vendor}, left of a batch held earlier`;
-    const message = `Set ${setting}=${value} for one run to delete ${count === 1 ? "it" : "them"}. Rows trashed or purged in Marfa would delete ${why}, so nothing is carried and the connector stops.${operations}${stale(setting, given, undefined)}${undo}`;
+    const rest =
+      held.length > 0
+        ? " If a run ends before all of them go, a large rest needs a new value."
+        : "";
+    const message = `Set ${setting}=${value} for one run to delete ${count === 1 ? "it" : "them"}. Rows trashed or purged in Marfa would delete ${why}, so nothing is carried and the connector stops.${operations}${stale(setting, given, undefined)}${undo}${rest}`;
     this.options.condition("deletes-held", message);
     throw new Error(message);
   }
@@ -712,14 +729,12 @@ export class Holds {
     );
   }
 
-  // Called once preflight returns, when every holdDeletes of the run has been
-  // made. A held batch ends only once no trash or purge is `left` that
-  // confirmDeletes does not name, since a connector that could not ask the
-  // vendor leaves its deletes out of holdDeletes. A value given while none is
-  // held was set for a batch that has gone, and is spent, so it cannot release
-  // the same rows if they are trashed again.
+  // Called once preflight returns. A hold ends, and its value is spent, only
+  // once no trash or purge is `left` that confirmDeletes does not name, since a
+  // connector that could not ask the vendor leaves its deletes out of
+  // holdDeletes.
   preflighted(left: boolean): void {
-    if (this.deletes.held === true && left) return;
+    if (left) return;
     this.deletes = judgeBatch({
       over: false,
       count: 0,
@@ -833,7 +848,12 @@ export class Holds {
         over.push({
           type,
           doomed,
-          purged: withdrawn,
+          // Active rows first: a value names only as many as one run purges, and
+          // a key Marfa holds no row for would take its place on every run.
+          purged: [
+            ...withdrawn.filter((key) => active.keys.has(key)),
+            ...withdrawn.filter((key) => !active.keys.has(key)),
+          ],
           going,
           total: active.total,
           left,
@@ -864,7 +884,10 @@ export class Holds {
         ...purged.map((key) => ({ type, key, purge: true })),
       ]);
       const withPurges = all.some(({ purge }) => purge);
-      const part = all.slice(0, releaseLimit);
+      let purgeRoom = purgesPerRun;
+      const part = all
+        .filter(({ purge }) => !purge || purgeRoom-- > 0)
+        .slice(0, releaseLimit);
       const count = part.length;
       const offered = confirmationOf(
         count,
@@ -876,7 +899,8 @@ export class Holds {
       const given = this.options.env[setting];
       // Kept in the order offered, so the state keeps the part the value
       // names, and a later run that hears nothing of them offers it again.
-      const unreleased = given === offered ? all.slice(count) : all;
+      const confirmed = new Set(given === offered ? part : []);
+      const unreleased = all.filter((one) => !confirmed.has(one));
       for (const { type, key, purge } of unreleased) {
         unconfirmed.add(type);
         if (!purge) keep(type, [key]);
@@ -922,7 +946,7 @@ export class Holds {
         ]);
         this.options.condition(
           "archives-held",
-          `Set ${setting}=${offered} for one run to ${withPurges ? "archive or purge" : "archive"} ${which}. ${vendor} reports ${listed.join(" and ")} ${withPurges ? "gone or withdrawn" : "gone"}, which is ${why}, so ${one ? "it is not" : "none is"} archived and the rest of the run is written.${stale(setting, given, this.archivesSpent)} If ${one ? "it is" : "they are"} not gone, the hold ends once ${vendor} sends ${one ? "it" : "them"} again.`,
+          `Set ${setting}=${offered} for one run to ${withPurges ? "archive or purge" : "archive"} ${which}. The next scheduled run uses it, and \`marfa plugins run ${this.options.connector}\` starts one at once. ${vendor} reports ${listed.join(" and ")} ${withPurges ? "gone or withdrawn" : "gone"}, which is ${why}, so ${one ? "it is not" : "none is"} archived and the rest of the run is written.${stale(setting, given, this.archivesSpent)} If ${one ? "it is" : "they are"} not gone, the hold ends once ${vendor} sends ${one ? "it" : "them"} again.`,
         );
       }
     }

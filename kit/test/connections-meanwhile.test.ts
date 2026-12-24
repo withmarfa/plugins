@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Change, ConnectionDefinition, Entry } from "../src/define.js";
+import { Unreachable } from "../src/rows.js";
 import { Harness, vendor, type Vendor } from "./harness.js";
 
 let harness: Harness;
@@ -136,5 +137,56 @@ describe.each(ways)("a %s change the vendor did not answer", (_, journaled) => {
       expect([...kept]).toEqual([]);
       expect(targets(id)).toEqual([]);
     });
+  });
+});
+
+describe("a change the vendor took part of", () => {
+  // The vendor takes what the change says of the fifth entry and nothing else.
+  async function partly(before: number[], change: (id: string) => void) {
+    const { held, kept } = keeping(false, [entry(1, ...before), entry(5)]);
+    held.entries.push(entry(6));
+    await harness.twoWay(held);
+    const id = idOf(1);
+    for (const one of before) kept.add(idOf(one));
+    const { answer } = held;
+    held.answer = () => {
+      const now = before.length === 0 ? entry(1, 5) : entry(1, 6);
+      held.entries[0] = now;
+      throw new Unreachable("the sixth waits", {
+        connections: now.connections,
+      });
+    };
+    change(id);
+    expect(await harness.twoWay(held)).toBe(0);
+    held.answer = answer;
+    held.changes.length = 0;
+    return { held, id };
+  }
+  const carried = ({ changes }: Vendor) =>
+    changes.map(({ connections }) => {
+      const { added, removed } = connections?.["test.blocks"] ?? {};
+      return [added, removed].map((rows) => rows?.map(({ id }) => id));
+    });
+
+  it("sends back one it removed and a person drew again before the next read", async () => {
+    const { held, id } = await partly([5, 6], (row) => {
+      undraw(row, idOf(5));
+      undraw(row, idOf(6));
+    });
+    draw(id, idOf(5));
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(carried(held)).toEqual([[[idOf(5)], [idOf(6)]]]);
+    expect(targets(id)).toEqual([idOf(5)]);
+  });
+
+  it("removes one it drew and a person removed before the next read", async () => {
+    const { held, id } = await partly([], (row) => {
+      draw(row, idOf(5));
+      draw(row, idOf(6));
+    });
+    undraw(id, idOf(5));
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(carried(held)).toEqual([[[idOf(6)], [idOf(5)]]]);
+    expect(targets(id)).toEqual([idOf(6)]);
   });
 });
