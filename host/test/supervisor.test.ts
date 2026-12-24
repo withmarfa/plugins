@@ -1802,7 +1802,7 @@ describe("the connector host's supervisor", () => {
           tries += 1;
           return Promise.resolve({
             mode: "unknown",
-            reason: "ENOENT: realpath '/Users/Jane Doe/node'",
+            reason: "ENOENT: realpath '/srv/Jane Doe/node'",
             ...(reported !== undefined && { reported }),
           });
         },

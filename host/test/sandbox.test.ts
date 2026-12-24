@@ -106,7 +106,7 @@ describe("deciding how a connector starts", () => {
   });
 
   it("gives what may be told of a check that failed: never a path, nor what a program printed", async () => {
-    const path = "/Users/José Núñez García/node";
+    const path = "/srv/José Núñez García/node";
     const { sandbox } = probing(
       Object.assign(new Error(`ENOENT: no such file, realpath '${path}'`), {
         code: "ENOENT",
