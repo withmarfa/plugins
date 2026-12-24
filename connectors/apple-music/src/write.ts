@@ -474,7 +474,7 @@ async function playlistStep(
     ...(adds.length > 0 && { add: adds }),
     ...(reorder && { order }),
   };
-  if (removing) await holdRemovals(playlist, context, session);
+  if (removing) await holdRemovals(playlist, membership, context, session);
   return {
     playlist,
     membership,
@@ -650,24 +650,13 @@ type Reading = Pick<
   "env" | "inspect" | "linked" | "state"
 >;
 
-// The songs Music holds in the playlist and Marfa doesn't, though it has their
-// rows. `undefined` where the mapping keeps no songs in playlists.
+// The songs Music holds in the playlist that aren't among `members`, though
+// Marfa has their rows.
 async function removedFrom(
   playlist: Playlist,
-  context: Reading,
-): Promise<string[] | undefined> {
-  const connected = await context.linked(
-    songType.id,
-    inCollection,
-    { type: playlistType.id, id: playlist.id },
-    { rows: "all" },
-  );
-  if (connected === undefined) return undefined;
-  const members = new Set(
-    connected.rows
-      .map((row) => textOf(row, "song_id"))
-      .filter((one) => one !== undefined),
-  );
+  members: Pick<ReadonlySet<string>, "has">,
+  context: Pick<Reading, "inspect">,
+): Promise<string[]> {
   const missing = [...new Set(playlist.entries)].filter(
     (one) => !members.has(one),
   );
@@ -711,9 +700,20 @@ export async function endRemovals(
   for (const [id, kept] of Object.entries(removalsIn(state))) {
     if (kept.held === undefined) continue;
     const playlist = session.playlist(id);
-    const left =
-      playlist === undefined ? [] : await removedFrom(playlist, context);
-    if (left?.length !== 0) continue;
+    if (playlist !== undefined) {
+      const connected = await context.linked(
+        songType.id,
+        inCollection,
+        { type: playlistType.id, id },
+        { rows: "all" },
+      );
+      if (connected === undefined) continue;
+      const members = new Set(
+        connected.rows.map((row) => textOf(row, "song_id")),
+      );
+      const left = await removedFrom(playlist, members, context);
+      if (left.length > 0) continue;
+    }
     const ended = judgeBatch({
       over: false,
       count: 0,
@@ -729,14 +729,14 @@ export async function endRemovals(
 // songs and a quarter of it, or more than 100, until the owner confirms them.
 async function holdRemovals(
   playlist: Playlist,
+  { places }: Membership,
   context: WriteContext,
   session: Session,
 ): Promise<void> {
   const decided = session.removals.get(playlist.id);
   if (decided instanceof Unreachable) throw decided;
   if (decided !== undefined) return;
-  const removing = await removedFrom(playlist, context);
-  if (removing === undefined) throw unconnected(playlist);
+  const removing = await removedFrom(playlist, places, context);
   const size = new Set(playlist.entries).size;
   const over = overHold(removing.length, size);
   const { ask, kept, gone } = judgeBatch({

@@ -787,6 +787,21 @@ describe("removing many songs", () => {
     expect(list.inMusic()).toBe(38);
   });
 
+  it("doesn't count the songs a run puts in among those it takes out", async () => {
+    const all = songs(
+      ...Array.from({ length: 70 }, (_, at) => `Song ${String(at)}`),
+    );
+    const list = w.bridge.playlist("Mixed", all.slice(0, 30));
+    w.bridge.playlist("Other", all.slice(30));
+    await ok(w);
+    const row = playlistRow(w, list.id);
+    for (const one of all.slice(0, 1)) leave(one, row);
+    for (const [at, one] of all.slice(30).entries()) join(one, row, 31 + at);
+    await ok(w);
+    expect(asked()).toBeUndefined();
+    expect(w.bridge.playlists.get(list.id)?.entries).toHaveLength(69);
+  });
+
   // The same 25 of 30 songs taken out of two playlists.
   async function sharedBy() {
     const all = songs(
