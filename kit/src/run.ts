@@ -5002,6 +5002,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     outbound.set(id, record);
   };
+  // An earlier run sent each and got no answer, so it may have landed, whatever
+  // a later try is told.
+  const uncertain = new Set(
+    [...outbound.values()]
+      .filter((one) => !one.acknowledged && one.requestNotApplied !== true)
+      .map(({ token }) => token),
+  );
   const rememberVendorRetry = (error: Unreachable, itemId?: string): void => {
     if (error.retryAt === undefined) return;
     if (
@@ -5011,7 +5018,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       outboundRetryAt = error.retryAt;
     if (error.requestNotApplied === true && itemId !== undefined) {
       const held = outbound.get(itemId);
-      if (held !== undefined && !held.acknowledged)
+      if (
+        held !== undefined &&
+        !held.acknowledged &&
+        !uncertain.has(held.token)
+      )
         outbound.set(itemId, { ...held, requestNotApplied: true });
     }
   };

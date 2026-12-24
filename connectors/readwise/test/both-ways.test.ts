@@ -409,6 +409,46 @@ describe("a token Readwise refuses", () => {
     );
   });
 
+  it.each(["unauthorized", "forbidden"] as const)(
+    "may have made a highlight whose answer was lost before it was %s, so the bin takes that one too",
+    async (refused) => {
+      const run = await fixture();
+      await run.once();
+      const { id } = run.marfa.insert(
+        undefined,
+        { text: "a new one" },
+        "readwise.highlight",
+      );
+      const source = run.marfa.insert(
+        undefined,
+        { title: "Letters" },
+        "readwise.source",
+      );
+      run.marfa.drawEdge(id, source.id, "excerpt-of");
+      run.vendor.fail("lost", /^POST/);
+      await run.once();
+      const made = () =>
+        run.vendor.sources
+          .flatMap(({ highlights }) => highlights)
+          .filter(
+            ({ text, is_deleted }) =>
+              text === "a new one" && is_deleted !== true,
+          );
+      expect(made()).toHaveLength(1);
+      run.vendor.fail(refused, /^POST/);
+      await run.once();
+      run.marfa.trash(id);
+      await run.once();
+      await run.once();
+      expect(made()).toEqual([]);
+      expect(
+        run.marfa.rows.filter(
+          ({ properties }) => properties["text"] === "a new one",
+        ),
+      ).toHaveLength(1);
+    },
+  );
+
   it("stops the connector for the owner, and an edit goes once a token works, with no other edit", async () => {
     const run = await library({
       ...book,
@@ -418,7 +458,7 @@ describe("a token Readwise refuses", () => {
     run.marfa.edit(run.marfa.row("primary:highlight:21").id, { note: "Mine" });
     run.vendor.fail("unauthorized", /^PATCH/);
     await expect(run.once()).rejects.toThrow(
-      /^exit 4\n[^]*Readwise refused readwise_access_token \(HTTP 401\)/,
+      /^exit 4\n[^]*Readwise refused readwise_access_token\./,
     );
     await run.once();
     expect(run.vendor.sources[0]?.highlights[0]?.note).toBe("Mine");

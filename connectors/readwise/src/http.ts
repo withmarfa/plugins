@@ -41,13 +41,12 @@ export class ReadwiseAuthorizationError extends Error {
     readonly status: 401 | 403,
     readonly api: Api = "Readwise",
   ) {
-    const said =
-      status === 401
-        ? `${api} refused readwise_access_token (HTTP 401). Copy the token from Readwise again, and save it with \`marfa plugins secret readwise readwise_access_token\``
-        : `${api} does not let this access token read (HTTP 403)`;
     super(
-      said,
-      status === 401 ? { cause: new SettingsRefused(said) } : undefined,
+      status === 401
+        ? `${api} refused readwise_access_token. Copy the token from Readwise again, and save it with \`marfa plugins secret readwise readwise_access_token\``
+        : `${api} does not let this access token read (HTTP 403)`,
+      // The run's error says it after the message.
+      status === 401 ? { cause: new SettingsRefused("HTTP 401") } : undefined,
     );
   }
 }

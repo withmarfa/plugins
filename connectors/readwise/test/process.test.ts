@@ -416,8 +416,8 @@ describe("Readwise process on the kit", () => {
     status = 401;
     const refused = await once();
     expect(refused.code).toBe(4);
-    expect(refused.output).toContain(
-      "refused readwise_access_token (HTTP 401)",
+    expect(marfa.runs.at(-1)?.error).toBe(
+      "Readwise refused readwise_access_token. Copy the token from Readwise again, and save it with `marfa plugins secret readwise readwise_access_token` (HTTP 401)",
     );
     expect(refused.output).not.toContain("test-readwise-token");
     status = 403;

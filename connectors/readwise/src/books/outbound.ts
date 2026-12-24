@@ -50,7 +50,7 @@ async function alone<T>(work: () => Promise<T>): Promise<T> {
       (error instanceof Unreachable && error.retryAt !== undefined)
     )
       throw new Unreachable(
-        `Readwise Books did not answer, so this is tried again next run: ${error.message}`,
+        `Readwise Books could not take this, so it is tried again next run: ${error.message}`,
         {
           scope,
           ...(error instanceof Unreachable &&
