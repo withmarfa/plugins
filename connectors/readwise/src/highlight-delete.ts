@@ -30,13 +30,14 @@ function doomed(change: Change, context: OutboundContext): Identities {
     : { reader: undefined, highlights: step.id };
 }
 
+const none: Identities = { reader: undefined, highlights: undefined };
+
 // Only the first try can have made anything, since the API refused any before it.
 async function unanswered(
   { tries: [sent], since }: Create,
   context: OutboundContext,
   { highlights, reader }: Vendor,
 ): Promise<Identities> {
-  const none = { reader: undefined, highlights: undefined };
   if (sent === undefined) return none;
   const start = Date.parse(since);
   const passage = passageOf(sent);
@@ -84,12 +85,14 @@ export async function deleteHighlight(
   vendor: Vendor,
 ): Promise<void> {
   const step = pendingStep(change, context);
-  const { reader, highlights } =
-    step?.op === "create"
-      ? await unanswered(step, context, vendor)
-      : doomed(change, context);
-  const id = doomedId({ reader, highlights });
   const pending = context.outbound.get(change.item.id);
+  const { reader, highlights } =
+    step?.op !== "create"
+      ? doomed(change, context)
+      : pending?.requestNotApplied === true
+        ? none
+        : await unanswered(step, context, vendor);
+  const id = doomedId({ reader, highlights });
   if (id !== undefined && !remembered("deleted", context).includes(id)) {
     // A highlight whose remake is unfinished holds less than its earlier trash kept.
     if (change.kind === "trashed" && step === undefined)

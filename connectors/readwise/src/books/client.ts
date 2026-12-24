@@ -2,6 +2,7 @@ import { Refused } from "@withmarfa/connector";
 import { ReadwiseHttp, reachOf } from "../http.js";
 import { pacerFor, type Budget } from "../pacing.js";
 import {
+  journaled,
   sendWrite,
   unreadable,
   WriteRefused,
@@ -422,11 +423,9 @@ export class BooksClient {
 
   /** The book Readwise made, or the one it already had for this identity. */
   async create(product: Identity): Promise<number> {
-    const { book_id: id } = await this.sendOne(
-      "books-create",
-      "POST",
-      "books",
-      { items: [{ product }] },
+    const { book_id: id } = await journaled(
+      "Readwise Books",
+      this.sendOne("books-create", "POST", "books", { items: [{ product }] }),
     );
     if (!Number.isSafeInteger(id)) throw unreadable(this.vendor.name);
     return id as number;
@@ -450,7 +449,10 @@ export class BooksClient {
   }
 
   createList(fields: { name: string; description: string }): Promise<List> {
-    return this.sendList("list-create", "POST", "lists", fields);
+    return journaled(
+      "Readwise Books",
+      this.sendList("list-create", "POST", "lists", fields),
+    );
   }
 
   updateList(

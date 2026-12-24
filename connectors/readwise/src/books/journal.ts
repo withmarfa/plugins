@@ -79,7 +79,10 @@ export function unclaimed(intents: readonly OutboundIntent[]): {
   books(found: readonly Book[], rows: ReadonlyMap<number, Item>): Book[];
   lists(found: readonly List[]): List[];
 } {
-  const waiting = intents.filter(({ acknowledged }) => !acknowledged);
+  const waiting = intents.filter(
+    ({ acknowledged, requestNotApplied }) =>
+      !acknowledged && requestNotApplied !== true,
+  );
   const pending = waiting.map(({ request }) => makingOf(request));
   const making = new Set(waiting.map(({ change }) => change.item.id));
   return {

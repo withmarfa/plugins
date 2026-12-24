@@ -380,6 +380,51 @@ it("makes a source and a highlight whose rows name no account its own, and says 
   expect(problems(run)).toEqual([]);
 });
 
+describe("a token Readwise refuses", () => {
+  it("made no document, so one the person saves at the same address since is theirs, whatever becomes of the row", async () => {
+    const run = await fixture(readerOn);
+    await run.once();
+    const url = "https://example.com/story";
+    const { id } = run.marfa.insert(
+      undefined,
+      { title: "Story", url, reader_create: true, account: "primary" },
+      "readwise.source",
+    );
+    run.vendor.fail("unauthorized", /^POST .*save/);
+    await run.once();
+    run.vendor.documents.set("theirs", {
+      id: "theirs",
+      category: "article",
+      title: "Story",
+      source_url: url,
+      html_content: "<p>Story</p>",
+    });
+    run.marfa.trash(id);
+    await run.once();
+    run.marfa.purgeById(id);
+    await run.once();
+    expect(run.vendor.documents.has("theirs")).toBe(true);
+    expect(run.marfa.row("primary:reader-document:theirs").state).toBe(
+      "active",
+    );
+  });
+
+  it("stops the connector for the owner, and an edit goes once a token works, with no other edit", async () => {
+    const run = await library({
+      ...book,
+      highlights: [{ id: 21, text: "Kindle passage", note: "Theirs" }],
+    });
+    await run.once();
+    run.marfa.edit(run.marfa.row("primary:highlight:21").id, { note: "Mine" });
+    run.vendor.fail("unauthorized", /^PATCH/);
+    await expect(run.once()).rejects.toThrow(
+      /^exit 4\n[^]*Readwise refused readwise_access_token \(HTTP 401\)/,
+    );
+    await run.once();
+    expect(run.vendor.sources[0]?.highlights[0]?.note).toBe("Mine");
+  });
+});
+
 describe("a highlight another Marfa made", () => {
   const own = {
     ...book,

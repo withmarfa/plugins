@@ -1,6 +1,7 @@
 import { ReaderClient, endpoint } from "../readwise.js";
 import type { Budget } from "../pacing.js";
 import {
+  journaled,
   sendWrite,
   unreadable,
   type Method,
@@ -19,7 +20,10 @@ export class ReaderWriteClient extends ReaderClient {
   }
   /** `made` is false where Reader already held what the save names. */
   async save(body: ReaderBody): Promise<{ id: string; made: boolean }> {
-    const written = await this.write("save", "POST", "save/", body);
+    const written = await journaled(
+      "Reader",
+      this.write("save", "POST", "save/", body),
+    );
     return { id: identityOf(written), made: written.status === 201 };
   }
   async update(id: string, body: ReaderBody): Promise<void> {

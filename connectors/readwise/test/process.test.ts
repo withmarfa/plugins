@@ -98,11 +98,12 @@ beforeEach(async () => {
   vendor = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://example.com");
     asked.push(url);
-    if (
-      request.method !== "GET" ||
-      request.headers.authorization !== "Token test-readwise-token"
-    ) {
+    if (request.headers.authorization !== "Token test-readwise-token") {
       response.writeHead(401).end();
+      return;
+    }
+    if (request.method !== "GET") {
+      response.writeHead(403).end();
       return;
     }
     if (status !== 200) {
@@ -363,7 +364,7 @@ describe("Readwise process on the kit", () => {
     expect((await once()).code).toBe(0);
     expect(marfa.row("primary:highlight:1").state).toBe("active");
   });
-  it("respects user archive, trash and purge without sending anything upstream", async () => {
+  it("respects user archive, trash and purge where the token may only read", async () => {
     expect((await once()).code).toBe(0);
     const first = marfa.row("primary:highlight:1");
     marfa.transition(first.id, "archived");
@@ -413,7 +414,14 @@ describe("Readwise process on the kit", () => {
   });
   it("reports wrong credentials as failure and a valid empty account as completed", async () => {
     status = 401;
-    expect((await once()).code).not.toBe(0);
+    const refused = await once();
+    expect(refused.code).toBe(4);
+    expect(refused.output).toContain(
+      "refused readwise_access_token (HTTP 401)",
+    );
+    expect(refused.output).not.toContain("test-readwise-token");
+    status = 403;
+    expect((await once()).code).toBe(1);
     expect(progress().completed).toBeUndefined();
     status = 200;
     pages = [{ count: 0, results: [], nextPageCursor: null }];
