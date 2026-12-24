@@ -11,6 +11,7 @@ import {
   readerFileType,
   readerFileFields,
   readerFilePolicy,
+  readerFileReadsBack,
   readerPictureType,
   readerPictureFields,
 } from "./readwise.js";
@@ -145,6 +146,7 @@ export function connector() {
         direction: "in",
         type: readerFileType,
         fields: readerFileFields,
+        readsBack: readerFileReadsBack,
         policy: (item, entry) => readerFilePolicy(config?.account, item, entry),
       },
       {
@@ -153,6 +155,7 @@ export function connector() {
         enabled: false,
         type: readerPictureType,
         fields: readerPictureFields,
+        readsBack: readerFileReadsBack,
         policy: (item, entry) => readerFilePolicy(config?.account, item, entry),
       },
     ],

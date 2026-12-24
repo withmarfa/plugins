@@ -256,6 +256,55 @@ describe("with Reader on and sources on another type", () => {
   );
 });
 
+it("saves each document's files once with files on Marfa's own file type, and again once the document changes", async () => {
+  const made = await fixture(readerOn);
+  const { marfa, vendor } = made;
+  marfa.types.set("core.file", {
+    id: "core.file",
+    fields: {
+      title: { type: "string" },
+      blob_ref: { type: "string" },
+      mime_type: { type: "string" },
+    },
+  });
+  marfa.mapping.version += 1;
+  marfa.mapping.kinds["file"] = {
+    enabled: true,
+    target_type: "core.file",
+    tier: "feed",
+  };
+  marfa.saveMapping();
+  const files = () =>
+    made
+      .rows("core.file")
+      .map(({ properties, version }) => [
+        properties["canonical_key"],
+        properties["blob_ref"],
+        version,
+      ]);
+  await made.once();
+  await made.once();
+  const [html, manifest, ...more] = files().sort();
+  expect(html?.[0]).toBe(`${document}:content:html`);
+  expect(manifest?.[0]).toBe(`${document}:content:manifest`);
+  expect(more).toEqual([]);
+  await made.once();
+  expect(files().sort()).toEqual([html, manifest]);
+  expect(problems(made)).toEqual([]);
+
+  const read = vendor.documents.get("doc-1");
+  if (read === undefined) throw new Error("no document");
+  read.html_content = "<p>Rewritten</p>";
+  read.updated_at = new Date().toISOString();
+  await made.once();
+  await made.once();
+  const after = files().sort();
+  expect(after.map(([key]) => key)).toEqual([html?.[0], manifest?.[0]]);
+  expect(after[0]?.[1]).not.toBe(html?.[1]);
+  await made.once({ readwise_account: "other" }).catch(() => undefined);
+  expect(files().sort()).toEqual(after);
+});
+
 const progressWords = [
   { value: "planned", group: "not_started" },
   { value: "started", group: "in_progress" },

@@ -7,18 +7,5 @@ export interface KnownFailure {
   readonly seen: readonly string[];
 }
 
-const keepsNoContent = [
-  "Reader preservation is incomplete",
-  "documents still have pending content work",
-];
-
 // A fix takes the failures it ends out of this list, which the tests insist on.
-export const knownFailures: readonly KnownFailure[] = [
-  {
-    connector: "readwise",
-    setup: "Reader on",
-    kind: "file",
-    target: "parent",
-    seen: [...keepsNoContent, "0 of 2 rows arrived"],
-  },
-];
+export const knownFailures: readonly KnownFailure[] = [];
