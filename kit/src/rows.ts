@@ -3236,11 +3236,14 @@ export class Rows {
       const id = this.byLink.get(link);
       return id !== undefined && !this.ownersHold(id) && this.goesBy(id, link);
     };
-    const learn = (
+    const learn = async (
       prefix: string,
       values: readonly string[],
       found: { data: Item[]; tombstones: Tombstone[] },
-    ): void => {
+    ): Promise<void> => {
+      // Before the rows are indexed, since the row agreed under a link takes it.
+      if (this.kind.ownerItems !== undefined)
+        await this.store.fetch(found.data.map(({ id }) => id));
       // The target alone says nothing of the kind's own type.
       if (named.fresh !== "target")
         for (const value of values) this.asked.add(`${prefix}${value}`);
@@ -3252,7 +3255,7 @@ export class Rows {
     const links =
       this.kind.link === undefined ? [] : fresh("link:", named.links, settled);
     if (links.length > 0) {
-      learn(
+      await learn(
         "link:",
         links,
         await this.marfa.lookup(this.kind.type, {
@@ -3263,7 +3266,7 @@ export class Rows {
     }
     const keys = fresh("key:", named.keys, (key) => this.byKey.has(key));
     if (keys.length > 0) {
-      learn(
+      await learn(
         "key:",
         keys,
         await this.marfa.lookup(this.kind.type, {

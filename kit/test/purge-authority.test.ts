@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Entry } from "../src/define.js";
 import { keyHash, packed } from "../src/holds.js";
+import { outboundToken, type OutboundRecord } from "../src/outbound.js";
 import { PurgeProof } from "../src/purge-proof.js";
 import {
   Harness,
@@ -380,6 +381,50 @@ describe("a purge of an item the connector never agreed", () => {
     expect(await run(held)).toEqual(["purged v-e1"]);
   });
 
+  it.each(["before", "after"])(
+    "isn't sent, nor is a journaled edit, where what the journal agreed holds nothing of the vendor's, purged %s the next run",
+    async (when) => {
+      const held = holding("e1");
+      const id = put("e0");
+      await run(held);
+      harness.server.edit(idOf("e1"), { title: "Edited" });
+      held.unreachable = new Set([idOf("e1")]);
+      await run(held);
+      held.unreachable = undefined;
+      held.entries = [];
+      const state = harness.server.connectorState ?? {};
+      const [witness] = state["outbound"] as OutboundRecord[];
+      if (witness === undefined) throw new Error("no write is journaled");
+      const { token: _, acknowledged, change, ...rest } = witness;
+      const { properties } = harness.server.byId(id);
+      const typed = {
+        ...rest,
+        change: { ...change, item: { ...change.item, id, properties } },
+        agreement: {
+          vendor: {},
+          marfa: {},
+          state: "active" as const,
+          link: "v-e0",
+        },
+      };
+      state["outbound"] = [
+        { ...typed, token: outboundToken(typed), acknowledged },
+        witness,
+      ];
+      if (when === "before") binAndPurge(id);
+      expect(await run(held)).toEqual(["updated v-e1"]);
+      if (when === "after") {
+        expect(harness.problems()[`unreachable:${id}`]).toContain(
+          "the vendor didn't agree",
+        );
+        binAndPurge(id);
+        expect(await run(held)).toEqual([]);
+      }
+      expect(unvouched(id)).toContain("is not carried");
+      expect(harness.kept()["outbound"]).toBeUndefined();
+    },
+  );
+
   it("isn't sent for a conflicted copy given a link, nor is an edit or a trash of it", async () => {
     const held = holding("e0");
     held.conflictedCopy = { create: false };
@@ -507,6 +552,30 @@ describe("a purge of an item the connector never agreed", () => {
     harness.server.trash(id);
     expect(await run(held)).toEqual([]);
     harness.server.purgeById(id);
+    expect(await run(held)).toEqual([]);
+  });
+
+  it("isn't sent for one of the kind's own type that holds the link of a mapped item", async () => {
+    const held = holding("e1");
+    map();
+    await run(held);
+    const { id } = harness.server.insert(
+      undefined,
+      { title: "Typed", vendor_id: "v-e1" },
+      linkedType.id,
+      "test",
+    );
+    held.entries = [];
+    await run(held);
+    held.entries = [
+      { ...entry("e1"), properties: { title: "New", vendor_id: "v-e1" } },
+    ];
+    await run(held);
+    expect(harness.server.row("e1").properties["title"]).toBe("New");
+    expect(harness.server.byId(id).properties["title"]).toBe("Typed");
+    held.entries = [];
+    expect(await run(held)).toEqual([]);
+    binAndPurge(id);
     expect(await run(held)).toEqual([]);
   });
 

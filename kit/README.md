@@ -430,7 +430,7 @@ A person or an app can move the agreed link of a row onto another item of the sa
 - **The condition.** Each run raises `link-taken:<id>` for the row that lost the link. It names both items and what to do.
 - **How it ends.** Once the link is cleared from the other item, or that item is purged, the kit puts the link back on the row and sends what waited. One link put back can free another, so the kit goes on until none does. The item that gave the link up is then new to the vendor, also where it had another link before, so the vendor can end up with a second copy of it. If the row that lost the link is purged instead, the other item syncs with the vendor's item.
 - **Purges.** The purge of either item isn't sent while the other goes by the link, because it would delete the other's item at the vendor. The condition `purges-let-go:returned` names the item that is kept.
-- **A mapped kind.** On a type that holds the link as a plain property, Marfa lets two items hold it. A row there gets its link back even where one of the owner's items also names it, as [the owner's items](#mapping) describes.
+- **A mapped kind.** On a type that holds the link as a plain property, Marfa lets two items hold it. The vendor's entry under the link goes to the item agreed under it. A row there gets its link back even where one of the owner's items also names it, as [the owner's items](#mapping) describes.
 
 ### `onChange`
 
