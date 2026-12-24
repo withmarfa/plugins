@@ -307,7 +307,7 @@ export async function proveHolds(
     );
 
     await check(
-      "kit purge: a purge is sent only for an item the connector agreed, not for one that an archive brought back without its agreement, and a condition names that one",
+      "kit purge: after a backup is restored without its agreements, a purge is sent only for an item the connector agreed, and a condition names the other",
       async () => {
         const library = { held: ["e530", "e531"], gone: [], size: 100 };
         const seeded = await run(library);
@@ -319,7 +319,7 @@ export async function proveHolds(
           await trash(marfa, id);
           await purge(marfa, id);
         };
-        // Without a permission over connectors, its export carries no agreement.
+        // Its export leaves agreements out, which take `connectors.manage`.
         const reader = await mintKey({
           label: "proof-holds-reader",
           source: "proof-holds-reader",
@@ -356,7 +356,7 @@ export async function proveHolds(
         assert.deepEqual(sent.noted, ["read", "delete e531"]);
         const said = (await problems())[`purge-unvouched:${returned.id}`];
         assert.ok(said?.includes("is not carried"), said);
-        return "e530, back from an archive that carried no agreement, kept its entry; e531 was deleted";
+        return "e530, which nothing was agreed for, kept its entry; e531 was deleted";
       },
     );
 
