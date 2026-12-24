@@ -1832,6 +1832,7 @@ export class ScriptedServer {
     return row;
   }
 
+  instanceId = "scripted-instance";
   tagWrites = 0;
   /** Runs once, as the next tag write arrives: another writer's change. */
   beforeTagWrite: ((id: string) => void) | undefined;
@@ -2008,6 +2009,10 @@ export class ScriptedServer {
     const parts = url.pathname.split("/").filter((part) => part !== "");
     const input = (body ?? {}) as Record<string, unknown>;
 
+    if (method === "GET" && url.pathname === "/") {
+      send(200, { name: "scripted", instance_id: this.instanceId });
+      return;
+    }
     if (method === "GET" && url.pathname === "/keys/current") {
       send(200, {
         id: "key-1",

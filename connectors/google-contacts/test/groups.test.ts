@@ -60,6 +60,24 @@ test("a label takes the name of one trashed just before, which a contact just le
   expect(w.problems).toBe("{}");
 });
 
+test.each(["before", "after"])(
+  "a label takes the name of one that is purged %s it, in the same run",
+  async (when) => {
+    const { club, listed } = await clubbed();
+    const other = w.group("Other");
+    const { id } = w.row(club);
+    w.apart(w.row(listed), w.row(club));
+    w.marfa.trash(id);
+    if (when === "before") w.marfa.purgeById(id);
+    w.marfa.edit(w.row(other).id, { title: "Club" });
+    if (when === "after") w.marfa.purgeById(id);
+    await w.once();
+    expect(w.people.groups.has(club.id)).toBe(false);
+    expect(w.group("Club").id).toBe(other.id);
+    expect(Object.keys(w.harness.problems())).toEqual(["remembered"]);
+  },
+);
+
 test("a label is joined, left and renamed both ways", async () => {
   const { club, listed } = await clubbed();
   const other = w.group("Other");

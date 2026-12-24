@@ -799,7 +799,7 @@ it.each([
   },
 );
 
-it("names the purge of a copy created as its own item where the log is read again", async () => {
+it("sends the purge of a copy created as its own item by its own link where the log is read again", async () => {
   const held = service();
   held.conflictedCopy = undefined;
   await run(held);
@@ -807,12 +807,18 @@ it("names the purge of a copy created as its own item where the log is read agai
   harness.server.setTags(copy.id, []);
   const cursor = harness.kept()["cursor"];
   expect((await run(held)).map(({ kind }) => kind)).toEqual(["created"]);
+  const link = harness.server.byId(copy.id).properties["vendor_id"];
+  expect(link).not.toBe("v1");
   // As a run that ended before it saved the cursor leaves it.
   harness.kept()["cursor"] = cursor;
   harness.server.trash(copy.id);
   harness.server.purgeById(copy.id);
-  expect(await run(held)).toEqual([]);
-  expect(harness.problems()).toHaveProperty(`purge-unvouched:${copy.id}`);
+  expect(
+    (await run(held)).map(({ kind, item }) => [
+      kind,
+      item.properties["vendor_id"],
+    ]),
+  ).toEqual([["purged", link]]);
 });
 
 it("lists as many rows as it is bound to, and counts no copy among them", async () => {

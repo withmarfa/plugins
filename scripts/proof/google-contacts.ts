@@ -11,6 +11,7 @@ import {
   edit,
   hostMintedKey,
   item,
+  purge,
   registration,
   restore,
   setTags,
@@ -601,6 +602,26 @@ export async function proveGoogleContacts(
         await move("active");
         assert.equal(await problems(), "");
         return "the contact in no other label stayed, and the label came back with it and the archived one beside it";
+      },
+    );
+
+    await check(
+      "google-contacts: a label takes the name of one binned before it and purged after it, in one run",
+      async () => {
+        const old = google.addGroup("Allotment");
+        const plot = google.addGroup("Plot");
+        await settled();
+        const binned = await rowOf(old);
+        await trash(marfa, binned.id);
+        await edit(marfa, await rowOf(plot), { title: "Allotment" });
+        await purge(marfa, binned.id);
+        await run();
+        assert.equal(google.groups.has(old.id), false);
+        assert.equal(google.group(plot.id).name, "Allotment");
+        assert.doesNotMatch(await problems(), /change-refused/);
+        await settled();
+        assert.equal(await problems(), "");
+        return "Google deleted the one before it renamed the other";
       },
     );
 

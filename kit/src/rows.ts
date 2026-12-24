@@ -1,4 +1,5 @@
 import {
+  agreedLink,
   agreedState,
   at,
   besideKey,
@@ -396,6 +397,32 @@ export function linkOf(
   if (link === undefined) return undefined;
   const value = held(properties, link);
   return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+type Held = Pick<Item, "properties">;
+
+// Whether the two sides agreed on the row under the link it holds.
+export function isTold(
+  kind: Pick<Spec, "link">,
+  { properties }: Held,
+  agreement: Agreement | undefined,
+): boolean {
+  if (agreement === undefined) return false;
+  if (kind.link === undefined) return true;
+  const link = linkOf(kind, properties);
+  return link !== undefined && link === agreement.link;
+}
+
+// Whether the row holds a link and nothing was agreed under any. Nothing of
+// such a row goes to the vendor.
+export function unpaired(
+  kind: Pick<Spec, "link">,
+  { properties }: Held,
+  agreement: Agreement | undefined,
+): boolean {
+  return (
+    linkOf(kind, properties) !== undefined && agreement?.link === undefined
+  );
 }
 
 /** Whether Marfa's own clean-up put the item in the bin, as at the end of a feed window. */
@@ -1677,7 +1704,7 @@ export class Rows {
       ...agreement,
       ...(theirs !== undefined && { theirs }),
       ...(tags !== undefined && { tags }),
-      ...(value !== undefined && { link: value }),
+      ...(value !== undefined && { link: agreedLink(value) }),
       ...(was?.connections !== undefined && { connections: was.connections }),
       ...(was?.apart !== undefined && { apart: was.apart }),
       ...(was?.pending !== undefined && { pending: was.pending }),
@@ -1709,6 +1736,7 @@ export class Rows {
         },
       }),
     });
+    if (value !== undefined) this.byLink.set(value, id);
     if (carriable(agreement.waiting)) this.marked.add(id);
     if (entry.connections !== undefined) {
       const { file, ...content } = entry;
@@ -2808,15 +2836,7 @@ export class Rows {
     await this.store.fetch(own.map((item) => item.id));
     return new Set(
       own
-        .filter((item) => {
-          const agreement = this.store.get(item.id);
-          return (
-            agreement !== undefined &&
-            (this.kind.link === undefined ||
-              (agreement.link !== undefined &&
-                agreement.link === this.linkOf(item.properties)))
-          );
-        })
+        .filter((item) => isTold(this.kind, item, this.store.get(item.id)))
         .map((item) => item.id),
     );
   }
@@ -3111,7 +3131,6 @@ export class Rows {
         throw taken(again);
       }
     }
-    this.index(written);
     // Only the value sent: what the server merged in beside it is a
     // person's change, still to carry.
     const agreement = this.store.get(item.id);
@@ -3121,7 +3140,7 @@ export class Rows {
       vendor: { ...agreement?.vendor, [link]: marked },
       marfa: { ...agreement?.marfa, [link]: marked },
       state: agreement?.state ?? "active",
-      link: value,
+      link: agreedLink(value),
     };
     // The agreed link put back answers no write that still waits for its own.
     if (before?.link !== value) {
@@ -3135,6 +3154,7 @@ export class Rows {
       next.made = agreement.attempted;
     }
     this.store.set(item.id, next);
+    this.index(written);
   }
 
   private knowOf(entries: readonly Entry[]): Promise<void> {
@@ -3200,23 +3220,30 @@ export class Rows {
     // Asks though this run has asked before or a row already holds the link.
     fresh?: Fresh;
   }): Promise<void> {
-    // An owner's item may hold a link a row of the connector also holds.
     const fresh = (
       prefix: string,
       values: readonly string[] = [],
-      held: ReadonlyMap<string, string>,
+      holds: (value: string) => boolean,
     ) =>
       [...new Set(values)].filter(
         (value) =>
           named.fresh !== undefined ||
-          (!this.asked.has(`${prefix}${value}`) &&
-            (!held.has(value) || this.ownersHold(held.get(value)))),
+          (!this.asked.has(`${prefix}${value}`) && !holds(value)),
       );
-    const learn = (
+    // An owner's item may hold a link a row of the connector also holds, and so
+    // may a row that was not agreed under it.
+    const settled = (link: string): boolean => {
+      const id = this.byLink.get(link);
+      return id !== undefined && !this.ownersHold(id) && this.goesBy(id, link);
+    };
+    const learn = async (
       prefix: string,
       values: readonly string[],
       found: { data: Item[]; tombstones: Tombstone[] },
-    ): void => {
+    ): Promise<void> => {
+      // Before the rows are indexed, since the row agreed under a link takes it.
+      if (this.kind.ownerItems !== undefined)
+        await this.store.fetch(found.data.map(({ id }) => id));
       // The target alone says nothing of the kind's own type.
       if (named.fresh !== "target")
         for (const value of values) this.asked.add(`${prefix}${value}`);
@@ -3226,11 +3253,9 @@ export class Rows {
       }
     };
     const links =
-      this.kind.link === undefined
-        ? []
-        : fresh("link:", named.links, this.byLink);
+      this.kind.link === undefined ? [] : fresh("link:", named.links, settled);
     if (links.length > 0) {
-      learn(
+      await learn(
         "link:",
         links,
         await this.marfa.lookup(this.kind.type, {
@@ -3239,9 +3264,9 @@ export class Rows {
         }),
       );
     }
-    const keys = fresh("key:", named.keys, this.byKey);
+    const keys = fresh("key:", named.keys, (key) => this.byKey.has(key));
     if (keys.length > 0) {
-      learn(
+      await learn(
         "key:",
         keys,
         await this.marfa.lookup(this.kind.type, {
@@ -3295,7 +3320,21 @@ export class Rows {
       this.heldBoth(other, value, item.id);
       this.ownerLinks?.delete(this.kind.type, value);
     }
+    if (
+      !this.goesBy(item.id, value) &&
+      (this.store.get(item.id)?.link !== undefined ||
+        (other !== undefined && this.goesBy(other, value)))
+    )
+      return;
     this.byLink.set(value, item.id);
+  }
+
+  // Whether the vendor's entry under the link is the row's. A plain property
+  // lets two rows hold one link, and the entry is of the row agreed under it.
+  private goesBy(id: string, link: string): boolean {
+    return (
+      this.kind.ownerItems === undefined || this.store.get(id)?.link === link
+    );
   }
 
   private ownersHold(id: string | undefined): boolean {
