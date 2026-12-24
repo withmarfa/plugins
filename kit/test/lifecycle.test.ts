@@ -756,14 +756,6 @@ describe("an archive and the sign-in that made it", () => {
     expect(harness.server.row("a:1").id).toBe(id);
     expect(harness.server.row("a:1").state).toBe("archived");
   });
-
-  it("comes back from the agreement when the server does not say who archived it", async () => {
-    const id = await archivedByConnector();
-    harness.server.stateWriterField = false;
-    await sentAgain();
-    expect(harness.server.row("a:1").id).toBe(id);
-    expect(harness.server.row("a:1").state).toBe("active");
-  });
 });
 
 describe("the kit's own move of a row, its agreement never saved", () => {

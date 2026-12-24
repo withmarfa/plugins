@@ -620,8 +620,6 @@ export class ScriptedServer {
   readonly withheldReach = new Set<string>();
   // The key is refused as a revoked one is: 401 at every door.
   revoked = false;
-  // An old server answers `include=writer` without `state_writer`.
-  stateWriterField = true;
   // A server before 0.0.145 answers an item without `read_only_reason`.
   readOnlyReasonField = true;
   // A server before 0.0.166 names no `trashed_by_server` on an item in the
@@ -1807,9 +1805,7 @@ export class ScriptedServer {
   private writersOf(row: Row): Record<string, unknown> {
     return {
       writer: this.writers.get(row.id) ?? null,
-      ...(this.stateWriterField && {
-        state_writer: this.stateWriters.get(row.id) ?? null,
-      }),
+      state_writer: this.stateWriters.get(row.id) ?? null,
     };
   }
 

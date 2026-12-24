@@ -389,6 +389,15 @@ export function watchedFields(kind: Spec): string[] {
   return kind.fields.filter((field) => !kind.observed?.has(field));
 }
 
+export function linkOf(
+  { link }: Pick<Spec, "link">,
+  properties: Readonly<Record<string, unknown>>,
+): string | undefined {
+  if (link === undefined) return undefined;
+  const value = held(properties, link);
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
 /** Whether Marfa's own clean-up put the item in the bin, as at the end of a feed window. */
 export function trashedByMarfa(item: Item): boolean {
   return item.trashed_by_server === true;
@@ -1195,7 +1204,7 @@ export class Rows {
     let reopen = false;
     if (found.state === "archived") {
       try {
-        reopen = await this.reopens(entry, found, agreement);
+        reopen = await this.reopens(entry, found);
       } catch (error) {
         await this.absorb(error, entry.source_id, false, entry);
         return;
@@ -1416,22 +1425,13 @@ export class Rows {
   // An archived row comes back when the vendor moves it out of its archive, or
   // sends it again after this connector archived it. The agreement is saved
   // after the archive, so a host replacing the key between the two writes
-  // leaves it saying active: the sign-in that archived the row decides, and a
-  // server that does not say who still follows the agreement.
-  private async reopens(
-    entry: Entry,
-    found: Item,
-    agreement: Agreement | undefined,
-  ): Promise<boolean> {
+  // leaves it saying active: the sign-in that archived the row decides.
+  private async reopens(entry: Entry, found: Item): Promise<boolean> {
     const archived = this.kind.archived;
     if (archived?.(entry.properties) === true) return false;
     if (archived?.(found.properties) === true) return true;
     const item = await this.marfa.item(found.id, true);
-    if (item === undefined) return false;
-    if (!Object.hasOwn(item, "state_writer")) {
-      return agreement?.stateBy === "vendor";
-    }
-    return this.isOwn(item.state_writer);
+    return item !== undefined && this.isOwn(item.state_writer);
   }
 
   private revives(
@@ -1808,10 +1808,7 @@ export class Rows {
   }
 
   linkOf(properties: Readonly<Record<string, unknown>>): string | undefined {
-    const link = this.kind.link;
-    if (link === undefined) return undefined;
-    const value = held(properties, link);
-    return typeof value === "string" && value !== "" ? value : undefined;
+    return linkOf(this.kind, properties);
   }
 
   private asMade(id: string, row: NewRow): Item {
@@ -2269,7 +2266,6 @@ export class Rows {
     )
       return item;
     if (kept === undefined) return item;
-    if (!Object.hasOwn(item, "state_writer")) return undefined;
     const writer = item.state_writer;
     return writer === null || this.isOwn(writer) ? item : undefined;
   }

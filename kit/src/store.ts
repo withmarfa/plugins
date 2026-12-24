@@ -469,11 +469,9 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...readHolds(kept),
     state,
     conditions,
-    ...(Array.isArray(kept["statusReturns"])
-      ? { statusReturns: kept["statusReturns"].map(readStatusReturn) }
-      : kept["statusReturn"] !== undefined && {
-          statusReturns: [readStatusReturn(kept["statusReturn"])],
-        }),
+    ...(Array.isArray(kept["statusReturns"]) && {
+      statusReturns: kept["statusReturns"].map(readStatusReturn),
+    }),
     ...(Array.isArray(kept["statusWriters"]) &&
       kept["statusWriters"].every((id) => typeof id === "string") && {
         statusWriters: kept["statusWriters"],
