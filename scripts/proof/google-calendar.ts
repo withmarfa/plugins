@@ -215,7 +215,7 @@ export async function proveGoogleCalendar(
     );
 
     await check(
-      "google-calendar: edits to a single, an all-day and a recurring event, and an event made in Marfa, each reach Google once",
+      "google-calendar: edits to a single, an all-day and a recurring event, and an event made in Marfa, each reach Google once, and a date cancelled in Google just before its series was edited stays cancelled",
       async () => {
         await edit(marfa, await rowOf("lunch"), {
           title: "Long lunch",
@@ -223,6 +223,13 @@ export async function proveGoogleCalendar(
           ends_at: "2031-03-14T14:30:00Z",
         });
         await edit(marfa, await rowOf("away"), { place: "Lisbon" });
+        google.cancel(me, "weekly_20310324T090000Z", {
+          recurringEventId: "weekly",
+          originalStartTime: {
+            dateTime: "2031-03-24T09:00:00Z",
+            timeZone: london,
+          },
+        });
         await edit(marfa, await rowOf("weekly"), {
           recurrence: ["RRULE:FREQ=WEEKLY;COUNT=8", "EXDATE:20310317T090000Z"],
         });
@@ -259,6 +266,13 @@ export async function proveGoogleCalendar(
         assert.deepEqual(held("weekly")["recurrence"], [
           "RRULE:FREQ=WEEKLY;COUNT=8",
         ]);
+        assert.equal(held("weekly_20310324T090000Z")["status"], "cancelled");
+        assert.deepEqual(await properties("weekly", "recurrence"), [
+          [
+            "RRULE:FREQ=WEEKLY;COUNT=8",
+            "EXDATE:20310317T090000Z,20310324T090000Z",
+          ],
+        ]);
         assert.equal(held(later)["summary"], "Planning, much later");
         const created = [...google.store(me).values()].filter(
           ({ event }) => event["summary"] === "Dentist",
@@ -269,12 +283,12 @@ export async function proveGoogleCalendar(
           made.id,
         );
         assert.equal(google.writes().length, 5);
-        return "4 edits and 1 create, in 5 writes";
+        return "4 edits and 1 create, in 5 writes, and both cancelled dates are in the row";
       },
     );
 
     await check(
-      "google-calendar: events put in Marfa's bin are deleted in Google, and a restore brings back the same ones",
+      "google-calendar: events put in Marfa's bin are deleted in Google, one edited just before too, and a restore brings back the same ones, with the edit",
       async () => {
         const ids = ["lunch", "away", "weekly"];
         for (const id of ids) await trash(marfa, (await rowOf(id)).id);
@@ -293,8 +307,23 @@ export async function proveGoogleCalendar(
           [held("lunch")["summary"], held("away")["start"]],
           ["Long lunch", { date: "2031-03-29", timeZone: london }],
         );
+        const recurrence = [
+          "RRULE:FREQ=WEEKLY;COUNT=8",
+          "EXDATE:20310317T090000Z,20310324T090000Z,20310331T080000Z",
+        ];
+        const { id } = await edit(marfa, await rowOf("weekly"), { recurrence });
+        await trash(marfa, id);
+        await run();
+        assert.equal(held("weekly")["status"], "cancelled");
+        await restore(marfa, id);
+        await settled();
+        assert.equal(held("weekly")["status"], "confirmed");
+        assert.equal(held("weekly_20310331T080000Z")["status"], "cancelled");
+        assert.deepEqual(await properties("weekly", "recurrence"), [
+          recurrence,
+        ]);
         assert.equal((await rowOf(later)).state, "active");
-        return "a single event, an all-day one and a series with its changed occurrence";
+        return "a single event, an all-day one and a series with its changed occurrence, and the series again with a date taken out just before its trash";
       },
     );
 

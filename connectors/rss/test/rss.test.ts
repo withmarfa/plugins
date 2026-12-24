@@ -1788,7 +1788,11 @@ describe("limits on what a feed holds", () => {
       readFeed(
         at("https://example.org/rss.xml"),
         rss(
-          `<!-- <item> --><![CDATA[x]]>${"<item><title>a</title><guid>a</guid></item>".repeat(maxFeedEntries)}`,
+          `<!-- <item> --><![CDATA[x]]>${Array.from(
+            { length: maxFeedEntries },
+            (_, at) =>
+              `<item><title>a</title><guid>${String(at)}</guid></item>`,
+          ).join("")}`,
         ),
       ).entries,
     ).toHaveLength(maxFeedEntries);
@@ -2296,6 +2300,44 @@ describe("the connector, run as a process", () => {
     ]);
   });
 
+  const item = (title: string, day: number, id = "1") =>
+    `<item><guid>${id}</guid><title>${title}</title><link>https://example.org/${title}</link><pubDate>${new Date(Date.UTC(2026, 8, day)).toUTCString()}</pubDate></item>`;
+  const feedOf = (...items: string[]) => ({
+    body: `<?xml version="1.0"?><rss version="2.0"><channel><title>T</title>${items.join("")}</channel></rss>`,
+  });
+
+  it("keeps the newest of entries that share an ID, on the row already held, and says on every run how many are left out", async () => {
+    served["/shared.xml"] = feedOf(item("old", 1));
+    expect((await once(["/shared.xml"])).code).toBe(0);
+    const [held] = marfa.rows.map((row) => row.id);
+    served["/shared.xml"] = {
+      ...feedOf(
+        item("newest", 3),
+        item("old", 1),
+        item("middle", 2),
+        item("other", 1, "2"),
+      ),
+      etag: '"shared-2"',
+    };
+    for (let run = 0; run < 2; run += 1) {
+      expect((await once(["/shared.xml"])).code).toBe(0);
+      expect(marfa.runs.at(-1)?.summary).toContain(
+        `2 entries in feed 1 in rss_feeds (${base}) share an ID with another entry and are left out`,
+      );
+    }
+    expect(asked.map((request) => request.answered)).toEqual([200, 200, 304]);
+    expect(marfa.rows).toHaveLength(2);
+    expect(row("1").id).toBe(held);
+    expect(row("1").properties["title"]).toBe("newest");
+  });
+
+  it("says nothing of an entry its feed lists twice over", async () => {
+    served["/twice.xml"] = feedOf(item("same", 1), item("same", 1));
+    expect((await once(["/twice.xml"])).code).toBe(0);
+    expect(marfa.rows).toHaveLength(1);
+    expect(marfa.runs.at(-1)?.summary).not.toContain("share");
+  });
+
   it("keeps two feeds that declare one id apart, whichever is listed first, and says so", async () => {
     const atom = served["/atom.xml"];
     if (typeof atom?.body !== "string") throw new Error("no atom fixture");
@@ -2525,7 +2567,7 @@ describe("the connector, run as a process", () => {
     served[`/private/${token}/feed.xml`] = { body: "", status: 410 };
     const gone = `/private/${token}/feed.xml`;
     expect((await once(["/rss.xml", gone])).code).toBe(0);
-    const said = `feed 2 in rss_feeds (${base}) answered 410, so it is not read again while its address stays the same; remove it from rss_feeds, or change its address if the feed has a new one`;
+    const said = `feed 2 in rss_feeds (${base}) answered 410, so it is not read again while its address stays the same. Remove it from rss_feeds, or, if the feed has a new address, give it a name no other feed has had (name=address) in rss_feeds, let it run once, then change the address`;
     expect(marfa.runs.at(-1)?.summary).toContain(said);
     for (let run = 0; run < 2; run += 1) {
       expect((await once(["/rss.xml", gone])).code).toBe(0);
@@ -2594,7 +2636,7 @@ describe("the connector, run as a process", () => {
       const summary = marfa.runs.at(-1)?.summary ?? "";
       for (const position of [1, 2]) {
         expect(summary).toContain(
-          `feed ${String(position)} in rss_feeds (${base}) has moved permanently, and is followed; update its address in rss_feeds`,
+          `feed ${String(position)} in rss_feeds (${base}) has moved permanently, and is followed. To update its address, give it a name no other feed has had (name=address) in rss_feeds, let it run once, then change the address`,
         );
       }
       expect(summary).not.toContain(`feed 3 in rss_feeds (${base}) has moved`);
@@ -2612,6 +2654,48 @@ describe("the connector, run as a process", () => {
     expect(kept).not.toContain(fresh);
   });
 
+  it("tells the owner of an unnamed feed that moved to name it before changing its address", async () => {
+    served["/old.xml"] = {
+      redirect: "/rss.xml",
+      redirectStatus: 301,
+      body: "",
+    };
+    const { output } = await once(["/old.xml"]);
+    expect(output).toMatch(/moved permanently.*name/);
+  });
+
+  it("leaves one row for each entry when the owner follows the moved condition's steps", async () => {
+    served["/old.xml"] = { redirect: "/rss.xml", body: "" };
+    expect((await once(["/old.xml"])).code).toBe(0);
+    const rows = marfa.rows.map((row) => row.id);
+    expect(rows).toHaveLength(2);
+    const named = (path: string) => `news=${base}${path}`;
+    expect((await once([], ["--once"], named("/old.xml"))).code).toBe(0);
+    expect((await once([], ["--once"], named("/rss.xml"))).code).toBe(0);
+    expect(marfa.rows.map((row) => row.id)).toEqual(rows);
+    expect(marfa.runs.at(-1)?.summary).not.toContain("moved");
+  });
+
+  it("leaves one row for each entry when a feed that answers 410 is named before its address changes", async () => {
+    expect((await once(["/rss.xml"])).code).toBe(0);
+    const rows = marfa.rows.map((row) => row.id);
+    served["/new.xml"] = { body: fixture("rss.xml") };
+    served["/rss.xml"] = { body: "", status: 410 };
+    await once(["/rss.xml"]);
+    const named = (path: string) => `news=${base}${path}`;
+    await once([], ["--once"], named("/rss.xml"));
+    expect((await once([], ["--once"], named("/new.xml"))).code).toBe(0);
+    expect(marfa.rows.map((row) => row.id)).toEqual(rows);
+  });
+
+  it("tells the owner of a named feed that moved to update its address", async () => {
+    served["/old.xml"] = { redirect: "/rss.xml", body: "" };
+    expect((await once([], ["--once"], `news=${base}/old.xml`)).code).toBe(0);
+    expect(marfa.runs.at(-1)?.summary).toContain(
+      `feed 1 in rss_feeds (${base}) has moved permanently, and is followed; update its address in rss_feeds`,
+    );
+  });
+
   it("says a moved feed has moved when it did not answer this run, from what the last run saw", async () => {
     served["/old.xml"] = { body: "", redirect: "/rss.xml" };
     expect((await once(["/old.xml"])).code).toBe(0);
@@ -2620,7 +2704,7 @@ describe("the connector, run as a process", () => {
     const summary = marfa.runs.at(-1)?.summary ?? "";
     expect(summary).toContain("could not be fetched");
     expect(summary).toContain(
-      `feed 1 in rss_feeds (${base}) has moved permanently, and is followed; update its address in rss_feeds`,
+      `feed 1 in rss_feeds (${base}) has moved permanently, and is followed. To update its address, give it a name no other feed has had (name=address) in rss_feeds, let it run once, then change the address`,
     );
   });
 

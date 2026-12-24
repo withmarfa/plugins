@@ -69,6 +69,7 @@ export function keptEntry(entry: Entry): InboundEntry {
     "occurred_at",
     "changed_at",
     "movedFrom",
+    "keep",
     "connections",
     "file",
     "tags",
@@ -87,6 +88,7 @@ export function keptEntry(entry: Entry): InboundEntry {
   return checkedJson({
     source_id: entry.source_id,
     properties,
+    ...(entry.keep !== undefined && { keep: [...entry.keep] }),
     ...(entry.occurred_at !== undefined && {
       occurred_at: instant(entry.occurred_at),
     }),
@@ -406,7 +408,8 @@ export class WaitingRows {
         },
       ),
       ...grown(before, entry)
-        .filter((part) => part !== "properties" && part !== "connections")
+        // Never `keep`, or a retry would clear what it names.
+        .filter((part) => !["properties", "connections", "keep"].includes(part))
         .map((part) => (from: InboundEntry) => {
           Reflect.deleteProperty(from, part);
         }),
@@ -537,7 +540,11 @@ function after(
       ...Object.fromEntries(
         [...changed].map((field) => [field, item.properties[field]]),
       ),
-      ...answer?.properties,
+      ...Object.fromEntries(
+        Object.entries(answer?.properties ?? {}).filter(
+          ([field]) => answer?.keep?.includes(field) !== true,
+        ),
+      ),
     },
     ...(laterThan(answer?.changed_at, entry.changed_at) && {
       changed_at: answer?.changed_at,

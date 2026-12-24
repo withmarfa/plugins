@@ -285,14 +285,26 @@ export function laterThan(
   return !Number.isNaN(a) && (Number.isNaN(b) || a > b);
 }
 
+function leftAsHeld(
+  entry: Pick<Entry, "keep" | "properties">,
+): ReadonlySet<string> {
+  return new Set([
+    ...named(entry.properties, unwrittenKey),
+    ...(entry.keep ?? []),
+  ]);
+}
+
 export function unchangedAtVendor(
   agreement: Agreement,
   fields: readonly string[],
-  properties: Readonly<Record<string, unknown>>,
+  entry: Pick<Entry, "keep" | "properties">,
 ): boolean {
-  const theirs = cleaned(properties);
+  const theirs = cleaned(entry.properties);
+  const unknown = leftAsHeld(entry);
   return fields.every(
-    (field) => mark(held(theirs, field)) === at(agreement.vendor, field),
+    (field) =>
+      unknown.has(field) ||
+      mark(held(theirs, field)) === at(agreement.vendor, field),
   );
 }
 
@@ -468,6 +480,10 @@ export function merge(input: MergeInput): Merged {
       mark(held(row.properties, field)),
       row.updated_at,
     );
+  // Where nothing is agreed, the value is a person's by the kind's own rule.
+  const personsFirst = (field: string): boolean =>
+    input.observe?.(field) === true ||
+    (input.preserveFirst === true && !readOnly(field));
   const vendorMark = (field: string): string =>
     agreement !== undefined && input.asAgreed?.has(field) === true
       ? at(agreement.vendor, field)
@@ -492,12 +508,19 @@ export function merge(input: MergeInput): Merged {
     }
   };
 
-  const unwritten = named(entry.properties, unwrittenKey);
+  const unwritten = leftAsHeld(entry);
   const unread = named(row.properties, unreadKey);
+  const byHand = [...(agreement?.byHand ?? [])];
   for (const field of fields) {
     if (unwritten.has(field)) {
-      // The row keeps what it holds, and the agreement what it held.
-      keep(field, undefined);
+      const now = mark(held(row.properties, field));
+      if (agreement !== undefined) keep(field, undefined);
+      // Whose value the row holds can't be told, so it is never sent, and is
+      // named once the vendor's replaces it.
+      else if (now !== "" && !personsFirst(field)) {
+        marfa[field] = now;
+        if (!readOnly(field)) byHand.push(field);
+      }
       continue;
     }
     const vendorNow = vendorMark(field);
@@ -631,7 +654,11 @@ export function merge(input: MergeInput): Merged {
   }
   const adopting = input.adopt === true && agreement !== undefined;
   for (const [key, since] of Object.entries(agreement?.waiting ?? {})) {
-    if (fields.includes(key) || (adopting && key === stateKey)) continue;
+    if (
+      (fields.includes(key) && !unwritten.has(key)) ||
+      (adopting && key === stateKey)
+    )
+      continue;
     waiting[key] = since;
     const last = agreement?.edited?.[key];
     if (last !== undefined) edited[key] = last;
@@ -687,7 +714,7 @@ export function merge(input: MergeInput): Merged {
     ...(changedAt !== undefined && { changedAt }),
     ...(Object.keys(waiting).length > 0 && { waiting, edited }),
     ...(Object.keys(moved).length > 0 && { moved }),
-    byHand: (agreement?.byHand ?? []).filter(
+    byHand: byHand.filter(
       (field) =>
         !taken.includes(field) && at(vendor, field) !== at(marfa, field),
     ),
@@ -748,21 +775,20 @@ export function carried(input: CarriedInput): Agreement {
   const { fields, agreement, properties, state, changed, answered } = input;
   const marfa = { ...agreement?.marfa };
   const vendor = { ...agreement?.vendor };
+  // A field the answer keeps says nothing of what the vendor holds.
+  const unknown = new Set(answered?.keep);
   for (const field of changed) {
     const value = mark(held(properties, field));
     if (value === "") Reflect.deleteProperty(marfa, field);
     else marfa[field] = value;
-    if (answered !== undefined) continue;
+    if (answered !== undefined && !unknown.has(field)) continue;
     if (value === "") Reflect.deleteProperty(vendor, field);
     else vendor[field] = value;
   }
-  const answeredSide =
-    answered === undefined
-      ? undefined
-      : sideOf(fields, cleaned(answered.properties));
-  if (answeredSide !== undefined) {
-    for (const field of fields) Reflect.deleteProperty(vendor, field);
-    Object.assign(vendor, answeredSide);
+  if (answered !== undefined) {
+    const said = fields.filter((field) => !unknown.has(field));
+    for (const field of said) Reflect.deleteProperty(vendor, field);
+    Object.assign(vendor, sideOf(said, cleaned(answered.properties)));
   }
   // The row does not take the answer over a person's value, so the vendor's
   // next read still has to find it changed.

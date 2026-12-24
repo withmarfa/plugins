@@ -462,13 +462,14 @@ describe("host/install.sh", () => {
     const { server, home, env } = await served(
       "gh",
       "first",
-      'if [ "$2" = --help ]; then echo "SyntaxError: bad" >&2; exit 1; fi',
+      // Node prints the line at fault before the error's own.
+      `if [ "$2" = --help ]; then printf '%s\\n' 'file:///main.js:1' 'throw new Error("not this")' '' 'TypeError [ERR_X]: bad' >&2; exit 1; fi`,
     );
     try {
       const ran = await run(["the-link"], env);
       expect(ran.code).toBe(1);
       expect(ran.stderr).toContain(
-        "cannot start here: Its program cannot start: SyntaxError: bad",
+        "cannot start here: Its program cannot start: TypeError [ERR_X]: bad.",
       );
       expect(ran.stderr).toContain("The link was not used");
       expect(readdirSync(join(rootFor(home, sys), "versions"))).toEqual([]);

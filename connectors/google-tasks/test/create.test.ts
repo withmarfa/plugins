@@ -199,3 +199,75 @@ test("a lost list binned before it was found is left in Google with a task added
   expect(w.row(trip).state).toBe("active");
   expect(w.placeOf(w.row(added)).lists).toEqual(["Trip"]);
 });
+
+// Marfa hands out the token it holds while it has time left, so asking again
+// after a 401 gives the one Google just refused.
+function holdingToken(): () => void {
+  const token = w.google.door();
+  w.google.onToken = () => token;
+  return () => {
+    w.tasks.disarm();
+    w.google.onToken = () => undefined;
+  };
+}
+
+test.each([
+  ["every request", /./],
+  ["the create alone", insert],
+])(
+  "a create goes on the first run after Google accepts the sign-in it refused for %s",
+  async (_, on) => {
+    const made = w.make("Milk");
+    const signIn = holdingToken();
+    w.tasks.arm(on, { kind: "ended" }, 100);
+    await w.once();
+    await w.once();
+    expect(w.inGoogle("Milk")).toHaveLength(0);
+    const problems = w.harness.problems();
+    expect(problems["unreachable-in:google:access"]).toContain(
+      "marfa plugins sign-in google-tasks",
+    );
+    expect(w.problems).not.toContain("refused");
+    signIn();
+    await w.once();
+    landed("Milk", made);
+    expect(w.harness.problems()).toEqual({});
+  },
+);
+
+test("a create met by a 401 is not taken for a task a person made since, and holds back no read", async () => {
+  const made = w.make("Milk");
+  const signIn = holdingToken();
+  w.tasks.arm(insert, { kind: "ended" }, 2);
+  await w.once();
+  const theirs = w.tasks.add("Milk");
+  const bread = w.tasks.add("Bread");
+  w.tasks.arm(insert, { kind: "ended" }, 2);
+  await w.once();
+  expect(w.row(bread).state).toBe("active");
+  expect(w.row(theirs).id).not.toBe(made.id);
+  w.marfa.trash(made.id);
+  signIn();
+  await w.settled();
+  expect(w.inGoogle("Milk")).toEqual([theirs]);
+  expect(w.harness.problems()).toEqual({});
+});
+
+test("a restore goes on the first run after Google accepts the sign-in", async () => {
+  const task = w.tasks.add("Milk");
+  await w.once();
+  w.marfa.trash(w.row(task).id);
+  await w.settled();
+  expect(task.deleted).toBe(true);
+  w.marfa.restore(w.row(task).id);
+  const signIn = holdingToken();
+  w.tasks.arm(/^PATCH /, { kind: "ended" }, 100);
+  await w.once();
+  expect(task.deleted).toBe(true);
+  expect(w.problems).not.toContain("refused");
+  signIn();
+  await w.once();
+  expect(task.deleted).toBe(false);
+  expect(w.row(task).state).toBe("active");
+  expect(w.harness.problems()).toEqual({});
+});

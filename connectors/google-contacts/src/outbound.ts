@@ -2,14 +2,13 @@ import { randomUUID } from "node:crypto";
 import {
   Declined,
   Refused,
-  Unreachable,
   type Change,
   type Entry,
   type Item,
   type JsonValue,
   type OutboundIntent,
 } from "@withmarfa/connector";
-import { GoogleError } from "@withmarfa/google";
+import { journaled } from "@withmarfa/google";
 import { marked, starred, type Group } from "./api.js";
 import { groupType, inCollection, personType } from "./config.js";
 import { changedSinceMade, filled, restoredContact } from "./contact.js";
@@ -17,8 +16,6 @@ import { answerOf } from "./entry.js";
 import { deleteGroup, isTaken, joined, taken, titleFor } from "./groups.js";
 import { isJson, items, text, type Json } from "./json.js";
 import { linkOf, named, type Session, type WriteContext } from "./session.js";
-
-const minuteMs = 60_000;
 
 /** A create is kept by the marker that what it makes carries in Google. */
 type Step =
@@ -49,7 +46,8 @@ async function bodyFor(
   marker: string,
   context: WriteContext,
   session: Session,
-): Promise<Json> {
+): Promise<Json | undefined> {
+  if (change.item.type === groupType) return undefined;
   const body = restoredContact(change.item.properties, change.changed);
   const { groups } = await joined(change, context, session);
   return {
@@ -72,14 +70,15 @@ export async function create(
   session: Session,
 ): Promise<Entry | undefined> {
   const marker = randomUUID();
-  // What Google can't take is refused before it is kept.
+  // What Google can't take is refused before it is kept, and what fails to be
+  // read is not kept as sent.
   if (change.item.type === groupType) titleFor(change.item);
-  else restoredContact(change.item.properties, change.changed);
+  const body = await bodyFor(change, marker, context, session);
   const held = await context.outbound.save(
     change,
     intent({ op: "create", marker }),
   );
-  return send(held, marker, context, session);
+  return send(held, marker, body, context, session);
 }
 
 /** Goes on with a write an earlier try sent, or may have. */
@@ -96,20 +95,24 @@ export async function settle(
     await context.setLink(item, step.group);
     return fill(held, step.group, context, session);
   }
-  if (held.requestNotApplied === true) {
-    await context.outbound.prepareRetry(item.id, held.token);
-  } else if (item.type === groupType) {
-    const group = await markedGroup(step.marker, session);
-    if (group !== undefined) return made(held, group, context, session);
-  } else {
-    const [id] = await session.api.contactsMarked(step.marker);
-    if (id !== undefined) {
-      await context.setLink(item, id);
-      session.askAgain(id);
-      return heard(held, context);
+  if (held.requestNotApplied !== true) {
+    if (item.type === groupType) {
+      const group = await markedGroup(step.marker, session);
+      if (group !== undefined) return made(held, group, context, session);
+    } else {
+      const [id] = await session.api.contactsMarked(step.marker);
+      if (id !== undefined) {
+        await context.setLink(item, id);
+        session.askAgain(id);
+        return heard(held, context);
+      }
     }
   }
-  return send(held, step.marker, context, session);
+  const body = await bodyFor(held.change, step.marker, context, session);
+  // Last, since a read that fails before it leaves the create unsent.
+  if (held.requestNotApplied === true)
+    await context.outbound.prepareRetry(item.id, held.token);
+  return send(held, step.marker, body, context, session);
 }
 
 /**
@@ -135,21 +138,21 @@ async function markedGroup(
 async function send(
   held: OutboundIntent,
   marker: string,
+  body: Json | undefined,
   context: WriteContext,
   session: Session,
 ): Promise<Entry | undefined> {
   const { change, token } = held;
   const { item } = change;
   const { api, memory } = session;
-  if (item.type === groupType) {
-    const group = await sent(createGroup(item, marker, session), session);
+  if (body === undefined) {
+    const group = await createGroup(item, marker, session);
     return made(held, group, context, session);
   }
-  const body = await bodyFor(change, marker, context, session);
   const contact = session.wrote(
-    await sent(
+    await journaled(
       session.settling(() => api.create(body)),
-      session,
+      session.now,
     ),
   );
   memory.makes(contact.id, session.now());
@@ -160,34 +163,16 @@ async function send(
   return answer;
 }
 
-// Google makes nothing of a request it turns away for coming too fast. It
-// doesn't say how long to wait, and counts by the minute (People API, live
-// check 2026-12-17).
-async function sent<T>(work: Promise<T>, session: Session): Promise<T> {
-  try {
-    return await work;
-  } catch (error) {
-    if (
-      !(error instanceof GoogleError) ||
-      error.kind !== "passing" ||
-      error.status !== 429
-    )
-      throw error;
-    throw new Unreachable(error.message, {
-      retryAt:
-        error.retryAt ?? new Date(session.now() + minuteMs).toISOString(),
-      requestNotApplied: true,
-    });
-  }
-}
-
 async function createGroup(
   item: Item,
   marker: string,
   session: Session,
 ): Promise<Group> {
   try {
-    return await session.api.createGroup(titleFor(item), marker);
+    return await journaled(
+      session.api.createGroup(titleFor(item), marker),
+      session.now,
+    );
   } catch (error) {
     if (!isTaken(error)) throw error;
     const group = await markedGroup(marker, session);
