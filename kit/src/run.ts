@@ -4952,7 +4952,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   ): { kept: Kept; linksGivenUp: number; unagreedFit: boolean } => {
     const rest = withPurges({
       ...statusRecovery,
-      ...holds.kept(),
+      ...holds.kept(deleteTaken),
       ...(ownKeys.length > 0 && { ownKeys }),
       ...keptWithdrawn(),
       ...keptUnanswered(),
@@ -5166,6 +5166,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   // Whether this run sent a delete the vendor took, or may have taken.
   let deleteSent = false;
+  let deleteTaken = false;
   const invoke = async <T>(
     given: Change,
     operation: "change" | "remake",
@@ -5212,7 +5213,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           operation,
           pending?.answer ?? (result as Entry | undefined),
         );
-      if (deletes) deleteSent = true;
+      if (deletes) deleteSent = deleteTaken = true;
       return result;
     } catch (error) {
       if (noRoom !== undefined) throw noRoom;
@@ -5735,9 +5736,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       ),
     );
   };
-  const waitsRefused = ({ refused }: Purge): boolean =>
-    refused !== undefined &&
-    clock.now().getTime() - Date.parse(refused.at) < purgeAgainMs;
+  // By the time the run began, so none falls due after preflight was shown what
+  // the run sends.
+  const waitsRefused = (purge: Purge | undefined): boolean =>
+    purge?.refused !== undefined &&
+    startedAt.getTime() - Date.parse(purge.refused.at) < purgeAgainMs;
   // Marked though the vendor was not read, since a delete this run sends may
   // bring their items back. A run that sent none takes the mark off again.
   const unproven = new Set<string>();
@@ -7155,13 +7158,12 @@ export async function runOnce<E extends SettingsDeclaration>(
   ): ReplayOutcome => {
     const { id, type } = change.item;
     const agreement = store.get(id);
-    const purge = purged.get(id);
     return replayOutcome(record, change, live, {
       declared: specs.get(type),
       overtook,
       sharesLink: sharesLink(id),
       refused: refusedOutbound.has(id),
-      purgeWaits: purge !== undefined && waitsRefused(purge),
+      purgeWaits: waitsRefused(purged.get(id)),
       refusedAsIs: agreement !== undefined && refusedAsIs(agreement, change),
     });
   };
@@ -7850,6 +7852,8 @@ export async function runOnce<E extends SettingsDeclaration>(
           return carry(row, left, true);
       }
       if (error instanceof Unreachable) {
+        if (changeKind !== "created" && !outbound.has(current.id))
+          agreeTaken(current.id, moved, error.connections);
         unreached(change, error);
         return;
       }
@@ -7970,6 +7974,47 @@ export async function runOnce<E extends SettingsDeclaration>(
       };
     }
     return next;
+  };
+  // Agrees what the vendor took of a change's connections before the rest
+  // could not be sent, by those it holds `now`.
+  const agreeTaken = (
+    id: string,
+    moved: Carried | undefined,
+    now: Entry["connections"] = {},
+  ): void => {
+    const agreement = store.get(id);
+    if (agreement === undefined || moved === undefined) return;
+    const agreed = { ...agreement.connections };
+    const taken: Carried["connections"] = {};
+    for (const [type, { added, removed }] of Object.entries(
+      moved.connections,
+    )) {
+      const named = now[type];
+      if (named === undefined) continue;
+      const isNamed = (row: Item): boolean => {
+        const key = lane(row.type).rows.linkOf(row.properties) ?? row.source_id;
+        return named.some(({ type: of, id }) => of === row.type && id === key);
+      };
+      const took = {
+        added: added.filter(isNamed),
+        removed: removed.filter((row) => !isNamed(row)),
+        moved: [],
+      };
+      const own = new Set(agreed[type]);
+      for (const row of took.removed) own.delete(row.id);
+      for (const row of took.added) own.add(row.id);
+      agreed[type] = [...own].sort();
+      taken[type] = took;
+    }
+    store.set(
+      id,
+      settledConnections(agreement, {
+        connections: taken,
+        agreed,
+        deferred: false,
+        unplaced: false,
+      }),
+    );
   };
   const answeredConnections = new Map<
     string,
@@ -8883,7 +8928,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       // One refused before its kind was turned off is not sent until it is on
       // again, and may be in the log only, so no batch counts it.
       for (const purge of purged.values())
-        if (outbound.has(purge.id) || !turnedOff(purge.type))
+        if (
+          !waitsRefused(purge) &&
+          (outbound.has(purge.id) || !turnedOff(purge.type))
+        )
           inventory.set(purge.id, purgeChange(purge));
       for (const [id, seen] of read.rows) {
         const item = seen.frames.at(-1)?.item;
@@ -8898,9 +8946,14 @@ export async function runOnce<E extends SettingsDeclaration>(
         )
           inventory.set(item.id, { kind: "purged", item, changed: new Set() });
       }
-      for (const pending of outbound.values())
-        if (pending.change.kind === "purged")
-          inventory.set(pending.change.item.id, restoreChange(pending.change));
+      for (const { change } of outbound.values())
+        if (
+          change.kind === "purged" &&
+          !waitsRefused(purged.get(change.item.id))
+        )
+          inventory.set(change.item.id, restoreChange(change));
+      const isPurged = (id: string): boolean =>
+        inventory.has(id) || purged.has(id);
       const trashes = new Map<string, Change>();
       // Journaled trashes the replay would send, and the trashes that
       // overtake an unanswered create or remake: not refused, since a refused
@@ -8910,7 +8963,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           (record.change.kind === "trashed" || making(record)) &&
           record.rejected === undefined &&
           !record.acknowledged &&
-          !inventory.has(record.change.item.id) &&
+          !isPurged(record.change.item.id) &&
           replayHeld(record) === undefined,
       );
       const live = new Map<string, Item>();
@@ -8940,7 +8993,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       const carried = [
         ...new Set([...order, ...refusedOutbound.keys()]),
       ].filter((id) => {
-        if (inventory.has(id)) return false;
+        if (isPurged(id)) return false;
         const record = outbound.get(id);
         return (
           record === undefined ||

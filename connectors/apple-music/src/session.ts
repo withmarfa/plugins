@@ -5,7 +5,12 @@ import {
   guardAccounts,
   type Bridge,
 } from "@withmarfa/apple-bridge";
-import type { SettingValues, State, Unreachable } from "@withmarfa/connector";
+import type {
+  KeptBatch,
+  SettingValues,
+  State,
+  Unreachable,
+} from "@withmarfa/connector";
 import {
   readLibrary,
   type Album,
@@ -72,8 +77,9 @@ export class Session {
   private reading: Promise<Library> | undefined;
   private readonly songs = new Map<string, Song>();
   private readonly playlists = new Map<string, Playlist>();
-  // Each playlist's hold on removals, once this run worked it out: `null` where none holds.
-  readonly removals = new Map<string, Unreachable | null>();
+  // Each playlist's hold on removals, once this run worked it out: what to keep
+  // of it once a song has gone, where the removals may go.
+  readonly removals = new Map<string, Unreachable | KeptBatch>();
   // Each playlist's songs in Marfa, read once a run, with its change's failure.
   readonly memberships = new Map<string, Promise<Membership>>();
   // Each playlist's songs as the run's first read held them, kept as the run reads Music again.

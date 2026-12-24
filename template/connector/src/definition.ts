@@ -310,25 +310,26 @@ export function connector() {
         const id = linkOf(item);
         return id === undefined ? [] : [{ id, trashed: kind === "trashed" }];
       });
-      // No batch this small is held, so nothing is read.
-      if (doomed.length <= holdLimit) return;
+      const hold = (deletes: typeof doomed, size: number) => {
+        holdDeletes({
+          vendor: "the example vendor",
+          things: "items",
+          from: [{ where: "in the account", size, deletes }],
+        });
+      };
+      // No batch this small is over the limit, so nothing is read. What is
+      // left of a larger one is held all the same.
+      if (doomed.length <= holdLimit) {
+        hold(doomed, doomed.length);
+        return;
+      }
       const { items } = await listed(env, signal);
       const gone = new Set(
         items.filter((item) => item.deleted === true).map((item) => item.id),
       );
       const deletes = doomed.filter((one) => !gone.has(one.id));
       const present = new Set([...items, ...deletes].map((one) => one.id));
-      holdDeletes({
-        vendor: "the example vendor",
-        things: "items",
-        from: [
-          {
-            where: "in the account",
-            size: present.size - gone.size,
-            deletes,
-          },
-        ],
-      });
+      hold(deletes, present.size - gone.size);
     },
     async onChange(change, context) {
       const { kind, item, changed, attempted, refused } = change;

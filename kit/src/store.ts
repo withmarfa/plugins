@@ -192,6 +192,7 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     ...(kept.rejoined !== undefined && { rejoined: kept.rejoined }),
     ...(kept.heldBack !== undefined && { heldBack: kept.heldBack }),
     ...(kept.gathered !== undefined && { gathered: kept.gathered }),
+    ...(kept.purging !== undefined && { purging: kept.purging }),
     ...(kept.tagChoices !== undefined && { tagChoices: kept.tagChoices }),
     ...(kept.carrying !== undefined && { carrying: kept.carrying }),
     ...(kept.moving !== undefined && { moving: kept.moving }),
