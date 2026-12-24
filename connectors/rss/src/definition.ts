@@ -220,7 +220,7 @@ export function connector() {
         // new feed.
         const unnamed = feed.key === feed.address;
         const steps =
-          "give it a name (name=address) in rss_feeds, let it run once, then change the address";
+          "give it a name no other feed has had (name=address) in rss_feeds, let it run once, then change the address";
         if (held.moved === true) {
           log.condition(
             `moved:${feed.key}`,
@@ -280,8 +280,8 @@ export function connector() {
           log.condition(
             `repeated:${feed.key}`,
             repeated === 1
-              ? `an entry in ${name} shares an ID with another entry and is left out; of entries with one ID, the latest dated is kept`
-              : `${String(repeated)} entries in ${name} share an ID with another entry and are left out; of entries with one ID, the latest dated is kept`,
+              ? `an entry in ${name} shares an ID with another entry and is left out; of entries with one ID, the latest dated is kept, or the last listed where their dates don't tell them apart`
+              : `${String(repeated)} entries in ${name} share an ID with another entry and are left out; of entries with one ID, the latest dated is kept, or the last listed where their dates don't tell them apart`,
           );
         }
         const count = held.unkeyed ?? 0;

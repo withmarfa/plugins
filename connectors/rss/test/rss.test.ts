@@ -2567,7 +2567,7 @@ describe("the connector, run as a process", () => {
     served[`/private/${token}/feed.xml`] = { body: "", status: 410 };
     const gone = `/private/${token}/feed.xml`;
     expect((await once(["/rss.xml", gone])).code).toBe(0);
-    const said = `feed 2 in rss_feeds (${base}) answered 410, so it is not read again while its address stays the same. Remove it from rss_feeds, or, if the feed has a new address, give it a name (name=address) in rss_feeds, let it run once, then change the address`;
+    const said = `feed 2 in rss_feeds (${base}) answered 410, so it is not read again while its address stays the same. Remove it from rss_feeds, or, if the feed has a new address, give it a name no other feed has had (name=address) in rss_feeds, let it run once, then change the address`;
     expect(marfa.runs.at(-1)?.summary).toContain(said);
     for (let run = 0; run < 2; run += 1) {
       expect((await once(["/rss.xml", gone])).code).toBe(0);
@@ -2636,7 +2636,7 @@ describe("the connector, run as a process", () => {
       const summary = marfa.runs.at(-1)?.summary ?? "";
       for (const position of [1, 2]) {
         expect(summary).toContain(
-          `feed ${String(position)} in rss_feeds (${base}) has moved permanently, and is followed. To update its address, give it a name (name=address) in rss_feeds, let it run once, then change the address`,
+          `feed ${String(position)} in rss_feeds (${base}) has moved permanently, and is followed. To update its address, give it a name no other feed has had (name=address) in rss_feeds, let it run once, then change the address`,
         );
       }
       expect(summary).not.toContain(`feed 3 in rss_feeds (${base}) has moved`);
@@ -2704,7 +2704,7 @@ describe("the connector, run as a process", () => {
     const summary = marfa.runs.at(-1)?.summary ?? "";
     expect(summary).toContain("could not be fetched");
     expect(summary).toContain(
-      `feed 1 in rss_feeds (${base}) has moved permanently, and is followed. To update its address, give it a name (name=address) in rss_feeds, let it run once, then change the address`,
+      `feed 1 in rss_feeds (${base}) has moved permanently, and is followed. To update its address, give it a name no other feed has had (name=address) in rss_feeds, let it run once, then change the address`,
     );
   });
 

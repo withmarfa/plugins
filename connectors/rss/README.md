@@ -23,7 +23,7 @@ A line of `rss_feeds` can name its feed, as `name=address`. A named feed is know
 
 To change the address of a feed that has no name:
 
-1. Add a name to its line, and keep the old address.
+1. Add a name to its line, and keep the old address. Use a name that no other feed has had, even one you removed: its entries would mix with this feed's.
 2. Let the connector run once.
 3. Change the address.
 
