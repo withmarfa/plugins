@@ -361,7 +361,7 @@ describe("an edit of a field the vendor has changed, in a run that reads nothing
     await run();
     expect(harness.agreement(row().id)?.["beside"]).toEqual({
       title: "Theirs",
-      note: "Agreed note",
+      note: "Their note",
     });
   });
 });
