@@ -14,7 +14,7 @@ import {
   connectedTo,
   movedByEdge,
   cut,
-  fieldsOf,
+  heldFields,
   planned,
   refuse,
   stillRefused,
@@ -64,10 +64,11 @@ export function transcriptEntry(
 ): Entry {
   return {
     source_id: `${episode}${transcriptSuffix}`,
-    properties: {
-      ...fieldsOf(held, transcriptFields),
-      ...(address !== undefined && { source_url: address }),
-    },
+    ...heldFields(
+      held,
+      transcriptFields,
+      address === undefined ? {} : { source_url: address },
+    ),
     connections: {
       "derived-from": host(episode),
       "attached-to": host(episode),
@@ -90,7 +91,7 @@ const episodeOf = (key: string): string =>
 
 const attaching = (row: Item, episode: string): Entry => ({
   source_id: String(row.source_id),
-  properties: fieldsOf(row, transcriptFields),
+  ...heldFields(row, transcriptFields),
   connections: { "attached-to": host(episode) },
 });
 
@@ -330,7 +331,7 @@ export function transcriptsPass(
       return [
         {
           source_id: wanted.id,
-          properties: fieldsOf(item, transcriptFields),
+          ...heldFields(item, transcriptFields),
           connections: { "derived-from": targets(wanted.episode, audioId) },
         },
       ];

@@ -71,7 +71,4 @@ export const playlistFields = [
   "thumbnail",
 ] as const;
 
-/** The playlist YouTube keeps a person's likes in; the same for every account. */
-export const likedId = "LL";
-
 export const maxIds = 50;

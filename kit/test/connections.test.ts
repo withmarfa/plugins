@@ -572,6 +572,100 @@ describe("connections made in Marfa", () => {
     expect(carried?.removed.map((row) => row.id)).toEqual([two.id]);
   });
 
+  it("are carried before the trash of the rows they left and reached, though the vendor still names the old one", async () => {
+    const held = connected([entry(1, [2]), entry(2), entry(3)]);
+    await harness.twoWay(held);
+    const one = harness.server.row("a:1");
+    const two = harness.server.row("a:2");
+    const three = harness.server.row("a:3");
+    const edge = harness.server.edges.find(({ to_id }) => to_id === two.id);
+    harness.server.removeEdge(edge?.id ?? "");
+    harness.server.drawEdge(one.id, three.id, "test.blocks");
+    harness.server.trash(two.id);
+    harness.server.trash(three.id);
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(
+      held.changes.map(({ kind, item, connections }) => [
+        kind,
+        item.id,
+        connections?.["test.blocks"]?.added.map(({ id }) => id),
+        connections?.["test.blocks"]?.removed.map(({ id }) => id),
+      ]),
+    ).toEqual([
+      ["updated", one.id, [three.id], [two.id]],
+      ["trashed", two.id, undefined, undefined],
+      ["trashed", three.id, undefined, undefined],
+    ]);
+  });
+
+  it("change nothing about the order of the rest, so a name that a trash frees can be used again", async () => {
+    const held = connected([entry(1), entry(2)]);
+    await harness.twoWay(held);
+    const one = harness.server.row("a:1");
+    const two = harness.server.row("a:2");
+    harness.server.trash(two.id);
+    harness.server.edit(one.id, { title: "Two" });
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes.map(({ kind, item }) => [kind, item.id])).toEqual([
+      ["trashed", two.id],
+      ["updated", one.id],
+    ]);
+  });
+
+  it.each<[string, (held: Vendor, id: string) => void, boolean]>([
+    [
+      "has no answer",
+      (held, id) => {
+        held.unreachable = new Set([id]);
+      },
+      false,
+    ],
+    [
+      "waits with others",
+      (held, id) => {
+        held.unreachableIn = new Map([[id, "vendor"]]);
+      },
+      false,
+    ],
+    [
+      "is refused",
+      (held, id) => {
+        held.refused = new Map([[id, "no"]]);
+      },
+      true,
+    ],
+  ])(
+    "hold back the trash that takes a row they left where their change %s",
+    async (_, breaks, goes) => {
+      const held = connected([
+        entry(1, [2, 3]),
+        ...[2, 3, 4, 5].map((n) => entry(n)),
+      ]);
+      expect(await harness.twoWay(held)).toBe(0);
+      const [one, two, three, four, five] = [1, 2, 3, 4, 5].map(
+        (n) => harness.server.row(`a:${String(n)}`).id,
+      ) as [string, string, string, string, string];
+      for (const { id, from_id } of [...harness.server.edges])
+        if (from_id === one) harness.server.removeEdge(id);
+      harness.server.drawEdge(four, three, "parent-of");
+      for (const id of [two, four, five]) harness.server.trash(id);
+      expect(harness.server.byId(three).trashed_with).toBe(four);
+      const trashes = async (): Promise<string[]> => {
+        held.changes.length = 0;
+        expect(await harness.twoWay(held)).toBe(0);
+        return held.changes
+          .filter(({ kind }) => kind === "trashed")
+          .map(({ item }) => item.id);
+      };
+      breaks(held, one);
+      expect(await trashes()).toEqual(goes ? [two, four, five] : [five]);
+      held.unreachable = held.unreachableIn = held.refused = undefined;
+      expect(await trashes()).toEqual(goes ? [] : [two, four]);
+    },
+  );
+
   it("of a type people share carry nothing for a row made at the vendor from Marfa, nor for one drawn later", async () => {
     harness.server.grants.edge_permissions = {
       "test.blocks": "write",

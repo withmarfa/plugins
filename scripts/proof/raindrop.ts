@@ -702,7 +702,7 @@ export async function proveRaindrop(
     );
 
     await check(
-      "raindrop: a collection made, renamed and nested in Marfa is so in Raindrop, and one trashed in Marfa is deleted with its bookmarks left in Unsorted",
+      "raindrop: a collection made, renamed and nested in Marfa is so in Raindrop, and one trashed in Marfa is deleted with its bookmarks left in Unsorted, and holds them again once restored, one nested in it too where Raindrop first fails to put its bookmark back, and without one taken out in Marfa just before",
       async () => {
         const readingRow = await collectionRow(reading._id);
         const row = await create(marfa, "raindrop.collection", {
@@ -724,7 +724,18 @@ export async function proveRaindrop(
         const inside = raindrop.bookmark("Inside", {
           collection: { $id: id },
         });
+        const nested = raindrop.collection("Nested collection", {
+          parent: { $id: id },
+        });
+        const deep = raindrop.bookmark("Deep", {
+          collection: { $id: nested._id },
+        });
+        const takenOut = raindrop.bookmark("Taken out", {
+          collection: { $id: id },
+        });
         await once();
+        const nestedRow = await collectionRow(nested._id);
+        await disconnect(await bookmarkRow(takenOut), "in-collection");
         await trash(marfa, row.id);
         const sent = await sentDuring(once);
         await once();
@@ -737,8 +748,40 @@ export async function proveRaindrop(
           problems.push(`its bookmark's row is ${insideRow.state}`);
         if ((await targets(insideRow, "in-collection")).length > 0)
           problems.push("its bookmark's row is still in a collection");
+        await restore(marfa, row.id);
+        let refills = 0;
+        raindrop.beforeRequest = (method, path) => {
+          if (method !== "PUT" || path !== "raindrops/-1") return;
+          refills += 1;
+          // The parent's own comes first.
+          if (refills === 2) raindrop.refuse(/^PUT raindrops\/-1$/, 503);
+        };
+        const restoring = await sentDuring(once);
+        raindrop.beforeRequest = undefined;
+        if (raindrop.bookmarks.get(deep._id)?.collection.$id !== -1)
+          problems.push("no failed refill was tried");
+        await once();
+        if (raindrop.bookmarks.get(takenOut._id)?.collection.$id !== -1)
+          problems.push("the bookmark taken out in Marfa was put back");
+        for (const [bookmark, holder] of [
+          [inside, row],
+          [deep, nestedRow],
+        ] as const) {
+          const link = (await item(holder.id)).properties["collection_id"];
+          const space = raindrop.bookmarks.get(bookmark._id)?.collection.$id;
+          if (space === -1 || String(space) !== link)
+            problems.push(
+              `${bookmark.title} is in ${String(space)}, not in ${String(link)}`,
+            );
+          const placed = await targets(
+            await bookmarkRow(bookmark),
+            "in-collection",
+          );
+          if (placed.join() !== holder.id)
+            problems.push(`the row of ${bookmark.title} is not back`);
+        }
         if (problems.length > 0) throw new Error(problems.join("; "));
-        return `made, renamed and nested under Reading; the trash sent ${sent.join(", ")} and left its bookmark active in Unsorted`;
+        return `made, renamed and nested under Reading; the trash sent ${sent.join(", ")} and left its bookmark active in Unsorted; the restore sent ${restoring.join(", ")}`;
       },
     );
 
