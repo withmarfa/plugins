@@ -49,7 +49,7 @@ export interface ReaderPage {
   count: number;
   nextPageCursor: string | null;
   results: ReaderDocument[];
-  /** How many documents `count` covers that `results` leaves out, each for an ID that is not valid. */
+  // Documents in `count` that `results` leaves out, each for an ID that is not valid.
   invalid?: number;
 }
 const stringFields = [

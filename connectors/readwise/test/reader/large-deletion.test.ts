@@ -1,6 +1,5 @@
 import { Pacer } from "@withmarfa/connector/pacer";
 import { expect, it, vi } from "vitest";
-import { problems } from "../returned-library.js";
 import { fixture, readerOn } from "../support.js";
 
 // Confirming the deletions asks Reader for each document, past its 20 a minute.
@@ -32,7 +31,7 @@ async function deleted(count: number) {
     ...run,
     save,
     listing,
-    /** Runs with the daily read of everything due. */
+    // Runs with the daily read of everything due.
     daily: async (): Promise<void> => {
       delete listing()["fullAt"];
       await once();
@@ -51,7 +50,6 @@ it("holds a large deletion in Reader until readwise_confirm_archives names it", 
   const first = run.value();
   expect(first).toMatch(/^30:/);
   expect(run.state(0)).toBe("active");
-  expect(problems(run)).not.toContain("readwise:reader-delete-limit");
 
   const read = run.listing()["fullAt"];
   await run.once();

@@ -638,7 +638,7 @@ export async function sync(
     const sources = entriesOf(sourceType.id);
     await upsertPage(scope, sourceType.id, sources);
     // Reader's archive is Marfa's archived state. Highlights and pictures
-    // keep their own state, and the missing-document guard never sees it.
+    // keep their own state, and the kit's hold never counts it.
     const archived = sources.filter(({ properties }) =>
       readerArchived(properties),
     );
