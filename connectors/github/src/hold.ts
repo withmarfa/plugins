@@ -2,6 +2,7 @@ import {
   holdLimit,
   isBackSince,
   overHold,
+  Unreachable,
   type Change,
   type Deleting,
   type DeletingFrom,
@@ -9,13 +10,14 @@ import {
   type PreflightContext,
   type SettingsDeclaration,
 } from "@withmarfa/connector";
-import { count } from "./counted.js";
+import { keepCount } from "./counted.js";
 import { discussionCommentsByNode, discussionsRefusal } from "./discussions.js";
 import { commentType, discussionType, issueType } from "./entries.js";
 import {
   ClockSkew,
   countOf,
   isUnanswered,
+  mayHaveLanded,
   rateLimited,
   type App,
 } from "./github.js";
@@ -28,6 +30,7 @@ import {
   openingOf,
   refusedApp,
   text,
+  unreachable,
 } from "./write.js";
 
 type Context = PreflightContext<SettingsDeclaration>;
@@ -57,6 +60,14 @@ interface Home {
   readonly name: string;
 }
 
+// Has the rows wait for what GitHub did not answer. Throws any other error.
+type Fail = (
+  error: unknown,
+  rows: readonly string[],
+  scope: string,
+  what: string,
+) => void;
+
 export async function preflight(
   { purges, trashes }: Inventory,
   context: Context,
@@ -69,14 +80,10 @@ export async function preflight(
       item.trashed_by_cascade !== true &&
       text(item, "github_id") !== undefined,
   );
-  // No repository can be over the limit, so GitHub is not asked.
-  if (going.length <= holdLimit) return;
-  let from: DeletingFrom[];
-  try {
-    const doomed = await doomedOn(going, context, scope, app());
-    count(context, new Set(doomed.map(({ item }) => item)));
-    from = await wholesOf(doomed, context, app());
-  } catch (error) {
+  if (going.length === 0) return;
+  const failed = new Map<string, Unreachable>();
+  let passing: Error | undefined;
+  const fail: Fail = (error, items, scope, what) => {
     context.signal.throwIfAborted();
     if (
       !isUnanswered(error) &&
@@ -84,11 +91,44 @@ export async function preflight(
       !(error instanceof ClockSkew)
     )
       throw error;
-    count(context, new Set());
-    return;
+    if (passes(error)) passing ??= error as Error;
+    const why = unreachable(error) ?? (error as Error).message;
+    const waits = new Unreachable(`GitHub could not ${what} (${why})`, {
+      scope,
+    });
+    for (const item of items) failed.set(item, waits);
+  };
+  const doomed = await doomedOn(going, context, scope, app(), fail);
+  const from = await wholesOf(doomed, context, app(), fail);
+  const rows = new Set(
+    doomed.flatMap(({ item }) => (failed.has(item) ? [] : [item])),
+  );
+  keepCount(context, { rows, failed });
+  // The kit takes a value that no batch used as spent.
+  if (
+    rows.size === 0 &&
+    passing !== undefined &&
+    context.env["github_confirm_deletes"] !== undefined
+  )
+    throw passing;
+  try {
+    context.holdDeletes({ vendor: "GitHub", things: "items", from });
+  } catch (error) {
+    for (const { message, scope } of new Set(failed.values()))
+      context.log.condition(
+        `deletes-${scope ?? "uncounted"}`,
+        `${message}, so the held batch leaves some out; a value set for all of it still works once GitHub answers`,
+      );
+    throw error;
   }
-  context.holdDeletes({ vendor: "GitHub", things: "items", from });
 }
+
+// Whether the next run may get an answer. A refused token is unreachable too, and stays refused.
+const passes = (error: unknown): boolean =>
+  error instanceof ClockSkew ||
+  rateLimited(error) ||
+  mayHaveLanded(error) ||
+  (unreachable(error) !== undefined && !refusedApp(error));
 
 // What GitHub would close or delete now, in the repository that it shows it in: a mapping may leave out the row's.
 async function doomedOn(
@@ -96,18 +136,20 @@ async function doomedOn(
   context: Context,
   scope: Scope | undefined,
   app: App,
+  fail: Fail,
 ): Promise<Doomed[]> {
   const kept = allKept(context);
-  const bot = await botOf(app, context.signal);
   const found = new Map<
     string,
     { kind: Kind; repository: Home; goes: (item: Item) => boolean }
   >();
+  const unseen = () =>
+    going.filter(({ item }) => !found.has(text(item, "github_id") ?? ""));
   const left = (type: string): string[] =>
-    going.flatMap(({ item }) => {
-      const node = text(item, "github_id") ?? "";
-      return item.type === type && !found.has(node) ? [node] : [];
-    });
+    unseen().flatMap(({ item }) =>
+      item.type === type ? [text(item, "github_id") ?? ""] : [],
+    );
+  const errors: unknown[] = [];
   for (const installation of new Set(
     Object.values(kept).map((one) => one.installation),
   )) {
@@ -121,6 +163,8 @@ async function doomedOn(
             issue.open &&
             !isBackSince(context.outbound.get(id), openingOf(issue)),
         });
+      if (left(commentType).length === 0) continue;
+      const bot = await botOf(app, context.signal);
       const { found: comments } = await commentsByNode(
         octokit,
         left(commentType),
@@ -142,10 +186,20 @@ async function doomedOn(
           goes: () => author === bot,
         });
     } catch (error) {
-      if (!refusedApp(error) && discussionsRefusal(error) === undefined)
-        throw error;
+      if (
+        passes(error) ||
+        (!refusedApp(error) && discussionsRefusal(error) === undefined)
+      )
+        errors.push(error);
     }
   }
+  for (const error of errors)
+    fail(
+      error,
+      unseen().map(({ item }) => item.id),
+      "uncounted",
+      "say what each trash and purge would close or delete",
+    );
   return going.flatMap(({ kind: change, item }): Doomed[] => {
     const id = text(item, "github_id") ?? "";
     const one = found.get(id);
@@ -172,6 +226,7 @@ async function wholesOf(
   doomed: readonly Doomed[],
   context: Context,
   app: App,
+  fail: Fail,
 ): Promise<DeletingFrom[]> {
   const byRepository = new Map<string, Doomed[]>();
   for (const one of doomed)
@@ -184,29 +239,25 @@ async function wholesOf(
     const name = all[0]?.home.name ?? node;
     const closes = all.filter(({ kind }) => kind === "issue");
     const deletes = all.filter(({ kind }) => kind !== "issue");
-    const onIssues = deletes.filter(({ kind }) => kind === "comment").length;
-    let [open, comments] = [closes.length, deletes.length];
-    if (all.length > holdLimit) {
-      const octokit = looker(
-        context,
-        app,
-        allKept(context)[node]?.installation ?? 0,
-      );
-      const seen = (await repositoriesByNode(octokit, [node])).get(node);
-      open = Math.max(open, seen?.openIssues ?? 0);
-      const [owner = "", repo = ""] = name.split("/");
-      if (onIssues > 0)
-        comments = Math.max(
-          comments,
-          deletes.length -
-            onIssues +
-            (await countOf(
-              octokit,
-              "GET /repos/{owner}/{repo}/issues/comments",
-              { owner, repo },
-            )),
+    let open = closes.length;
+    let comments = deletes.length;
+    // So few are never over the limit.
+    if (all.length > holdLimit)
+      try {
+        [open, comments] = await sizesOf(node, name, deletes, context, app);
+      } catch (error) {
+        fail(
+          error,
+          all.map(({ item }) => item),
+          `uncounted:${node}`,
+          `count the open issues and comments in ${name}`,
         );
-    }
+        continue;
+      }
+    [open, comments] = [
+      Math.max(open, closes.length),
+      Math.max(comments, deletes.length),
+    ];
     // Apart first: a repository can hold many times more comments than open issues.
     const apart =
       overHold(closes.length, open) || overHold(deletes.length, comments);
@@ -231,4 +282,33 @@ async function wholesOf(
       );
   }
   return wholes;
+}
+
+async function sizesOf(
+  node: string,
+  name: string,
+  deletes: readonly Doomed[],
+  context: Context,
+  app: App,
+): Promise<[open: number, comments: number]> {
+  const octokit = looker(
+    context,
+    app,
+    allKept(context)[node]?.installation ?? 0,
+  );
+  const seen = (await repositoriesByNode(octokit, [node])).get(node);
+  const [owner = "", repo = ""] = name.split("/");
+  const inDiscussions = deletes.filter(
+    ({ kind }) => kind === "discussion comment",
+  ).length;
+  return [
+    seen?.openIssues ?? 0,
+    inDiscussions === deletes.length
+      ? inDiscussions
+      : inDiscussions +
+        (await countOf(octokit, "GET /repos/{owner}/{repo}/issues/comments", {
+          owner,
+          repo,
+        })),
+  ];
 }

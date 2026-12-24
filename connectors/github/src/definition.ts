@@ -28,6 +28,7 @@ import {
 } from "./entries.js";
 import { carryDiscussions, remakeDiscussions } from "./discussion-write.js";
 import { apiAddress, defaultBase, spacingOf, type App } from "./github.js";
+import { holdUnasked } from "./counted.js";
 import { preflight } from "./hold.js";
 import { eventHeader, hints } from "./hooks.js";
 import { listFields } from "./lists.js";
@@ -674,6 +675,7 @@ export function connector(settings: Settings = {}) {
         app: () => appOf(context.env),
       }),
     async onChange(change, context) {
+      holdUnasked(context, change);
       const app = appOf(context.env);
       const handled = await carryDiscussions(change, context, app);
       return handled === undefined

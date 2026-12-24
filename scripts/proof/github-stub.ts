@@ -290,6 +290,8 @@ export class GitHubStub {
   mutationsFailing = 0;
   queriesFailing = 0;
   listingsFailing = 0;
+  // By path, the status every read of it is answered with.
+  readsFailing = new Map<string, number>();
   pullListsRefused = new Set<string>();
   deletesRefused = false;
   hook: Record<string, unknown> | undefined;
@@ -1304,6 +1306,11 @@ export class GitHubStub {
       return;
     }
     budget.remaining -= 1;
+    const failing = method === "GET" ? this.readsFailing.get(path) : undefined;
+    if (failing !== undefined) {
+      send(failing, { message: "Not now" });
+      return;
+    }
     if (
       this.listingsFailing > 0 &&
       method === "GET" &&

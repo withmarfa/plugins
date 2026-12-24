@@ -28,6 +28,8 @@ Before the connector sends a change, it looks the item up on GitHub. If somebody
 
 Labels and assignees are merged instead, whichever change is later. The connector sends GitHub only the labels and assignees that you added or removed in Marfa, so those that other people add on GitHub stay, and those that they remove don't come back. The next run then writes GitHub's list to the issue in Marfa. When the connector doesn't know the list that both sides last had, it adds the ones that GitHub lacks and removes nothing, so one that somebody removed on GitHub can come back. GitHub ignores an assignee who may not be assigned: a condition names them, and the next run takes them out in Marfa.
 
+If GitHub takes only part of such a change, such as the labels but not the assignees, the next run sends all of it again. A label that somebody removed on GitHub in between then comes back, and one that somebody put back is removed again.
+
 ## What a new row, the bin and a restore do on GitHub
 
 - **An issue, discussion or comment you make in Marfa** is posted on GitHub under the App's name: an issue or a discussion in the repository that you connect it to with `github.in-repository`, and a comment in the thread that you connect it to with `comments-on`. Until you connect it, it isn't sent, and a condition says so.
@@ -36,9 +38,9 @@ Labels and assignees are merged instead, whichever change is later. The connecto
 - **A comment that somebody changed on GitHub** while it was in the bin with its issue shows the change within a day of the restore.
 - **A comment you put in the bin** is deleted on GitHub if the App wrote it, and posted again when you restore it. If your mapping leaves out its text and the text is too long to keep, the comment stays on GitHub, with a condition. A comment that somebody else wrote stays on GitHub.
 - **A discussion or pull request you put in the bin** stays as it is on GitHub.
-- **Large batches.** The connector counts what the trashes and purges of one run would close and delete in each repository. Where that is more than 20 issues and more than a quarter of the open ones, more than 20 comments and more than a quarter of those there, the same for the two together, or more than 100, it sends nothing and stops. The condition `deletes-held` gives the value to store in `github_confirm_deletes`, which lets that one batch through. A batch that grows or shrinks needs a new value.
+- **Large batches.** The connector counts what the trashes and purges of one run would close and delete in each repository. Where that is more than 20 issues and more than a quarter of the open ones, more than 20 comments and more than a quarter of those there, the same for the two together, or more than 100, it sends nothing and stops. The condition `deletes-held` gives the value to store in `github_confirm_deletes`, which lets that one batch through. A batch that grows or shrinks needs a new value, and so does what is left of a held batch, however little.
   - **What counts.** The connector asks GitHub for each item at that moment, and counts it in the repository that GitHub shows it in, whatever your mapping keeps. An issue that is already closed, a discussion, a comment that the App didn't write and an item in a repository that `github_repositories` leaves out don't count.
-  - **When GitHub doesn't answer,** the closes and deletes of a batch of more than 20 wait for a run that can count them, and everything else goes on.
+  - **When GitHub can't count some of them,** such as during an outage, those wait for a run that can, a condition says why, and everything else goes on. If GitHub can count none of them while `github_confirm_deletes` is set, the run fails instead, so that the value isn't used up. A count that GitHub refuses, such as for a missing permission, never fails the run.
 
 ## Add it
 

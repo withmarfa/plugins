@@ -128,6 +128,18 @@ const trash = (things: readonly { node: string }[]): void => {
   for (const { node } of things) marfa.trash(row(node).id);
 };
 
+const left = (comments: readonly { deleted?: boolean }[]): number =>
+  comments.filter(({ deleted }) => deleted !== true).length;
+
+function failOnce(query: string): void {
+  github.onAsked = ({ body }) => {
+    const asked = (body as { query?: string } | undefined)?.query;
+    if (asked?.startsWith(`query ${query}(`) !== true) return;
+    github.onAsked = undefined;
+    github.queriesFailing = 1;
+  };
+}
+
 const open = (issues: readonly Issue[]): number =>
   issues.filter(({ state }) => state === "open").length;
 
@@ -193,11 +205,9 @@ describe("a large batch of closes and comment deletes", () => {
     expect(why).toContain(
       "25 of the 25 items among the comments in someone/tracker",
     );
-    const left = () =>
-      [...comments, ...said].filter((one) => one.deleted !== true).length;
-    expect(left()).toBe(25);
+    expect(left([...comments, ...said])).toBe(25);
     await ok({ github_confirm_deletes: value });
-    expect(left()).toBe(0);
+    expect(left([...comments, ...said])).toBe(0);
   });
 
   it("counts closes and comment deletes together where neither alone is over", async () => {
@@ -208,6 +218,112 @@ describe("a large batch of closes and comment deletes", () => {
     expect((await held()).said).toContain(
       "30 of the 37 items among the open issues and comments in someone/tracker",
     );
+  });
+
+  it.each(["Comments", "Repositories"])(
+    "keeps the owner's value for a run that can use it, where the query %s gets no answer",
+    async (query) => {
+      const comments = ours(github.addIssue(repository), 25);
+      await ok();
+      trash(comments);
+      const env = { github_confirm_deletes: (await held()).value };
+      failOnce(query);
+      await expect(ok(env)).rejects.toThrow("Try again later");
+      expect(left(comments)).toBe(25);
+      await ok(env);
+      expect(left(comments)).toBe(0);
+    },
+  );
+
+  it("waits in a repository GitHub doesn't count, and holds up no other", async () => {
+    const other = github.addRepository("someone/other");
+    const closes = issuesIn(repository, 1);
+    const comments = ours(github.addIssue(other), 25);
+    await ok();
+    trash([...closes, ...comments]);
+    failOnce("Repositories");
+    expect(await ok({ github_confirm_deletes: "1:for another" })).toContain(
+      "25 changes wait: GitHub could not count the open issues and comments in someone/other (GitHub's GraphQL API answered SERVICE_UNAVAILABLE)",
+    );
+    expect(open(closes)).toBe(0);
+    expect(left(comments)).toBe(25);
+    const { value } = await held();
+    await ok({ github_confirm_deletes: value });
+    expect(left(comments)).toBe(0);
+  });
+
+  it("says what a held batch leaves out, and takes the value for all of it later", async () => {
+    const other = github.addRepository("someone/other");
+    const closes = issuesIn(repository, 5);
+    const comments = ours(github.addIssue(other), 25);
+    await ok();
+    trash([...closes, ...comments]);
+    const { value } = await held();
+    failOnce("Repositories");
+    const part = await held({ github_confirm_deletes: value });
+    expect(part.said).toContain("up to 5 of the items in GitHub");
+    expect(
+      marfa.problems.get("github")?.[`deletes-uncounted:${other.node}`],
+    ).toContain(
+      "GitHub could not count the open issues and comments in someone/other",
+    );
+    await ok({ github_confirm_deletes: value });
+    expect([open(closes), left(comments)]).toEqual([0, 0]);
+  });
+
+  it("keeps the owner's value where GitHub makes the App no token for now", async () => {
+    const issues = issuesIn(repository, 30);
+    await ok();
+    trash(issues.slice(0, 25));
+    const env = { github_confirm_deletes: (await held()).value };
+    github.exhaust("core", 0);
+    await expect(ok(env)).rejects.toThrow("rate limit");
+    github.refill("core", 0);
+    await ok(env);
+    expect(open(issues)).toBe(5);
+  });
+
+  it("stops nothing for the owner's value where GitHub refuses the count", async () => {
+    const other = github.addRepository("someone/other");
+    const edited = github.addIssue(repository, { title: "Before" });
+    const comments = ours(github.addIssue(other), 25);
+    await ok();
+    trash(comments);
+    marfa.edit(row(edited.node).id, { title: "After" });
+    github.readsFailing.set("/repos/someone/other/issues/comments", 403);
+    expect(await ok({ github_confirm_deletes: "25:for this" })).toMatch(
+      /25 changes wait: GitHub could not count .* someone\/other \(Not now/,
+    );
+    expect(edited.title).toBe("After");
+    expect(left(comments)).toBe(25);
+  });
+
+  it("asks for a value for what is left of a held batch, however few", async () => {
+    const issues = issuesIn(repository, 30);
+    await ok();
+    trash(issues.slice(0, 25));
+    const { value } = await held();
+    for (const { node } of issues.slice(5, 25)) marfa.restore(row(node).id);
+    const rest = await held({ github_confirm_deletes: value });
+    expect(rest.said).toContain("up to 5 of the items in GitHub");
+    expect(open(issues)).toBe(30);
+    await ok({ github_confirm_deletes: rest.value });
+    expect(open(issues)).toBe(25);
+  });
+
+  it("needs no value for what is left where none of it would close anything", async () => {
+    const issues = issuesIn(repository, 30);
+    const closed = github.addIssue(repository, {
+      state: "closed",
+      state_reason: "completed",
+      closed_at: github.ago(1),
+    });
+    await ok();
+    trash([...issues.slice(0, 25), closed]);
+    await held();
+    for (const { node } of issues.slice(0, 25)) marfa.restore(row(node).id);
+    await ok();
+    expect(open(issues)).toBe(30);
   });
 
   it("counts no row whose trash sends nothing", async () => {
@@ -285,7 +401,9 @@ describe("a large batch of closes and comment deletes", () => {
     trash(issues.slice(0, 25));
     marfa.edit(row(edited.node).id, { title: "After" });
     github.queriesFailing = 1;
-    expect(await ok()).toContain("25 changes wait");
+    expect(await ok()).toContain(
+      "25 changes wait: GitHub could not say what each trash and purge would close or delete (GitHub's GraphQL API answered SERVICE_UNAVAILABLE)",
+    );
     expect(open(issues)).toBe(30);
     expect(edited.title).toBe("After");
     await held();
@@ -306,7 +424,7 @@ describe("a large batch of closes and comment deletes", () => {
       github.onAsked = undefined;
       github.edit(late, { state: "open", state_reason: "reopened" });
     };
-    expect(await ok()).toContain("was not counted");
+    expect(await ok()).toContain("so the next run counts it");
     expect(open(issues)).toBe(0);
     expect(late.state).toBe("open");
   });
