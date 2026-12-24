@@ -60,10 +60,6 @@ export class Home {
     return join(this.root, "update-error");
   }
 
-  get updateRefused(): string {
-    return join(this.root, "update-refused");
-  }
-
   get serviceRecord(): string {
     return join(this.root, "service.json");
   }
@@ -96,10 +92,6 @@ export class Home {
 
   minted(plugin: string): string {
     return join(this.connector(plugin), "minted");
-  }
-
-  reported(plugin: string): string {
-    return join(this.connector(plugin), "reported");
   }
 
   code(plugin: string): string {

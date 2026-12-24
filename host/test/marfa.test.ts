@@ -137,6 +137,7 @@ describe("the connector host's calls to Marfa", () => {
         for (const asked of [
           api.connectorKeyId("marfa_k1_rss", signal),
           api.reportSandbox("rss", "key-2", "on", 1),
+          api.deleteStartFailure("marfa_k1_rss"),
           api.privateHosts(
             "reg-1",
             "marfa_k1_rss",
@@ -149,6 +150,7 @@ describe("the connector host's calls to Marfa", () => {
             readOnlyTypes: [],
             at: new Date(),
             error: "it failed",
+            ran: true,
           }),
         ])
           await expect(asked).rejects.toThrow(answered(status));
@@ -245,40 +247,122 @@ describe("the connector host's calls to Marfa", () => {
     });
   });
 
-  it("registers with the connector's own key, as the kit does, and reports one failed run", async () => {
-    const { send, sent } = recorder(
-      marfaAnswer(201, { id: "reg-1", name: "rss" }),
-      marfaAnswer(201, { id: "run-1" }),
-    );
-    const api = hostApi("https://marfa.example.com", "marfa_k1_host", send);
-    await api.reportStartFailure({
-      plugin: "rss",
-      key: "marfa_k1_rss",
-      readOnlyTypes: ["rss.entry"],
-      at: new Date("2026-11-23T09:00:00Z"),
-      error:
-        "The connector's process exited 1 (it failed) before it registered",
+  describe("reporting a start that failed", () => {
+    interface Held {
+      id: string;
+      key_id: string;
+      description: string | null;
+      runs: { outcome: string; error?: string }[];
+    }
+
+    // The doors of Marfa's that a connector's key reaches to register, as the pinned Marfa answers them. The key sees another connector too, as one the owner gave more access does.
+    function standIn() {
+      const held: Held[] = [
+        { id: "other", key_id: "key-9", description: null, runs: [] },
+      ];
+      const own = () => held.find((one) => one.key_id === "key-1");
+      const register = (body: Partial<Held>): Held => {
+        const mine = own() ?? { id: "reg-1", key_id: "key-1", runs: [] };
+        const now = { ...mine, description: null, ...body };
+        held.splice(
+          0,
+          held.length,
+          now,
+          ...held.filter((o) => o.id !== now.id),
+        );
+        return now;
+      };
+      const state = { status: 200 };
+      const send: typeof fetch = async (input, init) => {
+        const request = new Request(input, init);
+        expect(request.headers.get("authorization")).toBe(
+          "Bearer marfa_k1_rss",
+        );
+        const text = await request.text();
+        const body = (text === "" ? {} : JSON.parse(text)) as Partial<Held>;
+        const { pathname } = new URL(request.url);
+        const [, , id, runs] = pathname.split("/");
+        if (state.status !== 200)
+          return marfaAnswer(state.status, { error: { code: "unauthorized" } });
+        if (pathname === "/keys/current")
+          return marfaAnswer(200, { id: "key-1" });
+        if (id === undefined)
+          return request.method === "GET"
+            ? marfaAnswer(200, { data: held })
+            : marfaAnswer(201, register(body));
+        const at = held.findIndex((one) => one.id === id);
+        if (runs === undefined) held.splice(at, 1);
+        else if (request.method === "GET")
+          return marfaAnswer(200, { data: held[at]?.runs });
+        else held[at]?.runs.unshift(body as Held["runs"][number]);
+        return marfaAnswer(200, { ok: true });
+      };
+      const api = hostApi("https://marfa.example.com", "marfa_k1_host", send);
+      const report = (error: string, ran = false) =>
+        api.reportStartFailure({
+          plugin: "rss",
+          key: "marfa_k1_rss",
+          readOnlyTypes: ["rss.entry"],
+          at: new Date("2026-11-23T09:00:00Z"),
+          error,
+          ran,
+        });
+      return { api, report, register, own, held, state };
+    }
+
+    it("registers with the connector's own key, and tells each error once until a run succeeds", async () => {
+      const { report, own } = standIn();
+      expect(await report("no code")).toBe("reported");
+      expect(own()).toMatchObject({
+        name: "rss",
+        description: expect.stringContaining("connector host") as string,
+        read_only_types: ["rss.entry"],
+        runs: [
+          {
+            outcome: "failed",
+            started_at: "2026-11-23T09:00:00.000Z",
+            finished_at: "2026-11-23T09:00:00.000Z",
+            error: "no code",
+          },
+        ],
+      });
+      expect(await report("no sandbox")).toBe("reported");
+      expect(await report("no code")).toBe("known");
+      own()?.runs.unshift({ outcome: "succeeded" });
+      expect(await report("no code")).toBe("reported");
+      expect(own()?.runs).toHaveLength(4);
     });
-    expect(sent).toEqual([
-      {
-        method: "POST",
-        url: "https://marfa.example.com/connectors",
-        auth: "Bearer marfa_k1_rss",
-        body: { name: "rss", read_only_types: ["rss.entry"] },
-      },
-      {
-        method: "POST",
-        url: "https://marfa.example.com/connectors/reg-1/runs",
-        auth: "Bearer marfa_k1_rss",
-        body: {
-          outcome: "failed",
-          started_at: "2026-11-23T09:00:00.000Z",
-          finished_at: "2026-11-23T09:00:00.000Z",
-          error:
-            "The connector's process exited 1 (it failed) before it registered",
-        },
-      },
-    ]);
+
+    it("tells that a process ended before it registered, and nothing once the connector has registered itself", async () => {
+      const { report, register, own } = standIn();
+      await report("no code");
+      expect(await report("exited 1", true)).toBe("reported");
+      register({ description: "Its own" });
+      expect(await report("exited 2", true)).toBe("known");
+      expect(await report("no sandbox")).toBe("reported");
+      expect(own()?.description).toBe("Its own");
+    });
+
+    it("deletes the registration it made, and none that a connector made", async () => {
+      const { api, report, register, held, state } = standIn();
+      const deleted = () => api.deleteStartFailure("marfa_k1_rss");
+      const ids = () => held.map((one) => one.id);
+      await deleted();
+      register({ description: null });
+      await deleted();
+      expect(ids()).toEqual(["reg-1", "other"]);
+      held.shift();
+      await report("no code");
+      state.status = 503;
+      await expect(deleted()).rejects.toThrow("503");
+      // Marfa has ended the key.
+      state.status = 401;
+      await deleted();
+      expect(ids()).toEqual(["reg-1", "other"]);
+      state.status = 200;
+      await deleted();
+      expect(ids()).toEqual(["other"]);
+    });
   });
 
   describe("reading a connector's private hosts", () => {

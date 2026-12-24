@@ -106,7 +106,8 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   "google-tasks": (c) => proveGoogleTasks(c.marfa, c.url, c.armFault),
   youtube: (c) => proveYoutube(c.marfa, c.url, c.armFault),
   control: (c) => proveControl(c.url),
-  "connector-host": (c) => proveConnectorHost(c.url, c.marfa, c.manager),
+  "connector-host": (c) =>
+    proveConnectorHost(c.url, c.marfa, c.manager, c.socket),
   "todoist-mapping": (c) =>
     proveTodoistMapping(c.marfa, c.url, c.manager, c.expire),
   "owner-items": (c) => proveOwnerItems(c.marfa, c.url, c.manager),

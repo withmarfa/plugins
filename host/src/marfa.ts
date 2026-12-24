@@ -3,6 +3,7 @@ import {
   ContractMismatchError,
   createClient,
   type components,
+  type MarfaClient,
 } from "@withmarfa/client";
 import { messageOf } from "./message.js";
 import type { Mode } from "./sandbox.js";
@@ -143,7 +144,13 @@ export interface StartFailure {
   readOnlyTypes: string[];
   at: Date;
   error: string;
+  // The connector's process ran, so it reports its own failures once it has registered itself.
+  ran: boolean;
 }
+
+// The mark of a registration that only the host made, since a connector that registers with the same key replaces these words. Never change them: the next release of the host looks for them too.
+const madeToReport =
+  "Registered by the connector host to report that the connector did not start.";
 
 export interface HostApi {
   self(): Promise<SelfAnswer>;
@@ -156,9 +163,12 @@ export interface HostApi {
     sequence: number,
     signal?: AbortSignal,
   ): Promise<"accepted" | "conflict">;
+  // Registers with the connector's key when nothing has, which replaces what a connector registers at the same time: call it only while the connector is not running.
   reportStartFailure(
     failure: StartFailure,
-  ): Promise<"reported" | "key refused">;
+  ): Promise<"reported" | "known" | "key refused">;
+  // Deletes the registration `reportStartFailure` made with this key, unless the connector has registered with it since.
+  deleteStartFailure(key: string): Promise<void>;
   privateHosts(
     registration: string,
     credential: string,
@@ -180,6 +190,21 @@ export function hostApi(
   const timeout = (signal?: AbortSignal): AbortSignal => {
     const deadline = AbortSignal.timeout(30_000);
     return signal ? AbortSignal.any([signal, deadline]) : deadline;
+  };
+  const connectorClient = (credential: string): MarfaClient =>
+    createClient({ baseUrl: origin, credential, fetch: send });
+  const registrationOf = async (connector: MarfaClient) => {
+    const key = await call(origin, () =>
+      connector.GET("/keys/current", { signal: timeout() }),
+    );
+    if (!key.ok) return key;
+    const listed = await call(origin, () =>
+      connector.GET("/connectors", { signal: timeout() }),
+    );
+    if (!listed.ok) return listed;
+    // A key the owner gave `connectors.manage` is shown every connector.
+    const own = listed.data.data.find((one) => one.key_id === key.data.id);
+    return { ok: true as const, own };
   };
   return {
     async self() {
@@ -205,13 +230,10 @@ export function hostApi(
       return { kind: "failed", reason: answer.reason };
     },
     async connectorKeyId(credential, signal) {
-      const connector = createClient({
-        baseUrl: origin,
-        credential,
-        fetch: send,
-      });
       const answer = await call(origin, () =>
-        connector.GET("/keys/current", { signal: timeout(signal) }),
+        connectorClient(credential).GET("/keys/current", {
+          signal: timeout(signal),
+        }),
       );
       if (!answer.ok) throw new Error(answer.reason);
       return answer.data.id;
@@ -244,26 +266,44 @@ export function hostApi(
       return "accepted";
     },
     async reportStartFailure(failed) {
-      const connector = createClient({
-        baseUrl: origin,
-        credential: failed.key,
-        fetch: send,
-      });
-      const registered = await call(origin, () =>
-        connector.POST("/connectors", {
-          body: {
-            name: failed.plugin,
-            ...(failed.readOnlyTypes.length > 0 && {
-              read_only_types: failed.readOnlyTypes,
-            }),
-          },
-          signal: timeout(),
-        }),
-      );
-      if (!registered.ok) {
-        if (refusedKey(registered)) return "key refused";
-        throw new Error(`registering was refused: ${registered.reason}`);
+      const connector = connectorClient(failed.key);
+      const held = await registrationOf(connector);
+      if (!held.ok) {
+        if (refusedKey(held)) return "key refused";
+        throw new Error(held.reason);
       }
+      const { own } = held;
+      if (own !== undefined) {
+        if (failed.ran && own.description !== madeToReport) return "known";
+        const runs = await call(origin, () =>
+          connector.GET("/connectors/{id}/runs", {
+            params: { path: { id: own.id }, query: { limit: 100 } },
+            signal: timeout(),
+          }),
+        );
+        if (!runs.ok) throw new Error(runs.reason);
+        for (const run of runs.data.data) {
+          if (run.outcome !== "failed") break;
+          if (run.error === failed.error) return "known";
+        }
+      }
+      const registered =
+        own !== undefined
+          ? { ok: true as const, data: own }
+          : await call(origin, () =>
+              connector.POST("/connectors", {
+                body: {
+                  name: failed.plugin,
+                  description: madeToReport,
+                  ...(failed.readOnlyTypes.length > 0 && {
+                    read_only_types: failed.readOnlyTypes,
+                  }),
+                },
+                signal: timeout(),
+              }),
+            );
+      if (!registered.ok)
+        throw new Error(`registering was refused: ${registered.reason}`);
       const at = failed.at.toISOString();
       const reported = await call(origin, () =>
         connector.POST("/connectors/{id}/runs", {
@@ -281,14 +321,27 @@ export function hostApi(
         throw new Error(`the run was refused: ${reported.reason}`);
       return "reported";
     },
+    async deleteStartFailure(key) {
+      const connector = connectorClient(key);
+      const held = await registrationOf(connector);
+      if (!held.ok) {
+        // A key that Marfa has ended deletes nothing.
+        if (refusedKey(held)) return;
+        throw new Error(held.reason);
+      }
+      if (held.own?.description !== madeToReport) return;
+      const { id } = held.own;
+      const deleted = await call(origin, () =>
+        connector.DELETE("/connectors/{id}", {
+          params: { path: { id } },
+          signal: timeout(),
+        }),
+      );
+      if (!deleted.ok) throw new Error(deleted.reason);
+    },
     async privateHosts(registration, credential, setting, signal) {
-      const connector = createClient({
-        baseUrl: origin,
-        credential,
-        fetch: send,
-      });
       const answer = await call(origin, () =>
-        connector.GET("/connectors/{id}/settings", {
+        connectorClient(credential).GET("/connectors/{id}/settings", {
           params: { path: { id: registration } },
           signal,
         }),

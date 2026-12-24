@@ -5,7 +5,11 @@ import {
   type Shortfalls,
 } from "../src/probe.js";
 import { ConnectorSandbox } from "../src/sandbox.js";
-import { SandboxUnavailable, startFailure } from "../src/sandbox-plan.js";
+import {
+  CheckFailed,
+  SandboxUnavailable,
+  startFailure,
+} from "../src/sandbox-plan.js";
 import type { MachineReach } from "../src/this-machine.js";
 
 function probing(...outcomes: ("works" | Shortfalls | Error)[]) {
@@ -99,6 +103,30 @@ describe("deciding how a connector starts", () => {
     expect(seen.probes).toBe(1);
     expect((await sandbox.decide()).mode).toBe("off");
     expect(seen.probes).toBe(2);
+  });
+
+  it("gives what may be told of a check that failed: never a path, nor what a program printed", async () => {
+    const path = "/Users/José Núñez García/node";
+    const { sandbox } = probing(
+      Object.assign(new Error(`ENOENT: no such file, realpath '${path}'`), {
+        code: "ENOENT",
+      }),
+      startFailure("darwin", 71, `sandbox-exec: execvp() of '${path}' failed`),
+      new CheckFailed("the signal peer did not start"),
+      new Error(`something else at ${path}`),
+    );
+    const told: (string | undefined)[] = [];
+    for (let start = 0; start < 4; start++) {
+      const { mode, reported } = await sandbox.decide();
+      expect(mode).toBe("unknown");
+      told.push(reported);
+    }
+    expect(told).toEqual([
+      "ENOENT",
+      "the check of the sandbox ended with 71",
+      "the signal peer did not start",
+      undefined,
+    ]);
   });
 
   it("logs why it is off, or not known, once for each change, and that it is on again", async () => {

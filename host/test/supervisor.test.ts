@@ -13,7 +13,9 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { run } from "../src/commands.js";
 import { writeSecret, writeWhole } from "../src/files.js";
+import { Home } from "../src/home.js";
 import { takeInputs } from "../src/inputs.js";
 import { maxHeapMb, permissionFlags } from "../src/permission-flags.js";
 import type { Assigned } from "../src/marfa.js";
@@ -23,12 +25,17 @@ import {
   connectorCode,
   everyFile,
   logOf,
+  marfaAnswer,
   scratch,
   sha256,
   supervised,
   unanswered,
   until,
 } from "./helpers.js";
+import {
+  pinnedNode,
+  pinnedNodeTimeout,
+} from "../../scripts/test/pinned-node.js";
 
 const minute = 60_000;
 
@@ -313,7 +320,7 @@ describe("the connector host's supervisor", () => {
     });
   });
 
-  it("starts nothing while the host cannot check the sandbox, and waits longer each time, even when the owner asks for a run", async () => {
+  it("starts nothing while the host cannot check the sandbox, and waits longer each time, but for one try at once when the owner asks for a run", async () => {
     let decisions = 0;
     const host = supervised(undefined, () => {
       decisions += 1;
@@ -327,8 +334,9 @@ describe("the connector host's supervisor", () => {
     );
     host.api.connectors = [entry];
     await host.step();
-    expect(decisions).toBe(1);
-    for (const [tried, wait] of [5000, 10_000, 20_000].entries()) {
+    await host.step();
+    expect(decisions).toBe(2);
+    for (const [tried, wait] of [10_000, 20_000].entries()) {
       expect(host.spawned("rss")).toBe(0);
       expect(host.supervisor.status().connectors[0]).toMatchObject({
         state: "stopped",
@@ -336,10 +344,10 @@ describe("the connector host's supervisor", () => {
       });
       host.clock.advance(wait - 1);
       await host.step();
-      expect(decisions).toBe(tried + 1);
+      expect(decisions).toBe(tried + 2);
       host.clock.advance(1);
       await host.step();
-      expect(decisions).toBe(tried + 2);
+      expect(decisions).toBe(tried + 3);
     }
     await until(() => host.starts("rss").length === 1);
     expect(host.api.keys).toHaveLength(1);
@@ -1349,6 +1357,40 @@ describe("the connector host's supervisor", () => {
       expect(supervisor.status().connectors[0]?.detail).toBe("running");
     });
 
+    it("tries at once when the owner asks for a run, once for each request, and waits 5 s after the first crash once it is mended", async () => {
+      const { home, api, server, clock, step, supervisor, lines } =
+        supervised();
+      const code = server.serve("rss", connectorCode({ exit: 1 }));
+      const ask = (at: string): void => {
+        api.connectors = [
+          assigned("rss", "0.0.1", code, { run_requested_at: at }),
+        ];
+      };
+      mkdirSync(home.code("rss"), { recursive: true });
+      lock(home.connector("rss"));
+      const tries = (): number =>
+        lines.filter((line) => line.includes("trying again in")).length;
+      ask("2026-11-23T09:00:00Z");
+      for (let n = 0; n < 60; n++) {
+        await step();
+        clock.advance(1000);
+      }
+      expect(tries()).toBe(4);
+      ask("2026-11-23T09:01:00Z");
+      for (let n = 0; n < 10; n++) {
+        await step();
+        clock.advance(1000);
+      }
+      expect(tries()).toBe(5);
+      chmodSync(home.connector("rss"), 0o700);
+      clock.advance(5 * minute);
+      await step();
+      await until(() => supervisor.status().connectors[0]?.state === "stopped");
+      expect(
+        Date.parse(supervisor.status().connectors[0]?.nextStart ?? ""),
+      ).toBe(clock.at + 5000);
+    });
+
     it("waits longer each time when the key Marfa just made cannot be written", async () => {
       const { home, api, server, clock, step, supervisor } = supervised();
       api.connectors = [
@@ -1704,34 +1746,69 @@ describe("the connector host's supervisor", () => {
       expect(api.reports).toEqual([]);
     });
 
-    it("reports nothing while the version before keeps running", async () => {
+    it("reports nothing while the version before keeps running, and status says which runs and why", async () => {
       const { api, server, step, poll, supervisor } = supervised();
       const code = server.serve("rss", connectorCode());
       api.connectors = [assigned("rss", "0.0.1", code)];
       await step();
       api.connectors = [assigned("rss", "0.0.2", { ...code, sha256: wrong })];
       for (let n = 0; n < 5; n++) await poll();
-      expect(supervisor.status().connectors[0]?.state).toBe("running");
+      expect(supervisor.status().connectors[0]).toMatchObject({
+        state: "running",
+        version: "0.0.1",
+        waiting: expect.stringMatching(
+          /^version 0\.0\.2 waits: the code at .* so it was not kept$/,
+        ) as string,
+      });
       expect(api.reports).toEqual([]);
     });
 
-    it("reports a sandbox it cannot check once for each reason, naming no path", async () => {
+    it("tries a new version, or a run the owner asks for, at once however long the last wait, and tells the new version's refusal only at its second", async () => {
+      const { api, server, step, poll, spawned } = supervised();
+      const code = server.serve("rss", connectorCode());
+      const served = server.files.get(code.url);
+      if (served === undefined) throw new Error("nothing is served");
+      server.files.delete(code.url);
+      api.connectors = [assigned("rss", "0.0.1", code)];
+      await step();
+      // Its next tries are an hour apart.
+      for (let n = 0; n < 130; n++) await poll();
+      expect(api.reports).toHaveLength(1);
+      const asked = server.asked.length;
+      const next = { ...code, sha256: wrong };
+      api.connectors = [assigned("rss", "0.0.2", next)];
+      await poll();
+      expect(server.asked).toHaveLength(asked + 1);
+      expect(api.reports).toHaveLength(1);
+      await poll();
+      expect(server.asked).toHaveLength(asked + 2);
+      expect(api.reports).toHaveLength(2);
+      server.files.set(code.url, served);
+      api.connectors = [
+        assigned("rss", "0.0.2", code, {
+          run_requested_at: "2026-11-23T09:00:00Z",
+        }),
+      ];
+      await poll();
+      expect(spawned("rss")).toBe(1);
+    });
+
+    it("reports a sandbox it cannot check once for each reason that may be told, on each version's key", async () => {
       let tries = 0;
-      let why =
-        "ENOENT: no such file, realpath '/Users/Jane Doe/Library/node' (4";
+      let reported: string | undefined = "ENOENT";
       const { api, server, clock, step, poll, supervisor } = supervised(
         undefined,
         () => {
           tries += 1;
           return Promise.resolve({
             mode: "unknown",
-            reason: `${why}${String(tries)})`,
+            reason: "ENOENT: realpath '/Users/Jane Doe/node'",
+            ...(reported !== undefined && { reported }),
           });
         },
       );
-      api.connectors = [
-        assigned("rss", "0.0.1", server.serve("rss", connectorCode())),
-      ];
+      const code = server.serve("rss", connectorCode());
+      api.connectors = [assigned("rss", "0.0.1", code)];
       await step();
       for (let n = 0; n < 50; n++) {
         clock.advance(1000);
@@ -1739,16 +1816,72 @@ describe("the connector host's supervisor", () => {
       }
       expect(tries).toBeGreaterThan(2);
       expect(api.reports).toEqual([]);
+      const said =
+        "The connector was not started: its host could not check the operating-system sandbox";
+      const told = () => api.reports.map((report) => report.error);
       for (let n = 0; n < 20; n++) await poll();
-      expect(api.reports.map((report) => report.error)).toEqual([
-        expect.stringMatching(
-          /^The connector was not started: its host could not check the operating-system sandbox: ENOENT: no such file, realpath \[path\] \(4\d+\)$/,
-        ),
-      ]);
+      expect(told()).toEqual([`${said}: ENOENT`]);
       expect(supervisor.status().connectors[0]?.detail).toContain("Jane Doe");
-      why = "the signal peer did not start (";
+      reported = undefined;
       for (let n = 0; n < 10; n++) await poll();
-      expect(api.reports).toHaveLength(2);
+      expect(told()).toEqual([`${said}: ENOENT`, said]);
+      api.connectors = [assigned("rss", "0.0.2", code)];
+      for (let n = 0; n < 10; n++) await poll();
+      expect(told()).toEqual([`${said}: ENOENT`, said, said]);
+      expect([...api.registered.keys()]).toEqual([api.keys[1]]);
+    });
+
+    it("clears its report before it makes the next key, tries again when Marfa does not answer, and then goes on without", async () => {
+      const { api, server, clock, step, poll, spawned } = supervised();
+      const code = server.serve("rss", connectorCode());
+      const refused = { ...code, sha256: wrong };
+      api.connectors = [assigned("rss", "0.0.1", refused)];
+      await step();
+      await poll();
+      const [first = ""] = api.keys;
+      expect(api.registered.has(first)).toBe(true);
+      api.deleteFails = true;
+      api.connectors = [assigned("rss", "0.0.2", code)];
+      await poll();
+      expect(api.keys).toHaveLength(1);
+      api.deleteFails = false;
+      clock.advance(5000);
+      await step();
+      expect(api.registered.has(first)).toBe(false);
+      expect(api.keys).toHaveLength(2);
+      expect(spawned("rss")).toBe(1);
+      api.deleteFails = true;
+      api.connectors = [assigned("rss", "0.0.3", code)];
+      const before = api.deletions;
+      for (let n = 0; n < 3; n++) await poll();
+      expect(api.deletions).toBe(before + 3);
+      expect(spawned("rss")).toBe(2);
+    });
+
+    it("reports a connector that then ends before it registers itself, also after a restart", async () => {
+      const first = supervised();
+      const { api, home } = first;
+      const code = first.server.serve("rss", connectorCode({ exit: 1 }));
+      api.connectors = [assigned("rss", "0.0.1", { ...code, sha256: wrong })];
+      await first.step();
+      await first.poll();
+      await first.supervisor.stop();
+      const { server, step, poll, supervisor } = supervised(
+        undefined,
+        undefined,
+        { home, api },
+      );
+      server.serve("rss", connectorCode({ exit: 1 }));
+      api.connectors = [
+        assigned("rss", "0.0.1", code, { registration_id: "reg-1" }),
+      ];
+      await step();
+      await until(() => supervisor.status().connectors[0]?.state === "stopped");
+      await poll();
+      expect(api.reports.map((report) => report.error)).toEqual([
+        expect.stringContaining("its code was refused"),
+        "The connector's process exited 1 (it failed) before it registered: it failed",
+      ]);
     });
 
     it("tries a report that did not reach Marfa again, on a new key once Marfa refuses the old one", async () => {
@@ -1780,6 +1913,7 @@ describe("the connector host's supervisor", () => {
       assigned("rss", "0.0.1", failing, { registration_id: "reg-1" }),
     ];
     await step();
+    api.registered.set(api.keys[0] ?? "", { own: true, errors: [] });
     await until(() => starts("rss").length === 1);
     await until(() => supervisor.status().connectors[0]?.state === "stopped");
     clock.advance(minute);
@@ -1918,7 +2052,7 @@ describe("the connector host's supervisor", () => {
     // request cuts short.
     await until(() => starts("rss").length === 2);
     expect(lines.join("\n")).toContain(
-      "the owner asked for a run, so it starts now",
+      "the owner asked for a run, so it is tried now",
     );
   });
 
@@ -2356,4 +2490,72 @@ describe("a connector running without the sandbox in status", () => {
       sandboxReason: "sandbox-exec: sandbox_apply: Operation not permitted",
     });
   });
+});
+
+describe("a host whose loop fails", () => {
+  it(
+    "stops its connectors, frees the folder and exits 1, which its service starts again",
+    async () => {
+      const home = new Home(scratch());
+      writeWhole(
+        home.hostJson,
+        JSON.stringify({
+          origin: "https://marfa.example.com",
+          id: "host-1",
+          name: "Studio Mac",
+        }),
+      );
+      writeSecret(home.hostKey, "marfa_k1_host");
+      const code = connectorCode();
+      mkdirSync(home.code("rss"), { recursive: true });
+      writeFileSync(home.codeFile("rss", sha256(code)), code);
+      let connectors: unknown = [
+        assigned("rss", "0.0.1", {
+          url: "https://code.example.com/rss",
+          sha256: sha256(code),
+          size: code.length,
+        }),
+      ];
+      const clock = vi.spyOn(Date, "now");
+      const running = run({
+        home,
+        env: {},
+        execPath: await pinnedNode(),
+        stopped: new Promise(() => undefined),
+        send: (input, init) => {
+          const { url } = new Request(input, init);
+          return Promise.resolve(
+            url.endsWith("/self")
+              ? marfaAnswer(200, {
+                  id: "host-1",
+                  name: "Studio Mac",
+                  connectors,
+                })
+              : marfaAnswer(201, {
+                  plugin: "rss",
+                  key: "marfa_k1_rss",
+                  key_id: "key-1",
+                  source: "rss",
+                }),
+          );
+        },
+        tickMs: 10,
+      });
+      try {
+        await until(() => logOf(home, "rss").includes("START "));
+        // An answer the loop cannot read, at the poll a clock that jumps asks for.
+        connectors = null;
+        const jumped = performance.timeOrigin + performance.now() + 3_600_000;
+        clock.mockImplementation(() => jumped);
+        expect(await running).toBe(1);
+      } finally {
+        clock.mockRestore();
+      }
+      const log = readFileSync(home.hostLog, "utf8");
+      expect(log).toContain("failed, so it stops every connector");
+      expect(log).toMatch(/rss: stopped/);
+      expect(existsSync(home.lock)).toBe(false);
+    },
+    pinnedNodeTimeout,
+  );
 });

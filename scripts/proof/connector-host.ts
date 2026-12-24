@@ -224,6 +224,7 @@ export async function proveConnectorHost(
   url: string,
   marfa: MarfaClient,
   manager: MarfaClient,
+  socket: string,
 ): Promise<void> {
   const work = await mkdtemp(join(tmpdir(), "proof-connector-host-"));
   const owner = { MARFA_API_URL: url, MARFA_API_KEY: installerKeyAt(url) };
@@ -243,20 +244,23 @@ export async function proveConnectorHost(
     const tls = await certificate(work);
     code = await serveCode(tls, bytes);
     const codeUrl = code.url;
-    await installPlugin(url, "rss", undefined, {
-      edit: async (folder) => {
-        const file = join(folder, "plugin.json");
-        const plugin = JSON.parse(await readFile(file, "utf8")) as {
-          connector: Record<string, unknown>;
-        };
-        plugin.connector["code"] = {
-          url: codeUrl,
-          sha256,
-          size: bytes.length,
-        };
-        await writeFile(file, JSON.stringify(plugin, null, 2));
-      },
-    });
+    const installRss = (version: string): Promise<void> =>
+      installPlugin(url, "rss", undefined, {
+        version,
+        edit: async (folder) => {
+          const file = join(folder, "plugin.json");
+          const plugin = JSON.parse(await readFile(file, "utf8")) as {
+            connector: Record<string, unknown>;
+          };
+          plugin.connector["code"] = {
+            url: codeUrl,
+            sha256,
+            size: bytes.length,
+          };
+          await writeFile(file, JSON.stringify(plugin, null, 2));
+        },
+      });
+    await installRss("0.0.1");
     await setSettings(url, "rss", {
       rss_feeds: `${feeds.url}/atom.xml`,
       rss_private_hosts: "127.0.0.1",
@@ -320,6 +324,11 @@ export async function proveConnectorHost(
       const { data } = await manager.GET("/connectors");
       return data?.data.find((one) => one.id === id)?.last_run ?? undefined;
     };
+    const attention = async (): Promise<string> => {
+      const listed = await runMarfa(["--socket", socket, "attention"]);
+      if (listed.code !== 0) throw new Error(listed.stderr);
+      return listed.stdout;
+    };
     const updates = await running.command(["updates", "off"]);
     if (updates.code !== 0) throw new Error(updates.stderr);
     await check(
@@ -352,7 +361,8 @@ export async function proveConnectorHost(
             told.error?.startsWith(
               "The connector was not started: its host could not check the operating-system sandbox: ",
             ) !== true ||
-            told.error.includes(work)
+            told.error.includes(work) ||
+            !(await attention()).includes(told.error)
           )
             throw new Error(`Marfa was told ${JSON.stringify(told)}`);
           return `the host tried again with longer waits, RSS never started or had a mode reported, and Marfa shows a failed run: ${told.error}`;
@@ -361,6 +371,7 @@ export async function proveConnectorHost(
         }
       },
     );
+    await installRss("0.0.2");
     await check(
       "connector-host: when this machine cannot run the sandbox, the archived host runs RSS and local status shows fallback and the registration describes the reported start",
       async () => {
@@ -385,7 +396,7 @@ export async function proveConnectorHost(
             async () => {
               const status = await running.command(["status"]);
               return (
-                status.stdout.includes("rss 0.0.1: running as process ") &&
+                status.stdout.includes("rss 0.0.2: running as process ") &&
                 status.stdout.includes(sandboxWarning)
               );
             },
@@ -427,6 +438,22 @@ export async function proveConnectorHost(
           if (process.platform !== "darwin")
             await rename(`${launcher}.aside`, launcher);
         }
+      },
+    );
+    await check(
+      "connector-host: once the next version runs on a key of its own, the failed run the host reported is gone from Marfa's attention list, with the registration it was made on",
+      async () => {
+        const listed = await attention();
+        const { data } = await manager.GET("/connectors");
+        const own = (await control()).registration;
+        if (
+          listed.includes("The connector was not started") ||
+          data?.data.map((one) => one.id).join() !== own
+        )
+          throw new Error(
+            `${listed}\nregistrations: ${JSON.stringify(data?.data)}\n${running.log}`,
+          );
+        return `marfa attention does not name it, and the one registration left is the connector's own, ${own}`;
       },
     );
     const fallbackRun = (await lastRun())?.id;

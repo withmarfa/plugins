@@ -9,6 +9,17 @@ export type SandboxMode = "on" | "off" | "plain";
 // connector can use up what the host needs to check it, such as ports.
 export class SandboxUnavailable extends Error {}
 
+// The check itself did not work.
+export class CheckFailed extends Error {
+  constructor(
+    message: string,
+    // The same words each time, naming no path of this machine.
+    readonly reported = message,
+  ) {
+    super(message);
+  }
+}
+
 // The launcher's exit for a machine it cannot work on, a code Node does not use.
 const launcherUnavailable = 69;
 
@@ -33,12 +44,14 @@ export function startFailure(
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line !== "");
-  const reason =
+  const ended = `the check of the sandbox ended with ${String(status)}`;
+  const reason = (
     lines.find((line) => /^sandbox(-exec)?: /.test(line)) ??
-    [`the check of the sandbox ended with ${String(status)}`, ...lines]
-      .slice(0, 2)
-      .join(": ");
-  return new (unavailable ? SandboxUnavailable : Error)(reason.slice(0, 300));
+    [ended, ...lines].slice(0, 2).join(": ")
+  ).slice(0, 300);
+  return unavailable
+    ? new SandboxUnavailable(reason)
+    : new CheckFailed(reason, ended);
 }
 
 export interface ConnectorPlan {

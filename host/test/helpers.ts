@@ -232,16 +232,33 @@ export class ScriptedApi implements HostApi {
   }
 
   reportAnswer: "reported" | "key refused" | Error = "reported";
+  // What each key registered: the errors told on it, and whether the connector registered itself.
+  readonly registered = new Map<string, { own: boolean; errors: string[] }>();
 
   reportStartFailure(
     failure: StartFailure,
-  ): Promise<"reported" | "key refused"> {
+  ): Promise<"reported" | "known" | "key refused"> {
     if (this.reportAnswer !== "reported")
       return this.reportAnswer instanceof Error
         ? Promise.reject(this.reportAnswer)
         : Promise.resolve(this.reportAnswer);
+    const held = this.registered.get(failure.key) ?? { own: false, errors: [] };
+    this.registered.set(failure.key, held);
+    if ((failure.ran && held.own) || held.errors.includes(failure.error))
+      return Promise.resolve("known");
+    held.errors.push(failure.error);
     this.reports.push(failure);
     return Promise.resolve("reported");
+  }
+
+  deleteFails = false;
+  deletions = 0;
+
+  deleteStartFailure(key: string): Promise<void> {
+    this.deletions += 1;
+    if (this.deleteFails) return Promise.reject(new Error("503 unavailable"));
+    if (this.registered.get(key)?.own === false) this.registered.delete(key);
+    return Promise.resolve();
   }
 
   privateHosts(
