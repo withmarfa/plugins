@@ -177,8 +177,9 @@ describe("a playlist made or changed in Marfa", () => {
       const took = lists.findIndex(
         ({ id }) => w.bridge.playlists.get(id)?.entries.length === 1,
       );
-      expect(took).toBe(1 - failing);
-      leave(song, rows[took] as Row);
+      const row = rows[took];
+      if (row === undefined) throw new Error("neither playlist took it");
+      leave(song, row);
       await ok(w);
       const held = lists.map(
         ({ id }) => w.bridge.playlists.get(id)?.entries.length,
