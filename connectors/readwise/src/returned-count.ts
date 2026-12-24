@@ -4,6 +4,8 @@ const waitingLimit = 1_000;
 export interface CountedState {
   kept?: { count: number; at: string };
   waiting?: number[];
+  // Deleted highlights whose copies can't be known, and when a copy last came that may be of one.
+  unknown?: { count: number; at: string };
 }
 
 const recent = (kept: CountedState["kept"], now: number) =>
@@ -16,6 +18,17 @@ export function countReturned(saved: CountedState, now: number): void {
     count: (recent(saved.kept, now)?.count ?? 0) + 1,
     at: new Date(now).toISOString(),
   };
+}
+
+/** Whether this is news: the owner has not been told of it in the last week. */
+export function noteUnknown(
+  saved: CountedState,
+  count: number,
+  now: number,
+): boolean {
+  const told = recent(saved.unknown, now) !== undefined;
+  saved.unknown = { count, at: new Date(now).toISOString() };
+  return !told;
 }
 
 export function noteWaiting(
@@ -43,6 +56,14 @@ export function reportReturned(
     condition(
       "readwise:returned",
       `${came}. Marfa kept ${one ? "yours as it was" : "yours as they were"}, and brought back none you had deleted`,
+    );
+  }
+  const unknown = recent(saved.unknown, now)?.count;
+  if (unknown !== undefined) {
+    const one = unknown === 1;
+    condition(
+      "readwise:returned-unknown",
+      `${many(unknown)} deleted in Readwise or in Marfa can't be recognized if ${one ? "its source sends it" : "their sources send them"} again: the type ${one ? "it is" : "they are"} on keeps no link, place or time, and Readwise hasn't sent ${one ? "it" : "them"} since the connector began to note these. A copy comes in as a new highlight. The next run archives any that Readwise deleted, with your text, note and tags. To keep one, set it back to active, and the connector makes it in Readwise again`,
     );
   }
   const held = saved.waiting?.length ?? 0;

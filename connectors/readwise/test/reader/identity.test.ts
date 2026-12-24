@@ -882,6 +882,41 @@ it.each(["active", "archived", "trashed"] as const)(
   },
 );
 
+it("goes on with a row the export moved to a second ID, where the saved claims hold the row's first key beside it", async () => {
+  const f = lifecycleFixture();
+  const [row] = f.rows.splice(1);
+  f.rows.length = 0;
+  if (!row) throw new Error("missing row");
+  row.properties = {
+    ...row.properties,
+    canonical_key: "one:reader-highlight:hi",
+    readwise_id: "42",
+  };
+  f.rows.push(row);
+  const claim = (id: string, active: boolean) => ({
+    natural: `one:highlight:${id}`,
+    readwiseId: id,
+    observed: "a".repeat(32),
+    sourceId: 7,
+    parent: "doc",
+    active,
+  });
+  const key = "one:reader-highlight:hi";
+  const blocked = { natural: "one:highlight:41", readwiseId: "42" };
+  f.saved.set(
+    "identities",
+    cache({ [key]: [claim("41", false), claim("42", true), blocked] }),
+  );
+  const identities = await f.load();
+  await identities.prepare(f.client, 5);
+  expect(await identities.resolve(f.document)).toMatchObject({
+    enrichment: {
+      sourceId: "one:highlight:41",
+      properties: { readwise_id: "42" },
+    },
+  });
+});
+
 it("enriches a Reader-only natural row without reassigning an existing export identity", async () => {
   const f = lifecycleFixture();
   f.rows.splice(0);

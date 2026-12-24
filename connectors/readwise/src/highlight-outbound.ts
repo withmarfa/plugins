@@ -26,7 +26,9 @@ import {
 } from "./reader.js";
 import { exportIdOf } from "./reader/identity.js";
 import type { ReaderBody } from "./reader/reader-write-client.js";
+import { withReadBack } from "./read-back.js";
 import { digestOf, replacedWith, written, type Written } from "./replaced.js";
+import type { ReturnedState } from "./returned.js";
 
 const excerptOf = "excerpt-of";
 
@@ -63,6 +65,51 @@ export function identitiesOf(change: Change): Identities {
       (origin === "reader" && highlights === named ? external : "") ||
       undefined,
     highlights,
+  };
+}
+
+/** The live highlight the source sent in place of the one a row names, where it has. */
+export async function sentAgain(
+  id: number | undefined,
+  { state }: OutboundContext,
+  { highlights }: Vendor,
+): Promise<HighlightDetail | undefined> {
+  const { returned = [] } = (state.get("export") ?? {}) as ReturnedState;
+  for (const [sent, held] of [...returned].reverse()) {
+    const standing = held === id ? await highlights.highlight(sent) : undefined;
+    if (standing !== undefined) return standing;
+  }
+  return undefined;
+}
+
+const originFields = ["readwise_id", "external_id", "readwise_source", "url"];
+
+/** The highlight's IDs, from what the connector keeps beside the row where its type says less. */
+export async function keptIdentities(
+  change: Change,
+  context: OutboundContext,
+  vendor: Vendor,
+): Promise<Identities> {
+  const item = await withReadBack(change.item, originFields, context);
+  const known = identitiesOf({ ...change, item });
+  if (
+    known.reader !== undefined ||
+    known.highlights === undefined ||
+    change.kind !== "purged" ||
+    context.written(item.type).includes("readwise_source")
+  )
+    return known;
+  // A purge takes what was kept along, so only the address Readwise holds still says.
+  const detail =
+    (await vendor.highlights.highlight(known.highlights)) ??
+    (await sentAgain(known.highlights, context, vendor));
+  const [, id] =
+    /^https:\/\/read\.readwise\.io\/read\/([^/?#]+)$/.exec(detail?.url ?? "") ??
+    [];
+  const named = id === undefined ? undefined : await vendor.reader.document(id);
+  return {
+    ...known,
+    reader: named?.category === "highlight" ? id : undefined,
   };
 }
 
@@ -135,11 +182,13 @@ function updateOf(request: JsonValue | undefined): Update | undefined {
 async function updateInReadwise(
   change: Change,
   id: number,
-  { outbound }: OutboundContext,
+  context: OutboundContext,
   { highlights }: Vendor,
 ): Promise<Entry> {
+  const { outbound } = context;
   const { item } = change;
   const wanted = wantedOf(change);
+  const kept = await withReadBack(item, ["readwise_replaced"], context);
   let intent = outbound.get(item.id);
   const saved = updateOf(intent?.request);
   const before = await highlights.highlight(id);
@@ -164,7 +213,7 @@ async function updateInReadwise(
   const replaced =
     saved?.replaced ??
     replacedWith(
-      item,
+      kept,
       Object.fromEntries(
         differing
           .filter((field) => before[field].trim() !== "")
@@ -174,7 +223,7 @@ async function updateInReadwise(
   if (
     intent === undefined &&
     replaced !== undefined &&
-    !isDeepStrictEqual(replaced, item.properties["readwise_replaced"])
+    !isDeepStrictEqual(replaced, kept.properties["readwise_replaced"])
   ) {
     const request = {
       op: "update",
@@ -246,7 +295,7 @@ export const colorWaits = () =>
 async function updateInReader(
   change: Change,
   id: string,
-  { state }: OutboundContext,
+  context: OutboundContext,
   vendor: Vendor,
 ): Promise<Entry | undefined> {
   const { item } = change;
@@ -254,7 +303,7 @@ async function updateInReader(
   const before = await readerHighlight(id, vendor);
   if (before === undefined) throw gone("Reader");
   const document = await sendToReader(before, wanted.note, change, vendor);
-  const known = readwiseId(item) ?? exportIdOf(item, state);
+  const known = readwiseId(item) ?? (await exportIdOf(item, context));
   let detail: HighlightDetail | undefined;
   if (wanted.color !== undefined) {
     detail =
@@ -313,7 +362,7 @@ export async function updateHighlight(
   )
     return undefined;
   refuseLongTags(change);
-  const { reader, highlights } = identitiesOf(change);
+  const { reader, highlights } = await keptIdentities(change, context, vendor);
   if (reader !== undefined)
     return updateInReader(change, reader, context, vendor);
   if (highlights === undefined)

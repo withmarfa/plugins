@@ -4,6 +4,7 @@ import type {
   Entry,
   RowPolicy,
 } from "@withmarfa/connector";
+import { ofAnotherAccount } from "./mapping.js";
 export const readerFileType: TypeDefinition = {
   id: "readwise.file",
   label: "Readwise file",
@@ -64,17 +65,42 @@ export const readerPictureType: TypeDefinition = {
 };
 export const readerPictureFields = readerFileFields;
 
+/** What later content work reads back from a file it saved, on any type. */
+export const readerFileReadsBack = [
+  "resource_kind",
+  "content_key",
+  "reader_revision",
+  "preservation",
+  "source_url",
+] as const;
+
+// Every type a file can land on holds its link, which starts with the document's own.
+function savedFor(
+  account: string,
+  { properties }: Pick<Item, "properties">,
+): boolean {
+  const link = properties["canonical_key"];
+  return (
+    typeof link === "string" &&
+    ["document", "highlight"].some((kind) =>
+      link.startsWith(`${account}:reader-${kind}:`),
+    )
+  );
+}
+
 export function readerFilePolicy(
   account: string | undefined,
   item?: Item,
   entry?: Entry,
 ): RowPolicy {
+  const file = entry ?? item;
   if (
     account === undefined ||
-    (item !== undefined && item.properties["account"] !== account)
+    file === undefined ||
+    (item !== undefined && ofAnotherAccount(item, account)) ||
+    !savedFor(account, file)
   )
     return { owned: false };
-  const properties = entry?.properties ?? item?.properties;
   return {
     // Both connectors retain these files. Only a fresh preservation write can
     // replace them; a watch must not replay its own older agreement.
@@ -84,10 +110,6 @@ export function readerFilePolicy(
         entry === undefined ? "observe" : "mirror",
       ]),
     ),
-    owned:
-      properties?.["account"] === account &&
-      typeof properties["document_key"] === "string" &&
-      (properties["document_key"].startsWith(`${account}:reader-document:`) ||
-        properties["document_key"].startsWith(`${account}:reader-highlight:`)),
+    owned: true,
   };
 }

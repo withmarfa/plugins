@@ -3,7 +3,11 @@ import { plainPassage } from "./display.js";
 import type { OutboundContext, Vendor } from "./outbound-vendor.js";
 import { ownSourceType } from "./own-source.js";
 import { keepHeld } from "./before-trash.js";
-import { identitiesOf, type Identities } from "./highlight-outbound.js";
+import {
+  identitiesOf,
+  keptIdentities,
+  type Identities,
+} from "./highlight-outbound.js";
 import { remember, remembered } from "./highlight-memory.js";
 import {
   stepOf,
@@ -86,14 +90,19 @@ export async function deleteHighlight(
 ): Promise<void> {
   const step = pendingStep(change, context);
   const pending = context.outbound.get(change.item.id);
+  const named = doomedId(doomed(change, context));
+  const isDeleted = (id: string | undefined) =>
+    id !== undefined && remembered("deleted", context).includes(id);
   const { reader, highlights } =
-    step?.op !== "create"
-      ? doomed(change, context)
-      : pending?.requestNotApplied === true
+    step?.op === "create"
+      ? pending?.requestNotApplied === true
         ? none
-        : await unanswered(step, context, vendor);
+        : await unanswered(step, context, vendor)
+      : step === undefined && !isDeleted(named)
+        ? await keptIdentities(change, context, vendor)
+        : doomed(change, context);
   const id = doomedId({ reader, highlights });
-  if (id !== undefined && !remembered("deleted", context).includes(id)) {
+  if (id !== undefined && !isDeleted(id)) {
     // A highlight whose remake is unfinished holds less than its earlier trash kept.
     if (change.kind === "trashed" && step === undefined)
       await keepHeld(change, { reader, highlights }, context, vendor);
@@ -101,6 +110,9 @@ export async function deleteHighlight(
     else if (highlights !== undefined)
       await vendor.highlights.remove(highlights);
     remember("deleted", id, context);
+    // A purge that follows says no more than the row does.
+    if (named !== undefined && named !== id)
+      remember("deleted", named, context);
   }
   if (pending?.acknowledged === false)
     await context.outbound.acknowledge(change.item.id, pending.token);

@@ -139,8 +139,10 @@ export interface Agreement {
   beforeTrash?: JsonValue;
   // The `since` of the beginning of its kind the row was settled for.
   settled?: string;
-  // The `Carrying` the row was last settled for, and the fields that settled.
-  carriedAs?: { id: string; fields: string[] };
+  // The `Carrying` the row was last settled for, the fields that settled, and
+  // whether an entry was written since. One settled before the kit noted that
+  // doesn't say.
+  carriedAs?: { id: string; fields: string[]; entered?: boolean };
   // The carried fields whose agreed value a person wrote before the mapping
   // carried them, until one side changes it.
   byHand?: string[];

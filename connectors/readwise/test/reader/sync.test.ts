@@ -1046,9 +1046,9 @@ it("rejects malformed compressed listing identities before resuming vendor reads
   ]);
   await f.run(1);
   const saved = f.states.get("reader-list")?.get("listing") as {
-    walk: { missing: unknown };
+    pending: unknown;
   };
-  saved.walk.missing = { encoding: "deflate-base64", data: "not valid" };
+  saved.pending = { encoding: "deflate-base64", data: "not valid" };
   const calls = f.requests.length;
   await expect(f.run()).rejects.toThrow(
     /compressed listing identities are invalid/,
@@ -1107,34 +1107,38 @@ describe("Reader listing completeness evidence", () => {
       );
     },
   );
-  it("counts unique IDs across restart rather than repeated rows", async () => {
+  const repeating = () => {
     const f = fixture();
+    f.rows.push(stored("unlisted"));
     f.reader.page = (query?: ReaderQuery) =>
       Promise.resolve({
         count: query?.cursor ? 1 : 2,
         nextPageCursor: query?.cursor ? null : "next",
         results: [{ id: "same", category: "article" }],
       });
-    await f.run(1);
+    const asked: string[] = [];
+    f.reader.document = (id) => {
+      asked.push(id);
+      return Promise.resolve({ id, category: "article" });
+    };
+    return { ...f, asked };
+  };
+  it("rejects a document listed twice in one run", async () => {
+    const f = repeating();
     await expect(f.run()).rejects.toThrow(/count/);
     expect(f.states.get("reader-list")?.get("listing")).not.toHaveProperty(
       "fullAt",
     );
   });
-  it("rejects overlapping pages even when the remaining row counts agree", async () => {
-    const f = fixture();
-    f.setPages([
-      [{ id: "a", category: "article" }],
-      [
-        { id: "a", category: "article" },
-        { id: "b", category: "article" },
-      ],
-    ]);
+  it("asks for what no page listed where a document moved between two runs of a walk", async () => {
+    const f = repeating();
     await f.run(1);
-    await expect(f.run()).rejects.toThrow(/count/);
-    expect(f.states.get("reader-list")?.get("listing")).not.toHaveProperty(
+    await f.run(1);
+    expect(f.states.get("reader-list")?.get("listing")).toHaveProperty(
       "fullAt",
     );
+    expect(f.asked).toEqual(["unlisted"]);
+    expect(f.archives).toEqual([]);
   });
 });
 
@@ -1270,7 +1274,7 @@ it("restarts count evidence when Reader expires the cursor", async () => {
   expect(f.states.get("reader-list")?.get("listing")).toHaveProperty("fullAt");
 });
 
-it("compresses thousands of observed IDs and resumes a complete inventory", async () => {
+it("keeps thousands of listed documents in little room and resumes a complete inventory", async () => {
   const f = fixture(true);
   const rows: ReaderDocument[] = Array.from({ length: 5422 }, (_, n) => ({
     id: createHash("sha256").update(String(n)).digest("hex").slice(0, 36),
@@ -1280,14 +1284,65 @@ it("compresses thousands of observed IDs and resumes a complete inventory", asyn
   f.setPages([rows.slice(0, 4000), rows.slice(4000)]);
   await f.run(1);
   expect(f.states.get("reader-list")?.get("listing")).toMatchObject({
-    walk: {
-      total: 5422,
-      identities: { encoding: "deflate-base64" },
-    },
+    walk: { listed: 4000, keys: expect.any(String) as string },
   });
   await f.run();
   expect(f.states.get("reader-list")?.get("listing")).toHaveProperty("fullAt");
   expect(Math.max(...f.checkpointBytes)).toBeLessThan(512 * 1024);
+});
+
+it("goes on with a walk of several runs while documents are saved and deleted in Reader, and archives only what Reader no longer has", async () => {
+  const f = fixture();
+  const article = (id: string) => ({ id, category: "article" });
+  for (const id of ["a", "c", "moved", "gone"]) f.rows.push(stored(id));
+  f.setPages([
+    [article("a"), article("b")],
+    [article("c"), article("d")],
+    [article("moved"), article("gone")],
+  ]);
+  await f.run(1);
+  f.setPages([
+    [article("moved"), article("a")],
+    [article("b"), article("c")],
+    [article("d"), article("new"), article("newer")],
+  ]);
+  await f.run(1);
+  expect(f.archives).toEqual([]);
+  await f.run(1);
+  expect(f.states.get("reader-list")?.get("listing")).toHaveProperty("fullAt");
+  expect(f.archives).toEqual(["one:reader-document:gone"]);
+  expect(f.writes.map(({ entry }) => entry.properties["reader_id"])).toEqual(
+    expect.arrayContaining(["a", "b", "c", "d", "new", "newer"]),
+  );
+});
+
+it("queues no content for documents whose kind is turned off, which would never go", async () => {
+  const f = fixture();
+  await f.run();
+  expect(f.jobs).toHaveLength(1);
+  const off = fixture();
+  Object.assign(off.context, {
+    written: (type: string) => (type === "readwise.source" ? [] : ["text"]),
+  });
+  await off.run();
+  expect(off.jobs).toEqual([]);
+});
+
+it("starts again after a count that moves within one run", async () => {
+  const f = fixture();
+  f.setPages([
+    [{ id: "a", category: "article" }],
+    [{ id: "b", category: "article" }],
+  ]);
+  const page = f.reader.page.bind(f.reader);
+  f.reader.page = async (query) => {
+    const answer = await page(query);
+    return query?.cursor ? { ...answer, count: answer.count + 1 } : answer;
+  };
+  await expect(f.run()).rejects.toThrow(/remaining count/);
+  expect(f.states.get("reader-list")?.get("listing")).not.toHaveProperty(
+    "walk",
+  );
 });
 
 it("stops listing when an item lookup is throttled without valid retry guidance", async () => {
@@ -1344,17 +1399,8 @@ it("resumes the observed Reader remaining counts of 8248, 8148 and 8048", async 
   await f.run(1);
   await f.run(1);
   expect(f.states.get("reader-list")?.get("listing")).toMatchObject({
-    walk: {
-      total: 8248,
-      cursor: "3",
-    },
+    walk: { listed: 300, cursor: "3" },
   });
-  const saved = f.states.get("reader-list")?.get("listing") as {
-    walk: { identities: string[] };
-  };
-  expect(saved.walk.identities).toHaveLength(300);
-  expect(saved.walk.identities).toContain("reader-0");
-  expect(saved.walk.identities).toContain("reader-299");
   expect(f.states.get("reader-list")?.get("listing")).not.toHaveProperty(
     "completed",
   );
@@ -1410,7 +1456,7 @@ it.each(["resume", "checkpoint failure", "cancellation"] as const)(
     const waitUntil = vi.fn((until: string) => {
       expect(until).toBe("2026-10-15T00:01:00.000Z");
       expect(f.states.get("reader-list")?.get("listing")).toMatchObject({
-        walk: { cursor: null, seen: [], identities: [] },
+        walk: { cursor: null, seen: [], listed: 0 },
       });
       expect(f.writes).toEqual([]);
       if (outcome === "cancellation")
