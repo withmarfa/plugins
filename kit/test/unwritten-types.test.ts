@@ -112,6 +112,23 @@ describe("a type that a kind lands on and the key does not write", () => {
     },
   );
 
+  it.each([
+    ["mapped onto another type", true],
+    ["off", false],
+  ])(
+    "names turning the kind off as a way out only where another kind would go on: the other is %s",
+    async (_, on) => {
+      harness.server.mapOntoTickets("entry");
+      const other = harness.server.mapping.kinds["entry"];
+      if (other !== undefined) other.enabled = on;
+      reaching(undefined);
+      expect(await harness.twoWay(connected())).toBe(3);
+      expect(
+        String(harness.lastRun().error).includes("Or turn the kind note off"),
+      ).toBe(on);
+    },
+  );
+
   it("loses nothing made meanwhile", async () => {
     const held = connected();
     held.entries.push({

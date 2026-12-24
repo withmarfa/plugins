@@ -305,8 +305,9 @@ async function judgeKey<E extends SettingsDeclaration>(
     if (!noPluginHolds(error)) throw error;
     mapping = defaultMapping();
   }
-  const landing = connector.types.filter((kind) => landsOnOwn(kind, mapping));
-  const stopping = landing.filter(({ type }) => lacking.has(type.id));
+  const stopping = connector.types.filter(
+    (kind) => landsOnOwn(kind, mapping) && lacking.has(kind.type.id),
+  );
   if (stopping.length > 0)
     return {
       problem: [
@@ -315,7 +316,9 @@ async function judgeKey<E extends SettingsDeclaration>(
           key,
           plugin,
           stopping,
-          landing.length > stopping.length,
+          connector.types.some(
+            (kind) => kindEnabled(kind, mapping) && !stopping.includes(kind),
+          ),
           await marfa.typeProblems(connectorId),
         ),
       ]
