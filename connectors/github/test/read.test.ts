@@ -1102,16 +1102,40 @@ describe("a repository", () => {
     const repository = github.addRepository("someone/tracker");
     const issue = github.addIssue(repository);
     const comment = github.addComment(issue, "Hello");
+    const past = {
+      state: "closed" as const,
+      state_reason: "completed",
+      closed_at: github.ago(5),
+    };
+    const merged = github.addPullRequest(repository, {
+      ...past,
+      pr_state: "merged",
+      merged_at: github.ago(100),
+      updated_at: github.ago(100),
+    });
+    const closed = github.addIssue(repository, {
+      ...past,
+      closed_by: merged.node,
+    });
+    const said = github.addComment(closed, "Done");
     await ok();
+    const old = [closed, said, merged].map(({ node }) => node);
+    // Too old for any listing from here on.
+    closed.unlisted = Infinity;
+    closed.closed_by = null;
     repository.installation = 2;
     const output = await ok();
     expect(output).toContain("was taken out of the App's installation");
     expect(row(repository.node).state).toBe("archived");
     expect(row(issue.node).state).toBe("archived");
     expect(row(comment.node).state).toBe("archived");
+    expect(old.map((node) => row(node).state)).toEqual(
+      old.map(() => "archived"),
+    );
     expect(kept()[repository.node]).toBeUndefined();
     repository.installation = 1;
     await ok();
+    expect(old.map((node) => row(node).state)).toEqual(old.map(() => "active"));
     expect(row(repository.node).state).toBe("active");
     expect(row(issue.node).state).toBe("active");
     expect(row(comment.node).state).toBe("active");

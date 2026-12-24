@@ -807,13 +807,13 @@ async function readAll(
   const next: Record<string, Kept> = {};
   for (const [node, { repository, installation }] of listed) {
     next[node] = {
-      ...kept[node],
+      // Taken out and put back, it is read as for the first time.
+      ...(kept[node]?.leaving !== true && kept[node]),
       installation,
       name: repository.full_name,
       id: repository.id,
     };
     Reflect.deleteProperty(next[node], "paused");
-    Reflect.deleteProperty(next[node], "leaving");
   }
   const listing: Listing = new Map();
   const readUnlisted = async (
@@ -1376,8 +1376,12 @@ async function syncRepository(
     }
   }
   const waitedBefore = new Map(Object.entries(repository.waiting ?? {}));
+  const returningIssues = new Set(
+    await returning(context, issueType, at, repository),
+  );
   const around = [
     ...held,
+    ...returningIssues,
     ...waitedBefore.keys(),
     ...prs.flatMap((pr) =>
       pr.closingIssues
@@ -1439,7 +1443,10 @@ async function syncRepository(
   );
   for (const pr of await pullRequestsByNode(
     octokit,
-    closingPRs.map((pr) => pr.id),
+    [
+      ...closingPRs.map((pr) => pr.id),
+      ...(await returning(context, pullRequestType, at, repository)),
+    ],
     options.rollup,
   )) {
     if (options.synced.has(pr.repository.node)) allPRs.set(pr.node, pr);
@@ -1612,6 +1619,9 @@ async function syncRepository(
     scope: new Set([
       ...[...scope].filter((one) => !waitingNumbers.has(one)),
       ...released.map((one) => one.number),
+      ...written
+        .filter((one) => returningIssues.has(one.node))
+        .map((one) => one.number),
     ]),
     hidden,
   };
@@ -1673,6 +1683,19 @@ async function syncRepository(
   if (!options.check) return kept;
   await checkComments(context, octokit, where, options.homesOf, wrote);
   return { ...kept, checked: started.toISOString() };
+}
+
+// A first read may be of a repository that was taken out, which archived its rows. The listings leave out what is too old for the window, so its archived rows are read by node, and come back.
+async function returning(
+  context: Context,
+  type: string,
+  home: Home,
+  { open }: Kept,
+): Promise<string[]> {
+  if (open !== undefined) return [];
+  return (await rowsIn(context, type, home, { state: "any" })).flatMap((row) =>
+    row.state === "archived" ? (linkOf(row) ?? []) : [],
+  );
 }
 
 async function writeComments(
