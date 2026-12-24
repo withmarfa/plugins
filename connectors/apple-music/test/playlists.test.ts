@@ -578,7 +578,7 @@ describe("deleting and restoring a playlist", () => {
     expect(w.bridge.titles(link)).toEqual(["B", "A"]);
     expect(writes(w, /\/restore$/)).toHaveLength(1);
     expect(problem(w, "apple-music-not-added:")).toContain(
-      "without 1 of its songs, which isn't in your library",
+      "without 1 of its songs, which isn't in your library or which Music didn't add",
     );
     // Music holds a song outside the library only while a playlist does.
     expect(songRow(w, borrowed.id).state).toBe("archived");

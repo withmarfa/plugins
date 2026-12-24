@@ -427,7 +427,6 @@ export class MusicStub {
     const { name, description, folder, entries } = one;
     return {
       ...one,
-      entries: entries.filter((song) => this.songs.has(song)),
       songCount: entries.length,
       readOnly: this.readOnly(one),
       etag: hash({ name, description, folder, entries }),
@@ -459,6 +458,7 @@ export class MusicStub {
     const songs = byId(this.songs.values()).filter(
       (one) => one.inLibrary || listed.has(one.id),
     );
+    const served = new Set(songs.map((one) => one.id));
     const albums = new Set(songs.map((one) => one.album));
     return [
       ...byId(this.folders.values()).map((one): [string, Json] => [
@@ -467,7 +467,10 @@ export class MusicStub {
       ]),
       ...byId(this.playlists.values()).map((one): [string, Json] => [
         "playlists",
-        this.servedPlaylist(one),
+        {
+          ...this.servedPlaylist(one),
+          entries: one.entries.filter((song) => served.has(song)),
+        },
       ]),
       ...byId(this.albums.values())
         .filter((one) => albums.has(one.id))

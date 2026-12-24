@@ -345,7 +345,7 @@ export async function proveAppleMusic(
         const said = (await problems())[`apple-music-not-added:${id}`] ?? "";
         assert.match(
           said,
-          /without 1 of its songs, which isn't in your library/,
+          /without 1 of its songs, which isn't in your library or which Music didn't add/,
         );
         await settled();
         const held = onlyInMusic("Drive");

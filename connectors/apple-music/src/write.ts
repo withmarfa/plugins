@@ -783,7 +783,7 @@ async function settle(
   if (missing > 0)
     context.log.condition(
       `apple-music-not-added:${item.id}`,
-      `Music made ${named(item)} without ${String(missing)} of its songs, which ${missing === 1 ? "isn't" : "aren't"} in your library`,
+      `Music made ${named(item)} without ${String(missing)} of its songs, which ${missing === 1 ? "isn't" : "aren't"} in your library or which Music didn't add`,
     );
   const entry =
     answer.playlist === null ? undefined : playlistEntry(answer.playlist);
