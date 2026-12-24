@@ -66,9 +66,11 @@ import {
   cancellationOf,
   carried as beyond,
   keyOf,
-  removed,
+  takenOut,
   withCancellations,
+  withoutBack,
   type Cancellation,
+  type Series,
 } from "./recurrence.js";
 import {
   daysAfter,
@@ -1235,7 +1237,15 @@ async function update(
   let plan: SeriesPlan | undefined;
   if (rulesChanged(change, event)) {
     // Decided before anything is sent, so a declined change sends nothing.
-    plan = await checkedPlan(item, event, parts, zone, from, session);
+    plan = await checkedPlan(
+      change,
+      event,
+      parts,
+      zone,
+      from,
+      session,
+      context,
+    );
     if (plan.lines !== undefined) fields["recurrence"] = plan.lines;
     cancelled = plan.cancelled;
   }
@@ -1263,7 +1273,17 @@ async function update(
   if (plan !== undefined) {
     await applySeries(plan, here, parts.eventId, calendar, session, context);
   }
-  return entryOf(session, calendar, current, cancelled);
+  const entry = entryOf(session, calendar, current, cancelled);
+  // Answered as Marfa sent it, so the next read brings the row what Google changed.
+  return entry !== undefined && plan?.isNews === true
+    ? {
+        ...entry,
+        properties: {
+          ...entry.properties,
+          recurrence: item.properties["recurrence"],
+        },
+      }
+    : entry;
 }
 
 function destinationOf(change: Change, from: string): string | undefined {
@@ -1283,60 +1303,129 @@ interface SeriesPlan {
   readonly cancel: Cancellation[];
   readonly restore: Cancellation[];
   readonly cancelled: Cancellation[];
+  /** Google's own change of the rule, where Marfa's goes over it. */
+  readonly overruled?: readonly string[];
+  /** Whether Google changed something of the series that the row doesn't show yet. */
+  readonly isNews: boolean;
 }
 
 function isExdate(line: string): boolean {
   return /^EXDATE[;:]/i.test(line.trim());
 }
 
+function seriesOf(event: GoogleEvent, zone: string): Series {
+  return {
+    zone,
+    allDay: text(object(event.raw, "start"), "date") !== undefined,
+  };
+}
+
+function cancelledIn(
+  inventory: readonly Json[],
+  seriesId: string,
+): Map<string, Cancellation> {
+  const found = new Map<string, Cancellation>();
+  for (const raw of inventory) {
+    const one = eventOf(raw);
+    if (one?.recurringEventId !== seriesId || one.status !== "cancelled") {
+      continue;
+    }
+    const at = cancellationOf(one);
+    if (at !== undefined) found.set(keyOf(at), at);
+  }
+  return found;
+}
+
+interface Agreed {
+  /** Undefined after a trash, during which Google holds no rule to change. */
+  readonly rules: readonly string[] | undefined;
+  readonly dates: ReadonlyMap<string, Cancellation>;
+}
+
+// What the two sides last agreed on, `undefined` where that isn't known. A
+// trash leaves no line agreed, so it keeps the dates both sides had left out.
+function agreedOn(change: Change, series: Series): Agreed | undefined {
+  const { agreed, beforeTrash, was } = change;
+  if (isJson(beforeTrash) || was === "trashed") {
+    const kept = isJson(beforeTrash) ? beforeTrash["excluded"] : undefined;
+    return { rules: undefined, dates: takenOut(linesOf(kept), series) };
+  }
+  if (agreed === undefined || !Object.hasOwn(agreed, "recurrence")) return;
+  const lines = linesOf(agreed["recurrence"]);
+  return { rules: rulesIn(lines), dates: takenOut(lines, series) };
+}
+
+function rulesIn(lines: readonly string[]): string[] {
+  return lines.filter((line) => !isExdate(line));
+}
+
+function sameRules(a: readonly string[], b: readonly string[]): boolean {
+  const key = (lines: readonly string[]) =>
+    lines
+      .map((line) => line.trim().split(/[:;]/).sort().join(";"))
+      .sort()
+      .join("\n");
+  return key(a) === key(b);
+}
+
 async function planSeries(
-  item: Item,
+  change: Change,
   event: GoogleEvent,
   calendarId: string,
   zone: string,
-  rowLines: readonly string[],
   session: Session,
 ): Promise<SeriesPlan> {
+  const { item } = change;
   const own = event.recurrence;
-  const rules = rowLines.filter((line) => !isExdate(line));
-  if (rules.length === 0 && own.length > 0) {
+  const rowLines = linesOf(item.properties["recurrence"]);
+  const rowRules = rulesIn(rowLines);
+  const ownRules = rulesIn(own);
+  if (rowRules.length === 0 && own.length > 0) {
     throw new Refused(
       `${named(item)} would stop repeating; end a series in Google Calendar itself`,
     );
   }
+  const series = seriesOf(event, zone);
+  const inRow = takenOut(rowLines, series);
+  const agreed = agreedOn(change, series);
+  // Google moves a series' `updated` when one of its dates is cancelled (live calendar, 2026-12-24), so what changed there is told from the lines and not from the time.
+  const isGoogles =
+    agreed?.rules !== undefined &&
+    !sameRules(ownRules, agreed.rules) &&
+    !sameRules(ownRules, rowRules);
+  const isMarfas =
+    agreed?.rules === undefined || !sameRules(rowRules, agreed.rules);
+  // Only what the two sides agreed on tells a date the person put back from one Google cancelled since.
+  // With nothing agreed it stays cancelled: guests see one brought back by mistake, and one left out can still be put back.
+  const before = agreed?.dates;
+  const isBack = (key: string) => before?.has(key) === true && !inRow.has(key);
   const lines = [
-    ...rules,
-    ...own.filter((line) => isExdate(line) && rowLines.includes(line)),
+    ...(isMarfas ? rowRules : ownRules),
+    ...own
+      .filter(isExdate)
+      .flatMap((line) => withoutBack(line, series, isBack)),
   ];
-  const allDay = text(object(event.raw, "start"), "date") !== undefined;
-  const wanted = removed(rowLines, zone);
-  const sent = removed(lines, zone);
-  const want: Cancellation[] = allDay
-    ? [...wanted.days]
-        .filter((one) => !sent.days.has(one))
-        .map((one) => ({ kind: "day", day: one }))
-    : [...wanted.instants]
-        .filter((one) => !sent.instants.has(one))
-        .map((one) => ({ kind: "instant", ms: one }));
+  const sent = takenOut(lines, series);
+  const want = [...inRow].filter(([key]) => !sent.has(key));
   // Every cancelled occurrence, in whatever year: the row no longer says
   // which dates it held, so a window would miss one removed beyond it.
-  const atGoogle = new Map<string, Cancellation>();
-  for (const raw of await session.api.inventory(calendarId)) {
-    const one = eventOf(raw);
-    if (one?.recurringEventId !== event.id || one.status !== "cancelled") {
-      continue;
-    }
-    const at = cancellationOf(one);
-    if (at !== undefined) atGoogle.set(keyOf(at), at);
-  }
-  const wantedKeys = new Set(want.map(keyOf));
+  const atGoogle = cancelledIn(
+    await session.api.inventory(calendarId),
+    event.id,
+  );
+  const missing = want.filter(([key]) => !atGoogle.has(key));
   return {
     lines: JSON.stringify(lines) === JSON.stringify(own) ? undefined : lines,
-    cancel: want.filter((one) => !atGoogle.has(keyOf(one))),
-    restore: [...atGoogle.values()].filter(
-      (one) => !wantedKeys.has(keyOf(one)) && !removedBy(sent, one),
-    ),
-    cancelled: want,
+    cancel: missing.flatMap(([key, one]) => (before?.has(key) ? [] : [one])),
+    restore: [...atGoogle].flatMap(([key, one]) => (isBack(key) ? [one] : [])),
+    cancelled: want.map(([, one]) => one),
+    ...(isGoogles && isMarfas && { overruled: ownRules }),
+    isNews:
+      (!isMarfas && !sameRules(ownRules, rowRules)) ||
+      missing.some(([key]) => before?.has(key)) ||
+      [...sent.keys(), ...atGoogle.keys()].some(
+        (key) => !inRow.has(key) && !isBack(key),
+      ),
   };
 }
 
@@ -1347,32 +1436,23 @@ function rulesChanged(change: Change, event: GoogleEvent): boolean {
 }
 
 async function checkedPlan(
-  item: Item,
+  change: Change,
   event: GoogleEvent,
   parts: { calendarId: string; eventId: string },
   zone: string,
   calendar: CalendarInfo,
   session: Session,
+  context: WriteContext,
 ): Promise<SeriesPlan> {
-  const plan = await planSeries(
-    item,
-    event,
-    parts.calendarId,
-    zone,
-    linesOf(item.properties["recurrence"]),
-    session,
-  );
+  const { item } = change;
+  const plan = await planSeries(change, event, parts.calendarId, zone, session);
   await checkSeries(item, plan, parts, calendar, session);
+  if (plan.overruled !== undefined)
+    context.log.condition(
+      `repeat-overruled:${item.id}`,
+      `How ${named(item)} repeats was changed in both Marfa and Google Calendar, so Marfa's change was sent. Google Calendar had ${plan.overruled.join(" ") || "no repeat"}`,
+    );
   return plan;
-}
-
-function removedBy(
-  sent: { instants: Set<number>; days: Set<string> },
-  one: Cancellation,
-): boolean {
-  return one.kind === "instant"
-    ? sent.instants.has(one.ms)
-    : sent.days.has(one.day);
 }
 
 function stepsOf(
@@ -1436,6 +1516,7 @@ async function applySeries(
   context: WriteContext,
 ): Promise<void> {
   const parts = { calendarId, eventId: seriesId };
+  if (plan.isNews) lookAgain(context.state, calendarId, seriesId);
   for (const [one, status] of stepsOf(plan)) {
     const found = await occurrenceOf(session, parts, one);
     if (found === undefined) {
@@ -1544,6 +1625,8 @@ async function deleteEvent(
   const reason =
     event === undefined ? undefined : deleteRefused(event, calendar, changed);
   if (reason !== undefined) throw decline(item, reason);
+  if (change.kind === "trashed" && event !== undefined)
+    await keepExcluded(item, event, calendar, changed, context);
   const { calendarId, eventId } = parts;
   const took = await sendDelete(
     change,
@@ -1555,6 +1638,30 @@ async function deleteEvent(
     },
   );
   return took ? { event: found } : undefined;
+}
+
+async function keepExcluded(
+  item: Item,
+  event: GoogleEvent,
+  calendar: CalendarInfo,
+  changed: readonly Json[],
+  context: WriteContext,
+): Promise<void> {
+  const start = object(event.raw, "start");
+  const zone = zoneOf(text(start, "timeZone"), calendar.zone);
+  const series = seriesOf(event, zone);
+  const atGoogle = new Set([
+    ...cancelledIn(changed, event.id).keys(),
+    ...takenOut(event.recurrence, series).keys(),
+  ]);
+  const both = [
+    ...takenOut(linesOf(item.properties["recurrence"]), series),
+  ].flatMap(([key, one]) => (atGoogle.has(key) ? [one] : []));
+  // Where they are too many to keep, a restore leaves every date out.
+  if (both.length > 0)
+    await context.keepBeforeTrash(item, {
+      excluded: withCancellations([], both, zone),
+    });
 }
 
 function deleteRefused(
@@ -1744,7 +1851,15 @@ async function changeSeries(
   const event = answered(item, back);
   const fields = patchOf(change.changed, item, event, calendar);
   const zone = zoneOf(text(object(back, "start"), "timeZone"), calendar.zone);
-  const plan = await checkedPlan(item, event, parts, zone, calendar, session);
+  const plan = await checkedPlan(
+    change,
+    event,
+    parts,
+    zone,
+    calendar,
+    session,
+    context,
+  );
   if (plan.lines !== undefined) fields["recurrence"] = plan.lines;
   if (Object.keys(fields).length > 0) {
     await session.api.patch(

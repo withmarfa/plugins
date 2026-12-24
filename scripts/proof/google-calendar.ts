@@ -215,7 +215,7 @@ export async function proveGoogleCalendar(
     );
 
     await check(
-      "google-calendar: edits to a single, an all-day and a recurring event, and an event made in Marfa, each reach Google once",
+      "google-calendar: edits to a single, an all-day and a recurring event, and an event made in Marfa, each reach Google once, and a date cancelled in Google just before its series was edited stays cancelled",
       async () => {
         await edit(marfa, await rowOf("lunch"), {
           title: "Long lunch",
@@ -223,6 +223,13 @@ export async function proveGoogleCalendar(
           ends_at: "2031-03-14T14:30:00Z",
         });
         await edit(marfa, await rowOf("away"), { place: "Lisbon" });
+        google.cancel(me, "weekly_20310324T090000Z", {
+          recurringEventId: "weekly",
+          originalStartTime: {
+            dateTime: "2031-03-24T09:00:00Z",
+            timeZone: london,
+          },
+        });
         await edit(marfa, await rowOf("weekly"), {
           recurrence: ["RRULE:FREQ=WEEKLY;COUNT=8", "EXDATE:20310317T090000Z"],
         });
@@ -259,6 +266,13 @@ export async function proveGoogleCalendar(
         assert.deepEqual(held("weekly")["recurrence"], [
           "RRULE:FREQ=WEEKLY;COUNT=8",
         ]);
+        assert.equal(held("weekly_20310324T090000Z")["status"], "cancelled");
+        assert.deepEqual(await properties("weekly", "recurrence"), [
+          [
+            "RRULE:FREQ=WEEKLY;COUNT=8",
+            "EXDATE:20310317T090000Z,20310324T090000Z",
+          ],
+        ]);
         assert.equal(held(later)["summary"], "Planning, much later");
         const created = [...google.store(me).values()].filter(
           ({ event }) => event["summary"] === "Dentist",
@@ -269,7 +283,7 @@ export async function proveGoogleCalendar(
           made.id,
         );
         assert.equal(google.writes().length, 5);
-        return "4 edits and 1 create, in 5 writes";
+        return "4 edits and 1 create, in 5 writes, and both cancelled dates are in the row";
       },
     );
 

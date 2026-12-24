@@ -22,6 +22,15 @@ Restore the event in Google Calendar instead, and the next run brings its row ou
 - **A delete that Google never answered** is sent again only if the event is still as it was just before the delete. If someone restored or changed it in Google by then, it stays, and its row comes out of the bin the same way.
 - **An event the connector may not delete,** such as one with guests, stays in Google, and its row stays in the bin whatever changes there.
 
+## Changing a repeating event
+
+A series is one row whose `recurrence` holds its rule and an `EXDATE` for each date it skips, however the date was cancelled.
+
+- **Add a date** and its occurrence is cancelled in Google. **Take one out** and the occurrence comes back, if Marfa and Google both had it cancelled when they last agreed.
+- **A date that someone cancelled or brought back in Google** since the last run stays as they left it, even if you edit the series in Marfa before the next run. The row takes the date after your edit is sent.
+- **A rule changed on both sides** since the last run goes to Marfa's change, and a condition says what Google had. If you changed only dates in Marfa, Google's rule stays.
+- **Where the connector can't tell** which of the two happened, such as when Marfa no longer keeps the version you both agreed on, the date stays cancelled. Take it out again to bring it back.
+
 ## Add it
 
 1. Install the plugin: `marfa plugins install google-calendar`.
