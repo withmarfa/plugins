@@ -1789,6 +1789,31 @@ describe("a trash, restore and purge", () => {
     });
   });
 
+  it("says nothing of an edit that its trash overtook, and sends it with the restore", async () => {
+    calendar.put(
+      me,
+      timed("one", "One", "2026-10-05T10:00:00Z", "2026-10-05T11:00:00Z"),
+    );
+    await landed();
+    const { id } = row(`${me}/one`);
+    server.edit(id, { title: "Mine" });
+    server.trash(id);
+    for (let runs = 3; runs > 0; runs -= 1) {
+      await landed();
+      expect(conditions()).toEqual({});
+    }
+    expect(writes().map(({ method }) => method)).toEqual(["DELETE"]);
+    server.restore(id);
+    await landed();
+    await landed();
+    expect(calendar.event(me, "one")).toMatchObject({
+      status: "confirmed",
+      summary: "Mine",
+    });
+    expect(row(`${me}/one`).properties["title"]).toBe("Mine");
+    expect(conditions()).toEqual({});
+  });
+
   it("brings an event back without sending its call", async () => {
     const call = {
       hangoutLink: "https://meet.example.test/aaa-bbbb-ccc",
