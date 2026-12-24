@@ -141,6 +141,7 @@ function placeOf(fullName: string, number: number): string {
 function entryOf(
   thread: RestThread,
   nodes: ReadonlyMap<string, string>,
+  on: (type: string) => boolean,
 ): Entry | undefined {
   const { subject, repository } = thread;
   if (
@@ -174,10 +175,14 @@ function entryOf(
     occurred_at: thread.updated_at,
     changed_at: thread.updated_at,
     connections: {
-      [about]:
-        node === undefined || kind === undefined
-          ? []
-          : [{ type: kind.type, id: node }],
+      // `held` answers no row of a kind that is off, so the row it is about
+      // isn't known.
+      ...((kind === undefined || on(kind.type)) && {
+        [about]:
+          node === undefined || kind === undefined
+            ? []
+            : [{ type: kind.type, id: node }],
+      }),
       [references]: [],
     },
   };
@@ -306,7 +311,7 @@ export async function readNotifications(
     if (polled <= now && now < polled + kept.interval * 1000) return;
   }
   reached(...conditionKeys);
-  const key = `${createHash("sha256").update(token).digest("hex").slice(0, 16)} ${writtenAs(context, notificationType)} ${options.scopeText?.trim().toLowerCase() ?? ""}`;
+  const key = `${createHash("sha256").update(token).digest("hex").slice(0, 16)} ${writtenAs(context, notificationType, ...Object.values(concerned).map(({ type }) => type))} ${options.scopeText?.trim().toLowerCase() ?? ""}`;
   const checked = kept === undefined ? NaN : Date.parse(kept.checked);
   // A thread missing from the last listing is confirmed or cleared by the next one, so while any is, the listing is read whole.
   const since =
@@ -368,7 +373,11 @@ export async function readNotifications(
   const entries: Entry[] = [];
   let unusable = 0;
   for (const thread of admitted.values()) {
-    const entry = entryOf(thread, nodes);
+    const entry = entryOf(
+      thread,
+      nodes,
+      (type) => context.written(type).length > 0,
+    );
     if (entry === undefined) unusable += 1;
     else entries.push(entry);
   }

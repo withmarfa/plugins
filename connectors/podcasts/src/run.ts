@@ -1060,7 +1060,8 @@ export async function readFeeds(context: Context): Promise<void> {
   const archiving = departed.filter(
     (record) => record.archived !== 1 && active(record),
   );
-  if (unsettled.length === 0) {
+  // While the kind is off, no show is read, so none can be told as archived.
+  if (unsettled.length === 0 && context.written(showType.id).length > 0) {
     for (const record of departed) if (!active(record)) record.archived = 1;
     if (archiving.length > 0)
       await context.archive(

@@ -307,6 +307,28 @@ describe("notifications", () => {
     expect(links(thread.id, "about")).toEqual([issue.node]);
   });
 
+  it("keeps what a thread is about while the issue kind is off, and finds it for a thread read meanwhile once the kind is on again", async () => {
+    const repo = github.addRepository("someone/tracker");
+    const issue = github.addIssue(repo, { title: "An issue" });
+    const about = { type: "Issue", title: issue.title, number: issue.number };
+    const thread = github.notifications.add(repo, about);
+    await ok();
+    const turn = (enabled: boolean) => {
+      marfa.mapping.version += 1;
+      marfa.mapping.kinds["issue"] = { enabled };
+    };
+    turn(false);
+    age(25 * 60 * 60, "checked");
+    const later = github.notifications.add(repo, about);
+    await ok();
+    expect(links(thread.id, "about")).toEqual([issue.node]);
+    turn(true);
+    await ok();
+    await ok();
+    expect(links(thread.id, "about")).toEqual([issue.node]);
+    expect(links(later.id, "about")).toEqual([issue.node]);
+  });
+
   it("clears the retired references of a thread, and leaves a mention a person drew to another row", async () => {
     const repo = github.addRepository("someone/tracker");
     const issue = github.addIssue(repo, { title: "An issue" });
