@@ -122,14 +122,34 @@ const stops: Record<string, () => void> = {
     github.pullListsRefused.add(repository.node);
   },
 };
-const mend = (): void => {
-  github.refill("core");
-  github.refill("graphql");
-  github.pullListsRefused.clear();
+const problem = (key: string, link: string): string | undefined =>
+  marfa.problems.get(marfa.keySource)?.[`${key}:${row(link).id}`];
+const makeDaily = (): void => {
+  const { repositories } = marfa.connectorState?.["state"] as {
+    repositories: Record<string, { checked?: string }>;
+  };
+  for (const kept of Object.values(repositories)) kept.checked = github.ago(2);
 };
-
-const waits = (link: string): string | undefined =>
-  marfa.problems.get(marfa.keySource)?.[`unreachable:${row(link).id}`];
+const mapOntoTasks = (): void => {
+  marfa.store(coreTask);
+  marfa.kindTypes = { issue: "github.issue" };
+  marfa.types.set("common.ticket", {
+    id: "common.ticket",
+    parent: "core.task",
+    fields: {},
+  });
+  marfa.types.set("common.ticket.task", {
+    id: "common.ticket.task",
+    parent: "common.ticket",
+    fields: {},
+  });
+  marfa.mapping.version += 1;
+  marfa.mapping.kinds["issue"] = {
+    enabled: true,
+    target_type: "common.ticket.task",
+    tier: "feed",
+  };
+};
 
 describe("an edit of what GitHub changed since it was last read", () => {
   it.each(Object.keys(stops))(
@@ -159,19 +179,14 @@ describe("an edit of what GitHub changed since it was last read", () => {
       expect([issue.body, comment.body, discussion.title, reply.body]).toEqual(
         later,
       );
-      const nodes = [issue, comment, discussion, reply].map(({ node }) => node);
-      expect(nodes.map((node) => waits(node) !== undefined)).toEqual(
-        nodes.map(() => how !== "read whole"),
-      );
-      mend();
-      await ok();
       expect([
         row(issue.node).properties["body"],
         row(comment.node).properties["body"],
         row(discussion.node).properties["title"],
         row(reply.node).properties["body"],
       ]).toEqual(later);
-      expect(nodes.map(waits)).toEqual(nodes.map(() => undefined));
+      for (const { node } of [issue, comment, discussion, reply])
+        expect(problem("conflict-lost", node)).toBeDefined();
       expect(
         marfa.rows
           .filter(
@@ -183,7 +198,7 @@ describe("an edit of what GitHub changed since it was last read", () => {
     },
   );
 
-  it("waits where GitHub changed it after the run read it", async () => {
+  it("gives way where GitHub changed it after the run read it", async () => {
     const issue = github.addIssue(repository, { title: "First" });
     await ok();
     marfa.edit(row(issue.node).id, { title: "From Marfa" });
@@ -197,29 +212,11 @@ describe("an edit of what GitHub changed since it was last read", () => {
     await ok();
     expect(github.onAsked).toBeUndefined();
     expect(issue.title).toBe("From GitHub, later");
-    await ok();
     expect(row(issue.node).properties["title"]).toBe("From GitHub, later");
   });
 
-  it("waits where GitHub closed it for another reason, though the issue is mapped onto a task", async () => {
-    marfa.store(coreTask);
-    marfa.kindTypes = { issue: "github.issue" };
-    marfa.types.set("common.ticket", {
-      id: "common.ticket",
-      parent: "core.task",
-      fields: {},
-    });
-    marfa.types.set("common.ticket.task", {
-      id: "common.ticket.task",
-      parent: "common.ticket",
-      fields: {},
-    });
-    marfa.mapping.version += 1;
-    marfa.mapping.kinds["issue"] = {
-      enabled: true,
-      target_type: "common.ticket.task",
-      tier: "feed",
-    };
+  it("gives way where GitHub closed it for another reason, though the issue is mapped onto a task", async () => {
+    mapOntoTasks();
     const closed = { state: "closed", state_reason: "completed" } as const;
     const issue = github.addIssue(repository, {
       ...closed,
@@ -240,14 +237,30 @@ describe("an edit of what GitHub changed since it was last read", () => {
     unsettle("*");
     await ok();
     expect([issue.state, left.state]).toEqual(["closed", "open"]);
-    expect(waits(issue.node)).toContain("status");
-    await ok();
-    expect(issue.state).toBe("closed");
     expect(row(issue.node).properties["status"]).toBe("canceled");
-    expect(waits(issue.node)).toBeUndefined();
   });
 
-  it("waits with a condition until the daily check, where GitHub changed a comment of a discussion", async () => {
+  it.each([true, false])(
+    "keeps GitHub's own close reason where Marfa's word covers it, whether the run reads it: %s",
+    async (reads) => {
+      mapOntoTasks();
+      const issue = github.addIssue(repository);
+      await ok();
+      marfa.edit(row(issue.node).id, { status: "canceled" });
+      github.edit(issue, {
+        state: "closed",
+        state_reason: "duplicate",
+        closed_at: github.now(),
+      });
+      if (!reads) unsettle("*");
+      await ok();
+      await ok();
+      expect(issue.state_reason).toBe("duplicate");
+      expect(row(issue.node).properties["status"]).toBe("canceled");
+    },
+  );
+
+  it("gives way where only the daily check would read GitHub's change to a comment of a discussion", async () => {
     const discussion = github.addDiscussion(repository);
     const [changed, left] = [answer(discussion, "1"), answer(discussion, "2")];
     discussion.updated_at = github.ago(2);
@@ -260,16 +273,40 @@ describe("an edit of what GitHub changed since it was last read", () => {
       "From GitHub, later",
       "From Marfa",
     ]);
-    expect(waits(changed.node)).toContain("body");
-    const { repositories } = marfa.connectorState?.["state"] as {
-      repositories: Record<string, { checked?: string }>;
-    };
-    for (const kept of Object.values(repositories))
-      kept.checked = github.ago(2);
-    await ok();
     expect(row(changed.node).properties["body"]).toBe("From GitHub, later");
-    expect(waits(changed.node)).toBeUndefined();
   });
+
+  it("goes where it is the later, and GitHub changed the comment while its issue was in the bin", async () => {
+    const issue = github.addIssue(repository);
+    const comment = ours(issue, "Said first");
+    await ok();
+    marfa.trash(row(issue.node).id);
+    await ok();
+    github.editComment(comment, "Said on GitHub");
+    await ok();
+    marfa.transition(row(issue.node).id, "active");
+    await ok();
+    marfa.advance(Date.now() - marfa.time + 60_000);
+    marfa.edit(row(comment.node).id, { body: "Said in Marfa, later" });
+    await ok();
+    expect(comment.body).toBe("Said in Marfa, later");
+    expect(row(comment.node).properties["body"]).toBe("Said in Marfa, later");
+  });
+});
+
+it("reads a change made to a comment while its issue was in the bin with the daily check", async () => {
+  const issue = github.addIssue(repository);
+  const comment = ours(issue, "Said first");
+  await ok();
+  marfa.trash(row(issue.node).id);
+  await ok();
+  github.editComment(comment, "Said on GitHub");
+  await ok();
+  marfa.transition(row(issue.node).id, "active");
+  await ok();
+  makeDaily();
+  await ok();
+  expect(row(comment.node).properties["body"]).toBe("Said on GitHub");
 });
 
 describe("an edit of what GitHub has not changed", () => {

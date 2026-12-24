@@ -4381,12 +4381,15 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
   };
   const holdIfMoved = (
-    { changed, item, kind }: Change,
+    { changed, item, kind, made }: Change,
     now: Entry,
     sends: Iterable<string> = changed,
   ): void => {
     const compared = [...sends].filter((field) => changed.has(field));
-    if (kind === "created" || compared.length === 0) return;
+    // Of a create left unfinished nothing is agreed, so what it made there
+    // would read as the vendor's change.
+    if (kind === "created" || made !== undefined || compared.length === 0)
+      return;
     const { rows } = lane(item.type);
     const moved = rows.movedIn(now, item, compared).map(namedField);
     if (moved.length > 0)

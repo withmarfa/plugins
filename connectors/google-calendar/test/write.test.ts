@@ -4441,7 +4441,6 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
 
     await landed();
 
-    const held = `unreachable:${dated("both").id}`;
     expect(calendar.event(me, "both")).toMatchObject({ summary: "Later" });
     expect(calendar.event(me, "other")).toMatchObject({
       summary: "From Marfa",
@@ -4453,12 +4452,10 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
     expect(calendar.event(me, "weekly")).toMatchObject({
       summary: "From Marfa",
     });
+    expect(dated("both").properties["title"]).toBe("Later");
     expect(
       Object.keys(conditions()).filter((key) => key.startsWith("unreachable:")),
-    ).toEqual([held]);
-    await landed();
-    expect(dated("both").properties["title"]).toBe("Later");
-    expect(conditions()[held]).toBeUndefined();
+    ).toEqual([]);
   });
 
   it("keeps the elapsed length of an event moved past its old end and a clock change when the end is left out", async () => {

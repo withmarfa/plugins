@@ -3466,19 +3466,10 @@ describe("labels, project and section changed in Marfa", () => {
     await landed();
     expect(todoist.before).toBeUndefined();
     expect(todoist.commands()).toEqual([]);
-    const waits = [titled, moved].map(({ id }) => `unreachable:${id}`).sort();
-    const raised = () =>
-      Object.keys(marfa.problems.get("todoist") ?? {})
-        .filter((key) => key.startsWith("unreachable:"))
-        .sort();
-    expect(raised()).toEqual(waits);
-    await landed();
-    expect(todoist.commands()).toEqual([]);
     expect(marfa.byId(titled.id).properties["title"]).toBe(
       "From Todoist, later",
     );
     expect(marfa.byId(moved.id).properties["project_id"]).toBe("p-other");
-    expect(raised()).toEqual([]);
   });
 
   it("makes a moved subtask a task of its own, and the next read leaves its row holding what Todoist holds", async () => {

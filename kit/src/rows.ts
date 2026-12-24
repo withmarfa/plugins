@@ -1433,15 +1433,14 @@ export class Rows {
         }
         if (merged.lost.length > 0)
           this.laterRefused.set(row.id, {
-            values: new Map([
-              ...((part && this.laterRefused.get(row.id)?.values) ?? []),
-              ...[
+            values: new Map(
+              [
                 ...merged.lost,
                 ...(field !== undefined && merged.lost.includes(field)
                   ? [statusLiteralKey]
                   : []),
-              ].map((key) => [key, held(merged.properties, key)] as const),
-            ]),
+              ].map((key) => [key, held(merged.properties, key)]),
+            ),
             why:
               error instanceof Refusal
                 ? `${error.code}, ${error.detail}`
@@ -1593,21 +1592,19 @@ export class Rows {
     )
       return [];
     const entry = this.partOf(given, item, fields);
-    const { kept, taken, properties } = this.merged(entry, item, agreement);
+    const { kept, taken } = this.merged(entry, item, agreement);
     const moved = new Set([...kept, ...taken]);
     // Two of the vendor's words can read as one of the row's.
     const status = this.kind.fieldMap?.statusField();
-    if (status !== undefined) {
-      const word = entry.properties[statusVendorKey];
-      const last = agreement.paired && lastVendorWord(agreement.paired);
-      if (
-        literalOf(properties, status) !== literalOf(item.properties, status) ||
-        (typeof word === "string" &&
-          last !== undefined &&
-          ![last, item.properties[status]].includes(word))
-      )
-        moved.add(status);
-    }
+    const word = entry.properties[statusVendorKey];
+    const last = agreement.paired && lastVendorWord(agreement.paired);
+    if (
+      status !== undefined &&
+      typeof word === "string" &&
+      last !== undefined &&
+      ![last, item.properties[status]].includes(word)
+    )
+      moved.add(status);
     return fields.filter((field) => moved.has(field));
   }
 
@@ -1631,7 +1628,6 @@ export class Rows {
     } finally {
       this.again = undefined;
     }
-    if (this.awaitingCopy.has(id)) return [];
     const { kept } = this.merged(
       entry,
       this.known(id) ?? row,
@@ -1777,7 +1773,7 @@ export class Rows {
     if (part === undefined) {
       this.hooks.dealtWith?.(this.kind.type, entry);
       this.laterRefused.delete(id);
-    } else this.agreedLater(id, part);
+    }
     const value =
       part === undefined ? this.linkOf(cleaned(entry.properties)) : undefined;
     const was = this.store.get(id);
@@ -1841,22 +1837,6 @@ export class Rows {
         ...(file !== undefined && { file: { ...file } }),
       });
     }
-  }
-
-  // The vendor's later values that Marfa refused still stand for the rest.
-  private agreedLater(id: string, fields: readonly string[]): void {
-    const later = this.laterRefused.get(id);
-    if (later === undefined) return;
-    const status = this.kind.fieldMap?.statusField() ?? this.kind.statusField;
-    const settled = new Set([
-      ...fields,
-      ...(status !== undefined && fields.includes(status)
-        ? [statusLiteralKey]
-        : []),
-    ]);
-    const values = [...later.values].filter(([key]) => !settled.has(key));
-    if (values.length === 0) this.laterRefused.delete(id);
-    else this.laterRefused.set(id, { ...later, values: new Map(values) });
   }
 
   // What the create put on the row beside its content is agreed at once. The

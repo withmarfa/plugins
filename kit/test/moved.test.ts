@@ -309,25 +309,60 @@ describe("an edit of a field the vendor has changed, in a run that reads nothing
     });
   });
 
-  it("leaves what the item does not say of the row as it is", async () => {
-    held.tagKind = { tags: true, favorite: true };
+  it("leaves the rest of what the run read of the item as it is", async () => {
+    held.tagKind = { tags: true };
     canRead();
     held.entries = held.entries.map((entry) => ({
       ...entry,
       tags: ["theirs"],
-      favorite: true,
       readOnlyReason: "The vendor keeps it",
     }));
+    harness.server.edit(row().id, { title: "Mine" });
+    held.duringChange = () => {
+      holds({ title: "Theirs", vendor_id: "v2" });
+    };
+    await run();
+    expect(row()).toMatchObject({
+      properties: { title: "Theirs", vendor_id: "v1" },
+      read_only_reason: "The vendor keeps it",
+    });
+    expect(harness.server.tags.get(row().id)).toEqual(["theirs"]);
+    expect(harness.agreement(row().id)).toMatchObject({ link: "v1" });
+  });
+
+  it("goes where Marfa refuses every write to the row, which holds a retired field", async () => {
+    held.kindFields = testFields.filter((field) => field !== "link");
+    held.tagKind = { retired: ["link"] };
+    harness.server.edit(row().id, { link: "https://old.test" });
+    holds({ title: "Theirs" });
+    harness.server.advance(5_000);
+    harness.server.edit(row().id, { title: "Mine" });
+    harness.server.refuseWhere(
+      `PATCH /items/${row().id}`,
+      () => true,
+      400,
+      "invalid_properties",
+    );
+    await run();
+    expect(took).toEqual([["title"]]);
+  });
+
+  it("keeps what the connector reads back of the vendor's value", async () => {
+    held.readsBack = ["title", "note"];
+    canRead();
     await run();
     cannotRead();
-    const before = [...(harness.server.tags.get(row().id) ?? [])];
-    expect(before).toContain("theirs");
+    holds({ title: "Theirs", note: "Their note" });
+    harness.server.advance(5_000);
     harness.server.edit(row().id, { title: "Mine" });
-    holds({ title: "Theirs" });
+    held.duringChange = ({ kind }) => {
+      if (kind === "updated" && took.length > 0) throw new Error("sent twice");
+    };
     await run();
-    expect(row().properties["title"]).toBe("Theirs");
-    expect(row().read_only_reason).toBe("The vendor keeps it");
-    expect(harness.server.tags.get(row().id)).toEqual(before);
+    expect(harness.agreement(row().id)?.["beside"]).toEqual({
+      title: "Theirs",
+      note: "Agreed note",
+    });
   });
 });
 
@@ -459,6 +494,23 @@ describe("an edit goes", () => {
     await run();
     expect(held.changes.map(({ kind }) => kind)).toEqual(["created"]);
     expect(harness.server.byId(made.id).properties["vendor_id"]).toBe("v2");
+  });
+
+  it("as the rest of a create whose run stopped once the row was linked", async () => {
+    const { id } = harness.server.insert(
+      undefined,
+      { title: "Mine", note: "My note" },
+      linkedType.id,
+    );
+    held.vendorIdFor = ({ kind }) => (kind === "created" ? "v1" : undefined);
+    held.failAfterLink = { id, error: new Error("stopped") };
+    cannotRead();
+    expect(await harness.twoWay(held)).toBe(1);
+    holds({ title: "Mine", note: "" });
+    canRead();
+    await run();
+    expect(took).toEqual([["title", "note"]]);
+    expect(harness.server.byId(id).properties["note"]).toBe("My note");
   });
 
   it("as a trash, whatever the vendor changed", async () => {

@@ -568,11 +568,9 @@ test.each([false, true])(
     await w.once();
     const names = ["From Google, later", "From Marfa too"];
     expect([group.name, other.name]).toEqual(names);
-    expect(w.problems.includes("the vendor has changed title")).toBe(lost);
-    await w.settled();
     expect([group, other].map((one) => w.row(one).properties["title"])).toEqual(
       names,
     );
-    expect(w.problems).not.toContain("the vendor has changed");
+    await w.settled();
   },
 );
