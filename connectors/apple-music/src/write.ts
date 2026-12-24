@@ -235,13 +235,25 @@ async function carriedSong(
   }
   const refused: string[] = [];
   const plan = await membership(change, link, context, session, refused);
-  if (plan.held !== undefined) {
-    // One value confirms one playlist, so its songs go though another holds them.
-    for (const step of plan.steps)
-      await sent(step, link, context, session, refused);
-    throw plan.held;
-  }
   let wrote = plan.took;
+  const entry = (): Entry =>
+    songEntry(session.song(link) ?? song, session.places(), session.albums());
+  // One value confirms one playlist, so its songs go though another holds them.
+  const place = async (): Promise<void> => {
+    try {
+      for (const step of plan.steps)
+        if (await sent(step, link, context, session, refused)) wrote = true;
+      if (plan.held !== undefined) throw plan.held;
+    } catch (error) {
+      const met = answerFor(error, item);
+      if (!wrote || !(met instanceof Unreachable)) throw met;
+      throw new Unreachable(met.message, {
+        ...(met.scope !== undefined && { scope: met.scope }),
+        connections: entry().connections,
+      });
+    }
+  };
+  if (plan.held !== undefined) await place();
 
   const wanted: { favorite?: boolean; disliked?: boolean; rating?: number } =
     {};
@@ -277,10 +289,8 @@ async function carriedSong(
     }
   }
 
-  for (const step of plan.steps)
-    if (await sent(step, link, context, session, refused)) wrote = true;
+  await place();
 
-  const now = session.song(link) ?? song;
   if (refused.length > 0) {
     const reason = `Marfa can't change ${[...new Set(refused)].join("; ")}.`;
     if (!wrote)
@@ -292,7 +302,7 @@ async function carriedSong(
       `Music took part of the change to ${named(item)}, and Marfa put the rest back: ${reason}`,
     );
   }
-  return songEntry(now, session.places(), session.albums());
+  return entry();
 }
 
 interface Wanted {
@@ -699,7 +709,7 @@ export async function endRemovals(
 ): Promise<void> {
   const { env, state } = context;
   for (const [id, kept] of Object.entries(removalsIn(state))) {
-    if (kept.held !== true) continue;
+    if (kept.held === undefined) continue;
     const playlist = session.playlist(id);
     const left =
       playlist === undefined ? [] : await removedFrom(playlist, context);
@@ -729,18 +739,18 @@ async function holdRemovals(
   if (removing === undefined) throw unconnected(playlist);
   const size = new Set(playlist.entries).size;
   const over = overHold(removing.length, size);
-  const { ask, kept } = judgeBatch({
+  const { ask, kept, gone } = judgeBatch({
     over,
     count: removing.length,
     members: [playlist.id, ...removing],
     given: context.env.apple_music_confirm_removals,
     kept: removalsIn(context.state)[playlist.id],
   });
+  keepRemovals(context.state, playlist.id, kept);
   if (ask === undefined) {
-    session.removals.set(playlist.id, kept);
+    session.removals.set(playlist.id, gone ?? kept);
     return;
   }
-  keepRemovals(context.state, playlist.id, kept);
   const held = new Unreachable(
     `Marfa would remove ${String(removing.length)} of the ${String(size)} songs in the playlist ${playlistNamed(playlist)} in Music${over ? "" : ", the last of a batch held earlier"}, so none is removed. To remove ${removing.length === 1 ? "it" : "them"}, set apple_music_confirm_removals=${ask} for one run.`,
     { scope: `apple-music-removals:${playlist.id}` },

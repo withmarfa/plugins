@@ -787,7 +787,8 @@ describe("removing many songs", () => {
     expect(list.inMusic()).toBe(38);
   });
 
-  it("removes the same songs from two playlists, each once its own value is given", async () => {
+  // The same 25 of 30 songs taken out of two playlists.
+  async function sharedBy() {
     const all = songs(
       ...Array.from({ length: 30 }, (_, at) => `Song ${String(at)}`),
     );
@@ -796,10 +797,31 @@ describe("removing many songs", () => {
     for (const { id } of lists)
       for (const one of all.slice(0, 25)) leave(one, playlistRow(w, id));
     await ok(w);
-    for (let left = 2; left > 0; left -= 1)
-      await ok(w, { [removals]: asked() });
-    for (const { id } of lists)
-      expect(w.bridge.playlists.get(id)?.entries).toHaveLength(5);
+    const sizes = () =>
+      lists.map(({ id }) => w.bridge.playlists.get(id)?.entries.length);
+    return { all, lists, sizes };
+  }
+
+  it("removes the same songs from two playlists, each once its own value is given", async () => {
+    const { sizes } = await sharedBy();
+    await ok(w, { [removals]: asked() });
+    expect(sizes().sort()).toEqual([30, 5]);
+    await ok(w, { [removals]: asked() });
+    expect(sizes()).toEqual([5, 5]);
+  });
+
+  it("puts a song back in one playlist while another holds its removal", async () => {
+    const { all, lists, sizes } = await sharedBy();
+    await ok(w, { [removals]: asked() });
+    const gone = lists[sizes().indexOf(5)];
+    if (gone === undefined) throw new Error("no playlist lost its songs");
+    const row = playlistRow(w, gone.id);
+    for (const [at, one] of all.slice(0, 2).entries()) join(one, row, at + 1);
+    await ok(w);
+    expect(members(w, row)).toHaveLength(7);
+    expect(sizes().sort()).toEqual([30, 7]);
+    await ok(w, { [removals]: asked() });
+    expect(sizes().sort()).toEqual([5, 7]);
   });
 
   it("keeps a value for its songs over a run in which Music takes none out", async () => {
