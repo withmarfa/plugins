@@ -1,4 +1,4 @@
-import { SettingsRefused } from "@withmarfa/connector";
+import { SettingsRefused, Unreachable } from "@withmarfa/connector";
 import {
   BodyTooLarge,
   guardedFetch,
@@ -97,7 +97,7 @@ export class RaindropFailed extends Error {
   }
 }
 
-// Without `durable` a 429 throws `Unreachable` with `requestNotApplied`, for a write kept in the outbound journal.
+// Without `durable` a 429 or a 401 throws `Unreachable` with `requestNotApplied`, for a write kept in the outbound journal.
 export interface WriteOptions {
   readonly durable?: boolean;
 }
@@ -122,6 +122,7 @@ export type FileAnswer =
 export class RaindropClient {
   private readonly address: ProviderAddress;
   private readonly base: string;
+  private refused: SettingsRefused | undefined;
 
   constructor(private readonly options: ClientOptions) {
     this.address = endpoint(options.base);
@@ -136,6 +137,7 @@ export class RaindropClient {
     file?: { maxBytes: number },
     write?: { method: string; body?: unknown; durable: boolean },
   ): Promise<Response> {
+    if (this.refused !== undefined) throw this.refused;
     const { signal, token } = this.options;
     const response = await this.options.pacer.run(
       async () => {
@@ -185,9 +187,18 @@ export class RaindropClient {
         url.pathname === new URL("user", this.base).pathname)
     ) {
       await response.body?.cancel();
-      throw new SettingsRefused(
+      const refused = new SettingsRefused(
         `Raindrop refused raindrop_token with ${String(response.status)}`,
       );
+      this.refused = refused;
+      // The journal is told first that the write made nothing, which takes a
+      // deadline, here one long past; the next request stops the run.
+      if (write?.durable === false)
+        throw new Unreachable(refused.message, {
+          retryAt: new Date(0).toISOString(),
+          requestNotApplied: true,
+        });
+      throw refused;
     }
     return response;
   }

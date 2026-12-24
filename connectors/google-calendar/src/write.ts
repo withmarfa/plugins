@@ -23,6 +23,7 @@ import {
   connectGoogle,
   didNothing,
   GoogleError,
+  journaled,
   noteDelete,
   toChangeError,
   wasDeleted,
@@ -83,6 +84,7 @@ export type WriteContext = WatchContext<typeof settings>;
 
 interface Session {
   readonly api: CalendarApi;
+  readonly now: () => number;
   readonly account: string;
   readonly calendars: ReadonlyMap<string, CalendarInfo>;
   readonly primary: CalendarInfo | undefined;
@@ -127,6 +129,7 @@ async function open(context: WriteContext, writing: Writing): Promise<Session> {
   }
   return {
     api,
+    now: writing.options?.now ?? Date.now,
     account: access.account,
     calendars,
     primary: [...calendars.values()].find((one) => one.primary),
@@ -774,9 +777,6 @@ async function replace(
   first?: Json,
 ): Promise<Entry | undefined> {
   if (held.acknowledged) return undefined;
-  if (held.requestNotApplied === true) {
-    await context.outbound.prepareRetry(held.change.item.id, held.token);
-  }
   const { item } = held.change;
   const calendar = await calendarIn(session, replacing.calendarId, item);
   const target = linkOf(calendar.id, replacing.eventId);
@@ -820,15 +820,19 @@ async function replace(
       overruled = true;
     }
   }
-  const changed =
-    Object.keys(fields).length === 0
-      ? instance
-      : await session.api.patch(
-          calendar.id,
-          replacing.eventId,
-          fields,
-          text(instance, "etag"),
-        );
+  let changed = instance;
+  if (Object.keys(fields).length > 0) {
+    await prepareRetry(held, context);
+    changed = await journaled(
+      session.api.patch(
+        calendar.id,
+        replacing.eventId,
+        fields,
+        text(instance, "etag"),
+      ),
+      session.now,
+    );
+  }
   // A field Google changed since keeps Google's value. Without an answer
   // the kit takes what was sent as Google's, so the read that follows
   // finds Google's value changed and brings it to the row.
@@ -951,6 +955,15 @@ async function make(
   return settle(held, context, writing);
 }
 
+// Last before a write, since a read that fails first leaves the last one unapplied.
+async function prepareRetry(
+  held: OutboundIntent,
+  context: WriteContext,
+): Promise<void> {
+  if (held.requestNotApplied === true)
+    await context.outbound.prepareRetry(held.change.item.id, held.token);
+}
+
 async function settle(
   held: OutboundIntent,
   context: WriteContext,
@@ -970,12 +983,10 @@ async function settle(
     throw unknownWrite(held.change.item);
   }
   if (held.acknowledged) return undefined;
-  if (held.requestNotApplied === true) {
-    await context.outbound.prepareRetry(held.change.item.id, held.token);
-  }
   const { item } = held.change;
   const session = await sessionFor(context, writing);
   const calendar = await calendarIn(session, making.calendarId, item);
+  await prepareRetry(held, context);
   const { made, token } = await insertOnce(
     held,
     calendar,
@@ -1044,10 +1055,10 @@ async function insertOnce(
   if (found === undefined || found === "gone") {
     await prepare();
     try {
-      const made = await session.api.insert(calendarId, {
-        id: eventId,
-        ...body,
-      });
+      const made = await journaled(
+        session.api.insert(calendarId, { id: eventId, ...body }),
+        session.now,
+      );
       return { made, token };
     } catch (error) {
       if (!(error instanceof GoogleError) || error.status !== 409) throw error;

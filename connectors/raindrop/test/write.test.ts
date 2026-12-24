@@ -301,6 +301,31 @@ describe("a create whose answer was lost", () => {
     );
   });
 
+  it("made nothing where Raindrop refused the token, so it is made once the token works, and a bookmark saved by hand since is left alone", async () => {
+    await ok();
+    const [first, second] = ["first", "second"].map((title) =>
+      person(bookmarkType, { url: `https://example.org/${title}`, title }),
+    ) as [Row, Row];
+    w.raindrop.refuse(/^POST raindrop$/, 401);
+    const before = w.raindrop.requests.length;
+    expect(await run()).toBe(4);
+    expect(sent("POST", "raindrop")).toHaveLength(1);
+    // Nothing more goes with the token once it is refused.
+    expect(w.raindrop.requests.slice(before).at(-1)?.path).toBe("raindrop");
+    expect(pending()).toEqual([]);
+    const owners = w.raindrop.bookmark("first", {
+      link: "https://example.org/first",
+    });
+    await ok();
+    expect(w.raindrop.bookmarks.size).toBe(3);
+    const links = [first, second].map(
+      ({ id }) => w.marfa.byId(id).properties["raindrop_id"],
+    );
+    expect(links).not.toContain(undefined);
+    expect(links).not.toContain(String(owners._id));
+    expect(problems()).toEqual({});
+  });
+
   it("is undone by a trash that overtakes it, and made no more", async () => {
     await ok();
     w.raindrop.lose(/^POST raindrop$/);

@@ -208,6 +208,69 @@ const planning = {
   timezone: london,
 };
 
+describe("a sign-in that Google no longer accepts", () => {
+  const refuse = (times: number, method: string): void => {
+    for (let left = times; left > 0; left -= 1)
+      calendar.failNext((call) => call.method === method, 401, {
+        error: {
+          code: 401,
+          message: "Invalid Credentials",
+          errors: [{ reason: "authError" }],
+        },
+      });
+  };
+
+  it.each(["GET", "POST"])(
+    "holds a create refused on its %s until Google accepts it again",
+    async (method) => {
+      await landed();
+      const one = made(planning);
+      refuse(2, method);
+      await once();
+      expect(calendar.event(me, eventIdFor(one.id))).toBeUndefined();
+      expect(conditions()["unreachable-in:google:access"]).toContain(
+        "marfa plugins sign-in google-calendar",
+      );
+      expect(JSON.stringify(conditions())).not.toContain("refused");
+      expect(server.connectorState?.["outbound"] ?? []).toEqual(
+        method === "GET"
+          ? []
+          : [expect.objectContaining({ requestNotApplied: true })],
+      );
+      calendar.recover();
+
+      await landed();
+
+      expect(calendar.event(me, eventIdFor(one.id))).toMatchObject({
+        summary: "Planning",
+      });
+      expect(conditions()).toEqual({});
+    },
+  );
+
+  it("holds a restore until Google accepts it again", async () => {
+    calendar.put(
+      me,
+      timed("one", "One", "2026-10-05T10:00:00Z", "2026-10-05T11:00:00Z"),
+    );
+    await landed();
+    const { id } = row(`${me}/one`);
+    server.trash(id);
+    await landed();
+    expect(calendar.event(me, "one")?.["status"]).toBe("cancelled");
+    server.restore(id);
+    refuse(2, "PATCH");
+    await once();
+    expect(calendar.event(me, "one")?.["status"]).toBe("cancelled");
+    expect(JSON.stringify(conditions())).not.toContain("refused");
+
+    await landed();
+
+    expect(calendar.event(me, "one")?.["status"]).toBe("confirmed");
+    expect(conditions()).toEqual({});
+  });
+});
+
 describe("an event made in Marfa", () => {
   it("never asks Google for a call, whatever conference_url holds", async () => {
     await landed();

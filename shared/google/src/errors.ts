@@ -1,4 +1,5 @@
 import { Refused, Unreachable } from "@withmarfa/connector";
+import type { Settings } from "./endpoints.js";
 
 /**
  * - `sign-in`: the owner has not signed in to Google yet.
@@ -8,6 +9,9 @@ import { Refused, Unreachable } from "@withmarfa/connector";
  * - `account`: the grant belongs to another Google account than the rows.
  * - `passing`: a rate limit, a server error or no answer; it can pass.
  * - `quota`: the usage limit, which lasts until Google resets it.
+ * - `access`: Google turns away every request of the connector: a token refused
+ *   again after one refresh, a missing permission, or an account, project or API
+ *   that is blocked or turned off.
  * - `refused`: Google will not take the request as it stands.
  */
 export type GoogleErrorKind =
@@ -17,6 +21,7 @@ export type GoogleErrorKind =
   | "account"
   | "passing"
   | "quota"
+  | "access"
   | "refused";
 
 export interface Condition {
@@ -79,8 +84,29 @@ export function brief(text: string, limit = 200): string {
   return one.length <= limit ? one : `${one.slice(0, limit - 1)}…`;
 }
 
-const rateReasons = new Set(["rateLimitExceeded", "userRateLimitExceeded"]);
-const quotaReasons = new Set(["quotaExceeded", "dailyLimitExceeded"]);
+// Google names the reasons of a 403 in two lists, read 2026-12-24:
+// developers.google.com/webmaster-tools/v1/errors and google/api/error_reason.proto.
+const kindsOf403 = new Map<string, GoogleErrorKind>([
+  ["rateLimitExceeded", "passing"],
+  ["userRateLimitExceeded", "passing"],
+  ["concurrentLimitExceeded", "passing"],
+  ["servingLimitExceeded", "passing"],
+  ["RATE_LIMIT_EXCEEDED", "passing"],
+  ["quotaExceeded", "quota"],
+  ["dailyLimitExceeded", "quota"],
+  ["RESOURCE_QUOTA_EXCEEDED", "quota"],
+  ["accessNotConfigured", "access"],
+  ["accountDeleted", "access"],
+  ["accountDisabled", "access"],
+  ["accountUnverified", "access"],
+  ["insufficientPermissions", "access"],
+  ["ACCESS_TOKEN_SCOPE_INSUFFICIENT", "access"],
+  ["ACCOUNT_STATE_INVALID", "access"],
+  ["CONSUMER_INVALID", "access"],
+  ["CONSUMER_SUSPENDED", "access"],
+  ["SERVICE_DISABLED", "access"],
+  ["USER_BLOCKED_BY_ADMIN", "access"],
+]);
 // The People API answers 429 to more text than one contact or value may hold,
 // and answers it again however long it is left (live check 2026-12-17).
 const sizeSubjects = new Set(["DATA_TOO_LARGE", "QUOTA_EXCEEDED"]);
@@ -123,53 +149,100 @@ function said(body: unknown): Said {
   };
 }
 
+function kindOf(
+  status: number,
+  reason: string | undefined,
+  tooMuch: string | undefined,
+): GoogleErrorKind {
+  if (status === 401) return "access";
+  if (status === 429) return tooMuch === undefined ? "passing" : "refused";
+  if (status === 403) return kindsOf403.get(reason ?? "") ?? "refused";
+  return status >= 500 ? "passing" : "refused";
+}
+
 export function classify(
+  { plugin, now }: Pick<Settings, "plugin" | "now">,
   status: number,
   body: unknown,
   retryHeader: string | null,
-  now: number,
 ): GoogleError {
   const { message, tooMuch, reason: given } = said(body);
   const reason = status === 429 ? (tooMuch ?? given) : given;
-  const kind: GoogleErrorKind =
-    (status === 429 && tooMuch === undefined) ||
-    status >= 500 ||
-    (status === 403 && reason !== undefined && rateReasons.has(reason))
-      ? "passing"
-      : status === 403 && reason !== undefined && quotaReasons.has(reason)
-        ? "quota"
-        : "refused";
-  const detail = [
-    String(status),
-    ...(reason === undefined ? [] : [reason]),
-  ].join(" ");
+  const kind = kindOf(status, reason, tooMuch);
+  const answered = `Google answered ${String(status)}${reason === undefined ? "" : ` ${reason}`}${message === undefined ? "" : `: ${message}`}`;
   return new GoogleError(
-    `Google answered ${detail}${message === undefined ? "" : `: ${message}`}`,
+    status === 401
+      ? `Google doesn't accept this connector's sign-in, so nothing is read or changed until it does. If you removed its access, sign in again with \`marfa plugins sign-in ${plugin}\`. ${answered}`
+      : answered,
     kind,
     {
       status,
       reason,
-      retryAt: kind === "passing" ? retryAfter(retryHeader, now) : undefined,
+      retryAt: kind === "passing" ? retryAfter(retryHeader, now()) : undefined,
     },
   );
 }
 
+/** Whether an error is Google's own answer that it did nothing with a request. */
+export const didNothing = (error: unknown): error is GoogleError =>
+  error instanceof GoogleError &&
+  error.status !== undefined &&
+  error.status >= 400 &&
+  error.status < 500 &&
+  error.status !== 408;
+
 /**
  * What `onChange` throws for a Google error: `Unreachable` for one that can
- * pass or waits on the usage limit, `Refused` for one that sending again will
- * not change. Any other error, and one that ends the sign-in, returns
- * `undefined`, so the connector lets it fail the run.
+ * pass, waits on the usage limit or turns away every request, `Refused` for one
+ * that sending again will not change. Any other error, and one that ends the
+ * sign-in, returns `undefined`, so the connector lets it fail the run.
  */
 export function toChangeError(
   error: unknown,
 ): Unreachable | Refused | undefined {
   if (!(error instanceof GoogleError)) return undefined;
-  if (error.kind === "passing" || error.kind === "quota") {
-    return new Unreachable(
-      error.message,
-      error.retryAt === undefined ? undefined : { retryAt: error.retryAt },
-    );
+  switch (error.kind) {
+    case "passing":
+    case "quota":
+      return new Unreachable(
+        error.message,
+        error.retryAt === undefined ? undefined : { retryAt: error.retryAt },
+      );
+    case "access":
+      return new Unreachable(error.message, { scope: "google:access" });
+    case "refused":
+      return new Refused(error.message);
+    default:
+      return undefined;
   }
-  if (error.kind === "refused") return new Refused(error.message);
-  return undefined;
+}
+
+// Google counts its rate limits by the minute, and doesn't always say how long
+// to wait (People API, live check 2026-12-17).
+const rateWaitMs = 60_000;
+
+/**
+ * Awaits the answer to a request kept in the outbound journal. Where Google
+ * answers that it did nothing with it for now, throws an `Unreachable` that says
+ * so to the journal; rethrows any other error.
+ */
+export async function journaled<T>(
+  answer: Promise<T>,
+  now: () => number,
+): Promise<T> {
+  try {
+    return await answer;
+  } catch (error) {
+    if (!didNothing(error)) throw error;
+    const waits = toChangeError(error);
+    if (!(waits instanceof Unreachable)) throw error;
+    // The kit takes this evidence only with a deadline, and pauses every change
+    // until then, so what has no wait of its own gets one long past.
+    const until = error.kind === "passing" ? now() + rateWaitMs : 0;
+    throw new Unreachable(waits.message, {
+      ...(waits.scope !== undefined && { scope: waits.scope }),
+      retryAt: waits.retryAt ?? new Date(until).toISOString(),
+      requestNotApplied: true,
+    });
+  }
 }

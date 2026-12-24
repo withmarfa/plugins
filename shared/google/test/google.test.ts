@@ -3,6 +3,7 @@ import { Refused, SettingsRefused, Unreachable } from "@withmarfa/connector";
 import {
   connectGoogle,
   GoogleError,
+  journaled,
   missingScopes,
   toChangeError,
   type GoogleOptions,
@@ -130,8 +131,9 @@ describe("the access token", () => {
       json: { error: { code: 401, message: "Invalid Credentials" } },
     });
     const error = await failure(google.json(`${stub.url}/things`));
-    expect(error.kind).toBe("refused");
+    expect(error.kind).toBe("access");
     expect(error.status).toBe(401);
+    expect(error.message).toContain("`marfa plugins sign-in google-test`");
     expect(stub.token).toHaveLength(3);
     expect(stub.api).toHaveLength(4);
   });
@@ -636,6 +638,32 @@ describe("what Google answers to an API call", () => {
     ["a server error", 500, {}, "passing"],
     ["an unavailable backend", 503, reason("backendError"), "passing"],
     ["the usage limit", 403, reason("quotaExceeded"), "quota"],
+    ["a day's limit", 403, reason("dailyLimitExceeded"), "quota"],
+    [
+      "a permission the sign-in lacks",
+      403,
+      reason("insufficientPermissions"),
+      "access",
+    ],
+    [
+      "a permission the sign-in lacks, named only in the details",
+      403,
+      { error: { details: [{ reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT" }] } },
+      "access",
+    ],
+    [
+      "an API the project hasn't turned on",
+      403,
+      reason("accessNotConfigured"),
+      "access",
+    ],
+    [
+      "an event another person organizes",
+      403,
+      reason("forbiddenForNonOrganizer"),
+      "refused",
+    ],
+    ["a 403 with no reason", 403, {}, "refused"],
     ["a forbidden call", 403, reason("forbidden"), "refused"],
     ["a missing row", 404, reason("notFound"), "refused"],
     ["a bad request", 400, reason("invalid"), "refused"],
@@ -759,6 +787,40 @@ describe("what Google answers to an API call", () => {
       connectGoogle(run().context, needs([A]), options()).ready(),
     );
     expect(toChangeError(reconnect)).toBeUndefined();
+  });
+
+  it.each([
+    ["a refused sign-in", 401, "authError", undefined],
+    ["a permission it lacks", 403, "insufficientPermissions", undefined],
+    ["the usage limit", 403, "quotaExceeded", undefined],
+    ["a rate limit that names no wait", 403, "rateLimitExceeded", 60_000],
+  ])(
+    "tells the journal that nothing was done with a request that met %s",
+    async (_, status, why, waitMs) => {
+      const google = connectGoogle(run().context, needs([A]), options());
+      stub.onApi = () => ({ status, json: reason(why) });
+      const error = await thrown(
+        journaled(google.json(`${stub.url}/x`), () => time),
+      );
+      expect(error).toBeInstanceOf(Unreachable);
+      expect(error).toMatchObject({
+        requestNotApplied: true,
+        retryAt: new Date(
+          waitMs === undefined ? 0 : time + waitMs,
+        ).toISOString(),
+      });
+    },
+  );
+
+  it.each([
+    ["a server error", 503, "backendError"],
+    ["a refused change", 403, "forbidden"],
+  ])("leaves %s as it is for the journal", async (_, status, why) => {
+    const google = connectGoogle(run().context, needs([A]), options());
+    stub.onApi = () => ({ status, json: reason(why) });
+    expect(
+      await thrown(journaled(google.json(`${stub.url}/x`), () => time)),
+    ).toBeInstanceOf(GoogleError);
   });
 
   it("answers JSON, and an empty body as undefined", async () => {
