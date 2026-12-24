@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Row } from "../../../kit/test/scripted-server.js";
-import type { StubSong } from "./bridge.js";
+import type { StubSong } from "../../../scripts/proof/apple-music-stub.js";
 import {
   albumRow,
   edgeBetween,
@@ -517,7 +517,6 @@ describe("read-only playlists", () => {
   it("declines a rename of a Smart Playlist and puts it back", async () => {
     const smart = w.bridge.playlist("Recently Played", [], {
       kind: "smart",
-      readOnly: "smart",
     });
     await ok(w);
     const row = playlistRow(w, smart.id);
@@ -533,7 +532,6 @@ describe("read-only playlists", () => {
     if (!a || !b) throw new Error("no songs");
     const shared = w.bridge.playlist("Shared", [a], {
       published: true,
-      readOnly: "published",
     });
     await ok(w);
     const row = playlistRow(w, shared.id);
@@ -579,6 +577,11 @@ describe("deleting and restoring a playlist", () => {
     expect(link).not.toBe(list.id);
     expect(w.bridge.titles(link)).toEqual(["B", "A"]);
     expect(writes(w, /\/restore$/)).toHaveLength(1);
+    expect(problem(w, "apple-music-not-added:")).toContain(
+      "without 1 of its songs, which isn't in your library",
+    );
+    // Music holds a song outside the library only while a playlist does.
+    expect(songRow(w, borrowed.id).state).toBe("archived");
     await ok(w);
     expect(members(w, w.marfa.byId(row.id)).map((one) => one.song)).toEqual([
       b.id,
@@ -619,7 +622,6 @@ describe("deleting and restoring a playlist", () => {
   it("declines deleting a Smart Playlist", async () => {
     const smart = w.bridge.playlist("Top 25", [], {
       kind: "smart",
-      readOnly: "smart",
     });
     w.bridge.playlist("Mine", []);
     await ok(w);

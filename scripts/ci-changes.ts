@@ -20,6 +20,7 @@ const connectorOf: Connector = (match) => match[1];
 
 export const proofFilesTestsReach = [
   "apple-bridge-stub",
+  "apple-music-stub",
   "apple-notes-stub",
   "check",
   "checkpoint",

@@ -779,10 +779,11 @@ async function settle(
       `apple-music-not-kept:${item.id}`,
       `Music made ${named(item)}, but holds it otherwise than Marfa asked, as when it changed in Music meanwhile. Marfa and Music each keep what they hold until it changes again.`,
     );
-  if (answer.notAdded.length > 0)
+  const { length: missing } = answer.notAdded;
+  if (missing > 0)
     context.log.condition(
       `apple-music-not-added:${item.id}`,
-      `Music made ${named(item)} without ${String(answer.notAdded.length)} of its songs, which are no longer in your library`,
+      `Music made ${named(item)} without ${String(missing)} of its songs, which ${missing === 1 ? "isn't" : "aren't"} in your library`,
     );
   const entry =
     answer.playlist === null ? undefined : playlistEntry(answer.playlist);
