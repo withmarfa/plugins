@@ -52,8 +52,9 @@ async function moved(extra: Partial<Vendor> = {}) {
 }
 
 function said(id: string, other: string): void {
-  expect(taken(id)).toContain(`${id} and ${other} both go by the vendor_id`);
-  expect(taken(id)).toContain("clear it from the second");
+  expect(taken(id)).toContain(id);
+  expect(taken(id)).toContain(other);
+  expect(taken(id)).toContain("clear it from");
 }
 
 describe("an item whose link another item took", () => {
@@ -160,8 +161,7 @@ describe("an item whose link another item took", () => {
     const other = take(id, "v1");
     harness.server.purgeById(id);
     expect(await run(held)).toEqual([]);
-    expect(taken(id)).toContain(`the purge of ${id} is not carried`);
-    expect(taken(id)).toContain(other);
+    expect(harness.problems()["purges-let-go:returned"]).toContain(other);
     expect(await run(held)).toEqual([]);
     expect(harness.problems()).toEqual({});
   });
@@ -206,6 +206,25 @@ describe("an item whose link another item took", () => {
     expect(taken(id)).toBe("");
   });
 
+  it("costs no request once the link is back", async () => {
+    const { held, id, other } = await moved();
+    const asks = async () => {
+      const before = harness.server.requestsTo("POST", "/items/lookup").length;
+      harness.server.edit(id, { note: String(before) });
+      await run(held);
+      return harness.server
+        .requestsTo("POST", "/items/lookup")
+        .slice(before)
+        .filter(({ body }) => Object.hasOwn(body as object, "links")).length;
+    };
+    held.entries = [];
+    expect(await asks()).toBe(1);
+    harness.server.trash(other);
+    harness.server.purgeById(other);
+    await run(held);
+    expect(await asks()).toBe(0);
+  });
+
   it("is looked up beside every other in one request", async () => {
     const numbers = [1, 2, 3, 4, 5];
     const held = vendor(numbers.map(entry));
@@ -228,7 +247,99 @@ describe("an item whose link another item took", () => {
   });
 });
 
+describe("an item in the bin whose link was typed over", () => {
+  // Made in Marfa, so the vendor's entry finds it by nothing but its link.
+  async function binned(down: boolean) {
+    const held = vendor([]);
+    await run(held);
+    const { id } = harness.server.insert(
+      undefined,
+      { title: "Mine", note: "first" },
+      linkedType.id,
+      "person",
+    );
+    held.vendorIdFor = ({ kind }) => (kind === "created" ? "v1" : undefined);
+    await run(held);
+    held.entries = [entry(1)];
+    await run(held);
+    harness.server.edit(id, { vendor_id: "typed" });
+    harness.server.trash(id);
+    if (down) held.unreachable = new Set([id]);
+    expect(await run(held)).toEqual([`trashed ${id} as v1`]);
+    held.unreachable = undefined;
+    const back = harness.server.rows.find((row) => row.id !== id)?.id ?? "";
+    expect(linkOf(back)).toBe("v1");
+    return { held, id, back };
+  }
+
+  it("claims nothing once the vendor took its trash", async () => {
+    const { held, back } = await binned(false);
+    harness.server.edit(back, { note: "edited" });
+    expect(await run(held)).toEqual([`updated ${back} as v1`]);
+    harness.server.edit(back, { vendor_id: undefined });
+    expect(await run(held)).toEqual([]);
+    expect(linkOf(back)).toBe("v1");
+  });
+
+  it("deletes nothing at the vendor while the item that came back from there holds it", async () => {
+    const { held, id, back } = await binned(true);
+    expect(await run(held)).toEqual([]);
+    said(id, back);
+    harness.server.purgeById(id);
+    expect(await run(held)).toEqual([]);
+    expect(await run(held)).toEqual([]);
+    expect(harness.problems()).toEqual({});
+  });
+});
+
 describe("the item that took the link", () => {
+  it("is new to the vendor once it gives the link up, though a person typed it back on the first", async () => {
+    const { held, id, other } = await moved();
+    harness.server.edit(id, { note: "edited" });
+    await run(held);
+    harness.server.edit(other, { vendor_id: undefined });
+    harness.server.edit(id, { vendor_id: "v1" });
+    held.vendorIdFor = ({ kind }) => (kind === "created" ? "v3" : undefined);
+    expect(new Set(await run(held))).toEqual(
+      new Set([`updated ${id} as v1`, `created ${other} as undefined`]),
+    );
+    expect(await run(held)).toEqual([]);
+    expect(harness.problems()).toEqual({});
+  });
+
+  it("goes back to its own where the two were swapped and only one was read since", async () => {
+    const held = vendor([entry(1), entry(2)]);
+    await run(held);
+    const [first, second] = [
+      harness.server.row("a:1").id,
+      harness.server.row("a:2").id,
+    ];
+    held.entries = [];
+    harness.server.edit(first, { vendor_id: undefined });
+    harness.server.edit(second, { vendor_id: "v1" });
+    harness.server.edit(first, { vendor_id: "v2" });
+    await run(held);
+    said(first, second);
+    said(second, first);
+    held.entries = [entry(2)];
+    await run(held);
+    harness.server.edit(first, { vendor_id: undefined });
+    expect(await run(held)).toEqual([]);
+    expect([linkOf(first), linkOf(second)]).toEqual(["v1", "v2"]);
+    expect(await run(held)).toEqual([]);
+    expect(harness.problems()).toEqual({});
+  });
+
+  it("leaves the delete to the first, where that one is in the bin", async () => {
+    const { held, id, other } = await moved();
+    harness.server.trash(id);
+    await run(held);
+    harness.server.trash(other);
+    harness.server.purgeById(other);
+    expect(await run(held)).toEqual([`trashed ${id} as v1`]);
+    expect(harness.problems()["purges-let-go:returned"]).toContain(id);
+  });
+
   it("has its own changes wait while the first is agreed under it", async () => {
     const { held, id, other } = await moved();
     harness.server.edit(other, { note: "edited" });

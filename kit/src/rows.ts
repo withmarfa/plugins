@@ -94,12 +94,6 @@ export class Stopped extends Error {
 
 export class LinkTaken extends Error {
   override name = "LinkTaken";
-  constructor(
-    message: string,
-    readonly holder?: string,
-  ) {
-    super(message);
-  }
 }
 
 /** Thrown by `onChange` or `remake` for a failure that may pass; `scope` names the part of the vendor changes wait on. See `Connector.onChange`. */
@@ -692,10 +686,6 @@ export class Rows {
     }
     this.counted.set(id, state);
     this.counts[state] += 1;
-  }
-
-  made(id: string): boolean {
-    return this.counted.get(id) === "created";
   }
 
   known(id: string): Item | undefined {
@@ -3047,7 +3037,6 @@ export class Rows {
       const holder = error.details["existing_id"];
       return new LinkTaken(
         `the link ${value} is already carried by ${typeof holder === "string" ? holder : "another row"}, so it is not written onto ${item.id}`,
-        typeof holder === "string" ? holder : undefined,
       );
     };
     try {
@@ -3288,12 +3277,12 @@ export class Rows {
     );
   }
 
-  async heldElsewhere(id: string, link: string): Promise<string | undefined> {
+  async heldElsewhere(id: string, link: string): Promise<boolean> {
     await this.know({ links: [link] });
     const holder = this.byLink.get(link);
     return (
-      this.kind.ownerItems?.linkHeld.get(id) ??
-      (holder === id ? undefined : holder)
+      this.kind.ownerItems?.linkHeld.has(id) === true ||
+      (holder !== undefined && holder !== id)
     );
   }
 

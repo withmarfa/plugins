@@ -4912,6 +4912,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       ([, row]) => specs.get(row.type)?.twoWay === true,
     ),
   );
+  const relinkedBefore = new Map(relinked);
+  // Journaled purges of rows that lost the link they go by.
+  const relinkedPurges = new Map<string, { type: string; link: string }>();
   let overflowed = stored.relinked?.overflowed === true;
   let overflowing = false;
   // The owner's links take what room the rest of the state leaves.
@@ -5073,7 +5076,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     };
     try {
       if (!outbound.has(change.item.id)) await verifyStatus(change);
-      const result = await callback(change);
+      const result = await callback(change).catch((error: unknown) => {
+        // The vendor's answer names an item that another row goes by, and
+        // would again on every run.
+        throw error instanceof LinkTaken ? new Refused(error.message) : error;
+      });
       checkDurability();
       if (outboundBusy || phase.rootInFlight > 0) {
         phase.unfinishedOperations = true;
@@ -5361,6 +5368,15 @@ export async function runOnce<E extends SettingsDeclaration>(
   // that none was agreed, so its purge carries no link a person may have typed.
   // So does a copy, whose purge would carry its original's.
   const keepAgreedLink = (kind: Spec, item: Item, agreement: Agreement) => {
+    // Agreed under another row's link since it lost its own, it goes back to
+    // its own once it gives that one up.
+    const before = relinked.get(item.id)?.link;
+    if (
+      before !== undefined &&
+      before !== agreement.link &&
+      claimBefore(kind.type, agreement.link, item.id) !== undefined
+    )
+      return;
     const own = lane(kind.type).rows.linkOf(item.properties);
     const copied =
       agreement.copy === true &&
@@ -5388,141 +5404,78 @@ export async function runOnce<E extends SettingsDeclaration>(
       type: kind.type,
     });
   };
-  // The other item each of these shares its vendor's ID with: one holds the
-  // link, and the other was agreed under it and cannot have it back.
-  const rivals = new Map<string, string>();
   const linkNamed = (item: Item): string | undefined =>
     lane(item.type).rows.linkOf(item.properties);
-  const linkTaken = (id: string, link: string, holder?: string): void => {
-    const other = holder ?? "another item";
-    const field = inLane(id)?.spec.link ?? "link";
-    raised.set(
-      `link-taken:${id}`,
-      `${id} and ${other} both go by the ${field} ${link}, which ${other} holds now, so no change made in Marfa to either is sent. To keep it for the first, clear it from the second or delete the second permanently; to leave it to the second, delete the first permanently`,
+  // Whether a row that lost its agreed link still goes by it at the vendor. One
+  // whose trash the vendor took does not: the item there now is another row's.
+  const goesByLost = (id: string, link: string | undefined): boolean => {
+    const agreement = store.get(id);
+    return (
+      link !== undefined &&
+      agreement?.link === link &&
+      (agreement.state !== "trashed" ||
+        agreement.stateBy === "cascade" ||
+        agreement.waiting?.[stateKey] !== undefined)
     );
   };
-  const claimsOn = (type: string, link: string, id: string): string[] =>
-    [...relinked].flatMap(([other, row]) =>
-      other !== id && row.type === type && row.link === link ? [other] : [],
-    );
-  const claimed = async (
+  const claimBefore = (
     type: string,
-    claims: Iterable<string>,
-  ): Promise<ReadonlySet<string>> => {
-    const ids = [...new Set(claims)];
-    if (ids.length === 0) return new Set();
-    await store.fetch(ids);
-    const { data } = await setup.marfa.lookup(type, { ids });
-    const { rows } = lane(type);
-    return new Set(
-      data.flatMap((item) => {
-        const link = store.get(item.id)?.link;
-        return item.type === type &&
-          link !== undefined &&
-          rows.linkOf(item.properties) !== link
-          ? [item.id]
-          : [];
-      }),
-    );
-  };
-  const findRivals = async (
-    named: Iterable<{
-      readonly item: Item;
-      readonly link: string | undefined;
-      // A purged row's own link says nothing of who holds it now.
-      readonly gone?: boolean;
-    }>,
-  ): Promise<void> => {
-    const byType = new Map<
-      string,
-      {
-        id: string;
-        link: string;
-        lacks: boolean;
-        regains: boolean;
-        claims: string[];
-      }[]
-    >();
-    for (const { item, link, gone = false } of named) {
-      const { id, type } = item;
-      if (link === undefined || rivals.has(id)) continue;
-      const lacks = gone || lane(type).rows.linkOf(item.properties) !== link;
-      // Marfa lets two items hold a link that is a plain property, and an
-      // owner's item is then the one left alone.
-      const regains =
-        !gone &&
-        item.state !== "trashed" &&
-        applied.plan?.map.holdsLink(type) === true;
-      const claims = claimsOn(type, link, id);
-      if (!lacks && claims.length === 0) continue;
-      const asked = byType.get(type) ?? [];
-      asked.push({ id, link, lacks, regains, claims });
-      byType.set(type, asked);
-    }
-    for (const [type, asked] of byType) {
-      const { spec, rows } = lane(type);
-      const links = asked.flatMap(({ lacks, link }) => (lacks ? [link] : []));
-      const holders =
-        links.length === 0
-          ? []
-          : (await setup.marfa.lookup(type, { links, fresh: "all" })).data;
-      const claiming = await claimed(
-        type,
-        asked.flatMap(({ claims }) => claims),
-      );
-      for (const { id, link, lacks, regains, claims } of asked) {
-        const holder = lacks
-          ? holders.find(
-              (row) =>
-                row.id !== id &&
-                rows.linkOf(row.properties) === link &&
-                // The vendor's item, back as a new row while the trash of its
-                // own waited to be sent.
-                !rows.made(row.id) &&
-                !(regains && ownersItem(spec, row)),
-            )?.id
-          : undefined;
-        const claim = claims.find((other) => claiming.has(other));
-        const other = holder ?? claim;
-        if (other === undefined) continue;
-        rivals.set(id, other);
-        if (holder === undefined) linkTaken(other, link, id);
-        else linkTaken(id, link, other);
-      }
-    }
-  };
-  const hasRival = async (
-    item: Item,
     link: string | undefined,
-  ): Promise<boolean> => {
-    await findRivals([{ item, link }]);
-    return rivals.has(item.id);
-  };
-  const dropRivalPurges = async (): Promise<void> => {
-    const sending = [...purged.values()].filter(
-      ({ id, type }) =>
-        outbound.get(id)?.acknowledged !== true &&
-        specs.get(type)?.twoWay === true,
+    id: string,
+  ): string | undefined =>
+    [...relinkedBefore].find(
+      ([other, row]) =>
+        other !== id &&
+        row.type === type &&
+        row.link === link &&
+        goesByLost(other, link),
+    )?.[0];
+  // Each row that lost its agreed link, and the item that holds it. Nothing is
+  // sent for either.
+  const linkTaken = new Map<string, string>();
+  const sharesLink = (id: string): boolean =>
+    linkTaken.has(id) || [...linkTaken.values()].includes(id);
+  const findTaken = async (): Promise<void> => {
+    for (const id of linkTaken.keys()) raised.delete(`link-taken:${id}`);
+    linkTaken.clear();
+    const lost = [...relinked, ...relinkedPurges].flatMap(
+      ([id, { type, link }]) =>
+        link !== undefined && (purged.has(id) || goesByLost(id, link))
+          ? [{ id, type, link }]
+          : [],
     );
-    await findRivals(
-      sending.map((purge) => ({
-        item: purge,
-        link: linkNamed(purge),
-        gone: purge.logged?.link !== undefined || outbound.has(purge.id),
-      })),
-    );
-    for (const purge of sending) {
-      const { id } = purge;
-      const other = rivals.get(id);
-      if (other === undefined) continue;
-      purged.delete(id);
-      refusedOutbound.delete(id);
-      await finishOutbound(id);
-      raised.delete(`link-taken:${other}`);
-      raised.set(
-        `link-taken:${id}`,
-        `the purge of ${id} is not carried, since ${other} also goes by the link ${String(linkNamed(purge))}, so the vendor's item is kept and ${other} syncs with it`,
-      );
+    for (const type of new Set(lost.map((one) => one.type))) {
+      const named = lost.filter((one) => one.type === type);
+      const { spec, rows } = lane(type);
+      const { data } = await setup.marfa.lookup(type, {
+        links: named.map(({ link }) => link),
+        fresh: "all",
+      });
+      // Where the link is a plain property, a row out of the bin gets it back
+      // beside the owner's item.
+      const plain = applied.plan?.map.holdsLink(type) === true;
+      for (const { id, link } of named) {
+        const holder = data.find(
+          (row) =>
+            row.id !== id &&
+            rows.linkOf(row.properties) === link &&
+            !(
+              plain &&
+              ownersItem(spec, row) &&
+              inLane(id)?.item.state !== "trashed"
+            ),
+        )?.id;
+        if (holder === undefined) continue;
+        if (purged.has(id)) {
+          await dropPurge(id, holder);
+          continue;
+        }
+        linkTaken.set(id, holder);
+        raised.set(
+          `link-taken:${id}`,
+          `${id} and ${holder} both go by the ${spec.link ?? "link"} ${link}, which ${holder} holds now, so no change made in Marfa to either is sent. To keep it for the first, clear it from the second or delete the second permanently; to leave it to the second, delete the first permanently`,
+        );
+      }
     }
   };
   const readLoggedPurges = async (): Promise<void> => {
@@ -5720,8 +5673,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     const more = cameBack.length - givenUpNamed;
     raised.set(
       "purges-let-go:returned",
-      `${String(cameBack.length)} ${one ? "purge is" : "purges are"} not sent, since ${one ? "its item" : "their items"} came back in Marfa after the purge, changed at the vendor or restored from a backup: ${cameBack.slice(0, givenUpNamed).join(", ")}${more > 0 ? ` and ${String(more)} more` : ""}; to delete ${one ? "it" : "them"} at the vendor too, purge ${one ? "it" : "them"} again`,
+      `${String(cameBack.length)} ${one ? "purge is" : "purges are"} not sent, since ${one ? "its item is" : "their items are"} live in Marfa after the purge, changed at the vendor, restored from a backup or taken on by another row that holds the link: ${cameBack.slice(0, givenUpNamed).join(", ")}${more > 0 ? ` and ${String(more)} more` : ""}; to delete ${one ? "it" : "them"} at the vendor too, purge ${one ? "it" : "them"} again`,
     );
+  };
+  const dropPurge = async (id: string, back: string): Promise<void> => {
+    letGoOf(id, back);
+    refusedOutbound.delete(id);
+    await finishOutbound(id);
   };
   // A restore from a backup gives the item its ID again.
   const letGoOfRestored = (id: string): void => {
@@ -6010,20 +5968,17 @@ export async function runOnce<E extends SettingsDeclaration>(
       const kind = forRow(spec, item);
       const link = unwritten.get(item.id);
       if (link !== undefined && kind.owned !== false) {
-        let holder = await rows.heldElsewhere(item.id, link);
-        let taken = holder !== undefined;
+        let taken = await rows.heldElsewhere(item.id, link);
         if (!taken)
           try {
             await rows.setLink(item, link);
           } catch (error) {
             if (!(error instanceof LinkTaken)) throw error;
-            ({ holder } = error);
             taken = true;
           }
         const agreed = store.get(item.id);
         if (taken && kind.link !== undefined && agreed !== undefined) {
-          linkTaken(item.id, link, holder);
-          // Waits, so each run tries the link again.
+          keepAgreedLink(kind, item, agreed);
           store.set(item.id, {
             ...agreed,
             waiting: { ...agreed.waiting, [kind.link]: item.updated_at },
@@ -6218,20 +6173,20 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     const { spec: kind, rows } = found;
     let current = found.item;
+    if (linkTaken.has(id)) return undefined;
     if (
       agreement.link !== undefined &&
       rows.linkOf(current.properties) !== agreement.link
     ) {
-      if (rivals.has(id)) {
-        keepAgreedLink(kind, current, agreement);
-        return undefined;
-      }
       try {
         await rows.setLink(current, agreement.link);
       } catch (error) {
         if (!(error instanceof LinkTaken)) throw error;
-        rivals.set(id, error.holder ?? id);
-        linkTaken(id, agreement.link, error.holder);
+        linkTaken.set(id, id);
+        raised.set(
+          `link-taken:${id}`,
+          `the ${kind.link ?? "link"} of ${id} was changed in Marfa and cannot be put back: ${error.message}. To put it back, clear it from that item or delete that item permanently`,
+        );
         keepAgreedLink(kind, current, agreement);
         return undefined;
       }
@@ -6276,16 +6231,17 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   const putBack = async (ids: Iterable<string>): Promise<void> => {
     const rows = [];
-    const named = [];
-    for (const id of ids) {
-      const found = inLane(id);
-      if (found !== undefined && found.spec.owned !== false)
-        named.push({ item: found.item, link: store.get(id)?.link });
-    }
-    await findRivals(named);
-    for (const id of ids) {
-      const row = await putBackFields(id);
-      if (row !== undefined) rows.push(row);
+    let left = [...ids];
+    // A link put back may free the one another row waits for.
+    for (;;) {
+      const before = relinked.size;
+      for (const id of left) {
+        const row = await putBackFields(id);
+        if (row !== undefined) rows.push(row);
+      }
+      if (linkTaken.size === 0 || relinked.size >= before) break;
+      left = [...linkTaken.keys()];
+      await findTaken();
     }
     const connecting = rows.filter((row) => row.connecting);
     if (connecting.length > 0) {
@@ -6827,7 +6783,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const plan = planOf(found.spec, found.item, settled);
     if (plan.skip !== undefined || plan.changeKind !== "trashed")
       return undefined;
-    if (await hasRival(found.item, linkNamed(plan.current))) return undefined;
+    if (sharesLink(id)) return undefined;
     const change = await changeOf(plan, settled, [], undefined);
     if (refusalStands(change) || agreement.refused?.change === sending(change))
       return undefined;
@@ -7522,17 +7478,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         due.set(id, { quiet: false });
     if (due.size === 0) return;
     await store.fetch([...due.keys()]);
-    if (relinked.size > 0) {
-      await fetchRows(due.keys());
-      await findRivals(
-        [...due.keys()].flatMap((id) => {
-          const item = inLane(id)?.item;
-          return item === undefined
-            ? []
-            : [{ item, link: store.get(id)?.link ?? linkNamed(item) }];
-        }),
-      );
-    }
     const sync = new TagSync({
       marfa: setup.marfa,
       store,
@@ -7556,7 +7501,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         connector.onChange === undefined || !forRow(spec, item, entry).twoWay
           ? "never"
           : outbound.has(item.id) ||
-              rivals.has(item.id) ||
+              sharesLink(item.id) ||
               leftUnread(spec.type, item.id)
             ? "later"
             : "yes",
@@ -7664,8 +7609,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           copy: true,
         });
       else store.clear(item.id);
-    if (plan.skip !== undefined) return;
-    if (await hasRival(item, linkNamed(plan.current))) return;
+    if (plan.skip !== undefined || sharesLink(item.id)) return;
     const { changeKind, unlinked } = plan;
     let { current } = plan;
     if (changeKind === "created") agreement = withoutFields(kind, agreement);
@@ -8632,6 +8576,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           : [];
       }),
     );
+    await store.fetch([...relinked.keys()]);
     for (const [id, seen] of read.rows) {
       if (ownPurges.has(id)) continue;
       const last = seen.frames.at(-1)?.item;
@@ -8644,18 +8589,24 @@ export async function runOnce<E extends SettingsDeclaration>(
       const settling = seen.purged && settlesPending(id);
       if (kind.owned === false && !settling) continue;
       let agreement = store.get(id);
-      const agreedLink = agreement?.link;
-      // Of two items agreed under one link, the one that gives it up is new.
+      // Of two rows agreed under one link, the one that gives it up is new, or
+      // goes by the link it had before.
       if (
         !seen.purged &&
         kind.twoWay &&
-        agreedLink !== undefined &&
-        rows.linkOf(last.properties) !== agreedLink &&
         pending === undefined &&
-        (await claimed(last.type, claimsOn(last.type, agreedLink, id))).size > 0
+        agreement?.link !== undefined &&
+        rows.linkOf(last.properties) !== agreement.link &&
+        claimBefore(last.type, agreement.link, id) !== undefined
       ) {
-        store.clear(id);
-        agreement = undefined;
+        const link = relinkedBefore.get(id)?.link;
+        if (link === undefined || link === agreement.link) {
+          store.clear(id);
+          agreement = undefined;
+        } else {
+          agreement = { ...agreement, link };
+          store.set(id, agreement);
+        }
       }
       if (seen.purged) {
         // The instance drops a purged row's agreement and keeps its
@@ -8718,7 +8669,12 @@ export async function runOnce<E extends SettingsDeclaration>(
           // Settles the unanswered write it overtakes, by the link its journal
           // agreed: the row's own may be one a person typed. It is kept while
           // its kind is off, since nothing else would settle that write.
-          purged.set(id, purgeOn(await trashedAgain(pending, last)));
+          const purge = purgeOn(await trashedAgain(pending, last));
+          purged.set(id, purge);
+          const link = linkNamed(purge);
+          // Sent again before the vendor is read, so asked about before that.
+          if (link !== undefined && link !== own)
+            relinkedPurges.set(id, { type: last.type, link });
         } else if (before) {
           purgedBefore.add(id);
         } else if (
@@ -8809,9 +8765,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       // Kept before the cursor passes the frames, so a put-back that fails
       // later in the run loses nothing a purge needs.
-      if (kind.twoWay && rows.linkOf(last.properties) !== agreement.link) {
-        keepAgreedLink(kind, last, agreement);
-      }
+      if (kind.twoWay) keepAgreedLink(kind, last, agreement);
       const observed = observe(
         spec,
         // Only how the row stands now can differ from what it was settled to.
@@ -8832,7 +8786,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     await keepPurgesWhileOff();
     await dropCopiesPurges(read.rows);
     await dropSharedPurges();
-    await dropRivalPurges();
+    for (const purge of [...purged.values()]) {
+      const { id, type } = purge;
+      if (!specs.has(type) || outbound.get(id)?.acknowledged === true) continue;
+      const claim = claimBefore(type, linkNamed(purge), id);
+      if (claim !== undefined) await dropPurge(id, claim);
+    }
+    await findTaken();
     // Every row is in hand after a whole read of the log: past the cap only
     // where this one's rows overflowed it again.
     if (read.resync && read.incomplete === undefined) overflowed = overflowing;
@@ -8965,12 +8925,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           : journaled(record);
         if (over === undefined) await madeAgain(record, found);
         if (typeof over !== "object" || over.kind !== "trashed") continue;
-        if (takenBack(record, found)) continue;
-        if (
-          found !== undefined &&
-          (await hasRival(found, linkNamed(over.item)))
-        )
-          continue;
+        if (takenBack(record, found) || sharesLink(id)) continue;
         if (replayUnproven(over, found) !== undefined) continue;
         if (making(record)) {
           if (store.get(id)?.refused?.change === sending(over)) continue;
@@ -9116,11 +9071,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       if (over === undefined) await madeAgain(record, live);
       const change = over ?? captured;
-      if (
-        !record.acknowledged &&
-        live !== undefined &&
-        (await hasRival(live, linkNamed(captured.item)))
-      ) {
+      if (!record.acknowledged && sharesLink(id)) {
         suspend("another item holds its link");
         return;
       }
@@ -9318,8 +9269,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (setup.fenced?.() === true || setup.signal.aborted) {
           throw new Stopped();
         }
-        const row = lane(kind.type).rows.known(id) ?? item;
-        if (await hasRival(row, agreement.link)) return "waits";
+        if (sharesLink(id)) return "waits";
         const placing = new Set(
           connections
             .typesFrom(kind.type)
