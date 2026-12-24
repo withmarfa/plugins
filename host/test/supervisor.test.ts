@@ -1484,7 +1484,7 @@ describe("the connector host's supervisor", () => {
     expect(lines.join("\n")).toContain("as after sleep");
   });
 
-  it("mints only when it holds no key, after an exit 3 not already answered by a mint, and for a new version", async () => {
+  it("mints only when it holds no key, after an exit 3 not already answered by a mint, for a new version and for a run the owner asks for", async () => {
     const { api, server, step, starts, clock, supervisor, spawned } =
       supervised();
     const crash = server.serve("rss-1", connectorCode({ exit: 1 }));
@@ -1513,7 +1513,7 @@ describe("the connector host's supervisor", () => {
     expect(spawned("rss")).toBe(4);
     expect(api.keys).toHaveLength(3);
     expect(supervisor.status().connectors[0]?.detail).toContain(
-      "refused its key twice",
+      "its key was refused twice",
     );
     api.connectors = [assigned("rss", "0.0.2", refused, { key_minted: true })];
     clock.advance(minute);
@@ -1529,6 +1529,20 @@ describe("the connector host's supervisor", () => {
         .slice(4)
         .map((one) => one.key),
     ).toEqual([2, 3].map((at) => sha256(api.keys[at] ?? "")));
+    // As after the owner turned off the kind whose type no key writes.
+    api.connectors = [
+      assigned("rss", "0.0.2", refused, {
+        key_minted: true,
+        run_requested_at: "2026-11-23T09:10:00Z",
+      }),
+    ];
+    clock.advance(minute);
+    await step();
+    await until(() => starts("rss").length === 8);
+    await until(() => supervisor.status().connectors[0]?.state === "stopped");
+    clock.advance(60 * minute);
+    await step();
+    expect(spawned("rss")).toBe(8);
   });
 
   it("does not restart after exit 2 until Marfa holds another version", async () => {

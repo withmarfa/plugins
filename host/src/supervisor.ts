@@ -929,6 +929,7 @@ export class Supervisor {
         );
       case "key":
         return (
+          asked ||
           entry.version !== hold.version ||
           entry.fingerprint !== hold.fingerprint ||
           entry.key_minted !== hold.keyMinted
@@ -1276,7 +1277,7 @@ export class Supervisor {
         keyMinted: entry.key_minted,
       };
       this.log(
-        `${said} again, on a key minted for it just now; it starts again once Marfa holds another version or key for it`,
+        `${said} again, on a key minted for it just now; it starts again once Marfa holds another version or key for it, or when the owner asks it to run`,
       );
     } else if (exit.code === 4) {
       slot.hold = {
@@ -1464,7 +1465,7 @@ export class Supervisor {
           );
         if (hold?.kind === "key")
           return stopped(
-            "Marfa refused its key twice; it waits for another version or key",
+            "its key was refused twice; it waits for another version or key, or for the owner to run it",
           );
         if (hold?.kind === "settings")
           return stopped(
