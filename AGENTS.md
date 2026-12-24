@@ -100,7 +100,7 @@ The Marfa pin (`scripts/monorepo.commit`, with `@withmarfa/client` in the host, 
 
 - Every version is the previous one plus 0.0.1, whatever the size of the change.
 - A version exists only as a git tag, and no one writes one into a file. The session that finishes a logical set of merged work creates the tag, unless its brief says not to.
-- Pushing the tag `v<version>` runs `.github/workflows/release.yml`, which releases every plugin at that version. A release is never overwritten. A manual run builds everything and publishes nothing.
+- Pushing the tag `v<version>` runs `.github/workflows/release.yml`, which releases every plugin at that version, once the commit's CI run on `main` has passed. A release is never overwritten. A manual run builds everything and publishes nothing.
 
 ## Writing
 
