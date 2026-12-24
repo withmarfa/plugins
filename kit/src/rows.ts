@@ -699,6 +699,7 @@ export class Rows {
   // Changes of the vendor's that Marfa refused, by row: the vendor's value of
   // each field where sending an older edit would replace it there.
   readonly laterRefused = new Map<string, LaterRefused>();
+  readonly keptSaid = new Map<string, readonly string[]>();
   private readonly lostSaid = new Map<string, string>();
   private readonly replacing = new Map<string, RowTally>();
   private readonly vendorSaid = new Map<string, Entry>();
@@ -1333,6 +1334,17 @@ export class Rows {
       // A transition the log has not shown yet: carried this run.
       agreement = stateEdited(agreement, row);
     }
+    // Restored, an edit from before the trash meets what the vendor had changed
+    // by then. The rest waits for the restore, which reopens what was closed.
+    if (agreement?.state === "trashed" && row.state !== "trashed")
+      agreement = outOfBin(
+        agreement,
+        changedInMarfa(
+          agreement,
+          this.kind.fields.filter((field) => field !== this.statusField()),
+          row.properties,
+        ),
+      );
     const plan = this.plan(entry, row, agreement, moved);
     return plan && { entry, row, agreement, moved, plan };
   }
@@ -1380,6 +1392,7 @@ export class Rows {
     agreement: Agreement | undefined,
     properties: Readonly<Record<string, unknown>>,
     next: Agreement,
+    lost: readonly string[] = [],
   ): Agreement | undefined {
     if (agreement === undefined) return undefined;
     const { copying } = this.store.get(row.id) ?? {};
@@ -1389,8 +1402,8 @@ export class Rows {
       Object.entries(marksOf(this.kind.fields, properties)).filter(
         ([field, value]) =>
           field !== status &&
-          // Agreed alone, a moved link would lose what the entry that moved it had
-          // the row keep, so the next run puts it back and moves it again.
+          // Agreed alone, a moved link would lose what the entry that moved it
+          // had the row keep, so the next run puts it back and moves it again.
           field !== this.kind.link &&
           value !== before[field],
       ),
@@ -1419,7 +1432,14 @@ export class Rows {
         },
       }),
     };
-    const whole = { ...kept, writing: { version: row.version, marks } };
+    const whole = {
+      ...kept,
+      writing: {
+        version: row.version,
+        marks,
+        ...(lost.length > 0 && { lost }),
+      },
+    };
     if (Object.keys(marks).length > 0 && fitsWhole(whole)) return whole;
     return writesStatus ? kept : undefined;
   }
@@ -1433,6 +1453,7 @@ export class Rows {
         agreement,
         properties: merged.properties,
         next: merged.agreement,
+        lost: merged.lost,
       })),
     );
     for (const write of batch) {
@@ -1449,11 +1470,12 @@ export class Rows {
       readonly agreement: Agreement | undefined;
       readonly properties: Readonly<Record<string, unknown>>;
       readonly next: Agreement;
+      readonly lost?: readonly string[];
     }[],
   ): Promise<ReadonlySet<string>> {
     const keeping: string[] = [];
-    for (const { row, agreement, properties, next } of writes) {
-      const kept = this.withWrite(row, agreement, properties, next);
+    for (const { row, agreement, properties, next, lost } of writes) {
+      const kept = this.withWrite(row, agreement, properties, next, lost);
       if (kept === undefined) continue;
       this.store.set(row.id, kept);
       keeping.push(row.id);
@@ -1478,8 +1500,8 @@ export class Rows {
       if (attempt > 0) {
         plan = this.plan(entry, row, agreement, moved);
         if (plan === undefined) return;
-        const { properties, agreement: next } = plan.merged;
-        const write = { row, agreement, properties, next };
+        const { properties, agreement: next, lost } = plan.merged;
+        const write = { row, agreement, properties, next, lost };
         if ((await this.keepWrites([write])).has(row.id)) {
           await this.absorb(gone(row.id), entry.source_id);
           return;
@@ -1809,22 +1831,19 @@ export class Rows {
       this.counts.conflicts += 1;
     }
     if (merged.lost.length > 0) {
-      this.raiseLost(
+      this.sayLost(
         id,
-        `the vendor's change to ${merged.lost.join(", ")} on ${id} is the later one, so the change made in Marfa is not carried back` +
-          (keeping.copy !== undefined
-            ? `; it is kept in Marfa as the conflicted copy ${keeping.copy}`
-            : keeping.lasting !== undefined
-              ? `; Marfa refused to keep it as a conflicted copy (${keeping.lasting}), so it is only in the item's history`
-              : ""),
+        merged.lost,
+        keeping.copy !== undefined
+          ? `; it is kept in Marfa as the conflicted copy ${keeping.copy}`
+          : keeping.lasting !== undefined
+            ? `; Marfa refused to keep it as a conflicted copy (${keeping.lasting}), so it is only in the item's history`
+            : "",
       );
     }
     if (keeping.copy === undefined) this.raiseReplaced(id, merged.replaced);
     if (merged.kept.length > 0) {
-      this.hooks.condition(
-        `conflict-kept:${id}`,
-        `the change made in Marfa to ${merged.kept.join(", ")} on ${id} is the later one, so the vendor's is not written and Marfa's is carried back`,
-      );
+      this.sayKept(id, merged.kept);
     }
     if (merged.putBack.length > 0) {
       this.hooks.condition(`put-back:${id}`, putBackText(id, merged.putBack));
@@ -2866,6 +2885,21 @@ export class Rows {
     this.raiseLost(
       row.id,
       `the vendor's change to ${losing.map(namedField).join(", ")} on ${row.id} is the later one, but the change made in Marfa could not be kept as a conflicted copy (${keeping.refused ?? "the row's agreement is unknown"}), so neither side is written yet`,
+    );
+  }
+
+  sayKept(id: string, fields: readonly string[]): void {
+    this.keptSaid.set(id, fields);
+    this.hooks.condition(
+      `conflict-kept:${id}`,
+      `the change made in Marfa to ${fields.join(", ")} on ${id} is the later one, so the vendor's is not written and Marfa's is carried back`,
+    );
+  }
+
+  sayLost(id: string, fields: readonly string[], more = ""): void {
+    this.raiseLost(
+      id,
+      `the vendor's change to ${fields.join(", ")} on ${id} is the later one, so the change made in Marfa is not carried back${more}`,
     );
   }
 

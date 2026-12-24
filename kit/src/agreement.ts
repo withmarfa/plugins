@@ -89,11 +89,19 @@ export interface Agreement {
   moved?: Record<string, string>;
   // What a run was about to write onto the row at this version, by field, kept
   // before the write: a later version that holds it is no edit of a person's.
-  writing?: { version: number; marks: Record<string, string> };
+  // `lost` names those that replace one, which that run was yet to say.
+  writing?: {
+    version: number;
+    marks: Record<string, string>;
+    lost?: readonly string[];
+  };
   // What a run was about to send of each field, kept before it is sent and
   // until the row is next read: a vendor that then states it took it, though
   // its answer was lost.
   sent?: Record<string, string[]>;
+  // Fields that a run kept as Marfa has them over the vendor's change, and was
+  // yet to say as it saved what it was about to send.
+  unsaid?: readonly string[];
   // The vendor's marks from before the trash it took, `""` for none, of the
   // fields its answer to that trash moved. The row never took those.
   beforeBin?: Record<string, string>;
@@ -425,24 +433,29 @@ export function without<T>(
   return left.length === 0 ? undefined : Object.fromEntries(left);
 }
 
+// `""` marks a field with no value.
+function sideWith(
+  side: Readonly<Record<string, string>>,
+  marks: Readonly<Record<string, string>>,
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries({ ...side, ...marks }).filter(([, value]) => value !== ""),
+  );
+}
+
 // Both sides held these values, whatever became of them since.
 export function agreedOn(
   agreement: Agreement,
   marks: Readonly<Record<string, string>>,
 ): Agreement {
-  const next = {
+  return {
     ...agreement,
-    vendor: { ...agreement.vendor },
-    marfa: { ...agreement.marfa },
+    vendor: sideWith(agreement.vendor, marks),
+    marfa: sideWith(agreement.marfa, marks),
     byHand: (agreement.byHand ?? []).filter(
-      (field) => marks[field] === undefined,
+      (field) => !Object.hasOwn(marks, field),
     ),
   };
-  for (const [field, value] of Object.entries(marks))
-    for (const side of [next.vendor, next.marfa])
-      if (value === "") Reflect.deleteProperty(side, field);
-      else side[field] = value;
-  return next;
 }
 
 // Agrees on what a run cut off before it saved that had written, as far as the
@@ -472,14 +485,14 @@ export function withSent(
   agreement: Agreement,
   marks: Readonly<Record<string, string>>,
 ): Agreement {
+  const sent = new Map(Object.entries(agreement.sent ?? {}));
   const unkept = Object.entries(marks).filter(
-    ([field, value]) => agreement.sent?.[field]?.includes(value) !== true,
+    ([field, value]) => sent.get(field)?.includes(value) !== true,
   );
   if (unkept.length === 0) return agreement;
-  const sent = { ...agreement.sent };
   for (const [field, value] of unkept)
-    sent[field] = [...(sent[field] ?? []), value];
-  return { ...agreement, sent };
+    sent.set(field, [...(sent.get(field) ?? []), value]);
+  return { ...agreement, sent: Object.fromEntries(sent) };
 }
 
 export function withoutWriting(agreement: Agreement): Agreement {
@@ -491,6 +504,19 @@ export function withoutWriting(agreement: Agreement): Agreement {
   return next;
 }
 
+// Those of the fields that the vendor states as they were sent it.
+function sentIn(
+  { sent }: Agreement,
+  fields: readonly string[],
+  stated: Readonly<Record<string, unknown>>,
+): string[] {
+  return Object.entries(sent ?? {}).flatMap(([field, values]) =>
+    fields.includes(field) && values.includes(mark(held(stated, field)))
+      ? [field]
+      : [],
+  );
+}
+
 // A value the vendor states that was sent it is the answer that was lost, not a
 // change of the vendor's: both sides held it, and what the row holds otherwise
 // is an edit made since.
@@ -500,10 +526,7 @@ export function agreeAnswered(
   row: Row,
   stated: Readonly<Record<string, unknown>>,
 ): Agreement {
-  const said = marksOf(fields, stated);
-  const taken = fields.filter((field) =>
-    agreement.sent?.[field]?.includes(said[field] ?? ""),
-  );
+  const taken = sentIn(agreement, fields, stated);
   if (taken.length === 0) return agreement;
   const { waiting, edited } = noteEdited(
     agreement,
@@ -939,15 +962,22 @@ export function asAgreedSince(
   return next;
 }
 
-// The vendor's side as it was before the trash it took, so what it changed as it
-// took it, its own close among it, is still to be brought in.
-export function outOfBin<A extends Agreement | undefined>(agreement: A): A {
-  if (agreement?.beforeBin === undefined) return agreement;
-  const next = { ...agreement, vendor: { ...agreement.vendor } };
-  for (const [field, value] of Object.entries(agreement.beforeBin))
-    if (value === "") Reflect.deleteProperty(next.vendor, field);
-    else next.vendor[field] = value;
-  Reflect.deleteProperty(next, "beforeBin");
+// The vendor's side of the fields as it was before the trash it took, so what it
+// changed as it took it, its own close among it, is still to be brought in.
+export function outOfBin<A extends Agreement | undefined>(
+  agreement: A,
+  fields = Object.keys(agreement?.beforeBin ?? {}),
+): A {
+  const { beforeBin } = agreement ?? {};
+  if (agreement === undefined || beforeBin === undefined) return agreement;
+  const left = without(beforeBin, new Set(fields));
+  const back = without(beforeBin, new Set(Object.keys(left ?? {})));
+  const next = {
+    ...agreement,
+    vendor: sideWith(agreement.vendor, back ?? {}),
+    beforeBin: left ?? {},
+  };
+  if (left === undefined) Reflect.deleteProperty(next, "beforeBin");
   return next;
 }
 
@@ -963,42 +993,53 @@ export interface CarriedInput {
 
 export function carried(input: CarriedInput): Agreement {
   const { fields, properties, state, changed, answered } = input;
-  const agreement =
-    state === "trashed" ? input.agreement : outOfBin(input.agreement);
-  let beforeBin = agreement?.beforeBin;
-  const marfa = { ...agreement?.marfa };
-  const vendor = { ...agreement?.vendor };
   // A field the answer keeps says nothing of what the vendor holds.
   const unknown = new Set(answered?.keep);
-  for (const field of changed) {
-    const value = mark(held(properties, field));
-    if (value === "") Reflect.deleteProperty(marfa, field);
-    else marfa[field] = value;
-    if (answered !== undefined && !unknown.has(field)) continue;
-    if (value === "") Reflect.deleteProperty(vendor, field);
-    else vendor[field] = value;
-  }
+  const stated = cleaned(answered?.properties ?? {});
+  let agreement = input.agreement;
+  if (state !== "trashed") agreement = outOfBin(agreement);
+  else if (agreement !== undefined && answered !== undefined)
+    agreement = agreedOn(
+      agreement,
+      marksOf(
+        sentIn(
+          agreement,
+          fields.filter((field) => !unknown.has(field)),
+          stated,
+        ),
+        stated,
+      ),
+    );
+  let beforeBin = agreement?.beforeBin;
+  const marfa = sideWith(agreement?.marfa ?? {}, marksOf(changed, properties));
+  let vendor = sideWith(
+    agreement?.vendor ?? {},
+    marksOf(
+      changed.filter((field) => answered === undefined || unknown.has(field)),
+      properties,
+    ),
+  );
   if (answered !== undefined) {
     // An answer states the whole item, so a field the change did not carry can
     // be one the vendor changed. It stays as last agreed until the row takes it,
     // which a row in the bin never does. A field that is only observed is never
     // sent, so where the answer leaves it out the vendor holds none.
-    const stated = fields.filter(
-      (field) =>
-        !unknown.has(field) &&
-        (state === "trashed" ||
-          changed.includes(field) ||
-          (input.observe?.(field) === true &&
-            !Object.hasOwn(answered.properties, field))),
+    const said = marksOf(
+      fields.filter(
+        (field) =>
+          !unknown.has(field) &&
+          (state === "trashed" ||
+            changed.includes(field) ||
+            (input.observe?.(field) === true &&
+              !Object.hasOwn(answered.properties, field))),
+      ),
+      stated,
     );
-    const said = marksOf(stated, cleaned(answered.properties));
-    for (const [field, value] of Object.entries(said)) {
-      const was = at(vendor, field);
-      if (state === "trashed" && value !== was)
-        beforeBin = { ...beforeBin, [field]: beforeBin?.[field] ?? was };
-      if (value === "") Reflect.deleteProperty(vendor, field);
-      else vendor[field] = value;
-    }
+    if (state === "trashed")
+      for (const [field, value] of Object.entries(said))
+        if (value !== at(vendor, field))
+          beforeBin = { [field]: at(vendor, field), ...beforeBin };
+    vendor = sideWith(vendor, said);
   }
   const byHand = (agreement?.byHand ?? []).filter(
     (field) =>

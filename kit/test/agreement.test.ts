@@ -7,6 +7,7 @@ import {
   merge,
   noteWaiting,
   sideOf,
+  withSent,
   type Agreement,
 } from "../src/agreement.js";
 
@@ -411,6 +412,14 @@ it("agrees nothing on a field that the answer to a trash keeps", () => {
   });
   expect(next.vendor).toEqual(sideOf(fields, { ...base, title: "Closed" }));
   expect(next.beforeBin).toEqual({ title: mark("One") });
+});
+
+it("keeps what is sent of a field named like an object's own method", () => {
+  const agreement: Agreement = { ...agreed(base), sent: { title: ["a"] } };
+  expect(withSent(agreement, { toString: "b" }).sent).toEqual({
+    title: ["a"],
+    toString: ["b"],
+  });
 });
 
 describe("asAgreedSince", () => {

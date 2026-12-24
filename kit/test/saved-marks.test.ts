@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mark, type Agreement } from "../src/agreement.js";
 import type { Entry, TypeDefinition } from "../src/define.js";
-import { Unreachable } from "../src/rows.js";
+import { Declined, Refused, Unreachable } from "../src/rows.js";
 import {
   Harness,
   linkedType,
@@ -91,6 +92,15 @@ async function cutOff(
 
 const saves = ({ method, path }: { method: string; path: string }) =>
   `${method} ${path}` === agreements;
+// From the request after the save of an agreement that holds this.
+const afterSaved = (what: string) => {
+  let saved = false;
+  return (one: { method: string; path: string; body: unknown }) => {
+    const after = saved;
+    saved ||= saves(one) && JSON.stringify(one.body).includes(what);
+    return after;
+  };
+};
 const patches = ({ method, path }: { method: string; path: string }) =>
   method === "PATCH" && path.startsWith("/items/");
 
@@ -343,6 +353,43 @@ describe("a run cut off between saving what it is about to write and the write",
     });
     expect(marks()?.["writing"]).not.toHaveProperty(["marks", "note"]);
     expect(await run(held)).toEqual([{ note: "mine" }]);
+  });
+
+  it.each([
+    [
+      "wrote it",
+      (one: Parameters<typeof saves>[0]) => saves(one) && note() === "second",
+      ["conflict-lost"],
+    ],
+    ["was to write it", patches, []],
+  ])(
+    "says what the service's change replaced where the run %s",
+    async (_, from, says) => {
+      const held = vendor([entry({ note: "first" })]);
+      await run(held);
+      harness.server.edit(row().id, { note: "mine" });
+      held.entries = [entry({ note: "second" }, later())];
+      await cutOff(held, from);
+      held.entries = [];
+      await run(held);
+      expect(conflicts()).toEqual(says.map((one) => `${one}:${row().id}`));
+      await run(held);
+      expect(conflicts()).toEqual([]);
+    },
+  );
+
+  it("says no status replaced that the run was to write", async () => {
+    harness.server.types.set(statusType.id, { ...statusType });
+    const held = vendor([entry({ status: "open" })]);
+    held.kindType = statusType;
+    held.kindFields = [...testFields, "status"];
+    await run(held);
+    harness.server.edit(row().id, { status: "doing" });
+    held.entries = [entry({ title: "Two", status: "done" }, later())];
+    await cutOff(held, patches);
+    held.entries = [];
+    await run(held);
+    expect(conflicts()).toEqual([]);
   });
 
   it("leaves nothing to go by once a run has read the log", async () => {
@@ -734,6 +781,30 @@ it("keeps what Marfa holds in a row of the connector's source that another made"
   expect(note()).toBe("mine");
 });
 
+it("saves an agreed link with its own mark on the service's side, before a row is made, written or sent", async () => {
+  const held = vendor([entry({ note: "first" })]);
+  held.vendorIdFor = () => "v2";
+  const saved = () =>
+    harness.server.requests.flatMap(({ method, path, body }) =>
+      `${method} ${path}` === agreements
+        ? (body as { set: { record: Agreement }[] }).set
+        : [],
+    );
+  await cutOff(held, saves);
+  harness.server.insert(undefined, { title: "Two" }, linkedType.id, "person");
+  await run(held);
+  held.vendorIdFor = undefined;
+  held.entries = [entry({ note: "second" })];
+  harness.server.edit(row().id, { title: "Mine" });
+  await run(held);
+  const linked = saved().filter(({ record }) => record.link !== undefined);
+  for (const key of ["writing", "sent"] as const)
+    expect(linked.some(({ record }) => record[key] !== undefined)).toBe(true);
+  expect(linked.map(({ record }) => record.vendor["vendor_id"])).toEqual(
+    linked.map(({ record }) => mark(record.link)),
+  );
+});
+
 describe("an edit whose answer was lost", () => {
   // The service, which takes each edit it is sent.
   function service(more: Partial<Vendor> = {}) {
@@ -795,26 +866,25 @@ describe("an edit whose answer was lost", () => {
     });
   });
 
-  it("gives way to an undo where a retry of it landed after a read that did not show it", async () => {
+  it("gives way to another edit where a retry of it landed after a read that did not show it", async () => {
     const { held, item, lose, find } = service({ journaled: true });
     await run(held);
     const { id } = row();
     harness.server.edit(id, { note: "sent" });
     held.unreachable = new Set([id]);
     await run(held);
-    harness.server.edit(id, { note: "first" });
+    harness.server.edit(id, { note: "later" });
     await run(held);
     expect(item["note"]).toBe("first");
-    expect(marks()?.["sent"]).toBeUndefined();
     held.unreachable = undefined;
     lose();
     await run(held);
     expect(item["note"]).toBe("sent");
-    expect(note()).toBe("first");
+    expect(conflicts()).toEqual([]);
     find();
     await run(held);
     await run(held);
-    expect([item["note"], note()]).toEqual(["first", "first"]);
+    expect([item["note"], note()]).toEqual(["later", "later"]);
   });
 
   it.each([
@@ -902,6 +972,116 @@ describe("an edit whose answer was lost", () => {
       expect(await run(held)).toEqual([{ title: "Mine" }]);
       expect(await run(held)).toEqual([]);
     });
+  });
+
+  describe.each<[string, () => Error]>([
+    ["refused", () => new Refused("no")],
+    ["declined", () => new Declined("not now", { leave: true })],
+    [
+      "held back by the connector",
+      () =>
+        new Unreachable("not yet", {
+          retryAt: "2026-01-01T00:00:00.000Z",
+          requestNotApplied: true,
+        }),
+    ],
+  ])("is told from one that was %s", (_, error) => {
+    const refused = async (before?: string) => {
+      const one = service();
+      const { held, lose, find } = one;
+      await run(held);
+      if (before !== undefined) {
+        harness.server.edit(row().id, { note: before });
+        lose();
+        await run(held);
+        find();
+        held.twoWayRead = () => Promise.resolve();
+      }
+      const { answer } = held;
+      harness.server.edit(row().id, { note: "sent" });
+      held.answer = () => {
+        throw error();
+      };
+      await run(held);
+      held.answer = answer;
+      return one;
+    };
+
+    it("and what the service's user then sets is the service's change", async () => {
+      const { held, item } = await refused();
+      expect(marks()?.["sent"]).toBeUndefined();
+      harness.server.edit(row().id, { note: "mine" });
+      item["note"] = "sent";
+      await run(held);
+      expect(conflicts()).toEqual([`conflict-kept:${row().id}`]);
+    });
+
+    it("and one sent before it can still have been taken", async () => {
+      await refused("before");
+      expect(marks()?.["sent"]).toEqual({ note: [mark("before")] });
+    });
+  });
+
+  it("is agreed once the answer to a trash states it", async () => {
+    const { held, item, lose, find } = service();
+    const { answer } = held;
+    held.answer = (change) =>
+      answer?.(change) ??
+      (change.kind === "trashed" ? entry({ ...item }) : undefined);
+    await run(held);
+    const { id } = row();
+    harness.server.edit(id, { note: "sent" });
+    lose();
+    await run(held);
+    find();
+    harness.server.trash(id);
+    await run(held);
+    item["note"] = "theirs";
+    harness.server.restore(id);
+    expect(await run(held)).toEqual([{}]);
+    expect(note()).toBe("theirs");
+    expect(conflicts()).toEqual([]);
+  });
+
+  it("says once what a run cut off before its report had kept over the service's change", async () => {
+    const { held, item } = service();
+    await run(held);
+    harness.server.edit(row().id, { note: "mine" });
+    item["note"] = "theirs";
+    await cutOff(held, afterSaved('"sent"'));
+    expect(item["note"]).toBe("mine");
+    // Neither of these settles the row.
+    held.twoWayRead = () => Promise.resolve();
+    held.unreachable = new Set([row().id]);
+    await run(held);
+    expect(conflicts()).toEqual([`conflict-kept:${row().id}`]);
+    await run(held);
+    expect(conflicts()).toEqual([]);
+  });
+
+  it("says a conflict in no later run than the one that reports it", async () => {
+    const { held, item } = service();
+    await run(held);
+    harness.server.edit(row().id, { note: "mine" });
+    item["note"] = "theirs";
+    held.unreachable = new Set([row().id]);
+    await run(held);
+    expect(conflicts()).toEqual([`conflict-kept:${row().id}`]);
+    expect(marks()).not.toHaveProperty("unsaid");
+  });
+
+  it("is saved with what is agreed of a row made in the same run", async () => {
+    const held = vendor([entry({})]);
+    await run(held);
+    harness.server.edit(row().id, { note: "sent" });
+    held.entries = [entry({}), entry({ note: "first" }, undefined, "2")];
+    await cutOff(held, afterSaved('"sent"'));
+    harness.server.edit(row("a:2").id, { note: "mine" });
+    held.entries = [
+      entry({ note: "sent" }),
+      entry({ note: "first" }, undefined, "2"),
+    ];
+    expect(await run(held)).toEqual([{ note: "mine" }]);
   });
 
   it("is no word against what the service changed since", async () => {

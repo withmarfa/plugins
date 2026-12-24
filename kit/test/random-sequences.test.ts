@@ -54,7 +54,7 @@ interface Made {
   readonly before: Value;
   // The other side has held it.
   reached: boolean;
-  // A run that carried it to the service ended well.
+  // A run that ended well was told, or read, that the service took it.
   known: boolean;
 }
 
@@ -66,6 +66,9 @@ class Unit {
   // check at the service can prevent.
   raced = false;
   private read = 0;
+  private answered = true;
+  // Set on both sides as a run read it, though one was undone since.
+  disputed = false;
 
   constructor(
     readonly name: string,
@@ -80,6 +83,8 @@ class Unit {
   // An entry or an answer states it.
   stated(at: number): Value {
     this.read = at;
+    this.answered = true;
+    this.disputed ||= this.contested();
     return this.here.service.value;
   }
 
@@ -136,14 +141,14 @@ class Unit {
             [...undone].some((earlier) => follows(other, earlier))),
       );
       return (
-        last === undefined ||
-        last.value !== first.before ||
+        last?.value !== first.before ||
         [...undone, last].some(({ reached }) => reached)
       );
     });
   }
 
-  sent(value: Value): void {
+  sent(value: Value, answered: boolean): void {
+    this.answered = answered;
     const theirs = this.last("service");
     if (theirs !== undefined && theirs.at > this.read) this.raced = true;
     this.carried("service", value);
@@ -160,7 +165,7 @@ class Unit {
   // The run ended well, so what it carried here is agreed.
   ended(): void {
     const { from } = this.here.service;
-    if (from?.side === "marfa") from.known = true;
+    if (from?.side === "marfa" && this.answered) from.known = true;
   }
 
   contested(): boolean {
@@ -189,6 +194,7 @@ class Unit {
   settle(): void {
     this.made = [];
     this.raced = false;
+    this.disputed = false;
     this.here.marfa.from = undefined;
     this.here.service.from = undefined;
   }
@@ -208,6 +214,12 @@ interface Thing {
   fresh: boolean;
   // Changed in Marfa while it was.
   early: boolean;
+}
+
+function unitOf({ id, units }: Thing, name: string): Unit {
+  const unit = units.get(name);
+  if (unit === undefined) throw new Error(`${id} holds no ${name}`);
+  return unit;
 }
 
 class Sequence {
@@ -276,10 +288,12 @@ class Sequence {
     return server.time;
   }
 
-  // The whole item, or all but a field that could not be read this time.
+  // The whole item, or all but a field that could not be read this time, which
+  // the row then holds from an earlier one.
   private entry(one: Thing): Entry {
     const at = this.now();
-    const kept = this.chance(0.15) && this.faulty ? [this.pick(fields)] : [];
+    const keeps = this.chance(0.15) && this.faulty && !one.fresh;
+    const kept = keeps ? [this.pick(fields)] : [];
     const value = (name: string) => one.units.get(name)?.stated(at);
     return {
       source_id: one.id,
@@ -327,7 +341,7 @@ class Sequence {
     this.look();
     const name =
       named?.name ?? this.pick([...fields, ...fields, ...tagNames, favorite]);
-    const unit = one.units.get(name) as Unit;
+    const unit = unitOf(one, name);
     const now = unit.value(side);
     const before = unit.before(side);
     const undo = before !== undefined && before !== now && this.chance(0.3);
@@ -396,7 +410,7 @@ class Sequence {
     );
     if (failing === "before") throw new Unreachable("not sent");
     for (const [name, value] of sent) {
-      const unit = one.units.get(name) as Unit;
+      const unit = unitOf(one, name);
       // Over a write that raced it, the service gets its own value back.
       if (
         !unit.wasSet("marfa", value) &&
@@ -409,7 +423,7 @@ class Sequence {
             : "a tag or favorite sent that no one changed",
           `${name}: ${String(value)}`,
         );
-      unit.sent(value);
+      unit.sent(value, failing === undefined);
     }
     if (sent.length > 0) one.changed = this.now();
     if (failing !== undefined)
@@ -477,7 +491,8 @@ class Sequence {
         if (!new RegExp(`\\b${field}\\b`).test(message.split(" on ")[0] ?? ""))
           continue;
         this.words.add(`${one.id} ${field}`);
-        if (one.units.get(field)?.contested() !== true)
+        const unit = one.units.get(field);
+        if (unit?.disputed !== true && unit?.contested() !== true)
           this.find(
             one,
             "a condition that names an edit no one made",
@@ -542,19 +557,16 @@ class Sequence {
     const id = `v${String(this.things.size + 1)}`;
     this.things.set(id, {
       id,
-      units: new Map<string, Unit>(
-        [
-          ["title", `${id} title`],
-          ["note", `${id} note`],
-          ["link", `https://a.example/${id}`],
-          ["a", true],
-          ["b", false],
-          ["c", true],
-          [favorite, false],
-        ].map(([name, value]) => [
-          name as string,
-          new Unit(name as string, value as Value),
-        ]),
+      units: new Map(
+        Object.entries({
+          title: `${id} title`,
+          note: `${id} note`,
+          link: `https://a.example/${id}`,
+          a: true,
+          b: false,
+          c: true,
+          [favorite]: false,
+        }).map(([name, value]) => [name, new Unit(name, value)]),
       ),
       changed: this.now(),
       fresh: true,

@@ -559,8 +559,8 @@ export function capBytes(text: string, bytes: number): string {
   return kept;
 }
 
-// `Store.set` gives up `sent` and `beside` where it has no room, so nothing else
-// is given up for them.
+// `Store.set` gives these up where it has no room, so nothing else is given up
+// for them.
 export function fits(agreement: Agreement, spare = 0): boolean {
   const rest = JSON.stringify({
     ...agreement,
@@ -834,7 +834,7 @@ export class Store {
     );
     Reflect.deleteProperty(next, "moved");
     if (moved.length > 0) next.moved = Object.fromEntries(moved);
-    for (const key of ["sent", "beside"] as const)
+    for (const key of ["unsaid", "sent", "beside"] as const)
       if (next[key] !== undefined && !fitsWhole(next))
         Reflect.deleteProperty(next, key);
     for (const key of ["theirs", "edited", "moved"] as const)
@@ -862,6 +862,11 @@ export class Store {
   ): Promise<ReadonlySet<string>> {
     const unkept = new Set<string>();
     let left = [...ids];
+    // Those with nothing kept yet, such as of rows just made, go along: what a
+    // person then changes on one would be lost.
+    if (left.length > 0)
+      for (const [id, agreement] of this.pending)
+        if (agreement !== null && !this.read.get(id)) left.push(id);
     while (left.length > 0)
       try {
         await this.flush(left, check);

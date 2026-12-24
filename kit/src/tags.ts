@@ -744,7 +744,7 @@ export class TagSync {
             since: side.raw.updated_at,
             added,
             removed,
-            ...(choice.favorite && { favorite }),
+            ...(favorite !== side.favorite && { favorite }),
           },
         }),
         ...(sending !== undefined && {

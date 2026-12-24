@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Entry, TypeDefinition } from "../src/define.js";
+import type { Change, Entry, Item, TypeDefinition } from "../src/define.js";
+import type { OutboundRecord } from "../src/outbound.js";
+import { replayOutcome } from "../src/replay.js";
+import type { Spec } from "../src/rows.js";
 import { Harness, linkedType, testFields, vendor } from "./harness.js";
 
 let harness: Harness;
@@ -103,6 +106,28 @@ describe("an edit sent again, whose answer states another field as the service h
     expect(item.properties).toMatchObject({ title: "Mine", [field]: theirs });
   });
 
+  it("is sent again where the service took it, since only its answer says the rest", async () => {
+    const { held, id, run, change } = await replayed();
+    held.unreachable = new Set([id]);
+    change("title", "Mine");
+    await run();
+    held.unreachable = undefined;
+    expect(await run()).toEqual([["title"]]);
+  });
+
+  it("is not sent over what replaced it since", async () => {
+    const { held, id, row, run, change, item } = await replayed();
+    held.unreachable = new Set([id]);
+    change("title", "theirs");
+    await run();
+    expect(row().properties["title"]).toBe("theirs");
+    held.unreachable = undefined;
+    harness.server.edit(id, { note: "mine" });
+    expect(await run()).toEqual([["note"]]);
+    expect(item.properties).toMatchObject({ title: "theirs", note: "mine" });
+    expect(harness.problems()).toEqual({});
+  });
+
   it("sends an edit made after the service's change of the same field", async () => {
     const { id, run, change, item } = await replayed();
     change("note", "theirs");
@@ -185,6 +210,29 @@ describe("an edit sent again, whose answer states another field as the service h
     expect(await run()).toEqual([]);
     expect(row().properties).toMatchObject(theirs);
   });
+});
+
+it("a create is sent again whatever the item holds since", () => {
+  const item = {
+    type: "test.entry",
+    properties: { note: "sent" },
+  } as unknown as Item;
+  const change: Change = { kind: "created", item, changed: new Set(["note"]) };
+  const record = {
+    change,
+    acknowledged: false,
+  } as unknown as OutboundRecord;
+  const known = {
+    declared: { twoWay: true } as Spec,
+    overtook: false,
+    sharesLink: false,
+    refused: false,
+    purgeWaits: false,
+    refusedAsIs: false,
+    agreement: { vendor: {}, marfa: {}, state: "active" as const },
+  };
+  const live = { ...item, properties: {} };
+  expect(replayOutcome(record, change, live, known)).toEqual({ does: "sent" });
 });
 
 describe("the answer to an edit the service took after it changed another field", () => {
@@ -336,6 +384,44 @@ it("a restore from the bin brings in what the service changed as it took the tra
     state: "active",
     properties: { note: "theirs" },
   });
+});
+
+it("an edit from just before a trash replaces what the service then held only with a condition", async () => {
+  const { row, run, change, item } = await service(false);
+  const { id } = row();
+  harness.server.edit(id, { note: "mine" });
+  change("note", "theirs");
+  harness.server.advance(60_000);
+  harness.server.trash(id);
+  expect(await run()).toEqual([[]]);
+  harness.server.restore(id);
+  expect(await run()).toEqual([["note"]]);
+  expect(Object.keys(harness.problems())).toEqual([`conflict-kept:${id}`]);
+  expect([row().properties, item.properties]).toEqual([
+    expect.objectContaining({ note: "mine", status: "open" }),
+    expect.objectContaining({ note: "mine", status: "open" }),
+  ]);
+});
+
+it("a status set just before a trash is sent with the restore, over the service's close", async () => {
+  const { held, row, run, item } = await service(false);
+  const { id } = row();
+  const { answer } = held;
+  held.answer = (change) => {
+    if (change.kind === "trashed") item.properties["status"] = "done";
+    return answer?.(change);
+  };
+  harness.server.edit(id, { status: "doing" });
+  harness.server.trash(id);
+  await run();
+  expect(item.properties["status"]).toBe("done");
+  harness.server.restore(id);
+  expect(await run()).toEqual([["status"]]);
+  expect(harness.problems()).toEqual({});
+  expect([row().properties["status"], item.properties["status"]]).toEqual([
+    "doing",
+    "doing",
+  ]);
 });
 
 describe("a trash and then a restore, where the two sides were agreed to differ", () => {

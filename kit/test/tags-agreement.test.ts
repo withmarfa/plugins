@@ -261,7 +261,11 @@ it("keeps a tag re-added in Marfa after a stop between Marfa's removal reaching 
 });
 
 describe("a tag or favorite a run was about to write when it was cut off", () => {
-  type Request = { method: string; path: string; body: unknown };
+  interface Request {
+    method: string;
+    path: string;
+    body: unknown;
+  }
   const tagWrite = ({ method, path }: Request) =>
     method === "PUT" && path.endsWith("/tags");
   const save = ({ method, path }: Request) =>
@@ -360,6 +364,18 @@ describe("a tag or favorite a run was about to write when it was cut off", () =>
     harness.server.tooOld = true;
     expect(await ran(held)).toEqual([]);
     expect(tagsOf(id())).toEqual(["a"]);
+  });
+
+  it("still sends a favorite of a person's, which it did not write", async () => {
+    const held = bookmarks({ one: ["a"] });
+    await ran(held);
+    harness.server.setTags(id(), ["a", "favorite"]);
+    thing(held, "one").tags = ["a", "x"];
+    held.unreachable = new Set([id()]);
+    await cutOff(held, wrote());
+    held.unreachable = undefined;
+    expect(await ran(held)).toMatchObject([{ favorite: true }]);
+    expect(tagsOf(id())).toEqual(["a", "favorite", "x"]);
   });
 
   it("goes by nothing the row held before the write", async () => {

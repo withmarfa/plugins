@@ -6771,20 +6771,40 @@ export async function runOnce<E extends SettingsDeclaration>(
       behind: changed.filter((field) => later.has(field)),
     };
   };
+  // What was kept as sent of each row before this run was to send more.
+  const sentBefore = new Map<string, Agreement["sent"]>();
   // Keeps what is about to be sent of these rows, in one request, so the next
   // run knows an answer that was lost. Answers the rows that must not be sent.
   const keepSent = async (
     sends: Iterable<readonly [string, Readonly<Record<string, string>>]>,
   ): Promise<ReadonlySet<string>> => {
     const keeping: string[] = [];
+    const said = new Map<string, Agreement>();
     for (const [id, marks] of sends) {
       const agreement = store.get(id);
-      const next = agreement && withSent(agreement, marks);
-      if (next === undefined || next === agreement) continue;
-      store.set(id, next);
+      const { type } = inLane(id)?.item ?? {};
+      if (agreement === undefined || type === undefined) continue;
+      const next = withSent(agreement, marks);
+      if (next === agreement) continue;
+      if (!sentBefore.has(id)) sentBefore.set(id, agreement.sent);
+      const unsaid = lane(type).rows.keptSaid.get(id);
+      if (unsaid !== undefined) said.set(id, next);
+      store.set(id, unsaid === undefined ? next : { ...next, unsaid });
       keeping.push(id);
     }
-    return store.keep(keeping, check);
+    const unkept = await store.keep(keeping, check);
+    // Only a run that stops before its report leaves the rest to the next.
+    for (const [id, next] of said) if (!unkept.has(id)) store.set(id, next);
+    return unkept;
+  };
+  // The vendor took none of it, so a value of it there is the vendor's own.
+  const notSent = (id: string): void => {
+    const agreement = store.get(id);
+    if (agreement === undefined || !sentBefore.has(id)) return;
+    const next = { ...agreement };
+    Reflect.deleteProperty(next, "sent");
+    const sent = sentBefore.get(id);
+    store.set(id, sent === undefined ? next : { ...next, sent });
   };
   // A run that read only some of the rows says nothing of the others.
   const unseen = (type: string, id: string): boolean =>
@@ -7025,6 +7045,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       refused: refusedOutbound.has(id),
       purgeWaits: purge !== undefined && waitsRefused(purge),
       refusedAsIs: agreement !== undefined && refusedAsIs(agreement, change),
+      agreement,
     });
   };
   // The copies the originals' agreements name, read as loaded: the log's read
@@ -7679,8 +7700,10 @@ export async function runOnce<E extends SettingsDeclaration>(
         error instanceof Refused ||
         error instanceof Declined ||
         (error instanceof Unreachable && error.requestNotApplied === true)
-      )
+      ) {
         unanswered.notTaken(current.id);
+        notSent(current.id);
+      }
       if (error instanceof Declined) {
         // The vendor holds none of a create's connections: they stay as
         // drawn, and are carried with the create once the row changes.
@@ -8063,8 +8086,9 @@ export async function runOnce<E extends SettingsDeclaration>(
             ? new Set(
                 watchedFields(kind).filter(
                   (field) =>
-                    field !== kind.outboundStatusField ||
-                    change.changed.has(field),
+                    !mirrors(kind, field, change.item.properties) &&
+                    (field !== kind.outboundStatusField ||
+                      change.changed.has(field)),
                 ),
               )
             : change.changed;
@@ -8523,13 +8547,31 @@ export async function runOnce<E extends SettingsDeclaration>(
     await store.fetch([...relinked.keys()]);
     for (const [id, { frames, purged: gone }] of read.rows) {
       const agreement = store.get(id);
-      if (gone || agreement?.writing === undefined) continue;
+      const type = frames.at(-1)?.item.type;
+      if (gone || type === undefined || agreement?.writing === undefined)
+        continue;
+      const { marks, lost = [] } = agreement.writing;
       const seen = agreeWritten(
         agreement,
         frames.map(({ item }) => item),
       );
+      const said = lost.filter(
+        (field) =>
+          Object.hasOwn(marks, field) &&
+          !Object.hasOwn(seen.writing?.marks ?? {}, field),
+      );
+      if (said.length > 0) lane(type).rows.sayLost(id, said);
       Reflect.deleteProperty(seen, "writing");
       store.set(id, seen);
+    }
+    for (const id of waitingIds) {
+      const agreement = store.get(id);
+      const type = inLane(id)?.item.type;
+      if (agreement?.unsaid === undefined || type === undefined) continue;
+      lane(type).rows.sayKept(id, agreement.unsaid);
+      const next = { ...agreement };
+      Reflect.deleteProperty(next, "unsaid");
+      store.set(id, next);
     }
     // A log that no longer says leaves it to what the row holds now.
     if (!read.resync)
@@ -8944,7 +8986,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         suspend(outcome.reason);
         return;
       }
-      if (outcome.does === "carried") {
+      if (outcome.does === "carried" || outcome.does === "replaced") {
+        if (outcome.does === "replaced") await finishOutbound(id);
         if (live?.type === captured.item.type) {
           lane(live.type).rows.adopt(live);
           recovered.delete(id);
