@@ -630,7 +630,7 @@ export async function syncDiscussions(
   last: { since: string } | undefined,
   full: boolean,
   homesOf: HomesOf,
-): Promise<{ since: string } | undefined> {
+): Promise<{ since: string; everything: boolean } | undefined> {
   const everything = full || last === undefined;
   const started = new Date().toISOString();
   const listing = await listDiscussions(
@@ -641,7 +641,7 @@ export async function syncDiscussions(
       ? undefined
       : new Date(Date.parse(last.since) - overlap).toISOString(),
   );
-  if (!listing.enabled) return last;
+  if (!listing.enabled) return undefined;
   const repository = {
     node: where.node,
     name: `${where.owner}/${where.name}`,
@@ -684,6 +684,7 @@ export async function syncDiscussions(
       (latest, one) => (one.updatedAt > latest ? one.updatedAt : latest),
       last?.since ?? started,
     ),
+    everything,
   };
 }
 

@@ -59,6 +59,7 @@ import {
   type Context,
   type Place,
 } from "./write.js";
+import { holdUnread } from "./reached.js";
 import { everywhere } from "./unsettled.js";
 
 const reasons = {
@@ -295,6 +296,7 @@ async function carryDiscussion(
     return undefined;
   }
   const { place } = found;
+  holdUnread(change, context, "discussions", node, place.repository);
   let current = found.discussion;
   try {
     if (Object.keys(patch).length > 0) {
@@ -464,7 +466,9 @@ async function carryComment(
     await goneOrWaits(context, app, change, "discussions");
     return undefined;
   }
-  const { octokit, owner, repo } = found.place;
+  const { octokit, owner, repo, repository } = found.place;
+  if (!binned)
+    holdUnread(change, context, "discussionComments", node, repository);
   if (found.comment.author !== (await botOf(app, context.signal))) {
     throw new Declined(
       binned

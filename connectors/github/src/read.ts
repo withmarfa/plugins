@@ -73,6 +73,7 @@ import {
   checksUnreadable,
   Rollup,
 } from "./pulls.js";
+import { Reached } from "./reached.js";
 import type { Scope } from "./scope.js";
 import {
   fileNotes,
@@ -124,6 +125,7 @@ import {
   type HomesOf,
 } from "./placed.js";
 import { Stars, starsKept, type Reader } from "./stars.js";
+import { editsUnread, readUnsent } from "./unsent.js";
 import { everywhere, takeUnsettled } from "./unsettled.js";
 import {
   askIssue,
@@ -257,6 +259,7 @@ function day(at: Date): string {
 }
 
 const readPrefixes = [
+  editsUnread,
   "installation-suspended:",
   "installation-lost:",
   "repositories-unmatched:",
@@ -369,36 +372,45 @@ export async function read(
   files: readonly FilesEntry[] = [],
 ): Promise<void> {
   const coverage = new Coverage();
+  const covered = new Reached();
+  const { hints } = context;
   try {
-    await readAll(
-      context,
-      app,
-      scope,
-      coverage,
-      notifications.token,
-      starsOn,
-      files,
-    );
-  } catch (error) {
-    if ("token" in app && status(error) === 401)
-      throw new Error(
-        "GitHub rejected github_personal_token (401); existing rows and progress are kept",
-        { cause: error },
+    try {
+      await readAll(
+        context,
+        app,
+        scope,
+        coverage,
+        covered,
+        notifications.token,
+        starsOn,
+        files,
       );
-    if (rateLimited(error)) {
-      context.log.condition(
-        "rate-limit-reserve",
-        "GitHub is rate limited, so unfinished reads wait for the next run",
-      );
-      if (context.hints !== undefined) throw error;
-      return;
+    } catch (error) {
+      if ("token" in app && status(error) === 401)
+        throw new Error(
+          "GitHub rejected github_personal_token (401); existing rows and progress are kept",
+          { cause: error },
+        );
+      if (rateLimited(error))
+        context.log.condition(
+          "rate-limit-reserve",
+          "GitHub is rate limited, so unfinished reads wait for the next run",
+        );
+      else if (error instanceof ClockSkew)
+        context.log.condition("clock-skew", error.message);
+      else throw error;
+      if (hints !== undefined) throw error;
+      covered.stopped = true;
     }
-    if (!(error instanceof ClockSkew)) throw error;
-    context.log.condition("clock-skew", error.message);
-    if (context.hints !== undefined) throw error;
+    if (hints === undefined) {
+      coverage.prefixes.delete(editsUnread);
+      if (!("token" in app) && !releasesOnly(context))
+        await readUnsent(context, app, covered);
+    }
   } finally {
     // Its own token and budget, so it is read whatever became of the rest.
-    if (context.hints === undefined && !releasesOnly(context))
+    if (hints === undefined && !releasesOnly(context))
       await readNotifications(
         context,
         { ...notifications, base: app.base, spacingMs: app.spacingMs, scope },
@@ -415,6 +427,7 @@ async function readAll(
   app: App | Personal,
   scope: Scope | undefined,
   coverage: Coverage,
+  covered: Reached,
   notificationsToken: string | undefined,
   starsOn: boolean,
   files: readonly FilesEntry[],
@@ -534,6 +547,7 @@ async function readAll(
       if (personal !== undefined && !rateLimited(error)) throw error;
       if (rateLimited(error)) {
         deferred.add(installation.id);
+        covered.limited.add(installation.id);
         waiting.push(`${who}'s repositories`);
         log.condition(
           "rate-limit-reserve",
@@ -871,6 +885,7 @@ async function readAll(
       if (!rateLimited(error)) throw error;
       next[node] = repository;
       waiting.push(repository.name);
+      covered.limited.add(repository.installation);
     }
   }
 
@@ -887,7 +902,7 @@ async function readAll(
     const [owner = "", name = ""] = repository.name.split("/");
     const mark = writtenAs(context, discussionType, commentType);
     try {
-      const since = await syncDiscussions(
+      const done = await syncDiscussions(
         scoped,
         octokit,
         { node, owner, name, hidden: privateIn(privacy, node) },
@@ -898,9 +913,15 @@ async function readAll(
         homesOf,
       );
       coverage.reached(`discussions-unreadable:${node}`);
-      return since === undefined
-        ? repository
-        : { ...repository, discussions: { ...since, written: mark } };
+      if (done === undefined) {
+        covered.off.discussions.add(node);
+        covered.off.discussionComments.add(node);
+        return repository;
+      }
+      const { since, everything } = done;
+      covered.read.discussions.add(node);
+      if (everything) covered.read.discussionComments.add(node);
+      return { ...repository, discussions: { since, written: mark } };
     } catch (error) {
       const why = discussionsRefusal(error);
       if (why === undefined) throw error;
@@ -963,6 +984,7 @@ async function readAll(
     try {
       // GitHub answers each issue of such a repository 410, as if deleted.
       if (at.repository.has_issues === false) {
+        covered.off.issues.add(node);
         const [owner = "", name = ""] = at.repository.full_name.split("/");
         const prs = await listPullRequests(
           octokit,
@@ -1021,6 +1043,7 @@ async function readAll(
           releases: repository.releases,
         }),
       };
+      covered.read.issues.add(node);
       await preserveFiles(
         scoped,
         octokit,
@@ -1160,6 +1183,7 @@ async function readAll(
     } catch (error) {
       if (!rateLimited(error)) throw error;
       waiting.push(at.repository.full_name);
+      covered.limited.add(at.installation);
     }
   }
   if (permissions.length > 0 && permissions.length === listed.size)

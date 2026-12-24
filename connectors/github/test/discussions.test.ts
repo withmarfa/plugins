@@ -492,7 +492,9 @@ describe("a discussion changed in Marfa", () => {
     const [installation] = github.installations;
     if (installation !== undefined) installation.discussionsLost = true;
     const output = await ok();
-    expect(output).toContain("the App's installation refused it");
+    expect(output).toContain(
+      "1 change waits: this run did not read all of someone/tracker",
+    );
     expect(output).not.toContain("GitHub no longer shows");
     expect(marfa.agreements.get(row(discussion.node).id)?.waiting).toBe(true);
     expect(written()).toEqual([]);

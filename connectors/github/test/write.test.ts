@@ -175,7 +175,7 @@ async function settled(env: Record<string, unknown> = {}): Promise<string> {
 }
 
 describe("an issue changed in Marfa", () => {
-  it("keeps a change waiting when its lookup hits the read reserve", async () => {
+  it("keeps a change waiting where the read reaches the reserve", async () => {
     const issue = github.addIssue(repository, { title: "Before" });
     await ok();
     marfa.edit(row(issue.node).id, { title: "After" });
@@ -183,7 +183,9 @@ describe("an issue changed in Marfa", () => {
     github.addIssue(other);
     github.budget("graphql").remaining = 100;
     const output = await ok();
-    expect(output).toContain("rate limit ran out");
+    expect(output).toContain(
+      "1 change waits: this run did not read all of someone/tracker",
+    );
     expect(issue.title).toBe("Before");
     expect(row(issue.node).properties["title"]).toBe("After");
     github.refill("graphql");
@@ -1817,7 +1819,7 @@ describe("where a write lands", () => {
     marfa.edit(row(issue.node).id, { title: "After" });
     const output = await ok();
     expect(output).toContain(
-      "someone/tracker is out of the App's reach, so the changes whose targets GitHub shows nowhere wait",
+      "1 change waits: this run did not read all of someone/tracker",
     );
     repository.hidden = false;
     await ok();

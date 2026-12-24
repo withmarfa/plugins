@@ -58,6 +58,7 @@ import {
   updateComment,
 } from "./graph.js";
 import { whereOf } from "./placed.js";
+import { holdUnread } from "./reached.js";
 import type { Kept } from "./read.js";
 import { everywhere, unsettle } from "./unsettled.js";
 
@@ -251,8 +252,10 @@ export function linkRefused(error: unknown): never {
 }
 
 // One that left the installation but is kept for its clean-up is not among them: the App can no longer reach it.
-export function allKept(context: Context): Record<string, Kept> {
-  const value = context.state.get("repositories");
+export function allKept({
+  state,
+}: Pick<Context, "state">): Record<string, Kept> {
+  const value = state.get("repositories");
   return typeof value === "object" && value !== null
     ? Object.fromEntries(
         Object.entries(value as Record<string, Kept>).filter(
@@ -279,7 +282,7 @@ function paused(node: string, kept: Kept): Unreachable {
 
 // Reads only. Where no id is recorded yet, or GitHub refuses to name one, it reaches the whole installation: it only finds where a node sits, and `placeIn` refuses anything the connector does not sync.
 export function looker(
-  context: Context,
+  context: Pick<Context, "state" | "secret" | "signal">,
   app: App,
   installation: number,
   access: Access = "read",
@@ -948,6 +951,7 @@ async function carryIssue(
     return binned ? settleDelete(change, context) : undefined;
   }
   const { place, issue } = found;
+  if (!binned) holdUnread(change, context, "issues", node, issue.repository);
   const { octokit, owner, repo } = place;
   const { number } = issue;
   const closing = binned && issue.open;
@@ -1211,7 +1215,8 @@ async function carryComment(
     await goneOrWaits(context, app, change);
     return undefined;
   }
-  const { octokit, owner, repo } = found.place;
+  const { octokit, owner, repo, repository } = found.place;
+  if (!binned) holdUnread(change, context, "issues", node, repository);
   if (found.comment.author !== (await botOf(app, context.signal))) {
     throw new Declined(
       binned
