@@ -684,14 +684,6 @@ export interface ArchiveOptions {
   readonly confirmed?: true;
 }
 
-export interface ArchiveOptions {
-  /**
-   * The owner confirmed deleting these at the vendor, as `confirmDeletes` asks,
-   * so a kind with `holdArchives` archives them at once and does not count them.
-   */
-  readonly confirmed?: true;
-}
-
 export interface PreflightContext<
   E extends SettingsDeclaration,
 > extends WatchContext<E> {
