@@ -23,6 +23,7 @@ import {
 import { SandboxRefused } from "@withmarfa/connector/fetch";
 import type { Pacer } from "@withmarfa/connector/pacer";
 import {
+  pageSize,
   RaindropClient,
   RaindropFailed,
   trash,
@@ -32,8 +33,10 @@ import {
   type RaindropHighlight,
   type RaindropUser,
 } from "./client.js";
+import { filingOf, mostPacked, packNewest, type Filing } from "./filing.js";
 import {
   bookmarkOf,
+  bookmarkType,
   childOf,
   collectionOf,
   collectionType,
@@ -53,6 +56,7 @@ import {
   highlightsMadeBy,
   requestOf,
   sameCollection,
+  type Filling,
   type Kind,
   type Making,
   type Undoing,
@@ -80,6 +84,8 @@ interface Session {
   checked(): Promise<string>;
   collections(): Promise<readonly RaindropCollection[]>;
   forget(): void;
+  /** The collection each bookmark was in that this run moved out of one to delete it. */
+  readonly emptied: Map<number, number>;
 }
 
 const sessions = new WeakMap<object, Session>();
@@ -127,6 +133,7 @@ function sessionFor(context: WriteContext, writing: Writing): Session {
     forget() {
       collections = undefined;
     },
+    emptied: new Map(),
   };
   sessions.set(context, session);
   return session;
@@ -287,10 +294,14 @@ async function remade(
       return true;
     }
     case "collection": {
-      if ((await client.collection(link)) !== undefined) return false;
+      if ((await client.collection(link)) !== undefined) {
+        // Its trash can have stopped after its bookmarks were moved out.
+        await refill(change, link, context, session);
+        return false;
+      }
       await make(
         change,
-        await collectionMaking(item, parentOf(change), session),
+        await collectionMaking(change, session),
         context,
         session,
       );
@@ -348,8 +359,14 @@ async function settle(
 ): Promise<Entry | undefined> {
   const { item } = held.change;
   const request = requestOf(held.request);
-  if (request?.op !== "create") throw unknownRequest(item);
   if (held.acknowledged) return undefined;
+  if (request?.op === "fill") {
+    noteRemade(item, request.made, context);
+    await refill(change, request.made, context, session);
+    await context.outbound.acknowledge(item.id, held.token);
+    return undefined;
+  }
+  if (request?.op !== "create") throw unknownRequest(item);
   let found: Made | undefined;
   let sending = request;
   let token = held.token;
@@ -380,6 +397,22 @@ async function settle(
     await context.setLink(item, found.id);
   }
   const entry = found.entry;
+  if (request.kind === "collection" && change.kind === "restored") {
+    noteRemade(item, found.id, context);
+    if ((filingOf(beforeTrashOf(change))?.ids.size ?? 0) > 0) {
+      const filling: Filling = {
+        op: "fill",
+        kind: "collection",
+        made: found.id,
+      };
+      const next = await context.outbound.advance(item.id, token, {
+        request: filling as unknown as JsonValue,
+        baseline: null,
+      });
+      token = next.token;
+    }
+    await refill(change, found.id, context, session);
+  }
   await context.outbound.acknowledge(item.id, token, entry);
   return entry;
 }
@@ -581,6 +614,8 @@ async function overtaken(
   let token = held.token;
   if (request.op === "delete") {
     undoing = request;
+  } else if (request.op === "fill") {
+    undoing = { op: "delete", kind: "collection", made: request.made };
   } else {
     const made = await recovered(item, request, session);
     if (made !== undefined) {
@@ -659,7 +694,7 @@ async function create(
     case "collection": {
       return make(
         change,
-        await collectionMaking(item, parentOf(change), session),
+        await collectionMaking(change, session),
         context,
         session,
       );
@@ -834,7 +869,8 @@ async function restoredTo(
 ): Promise<number> {
   const moves = change.connections?.[inCollection];
   const drawn = linksOf(moves?.added, "collection_id")[0];
-  const was = collectionBefore(change);
+  const before = collectionBefore(change);
+  const was = before === undefined ? undefined : madeAgain(before, context);
   // A collection in the bin leaves the row's connections without a person taking the bookmark out of it.
   const takenOut = linksOf(
     moves?.removed.filter((one) => one.state === "active"),
@@ -1024,7 +1060,10 @@ async function carriedBookmark(
   if (kind === "trashed" || kind === "purged") {
     if (current === undefined) return settleDelete(change, context);
     const space = spaceOf(current);
-    const was = space === trash ? collectionBefore(change) : space;
+    const was =
+      space === trash
+        ? collectionBefore(change)
+        : (session.emptied.get(current._id) ?? space);
     if (isRestored(context.outbound.get(item.id), current)) {
       if (kind === "purged") throw decline(item, restoredSince);
       const entry = await bookmarkEntry(current, account, session);
@@ -1037,7 +1076,7 @@ async function carriedBookmark(
     if (space !== trash) {
       await viewOnly(item, space, session);
       if (kind === "trashed")
-        await context.keepBeforeTrash(item, { collection: space });
+        await context.keepBeforeTrash(item, { collection: was ?? space });
     }
     const after = await sendTrash(change, link, current, context, session);
     return settleDelete(
@@ -1094,11 +1133,18 @@ function parentOf(change: Change): number | undefined {
 }
 
 async function collectionMaking(
-  item: Item,
-  parent: number | undefined,
+  change: Change,
   session: Session,
 ): Promise<Making> {
-  const title = textOf(item, "title");
+  const { item } = change;
+  const parent = parentOf(change);
+  const kept = beforeTrashOf(change)["title"];
+  // A title the row lacks and nobody cleared is one the mapping leaves out.
+  const title =
+    textOf(item, "title") ??
+    (typeof kept === "string" && kept !== "" && !change.changed.has("title")
+      ? kept
+      : undefined);
   if (title === undefined) {
     throw new Refused(
       `${named(item)} has no title, which every Raindrop collection needs`,
@@ -1175,7 +1221,13 @@ async function carriedCollection(
   if (kind === "trashed" || kind === "purged") {
     if (current === undefined) return undefined;
     owned(item, current);
-    await deleteCollection(item, current._id, context, session);
+    await deleteCollection(
+      item,
+      current._id,
+      context,
+      session,
+      kind === "trashed" ? keeping(change, current, context) : undefined,
+    );
     return undefined;
   }
   if (current === undefined) throw gone(item);
@@ -1210,29 +1262,52 @@ async function carriedCollection(
 
 const emptyingRounds = 3;
 
-async function leftIn(
-  id: number,
-  session: Session,
-): Promise<RaindropBookmark[]> {
-  const path = `raindrops/${String(id)}`;
-  const body = await session.client.request(path, {
-    nested: "true",
-    perpage: "50",
-    page: "0",
-  });
-  const items = (body as { items?: unknown } | undefined)?.items;
-  if (!Array.isArray(items)) {
-    throw new Unreachable(
-      `Raindrop answered no list of the bookmarks in the collection ${String(id)}, so it is not deleted`,
-    );
-  }
-  return items.filter(
-    (one): one is RaindropBookmark =>
-      typeof one === "object" &&
-      one !== null &&
-      typeof (one as { _id?: unknown })._id === "number",
-  );
+// At the pace a connector starts with, this many pages take a minute and a half.
+const pagesListed = 100;
+
+interface Listing {
+  readonly found: RaindropBookmark[];
+  readonly isWhole: boolean;
 }
+
+/** The bookmarks of a collection and those nested in it, the newest first. */
+async function heldIn(
+  id: number,
+  pages: number,
+  session: Session,
+): Promise<Listing> {
+  const path = `raindrops/${String(id)}`;
+  const found: RaindropBookmark[] = [];
+  for (let page = 0; page < pages; page += 1) {
+    const body = await session.client.request(path, {
+      nested: "true",
+      sort: "-created",
+      perpage: String(pageSize),
+      page: String(page),
+    });
+    const items = (body as { items?: unknown } | undefined)?.items;
+    if (!Array.isArray(items)) {
+      throw new Unreachable(
+        `Raindrop answered no list of the bookmarks in the collection ${String(id)}, so it is not deleted`,
+      );
+    }
+    found.push(
+      ...items.filter(
+        (one): one is RaindropBookmark =>
+          typeof one === "object" &&
+          one !== null &&
+          typeof (one as { _id?: unknown })._id === "number",
+      ),
+    );
+    if (items.length < pageSize) return { found, isWhole: true };
+  }
+  return { found, isWhole: false };
+}
+
+type Keep = (
+  held: Listing,
+  collections: readonly RaindropCollection[],
+) => Promise<void>;
 
 // Raindrop's own delete sends nested bookmarks to Trash, so each is emptied into Unsorted first and the whole checked empty just before the delete. A bookmark moved in between still goes to Trash, where it is kept.
 async function deleteCollection(
@@ -1240,13 +1315,21 @@ async function deleteCollection(
   id: number,
   context: WriteContext,
   session: Session,
+  keep?: Keep,
 ): Promise<void> {
   const { client } = session;
   const ids = new Set([id]);
-  let left: RaindropBookmark[] = [];
-  for (let round = 0; round < emptyingRounds; round += 1) {
-    for (const one of descendantsOf(id, await client.collections())) {
-      ids.add(one);
+  for (let round = 0; ; round += 1) {
+    const collections = await client.collections();
+    for (const one of descendantsOf(id, collections)) ids.add(one);
+    const held = await heldIn(
+      id,
+      keep === undefined ? 1 : pagesListed,
+      session,
+    );
+    for (const one of held.found) {
+      const space = spaceOf(one);
+      if (space > 0) ids.add(space);
     }
     afterTrashOf(
       item,
@@ -1254,29 +1337,231 @@ async function deleteCollection(
         ids.has(Number(journaledDelete({ request })?.["collection"])),
       context,
     );
-    for (const one of ids) {
-      if (one > 0) await client.moveAll(one, unsorted);
-    }
-    left = await leftIn(id, session);
-    if (left.length === 0) {
+    if (round === 0 || held.found.length > 0) await keep?.(held, collections);
+    if (held.found.length === 0) {
       await client.deleteCollection(String(id));
       session.forget();
       return;
     }
-    for (const one of left) {
-      const space = spaceOf(one);
-      if (space > 0) ids.add(space);
+    if (round === emptyingRounds) {
+      session.forget();
+      throw new Unreachable(
+        `Raindrop still holds some bookmarks in ${named(item)} or the collections nested in it (${held.found
+          .slice(0, 5)
+          .map((one) => String(one._id))
+          .join(
+            ", ",
+          )}) after moving them to Unsorted, so it is not deleted until a later run empties it`,
+      );
+    }
+    for (const one of held.found) session.emptied.set(one._id, spaceOf(one));
+    for (const one of ids) {
+      if (one > 0) await client.moveAll(one, unsorted);
     }
   }
-  session.forget();
-  throw new Unreachable(
-    `Raindrop still holds some bookmarks in ${named(item)} or the collections nested in it (${left
-      .slice(0, 5)
-      .map((one) => String(one._id))
-      .join(
-        ", ",
-      )}) after moving them to Unsorted, so it is not deleted until a later run empties it`,
+}
+
+/** Keeps what each collection a trash deletes held, before anything is moved out of it. */
+function keeping(
+  change: Change,
+  top: RaindropCollection,
+  context: WriteContext,
+): Keep {
+  const prior = filingOf(beforeTrashOf(change));
+  const held = new Map<number, { ids: Set<number>; total: number }>();
+  // What a nested collection held whose row a restore of this one doesn't bring back.
+  const strays = new Map<number, number>();
+  const heldBy = (id: number) => {
+    const one = held.get(id) ?? { ids: new Set<number>(), total: 0 };
+    held.set(id, one);
+    return one;
+  };
+  if (prior !== undefined)
+    held.set(top._id, { ids: new Set(prior.ids), total: prior.total });
+  return async ({ found, isWhole }, collections) => {
+    const isFirst = !held.has(top._id);
+    const grown = new Set<number>();
+    for (const one of found) {
+      const space = spaceOf(one);
+      const { ids } = heldBy(space);
+      if (!ids.has(one._id)) grown.add(space);
+      ids.add(one._id);
+    }
+    const listed = new Map(collections.map((one) => [one._id, one]));
+    const inTree = new Set([
+      ...descendantsOf(top._id, collections),
+      ...held.keys(),
+      top._id,
+    ]);
+    for (const id of inTree) {
+      const one = heldBy(id);
+      const counted = isWhole ? 0 : (listed.get(id)?.count ?? 0);
+      one.total = Math.max(one.total, one.ids.size, counted);
+    }
+    // An earlier try kept those of the nested collections before this one's own.
+    const nested = [...inTree].filter(
+      (id) =>
+        id !== top._id && prior === undefined && (isFirst || grown.has(id)),
+    );
+    const { items } =
+      nested.length === 0
+        ? { items: [] }
+        : await context.inspect(collectionType.id, {
+            links: nested.map(String),
+          });
+    for (const id of nested) {
+      const row = items.find(
+        (one) =>
+          one.state === "trashed" &&
+          textOf(one, "collection_id") === String(id),
+      );
+      const one = heldBy(id);
+      const isKept =
+        row !== undefined &&
+        (await keepFiling(row, listed.get(id)?.title, one, context));
+      strays.set(id, isKept ? 0 : one.total);
+    }
+    if (!isFirst && !nested.some((id) => strays.get(id)) && !grown.has(top._id))
+      return;
+    const own = heldBy(top._id);
+    const lost = [...strays.values()].reduce((sum, one) => sum + one, 0);
+    await keepFiling(
+      change.item,
+      top.title,
+      { ids: own.ids, total: own.total + lost },
+      context,
+    );
+  };
+}
+
+async function keepFiling(
+  item: Item,
+  title: string | undefined,
+  { ids, total }: Filing,
+  context: WriteContext,
+): Promise<boolean> {
+  // The row's agreement can have less room than the kit allows at most.
+  for (const atMost of [mostPacked, mostPacked / 4, 0]) {
+    const kept = await context.keepBeforeTrash(item, {
+      title: title ?? "",
+      bookmarks: packNewest(ids, atMost),
+      total,
+    });
+    if (kept) return true;
+  }
+  return false;
+}
+
+// Raindrop names no limit for one update, and takes at most this many in one create.
+const movedAtOnce = 100;
+
+/** Puts back in a restored collection each bookmark it held that nobody has filed since. */
+async function refill(
+  change: Change,
+  id: string,
+  context: WriteContext,
+  session: Session,
+): Promise<void> {
+  const { item } = change;
+  const say = (message: string): void => {
+    context.log.condition(`raindrop-collection-restored:${item.id}`, message);
+  };
+  const filing = filingOf(beforeTrashOf(change));
+  if (filing === undefined) {
+    if (change.was === "trashed" && textOf(item, "collection_id") !== id)
+      say(
+        `${named(item)} was made again in Raindrop empty, since which bookmarks it held isn't known. Look for them in Unsorted`,
+      );
+    return;
+  }
+  // Moving one whose move to Trash has no answer would read as a restore of it.
+  const waiting = new Set(
+    unansweredDeletes(context).map(({ change }) =>
+      Number(textOf(change.item, "raindrop_id")),
+    ),
   );
+  const ids = [...filing.ids].filter((one) => !waiting.has(one));
+  let moved = 0;
+  let refused = 0;
+  for (let at = 0; at < ids.length; at += movedAtOnce) {
+    const some = ids.slice(at, at + movedAtOnce);
+    try {
+      // Raindrop moves only those of them that are in the collection it is asked of.
+      moved += modifiedOf(
+        await session.client.write("PUT", `raindrops/${String(unsorted)}`, {
+          ids: some,
+          collection: { $id: Number(id) },
+        }),
+      );
+    } catch (error) {
+      if (!(answerFor(error) instanceof Refused)) throw error;
+      refused += some.length;
+    }
+  }
+  const elsewhere = ids.length - moved - refused;
+  const deleted =
+    elsewhere > 0 ? Math.min(elsewhere, await countGone(ids, context)) : 0;
+  const without = [
+    [
+      filing.total - filing.ids.size,
+      "that Marfa had no room to remember, which stayed in Unsorted",
+    ],
+    [refused, "that Raindrop refused to move"],
+    [deleted, "deleted or archived since"],
+  ].filter((one): one is [number, string] => Number(one[0]) > 0);
+  if (without.length === 0) return;
+  const count = without.reduce((sum, [one]) => sum + one, 0);
+  say(
+    `${named(item)} is back in Raindrop without ${String(count)} of the ${String(filing.total)} bookmarks it held: ${without.map(([one, why]) => `${String(one)} ${why}`).join(", and ")}`,
+  );
+}
+
+async function countGone(
+  ids: readonly number[],
+  context: WriteContext,
+): Promise<number> {
+  // With bookmarks turned off, Marfa can't tell.
+  if (context.written(bookmarkType.id).length === 0) return 0;
+  const { items } = await context.inspect(bookmarkType.id, {
+    links: ids.map(String),
+  });
+  return ids.length - items.filter((one) => one.state === "active").length;
+}
+
+const remadeKey = "remade";
+const mostRemade = 500;
+
+function remadeIn(context: WriteContext): Record<string, string> {
+  const held = context.state.get(remadeKey);
+  return typeof held === "object" && held !== null
+    ? (held as Record<string, string>)
+    : {};
+}
+
+// A bookmark in the bin remembers its collection by the ID it had.
+function noteRemade(item: Item, made: string, context: WriteContext): void {
+  const was = textOf(item, "collection_id");
+  if (was === undefined || was === made) return;
+  context.state.setFromRead(
+    remadeKey,
+    Object.fromEntries(
+      [
+        ...Object.entries(remadeIn(context)).filter(([id]) => id !== was),
+        [was, made] as const,
+      ].slice(-mostRemade),
+    ),
+  );
+}
+
+/** The collection as Raindrop has it now, where it was made again since. */
+function madeAgain(id: number, context: WriteContext): number {
+  const remade = new Map(Object.entries(remadeIn(context)));
+  let now = String(id);
+  for (let next = remade.get(now); next !== undefined; next = remade.get(now)) {
+    remade.delete(now);
+    now = next;
+  }
+  return Number(now);
 }
 
 function bookmarkOfHighlight(change: Change): string | undefined {
@@ -1500,7 +1785,7 @@ export async function preflight(
       }
       let takes: string[] = [];
       if (request.kind === "collection") {
-        if (request.op === "delete") {
+        if (request.op !== "create") {
           takes = await nestedIn(Number(request.made));
         } else {
           const made = (await fresh()).filter((one) =>

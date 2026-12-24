@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Row } from "../../../kit/test/scripted-server.js";
-import type { StubRequest } from "../../../scripts/proof/raindrop-stub.js";
+import type {
+  StubBookmark,
+  StubRequest,
+} from "../../../scripts/proof/raindrop-stub.js";
 import { world, type World } from "./world.js";
 
 let w: World;
@@ -1321,6 +1324,304 @@ describe("a collection", () => {
       String(madeChild?._id),
     );
     expect(w.marfa.byId(childRow.id).state).toBe("active");
+  });
+
+  describe("put in the bin and restored", () => {
+    const restoredKey = (id: string): string =>
+      `raindrop-collection-restored:${id}`;
+    const spaceNow = (one: { _id: number }): number | undefined =>
+      w.raindrop.bookmarks.get(one._id)?.collection.$id;
+    const placeInMarfa = (one: { _id: number }): string[] =>
+      w.marfa.targetsOf(bookmarkRow(one._id).id, "in-collection");
+    const called = (title: string): number => {
+      const found = [...w.raindrop.collections.values()].filter(
+        (one) => one.title === title,
+      );
+      expect(found).toHaveLength(1);
+      return found[0]?._id ?? 0;
+    };
+    const many = (count: number, space: number) =>
+      Array.from({ length: count }, (_, at) =>
+        w.raindrop.bookmark(`In ${String(space)}: ${String(at)}`, {
+          collection: { $id: space },
+        }),
+      );
+    async function nested() {
+      const top = w.raindrop.collection("Top");
+      const child = w.raindrop.collection("Child", {
+        parent: { $id: top._id },
+      });
+      const inTop = many(3, top._id);
+      const inChild = many(2, child._id);
+      const loose = w.raindrop.bookmark("Loose");
+      await ok();
+      const [topId, childId] = [top, child].map(
+        (one) => collectionRow(one._id).id,
+      ) as [string, string];
+      const isWhole = (): void => {
+        expect(inTop.map(spaceNow)).toEqual(inTop.map(() => called("Top")));
+        expect(inChild.map(spaceNow)).toEqual(
+          inChild.map(() => called("Child")),
+        );
+        expect(inTop.map(placeInMarfa)).toEqual(inTop.map(() => [topId]));
+        expect(inChild.map(placeInMarfa)).toEqual(inChild.map(() => [childId]));
+        expect(spaceNow(loose)).toBe(-1);
+        expect(problems()).toEqual({});
+      };
+      return { top, child, topId, childId, inTop, inChild, isWhole };
+    }
+
+    it.each([0, 3])(
+      "holds the bookmarks it held, and so do those nested in it, after %i runs in between",
+      async (runs) => {
+        const { topId, isWhole } = await nested();
+        w.marfa.trash(topId);
+        await ok();
+        expect(w.raindrop.collections.size).toBe(0);
+        for (let left = runs; left > 0; left -= 1) await ok();
+        w.marfa.restore(topId);
+        await ok();
+        await ok();
+        isWhole();
+        const count = writes().length;
+        await ok();
+        expect(writes()).toHaveLength(count);
+      },
+    );
+
+    it("leaves a bookmark filed elsewhere since, in Raindrop or in Marfa, and counts those deleted since", async () => {
+      const top = w.raindrop.collection("Top");
+      const other = w.raindrop.collection("Other");
+      const all = many(120, top._id);
+      const [inRaindrop, inMarfa, unsent, trashed, gone] = all as [
+        StubBookmark,
+        StubBookmark,
+        StubBookmark,
+        StubBookmark,
+        StubBookmark,
+      ];
+      await ok();
+      const { id } = collectionRow(top._id);
+      const otherRow = collectionRow(other._id).id;
+      w.marfa.trash(id);
+      await ok();
+      await ok();
+      w.raindrop.move(inRaindrop._id, other._id);
+      w.raindrop.toTrash(trashed._id);
+      w.raindrop.remove(gone._id);
+      w.marfa.drawEdge(bookmarkRow(inMarfa._id).id, otherRow, "in-collection");
+      await ok();
+      w.marfa.restore(id);
+      w.marfa.drawEdge(bookmarkRow(unsent._id).id, otherRow, "in-collection");
+      await ok();
+      expect(problems()[restoredKey(id)]).toContain(
+        "without 2 of the 120 bookmarks it held: 2 deleted or archived since",
+      );
+      await ok();
+      for (const one of [inRaindrop, inMarfa, unsent]) {
+        expect(spaceNow(one)).toBe(other._id);
+        expect(placeInMarfa(one)).toEqual([otherRow]);
+      }
+      expect(spaceNow(trashed)).toBe(-99);
+      const rest = all.slice(5);
+      expect(new Set(rest.map(spaceNow))).toEqual(new Set([called("Top")]));
+      expect(rest.map(placeInMarfa)).toEqual(rest.map(() => [id]));
+      expect(problems()).toEqual({});
+    });
+
+    it.each([
+      ["sent again", false],
+      ["overtaken by the restore", true],
+    ])(
+      "holds them where its trash stopped before the delete and is %s",
+      async (_, overtaken) => {
+        const { top, topId, isWhole } = await nested();
+        w.marfa.trash(topId);
+        w.raindrop.refuse(/^DELETE collection\//, 503);
+        await run();
+        expect(w.raindrop.collections.has(top._id)).toBe(true);
+        expect(w.raindrop.writes().slice(0, 2)).toEqual([
+          expect.stringMatching(/^PUT raindrops/),
+          expect.stringMatching(/^PUT raindrops/),
+        ]);
+        if (!overtaken) {
+          await ok();
+          expect(w.raindrop.collections.size).toBe(0);
+        }
+        w.marfa.restore(topId);
+        await ok();
+        await ok();
+        isWhole();
+        expect(w.raindrop.collections.has(top._id)).toBe(overtaken);
+      },
+    );
+
+    it("adds to what it kept a bookmark put in it before its trash is sent again", async () => {
+      const { top, topId, isWhole } = await nested();
+      w.marfa.trash(topId);
+      w.raindrop.refuse(/^DELETE collection\//, 503);
+      await run();
+      const late = w.raindrop.bookmark("Late", {
+        collection: { $id: top._id },
+      });
+      await ok();
+      w.marfa.restore(topId);
+      await ok();
+      await ok();
+      isWhole();
+      expect(spaceNow(late)).toBe(called("Top"));
+    });
+
+    it.each([
+      [
+        "its create lost its answer",
+        () => {
+          w.raindrop.lose(/^POST collection$/);
+        },
+      ],
+      [
+        "Raindrop failed while they were put back",
+        () => {
+          w.raindrop.refuse(/^PUT raindrops\/-1$/, 503);
+        },
+      ],
+      [
+        "the answer to putting them back was lost",
+        () => {
+          w.raindrop.lose(/^PUT raindrops\/-1$/);
+        },
+      ],
+    ])("is made once and holds them where %s", async (_, breaks) => {
+      const { topId, isWhole } = await nested();
+      w.marfa.trash(topId);
+      await ok();
+      w.marfa.restore(topId);
+      breaks();
+      await run();
+      await ok();
+      await ok();
+      isWhole();
+    });
+
+    it("is emptied again where it goes back to the bin while they are put back, and holds them after another restore", async () => {
+      const { topId, isWhole } = await nested();
+      w.marfa.trash(topId);
+      await ok();
+      w.marfa.restore(topId);
+      w.raindrop.refuse(/^PUT raindrops\/-1$/, 503);
+      await run();
+      w.marfa.trash(topId);
+      await ok();
+      await ok();
+      expect(w.raindrop.collections.size).toBe(0);
+      w.marfa.restore(topId);
+      await ok();
+      await ok();
+      isWhole();
+    });
+
+    it("keeps the title that its mapping leaves out", async () => {
+      w.marfa.types.set("owner.shelf", {
+        id: "owner.shelf",
+        parent: "core.collection",
+        link_field: "collection_id",
+        fields: { collection_id: { type: "string" } },
+      });
+      w.marfa.mapping.version += 1;
+      w.marfa.mapping.kinds["collection"] = {
+        enabled: true,
+        target_type: "owner.shelf",
+        fields: { collection_id: { from: "collection_id" } },
+      };
+      w.marfa.saveMapping();
+      const top = w.raindrop.collection("Top");
+      const [one] = many(1, top._id) as [StubBookmark];
+      await ok();
+      const { id } = collectionRow(top._id);
+      expect(w.marfa.byId(id).properties["title"]).toBeUndefined();
+      w.marfa.trash(id);
+      await ok();
+      w.marfa.restore(id);
+      await ok();
+      expect(spaceNow(one)).toBe(called("Top"));
+      expect(problems()).toEqual({});
+    });
+
+    it("says so where what it held was never kept", async () => {
+      const top = w.raindrop.collection("Top");
+      many(1, top._id);
+      await ok();
+      const { id } = collectionRow(top._id);
+      w.marfa.trash(id);
+      await ok();
+      Reflect.deleteProperty(w.harness.agreement(id) ?? {}, "beforeTrash");
+      w.marfa.restore(id);
+      await ok();
+      expect(problems()[restoredKey(id)]).toContain("isn't known");
+    });
+
+    it("keeps nothing and moves nothing while a large batch of deletes is held, and holds them after it is confirmed", async () => {
+      const { top, topId, isWhole } = await nested();
+      const doomed = many(25, -1);
+      await ok();
+      w.marfa.trash(topId);
+      for (const one of doomed) w.marfa.trash(bookmarkRow(one._id).id);
+      await run();
+      expect(writes()).toEqual([]);
+      expect(w.harness.agreement(topId)).not.toHaveProperty("beforeTrash");
+      await ok({ raindrop_confirm_deletes: confirmation() });
+      expect(w.raindrop.collections.has(top._id)).toBe(false);
+      w.marfa.restore(topId);
+      await ok();
+      await ok();
+      isWhole();
+    });
+
+    it.each(["before", "after"])(
+      "takes back a bookmark put in the bin %s it and restored with it",
+      async (when) => {
+        const top = w.raindrop.collection("Top");
+        const [one] = many(1, top._id) as [StubBookmark];
+        await ok();
+        const rows = [bookmarkRow(one._id).id, collectionRow(top._id).id];
+        if (when === "after") rows.reverse();
+        for (const id of rows) w.marfa.trash(id);
+        await ok();
+        expect(spaceNow(one)).toBe(-99);
+        for (const id of rows) w.marfa.restore(id);
+        await ok();
+        await ok();
+        expect(spaceNow(one)).toBe(called("Top"));
+        expect(problems()).toEqual({});
+      },
+    );
+
+    it("keeps the newest where it held more than there is room for, and counts the rest", async () => {
+      const top = w.raindrop.collection("Top");
+      const all = Array.from({ length: 3_000 }, (_, at) => {
+        // As far apart as one account's are among everyone's.
+        w.raindrop.nextId += 1 + ((at * 7_919) % 100_003);
+        return w.raindrop.bookmark(String(at), {
+          collection: { $id: top._id },
+        });
+      });
+      await ok();
+      const { id } = collectionRow(top._id);
+      w.marfa.trash(id);
+      await ok();
+      const kept = w.harness.agreement(id)?.["beforeTrash"];
+      expect(Buffer.byteLength(JSON.stringify(kept))).toBeLessThanOrEqual(
+        8 * 1024,
+      );
+      w.marfa.restore(id);
+      await ok();
+      const back = all.filter((one) => spaceNow(one) === called("Top"));
+      expect(back.length).toBeGreaterThan(1_500);
+      expect(back).toEqual(all.slice(-back.length));
+      expect(problems()[restoredKey(id)]).toContain(
+        `without ${String(3_000 - back.length)} of the 3000 bookmarks it held`,
+      );
+    }, 60_000);
   });
 
   it("restored while Raindrop still has it is not made again", async () => {

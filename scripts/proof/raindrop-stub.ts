@@ -141,7 +141,7 @@ export class RaindropStub {
   private links = 0;
   private clock = Date.now();
   private changed = new Date(this.clock).toISOString();
-  private nextId = 1_000_000;
+  nextId = 1_000_000;
   private nextHighlight = 1;
 
   constructor(readonly token: string) {
