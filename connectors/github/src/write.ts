@@ -720,7 +720,7 @@ function ignored(context: Context, item: Item, names: readonly string[]): void {
   if (names.length === 0) return;
   context.log.condition(
     `assignees-dropped:${item.id}`,
-    `GitHub did not assign ${names.join(", ")} to ${item.id}, who may not be assigned there, so its next read takes them out in Marfa`,
+    `GitHub did not assign ${names.join(", ")} to ${item.id}, who may not be assigned there, so the next run takes them out in Marfa`,
   );
 }
 
