@@ -287,6 +287,25 @@ it("brings back neither a document nor a highlight deleted for good, with both o
   expect(vendor.documents.has("doc-1")).toBe(true);
 });
 
+it("doesn't bring back a document deleted for good once the export first has it, with sources on another type", async () => {
+  const made = await fixture(readerOn, true);
+  map(made, "source", "core.media.article");
+  const { marfa, vendor } = made;
+  const [source] = vendor.sources.splice(0, 1);
+  if (source === undefined) throw new Error("no source");
+  await made.once();
+  marfa.purgeById(only(made, document).id);
+  vendor.sources.push(source);
+  await made.once();
+  await made.once();
+  expect(
+    made
+      .rows("core.media.article")
+      .map(({ properties }) => properties["title"]),
+  ).toEqual(["Book"]);
+  expect(only(made, highlight).state).toBe("active");
+});
+
 it("saves each document's files once with files on Marfa's own file type, and again once the document changes", async () => {
   const made = await fixture(readerOn);
   const { marfa, vendor } = made;

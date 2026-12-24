@@ -33,12 +33,10 @@ export class Found {
   ): Promise<Found> {
     const found = new Found(account);
     if (rows.length === 0) return found;
-    const linked = await inspect({
-      links: [...new Set(rows.flatMap(linksOf))],
-    });
-    const natural = await inspect({
-      source_ids: [...new Set(rows.map(({ key }) => key))],
-    });
+    const keys = [...new Set(rows.flatMap(linksOf))];
+    const linked = await inspect({ links: keys });
+    // On another type, a row deleted for good is found by its key alone.
+    const natural = await inspect({ source_ids: keys });
     for (const item of linked.items) {
       const link = item.properties["canonical_key"];
       found.byLink.set(link, [...(found.byLink.get(link) ?? []), item]);
