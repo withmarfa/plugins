@@ -29,7 +29,7 @@ After `pnpm build`, run `pnpm connectors:generate`. It writes the rest of `plugi
 
 ## Test
 
-`test/connector.test.ts` runs the example as a process against a scripted server and a stub vendor. Rewrite it for your connector. `test/quiet-run.test.ts` runs the kit's shared tests: one counts the requests of a run with nothing new, and the others run your connector with each of its kinds mapped onto another type. Keep it, with `hold` starting your vendor's stub holding the given number of items and at least one item of every kind. The mapped runs read Marfa's own types from the pinned server, so run `scripts/monorepo.sh` first. Then run:
+`test/connector.test.ts` runs the example as a process against a scripted server and a stub vendor. Rewrite it for your connector. `test/quiet-run.test.ts` runs the kit's shared tests: one counts the requests of a run with nothing new, one checks that a row that missed a change takes it once `written` answers something new, and the others run your connector with each of its kinds mapped onto another type. Keep it, with `hold` starting your vendor's stub holding the given number of items and at least one item of every kind. The mapped runs read Marfa's own types from the pinned server, so run `scripts/monorepo.sh` first. Then run:
 
 ```bash
 pnpm install && pnpm build && pnpm test

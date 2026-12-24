@@ -1171,7 +1171,7 @@ describe("a row restored for a note deleted on the phone", () => {
     await ok(w);
     expect(w.marfa.byId(row.id).state).toBe("archived");
 
-    w.marfa.restore(row.id);
+    w.marfa.transition(row.id, "active");
     await ok(w);
     await ok(w);
     expect(writes(/\/restore$/)).toHaveLength(1);
@@ -1194,7 +1194,7 @@ describe("a row restored for a note deleted on the phone", () => {
     expect(w.marfa.byId(row.id).properties["body"]).toBe("Money text\n\nKept");
     expect(problems(w)).toEqual({});
 
-    w.marfa.restore(row.id);
+    w.marfa.transition(row.id, "active");
     await ok(w);
     await ok(w);
     // Notes takes a write to a note it restored only once it settles.

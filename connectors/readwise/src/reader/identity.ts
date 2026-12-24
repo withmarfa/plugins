@@ -21,6 +21,7 @@ import {
 } from "../readwise.js";
 import type { settings } from "../settings.js";
 import { ProgressNotSaved } from "../held.js";
+import { colorFields } from "../mapping.js";
 export type IdentityContext = Pick<
   RunContext<typeof settings>,
   "inspect" | "held" | "pendingOutbound" | "log" | "waiting"
@@ -894,9 +895,11 @@ export class ReaderIdentities {
       );
     const properties = {
       ...this.enriched.get(canonical),
-      // A mapped type can lack `readwise_color`, and Reader never says the color.
-      ...(exportColor && { readwise_color: exportColor }),
       ...row?.properties,
+      // Reader never says the color, so one a mapped type lacks or Readwise later changed is in the export alone.
+      ...(exportColor !== undefined && {
+        readwise_color: colorFields(exportColor).readwise_color,
+      }),
       ...(exportText !== undefined ? { readwise_text: exportText } : {}),
       ...(alias
         ? {

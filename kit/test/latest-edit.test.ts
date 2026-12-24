@@ -99,6 +99,7 @@ it("counts a restore from its own time where the row was archived first", async 
   const { id } = harness.server.row("a:1");
   harness.server.trash(id);
   await harness.twoWay(held);
+  harness.server.restore(id);
   const first = harness.server.transition(id, "archived").updated_at;
   harness.server.advance(10_000);
   harness.server.transition(id, "active");

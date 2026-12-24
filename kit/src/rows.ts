@@ -185,6 +185,11 @@ export interface Spec {
   readonly positioned?: ReadonlySet<string>;
   readonly unfit?: ReadonlySet<string>;
   readonly off?: string;
+  // The types that may hold rows an earlier mapping put there, which the key can
+  // no longer write and may not see.
+  readonly formerTypes?: ReadonlySet<string>;
+  // Rows outside the bin may be on one.
+  readonly formerLive?: boolean;
   readonly fieldMap?: FieldMap;
   readonly tags?: TagChoice;
   readonly statusField?: string;
@@ -633,6 +638,7 @@ export class Rows {
   held = 0;
   seeded = 0;
   remembered = 0;
+  readonly heldBack: string[] = [];
   ownersCopies = 0;
   revived = 0;
   private batch = batch();
@@ -1051,6 +1057,13 @@ export class Rows {
         this.counts.skipped += 1;
         this.ownersCopies += 1;
         this.hooks.dealtWith?.(this.kind.type, entry);
+        continue;
+      }
+      // Its row may be on a former target under the key it had before, and a
+      // create would make a second.
+      if (this.kind.formerLive === true && earlier(entry).length > 0) {
+        this.heldBack.push(entry.source_id);
+        this.waitsOnFormer(entry);
         continue;
       }
       const occurredAt = instant(entry.occurred_at);
@@ -3100,7 +3113,14 @@ export class Rows {
   }
 
   private knowOf(entries: readonly Entry[]): Promise<void> {
+    const linked = new Map(
+      entries.map((entry) => [
+        entry.source_id,
+        this.linkOf(cleaned(entry.properties)),
+      ]),
+    );
     return this.know({
+      linkOfKey: (key) => linked.get(key),
       links: entries.flatMap((entry) => [
         ...[this.linkOf(cleaned(entry.properties))].filter(
           (value): value is string => value !== undefined,
@@ -3151,6 +3171,7 @@ export class Rows {
   private async know(named: {
     links?: readonly string[];
     keys?: readonly string[];
+    linkOfKey?: (key: string) => string | undefined;
     // Asks though this run has asked before or a row already holds the link.
     fresh?: Fresh;
   }): Promise<void> {
@@ -3201,6 +3222,9 @@ export class Rows {
         await this.marfa.lookup(this.kind.type, {
           source: this.kind.source,
           source_ids: keys,
+          held: new Set(
+            keys.filter((key) => this.byLink.has(named.linkOfKey?.(key) ?? "")),
+          ),
         }),
       );
     }
@@ -3368,6 +3392,11 @@ export class Rows {
     );
   }
 
+  private waitsOnFormer(entry: Entry): void {
+    this.counts.skipped += 1;
+    this.hooks.dealtWith?.(this.kind.type, entry);
+  }
+
   // The entry as the vendor gave it, with its file as Marfa stored it.
   private givenAs(entry: Entry): Entry | undefined {
     const given = this.given.get(entry.source_id);
@@ -3408,6 +3437,20 @@ export class Rows {
         );
       }
       if (creating && error.code === "forbidden") throw error;
+    }
+    // The mapping lets the key write the target, so the refusal is of the row
+    // that holds the entry's natural key on another type.
+    if (
+      creating &&
+      entry !== undefined &&
+      (error.code === "type_not_permitted"
+        ? this.kind.formerTypes !== undefined
+        : error.code === "type_mismatch" &&
+          this.kind.formerTypes?.has(String(error.details["actual_type"])))
+    ) {
+      this.batch.tried -= 1;
+      this.waitsOnFormer(entry);
+      return;
     }
     const given = entry === undefined ? undefined : this.givenAs(entry);
     this.counts.skipped += 1;

@@ -1,11 +1,17 @@
 import {
   Declined,
+  isBackSince,
+  isDeleteIntent,
+  sendDelete,
+  settleDelete,
   type Change,
   type Deleting,
   type Entry,
   type Item,
+  type OutboundIntent,
   type PreflightContext,
 } from "@withmarfa/connector";
+import { didNothing } from "@withmarfa/google";
 import { isLabel, type Contact } from "./api.js";
 import { inCollection, personType, type Settings } from "./config.js";
 import {
@@ -31,28 +37,43 @@ import {
  * stays, and so does one changed since its row was purged.
  */
 export async function removePerson(
-  { item, kind }: Change,
+  change: Change,
   link: string,
   context: WriteContext,
   session: Session,
-): Promise<Entry> {
+): Promise<Entry | undefined> {
+  const { item, kind } = change;
   const contact = await session.api.contact(link);
-  if (contact !== undefined) {
+  const isBack =
+    contact !== undefined &&
+    isBackSince(context.outbound.get(item.id), contact.etag);
+  if (isBack) {
+    if (kind === "purged")
+      throw new Declined(
+        `Google Contacts still holds ${named(item)}, which was deleted for good in Marfa: it was restored or changed there after Marfa deleted it. Delete it in Google Contacts if you don't want it.`,
+      );
+    session.askAgain(link);
+  } else if (contact !== undefined) {
     if (kind !== "purged") await mustBringBack(item, contact, context, session);
     else if (!isAsRead(item, contact))
       throw new Declined(
         `Google Contacts still holds ${named(item)}, which was deleted for good in Marfa: it changed there since Marfa last read it. Delete it in Google Contacts if you don't want it.`,
       );
-    await session.api.remove(link);
+    await sendDelete(
+      change,
+      context,
+      { version: contact.etag },
+      { send: () => session.api.remove(link), isRefused: didNothing },
+    );
     session.memory.deleted(link);
   }
   if (kind === "purged") session.answeredMain(item.id);
   // A contact recovered from Google's Trash brings its row back, and the
   // delete itself must not read as a change that does.
-  return {
+  return settleDelete(change, context, {
     source_id: `${session.account}:${link}`,
     properties: { contact_id: link },
-  };
+  });
 }
 
 async function labelsOf(contact: Contact, session: Session): Promise<string[]> {
@@ -118,21 +139,27 @@ export async function holdDeletes(
   session: Session,
 ): Promise<void> {
   const trashed = new Map<string, boolean>();
+  const sent = new Map<string, OutboundIntent>();
   for (const { item, kind } of changes) {
     const link = linkOf(item);
-    if (
-      item.type !== personType ||
-      link === undefined ||
-      context.outbound.get(item.id) !== undefined
-    )
-      continue;
+    if (item.type !== personType || link === undefined) continue;
+    const pending = context.outbound.get(item.id);
+    if (pending !== undefined) {
+      if (!isDeleteIntent(pending)) continue;
+      sent.set(link, pending);
+    }
     trashed.set(link, kind === "trashed");
   }
   if (trashed.size === 0) return;
   const held = await session.api.batch([...trashed.keys()]);
-  const deletes = [...trashed].flatMap(([id, inBin]): Deleting[] =>
-    held.has(id) && held.get(id) === undefined ? [] : [{ id, trashed: inBin }],
-  );
+  const deletes = [...trashed].flatMap(([id, inBin]): Deleting[] => {
+    const contact = held.get(id);
+    const stays =
+      contact === undefined
+        ? held.has(id)
+        : isBackSince(sent.get(id), contact.etag);
+    return stays ? [] : [{ id, trashed: inBin }];
+  });
   if (deletes.length === 0) return;
   context.holdDeletes({
     vendor: "Google Contacts",

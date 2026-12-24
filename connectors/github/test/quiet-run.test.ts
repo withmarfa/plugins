@@ -17,6 +17,7 @@ quietRun({
   },
   // The plain types hold nothing that says where an item is on GitHub.
   conditions: ["unplaced"],
+  versions: { repository_file: "blob_sha" },
   undeleted: { pull_request: "GitHub deletes no pull request" },
   sizes: [20, 420],
   async hold(size, mapped) {
@@ -73,7 +74,10 @@ quietRun({
     // which passes the limit on requests, so the count has no comment.
     if (mapped === true) github.addComment(first, "A comment");
     github.addPullRequest(repository);
-    const discussion = github.addDiscussion(repository);
+    const discussion = github.addDiscussion(repository, {
+      created_at: "2026-01-05T09:00:00Z",
+      updated_at: "2026-01-05T09:00:00Z",
+    });
     github.addDiscussionComment(discussion, "A reply");
     github.notifications.token = notificationsToken;
     github.notifications.add(repository, {
@@ -83,6 +87,9 @@ quietRun({
     });
     return {
       marfa,
+      due() {
+        backdate(marfa, "polled");
+      },
       remove(kind, id) {
         for (const one of [
           ...github.issues,

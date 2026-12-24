@@ -1250,7 +1250,6 @@ describe("the connector's transcripts and audio, run as a process", () => {
       marfa.trash(episode.id);
       await once();
       marfa.restore(must(first).id);
-      marfa.trash(episode.id);
       await once();
       expect(edgesOf(must(first).id, "attached-to")).toEqual([]);
       expect(vendor()[attachedMark]).toEqual([]);

@@ -96,7 +96,7 @@ function vendorSays(held: Vendor, properties: Record<string, string>): void {
     ...entry,
     properties: { ...entry.properties, ...properties },
     changed_at: new Date(
-      Date.parse(harness.server.row("a:1").updated_at) + 60_000,
+      Date.parse(harness.server.row("a:1").updated_at) + 500,
     ).toISOString(),
   };
 }
@@ -500,7 +500,7 @@ describe("a rewrite of the kind while a copy stands", () => {
     await syncs(held);
   });
 
-  it("moves the original back and leaves a copy made on the target there", async () => {
+  it("moves the original back and a copy made on the target with it, without the original's link", async () => {
     mapTo(linkedType.id);
     const held = service();
     await run(held);
@@ -510,10 +510,11 @@ describe("a rewrite of the kind while a copy stands", () => {
     await run(held);
     rewriteTo(linkedType.id);
     expect(await run(held)).toEqual([]);
-    expect(harness.problems()["rewrite:4"]).toMatch(
-      new RegExp(`${copy.id} is left on ${target}, .*conflicted copy.*bin`),
+    expect(harness.problems()).not.toHaveProperty("rewrite:4");
+    for (const row of harness.server.rows) expect(row.type).toBe(linkedType.id);
+    expect(harness.server.byId(copy.id).properties).not.toHaveProperty(
+      "vendor_id",
     );
-    expect(harness.server.row("a:1").type).toBe(linkedType.id);
     await syncs(held, copy, "Lost");
     harness.server.trash(copy.id);
     harness.server.purgeById(copy.id);
@@ -642,6 +643,7 @@ describe("a purge the vendor did not take, whose item came back meanwhile", () =
     held.unreachable = new Set([row.id]);
     harness.server.trash(row.id);
     harness.server.purgeById(row.id);
+    expect(kinds(await run(held))).toEqual([["purged", row.id]]);
     held.entries[0] = {
       ...plan,
       changed_at: new Date(

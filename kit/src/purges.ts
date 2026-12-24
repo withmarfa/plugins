@@ -23,6 +23,7 @@ export interface LoggedAt {
 export interface LoggedPurges {
   type: string;
   refused?: RefusedPurge;
+  checked?: true;
   at: string;
   // By position, as `LoggedAt` has it.
   links?: Record<string, string | null>;
@@ -162,7 +163,7 @@ export function keptPurges(
       purges.push(purge);
       continue;
     }
-    const { refused } = purge;
+    const { refused, checked } = purge;
     // By the hour, rounded up, so many refusals share one group and none is
     // asked again early.
     const since =
@@ -177,11 +178,15 @@ export function keptPurges(
           };
     const { type } = purge;
     const { position, link } = logged;
-    const key = JSON.stringify([type, since]);
+    const key = JSON.stringify([type, since, checked]);
     let held = groups.get(key);
     if (held === undefined) {
       held = {
-        group: { type, ...(since && { refused: since }) },
+        group: {
+          type,
+          ...(since && { refused: since }),
+          ...(checked && { checked }),
+        },
         positions: [],
       };
       groups.set(key, held);

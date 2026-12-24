@@ -797,6 +797,9 @@ export async function proveGoogleTasks(
         await trash(marfa, row.id);
         await run();
         assert.equal(task.deleted, true);
+        // Left in the bin, it would be named once the kind is mapped back.
+        await purge(marfa, row.id);
+        await settled();
         return `Marfa's copy held the link ${task.id} and the kit's none; neither sent anything, and the task went only with its own row, which a person had tagged as a copy`;
       },
     );

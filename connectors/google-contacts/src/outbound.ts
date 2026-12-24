@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import {
   Declined,
+  isBackSince,
+  journaledDelete,
   Refused,
+  sendDelete,
+  settleDelete,
   Unreachable,
   type Change,
   type Entry,
@@ -9,7 +13,7 @@ import {
   type JsonValue,
   type OutboundIntent,
 } from "@withmarfa/connector";
-import { GoogleError } from "@withmarfa/google";
+import { didNothing, GoogleError } from "@withmarfa/google";
 import { marked, starred, type Group } from "./api.js";
 import { groupType, inCollection, personType } from "./config.js";
 import { changedSinceMade, filled, restoredContact } from "./contact.js";
@@ -30,7 +34,9 @@ export function stepOf({ change, request }: OutboundIntent): Step {
   const from = isJson(request) ? request : undefined;
   const marker = text(from, "marker");
   const group = text(from, "group");
-  if (from?.["op"] === "create" && marker !== undefined)
+  // A trash that overtook the create keeps the marker beside its delete.
+  const op = from?.["op"];
+  if ((op === "create" || op === "delete") && marker !== undefined)
     return { op: "create", marker };
   if (from?.["op"] === "fill" && group !== undefined)
     return { op: "fill", group };
@@ -272,15 +278,23 @@ export async function overtaken(
       for (const id of await session.api.contactsMarked(step.marker)) {
         const contact = await session.api.contact(id);
         if (contact === undefined) continue;
-        if (changedSinceMade(contact.google, sent))
+        const isBack =
+          journaledDelete(held)?.["contact"] === id &&
+          isBackSince(held, contact.etag);
+        if (isBack || changedSinceMade(contact.google, sent))
           throw new Declined(
-            `Google Contacts keeps ${named(item)}, which was deleted in Marfa before Google said it had made it: it changed there after Marfa made it. It comes back to Marfa as a contact of its own. Delete that one if you don't want it.`,
+            `Google Contacts keeps ${named(item)}, which was deleted in Marfa before Google said it had made it: it ${isBack ? "was restored or changed there after Marfa deleted it" : "changed there after Marfa made it"}. It comes back to Marfa as a contact of its own. Delete that one if you don't want it.`,
           );
-        await session.api.remove(id);
+        await sendDelete(
+          held.change,
+          context,
+          { version: contact.etag, contact: id, marker: step.marker },
+          { send: () => session.api.remove(id), isRefused: didNothing },
+        );
         session.memory.deleted(id);
       }
     }
   }
-  await context.outbound.acknowledge(item.id, held.token);
+  await settleDelete(held.change, context);
   return undefined;
 }

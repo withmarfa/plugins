@@ -1517,6 +1517,215 @@ describe("a trash, restore and purge", () => {
     });
   });
 
+  describe("of an event whose delete got no answer", () => {
+    const isDelete = (call: Call): boolean => call.method === "DELETE";
+    const deletes = (): number => writes("DELETE").length;
+    const status = (): unknown => calendar.event(me, "e1")?.["status"];
+    const restore = (): void => {
+      calendar.put(me, { ...calendar.event(me, "e1"), status: "confirmed" });
+    };
+    const pending = (): unknown => server.connectorState?.["outbound"];
+    let id: string;
+    beforeEach(async () => {
+      calendar.put(
+        me,
+        timed("e1", "Lunch", "2026-11-02T12:00:00Z", "2026-11-02T13:00:00Z"),
+      );
+      await landed();
+      ({ id } = row(`${me}/e1`));
+    });
+    const lose = async (): Promise<void> => {
+      server.trash(id);
+      calendar.loseAnswer(isDelete);
+      await landed();
+      expect([status(), deletes()]).toEqual(["cancelled", 1]);
+      expect(pending()).toHaveLength(1);
+    };
+
+    it.each([false, true])(
+      "stays once restored, and its row leaves the bin (a run that could not read it in between: %s)",
+      async (unread) => {
+        await lose();
+        restore();
+        if (unread) {
+          calendar.failNext(
+            (call) =>
+              call.method === "GET" && call.path === eventPath(me, "e1"),
+            503,
+          );
+          await landed();
+          expect(pending()).toHaveLength(1);
+          expect(server.byId(id).state).toBe("trashed");
+        }
+        await landed();
+        expect([status(), deletes()]).toEqual(["confirmed", 1]);
+        expect(server.byId(id).state).toBe("active");
+        expect(conditions()[`revived:${id}`]).toContain("brought back");
+        await landed();
+        expect(conditions()).toEqual({});
+        expect(pending()).toBeUndefined();
+        // Binned and purged after that, it goes as any other.
+        server.trash(id);
+        server.purgeById(id);
+        await landed();
+        expect([status(), deletes()]).toEqual(["cancelled", 2]);
+      },
+    );
+
+    it("stays once restored where its row was purged, and a condition names it", async () => {
+      await lose();
+      restore();
+      server.purgeById(id);
+      await landed();
+      expect(Object.values(conditions()).join()).toContain("restored");
+      await landed();
+      expect([status(), deletes()]).toEqual(["confirmed", 1]);
+      expect(pending()).toBeUndefined();
+    });
+
+    it("stays once restored where its purge got no answer", async () => {
+      server.trash(id);
+      server.purgeById(id);
+      calendar.loseAnswer(isDelete);
+      await landed();
+      restore();
+      await landed();
+      await landed();
+      expect([status(), deletes()]).toEqual(["confirmed", 1]);
+    });
+
+    it.each([
+      ["a kind mapped onto another type", "e1"],
+      ["a series", "weekly"],
+      ["one changed occurrence", "weekly_20261102T100000Z"],
+    ])("stays once restored, of %s", async (what, event) => {
+      if (event === "e1") {
+        server.installType({
+          id: "owner.dated",
+          label: "Dated",
+          fields: {
+            title: { type: "string" },
+            starts_at: { type: "datetime" },
+          },
+        });
+        server.mapping.version = 1;
+        server.mapping.kinds["event"] = {
+          enabled: true,
+          target_type: "owner.dated",
+          tier: "feed",
+        };
+        calendar.put(me, {
+          ...calendar.event(me, "e1"),
+          id: "mapped",
+          summary: what,
+        });
+      } else {
+        const weekly = (id: string, on: string, rest = {}) =>
+          timed(id, what, `${on}T10:00:00Z`, `${on}T11:00:00Z`, rest);
+        calendar.put(
+          me,
+          weekly("weekly", "2026-10-26", {
+            recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=MO"],
+          }),
+        );
+        calendar.put(
+          me,
+          weekly("weekly_20261102T100000Z", "2026-11-02", {
+            recurringEventId: "weekly",
+            originalStartTime: {
+              dateTime: "2026-11-02T10:00:00Z",
+              timeZone: london,
+            },
+          }),
+        );
+      }
+      await landed();
+      const on = event === "e1" ? "mapped" : event;
+      const found = (): Row => {
+        const one = server.rows.find(
+          ({ properties }) => properties["google_id"] === `${me}/${on}`,
+        );
+        if (one === undefined) throw new Error(`no row of ${on}`);
+        return one;
+      };
+      if (event === "e1") expect(found().type).toBe("owner.dated");
+      server.trash(found().id);
+      calendar.loseAnswer(isDelete);
+      await landed();
+      expect(calendar.event(me, on)?.["status"]).toBe("cancelled");
+      calendar.put(me, { ...calendar.event(me, on), status: "confirmed" });
+      await landed();
+      await landed();
+      expect([calendar.event(me, on)?.["status"], deletes()]).toEqual([
+        "confirmed",
+        1,
+      ]);
+      expect(found().state).toBe("active");
+    });
+
+    it("is not deleted twice where nobody restored it, and comes back where someone does later", async () => {
+      await lose();
+      await landed();
+      expect([status(), deletes()]).toEqual(["cancelled", 1]);
+      expect(server.byId(id).state).toBe("trashed");
+      expect(pending()).toBeUndefined();
+      restore();
+      await landed();
+      expect([status(), deletes()]).toEqual(["confirmed", 1]);
+      expect(server.byId(id).state).toBe("active");
+    });
+
+    it("is deleted once more where the delete never reached Google, an edit just before it included", async () => {
+      calendar.put(me, { ...calendar.event(me, "e1"), summary: "Dinner" });
+      server.trash(id);
+      calendar.failNext(isDelete, 503);
+      await landed();
+      expect(status()).toBe("confirmed");
+      await landed();
+      expect([status(), deletes()]).toEqual(["cancelled", 2]);
+      await landed();
+      expect([status(), deletes()]).toEqual(["cancelled", 2]);
+      expect(server.byId(id).state).toBe("trashed");
+    });
+
+    it("is deleted by the next run where it was edited between the read and the delete", async () => {
+      server.trash(id);
+      calendar.failNext((call) => {
+        if (isDelete(call) && deletes() === 1)
+          calendar.put(me, { ...calendar.event(me, "e1"), summary: "Dinner" });
+        return false;
+      }, 500);
+      await landed();
+      expect(status()).toBe("confirmed");
+      await landed();
+      expect([status(), deletes()]).toEqual(["cancelled", 2]);
+      expect(server.byId(id).state).toBe("trashed");
+    });
+
+    it("stays where it was restored after the run that deleted it was killed", async () => {
+      server.trash(id);
+      let sent = false;
+      calendar.failNext((call) => {
+        if (isDelete(call)) sent = true;
+        return false;
+      }, 500);
+      // Nothing after the delete is saved.
+      for (const route of [
+        "PUT /connectors/connector-1/state",
+        "POST /connectors/connector-1/agreements",
+      ])
+        server.refuseWhere(route, () => sent, 503, "unavailable");
+      await once();
+      expect([status(), deletes()]).toEqual(["cancelled", 1]);
+      server.stopRefusing();
+      restore();
+      await landed();
+      await landed();
+      expect([status(), deletes()]).toEqual(["confirmed", 1]);
+      expect(server.byId(id).state).toBe("active");
+    });
+  });
+
   it("brings an event back without sending its call", async () => {
     const call = {
       hangoutLink: "https://meet.example.test/aaa-bbbb-ccc",
@@ -1854,6 +2063,27 @@ describe("a trash or purge before a lost create is settled", () => {
     expect(writes()).toHaveLength(2);
     expect(eventRows()).toEqual([]);
   });
+
+  it.each(["trashed", "purged"] as const)(
+    "keeps the event the create made where it was restored after its delete got no answer (%s)",
+    async (how) => {
+      const { one, id } = await lost();
+      if (how === "trashed") server.trash(one.id);
+      else server.purgeById(one.id);
+      calendar.loseAnswer((call) => call.method === "DELETE");
+      await landed();
+      expect(calendar.event(me, id)?.["status"]).toBe("cancelled");
+      calendar.put(me, { ...calendar.event(me, id), status: "confirmed" });
+      await landed();
+      expect(Object.values(conditions()).join()).toContain("restored");
+      await landed();
+      expect(calendar.event(me, id)?.["status"]).toBe("confirmed");
+      expect(writes("DELETE")).toHaveLength(1);
+      expect(server.connectorState?.["outbound"]).toBeUndefined();
+      expect(row(`${me}/${id}`)).toMatchObject({ state: "active" });
+      expect(row(`${me}/${id}`).id).not.toBe(one.id);
+    },
+  );
 
   it("sends nothing when the row is trashed and the create never reached Google", async () => {
     const { one } = await failed();
@@ -4535,10 +4765,13 @@ describe("the safety stop", () => {
         500,
       );
     await landed({ google_calendar_confirm_deletes: value });
+    expect(conditions()["purges-unsent"]).toContain("wait for a later run");
     expect(server.connectorState?.["loggedPurges"]).toBeDefined();
     expect(await once({ google_calendar_confirm_deletes: value })).toBe(1);
     const rest = confirmation();
     expect(rest).toMatch(/^200:/);
+    // Google answers the rest, so one run sends all of them.
+    calendar.recover();
     await landed({ google_calendar_confirm_deletes: rest });
     for (let n = 0; n < 300; n += 1)
       expect(calendar.event(me, `e${String(n)}`)?.["status"]).toBe("cancelled");
@@ -4558,6 +4791,25 @@ describe("the safety stop", () => {
       server.trash(row(`${on}/e${String(n)}`).id);
     }
   }
+
+  it.each([true, false])(
+    "counts an event whose delete got no answer only where nobody restored it (restored: %s)",
+    async (restored) => {
+      await many(20);
+      trash(0, 1);
+      if (restored) calendar.loseAnswer((call) => call.method === "DELETE");
+      else calendar.failNext((call) => call.method === "DELETE", 503);
+      await landed();
+      if (restored)
+        calendar.put(me, {
+          ...calendar.event(me, "e0"),
+          status: "confirmed",
+        });
+      trash(1, 11);
+      expect(await once()).toBe(restored ? 0 : 1);
+      expect(writes("DELETE")).toHaveLength(restored ? 11 : 1);
+    },
+  );
 
   it("holds a trash that would delete most of a calendar, sending nothing", async () => {
     await many(20);

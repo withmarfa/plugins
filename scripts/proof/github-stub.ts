@@ -271,6 +271,8 @@ export class GitHubStub {
   appClientId = "Iv1.test";
   appSlug = "marfa";
   loseNextCreate = false;
+  // Each close lands, and is answered as failed.
+  losesCloses = false;
   // With `loseNextCreate`, what the create made is missing from the next listing, as one GitHub has not indexed yet.
   listLate = false;
   writesLimited:
@@ -1837,7 +1839,9 @@ export class GitHubStub {
         next.state_reason = fields["state_reason"];
       }
       this.edit(issue, next);
-      send(200, this.restIssue(issue));
+      if (this.losesCloses && fields["state"] === "closed")
+        send(502, { message: "Server Error" });
+      else send(200, this.restIssue(issue));
       return true;
     }
     match = /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)\/comments$/.exec(path);

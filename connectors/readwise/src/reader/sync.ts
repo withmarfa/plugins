@@ -43,6 +43,7 @@ import { packIdentities, unpackIdentities } from "./checkpoint.js";
 import { heldRows, ProgressNotSaved } from "../held.js";
 import { untilNextRun, upsertPage, waitingText } from "../page.js";
 import { refuseMoved } from "../saved-account.js";
+import { namedRows, type Asking } from "../unsent.js";
 export const readerArchived = (
   properties: Readonly<Record<string, unknown>>,
 ): boolean => properties["reader_location"] === "archive";
@@ -61,6 +62,7 @@ export interface ReaderContext extends Pick<
   | "inspect"
   | "known"
   | "waiting"
+  | "unread"
   | "log"
   | "pendingOutbound"
 > {
@@ -265,6 +267,7 @@ function inFeed(
   }
   return false;
 }
+/** Answers whether this run read the listing from its start to its end. */
 export async function sync(
   context: ReaderContext,
   options: {
@@ -274,8 +277,9 @@ export async function sync(
     now?: () => number;
     maxPages?: number;
     pictures?: Pick<Parameters<typeof drainPictures>[3], "fetch" | "budget">;
+    asking?: Asking;
   } = {},
-): Promise<void> {
+): Promise<boolean> {
   const config = parseConfig(context.env);
   const hinted = context.hints !== undefined;
   const waiting = heldRows(context.pendingOutbound(), config.account);
@@ -308,7 +312,7 @@ export async function sync(
       `Reader waits until ${saved.retryUntil}`,
     );
     context.log.unreached({ prefixes: ["readwise:"] });
-    return;
+    return false;
   }
   const reader =
     options.reader ??
@@ -708,7 +712,7 @@ export async function sync(
     delete saved.reconcile;
     await checkpoint(scope, saved);
   };
-  const list = async (): Promise<void> => {
+  const list = async (): Promise<boolean> => {
     if (saved.retryUntil !== undefined) {
       delete saved.retryUntil;
       await checkpoint(scope, saved);
@@ -735,7 +739,7 @@ export async function sync(
         "readwise:reader-identities",
         "Reader waits for complete export identity reconciliation",
       );
-      return;
+      return false;
     }
     await reconcile();
     await leaveFeed();
@@ -752,10 +756,11 @@ export async function sync(
         saved.pending = saved.pending.filter((id) => id !== pending);
         continue;
       }
-      if (!(await importDocuments([document]))) return;
+      if (!(await importDocuments([document]))) return false;
       await checkpoint(scope, saved);
     }
     await checkpoint(scope, saved);
+    const resumed = (saved.walk?.cursor ?? null) !== null;
     if (saved.walk === undefined) {
       const full =
         saved.completed === undefined ||
@@ -844,7 +849,7 @@ export async function sync(
           throw new Error("Reader cursor history is full");
         walk.seen.push(digest);
       }
-      if (!(await importDocuments(page.results))) return;
+      if (!(await importDocuments(page.results))) return false;
       walk.total = total;
       walk.identities = [...observedIds];
       const observed = new Set(
@@ -872,7 +877,7 @@ export async function sync(
           "Reader listing completed; content preservation continues independently",
         );
         await content.drain(context, reader, queueScope.state);
-        return;
+        return !resumed;
       }
       walk.cursor = page.nextPageCursor;
       await checkpoint(scope, saved);
@@ -882,40 +887,41 @@ export async function sync(
       "readwise:reader-unfinished",
       "Reader listing has more pages; the next run resumes its saved cursor",
     );
+    return false;
   };
-  // Reads each Reader document the kit named, so the kit can send what changed over what Reader holds. It saves no progress: the kit refuses it, and the scheduled run lists Reader whole.
+  // Reads each Reader document named, so the kit can send what changed over what Reader holds. It saves no progress: the kit refuses it on a run a change started, and the listing goes on from where it was.
   const lookup = async (): Promise<void> => {
     // Reading a highlight's export identity needs the export client, which
     // only the scheduled run's preparation hands over, and that saves.
     identities.useClient(exportClient);
-    for (const [type, keys] of context.hints ?? []) {
-      if (!["readwise.source", "readwise.highlight"].includes(type)) continue;
-      for (const key of keys) {
-        if (!key.startsWith(`${config.account}:reader-`)) continue;
-        let document: ReaderDocument | undefined;
-        try {
-          document = await get(idFromKey(config.account, key));
-        } catch (error) {
-          contain(error, key);
-          continue;
-        }
-        if (document === undefined) {
-          context.log.condition(
-            `readwise:reader-retry:${key}`,
-            "Reader did not return a document for this row, so a change waits for the next scheduled run",
-          );
-          continue;
-        }
-        await importDocuments([document]);
+    const { asking } = options;
+    for (const { key } of asking?.rows ?? namedRows(context.hints)) {
+      if (!key.startsWith(`${config.account}:reader-`)) continue;
+      asking?.asked(key);
+      let document: ReaderDocument | undefined;
+      try {
+        document = await get(idFromKey(config.account, key));
+      } catch (error) {
+        contain(error, key);
+        if (asking !== undefined) return;
+        continue;
       }
+      if (document === undefined) {
+        context.log.condition(
+          `readwise:reader-retry:${key}`,
+          "Reader did not return a document for this row, so a change waits for the next scheduled run",
+        );
+        continue;
+      }
+      await importDocuments([document]);
     }
   };
   try {
     if (hinted) {
       await lookup();
-      return;
+      return false;
     }
-    await list();
+    const whole = await list();
     // Picture work has its own queue and limits, after the listing and content work.
     if (pictures)
       await drainPictures(context, reader, pictureScope.state, {
@@ -925,8 +931,10 @@ export async function sync(
         ...options.pictures,
       });
     else await pausePictures(pictureScope.state);
+    return whole;
   } catch (error) {
-    if (!(error instanceof RateLimited)) throw error;
+    if (!(error instanceof RateLimited) || options.asking !== undefined)
+      throw error;
     const acknowledged = progress(
       scope.state.get("listing"),
       config.account,
@@ -936,11 +944,25 @@ export async function sync(
     await checkpoint(scope, { ...acknowledged, retryUntil: error.until });
     context.log.unreached({ prefixes: ["readwise:"] });
     context.log.condition("readwise:reader-rate-limit", error.message);
+    return false;
   } finally {
-    if (!hinted && saved.pending.length > 0)
-      context.log.condition(
-        "readwise:reader-waiting",
-        waitingText("Reader document", saved.pending),
-      );
+    if (!hinted) {
+      if (saved.pending.length > 0)
+        context.log.condition(
+          "readwise:reader-waiting",
+          waitingText("Reader document", saved.pending),
+        );
+      const left = saved.reconcile?.remaining ?? [];
+      for (const [type, kind] of [
+        [sourceType.id, "document"],
+        [highlightType.id, "highlight"],
+      ] as const)
+        context.unread(type, [
+          ...left,
+          ...saved.pending.map((id) =>
+            readerIdentity(config.account, kind, id),
+          ),
+        ]);
+    }
   }
 }

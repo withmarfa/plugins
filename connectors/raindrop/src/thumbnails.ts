@@ -1,9 +1,8 @@
-import type { Entry } from "@withmarfa/connector";
+import { takeTurns, type Entry } from "@withmarfa/connector";
 import {
   heldThumbnail,
   rowThumbnail,
   thumbnailRefused,
-  thumbnailTurns,
   withHeldThumbnail,
   type thumbnailFromAddress,
   type ThumbnailRefusals,
@@ -68,7 +67,7 @@ export async function makeThumbnails(
   write: (id: string, uri: string, address: string) => Promise<void>,
 ): Promise<Made> {
   const now = (): number => covers.now().getTime();
-  const turns = thumbnailTurns(covers.waiting.keys(), covers.cursor);
+  const turns = takeTurns(covers.waiting.keys(), covers.cursor);
   const failures = new Map<string, number>();
   let left = coversPerRun;
   let next = 0;

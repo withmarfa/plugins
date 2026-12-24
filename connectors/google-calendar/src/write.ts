@@ -2,8 +2,13 @@ import { createHash } from "node:crypto";
 import { NotConvertible } from "@withmarfa/connector/markdown";
 import {
   Declined,
+  isBackSince,
+  isDeleteIntent,
+  journaledDelete,
   LinkTaken,
   Refused,
+  sendDelete,
+  settleDelete,
   Unreachable,
   type Change,
   type Entry,
@@ -16,6 +21,7 @@ import {
 import {
   afterDelete,
   connectGoogle,
+  didNothing,
   GoogleError,
   noteDelete,
   toChangeError,
@@ -35,6 +41,7 @@ import {
 } from "./config.js";
 import {
   calendarOf,
+  deletingOf,
   descriptionToGoogle,
   eventEntry,
   eventOf,
@@ -206,6 +213,12 @@ async function guarded<T>(item: Item, work: () => Promise<T>): Promise<T> {
   }
 }
 
+function unknownWrite(item: Item): Refused {
+  return new Refused(
+    `The write kept for ${named(item)} is not one this connector makes`,
+  );
+}
+
 function decline(item: Item, reason: string): Declined {
   return new Declined(
     `Marfa does not change ${named(item)} in Google Calendar: ${reason}`,
@@ -237,6 +250,11 @@ async function carried(
   const gone = kind === "trashed" || kind === "purged";
   const held = context.outbound.get(item.id);
   if (held !== undefined) {
+    if (isDeleteIntent(held)) {
+      const deleting = deletingOf(held.request);
+      if (deleting === undefined) throw unknownWrite(item);
+      return remove(change, deleting, context, writing);
+    }
     return gone
       ? overtaken(held, context, writing)
       : settle(held, context, writing);
@@ -949,9 +967,7 @@ async function settle(
   }
   const making = makingOf(held.request);
   if (making === undefined) {
-    throw new Refused(
-      `The write kept for ${named(held.change.item)} is not one this connector makes`,
-    );
+    throw unknownWrite(held.change.item);
   }
   if (held.acknowledged) return undefined;
   if (held.requestNotApplied === true) {
@@ -1445,29 +1461,39 @@ async function remove(
   }
   const session = await sessionFor(context, writing);
   const deleted = await deleteEvent(change, parts, context, session);
-  if (kind !== "trashed" || deleted === undefined) return undefined;
+  if (kind !== "trashed" || deleted === undefined)
+    return settleDelete(change, context);
   noteDelete(item, context.state);
   const link = linkOf(parts.calendarId, parts.eventId);
-  const updated = text(deleted, "updated");
+  const updated = text(deleted.event, "updated");
   // Only the link: an event restored as it was still has to read as changed.
-  return {
+  return settleDelete(change, context, {
     source_id: `${session.account}:${link}`,
-    ...(updated !== undefined && { changed_at: afterDelete(updated) }),
+    ...(updated !== undefined && {
+      changed_at: deleted.isBack === true ? updated : afterDelete(updated),
+    }),
     properties: { google_id: link },
-  };
+  });
 }
 
-const isBack = ({ item, kind }: Change, context: WriteContext): boolean =>
+const versionOf = (raw: Json): string =>
+  text(raw, "etag") ?? text(raw, "updated") ?? "";
+
+const wasRestored = ({ item, kind }: Change, context: WriteContext): boolean =>
   kind === "purged" && wasDeleted(item, context.state);
 
-/** The event as it was, where Google has it deleted by the connector. */
+/**
+ * The event as it was where Google has it deleted by the connector, or as it is
+ * where it came back since the delete.
+ */
 async function deleteEvent(
   change: Change,
   parts: { calendarId: string; eventId: string },
   context: WriteContext,
   session: Session,
-): Promise<Json | undefined> {
+): Promise<{ event: Json; isBack?: true } | undefined> {
   const { item } = change;
+  const held = context.outbound.get(item.id);
   const calendar = await calendarFor(session, parts.calendarId);
   if (calendar === undefined) return undefined;
   if (!owned.has(calendar.role)) {
@@ -1476,10 +1502,20 @@ async function deleteEvent(
   const found = await session.api.lookUp(parts.calendarId, parts.eventId);
   if (found === "not found") return undefined;
   if (found === "deleted" || found["status"] === "cancelled") {
-    if (change.delivered !== true) return undefined;
-    return found === "deleted" ? {} : found;
+    // The delete that got no answer may be what deleted it.
+    const sent = typeof journaledDelete(held)?.version === "string";
+    if (change.delivered !== true && !sent) return undefined;
+    return { event: found === "deleted" ? {} : found };
   }
-  if (isBack(change, context)) {
+  const version = versionOf(found);
+  if (isBackSince(held, version)) {
+    if (change.kind === "trashed") return { event: found, isBack: true };
+    throw decline(
+      item,
+      "Google never answered whether it deleted it, and it was restored or changed there since. Delete it in Google Calendar if you don't want it.",
+    );
+  }
+  if (wasRestored(change, context)) {
     throw decline(
       item,
       "it was deleted for good in Marfa, but restored in Google after Marfa deleted it there. Delete it in Google Calendar if you don't want it.",
@@ -1497,12 +1533,17 @@ async function deleteEvent(
   const reason =
     event === undefined ? undefined : deleteRefused(event, calendar, changed);
   if (reason !== undefined) throw decline(item, reason);
-  const took = await session.api.remove(
-    parts.calendarId,
-    parts.eventId,
-    text(found, "etag"),
+  const { calendarId, eventId } = parts;
+  const took = await sendDelete(
+    change,
+    context,
+    { version, calendarId, eventId },
+    {
+      send: () => session.api.remove(calendarId, eventId, text(found, "etag")),
+      isRefused: didNothing,
+    },
   );
-  return took ? found : undefined;
+  return took ? { event: found } : undefined;
 }
 
 function deleteRefused(
@@ -1540,12 +1581,8 @@ async function overtaken(
     }
     return undefined;
   }
-  const making = makingOf(held.request);
-  if (making?.eventId !== eventIdFor(item.id)) {
-    throw new Refused(
-      `The write kept for ${named(item)} is not one this connector makes`,
-    );
-  }
+  const making = makingOf(held.request) ?? deletingOf(held.request);
+  if (making?.eventId !== eventIdFor(item.id)) throw unknownWrite(item);
   if (held.acknowledged) return undefined;
   await deleteEvent(
     held.change,
@@ -1553,7 +1590,7 @@ async function overtaken(
     context,
     await sessionFor(context, writing),
   );
-  await context.outbound.acknowledge(item.id, held.token);
+  await settleDelete(held.change, context);
   return undefined;
 }
 
@@ -1789,7 +1826,8 @@ interface Deleting {
  * - an event Google no longer holds, such as one a create that got no answer
  *   never made;
  * - an event `deleteEvent` would decline as Google holds it now, such as one
- *   that gained a guest since Marfa read it, or a purged one restored there.
+ *   that gained a guest since Marfa read it, or one restored there since its
+ *   delete.
  *
  * A calendar one listing left out is counted while Google still has it, since
  * the delete is sent then. An event named by both a trash and a purge is one
@@ -1847,7 +1885,11 @@ async function deleting(
       const event = live.get(id);
       return (
         event !== undefined &&
-        !isBack(change, context) &&
+        !wasRestored(change, context) &&
+        !isBackSince(
+          context.outbound.get(change.item.id),
+          versionOf(event.raw),
+        ) &&
         deleteRefused(event, calendar, changed.get(id) ?? []) === undefined
       );
     });
@@ -1872,7 +1914,9 @@ function deletedBy(
 ): { calendarId: string; eventId: string } | undefined {
   const held = context.outbound.get(item.id);
   if (held !== undefined) {
-    return held.acknowledged ? undefined : makingOf(held.request);
+    return held.acknowledged
+      ? undefined
+      : (makingOf(held.request) ?? deletingOf(held.request));
   }
   if (typeof item.read_only_reason === "string") return undefined;
   const link = textOf(item, "google_id");

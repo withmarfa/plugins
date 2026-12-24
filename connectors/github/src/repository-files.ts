@@ -12,6 +12,7 @@ import {
   type RestRepository,
   everyRow,
   type Row,
+  writtenAs,
 } from "./entries.js";
 import {
   PermissionRequired,
@@ -28,7 +29,7 @@ export const inCollection = "in-collection";
 
 type Context = Pick<
   RunContext<SettingsDeclaration>,
-  "held" | "upsert" | "archive" | "derive" | "log" | "signal"
+  "held" | "upsert" | "archive" | "derive" | "log" | "signal" | "written"
 >;
 
 export interface FilesEntry {
@@ -93,6 +94,7 @@ interface Saved {
   readonly branch: string;
   readonly private: boolean;
   readonly paths: readonly string[];
+  readonly written: string;
 }
 
 function savedOf(state: State): Record<string, Saved> {
@@ -283,8 +285,10 @@ async function syncRepositoryFiles(
   const [owner = "", repo = ""] = name.split("/");
   const branch = repository.default_branch ?? "main";
   const unlisted = `files-unlisted:${node}`;
+  const written = writtenAs(context, repositoryFileType, directoryType);
   const same =
     before?.branch === branch &&
+    before.written === written &&
     before.private === repository.private &&
     before.paths.join("\n") === paths.join("\n");
   let answer: { data: unknown; etag: string | undefined } | undefined;
@@ -543,6 +547,7 @@ async function syncRepositoryFiles(
         branch,
         private: repository.private,
         paths: [...paths],
+        written,
       }
     : undefined;
 }

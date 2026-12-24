@@ -629,6 +629,27 @@ it("gives up a purge of a create never answered once it is refused seven times",
   expect(harness.kept()["purges"]).toBeUndefined();
 });
 
+it("starts no more trashes than the journal has room for, and carries every one once answered", async () => {
+  const f = fixture({ journaled: true, seed: 200 });
+  expect(await f.once(), said()).toBe(0);
+  for (const { id } of [...harness.server.rows]) harness.server.trash(id);
+  f.use.after = () => {
+    throw new Unreachable("no answer");
+  };
+  for (let run = 0; run < 3; run += 1) {
+    expect(await f.once(), said()).toBe(0);
+    expect(outbound().length).toBeGreaterThan(1);
+    expect(harness.problems()["trashes-unsent"]).toMatch(
+      new RegExp(`^${String(200 - outbound().length)} trashes wait`),
+    );
+  }
+  delete f.use.after;
+  expect(await f.once(), said()).toBe(0);
+  expect(new Set(f.deleted).size).toBe(200);
+  expect(harness.problems()["trashes-unsent"]).toBeUndefined();
+  expect(outbound()).toEqual([]);
+});
+
 it(
   "stays under Marfa's limit with a full journal and a large bin, and carries every purge once answered",
   { timeout: 300_000 },
@@ -674,7 +695,8 @@ it("purges the rows of a journal full of refused creates", async () => {
   const most = largestState();
   // Each value is short enough that no purge gives it up.
   const text = "n".repeat(900);
-  const ids = refuseCreates(f, 100, { title: text, note: text, link: text });
+  const link = "https://a.example/".padEnd(900, "n");
+  const ids = refuseCreates(f, 100, { title: text, note: text, link });
   expect(await f.once(), said()).toBe(0);
   expect(outbound()).toHaveLength(100);
   for (const id of ids) {
@@ -731,7 +753,8 @@ describe("the purge of a row the journal holds waits there", () => {
     expect(await f.once(), said()).toBe(0);
     const most = largestState();
     const text = "n".repeat(900);
-    const ids = refuseCreates(f, 100, { title: text, note: text, link: text });
+    const link = "https://a.example/".padEnd(900, "n");
+    const ids = refuseCreates(f, 100, { title: text, note: text, link });
     expect(await f.once(), said()).toBe(0);
     for (const id of ids) {
       harness.server.trash(id);

@@ -432,6 +432,7 @@ describe("a restored row the vendor may no longer have", () => {
       held.changes.map((change) => [change.kind, [...change.changed]]),
     ).toEqual([["restored", ["title"]]]);
 
+    harness.server.trash(row.id);
     harness.server.restore(row.id);
     harness.server.edit(row.id, { title: "One, again" });
     harness.server.trash(row.id);

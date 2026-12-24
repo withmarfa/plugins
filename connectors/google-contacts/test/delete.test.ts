@@ -324,7 +324,7 @@ test("a contact made again takes the row's value over one Marfa couldn't show", 
     birthday: "1990-06-04",
     notes: "Mine",
   });
-  for (const { id } of [mine, theirs]) w.marfa.restore(id);
+  for (const { id } of [mine, theirs]) w.marfa.transition(id, "active");
   w.soon();
   await w.settled();
   expect(w.linked(mine).fields).toMatchObject({
@@ -359,6 +359,62 @@ test.each([
   expect([person.gone, other.gone]).toEqual(["binned", undefined]);
   expect(w.row(person).state).toBe("trashed");
   expect(w.harness.problems()).toEqual({});
+});
+
+const removals = (): number =>
+  w.people.calls.filter((call) => remove.test(call)).length;
+
+test.each([
+  ["trash", "lost"],
+  ["trash", "hung"],
+  ["purge", "lost"],
+] as const)(
+  "a contact recovered after its %s was %s stays, and is not deleted again",
+  async (act, kind) => {
+    const person = w.people.add(full);
+    await w.once();
+    const { id } = w.row(person);
+    w.soon();
+    w.marfa.trash(id);
+    if (act === "purge") w.marfa.purgeById(id);
+    if (kind === "hung") await w.killedAt(remove, "after");
+    else {
+      w.people.arm(remove, { kind });
+      await w.once();
+    }
+    expect(person.gone).toBe("binned");
+    w.people.recover(person);
+    w.soon();
+    await w.once();
+    expect(w.problems).toContain(
+      act === "purge" ? "restored or changed there" : "so it was brought back",
+    );
+    await w.settled();
+    expect([person.gone, removals()]).toEqual([undefined, 1]);
+    if (act === "trash") expect(w.marfa.byId(id).state).toBe("active");
+    expect(w.harness.kept()["outbound"]).toBeUndefined();
+  },
+);
+
+test("a contact made in Marfa and recovered after the delete that overtook its create was lost stays", async () => {
+  await w.once();
+  const ada = w.make({ name: "Ada" });
+  w.people.arm(create, { kind: "lost" });
+  await w.once();
+  const [person] = w.called("Ada");
+  if (person === undefined) throw new Error("not made");
+  w.marfa.trash(ada.id);
+  w.soon();
+  w.people.arm(remove, { kind: "lost" });
+  await w.once();
+  expect(person.gone).toBe("binned");
+  w.people.recover(person);
+  w.soon();
+  await w.once();
+  expect(w.problems).toContain("restored or changed there");
+  await w.settled();
+  expect([person.gone, removals()]).toEqual([undefined, 1]);
+  expect(w.row(person).state).toBe("active");
 });
 
 test.each([

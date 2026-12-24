@@ -124,6 +124,18 @@ function row(link: string) {
   return found;
 }
 
+// A row can hold what its type took before the entries had members.
+function beforeMembers(write: () => void): void {
+  const type = marfa.types.get("github.issue");
+  if (type === undefined) throw new Error("no github.issue");
+  marfa.types.set("github.issue", {
+    ...type,
+    fields: { ...(type["fields"] as object), assignees: { type: "array" } },
+  });
+  write();
+  marfa.types.set("github.issue", type);
+}
+
 function copies() {
   return marfa.rows.filter((one) =>
     (marfa.tags.get(one.id) ?? []).includes("conflicted-copy"),
@@ -294,9 +306,11 @@ describe("an issue changed in Marfa", () => {
       assignees: ["alice"],
     });
     await ok();
-    marfa.edit(row(issue.node).id, {
-      assignees: ["alice", { name: "bob" }],
-    });
+    beforeMembers(() =>
+      marfa.edit(row(issue.node).id, {
+        assignees: ["alice", { name: "bob" }],
+      }),
+    );
     await settled();
     expect(issue.assignees).toEqual(["alice"]);
     expect(row(issue.node).properties["assignees"]).toEqual([
@@ -327,7 +341,9 @@ describe("an issue changed in Marfa", () => {
       assignees: ["someone"],
     });
     await ok();
-    marfa.edit(row(issue.node).id, { assignees: ["someone"] });
+    beforeMembers(() =>
+      marfa.edit(row(issue.node).id, { assignees: ["someone"] }),
+    );
     await settled();
     expect(row(issue.node).properties["assignees"]).toEqual([
       { name: "someone" },
@@ -346,10 +362,12 @@ describe("an issue changed in Marfa", () => {
       assignees: ["someone"],
     });
     await ok();
-    marfa.edit(row(issue.node).id, {
-      title: "Renamed",
-      assignees: ["someone"],
-    });
+    beforeMembers(() =>
+      marfa.edit(row(issue.node).id, {
+        title: "Renamed",
+        assignees: ["someone"],
+      }),
+    );
     await settled();
     expect(issue.title).toBe("Renamed");
     expect(issue.assignees).toEqual(["someone"]);
@@ -551,6 +569,35 @@ describe("a trash", () => {
     await settled();
     expect(issue).toMatchObject({ state: "open", state_reason: "reopened" });
   });
+
+  it.each(["trash", "purge"] as const)(
+    "leaves an issue open that someone reopened after its %s got no answer",
+    async (act) => {
+      const issue = github.addIssue(repository, { title: "Maybe" });
+      await ok();
+      const { id } = row(issue.node);
+      // GitHub's clock is this machine's, and the purge came after.
+      marfa.advance(Math.max(0, Date.now() - Date.parse("2026-09-25")));
+      marfa.trash(id);
+      if (act === "purge") marfa.purgeById(id);
+      github.losesCloses = true;
+      await ok();
+      github.losesCloses = false;
+      expect(issue.state).toBe("closed");
+      github.edit(issue, {
+        state: "open",
+        state_reason: "reopened",
+        closed_at: null,
+      });
+      const output = await ok();
+      expect(output).toContain(
+        act === "trash" ? "brought back" : "was reopened on GitHub",
+      );
+      await settled();
+      expect(issue.state).toBe("open");
+      if (act === "trash") expect(marfa.byId(id).state).toBe("active");
+    },
+  );
 
   it("does not copy an excluded close reason when a trashed issue is restored", async () => {
     const issue = github.addIssue(repository, { title: "Open" });
@@ -907,11 +954,13 @@ describe("a row made in Marfa", () => {
 
   it("is created with the assignees it names and says so for one it cannot read", async () => {
     await ok();
-    marfa.insert(
-      undefined,
-      { title: "Owned", assignees: [{ name: "someone" }, "other"] },
-      "github.issue",
-      "person",
+    beforeMembers(() =>
+      marfa.insert(
+        undefined,
+        { title: "Owned", assignees: [{ name: "someone" }, "other"] },
+        "github.issue",
+        "person",
+      ),
     );
     marfa.drawEdge(
       marfa.rows.at(-1)?.id ?? "",

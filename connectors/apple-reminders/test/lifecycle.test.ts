@@ -190,11 +190,17 @@ describe("a trash and a restore", () => {
     expect(w.bridge.reminders.size).toBe(2);
   });
 
+  // Marfa's clock starts behind the phone's, and each purge came after.
+  const purge = (id: string): void => {
+    w.marfa.advance(86_400_000);
+    w.marfa.purgeById(id);
+  };
+
   it("leaves the reminder in Reminders on a purge whose trash never reached it", async () => {
     const one = w.bridge.reminder("Purged", w.inbox);
     w.bridge.reminder("Other", w.inbox);
     await ok(w);
-    w.marfa.purgeById(reminderRow(w, one.id).id);
+    purge(reminderRow(w, one.id).id);
     await ok(w);
     expect(writes(w)).toEqual([]);
     expect(w.bridge.reminders.has(one.id)).toBe(true);
@@ -210,7 +216,7 @@ describe("a trash and a restore", () => {
     await ok(w);
     w.bridge.restoreOnPhone(one.id);
     await ok(w);
-    w.marfa.purgeById(row.id);
+    purge(row.id);
     await ok(w);
     expect(w.bridge.reminders.has(one.id)).toBe(true);
     expect(problem(w, "declined:")).toContain("still in Reminders");
@@ -233,7 +239,7 @@ describe("a trash and a restore", () => {
     w.bridge.impostor = false;
     w.bridge.restoreOnPhone(trashed.id);
     await ok(w);
-    w.marfa.purgeById(row.id);
+    purge(row.id);
     await ok(w);
     expect(w.bridge.reminders.has(trashed.id)).toBe(true);
     expect(problem(w, "declined:")).toContain("still in Reminders");
@@ -336,7 +342,7 @@ describe("a list deleted in Reminders", () => {
     w.bridge.lists.delete(first);
     await ok(w);
     expect(w.marfa.byId(row.id).state).toBe("archived");
-    w.marfa.restore(row.id);
+    w.marfa.transition(row.id, "active");
     await ok(w);
     expect(problem(w, "apple-reminders-remade:")).toContain("made it again");
     await ok(w);

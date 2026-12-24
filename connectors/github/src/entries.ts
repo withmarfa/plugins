@@ -1,5 +1,21 @@
 import { createHash } from "node:crypto";
-import type { Entry, HeldRows, Item, Target } from "@withmarfa/connector";
+import type {
+  Entry,
+  HeldRows,
+  Item,
+  RunContext,
+  SettingsDeclaration,
+  Target,
+} from "@withmarfa/connector";
+
+export const writtenAs = (
+  context: Pick<RunContext<SettingsDeclaration>, "written">,
+  ...types: readonly string[]
+): string =>
+  createHash("sha256")
+    .update(JSON.stringify(types.map((type) => context.written(type))))
+    .digest("hex")
+    .slice(0, 16);
 
 // The App ends what a row makes with a mark unseen on GitHub's page, so a later try finds what an earlier one made.
 export function markOf(rowId: string): string {

@@ -1,4 +1,8 @@
-import type { RunContext, SettingsDeclaration } from "@withmarfa/connector";
+import {
+  takeTurns,
+  type RunContext,
+  type SettingsDeclaration,
+} from "@withmarfa/connector";
 import { BodyTooLarge } from "@withmarfa/connector/fetch";
 import { hostOf, type PrivateHosts } from "@withmarfa/connector/network";
 import {
@@ -6,7 +10,6 @@ import {
   rowThumbnail,
   thumbnailFromAddress,
   thumbnailRefused,
-  thumbnailTurns,
   type ThumbnailRefusals,
 } from "@withmarfa/connector/thumbnails";
 import { hashed, streamFrom } from "@withmarfa/feeds";
@@ -357,7 +360,7 @@ export async function sweep(
   passes: readonly Pass[],
   { first, cursor }: { first: ReadonlySet<string>; cursor: unknown },
 ): Promise<{ whole: boolean; cursor?: string }> {
-  const [next, ...rest] = thumbnailTurns(
+  const [next, ...rest] = takeTurns(
     [...shows.keys()].filter((id) => !first.has(id)),
     cursor,
   );
@@ -378,7 +381,7 @@ export async function sweep(
     const at =
       from === undefined
         ? last
-        : thumbnailTurns(shows.keys())
+        : takeTurns(shows.keys())
             .filter((id) => id < from)
             .at(-1);
     return { whole, ...(at !== undefined && { cursor: at }) };

@@ -67,6 +67,31 @@ test("a subtask the feed window took is taken out from under a task that is dele
   expect(w.harness.problems()).toEqual({});
 });
 
+test.each(["binned", "purged"] as const)(
+  "a subtask purged with a %s task and edited in Google since is taken out from under it, and comes back",
+  async (parentIs) => {
+    const parent = w.tasks.add("Parent");
+    const [edited, other] = ["Edited", "Other"].map((title) =>
+      w.tasks.add(title, { parent: parent.id }),
+    ) as [StubTask, StubTask];
+    await w.once();
+    const above = w.row(parent).id;
+    w.later();
+    w.marfa.trash(above);
+    for (const one of [edited, other]) {
+      w.marfa.cascadeTrash(w.row(one).id, above);
+      w.marfa.purgeById(w.row(one).id);
+    }
+    if (parentIs === "purged") w.marfa.purgeById(above);
+    w.later();
+    w.tasks.edit(edited, { notes: "Since" });
+    await w.settled();
+    expect([parent.deleted, other.deleted]).toEqual([true, true]);
+    expect([edited.deleted, edited.parent]).toEqual([false, undefined]);
+    expect(state(edited)).toBe("active");
+  },
+);
+
 describe("a parent whose delete Google has not taken", () => {
   let parent: StubTask;
   let child: StubTask;
@@ -82,6 +107,11 @@ describe("a parent whose delete Google has not taken", () => {
   });
   const purge = (...tasks: StubTask[]): void => {
     for (const one of tasks) w.marfa.purgeById(w.row(one).id);
+  };
+  // Marfa's clock starts behind Google's.
+  const purgeSinceEdited = (...tasks: StubTask[]): void => {
+    w.marfa.advance(9 * 3_600_000);
+    purge(...tasks);
   };
   const refusedOnce = async (): Promise<void> => {
     w.tasks.arm(on, { kind: "down" });
@@ -106,7 +136,7 @@ describe("a parent whose delete Google has not taken", () => {
   test.each(["down", "quota", "rate"] as const)(
     "takes its purged subtasks with it later, after %s",
     async (kind) => {
-      purge(grandchild, child, parent);
+      purgeSinceEdited(grandchild, child, parent);
       w.tasks.arm(on, { kind });
       await w.once();
       expect(parent.deleted).toBe(false);
@@ -115,23 +145,23 @@ describe("a parent whose delete Google has not taken", () => {
   );
 
   test("takes its purged subtasks with it after the process ended there", async () => {
-    purge(grandchild, child, parent);
+    purgeSinceEdited(grandchild, child, parent);
     expect(await w.killedAt(on)).toBe("killed");
     await gone();
   });
 
   test("takes subtasks purged between two tries with it", async () => {
     await refusedOnce();
-    purge(grandchild, child);
+    purgeSinceEdited(grandchild, child);
     await refusedOnce();
     await gone();
   });
 
   test("takes subtasks purged between two tries with it, itself purged after another", async () => {
     await refusedOnce();
-    purge(grandchild, child);
+    purgeSinceEdited(grandchild, child);
     await refusedOnce();
-    purge(parent);
+    purgeSinceEdited(parent);
     await refusedOnce();
     await gone();
   });
@@ -143,7 +173,7 @@ describe("a parent whose delete Google has not taken", () => {
     w.marfa.mapping.kinds["list"] = { enabled: false };
     await w.once();
     w.marfa.trash(w.row(parent).id);
-    purge(grandchild, child, parent);
+    purgeSinceEdited(grandchild, child, parent);
     w.marfa.mapping.version += 1;
     w.marfa.mapping.kinds["list"] = { enabled: true };
     w.tasks.arm(/^GET /, { kind: "down" });
@@ -369,6 +399,8 @@ test.each([25, 400])(
     });
     await w.once();
     const [first] = pairs as [(typeof pairs)[number]];
+    // Marfa's clock starts behind Google's, and the purges came after.
+    w.marfa.advance(9 * 3_600_000);
     for (const { parent, child } of pairs) {
       w.marfa.trash(w.row(parent).id);
       if (child !== first.child) w.marfa.purgeById(w.row(child).id);
@@ -480,7 +512,7 @@ describe("a list in the bin", () => {
     await w.once();
     await w.settled(settings());
     const row = w.row(work);
-    w.marfa.restore(row.id);
+    w.marfa.transition(row.id, "active");
     await w.once();
     expect(w.problems).toContain("so it was made again, empty");
     await w.settled();
@@ -491,7 +523,7 @@ describe("a list in the bin", () => {
     expect(w.row(again[0]).id).toBe(row.id);
     const [one] = held;
     if (one === undefined) throw new Error("no task");
-    w.marfa.restore(w.row(one).id);
+    w.marfa.transition(w.row(one).id, "active");
     await w.settled();
     expect(w.inGoogle("One")).toHaveLength(1);
     expect(w.inGoogle("One")[0]?.list).toBe(again[0]?.id);
@@ -562,7 +594,7 @@ describe("a list in the bin", () => {
     bin();
     await w.once();
     await w.settled(settings());
-    for (const one of more) w.marfa.restore(w.row(one).id);
+    for (const one of more) w.marfa.transition(w.row(one).id, "active");
     w.tasks.calls.length = 0;
     await w.once();
     const asked = w.tasks.calls.filter((one) => one.startsWith("GET"));
@@ -775,6 +807,8 @@ describe("a task binned in Marfa and restored in Google", () => {
 
   test("stays when its row was purged before a run saw it", async () => {
     restore();
+    // Marfa's clock starts behind Google's, and the purge came after.
+    w.marfa.advance(86_400_000);
     w.marfa.purgeById(id);
     await w.once();
     expect(w.problems).toContain('Google Tasks still holds \\"Task\\"');
@@ -811,6 +845,174 @@ describe("a task binned in Marfa and restored in Google", () => {
     w.marfa.purgeById(above);
     await w.settled();
     expect([parent.deleted, task.deleted]).toEqual([true, false]);
+  });
+});
+
+describe("a task whose delete got no answer", () => {
+  let task: StubTask;
+  let id: string;
+  const on = /^DELETE /;
+  const deletes = (): number =>
+    w.tasks.calls.filter((call) => call.startsWith("DELETE ")).length;
+  const restore = (one = task): void => {
+    w.later();
+    w.tasks.edit(one, { deleted: false });
+  };
+  const lose = async (): Promise<void> => {
+    w.tasks.arm(on, { kind: "lost" });
+    await w.once();
+    expect([task.deleted, deletes()]).toEqual([true, 1]);
+    expect(w.harness.kept()["outbound"]).toHaveLength(1);
+  };
+  beforeEach(async () => {
+    task = w.tasks.add("Task");
+    w.tasks.add("Other");
+    await w.once();
+    ({ id } = w.row(task));
+  });
+
+  test.each([false, true])(
+    "stays once restored, and its row leaves the bin (a run that could not read it in between: %s)",
+    async (unread) => {
+      w.marfa.trash(id);
+      await lose();
+      restore();
+      if (unread) {
+        w.tasks.arm(/^GET .*\/tasks/, { kind: "down" });
+        await w.once();
+        expect(w.harness.kept()["outbound"]).toHaveLength(1);
+      }
+      await w.once();
+      expect([task.deleted, deletes()]).toEqual([false, 1]);
+      expect(state(task)).toBe("active");
+      expect(w.problems).toContain("so it was brought back");
+      await w.settled();
+      expect(w.harness.problems()).toEqual({});
+      expect(w.harness.kept()["outbound"]).toBeUndefined();
+      // Binned and purged after that, it goes as any other.
+      w.marfa.trash(id);
+      w.marfa.purgeById(id);
+      await w.settled();
+      expect(task.deleted).toBe(true);
+    },
+  );
+
+  test("stays once restored where the process ended before anything was saved", async () => {
+    w.marfa.trash(id);
+    expect(await w.killedAt(on, "after")).toBe("killed");
+    expect(task.deleted).toBe(true);
+    restore();
+    await w.settled();
+    expect([task.deleted, deletes()]).toEqual([false, 1]);
+    expect(state(task)).toBe("active");
+  });
+
+  test("stays once restored where its row was purged, before the delete or since", async () => {
+    w.marfa.trash(id);
+    await lose();
+    restore();
+    w.marfa.advance(86_400_000);
+    w.marfa.purgeById(id);
+    await w.once();
+    expect(w.problems).toContain('Google Tasks still holds \\"Task\\"');
+    await w.settled();
+    expect([task.deleted, deletes()]).toEqual([false, 1]);
+  });
+
+  test("stays once restored where it was its purge that got no answer", async () => {
+    w.marfa.trash(id);
+    w.marfa.purgeById(id);
+    await lose();
+    restore();
+    await w.settled();
+    expect([task.deleted, deletes()]).toEqual([false, 1]);
+  });
+
+  test("is not deleted twice where nobody restored it, and comes back where someone does later", async () => {
+    w.marfa.trash(id);
+    await lose();
+    await w.settled();
+    expect([task.deleted, deletes()]).toEqual([true, 1]);
+    expect(state(task)).toBe("trashed");
+    restore();
+    await w.settled();
+    expect([task.deleted, state(task)]).toEqual([false, "active"]);
+  });
+
+  test("is deleted once more where the delete never reached Google, an edit just before it included", async () => {
+    w.later();
+    w.tasks.edit(task, { title: "Edited" });
+    w.marfa.trash(id);
+    w.tasks.arm(on, { kind: "down" });
+    await w.once();
+    expect([task.deleted, deletes()]).toEqual([false, 1]);
+    await w.settled();
+    expect([task.deleted, deletes()]).toEqual([true, 2]);
+    expect(state(task)).toBe("trashed");
+  });
+
+  test("is deleted by the next run where it was edited between the read and the delete", async () => {
+    w.marfa.trash(id);
+    w.tasks.onCall = (call) => {
+      if (!call.startsWith("DELETE ")) return;
+      w.tasks.onCall = undefined;
+      w.tasks.edit(task, { title: "Edited" });
+    };
+    await w.once();
+    expect([task.deleted, deletes()]).toEqual([false, 1]);
+    await w.settled();
+    expect([task.deleted, deletes()]).toEqual([true, 2]);
+  });
+
+  test("stays once restored where the kind is mapped onto another type", async () => {
+    const core = w.marfa.types.get("core.task");
+    if (core === undefined) throw new Error("no core.task");
+    w.marfa.types.set("user.later", { ...core, id: "user.later" });
+    w.marfa.mapping.version += 1;
+    w.marfa.mapping.kinds["task"] = {
+      enabled: true,
+      target_type: "user.later",
+      tier: "feed",
+    };
+    task = w.tasks.add("Mapped");
+    await w.once();
+    const row = w.marfa.rows.find(
+      (one) =>
+        one.type === "user.later" && one.properties["title"] === "Mapped",
+    );
+    if (row === undefined) throw new Error("no row");
+    w.marfa.trash(row.id);
+    await lose();
+    restore();
+    await w.settled();
+    expect([task.deleted, deletes()]).toEqual([false, 1]);
+    expect(w.marfa.byId(row.id).state).toBe("active");
+  });
+
+  test("brings its subtasks back with it once it is restored", async () => {
+    const child = w.tasks.add("Child", { parent: task.id });
+    await w.once();
+    w.marfa.trash(id);
+    await lose();
+    expect(child.deleted).toBe(true);
+    restore();
+    await w.settled();
+    expect([task, child].map((one) => one.deleted)).toEqual([false, false]);
+    expect([task, child].map(state)).toEqual(["active", "active"]);
+    expect(deletes()).toBe(1);
+  });
+
+  test("leaves a hidden subtask that an earlier try deleted and someone restored", async () => {
+    const hidden = w.tasks.add("Hidden", { parent: task.id });
+    w.tasks.tick(hidden);
+    await w.once();
+    w.marfa.trash(id);
+    w.tasks.arm(new RegExp(`^DELETE .*/tasks/${task.id}$`), { kind: "down" });
+    await w.once();
+    expect([task.deleted, hidden.deleted]).toEqual([false, true]);
+    restore(hidden);
+    await w.settled();
+    expect([task.deleted, hidden.deleted]).toEqual([true, false]);
   });
 });
 

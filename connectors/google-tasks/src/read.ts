@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import type { Entry, Item, RunContext } from "@withmarfa/connector";
+import {
+  isDeleteIntent,
+  type Entry,
+  type Item,
+  type RunContext,
+} from "@withmarfa/connector";
 import type { Task, TaskList } from "./api.js";
 import { listType, taskType, type Settings } from "./config.js";
 import { progressOf, since, type Progress } from "./memory.js";
@@ -45,7 +50,12 @@ function dropMarks(
 function unanswered(context: Context): boolean {
   const waiting = context
     .pendingOutbound()
-    .filter((one) => !one.acknowledged && one.requestNotApplied !== true);
+    .filter(
+      (one) =>
+        !one.acknowledged &&
+        one.requestNotApplied !== true &&
+        !isDeleteIntent(one),
+    );
   const first = waiting[0];
   if (first === undefined) return false;
   const title = named(first.change.item);
@@ -181,6 +191,16 @@ class Reader {
   ): Promise<ListRead[]> {
     const { context, session } = this;
     const { kept, returning } = session.seen;
+    // Read again by the run that finds out whether Google took their delete.
+    const undecided = new Set(
+      context
+        .pendingOutbound()
+        .flatMap((one) =>
+          one.acknowledged || !isDeleteIntent(one)
+            ? []
+            : (textOf(one.change.item, "task_id") ?? []),
+        ),
+    );
     const read: ListRead[] = [];
     let stopped: { error: unknown } | undefined;
     for (const list of lists) {
@@ -201,7 +221,8 @@ class Reader {
       const next = new Map(kept.read);
       let further = false;
       for (const { list, tasks } of read) {
-        if (tasks.some((one) => returning.has(one.id))) continue;
+        if (tasks.some(({ id }) => returning.has(id) || undecided.has(id)))
+          continue;
         const reach = this.reach(list, tasks);
         const held = next.get(list.id);
         further ||=

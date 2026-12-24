@@ -2,8 +2,11 @@ import { GraphqlResponseError } from "@octokit/graphql";
 import { RequestError } from "@octokit/request-error";
 import {
   Declined,
+  isBackSince,
   LinkTaken,
   Refused,
+  sendDelete,
+  settleDelete,
   Unreachable,
   type Change,
   type SettingsDeclaration,
@@ -938,14 +941,31 @@ async function carryIssue(
     binnedUnanswered(context, item);
     return undefined;
   }
+  const binned = change.kind === "trashed" || change.kind === "purged";
   const found = await issueAt(context, app, node);
   if (found === undefined) {
     await goneOrWaits(context, app, change);
-    return undefined;
+    return binned ? settleDelete(change, context) : undefined;
   }
   const { place, issue } = found;
   const { octokit, owner, repo } = place;
   const { number } = issue;
+  const closing = binned && issue.open;
+  const version = openingOf(issue);
+  if (closing && isBackSince(context.outbound.get(item.id), version)) {
+    if (change.kind === "purged") {
+      throw new Declined(
+        `${item.id} was deleted for good in Marfa, and its issue ${owner}/${repo}#${String(number)} was reopened on GitHub after Marfa closed it, so it stays open there`,
+      );
+    }
+    const now = await answerIssue(context, octokit, node, none());
+    // Only the link, so that the issue as it is now reads as a change.
+    return settleDelete(
+      change,
+      context,
+      now && { ...now, properties: { github_id: node } },
+    );
+  }
   const patch: Record<string, unknown> = {};
   for (const field of ["title", "body"] as const) {
     if (change.changed.has(field)) patch[field] = text(item, field) ?? "";
@@ -955,7 +975,6 @@ async function carryIssue(
     const named = logins(context, item, item.properties["assignees"]);
     if (named !== undefined) patch["assignees"] = named;
   }
-  const binned = change.kind === "trashed" || change.kind === "purged";
   // A restore is its own transition: it may reopen from the row's status even when that did not change in this run.
   const fromBin = change.kind === "restored" && change.was === "trashed";
   // A close reason is copied only when status itself is still to send.
@@ -970,7 +989,6 @@ async function carryIssue(
   } else if (fromBin && reopens(change, issue, context)) {
     Object.assign(patch, wanted("open"));
   }
-  const closing = binned && issue.open;
   // One closed already may have been closed by a try whose answer was lost, which kept that it was open.
   if (
     change.kind === "trashed" &&
@@ -988,11 +1006,19 @@ async function carryIssue(
   let unsent: unknown;
   let closedAt: string | null | undefined;
   if (Object.keys(patch).length > 0) {
+    const send = () =>
+      octokit.request("PATCH /repos/{owner}/{repo}/issues/{issue_number}", {
+        // Never closed again blind: someone may have reopened it.
+        ...(closing && { request: { retries: 0 } }),
+        owner,
+        repo,
+        issue_number: number,
+        ...patch,
+      });
     try {
-      const { data } = await octokit.request(
-        "PATCH /repos/{owner}/{repo}/issues/{issue_number}",
-        { owner, repo, issue_number: number, ...patch },
-      );
+      const { data } = closing
+        ? await sendDelete(change, context, { version }, { send, isRefused })
+        : await send();
       closedAt = (data as RestIssue).closed_at;
     } catch (error) {
       unsent = error;
@@ -1014,8 +1040,17 @@ async function carryIssue(
   }
   const answer = await answerIssue(context, octokit, node, related);
   dropped(context, item, patch["assignees"] as string[] | undefined, answer);
-  return answer;
+  return binned ? settleDelete(change, context, answer) : answer;
 }
+
+// GitHub says only that an issue was reopened once, so of one reopened before its trash, its last change tells whether it was again.
+const openingOf = ({ reason, updatedAt }: Issue): string =>
+  reason === "reopened" ? updatedAt : "first";
+
+const isRefused = (error: unknown): boolean => {
+  const code = status(error);
+  return code !== undefined && code >= 400 && code < 500;
+};
 
 async function createIssue(
   change: Change,

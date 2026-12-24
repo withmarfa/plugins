@@ -10,6 +10,7 @@ import { join, resolve as resolvePath } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { CONTRACT_VERSION } from "@withmarfa/client";
 import { shippedConnection } from "../src/shipped.js";
+import { refusedProperties } from "./property-values.js";
 
 export interface Row {
   id: string;
@@ -79,7 +80,7 @@ export class ScriptedRefusal extends Error {
     readonly code: string,
     readonly details: Record<string, unknown> = {},
   ) {
-    super(`${String(status)} ${code}`);
+    super(`${String(status)} ${code} ${JSON.stringify(details)}`);
   }
 }
 
@@ -125,6 +126,13 @@ interface EntryError {
   details?: Record<string, unknown>;
 }
 
+interface Landing {
+  outcome: "created" | "updated" | "skipped" | "errored";
+  id?: string;
+  reason?: "trashed" | "unchanged";
+  error?: EntryError;
+}
+
 /** What a version held, written when a write leaves it. A state move, trash or
  *  restore writes none (`versions/state-keeps-history`). */
 interface Snapshot {
@@ -152,6 +160,40 @@ const personWriter: StateWriter = {
   kind: "browser",
   id: "person",
   name: "A person",
+};
+
+const words = ["not_started", "in_progress", "completed", "canceled"];
+
+// `stub-against-marfa.test.ts` holds these fields to the server's.
+export const coreTask = {
+  id: "core.task",
+  fields: {
+    title: { type: "string", required: true },
+    description: { type: "string" },
+    body: { type: "string" },
+    due_at: { type: "datetime" },
+    starts_at: { type: "datetime" },
+    timezone: { type: "string" },
+    completed_at: { type: "datetime" },
+    status: {
+      type: "status",
+      status_values: words.map((value) => ({ value, group: value })),
+    },
+    priority: {
+      type: "enum",
+      enum_values: ["low", "medium", "high", "urgent"],
+    },
+    place: { type: "string" },
+    precision: { type: "enum", enum_values: ["year", "month", "day", "time"] },
+    url: { type: "url" },
+    assignees: {
+      type: "array",
+      items_type: "object",
+      items_fields: { name: { type: "string" }, email: { type: "email" } },
+    },
+    notes: { type: "string" },
+    recurrence: { type: "array", items_type: "string" },
+  },
 };
 
 type Send = (status: number, payload: unknown) => void;
@@ -736,18 +778,8 @@ export class ScriptedServer {
   }
 
   installType(type: Record<string, unknown>): void {
-    if (type["parent"] === "core.task" && !this.types.has("core.task")) {
-      const groups = ["not_started", "in_progress", "completed", "canceled"];
-      this.store({
-        id: "core.task",
-        fields: {
-          status: {
-            type: "status",
-            status_values: groups.map((value) => ({ value, group: value })),
-          },
-        },
-      });
-    }
+    if (type["parent"] === coreTask.id && !this.types.has(coreTask.id))
+      this.store(coreTask);
     if (!this.types.has(String(type["id"]))) this.store(type);
   }
 
@@ -1060,25 +1092,25 @@ export class ScriptedServer {
   }
 
   /** Moves a row between states as a person does, unless `by` names another
-   *  sign-in; a move to its current state leaves the writer alone. */
+   *  sign-in. A move Marfa refuses throws `ScriptedRefusal`. */
   transition(
     id: string,
     state: Row["state"],
     by: StateWriter | null = personWriter,
   ): Row {
     const row = this.byId(id);
-    if (state === "trashed" && row.state !== state)
-      row.trashed_by_server = by === null;
-    if (row.state !== state) this.moved(row.id, by);
-    const binned = row.state === "trashed";
-    row.state = state;
-    row.updated_at = this.now();
-    if (state === "trashed") row.trashed_at = row.updated_at;
-    else this.leaveBin(row);
-    this.announce("item.state_changed", row);
-    if (binned && state !== "trashed") {
-      this.announce("item.restored", row);
-      this.restoreTaken(id, by);
+    if (
+      row.state === state ||
+      (row.state === "trashed" && state === "archived")
+    )
+      throw new ScriptedRefusal(400, "invalid_transition");
+    if (state === "trashed") this.bin(row, id, by, true);
+    else if (row.state === "trashed") this.unbin(row, by, true);
+    else {
+      this.moved(id, by);
+      row.state = state;
+      row.updated_at = this.now();
+      this.announce("item.state_changed", row);
     }
     return row;
   }
@@ -1103,16 +1135,30 @@ export class ScriptedServer {
    *  than a person's, or null for the server's own job. */
   trash(id: string, by: StateWriter | null = personWriter): Row {
     const row = this.byId(id);
-    if (row.state !== "trashed") {
-      this.moved(id, by);
-      row.trashed_by_server = by === null;
-    }
+    if (row.state === "trashed")
+      throw new ScriptedRefusal(404, "item_not_found");
+    this.bin(row, id, by);
+    return row;
+  }
+
+  private bin(
+    row: Row,
+    root: string,
+    by: StateWriter | null,
+    transition = false,
+  ): void {
+    this.moved(row.id, by);
+    row.trashed_by_server = by === null;
     row.state = "trashed";
+    if (root !== row.id) {
+      row.trashed_with = root;
+      row.trashed_by_cascade = true;
+    }
     row.updated_at = this.now();
     row.trashed_at = row.updated_at;
+    if (transition) this.announce("item.state_changed", row);
+    this.cascadeFrom(row.id, root, by);
     this.announce("item.trashed", row);
-    this.cascadeFrom(id, id, by);
-    return row;
   }
 
   /** A cascading edge type bins every active target at every depth, marked with
@@ -1124,9 +1170,7 @@ export class ScriptedServer {
     for (const edge of this.edges) {
       if (edge.from_id === id && rule(edge) === "cascade") {
         const target = this.byId(edge.to_id);
-        if (target.state === "trashed") continue;
-        this.cascadeTrash(target.id, root, by);
-        this.cascadeFrom(target.id, root, by);
+        if (target.state !== "trashed") this.bin(target, root, by);
       }
       if (edge.to_id === id && rule(edge) === "with-hosts") {
         const part = this.byId(edge.from_id);
@@ -1134,11 +1178,8 @@ export class ScriptedServer {
         const hosted = this.edges.filter(
           (one) => one.from_id === part.id && rule(one) === "with-hosts",
         );
-        if (hosted.some((one) => this.byId(one.to_id).state !== "trashed")) {
-          continue;
-        }
-        this.cascadeTrash(part.id, root, by);
-        this.cascadeFrom(part.id, root, by);
+        if (hosted.every((one) => this.byId(one.to_id).state === "trashed"))
+          this.bin(part, root, by);
       }
     }
   }
@@ -1149,40 +1190,33 @@ export class ScriptedServer {
     by: StateWriter | null = personWriter,
   ): Row {
     const row = this.byId(id);
-    if (row.state !== "trashed") {
-      this.moved(id, by);
-      row.trashed_by_server = by === null;
-    }
-    row.state = "trashed";
-    row.trashed_with = root;
-    row.trashed_by_cascade = true;
-    row.updated_at = this.now();
-    row.trashed_at = row.updated_at;
-    this.announce("item.trashed", row);
+    this.bin(row, root, by);
     return row;
   }
 
   /** Restores a row as a person does, unless `by` names another sign-in. */
   restore(id: string, by: StateWriter | null = personWriter): Row {
     const row = this.byId(id);
-    row.state = "active";
-    this.moved(id, by);
-    this.leaveBin(row);
-    row.updated_at = this.now();
-    this.announce("item.restored", row);
-    this.restoreTaken(id, by);
+    if (row.state !== "trashed")
+      throw new ScriptedRefusal(400, "invalid_transition");
+    this.unbin(row, by);
     return row;
   }
 
-  private restoreTaken(root: string, by: StateWriter | null): void {
+  private unbin(row: Row, by: StateWriter | null, transition = false): void {
+    this.moved(row.id, by);
+    row.state = "active";
+    this.leaveBin(row);
+    row.updated_at = this.now();
+    if (transition) this.announce("item.state_changed", row);
+    this.announce("item.restored", row);
     for (const taken of this.rows.filter(
       (candidate) =>
         candidate.state === "trashed" &&
         candidate.trashed_by_cascade === true &&
-        candidate.trashed_with === root,
-    )) {
-      this.restore(taken.id, by);
-    }
+        candidate.trashed_with === row.id,
+    ))
+      this.unbin(taken, by);
   }
 
   private leaveBin(row: Row): void {
@@ -1195,6 +1229,18 @@ export class ScriptedServer {
   purge(sourceId: string): void {
     const row = this.row(sourceId);
     this.purgeById(row.id);
+  }
+
+  /** Takes a backup of a row and its agreement, and answers its restore. */
+  backup(id: string): () => void {
+    const row = structuredClone(this.byId(id));
+    const agreement = structuredClone(this.agreements.get(id));
+    return () => {
+      this.rows.push(row);
+      this.reclaim(row);
+      if (agreement !== undefined) this.agreements.set(id, agreement);
+      this.announce("item.created", row);
+    };
   }
 
   linkOf(row: Pick<Row, "type" | "properties">): string | undefined {
@@ -1415,6 +1461,11 @@ export class ScriptedServer {
       properties[field] === original.properties[field]
     )
       Reflect.deleteProperty(properties, field);
+    const invalid = this.invalid(String(input["type"]), properties);
+    if (invalid !== undefined) {
+      refuse(400, invalid.code, invalid.message, invalid.details);
+      return;
+    }
     const copy = this.newRow(
       String(input["type"]),
       original.source,
@@ -1688,10 +1739,12 @@ export class ScriptedServer {
     type?: string,
     writer = ownerWriter,
   ): void {
+    if (writer === ownerWriter)
+      this.assertTakes(type ?? row.type, properties, row.properties);
     this.snapshot(row);
     this.writers.set(row.id, writer);
     if (type !== undefined) row.type = type;
-    row.properties = properties;
+    row.properties = this.stored(row.type, properties);
     if (occurredAt !== undefined) row.occurred_at = occurredAt;
     row.version += 1;
     row.updated_at = this.now();
@@ -1708,6 +1761,7 @@ export class ScriptedServer {
     writer = ownerWriter,
     id?: string,
   ): Row {
+    if (writer === ownerWriter) this.assertTakes(type, properties);
     const at = this.now();
     this.sequence += 1;
     const row: Row = {
@@ -1717,7 +1771,7 @@ export class ScriptedServer {
       type,
       source,
       source_id: sourceId,
-      properties,
+      properties: this.stored(type, properties, true),
       state: "active",
       tier,
       version: 1,
@@ -2598,6 +2652,10 @@ export class ScriptedServer {
       this.tableDoor(method, parts, url, input, headers, send, refuse, res);
       return;
     }
+    if (method === "GET" && url.pathname === "/items/stats") {
+      this.countItems(url.searchParams, send);
+      return;
+    }
     if (method === "GET" && url.pathname === "/items") {
       this.listItems(url.searchParams, send, refuse);
       this.afterRead?.(request);
@@ -2612,24 +2670,20 @@ export class ScriptedServer {
       return;
     }
     if (method === "POST" && url.pathname === "/items") {
-      const source =
-        typeof input["source"] === "string" ? input["source"] : this.keySource;
-      const row = this.newRow(
-        String(input["type"]),
-        source,
-        typeof input["source_id"] === "string" ? input["source_id"] : undefined,
-        (input["properties"] ?? {}) as Record<string, unknown>,
-        input["occurred_at"] as string | undefined,
-        input["tier"] === "feed" ? "feed" : "library",
-        connectorWriter,
-      );
-      this.rows.push(row);
-      this.announce("item.created", row);
-      // A real create also writes the edges in `body.edges` and returns them;
-      // this one models a create with no edges only.
-      send(201, {
-        item: { ...this.wire(row), edges: {} },
+      const { outcome, id, error } = this.land(input);
+      if (error !== undefined) {
+        const status =
+          { type_mismatch: 409, link_taken: 409, type_not_permitted: 403 }[
+            error.code
+          ] ?? 400;
+        refuse(status, error.code, error.message, error.details);
+        return;
+      }
+      const row = this.byId(String(id));
+      send(outcome === "created" ? 201 : 200, {
+        item: { ...this.wire(row), edges: this.hydrated(row.id) },
         metadata: this.metadata(row),
+        ...(outcome === "skipped" && { acknowledged: true }),
       });
       return;
     }
@@ -2818,13 +2872,26 @@ export class ScriptedServer {
       const type = String(input["type"]);
       const until = String(input["settled_at"]);
       const keys = this.tombstoneKeys(type, input);
+      // As `plugins/reach-tombstones-own` and `items/tombstone-settle-grant`.
+      if (
+        !this.reachedByGrant(type) &&
+        (this.permission(type) !== "write" ||
+          input["source"] !== this.keySource)
+      ) {
+        refuse(403, "type_not_permitted", `Missing type.${type}:write`);
+        return;
+      }
+      if (keys.length > 500) {
+        refuse(400, "validation_error", "more than 500 values");
+        return;
+      }
       for (const key of keys) {
         const held = this.tombstones.get(key);
         if (held !== undefined && until > held.settled_at) {
           held.settled_at = until;
         }
       }
-      send(200, { tombstones: this.tombstonesOf(keys) });
+      send(200, { data: this.tombstonesOf(keys) });
       return;
     }
     if (method === "POST" && url.pathname === "/items/bulk") {
@@ -2876,6 +2943,16 @@ export class ScriptedServer {
     if (parts[0] === "items" && id !== undefined) {
       const found = this.rows.find((candidate) => candidate.id === id);
       const row = found === undefined || this.hidden(found) ? undefined : found;
+      const move = (act: () => Row, answer: () => unknown): void => {
+        try {
+          act();
+        } catch (error) {
+          if (!(error instanceof ScriptedRefusal)) throw error;
+          refuse(error.status, error.code);
+          return;
+        }
+        send(200, answer());
+      };
       if (method === "GET" && parts.length === 2) {
         if (
           row === undefined ||
@@ -2969,8 +3046,10 @@ export class ScriptedServer {
           refuse(409, "version_conflict");
           return;
         }
-        this.trash(id, connectorWriter);
-        send(200, { ok: true });
+        move(
+          () => this.trash(id, connectorWriter),
+          () => ({ ok: true }),
+        );
         return;
       }
       if (method === "POST" && parts[2] === "restore") {
@@ -2978,15 +3057,10 @@ export class ScriptedServer {
           refuse(404, "item_not_found");
           return;
         }
-        if (row.state !== "trashed") {
-          refuse(400, "invalid_transition");
-          return;
-        }
-        this.restore(id, connectorWriter);
-        send(200, {
-          item: this.wire(row),
-          metadata: this.metadata(row),
-        });
+        move(
+          () => this.restore(id, connectorWriter),
+          () => ({ item: this.wire(row), metadata: this.metadata(row) }),
+        );
         return;
       }
       if (method === "POST" && parts[2] === "purge") {
@@ -3036,15 +3110,14 @@ export class ScriptedServer {
           return;
         }
         const state = input["state"] as Row["state"];
-        if (row.state === "trashed" && state === "archived") {
-          refuse(400, "invalid_transition");
+        if (!["active", "archived", "trashed"].includes(state)) {
+          refuse(400, "validation_error", "state");
           return;
         }
-        this.transition(id, state, connectorWriter);
-        send(200, {
-          item: this.wire(row),
-          metadata: this.metadata(row),
-        });
+        move(
+          () => this.transition(id, state, connectorWriter),
+          () => ({ item: this.wire(row), metadata: this.metadata(row) }),
+        );
         return;
       }
     }
@@ -3092,16 +3165,36 @@ export class ScriptedServer {
     return false;
   }
 
+  // `by=type` alone, which the kit asks for.
+  private countItems(query: URLSearchParams, send: Send): void {
+    const types = (query.get("type") ?? "").split(",");
+    const states = query.get("state")?.split(",");
+    const counts: Record<string, number> = {};
+    for (const row of this.rows)
+      if (
+        this.permission(row.type) !== "none" &&
+        !this.hidden(row) &&
+        types.some((type) => this.ofType(row, type)) &&
+        (query.get("source") === null || row.source === query.get("source")) &&
+        states?.includes(row.state) !== false
+      )
+        counts[row.type] = (counts[row.type] ?? 0) + 1;
+    send(200, counts);
+  }
+
   private listItems(query: URLSearchParams, send: Send, refuse: Refuse): void {
     const state = query.get("state") ?? "active";
     const type = query.get("type");
     // The edge terms a filter takes, joined by OR, up to the server's caps
     // of 10 conditions and 2,048 characters, or one property and up to 50 texts.
     const text = query.get("filter");
-    const property = /^properties\.(\w+) in (\[.*\])$/.exec(text ?? "");
-    let values = new Set<unknown>();
+    const property = /^properties\.(\w+) (?:in (\[.*\])|eq (".*"))$/.exec(
+      text ?? "",
+    );
+    let values: unknown[];
     try {
-      values = new Set<unknown>(JSON.parse(property?.[2] ?? "[]") as unknown[]);
+      const [, , several, one] = property ?? [];
+      values = JSON.parse(several ?? `[${one ?? ""}]`) as unknown[];
     } catch {
       send(400, { error: { code: "validation_error" } });
       return;
@@ -3117,7 +3210,10 @@ export class ScriptedServer {
     if (
       text !== null &&
       (text.length > 2048 ||
-        (property !== null && (values.size === 0 || values.size > 50)) ||
+        (property !== null &&
+          (values.length === 0 ||
+            values.length > 50 ||
+            values.includes(null))) ||
         (terms !== undefined &&
           (terms.length > 10 || terms.some((term) => term === null))))
     ) {
@@ -3156,7 +3252,10 @@ export class ScriptedServer {
             (tag) =>
               tag === "" || this.tags.get(row.id)?.includes(tag) === true,
           ) &&
-        (property === null || values.has(row.properties[property[1] ?? ""])) &&
+        (property === null ||
+          [row.properties[property[1] ?? ""]]
+            .flat()
+            .some((value) => values.includes(value))) &&
         (terms === undefined ||
           terms.some(
             (term) =>
@@ -3511,7 +3610,7 @@ export class ScriptedServer {
             : this.wire(row),
         ),
       tombstones:
-        ids === undefined
+        ids === undefined && this.reachedByGrant(type)
           ? this.tombstonesOf(this.tombstoneKeys(type, input))
           : [],
     };
@@ -3881,11 +3980,7 @@ export class ScriptedServer {
   // target (`plugins/reach-owner-read`, `plugins/reach-former-read`).
   private hidden(row: { type: string; source: string }): boolean {
     if (row.source === this.keySource) return false;
-    const granted = resolve(
-      this.grants.type_permissions ?? this.minted.type_permissions,
-      row.type,
-    );
-    if (granted === "read" || granted === "write") return false;
+    if (this.reachedByGrant(row.type)) return false;
     // A key that may read the type is answered every source on it.
     if (
       this.listReadableSources &&
@@ -3928,6 +4023,14 @@ export class ScriptedServer {
     ].sort();
   }
 
+  private reachedByGrant(type: string): boolean {
+    const level = resolve(
+      this.grants.type_permissions ?? this.minted.type_permissions,
+      type,
+    );
+    return level === "read" || level === "write";
+  }
+
   private permission(type: string): string {
     if (
       Object.values(this.mapping.kinds).some(
@@ -3966,131 +4069,153 @@ export class ScriptedServer {
     ).some((level) => level === "read" || level === "write");
   }
 
-  private bulk(input: Record<string, unknown>): unknown {
-    const entries = input["items"] as Record<string, unknown>[];
-    const results = entries.map((entry, index) => {
-      const sourceId = String(entry["source_id"]);
-      const source =
-        typeof entry["source"] === "string" ? entry["source"] : this.source;
-      const refusal = this.entryRefusals.get(sourceId);
-      if (refusal !== undefined) {
-        return {
-          index,
-          outcome: "errored",
-          error: { code: refusal.code, message: refusal.message },
-        };
-      }
-      // Check write access before revealing the resolved row's identity or
-      // type.
-      if (this.permission(String(entry["type"])) !== "write") {
-        return {
-          index,
-          outcome: "errored",
-          error: {
-            code: "type_not_permitted",
-            message: `Write access to type "${String(entry["type"])}" denied`,
+  private assertTakes(
+    type: string,
+    left: Record<string, unknown>,
+    held?: Record<string, unknown>,
+  ): void {
+    const invalid = this.invalid(type, left, held);
+    if (invalid !== undefined)
+      throw new ScriptedRefusal(400, invalid.code, invalid.details);
+  }
+
+  private judged(type: string): Record<string, Record<string, unknown>> {
+    return fieldsOf(canonicalType(this.types.get(type) ?? {})) as Record<
+      string,
+      Record<string, unknown>
+    >;
+  }
+
+  private invalid(
+    type: string,
+    left: Record<string, unknown>,
+    held?: Record<string, unknown>,
+  ): EntryError | undefined {
+    const refused = refusedProperties(this.judged(type), left, held);
+    return refused.length === 0
+      ? undefined
+      : {
+          code: "invalid_properties",
+          message: refused.join(", "),
+          details: {
+            errors: refused.map((name) => ({ path: `/properties/${name}` })),
           },
         };
-      }
-      const marks = Object.hasOwn(entry, "read_only_reason");
-      if (invalidReason(entry)) {
-        return {
-          index,
-          outcome: "errored",
-          error: {
-            code: "validation_error",
-            message: "read_only_reason is blank or too long",
-            details: { field: "read_only_reason" },
-          },
-        };
-      }
-      if (marks && source !== this.keySource) {
-        return {
-          index,
-          outcome: "errored",
-          error: {
-            code: "forbidden",
-            message: "only the source's own key marks an item read only",
-            details: { source },
-          },
-        };
-      }
-      const existing = this.rows.find(
-        (row) => row.source === source && row.source_id === sourceId,
+  }
+
+  // Marfa trims an address, and drops a null but for one that a create gives a
+  // field the type doesn't declare.
+  private stored(
+    type: string,
+    properties: object,
+    creates = false,
+  ): Record<string, unknown> {
+    const fields = new Map(Object.entries(this.judged(type)));
+    const trimmed = (value: unknown): unknown =>
+      typeof value === "string" ? value.trim() : value;
+    return Object.fromEntries(
+      (Object.entries(properties) as [string, unknown][]).flatMap(
+        ([name, value]) => {
+          const field = fields.get(name);
+          if (value === undefined) return [];
+          if (value === null && !(creates && field === undefined)) return [];
+          if (field?.["type"] === "url") return [[name, trimmed(value)]];
+          if (field?.["items_type"] === "url" && Array.isArray(value))
+            return [[name, value.map(trimmed)]];
+          return [[name, value]];
+        },
+      ),
+    );
+  }
+
+  private land(entry: Record<string, unknown>): Landing {
+    const refused = (
+      code: string,
+      message: string,
+      details?: Record<string, unknown>,
+      id?: string,
+    ): Landing => ({
+      outcome: "errored",
+      ...(id !== undefined && { id }),
+      error: { code, message, ...(details !== undefined && { details }) },
+    });
+    const type = String(entry["type"]);
+    const sourceId =
+      typeof entry["source_id"] === "string" ? entry["source_id"] : undefined;
+    const source =
+      typeof entry["source"] === "string" ? entry["source"] : this.keySource;
+    const scripted = this.entryRefusals.get(String(sourceId));
+    if (scripted !== undefined) return refused(scripted.code, scripted.message);
+    // Check write access before revealing the resolved row's identity or
+    // type.
+    if (this.permission(type) !== "write")
+      return refused(
+        "type_not_permitted",
+        `Write access to type "${type}" denied`,
       );
-      if (
-        existing !== undefined &&
-        this.permission(existing.type) !== "write"
-      ) {
-        return {
-          index,
-          outcome: "errored",
-          error: {
-            code: "type_not_permitted",
-            message:
-              "The natural key resolves a row of a type this credential may not reach",
-          },
-        };
-      }
-      if (existing !== undefined && existing.type !== entry["type"]) {
-        return {
-          index,
-          outcome: "errored",
-          id: existing.id,
-          error: {
-            code: "type_mismatch",
-            message: `the key names a ${existing.type}`,
-            details: { actual_type: existing.type },
-          },
-        };
-      }
-      if (existing?.state === "trashed") {
-        return {
-          index,
-          outcome: "skipped",
-          id: existing.id,
-          reason: "trashed",
-        };
-      }
-      if (existing !== undefined) {
-        if (entry["version"] === 0) {
-          return {
-            index,
-            outcome: "errored",
-            error: {
-              code: "ancestor_unavailable",
-              message: "no row was expected",
-            },
-          };
-        }
-        if (marks)
-          existing.read_only_reason = entry["read_only_reason"] as
-            string | null;
-        this.write(
-          existing,
-          {
-            ...existing.properties,
-            ...(entry["properties"] as Record<string, unknown>),
-          },
-          undefined,
-          undefined,
-          connectorWriter,
-        );
-        return { index, outcome: "updated", id: existing.id };
-      }
-      const edges = Object.entries(
-        (entry["edges"] ?? {}) as Record<string, string[]>,
-      ).flatMap(([edgeType, targets]) =>
-        [...new Set(targets)].map((target) => ({ edgeType, target })),
+    if (!this.types.has(type))
+      return refused("unknown_type", `Unknown type: ${type}`, { type });
+    const marks = Object.hasOwn(entry, "read_only_reason");
+    const mark = entry["read_only_reason"] as string | null;
+    if (invalidReason(entry))
+      return refused(
+        "validation_error",
+        "read_only_reason is blank or too long",
+        { field: "read_only_reason" },
       );
+    if (marks && source !== this.keySource)
+      return refused(
+        "forbidden",
+        "only the source's own key marks an item read only",
+        { source },
+      );
+    const existing = this.rows.find(
+      (row) =>
+        sourceId !== undefined &&
+        row.source === source &&
+        row.source_id === sourceId,
+    );
+    if (existing !== undefined && this.permission(existing.type) !== "write")
+      return refused(
+        "type_not_permitted",
+        "The natural key resolves a row of a type this credential may not reach",
+      );
+    if (existing !== undefined && existing.type !== type)
+      return refused(
+        "type_mismatch",
+        `the key names a ${existing.type}`,
+        { actual_type: existing.type },
+        existing.id,
+      );
+    const expired =
+      existing?.state === "trashed" && existing.trashed_by_server === true;
+    if (existing?.state === "trashed" && !expired)
+      return { outcome: "skipped", id: existing.id, reason: "trashed" };
+    const held = expired ? undefined : existing;
+    const id = held === undefined ? {} : { id: held.id };
+    if (held !== undefined && entry["version"] === 0)
+      return refused("ancestor_unavailable", "no row", undefined, held.id);
+    const sent = {
+      ...held?.properties,
+      ...(entry["properties"] as Record<string, unknown> | undefined),
+    };
+    const invalid = this.invalid(type, sent, held?.properties);
+    if (invalid !== undefined)
+      return { outcome: "errored", ...id, error: invalid };
+    const properties = {
+      ...held?.properties,
+      ...this.stored(type, entry["properties"] ?? {}, held === undefined),
+    };
+    const edges = Object.entries(
+      (entry["edges"] ?? {}) as Record<string, string[]>,
+    ).flatMap(([edgeType, targets]) =>
+      [...new Set(targets)].map((target) => ({ edgeType, target })),
+    );
+    if (held === undefined)
       for (const [at, { edgeType, target }] of edges.entries()) {
         const limit = String(this.edgeTypes.get(edgeType)?.["cardinality"]);
         const error =
-          this.edgeRefused(
-            { id: "", type: String(entry["type"]) },
-            target,
-            edgeType,
-          ) ??
+          this.edgeRefused({ id: "", type }, target, edgeType) ??
           (limit.endsWith("-to-one") && edges[at - 1]?.edgeType === edgeType
             ? {
                 code: "edge_constraint_violation",
@@ -4098,61 +4223,74 @@ export class ScriptedServer {
                 details: { constraint: "cardinality", edge_type: edgeType },
               }
             : undefined);
-        if (error !== undefined) return { index, outcome: "errored", error };
+        if (error !== undefined) return { outcome: "errored", error };
       }
-      if (!this.types.has(String(entry["type"]))) {
-        return {
-          index,
-          outcome: "errored",
-          error: {
-            code: "unknown_type",
-            message: `Unknown type: ${String(entry["type"])}`,
-            details: { type: entry["type"] },
-          },
-        };
-      }
-      const holder = this.linkHolder(
-        String(entry["type"]),
-        (entry["properties"] ?? {}) as Record<string, unknown>,
-        undefined,
+    const holder = this.linkHolder(type, properties, existing?.id);
+    if (holder !== undefined)
+      return refused(
+        "link_taken",
+        "another item holds the link",
+        { existing_id: holder.id },
+        held?.id,
       );
-      if (holder !== undefined) {
-        return {
-          index,
-          outcome: "errored",
-          error: {
-            code: "link_taken",
-            message: "another item holds the link",
-            details: { existing_id: holder.id },
-          },
-        };
-      }
-      const row = this.newRow(
-        String(entry["type"]),
-        source,
-        sourceId,
-        (entry["properties"] ?? {}) as Record<string, unknown>,
-        entry["occurred_at"] as string | undefined,
-        entry["tier"] === "library" || entry["tier"] === "feed"
-          ? entry["tier"]
-          : (Object.values(this.mapping.kinds).find(
-              (kind) =>
-                kind.enabled !== false &&
-                kind.target_type === String(entry["type"]),
-            )?.tier ?? "feed"),
-        connectorWriter,
-      );
-      if (marks)
-        row.read_only_reason = entry["read_only_reason"] as string | null;
-      this.reclaim(row);
-      this.rows.push(row);
-      if (Array.isArray(entry["tags"]))
-        this.tags.set(row.id, [...new Set(entry["tags"] as string[])]);
-      this.announce("item.created", row);
-      for (const { edgeType, target } of edges)
-        this.drawEdge(row.id, target, edgeType);
-      return { index, outcome: "created", id: row.id };
-    });
+    const occurredAt = entry["occurred_at"] as string | undefined;
+    const tier = entry["tier"] as Row["tier"] | undefined;
+    const tags = Array.isArray(entry["tags"])
+      ? [...new Set(entry["tags"] as string[])]
+      : undefined;
+    if (held !== undefined) {
+      if (
+        isDeepStrictEqual(properties, held.properties) &&
+        (occurredAt === undefined || occurredAt === held.occurred_at) &&
+        (!marks || mark === (held.read_only_reason ?? null)) &&
+        (tier === undefined || tier === held.tier) &&
+        (tags === undefined ||
+          isDeepStrictEqual(tags, this.tags.get(held.id) ?? []))
+      )
+        return { outcome: "skipped", id: held.id, reason: "unchanged" };
+      if (marks) held.read_only_reason = mark;
+      if (tier !== undefined) held.tier = tier;
+      if (tags !== undefined) this.tags.set(held.id, tags);
+      this.write(held, properties, occurredAt, undefined, connectorWriter);
+      return { outcome: "updated", id: held.id };
+    }
+    // The feed's expiry leaves the key and the link to the item that comes next.
+    if (existing !== undefined) {
+      const left = { ...existing.properties };
+      const link = this.types.get(type)?.["link_field"];
+      if (typeof link === "string") Reflect.deleteProperty(left, link);
+      existing.source_id = undefined;
+      this.write(existing, left, undefined, undefined, connectorWriter);
+    }
+    const row = this.newRow(
+      type,
+      source,
+      sourceId,
+      properties,
+      occurredAt,
+      tier ??
+        Object.values(this.mapping.kinds).find(
+          (kind) => kind.enabled !== false && kind.target_type === type,
+        )?.tier ??
+        "feed",
+      connectorWriter,
+    );
+    if (marks) row.read_only_reason = mark;
+    this.reclaim(row);
+    this.rows.push(row);
+    if (tags !== undefined) this.tags.set(row.id, tags);
+    this.announce("item.created", row);
+    for (const { edgeType, target } of edges)
+      this.drawEdge(row.id, target, edgeType);
+    return { outcome: "created", id: row.id };
+  }
+
+  private bulk(input: Record<string, unknown>): unknown {
+    const entries = input["items"] as Record<string, unknown>[];
+    const results = entries.map((entry, index) => ({
+      index,
+      ...this.land(entry),
+    }));
     const count = (outcome: string): number =>
       results.filter((result) => result.outcome === outcome).length;
     return {
@@ -4221,7 +4359,10 @@ export class ScriptedServer {
       this.setEdgesOf(row, version, input, edgeSets, send, refuse);
       return;
     }
-    const properties = (input["properties"] ?? {}) as Record<string, unknown>;
+    const properties = this.stored(
+      input["retype"] === true ? String(input["type"]) : row.type,
+      input["properties"] ?? {},
+    );
     if (input["retype"] === true && typeof input["type"] === "string") {
       if (this.permission(input["type"]) !== "write") {
         refuse(403, "type_not_permitted");
@@ -4235,6 +4376,11 @@ export class ScriptedServer {
       for (const name of (input["clear_properties"] ?? []) as string[]) {
         Reflect.deleteProperty(left, name);
       }
+      const invalid = this.invalid(input["type"], left);
+      if (invalid !== undefined) {
+        refuse(400, invalid.code, invalid.message, invalid.details);
+        return;
+      }
       this.write(row, left, undefined, input["type"], connectorWriter);
       send(200, {
         item: { ...this.wire(row), edges: this.hydrated(row.id) },
@@ -4245,7 +4391,19 @@ export class ScriptedServer {
     const occurredAt = input["occurred_at"];
     // Judged on the properties the write leaves (`items/link-every-write`): a
     // stale write leaves the merge of its changes over the row, not its body.
-    const linkTaken = (left: Record<string, unknown>): boolean => {
+    const refusedAs = (left: Record<string, unknown>): boolean => {
+      const nulls = Object.entries(input["properties"] ?? {}).filter(
+        ([, value]) => value === null,
+      );
+      const invalid = this.invalid(
+        row.type,
+        { ...left, ...Object.fromEntries(nulls) },
+        row.properties,
+      );
+      if (invalid !== undefined) {
+        refuse(400, invalid.code, invalid.message, invalid.details);
+        return true;
+      }
       const holder = this.linkHolder(row.type, left, row.id);
       if (holder === undefined) return false;
       refuse(409, "link_taken", "another item holds the link", {
@@ -4334,14 +4492,14 @@ export class ScriptedServer {
         if (Object.hasOwn(properties, key)) merged[key] = properties[key];
         else Reflect.deleteProperty(merged, key);
       }
-      if (linkTaken(merged)) return;
+      if (refusedAs(merged)) return;
       unchanged = land(merged, movesTime ? occurredAt : undefined);
     } else {
       const left =
         input["properties_mode"] === "replace"
           ? properties
           : { ...row.properties, ...properties };
-      if (linkTaken(left)) return;
+      if (refusedAs(left)) return;
       unchanged = land(
         left,
         typeof occurredAt === "string" ? occurredAt : undefined,

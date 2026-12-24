@@ -13,7 +13,7 @@ export const untitledList = "Untitled list";
 export const longestTitle = 1_024;
 const longestNotes = 8_192;
 
-function taskSourceId(account: string, id: string): string {
+export function taskSourceId(account: string, id: string): string {
   return `${account}:task:${id}`;
 }
 
