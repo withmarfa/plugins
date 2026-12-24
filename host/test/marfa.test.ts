@@ -110,6 +110,83 @@ describe("the connector host's calls to Marfa", () => {
     );
   });
 
+  describe("when another server answers in Marfa's place", () => {
+    const html = (status: number) => (): Promise<Response> =>
+      Promise.resolve(
+        new Response("<h1>Sign in</h1>", {
+          status,
+          headers: { "Content-Type": "text/html" },
+        }),
+      );
+    const origin = "https://marfa.example.com";
+    const answered = (status: number): string =>
+      `${origin} answered ${String(status)}, but not as Marfa`;
+
+    it.each([200, 401, 403, 404, 409, 502])(
+      "takes its %i for no answer about the host or a connector, and says what answered",
+      async (status) => {
+        const api = hostApi(origin, "marfa_k1_host", html(status));
+        for (const answer of [await api.self(), await api.mint("rss")]) {
+          expect(answer.kind).toBe("failed");
+          expect(answer).toHaveProperty(
+            "reason",
+            expect.stringContaining(answered(status)),
+          );
+        }
+        const signal = AbortSignal.timeout(5000);
+        for (const asked of [
+          api.connectorKeyId("marfa_k1_rss", signal),
+          api.reportSandbox("rss", "key-2", "on", 1),
+          api.privateHosts(
+            "reg-1",
+            "marfa_k1_rss",
+            "rss_private_hosts",
+            signal,
+          ),
+          api.reportStartFailure({
+            plugin: "rss",
+            key: "marfa_k1_rss",
+            readOnlyTypes: [],
+            at: new Date(),
+            error: "it failed",
+          }),
+        ])
+          await expect(asked).rejects.toThrow(answered(status));
+        await expect(redeem(origin, "code", html(status))).rejects.toThrow(
+          answered(status),
+        );
+      },
+    );
+
+    it.each([
+      ["another code", { error: { code: "setup_proof_invalid" } }],
+      ["no code", undefined],
+    ])(
+      "takes a 401 of Marfa's with %s for no refusal of the key",
+      async (_, body) => {
+        const api = hostApi(origin, "marfa_k1_host", () =>
+          Promise.resolve(marfaAnswer(401, body)),
+        );
+        expect((await api.self()).kind).toBe("failed");
+        expect((await api.mint("rss")).kind).toBe("failed");
+      },
+    );
+
+    it("says why nothing answered", async () => {
+      const api = hostApi(origin, "marfa_k1_host", () =>
+        Promise.reject(
+          new TypeError("fetch failed", {
+            cause: new Error("unexpected redirect"),
+          }),
+        ),
+      );
+      await expect(api.self()).resolves.toEqual({
+        kind: "failed",
+        reason: "fetch failed: unexpected redirect",
+      });
+    });
+  });
+
   it("mints a connector's key through its own door, and reads 404 as unassigned", async () => {
     const { send, sent } = recorder(
       marfaAnswer(201, {

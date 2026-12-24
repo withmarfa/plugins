@@ -1,36 +1,71 @@
-import { createClient, type components } from "@withmarfa/client";
+import {
+  CONTRACT_HEADER,
+  ContractMismatchError,
+  createClient,
+  type components,
+} from "@withmarfa/client";
 import type { Mode } from "./sandbox.js";
 
 export type Self = components["schemas"]["ConnectorHostSelf"];
 export type Assigned = Self["connectors"][number];
 export type Code = components["schemas"]["PluginConnectorCode"];
 
-function failure(response: Response | undefined, error: unknown): string {
-  if (response === undefined)
-    return error instanceof Error ? error.message : String(error);
-  const body = error as { error?: { code?: unknown } } | undefined;
-  const held = body?.error?.code;
-  const code = typeof held === "string" ? ` ${held}` : "";
-  return `${String(response.status)}${code}`;
+// Marfa names its contract on every answer, a refusal included. Without the
+// name, the status is some other server's and says nothing about a key.
+type Refusal =
+  | { ok: false; from: "marfa"; status: number; code?: string; reason: string }
+  | { ok: false; from: "another server"; reason: string }
+  | { ok: false; from: "nothing"; reason: string };
+
+function said(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  // `fetch` says only "fetch failed", and why in its cause.
+  const { cause } = error;
+  return cause instanceof Error && cause.message !== ""
+    ? `${error.message}: ${cause.message}`
+    : error.message;
+}
+
+function notMarfa(origin: string, status: number): Refusal {
+  return {
+    ok: false,
+    from: "another server",
+    reason: `${origin} answered ${String(status)}, but not as Marfa: the answer has no ${CONTRACT_HEADER} header. A proxy or another server may be answering at this address, asking for a sign-in of its own or removing the header. Let this host reach Marfa there directly`,
+  };
 }
 
 async function call<T>(
+  origin: string,
   send: () => Promise<{ data?: T; error?: unknown; response: Response }>,
-): Promise<
-  | { ok: true; data: T }
-  | { ok: false; status: number | undefined; reason: string }
-> {
+): Promise<{ ok: true; data: T } | Refusal> {
   try {
     const { data, error, response } = await send();
     if (data !== undefined) return { ok: true, data };
+    const { status } = response;
+    if (!response.headers.has(CONTRACT_HEADER)) return notMarfa(origin, status);
+    const held = (error as { error?: { code?: unknown } } | undefined)?.error
+      ?.code;
+    const code = typeof held === "string" ? held : undefined;
     return {
       ok: false,
-      status: response.status,
-      reason: failure(response, error),
+      from: "marfa",
+      status,
+      ...(code !== undefined && { code }),
+      reason: code === undefined ? String(status) : `${String(status)} ${code}`,
     };
   } catch (error) {
-    return { ok: false, status: undefined, reason: failure(undefined, error) };
+    if (error instanceof ContractMismatchError && error.served === null)
+      return notMarfa(origin, error.status);
+    return { ok: false, from: "nothing", reason: said(error) };
   }
+}
+
+function refusedKey(answer: Refusal): boolean {
+  return (
+    answer.from === "marfa" &&
+    answer.status === 401 &&
+    answer.code === "unauthorized"
+  );
 }
 
 const uncredentialed =
@@ -60,7 +95,7 @@ export async function redeem(
     credential: "none",
     fetch: uncredentialed(send),
   });
-  const answer = await call(() =>
+  const answer = await call(origin, () =>
     client.POST("/connector-hosts/redeem", {
       body: { code },
       signal: AbortSignal.timeout(30_000),
@@ -71,6 +106,14 @@ export async function redeem(
       host: { id: answer.data.host.id, name: answer.data.host.name },
       key: answer.data.key,
     };
+  if (answer.from === "another server")
+    throw new RedeemRefused(
+      `${answer.reason}, then install again with the same link.`,
+    );
+  if (answer.from === "nothing")
+    throw new RedeemRefused(
+      `Could not reach Marfa at ${origin}: ${answer.reason}. Check the address and the network, then install again.`,
+    );
   switch (answer.status) {
     case 404:
       throw new RedeemRefused(
@@ -83,10 +126,6 @@ export async function redeem(
     case 400:
       throw new RedeemRefused(
         "Marfa did not take the link's code. Copy the whole link Marfa gave you and install again.",
-      );
-    case undefined:
-      throw new RedeemRefused(
-        `Could not reach Marfa at ${origin}: ${answer.reason}. Check the address and the network, then install again.`,
       );
     default:
       throw new RedeemRefused(
@@ -150,15 +189,15 @@ export function hostApi(
   };
   return {
     async self() {
-      const answer = await call(() =>
+      const answer = await call(origin, () =>
         host.GET("/connector-hosts/self", { signal: timeout() }),
       );
       if (answer.ok) return { kind: "ok", self: answer.data };
-      if (answer.status === 401) return { kind: "unlinked" };
+      if (refusedKey(answer)) return { kind: "unlinked" };
       return { kind: "failed", reason: answer.reason };
     },
     async mint(plugin) {
-      const answer = await call(() =>
+      const answer = await call(origin, () =>
         host.POST("/connector-hosts/self/connectors/{plugin}/key", {
           params: { path: { plugin } },
           signal: timeout(),
@@ -166,8 +205,9 @@ export function hostApi(
       );
       if (answer.ok)
         return { kind: "ok", key: answer.data.key, keyId: answer.data.key_id };
-      if (answer.status === 401) return { kind: "unlinked" };
-      if (answer.status === 404) return { kind: "unassigned" };
+      if (refusedKey(answer)) return { kind: "unlinked" };
+      if (answer.from === "marfa" && answer.status === 404)
+        return { kind: "unassigned" };
       return { kind: "failed", reason: answer.reason };
     },
     async connectorKeyId(credential, signal) {
@@ -176,14 +216,14 @@ export function hostApi(
         credential,
         fetch: send,
       });
-      const answer = await call(() =>
+      const answer = await call(origin, () =>
         connector.GET("/keys/current", { signal: timeout(signal) }),
       );
       if (!answer.ok) throw new Error(answer.reason);
       return answer.data.id;
     },
     async reportSandbox(plugin, keyId, mode, sequence, signal) {
-      const answer = await call(() =>
+      const answer = await call(origin, () =>
         host.PUT("/connector-hosts/self/connectors/{plugin}/sandbox", {
           params: { path: { plugin } },
           body: { key_id: keyId, mode, start_sequence: sequence },
@@ -191,7 +231,11 @@ export function hostApi(
         }),
       );
       if (!answer.ok) {
-        if (answer.status === 409 && answer.reason === "409 conflict")
+        if (
+          answer.from === "marfa" &&
+          answer.status === 409 &&
+          answer.code === "conflict"
+        )
           return "conflict";
         throw new Error(answer.reason);
       }
@@ -211,7 +255,7 @@ export function hostApi(
         credential: failed.key,
         fetch: send,
       });
-      const registered = await call(() =>
+      const registered = await call(origin, () =>
         connector.POST("/connectors", {
           body: {
             name: failed.plugin,
@@ -225,7 +269,7 @@ export function hostApi(
       if (!registered.ok)
         throw new Error(`registering was refused: ${registered.reason}`);
       const at = failed.at.toISOString();
-      const reported = await call(() =>
+      const reported = await call(origin, () =>
         connector.POST("/connectors/{id}/runs", {
           params: { path: { id: registered.data.id } },
           body: {
@@ -246,7 +290,7 @@ export function hostApi(
         credential,
         fetch: send,
       });
-      const answer = await call(() =>
+      const answer = await call(origin, () =>
         connector.GET("/connectors/{id}/settings", {
           params: { path: { id: registration } },
           signal,

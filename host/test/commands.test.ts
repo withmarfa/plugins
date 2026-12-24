@@ -634,6 +634,34 @@ describe("running the connector host", () => {
   });
 });
 
+describe("a host whose Marfa another server answers for", () => {
+  it("keeps running and keeps every key, and says what answered in status", async () => {
+    const home = await linked();
+    writeSecret(home.key("rss"), "marfa_k1_rss");
+    let stop = (): void => undefined;
+    const running = run({
+      home,
+      env: {},
+      execPath: process.execPath,
+      stopped: new Promise((done) => {
+        stop = done;
+      }),
+      send: () =>
+        Promise.resolve(new Response("<h1>Sign in</h1>", { status: 401 })),
+      tickMs: 10,
+    });
+    await until(() => existsSync(home.status));
+    const io = printed();
+    status(home, io, { kind: "unrecorded" });
+    stop();
+    expect(await running).toBe(0);
+    expect(io.lines.join("\n")).toContain(
+      "Could not reach Marfa: https://marfa.example.com answered 401, but not as Marfa",
+    );
+    expect(readFileSync(home.key("rss"), "utf8")).toBe("marfa_k1_rss");
+  });
+});
+
 describe("the connector host's status, logs and uninstall", () => {
   it("says the host is not running, and prints no key", async () => {
     const home = await linked();

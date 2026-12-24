@@ -821,7 +821,8 @@ describe("run and a newer release", () => {
       version: "0.0.1",
       tickMs: 10,
       maintain: () => Promise.reject(new Error("offline")),
-      send: () => Promise.resolve(marfaAnswer(401, { code: "unauthorized" })),
+      send: () =>
+        Promise.resolve(marfaAnswer(401, { error: { code: "unauthorized" } })),
     });
     expect(exit).toBe(0);
     expect(readFileSync(home.hostLog, "utf8")).toContain(
@@ -1260,7 +1261,8 @@ describe("what pruning keeps", () => {
         recorded = heldVersion(home.lock);
         return Promise.resolve({ kind: "stay" });
       },
-      send: () => Promise.resolve(marfaAnswer(401, { code: "unauthorized" })),
+      send: () =>
+        Promise.resolve(marfaAnswer(401, { error: { code: "unauthorized" } })),
     });
     expect(exit).toBe(0);
     expect(recorded).toBe("0.0.1");
@@ -1309,7 +1311,8 @@ describe("the daily check in run", () => {
           });
         });
       },
-      send: () => Promise.resolve(marfaAnswer(401, { code: "unauthorized" })),
+      send: () =>
+        Promise.resolve(marfaAnswer(401, { error: { code: "unauthorized" } })),
     });
     expect(exit).toBe(0);
     expect(signal?.aborted).toBe(true);
