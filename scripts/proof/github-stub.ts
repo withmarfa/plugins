@@ -213,9 +213,9 @@ export interface Asked {
   by?: "personal" | "classic";
 }
 
-// A second at every write, so `updated_at` orders them.
 const noApp = "Integration not found";
 
+// A second at every write, so `updated_at` orders them.
 export class GitHubStub {
   url = "";
   get settings(): Record<string, string | number> {
