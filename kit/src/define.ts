@@ -649,15 +649,18 @@ export interface WatchContext<E extends SettingsDeclaration> {
   /** Writes the vendor's id onto the link property at the change's version, retrying once if the row moved. A value another row carries is refused, naming both. */
   readonly setLink: (item: Item, value: string) => Promise<void>;
   /**
-   * Holds an edit of a field the vendor has changed since the two sides last
-   * agreed: it throws, so call it once the change is known to be one to send
-   * and nothing is sent yet. The edit then waits, with a condition, for the run
-   * that reads the vendor's change and settles the two.
+   * Keeps an edit from replacing a field the vendor has changed since the two
+   * sides last agreed: it throws, so call it once the change is known to be one
+   * to send and nothing is sent yet, and let the error through. The kit settles
+   * the fields with `now`, as a read of it would, and calls `onChange` once
+   * more with what is left of the change. Where the vendor has changed a field
+   * again by then, the edit waits for the next run, with a condition.
    *
    * `now` is the vendor's item as read just before the write, mapped as `run`
    * maps it. Name in `sends` the fields the write sends, where it leaves out
-   * some of `change.changed`: only those hold it. It never throws for a field
-   * of `merges`, or for a create, a trash, a purge or a change of no field.
+   * some of `change.changed`: only those are compared. It never throws for a
+   * field of `merges`, or for a create or the rest of one, a trash, a purge or
+   * a change of no field.
    */
   readonly holdIfMoved: (
     change: Change,

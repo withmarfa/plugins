@@ -1009,6 +1009,30 @@ describe("a mapping that leaves fields out", () => {
       expect(marfa.byId(child.id).properties["status"]).toBe("completed");
     });
 
+    it("brings what Todoist changed while it was in the bin once it is restored", async () => {
+      todoist.put(
+        todoist.task("2", {
+          parent_id: "1",
+          duration: { amount: 30, unit: "minute" },
+        }),
+      );
+      const parent = await placed("1", { content: "First" });
+      const other = await synced("3");
+      marfa.trash(parent.id);
+      await landed();
+      todoist.edit("1", { content: "From Todoist" });
+      await landed();
+      todoist.edit("3", { content: "Another change" });
+      await landed();
+      marfa.transition(parent.id, "active");
+      await landed();
+      expect(marfa.byId(parent.id).properties["title"]).toBe("From Todoist");
+      const asked = todoist.received.length;
+      await landed();
+      expect(todoist.received.slice(asked)).toHaveLength(1);
+      expect(marfa.byId(other.id).properties["title"]).toBe("Another change");
+    });
+
     it("is still in Todoist while Marfa has no item for its subtask, as after a purge that was never sent", async () => {
       const { id } = await placed("1", {});
       const child = await placed("2", { parent_id: "1" });

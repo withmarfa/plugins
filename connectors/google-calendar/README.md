@@ -11,7 +11,7 @@ Reads the calendars and events of one Google account into Marfa, and carries cha
 
 Marfa marks an event read only, with the reason, when Google or the event's guests keep Marfa from changing it: an event on a calendar the account can only view, a kind of event Google reserves, a locked event, an event someone else organizes, or an event with a guest other than the account. The connector declines an edit to it and puts the edit back.
 
-Just before the connector changes an event, it asks Google for the event. If the event changed there since Marfa last read it, your change waits for the next read, which settles the two field by field, and a condition names the event. Where your mapping leaves out `etag`, your change waits only if Google changed a field that you also changed. The connector then can't tell whether the `recurrence` of a series changed.
+Just before the connector changes an event, it asks Google for the event. If the event changed there since Marfa last read it, your change waits for the next read, which settles the two field by field, and a condition names the event. Where your mapping leaves out `etag`, only a field that you also changed matters, and the later change of it wins at once. The connector then can't tell whether the `recurrence` of a series changed.
 
 ## Deleting and restoring
 

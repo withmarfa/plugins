@@ -26,7 +26,7 @@ The run that sends a change made in Marfa also brings in what changed in Todoist
 
 When you change a task in Marfa and Todoist changes the same field before the next run, the later change wins. Where Todoist's is later, the task takes Todoist's value and your change is kept as a conflicted copy: a row tagged `conflicted-copy` beside the task, holding the task as you left it, with a condition that names it. Copy what you need into the task in Todoist, then put the copy in the bin. The connector never makes a conflicted copy in Todoist, even if you remove its tag.
 
-The connector asks Todoist for the task again just before it sends a change. If the same field changed there since the run read it, your change waits for the next run, and a condition names the task.
+The connector asks Todoist for the task again just before it sends a change. If the same field changed there since the run read it, the later change wins in the same way. If Todoist changes the field once more in that moment, your change waits for the next run, and a condition names the task.
 
 ## The bin and a restore
 
@@ -38,7 +38,7 @@ A task you put in the bin in Marfa is deleted in Todoist, which has no bin of it
 - **A subtask that Marfa hasn't read yet.** If a subtask was added or completed in Todoist since the last run, the delete waits until Marfa has the subtask as Todoist does, usually after one run. A condition names the subtask. If the condition stays, such as when you purged the subtask's row while the connector was read only, delete the task in Todoist. The connector can't see a subtask that was completed more than 12 weeks ago, so such a subtask is deleted with its task. The same goes for the completed subtasks of a task with no open ones when Todoist refuses to list them.
 - **What doesn't come back.** Comments, attachments, reminders, the assignee, the activity history and the date the task was added. The new task has a new ID in Todoist.
 - **A task that stays in Todoist.** If your mapping leaves out details that are too long to keep, such as a long description, the connector doesn't delete the task, and a condition names those details.
-- **Deleting such a task for good.** The condition stands until you restore the task, which changes nothing in Todoist. If you delete the task for good in Marfa, or Marfa empties it from the bin, the connector deletes it in Todoist, with its subtasks.
+- **Deleting such a task for good.** The condition stands until you restore the task, which changes nothing in Todoist. What someone changed in Todoist while the task was in the bin then reaches Marfa. If you delete the task for good in Marfa, or Marfa empties it from the bin, the connector deletes it in Todoist, with its subtasks.
 - **A completed task that comes back open.** If Todoist refuses to complete the new task, the condition `restored-open` says that it's open.
 - **A place that's gone.** If the parent task, section or project is gone, the condition `restored-elsewhere` says where the task was made instead.
 - **A task already in the bin.** For a task that was deleted before the connector kept anything, the condition `restored-without` names the details that your mapping leaves out and that aren't known.

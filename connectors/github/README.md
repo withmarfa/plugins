@@ -22,12 +22,13 @@ Brings the repositories a token can reach into Marfa: their issues, discussions,
 
 When you change an issue in Marfa and GitHub changes the same field before the next run, the later change wins. Where GitHub's is later, the issue takes GitHub's value and your change is kept as a conflicted copy: a row tagged `conflicted-copy` beside the issue, holding the issue as you left it, with a condition that names it. Copy what you need into the issue on GitHub, then put the copy in the bin. The connector never makes a conflicted copy on GitHub, even if you remove its tag. A comment or discussion takes the later change and keeps no copy.
 
-Before the connector sends a change, it looks the item up on GitHub. If somebody changed the same field there and no run has read that yet, such as while GitHub's hourly limit is low, your change waits, and a condition names the item. The next run that reads the item settles the two. A change to a comment on a discussion can wait up to a day, because an edit of such a comment doesn't show in the discussion's own time, so only a webhook delivery or the daily check brings it.
+Before the connector sends a change, it looks the item up on GitHub. If somebody changed the same field there and no run has read that yet, such as while GitHub's hourly limit is low, the later change wins in the same way. If GitHub changes the field once more in that moment, your change waits for the next run, and a condition names the item.
 
 ## Issues and comments in the bin
 
 - **An issue you put in the bin** is closed on GitHub as not planned if it was open. When you restore it, the connector reopens it, whatever your mapping carries. An issue that was closed before stays closed, with its reason. So does one whose status you set to a closed one in Marfa, before the bin or in it, and one that somebody has closed again on GitHub since. When you restore an issue that was closed on GitHub, before the bin or in it, it takes that status in Marfa. If the connector doesn't know whether the issue was open, it leaves the issue closed and raises a condition.
 - **An issue that somebody reopened** on GitHub before the connector knew whether its own close arrived stays open, and its row comes out of the bin. So does one that was already reopened once before the bin, if anything on it changed since the close was sent, because GitHub doesn't say when an issue was reopened. A condition names an issue whose row was purged.
+- **A comment that somebody changed on GitHub** while it was in the bin with its issue shows the change within a day of the restore.
 - **A comment you put in the bin** is deleted on GitHub if the App wrote it, and posted again when you restore it. If your mapping leaves out its text and the text is too long to keep, the comment stays on GitHub, with a condition. A comment that somebody else wrote stays on GitHub.
 
 ## Add it
