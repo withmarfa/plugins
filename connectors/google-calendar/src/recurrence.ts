@@ -8,7 +8,6 @@ const line = /^EXDATE((?:;[^:;]*)*):(.*)$/is;
 const dateOnly = /^(\d{4})(\d{2})(\d{2})$/;
 const dateTime = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$/;
 
-// Each value of an `EXDATE` line as it is written, and the date it takes out where that can be read.
 function valuesOf(
   text: string,
   zone: string,
@@ -97,7 +96,6 @@ function occurrenceAt(
   return dayStart(zone, day) === at.ms ? { kind: "day", day } : undefined;
 }
 
-/** The occurrences the lines take out of the series, by `keyOf`. */
 export function takenOut(
   lines: readonly string[],
   series: Series,
@@ -110,7 +108,6 @@ export function takenOut(
   return out;
 }
 
-/** An `EXDATE` line without the occurrences that come back, or none where it takes out no other. */
 export function withoutBack(
   text: string,
   series: Series,

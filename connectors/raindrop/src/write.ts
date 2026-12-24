@@ -1504,7 +1504,7 @@ async function refill(
   const without = [
     [
       filing.total - filing.ids.size,
-      "that Marfa had no room to remember, which stayed in Unsorted",
+      "whose place in it wasn't kept, which went to Unsorted",
     ],
     [refused, "that Raindrop refused to move"],
     [deleted, "deleted or archived since"],

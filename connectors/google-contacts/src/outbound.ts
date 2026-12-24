@@ -41,7 +41,6 @@ const intent = (step: Step): { request: JsonValue; baseline: JsonValue } => ({
   baseline: null,
 });
 
-/** The contact to make, `undefined` for a group. */
 async function bodyFor(
   change: Change,
   marker: string,
