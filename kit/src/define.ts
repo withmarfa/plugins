@@ -1103,9 +1103,11 @@ export interface Connector<
    * Carries a Marfa change to the vendor, once per row: a `created` change
    * before `run` reads the vendor, the rest after.
    *
-   * It may answer the vendor's entry as the write left it, which the kit takes
-   * as the vendor's state, connections included (one the vendor refused is
-   * taken back in Marfa); otherwise the carried values are.
+   * It may answer the vendor's entry as the write left it. The kit takes that
+   * as the vendor's state of what the change carried, connections included (one
+   * the vendor refused is taken back in Marfa); otherwise the carried values
+   * are. Any other field it states differently is written onto the row, or left
+   * to the next read where Marfa changed it too.
    *
    * Resolving means the vendor took it or there was nothing to send, never a
    * refusal. Otherwise throw:

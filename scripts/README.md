@@ -36,7 +36,7 @@ The Node pin moves the same way. `.github/workflows/follow-node.yml` runs from `
 
 ## The random sequences of the kit
 
-`kit/test/random-sequences.test.ts` runs sequences of edits in Marfa and at a service, with failed sends, trashes and runs cut off at any request to Marfa, and lists each value that a side lost. It runs only where `RANDOM_SEQUENCES` says how many to run, so CI leaves it out. Run it after a change to how the kit agrees, writes or sends:
+`kit/test/random-sequences.test.ts` runs sequences of edits in Marfa and at a service, with failed sends, trashes and runs cut off at a write to Marfa. It counts the values that a side lost, and fails with the steps of the first three sequences that lost one. It runs only where `RANDOM_SEQUENCES` says how many to run, so CI leaves it out. Run it after a change to how the kit agrees, writes or sends:
 
 ```sh
 RANDOM_SEQUENCES=500 pnpm exec vitest run kit/test/random-sequences.test.ts
