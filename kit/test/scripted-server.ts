@@ -2675,7 +2675,7 @@ export class ScriptedServer {
     }
     if (method === "GET" && url.pathname === "/events") {
       const named = url.searchParams.get("type")?.split(",") ?? [];
-      const closed = named.find((type) => this.permission(type) === "none");
+      const closed = named.find((type) => this.closed(type));
       if (closed !== undefined) {
         refuse(403, "type_not_permitted", `Missing type.${closed}:read`);
         return;

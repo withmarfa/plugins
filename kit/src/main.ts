@@ -902,13 +902,13 @@ async function started<E extends SettingsDeclaration>(
     const now = clock.now().getTime();
     if (lostAt !== undefined && now - lostAt < reregisterAfterMs) {
       logger.error(
-        "this connector's registration, one of its types or its key keeps changing on the server, so the connector stops; check what changes it, then start it again",
+        "the server keeps losing this connector's registration or one of its types, or its key keeps changing, so the connector stops; check what removes or changes them, then start it again",
       );
       return exitCode.failed;
     }
     lostAt = now;
     logger.warn(
-      "this connector's registration, one of its types or its key changed on the server, so it registers again and checks them",
+      "the server no longer holds this connector's registration or one of its types, or its key reaches other types now, so it registers again and checks its types",
     );
   }
 }
@@ -1707,7 +1707,7 @@ async function serve<E extends SettingsDeclaration>(
   }
   if (schedule.mode === "once") {
     logger.error(
-      "this connector's registration, one of its types or its key changed on the server, so this run stops; start it again to register it anew and check them",
+      "the server no longer holds this connector's registration or one of its types, so this run stops; start it again to register it anew and check its types",
     );
     return exitCode.failed;
   }

@@ -2531,7 +2531,7 @@ async function applyMapping<E extends SettingsDeclaration>(
   if (landing !== undefined)
     return failed(
       new KeyNarrowed(
-        `the key does not write ${landing.type.id}, which its kind lands on now, so the run stops`,
+        `the key does not write ${landing.type.id}, and the mapping has just put a kind there, so the run stops`,
       ),
     );
   let plan: Plan;
@@ -5531,6 +5531,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     );
     if (stored.cursor === undefined) return;
     for (const type of types) {
+      if (setup.closed.has(type)) continue;
       let logged: LogRead;
       try {
         logged = await new Watch(
@@ -5541,12 +5542,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         ).read();
       } catch (error) {
         // The type its owner mapped it onto may be gone from Marfa, and its
-        // rows with it, or its own out of the key's reach.
-        if (
-          error instanceof Refusal &&
-          (error.code === "unknown_type" || error.code === "type_not_permitted")
-        )
-          continue;
+        // rows with it.
+        if (error instanceof Refusal && error.code === "unknown_type") continue;
         throw error;
       }
       // The cursor would pass a purge this read did not reach.

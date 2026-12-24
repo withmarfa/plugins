@@ -167,12 +167,10 @@ describe("a type that a kind lands on and the key does not write", () => {
     expect(naming("test.note")).toBe(0);
   });
 
-  it("does not stop the connector while the kind is off, which leaves the kind's rows and the connections to them", async () => {
+  it("does not stop the connector while the kind is off, and what it left is taken up once the kind is on again", async () => {
     const held = connected();
     expect(await harness.twoWay(held)).toBe(0);
     const row = structuredClone(harness.server.row("n:1"));
-    const edges = structuredClone(harness.server.edges);
-    expect(edges).toHaveLength(1);
     harness.server.deleteType("test.note");
     turn(false);
     harness.server.requests.length = 0;
@@ -180,17 +178,30 @@ describe("a type that a kind lands on and the key does not write", () => {
     expect(await harness.twoWay(held)).toBe(0);
     expect(harness.server.row("a:1").properties["title"]).toBe("Changed");
     expect(harness.server.row("n:1")).toEqual(row);
-    expect(harness.server.edges).toEqual(edges);
     expect(naming("test.note")).toBe(0);
-    expect(Object.keys(harness.problems())).toEqual([
-      "mapping-connection:entry:test.about",
-    ]);
+    expect(harness.problems()).toEqual({});
 
     restored();
     turn(true);
+    held.entries = [];
     expect(await harness.twoWay(held)).toBe(0);
-    expect(harness.server.edges).toEqual(edges);
+    expect(harness.server.edges.map(({ to_id }) => to_id)).toEqual([row.id]);
     expect(harness.problems()).toEqual({});
+  });
+
+  it("stops the run with exit 3 where the kind is turned on as it starts", async () => {
+    const held = connected();
+    expect(await harness.twoWay(held)).toBe(0);
+    harness.server.deleteType("test.note");
+    turn(false);
+    harness.server.beforeAnswer = ({ path }) => {
+      if (path.endsWith("/hold")) turn(true);
+    };
+    expect(await harness.twoWay(held)).toBe(3);
+    expect(harness.lastRun().error).toContain(
+      "the mapping has just put a kind there",
+    );
+    expect(held.runs).toBe(1);
   });
 
   it("stops a connector that runs once the kind is turned on, and is checked again once the key writes it", async () => {

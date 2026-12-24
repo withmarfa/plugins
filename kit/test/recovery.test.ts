@@ -351,7 +351,9 @@ describe("another server answering at Marfa's address", () => {
     [403, "POST /connectors"],
     [403, "GET /connectors/connector-1/settings"],
     [404, "GET /connectors/connector-1/settings"],
-  ])("exits 1, not 3, for its %i to %s", async (status, route) => {
+    [403, "GET /types/common.ticket.task"],
+  ])("fails the start or the run for its %i to %s", async (status, route) => {
+    harness.server.mapOntoTickets("entry");
     harness.server.proxied = {
       status,
       from: ({ method, path }) => `${method} ${path}` === route,

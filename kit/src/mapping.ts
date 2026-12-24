@@ -1069,24 +1069,6 @@ export async function planKinds<E extends SettingsDeclaration>(
       }
     }
   }
-  for (const connection of connections) {
-    const end = connection.to_type_constraints?.find(
-      (type) => closed.has(type) && plans.get(type)?.off !== undefined,
-    );
-    if (end === undefined) continue;
-    for (const own of connection.from_type_constraints ?? []) {
-      const plan = plans.get(own);
-      if (plan === undefined || plan.off !== undefined) continue;
-      plans.set(own, {
-        ...plan,
-        unfit: new Set([...plan.unfit, connection.id]),
-      });
-      conditions.set(
-        `mapping-connection:${plan.name ?? own}:${connection.id}`,
-        `the connection ${connection.id} from ${plan.name ?? own} is not written, since its other end can be a ${end}, whose kind is off and which the connector's key does not reach`,
-      );
-    }
-  }
   return {
     version: mapping.version,
     kinds: plans,
