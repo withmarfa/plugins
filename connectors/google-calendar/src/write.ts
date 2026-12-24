@@ -1205,6 +1205,17 @@ async function update(
       `Google Calendar changed ${named(item)} since Marfa last read it, so the change waits for the next read, which decides field by field`,
     );
   }
+  const now =
+    read === undefined ? entryOf(session, calendar, found) : undefined;
+  if (now !== undefined) {
+    // The event doesn't name the dates Google cancelled, which the row's
+    // recurrence lists, so that field can't be compared.
+    context.holdIfMoved(
+      change,
+      now,
+      [...change.changed].filter((field) => field !== "recurrence"),
+    );
+  }
 
   const destination = destinationOf(change, parts.calendarId);
   let target: CalendarInfo | undefined;

@@ -126,6 +126,19 @@ export class Unreachable extends Error {
   }
 }
 
+// Thrown for the connector by `holdIfMoved`.
+export class Moved extends Unreachable {
+  override name = "Moved";
+
+  constructor(
+    message: string,
+    readonly now: Entry,
+    readonly compared: readonly string[],
+  ) {
+    super(message);
+  }
+}
+
 /** Thrown by `onChange` or `remake` where the vendor will not take the change as it stands. See `Connector.onChange`. */
 export class Refused extends Error {
   override name = "Refused";
@@ -496,14 +509,27 @@ interface Plan {
   readonly readOnlyReason: string | null | undefined;
 }
 
-interface Write {
+interface Merging {
   readonly entry: Entry;
   readonly row: Item;
   readonly agreement: Agreement | undefined;
   // Brought back for the entry, in this run.
   readonly moved: boolean;
+  // Set where the entry speaks for these fields alone.
+  readonly part?: readonly string[];
+}
+
+interface Write extends Merging {
   readonly plan: Plan;
 }
+
+const keepable = ({ row, agreement, plan: { merged } }: Write) => ({
+  row,
+  agreement,
+  properties: merged.properties,
+  next: merged.agreement,
+  lost: merged.lost,
+});
 
 // What the vendor answered a change of the row, which `sent` these fields as
 // `captured` holds them.
@@ -1372,21 +1398,24 @@ export class Rows {
           row.properties,
         ),
       );
-    const plan = this.plan(entry, row, agreement, moved);
-    return plan && { entry, row, agreement, moved, plan };
+    const merging = { entry, row, agreement, moved };
+    const plan = this.plan(merging);
+    return typeof plan === "boolean" ? undefined : { ...merging, plan };
   }
 
-  private plan(
-    entry: Entry,
-    row: Item,
-    agreement: Agreement | undefined,
-    moved: boolean,
-  ): Plan | undefined {
+  // What is to be written, or whether the entry is agreed with nothing to write.
+  private plan({
+    entry,
+    row,
+    agreement,
+    moved,
+    part,
+  }: Merging): Plan | boolean {
     const kind = forRow(this.kind, row, entry);
     if (kind.owned === false) {
       this.hooks.omitted?.();
-      this.hooks.dealtWith?.(this.kind.type, entry);
-      return undefined;
+      if (part === undefined) this.hooks.dealtWith?.(this.kind.type, entry);
+      return false;
     }
     const merged = this.merged(entry, row, agreement);
     const rekey =
@@ -1401,10 +1430,10 @@ export class Rows {
     if (merged.write || rekey !== undefined || readOnlyReason !== undefined)
       return { kind, merged, rekey, readOnlyReason };
     this.hooks.withdrawn?.drop(row.id);
-    this.agree(row.id, merged.agreement, entry, kind.adopt);
+    this.agree(row.id, merged.agreement, entry, kind.adopt, part);
     this.report(row.id, merged);
     this.count(row.id, moved ? "updated" : "unchanged");
-    return undefined;
+    return true;
   }
 
   private statusField(): string | undefined {
@@ -1474,15 +1503,7 @@ export class Rows {
   private async writeAll(writes: Map<string, Write>): Promise<void> {
     const batch = [...writes.values()];
     writes.clear();
-    const unkept = await this.keepWrites(
-      batch.map(({ row, agreement, plan: { merged } }) => ({
-        row,
-        agreement,
-        properties: merged.properties,
-        next: merged.agreement,
-        lost: merged.lost,
-      })),
-    );
+    const unkept = await this.keepWrites(batch.map(keepable));
     for (const write of batch) {
       const { id } = write.row;
       if (unkept.has(id)) await this.absorb(gone(id), write.entry.source_id);
@@ -1512,27 +1533,34 @@ export class Rows {
     });
   }
 
-  private async write({
-    entry,
-    row: found,
-    agreement: agreed,
-    moved,
-    plan: planned,
-  }: Write): Promise<void> {
-    let row = found;
-    let agreement = agreed;
-    let plan: Plan | undefined = planned;
+  // Merges the entry into the row and into what was agreed, and answers whether
+  // that is agreed.
+  private async mergeIn(merging: Merging): Promise<boolean> {
+    const plan = this.plan(merging);
+    if (typeof plan === "boolean") return plan;
+    const write = { ...merging, plan };
+    return (await this.keepWrite(write)) && this.write(write);
+  }
+
+  private async keepWrite(write: Write): Promise<boolean> {
+    const { id } = write.row;
+    if (!(await this.keepWrites([keepable(write)])).has(id)) return true;
+    await this.absorb(gone(id), write.entry.source_id);
+    return false;
+  }
+
+  private async write({ plan: planned, ...merging }: Write): Promise<boolean> {
+    const { entry, part } = merging;
+    let { row, agreement } = merging;
+    let plan: Plan = planned;
     this.batch.tried += 1;
     for (let attempt = 0; ; attempt += 1) {
       if (attempt > 0) {
-        plan = this.plan(entry, row, agreement, moved);
-        if (plan === undefined) return;
-        const { properties, agreement: next, lost } = plan.merged;
-        const write = { row, agreement, properties, next, lost };
-        if ((await this.keepWrites([write])).has(row.id)) {
-          await this.absorb(gone(row.id), entry.source_id);
-          return;
-        }
+        const again = { ...merging, row, agreement };
+        const next = this.plan(again);
+        if (typeof next === "boolean") return next;
+        plan = next;
+        if (!(await this.keepWrite({ ...again, plan }))) return false;
       }
       const { kind, merged, rekey, readOnlyReason } = plan;
       this.checkStopped();
@@ -1547,11 +1575,11 @@ export class Rows {
           await this.keepCopy(row, losing, keeping);
         } catch (error) {
           await this.absorb(error, entry.source_id, false, entry);
-          return;
+          return false;
         }
         if (keeping.copy === undefined && keeping.lasting === undefined) {
           this.awaitCopy(row, agreement, losing, keeping);
-          return;
+          return false;
         }
       }
       const field = this.statusField();
@@ -1576,12 +1604,12 @@ export class Rows {
         );
         this.index(written.item);
         this.hooks.withdrawn?.drop(row.id);
-        this.agree(row.id, merged.agreement, entry, kind.adopt);
+        this.agree(row.id, merged.agreement, entry, kind.adopt, part);
         if (keeping.copy !== undefined || keeping.lasting !== undefined)
           this.dropCopying(row.id);
         this.report(row.id, merged, keeping);
         this.count(row.id, written.unchanged ? "unchanged" : "updated");
-        return;
+        return true;
       } catch (error) {
         if (
           attempt === 0 &&
@@ -1620,7 +1648,7 @@ export class Rows {
                 : String(error),
           });
         await this.absorb(error, entry.source_id, false, entry, true);
-        return;
+        return false;
       }
     }
   }
@@ -1740,21 +1768,24 @@ export class Rows {
             ),
             row.properties,
           );
-    const merged = merge({
+    const carriedBefore = this.again?.get(entry.source_id);
+    const plain = merge({
       fields: (fields ?? kind.fields).filter((field) =>
         kind.fields.includes(field),
       ),
       readOnly: (field) => mirrors(kind, field, row.properties),
       unreadable: (field) => unreadableIn(kind, field, row.properties),
       observe: (field) => kind.observed?.has(field) === true,
-      retired: clearedFrom(kind, row),
+      retired: clearedFrom(kind, row).filter(
+        (field) => entry.keep?.includes(field) !== true,
+      ),
       preserveFirst: kind.firstAgreement === "preserve",
       firstHold: kind.firstAgreement === "hold",
       adopt: kind.adopt,
       finer: kind.finerNow,
       readBack: readBackIn(kind, row, entry),
       merges: kind.merges,
-      asAgreed: this.again && new Set(this.again.get(entry.source_id)),
+      asAgreed: carriedBefore && new Set(carriedBefore),
       agreement,
       row: {
         properties: row.properties,
@@ -1764,7 +1795,128 @@ export class Rows {
       },
       entry,
     });
+    const merged = this.byOwnWord(entry, agreement, plain, kind);
     return this.withStatus(entry, row.properties, agreement, merged, kind);
+  }
+
+  // Two of the vendor's words can read as one of the row's, so the marks miss a
+  // change between them. The later of it and the edit still wins.
+  private byOwnWord(
+    entry: Entry,
+    agreement: Agreement | undefined,
+    merged: Merged,
+    kind: Spec,
+  ): Merged {
+    const status = this.kind.fieldMap?.statusField();
+    const word = entry.properties[statusVendorKey];
+    const last = agreement?.paired && lastVendorWord(agreement.paired);
+    if (
+      status === undefined ||
+      typeof word !== "string" ||
+      last === undefined ||
+      last === word ||
+      entry.keep?.includes(status) === true ||
+      kind.observed?.has(status) === true ||
+      kind.merges?.includes(status) === true ||
+      [
+        ...merged.kept,
+        ...merged.lost,
+        ...merged.taken,
+        ...merged.finerKept,
+      ].includes(status)
+    )
+      return merged;
+    const since = merged.agreement.waiting?.[status];
+    if (since === undefined) return merged;
+    const side = laterThan(entry.changed_at, since) ? "lost" : "kept";
+    return { ...merged, [side]: [...merged[side], status] };
+  }
+
+  // The entry as it speaks for these fields alone, once it is mapped whole.
+  private partOf(given: Entry, row: Item, fields: readonly string[]): Entry {
+    const keep = [
+      ...(given.keep ?? []),
+      ...[
+        ...this.kind.fields,
+        ...this.kind.readsBack,
+        ...this.kind.retired,
+      ].filter((field) => !fields.includes(field)),
+    ];
+    const { properties } = this.withBeside(
+      { ...given, keep },
+      this.narrowed(given),
+    );
+    return {
+      source_id: row.source_id ?? given.source_id,
+      properties,
+      keep,
+      ...(given.changed_at !== undefined && { changed_at: given.changed_at }),
+      ...(typeof row.read_only_reason === "string" && {
+        readOnlyReason: row.read_only_reason,
+      }),
+    };
+  }
+
+  // Those of the fields that a read of the entry would write to the row, or
+  // find changed on both sides.
+  movedIn(
+    given: Entry,
+    item: Item,
+    fields: readonly string[],
+  ): readonly string[] {
+    const agreement = this.store.get(item.id);
+    if (
+      agreement === undefined ||
+      // Older than what was agreed: a read skips it too.
+      (given.changed_at !== undefined &&
+        laterThan(agreement.changedAt, given.changed_at))
+    )
+      return [];
+    const entry = this.partOf(given, item, fields);
+    const { kept, taken } = this.merged(entry, item, agreement);
+    const moved = new Set([...kept, ...taken]);
+    // Two of the vendor's words can read as one of the row's.
+    const status = this.kind.fieldMap?.statusField();
+    const word = entry.properties[statusVendorKey];
+    const last = agreement.paired && lastVendorWord(agreement.paired);
+    if (
+      status !== undefined &&
+      typeof word === "string" &&
+      last !== undefined &&
+      ![last, item.properties[status]].includes(word)
+    )
+      moved.add(status);
+    return fields.filter((field) => moved.has(field));
+  }
+
+  // Settles these fields of the row with the vendor's item as a read of it
+  // would, and answers those it settled. Where Marfa refuses a value of the
+  // vendor's, the fields that keep Marfa's need no write, so they still settle.
+  async settleCompared(
+    given: Entry,
+    id: string,
+    fields: readonly string[],
+  ): Promise<readonly string[]> {
+    const row = this.known(id);
+    const agreement = this.store.get(id);
+    if (row === undefined || agreement === undefined) return [];
+    const entry = this.partOf(given, row, fields);
+    // As for what the kit sends again, a refusal holds no progress back.
+    this.again = new Map();
+    try {
+      const merging = { entry, row, agreement, moved: false, part: fields };
+      if (await this.mergeIn(merging)) return fields;
+    } finally {
+      this.again = undefined;
+    }
+    const { kept } = this.merged(
+      entry,
+      this.known(id) ?? row,
+      this.store.get(id),
+    );
+    return kept.length > 0 && kept.length < fields.length
+      ? this.settleCompared(given, id, kept)
+      : [];
   }
 
   private withStatus(
@@ -1894,16 +2046,20 @@ export class Rows {
     agreement: Agreement,
     entry: Entry,
     adopt?: Adopt,
+    part?: readonly string[],
   ): void {
-    this.hooks.dealtWith?.(this.kind.type, entry);
-    this.laterRefused.delete(id);
-    const value = this.linkOf(cleaned(entry.properties));
+    if (part === undefined) {
+      this.hooks.dealtWith?.(this.kind.type, entry);
+      this.laterRefused.delete(id);
+    }
+    const value =
+      part === undefined ? this.linkOf(cleaned(entry.properties)) : undefined;
     const was = this.store.get(id);
     const file = this.files.get(entry) ?? was?.file;
     // What the entry says of the tags is kept with the agreement until they
     // are settled, so a run that stops first leaves it for the next.
     let tags: AgreedTags | undefined;
-    if (this.kind.tags !== undefined) {
+    if (this.kind.tags !== undefined && part === undefined) {
       this.tagged.set(id, entry);
       tags = notedTags(this.kind.tags, was?.tags, entry, adopt);
       if (tags !== undefined && !fits({ ...agreement, tags })) {

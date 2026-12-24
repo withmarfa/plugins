@@ -1022,6 +1022,94 @@ describe("an edit whose answer was lost", () => {
     });
   });
 
+  it("is no change of the service's to the check before the next write", async () => {
+    const { held, item, lose, find } = service();
+    await run(held);
+    harness.server.edit(row().id, { note: "sent" });
+    lose();
+    await run(held);
+    find();
+    held.twoWayRead = () => Promise.resolve();
+    held.now = () => entry(item, later());
+    harness.server.edit(row().id, { note: "mine" });
+    expect(await run(held)).toEqual([{ note: "mine" }]);
+    expect(item["note"]).toBe("mine");
+    expect(conflicts()).toEqual([]);
+  });
+
+  describe("is told from one that the check before the write held", () => {
+    it("where the service changed the item again before the rest was sent", async () => {
+      const { held, item, lose, find } = service();
+      await run(held);
+      harness.server.edit(row().id, { note: "before" });
+      lose();
+      await run(held);
+      find();
+      held.twoWayRead = () => Promise.resolve();
+      harness.server.edit(row().id, { note: "sent" });
+      let looks = 0;
+      held.now = () => {
+        looks += 1;
+        item["note"] = `look ${String(looks)}`;
+        return entry(item);
+      };
+      await run(held);
+      expect(looks).toBe(2);
+      expect(item["note"]).toBe("look 2");
+      expect(marks()?.["sent"]).toBeUndefined();
+    });
+
+    it("but where what is left goes without an answer, that can have been taken", async () => {
+      const { held, item, lose } = service();
+      await run(held);
+      held.twoWayRead = () => Promise.resolve();
+      harness.server.edit(row().id, { note: "sent", title: "Mine" });
+      Object.assign(item, { note: "theirs" });
+      held.now = () => entry(item, later());
+      lose();
+      expect(await run(held)).toEqual([
+        { note: "sent", title: "Mine" },
+        { title: "Mine" },
+      ]);
+      expect(marks()?.["sent"]).toEqual({ title: [mark("Mine")] });
+    });
+
+    it("and a row purged meanwhile is asked for nothing", async () => {
+      const { held, item } = service();
+      await run(held);
+      held.twoWayRead = () => Promise.resolve();
+      harness.server.edit(row().id, { note: "sent" });
+      item["note"] = "theirs";
+      const now = entry(item, later());
+      held.now = () => {
+        harness.server.purge("a:1");
+        return now;
+      };
+      const since = harness.server.requests.length;
+      expect(await run(held)).toHaveLength(1);
+      expect(asked("PATCH", /^\/items\//, since)).toEqual([]);
+    });
+
+    it("in a run cut off once the service's value was written", async () => {
+      const { held, item } = service();
+      await run(held);
+      const { twoWayRead } = held;
+      held.twoWayRead = () => Promise.resolve();
+      harness.server.edit(row().id, { note: "sent" });
+      item["note"] = "theirs";
+      held.now = () => entry(item, later());
+      const { version } = row();
+      await cutOff(held, (one) => saves(one) && row().version > version);
+      expect(note()).toBe("theirs");
+      if (twoWayRead !== undefined) held.twoWayRead = twoWayRead;
+      held.now = undefined;
+      item["note"] = "third";
+      expect(await run(held)).toEqual([]);
+      expect(note()).toBe("third");
+      expect(conflicts()).toEqual([`conflict-lost:${row().id}`]);
+    });
+  });
+
   it("is agreed once the answer to a trash states it", async () => {
     const { held, item, lose, find } = service();
     const { answer } = held;

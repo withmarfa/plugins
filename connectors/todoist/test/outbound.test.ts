@@ -1009,6 +1009,30 @@ describe("a mapping that leaves fields out", () => {
       expect(marfa.byId(child.id).properties["status"]).toBe("completed");
     });
 
+    it("brings what Todoist changed while it was in the bin once it is restored", async () => {
+      todoist.put(
+        todoist.task("2", {
+          parent_id: "1",
+          duration: { amount: 30, unit: "minute" },
+        }),
+      );
+      const parent = await placed("1", { content: "First" });
+      const other = await synced("3");
+      marfa.trash(parent.id);
+      await landed();
+      todoist.edit("1", { content: "From Todoist" });
+      await landed();
+      todoist.edit("3", { content: "Another change" });
+      await landed();
+      marfa.transition(parent.id, "active");
+      await landed();
+      expect(marfa.byId(parent.id).properties["title"]).toBe("From Todoist");
+      const asked = todoist.received.length;
+      await landed();
+      expect(todoist.received.slice(asked)).toHaveLength(1);
+      expect(marfa.byId(other.id).properties["title"]).toBe("Another change");
+    });
+
     it("is still in Todoist while Marfa has no item for its subtask, as after a purge that was never sent", async () => {
       const { id } = await placed("1", {});
       const child = await placed("2", { parent_id: "1" });
@@ -3448,6 +3472,28 @@ describe("labels, project and section changed in Marfa", () => {
     });
     expect(marfa.tags.get(row.id)).toEqual(["Work"]);
     expect(todoist.commands()).toHaveLength(1);
+  });
+
+  it("sends no edit over a title or a place that Todoist changed after the connector last read the task", async () => {
+    const titled = await placed("a", { project_id: "p-work" });
+    const moved = await placed("b", { project_id: "p-work" });
+    marfa.edit(titled.id, { title: "From Marfa" });
+    marfa.edit(moved.id, { project_id: "p-home" });
+    todoist.before = ({ path }) => {
+      if (path !== "/api/v1/tasks/a") return;
+      todoist.before = undefined;
+      const updated_at = "2027-01-01T00:00:00.000000Z";
+      todoist.edit("a", { content: "From Todoist, later" }).updated_at =
+        updated_at;
+      todoist.edit("b", { project_id: "p-other" }).updated_at = updated_at;
+    };
+    await landed();
+    expect(todoist.before).toBeUndefined();
+    expect(todoist.commands()).toEqual([]);
+    expect(marfa.byId(titled.id).properties["title"]).toBe(
+      "From Todoist, later",
+    );
+    expect(marfa.byId(moved.id).properties["project_id"]).toBe("p-other");
   });
 
   it("makes a moved subtask a task of its own, and the next read leaves its row holding what Todoist holds", async () => {

@@ -369,7 +369,7 @@ A run read only part of a type when its read returns before the end (a page limi
 - **`takeTurns(ids, cursor)`** gives the order to read them in when a run can't read them all. Set a limit for each run, keep the last ID asked in the connector's state and pass it back as `cursor`, so that a row the vendor always refuses doesn't keep the rest from their turn. When the vendor fails to answer, stop asking, keep what was read and let the run go on: the other edits wait.
 - **`context.scheduled`** is `true` on the scheduled run and on one `changed` started in its place, and `false` on a run a look started. Keep work that grows with the account, such as asking about each row the vendor didn't list, for a run where it is `true`.
 
-The kit can't tell that a run skipped something: a run that returns early without calling `unread` sends every edit. Reading by ID narrows the gap but doesn't close it: a change at the vendor between that read and the send is still replaced, unless the connector compares the item before it writes.
+The kit can't tell that a run skipped something: a run that returns early without calling `unread` sends every edit. Reading by ID narrows the gap but doesn't close it: a change at the vendor between that read and the send is still replaced, unless the connector [compares the item before it writes](#settling-an-edit-the-vendor-has-overtaken).
 
 ### When a kind starts to be carried
 
@@ -472,6 +472,29 @@ Throw one of three errors, so that nothing is agreed, the row keeps the person's
 - The reason kept with the row is cut to 200 bytes, and dropped where the row's agreement has no room for it beside the refusal. Where it has no room even for the refusal's mark, which the instance's cap on one agreement decides, nothing is remembered and the change is sent again each run, as its condition says.
 - Where a create is sent again after a try whose answer was lost, the vendor answers with what that try made, from the values the row held then. Link the row to that item first, then send what the row holds now over it, so a refused update leaves a linked row and the next change goes out as an edit.
 
+#### Settling an edit the vendor has overtaken
+
+A connector often has the vendor's item in hand just before it writes, because it looks up where the item is, or reads it to send only what differs. `context.holdIfMoved(change, entry)` compares that item with what the two sides last agreed on, so that an edit doesn't replace a change at the vendor that no run has read. Call it in `onChange` once the change is known to be one to send, and before anything is sent. Let what it throws through.
+
+- **What it takes.** The vendor's item as it is now, mapped to an entry by the function that `run` uses. The kit puts it through the owner's mapping and compares each field as a read does, status words and lists included. Where the write sends only some of `change.changed`, name those fields in the third argument, `sends`, because a field that isn't sent replaces nothing.
+- **When it throws.** Where a read of the entry would write one of the fields to the row, or would find it changed on both sides.
+- **What happens then.** The kit settles the compared fields with that entry, by the rules of a read: the later edit of a field wins, and one that lost is [kept as a conflicted copy](#keeping-an-edit-the-vendors-later-change-replaces) where the kind declares one. It then calls `onChange` once more, in the same run, with what is left of the change, or not at all where nothing is left. The entry's other fields, connections, tags and file wait for a run that reads the item.
+- **When an edit waits.** Where the vendor has changed a field again by the second call, nothing is sent, and the condition `unreachable:<id>` names the item and the fields. The next run settles them.
+- **Where Marfa refuses the vendor's value of a field,** an edit made before it is held back, as [Rows Marfa refuses](#rows-marfa-refuses) says, and the rest of the change goes. Where Marfa refuses the conflicted copy, nothing of the row is sent until Marfa takes it, as after a read.
+- **What isn't a change at the vendor:**
+  - A field that the vendor holds as Marfa does, such as one that both sides changed alike, or as an earlier try sent it without getting an answer, whatever a person changed since. Under a mapping, a status word of the vendor's own that differs from the one about to be sent is a change, even where the row shows both as one word.
+  - A field in the vendor's own form of what it was sent, where `onChange` answered with that form or a run has read it since.
+  - A field that the mapping leaves out, or whose value it can't give.
+  - A field the kind names in `merges`, because `onChange` merges it.
+  - An entry older than what was agreed, by its `changed_at`. A read skips such an entry too.
+- **A field with nothing agreed** counts as one that the vendor held empty, so a value that the vendor has for it is a change.
+- **An archive or a restore** goes with what is left of the fields changed beside it.
+- **A trash, a purge and a create** are never compared. A trash wins over the vendor's changes, and none of the three replaces a field that was agreed. The rest of a create that a stopped run left unfinished, which `change.made` names, isn't compared either, because nothing was agreed yet.
+- **A journaled edit** that finds the row changed at the vendor leaves the [journal](#outbound-journal), and the same run then carries it like any other. Call `holdIfMoved` on a replay too, before the request is sent again.
+- **What it needs.** The entry has to be the one a read would give. A value that the two map differently looks like a change at the vendor, and the kit writes it to the row.
+
+The vendor can still change the item in the moment between that lookup and the write. Where the vendor takes a precondition, such as an `etag`, send it as well.
+
 #### Other fields of a change
 
 - **`change.unagreed`**: the read-only fields the row holds otherwise than was agreed with the vendor, where putting them back failed. None of them is the vendor's, so a decision taken on one waits.
@@ -503,7 +526,7 @@ Where the vendor cannot take an edit yet and will show a change of its own later
 
 #### The agreed base of a change
 
-**`change.agreed`** holds, for each field in `changed`, the value the vendor held when the two sides last agreed, `null` where that was no value. It is the base for a connector that merges, such as one that writes a note's body as a patch: diff the person's value in `change.item` against it, and compare it with the vendor's object to see whether the vendor moved since.
+**`change.agreed`** holds, for each field in `changed`, the value the vendor held when the two sides last agreed, `null` where that was no value. It is the base for a connector that merges, such as one that writes a note's body as a patch: diff the person's value in `change.item` against it. To find out whether the vendor changed the item since, call [`holdIfMoved`](#settling-an-edit-the-vendor-has-overtaken). Don't compare the item with `change.agreed`, which can be the row's value where the two sides agreed while they differ.
 
 - **A kind asks for it.** Set `agreedBase: true` on the kind. The kit reads the row's version history only for a change it is about to send, one request for each, so a change that waits, such as one whose refusal stands or one sent while the vendor asks to wait, reads none.
 - **A trash has it only to say that it overtook an edit** in Marfa of a field in `merges`. The field is then missing, or `null` where the vendor held no value, because Marfa shows no versions of an item in the bin. Where a trash has no `agreed`, each field in `merges` is as agreed in `change.item`, so a connector can keep it with `keepBeforeTrash` for a restore to merge against. Where it has one, keep nothing, because `change.item` can hold the edit.
@@ -563,9 +586,9 @@ A restore can need something of the vendor's object that the row doesn't hold, b
 - **An archive in Marfa** touches no field and travels beside whatever the vendor sends.
 - **A restore** is carried as a restore, made again at a vendor that no longer has the row. Where a trash deletes at the vendor, a change there after the restore means the vendor has the row again. Where it only closes, as for a type that revives, the restore still reopens it.
 - **A row the vendor deleted** is archived, and a person's restore of it since is not undone by the vendor's next word.
-- **What the kit is about to write or send** is saved in the row's agreement first. That takes one request for a batch of entries, one for all that a run sends, and one for each answer that changes its row. The next run agrees on it where that side is seen to hold it, so a run that stops before it saves what it did takes none of it for an edit.
+- **What the kit is about to write or send** is saved in the row's agreement first. That takes one request for a batch of entries, one for all that a run sends, and one for each answer, or [edit settled before its write](#settling-an-edit-the-vendor-has-overtaken), that changes its row. The next run agrees on it where that side is seen to hold it, so a run that stops before it saves what it did takes none of it for an edit.
   - **Onto a row.** The log says whether the row held a field, a status, a tag or a favorite as it was to be written. If it did, both sides agree on that, and the vendor's next change to it is an ordinary change. A person's edit of the same field since is still sent, or settled as a conflict.
-  - **To the vendor.** The fields, tags and favorite of a change stay saved until the row is next read. If the vendor then states one of them as it was sent, it took the change and its answer was lost. Both sides agree on that, and what a person changed or undid since is carried. A change that the vendor refused, or that the connector declined, leaves nothing saved.
+  - **To the vendor.** The fields, tags and favorite of a change stay saved until the row is next read. If the vendor then states one of them as it was sent, it took the change and its answer was lost. Both sides agree on that, and what a person changed or undid since is carried. A change that the vendor refused, that the connector declined or that `holdIfMoved` held back leaves nothing saved.
   - **A conflict.** Where the run stops before it reports, the next run raises `conflict-lost` or `conflict-kept` for it.
   - **What it can't tell.** The vendor's user can set a field to the very value of a change that got no answer. The kit takes that for the lost answer, so a person's later edit in Marfa replaces it, and no condition says so.
   - **What it doesn't cover.** An agreement with no room for the values is written without them. A new row has no agreement to save them in, so the next run agrees on it as the connector made it only if nobody changed it since. A connection that a run added or removed just before it stopped reads as a person's change. A link that a run moved just before it stopped is put back by the next run, which moves it again.
