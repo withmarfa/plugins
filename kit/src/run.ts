@@ -3455,6 +3455,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       (connector.retired ?? []).map((one) => `${one.type} ${one.connection}`),
     ),
     trigger === "schedule",
+    setup.unwritten,
   );
   const lane = (type: string): { spec: Spec; rows: Rows } => {
     const found = lanes.get(type);

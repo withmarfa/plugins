@@ -104,6 +104,33 @@ describe("a kind whose own type the key does not write", () => {
     expect(harness.problems()).toEqual({});
   });
 
+  it("keeps a connection removed in Marfa meanwhile, and carries it once a key writes the type again", async () => {
+    const held = connected();
+    expect(await harness.twoWay(held)).toBe(0);
+    const { grants } = harness.server;
+    harness.server.deleteType("test.note");
+    expect(await harness.twoWay(held)).toBe(0);
+    harness.server.removeEdge(harness.server.edges[0]?.id ?? "");
+    expect(await harness.twoWay(held)).toBe(0);
+    held.entries = [entry("Changed")];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.edges).toEqual([]);
+    expect(held.changes).toEqual([]);
+
+    harness.server.types.set("test.note", { ...noteType });
+    harness.server.grants = {
+      ...grants,
+      type_permissions: { "test.entry": "write", "test.note": "write" },
+    };
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(
+      held.changes.map(({ connections }) =>
+        connections?.["test.about"]?.removed.map(({ id }) => id),
+      ),
+    ).toEqual([[harness.server.row("n:1").id]]);
+    expect(harness.server.edges).toEqual([]);
+  });
+
   it("goes on where it is mapped onto another type, and its own is asked for nowhere", async () => {
     const held = connected();
     harness.server.mapOntoTickets("note");
