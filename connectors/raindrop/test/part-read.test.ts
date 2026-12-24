@@ -64,6 +64,10 @@ async function stoppedSweep(size = 130): Promise<void> {
     w.raindrop.bookmark(`Bookmark ${String(n)}`, { note: "First" }),
   );
   await ok();
+  await stopSweep();
+}
+
+async function stopSweep(): Promise<void> {
   w.harness.clock.advance(day + 1000);
   const reached = w.raindrop.hold(/^raindrops\/0\?.*page=2/);
   const running = w.begin();
@@ -155,6 +159,24 @@ describe("a sweep taken up where an earlier run stopped", () => {
     await ok();
     expect(w.harness.problems()).toEqual({});
     expect(w.raindrop.bookmarks.get(at(0)._id)?.note).toBe("Mine");
+  });
+
+  it("names a bookmark that Raindrop refuses to show no longer than its edit waits", async () => {
+    await stoppedSweep();
+    const keys = [0, 1].map((n) => {
+      w.marfa.edit(rowOf(at(n)).id, { notes: "Mine" });
+      const id = String(at(n)._id);
+      w.raindrop.refuse(new RegExp(`^raindrop/${id}$`), 403, undefined, 100);
+      return `unreadable:bookmark:${id}`;
+    });
+    await ok();
+    expect(Object.keys(w.harness.problems()).sort()).toEqual(keys.sort());
+    w.marfa.edit(rowOf(at(0)).id, { notes: "First" });
+    await stopSweep();
+    await ok();
+    expect(Object.keys(w.harness.problems())).toEqual([
+      `unreadable:bookmark:${String(at(1)._id)}`,
+    ]);
   });
 
   it("goes on past a bookmark that Raindrop fails to answer for, and keeps what it read before", async () => {

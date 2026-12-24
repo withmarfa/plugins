@@ -543,9 +543,11 @@ async function readEdited(
       context.state.set(askedKey, id);
     },
   );
+  const answered = new Set(failed === undefined ? asked : asked.slice(0, -1));
   scope.log.unreached({
-    prefixes: [unreadableKey("bookmark", "")],
-    exceptKeys: failed === undefined ? asked : asked.slice(0, -1),
+    keys: [...ids]
+      .map((id) => unreadableKey("bookmark", id))
+      .filter((key) => !answered.has(key)),
   });
   if (failed !== undefined) {
     scope.log.warn(
