@@ -128,6 +128,7 @@ function each(from: unknown, key: string): unknown[] {
   return Array.isArray(list) ? (list as unknown[]) : [];
 }
 
+// `errors` can hold a general reason, and `details` the exact one (live checks 2026-12-24).
 // Google's error body: `{error:{code,message,errors:[{reason}],details:[{reason,violations:[{subject}]}]}}`.
 function said(body: unknown): Said {
   const error = member(body, "error");
@@ -138,7 +139,7 @@ function said(body: unknown): Said {
     .filter((one) => typeof one === "string");
   return {
     message: typeof message === "string" ? brief(message) : undefined,
-    reason: reasons[0],
+    reason: reasons.find((one) => kindsOf403.has(one)) ?? reasons[0],
     tooMuch: reasons.includes("RATE_LIMIT_EXCEEDED")
       ? undefined
       : details

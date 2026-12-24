@@ -146,10 +146,7 @@ async function send(
   const { item } = change;
   const { api, memory } = session;
   if (body === undefined) {
-    const group = await journaled(
-      createGroup(item, marker, session),
-      session.now,
-    );
+    const group = await createGroup(item, marker, session);
     return made(held, group, context, session);
   }
   const contact = session.wrote(
@@ -172,7 +169,10 @@ async function createGroup(
   session: Session,
 ): Promise<Group> {
   try {
-    return await session.api.createGroup(titleFor(item), marker);
+    return await journaled(
+      session.api.createGroup(titleFor(item), marker),
+      session.now,
+    );
   } catch (error) {
     if (!isTaken(error)) throw error;
     const group = await markedGroup(marker, session);

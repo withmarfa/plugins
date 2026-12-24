@@ -651,6 +651,22 @@ describe("what Google answers to an API call", () => {
       { error: { details: [{ reason: "ACCESS_TOKEN_SCOPE_INSUFFICIENT" }] } },
       "access",
     ],
+    ...[
+      "ACCOUNT_STATE_INVALID",
+      "CONSUMER_INVALID",
+      "CONSUMER_SUSPENDED",
+      "USER_BLOCKED_BY_ADMIN",
+    ].map((exact): [string, number, unknown, string] => [
+      `${exact}, beside a general reason`,
+      403,
+      {
+        error: {
+          errors: [{ reason: "forbidden" }],
+          details: [{ reason: exact }],
+        },
+      },
+      "access",
+    ]),
     [
       "an API the project hasn't turned on",
       403,

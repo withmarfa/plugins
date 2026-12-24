@@ -243,6 +243,20 @@ test("two labels of one name are refused, until one is renamed", async () => {
   ]);
 });
 
+test("a label whose name is taken isn't said to have made nothing where asking whose it is meets a refused sign-in", async () => {
+  w.people.addGroup("Club");
+  w.make({ title: "Club" }, groupType);
+  w.people.onCall = (call) => {
+    if (/^POST .*\/contactGroups$/.test(call))
+      w.people.arm(/^GET /, { kind: "ended" }, 100);
+  };
+  await w.once();
+  w.people.onCall = undefined;
+  const [held] = w.harness.kept()["outbound"] as object[];
+  expect(held).toMatchObject({ request: { op: "create" } });
+  expect(held).not.toHaveProperty("requestNotApplied");
+});
+
 test("a contact that Google can't take is refused, and made once it can", async () => {
   const ada = w.make({
     name: "Ada",
