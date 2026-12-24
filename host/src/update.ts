@@ -210,7 +210,7 @@ function remove(path: string): void {
   try {
     rmSync(path, { recursive: true, force: true });
   } catch {
-    // Its name is never a release's or a copy set aside's.
+    // Only tidying: no release or copy set aside is removed by its own name.
   }
 }
 
@@ -364,8 +364,7 @@ async function placeRelease(placing: Placing): Promise<string> {
 
 function clearRecords(root: string): void {
   const home = new Home(root);
-  for (const record of [home.updateError, home.updateRefused])
-    rmSync(record, { force: true });
+  for (const record of [home.updateError, home.updateRefused]) remove(record);
 }
 
 const releaseFiles = [
