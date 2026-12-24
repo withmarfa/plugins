@@ -498,6 +498,7 @@ export function specsOf<E extends SettingsDeclaration>(
   env: SettingValues<E>,
   narrowed: Narrowed | undefined,
   plan?: Plan,
+  store?: Pick<Store, "get">,
 ): Map<string, Spec> {
   const carried = carriedTypes(connector, env);
   return new Map(
@@ -537,6 +538,10 @@ export function specsOf<E extends SettingsDeclaration>(
           fields,
           omitted,
           readsBack: kind.readsBack ?? [],
+          ...(store !== undefined &&
+            kind.readsBack !== undefined && {
+              besideOf: (id: string) => store.get(id)?.beside,
+            }),
           readOnly,
           derived: new Set(kept(kind.derived ?? [])),
           retired: retiredOf(kind, planned),
@@ -2777,7 +2782,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     rootTail = next.catch(() => undefined);
     return next;
   };
-  const specs = specsOf(connector, env, setup.narrowed, applied.plan);
+  const specs = specsOf(connector, env, setup.narrowed, applied.plan, store);
   const twoWay = [...specs.values()].some((spec) => spec.twoWay);
   const watching = [...specs.values()]
     .filter((spec) => spec.off === undefined)
@@ -10168,7 +10173,14 @@ export async function waitingInMarfa<E extends SettingsDeclaration>(
           marfa: given.marfa.withTypes(plan.map),
           narrowed: narrowedBy(plan, given.narrowed),
         };
-  const specs = specsOf(setup.connector, setup.values, setup.narrowed, plan);
+  const store = new Store(setup.marfa, setup.connectorId, setup.process);
+  const specs = specsOf(
+    setup.connector,
+    setup.values,
+    setup.narrowed,
+    plan,
+    store,
+  );
   // It would write to the agreements of the run that planned the kinds.
   if (plan !== undefined) plan.map.sift = undefined;
   const read = await new Watch(
@@ -10193,7 +10205,6 @@ export async function waitingInMarfa<E extends SettingsDeclaration>(
   if (read.rows.size === 0 && read.connected.size === 0) {
     return { waiting: false, cursor: read.cursor };
   }
-  const store = new Store(setup.marfa, setup.connectorId, setup.process);
   await store.fetch([...read.rows.keys(), ...read.connected.keys()]);
   const waiting = [...read.rows].some(([id, seen]) => {
     const last = seen.frames.at(-1)?.item;

@@ -11,6 +11,7 @@ import {
   readerFileType,
   readerFileFields,
   readerFilePolicy,
+  readerFileReadsBack,
   readerPictureType,
   readerPictureFields,
 } from "./readwise.js";
@@ -19,6 +20,7 @@ import { parseConfig } from "./reader/config.js";
 import { readerArchived } from "./reader/sync.js";
 import { onChange, preflight, remake } from "./outbound.js";
 import { rowPolicy, type PolicyConfig } from "./policy.js";
+import { highlightReadsBack, sourceReadsBack } from "./read-back.js";
 import { sync } from "./sync.js";
 import { thumbnailField } from "./thumbnails.js";
 import {
@@ -82,6 +84,7 @@ export function connector() {
           thumbnailField,
         ],
         derived: [thumbnailField],
+        readsBack: sourceReadsBack,
         policy: (item, entry, archiving) =>
           rowPolicy(sourceType.id, config, item, entry, archiving),
         archived: readerArchived,
@@ -98,6 +101,7 @@ export function connector() {
         direction: "both",
         type: highlightType,
         fields: highlightFields,
+        readsBack: highlightReadsBack,
         retired: retiredHighlightFields,
         tags: true,
         favorite: true,
@@ -145,6 +149,7 @@ export function connector() {
         direction: "in",
         type: readerFileType,
         fields: readerFileFields,
+        readsBack: readerFileReadsBack,
         policy: (item, entry) => readerFilePolicy(config?.account, item, entry),
       },
       {
@@ -153,6 +158,7 @@ export function connector() {
         enabled: false,
         type: readerPictureType,
         fields: readerPictureFields,
+        readsBack: readerFileReadsBack,
         policy: (item, entry) => readerFilePolicy(config?.account, item, entry),
       },
     ],

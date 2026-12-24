@@ -40,7 +40,9 @@ import {
 } from "./managed.js";
 import { ProgressNotSaved, type Held } from "./held.js";
 import { ownSourceType } from "./own-source.js";
+import { highlightReadsBack, sourceReadsBack } from "./read-back.js";
 import { untilNextRun, upsertPage, waitingText, withValidIds } from "./page.js";
+import { savedIds } from "./reader/checkpoint.js";
 import { Returns, type ReturnedState } from "./returned.js";
 import { refuseMoved } from "./saved-account.js";
 import { namedRows, type Asking } from "./unsent.js";
@@ -86,6 +88,10 @@ interface Progress extends ReturnedState {
   gone?: Partial<Record<Kind, number[]>>;
 }
 const stateKey = "export";
+const unlisted = (listing: unknown): ReadonlySet<string> =>
+  new Set(
+    savedIds((listing as { pending?: unknown } | undefined)?.pending ?? []),
+  );
 const fullEvery = 24 * 60 * 60 * 1000;
 const overlap = 5 * 60 * 1000;
 const goneLimit = 3_000;
@@ -221,12 +227,15 @@ async function gather(
 async function archiveGone(
   scope: ReadScope,
   saved: Progress,
-  shared: SharedRows,
+  { shared, returns }: Reading,
 ): Promise<void> {
   for (const kind of ["source", "highlight"] as const) {
+    const gone = saved.gone?.[kind] ?? [];
+    const later =
+      kind === "highlight" ? gone.filter((id) => returns.waits(id)) : [];
     const { archive, waiting } = await shared.deleted(
       kind,
-      saved.gone?.[kind] ?? [],
+      gone.filter((id) => !later.includes(id)),
       refusedIn(scope),
     );
     if (archive.length > 0) {
@@ -237,7 +246,7 @@ async function archiveGone(
         archive.map((id) => identity(saved.account, kind, id)),
       );
     }
-    saved.gone = { ...saved.gone, [kind]: waiting };
+    saved.gone = { ...saved.gone, [kind]: [...waiting, ...later] };
   }
 }
 async function write(
@@ -610,6 +619,9 @@ export async function sync(
             );
         },
     options.held,
+    options.readerListing === true && !hinted
+      ? unlisted(context.forScope("reader-list").state.get("listing"))
+      : undefined,
   );
   const shape = hash([
     readerBase,
@@ -617,6 +629,8 @@ export async function sync(
     highlightType,
     [...context.written(sourceType.id)].sort(),
     [...context.written(highlightType.id)].sort(),
+    sourceReadsBack,
+    highlightReadsBack,
     // A change to the rule reads every source again, so rows saved under the old one are rewritten.
     stockCover,
   ]);
@@ -778,7 +792,7 @@ export async function sync(
           context,
           reading,
         );
-        await archiveGone(scope, saved, shared);
+        await archiveGone(scope, saved, reading);
       }
       const next: Progress = { ...saved };
       if (page.nextPageCursor === null) {

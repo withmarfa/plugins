@@ -825,6 +825,20 @@ describe("a one-way status", () => {
     );
   });
 
+  it("raises nothing for an entry that never had a status, on a type whose words differ", async () => {
+    mapFields(plain);
+    const given = held(collapseOwn, [entry(undefined, "One")]);
+    for (let run = 0; run < 2; run++) {
+      expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+      expect(harness.problems()).toEqual({});
+    }
+    given.entries = [entry("waiting", "One")];
+    expect(await quiet(given)).toBe(0);
+    given.entries = [entry(undefined, "One")];
+    expect(await quiet(given)).toBe(0);
+    expect(Object.keys(harness.problems())).toEqual(["mapping-status:entry:"]);
+  });
+
   it("keeps an edit made after a refused return, and leaves the move pending when the destination cannot hold it", async () => {
     const given = held(collapseOwn, [entry("waiting")]);
     expect(await harness.twoWay(given)).toBe(0);

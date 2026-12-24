@@ -172,36 +172,50 @@ export function readerIdentity(
     );
   return `${account}:reader-${kind}:${id}`;
 }
-export interface ExistingIdentity {
-  id: string;
-  source_id: string | null;
-  state: string;
-}
-export interface ResolvedIdentity {
-  sourceId: string;
-  state?: string;
-}
-export function reconcileIdentity(
-  canonical: string,
-  candidates: readonly ExistingIdentity[],
-): ResolvedIdentity {
-  const unique = new Map(candidates.map((row) => [row.id, row]));
-  if (unique.size > 1)
-    throw new Error(
-      "Readwise identity conflict; multiple existing rows or tombstones match",
-    );
-  const row = unique.values().next().value;
-  if (row === undefined) return { sourceId: canonical };
-  if (!row.source_id)
-    throw new Error(
-      "Readwise identity conflict; existing row has no natural key",
-    );
-  return { sourceId: row.source_id, state: row.state };
+// What the export alone says of a row Reader manages.
+export const exportedFields = {
+  source: [
+    "readwise_id",
+    "external_id",
+    "asin",
+    "readable_title",
+    "readwise_source",
+    "source_url",
+    "cover_image_url",
+    "unique_url",
+    "readwise_url",
+  ],
+  highlight: [
+    "readwise_id",
+    "readwise_source_id",
+    "external_id",
+    "readwise_source",
+    "readwise_color",
+    "location",
+    "location_type",
+    "highlighted_at",
+    "readwise_created_at",
+    "readwise_updated_at",
+    "is_discard",
+    "readwise_url",
+  ],
+} as const;
+/** Of these fields, those that a row holding `properties` says nothing of, since its type has no place for them. */
+export function unsaidFields(
+  kind: keyof typeof exportedFields,
+  properties: Readonly<Record<string, unknown>>,
+  written: readonly string[],
+): string[] {
+  return exportedFields[kind].filter(
+    (field) => properties[field] === undefined && !written.includes(field),
+  );
 }
 export interface ReaderEnrichment {
   sourceId?: string;
   properties?: Readonly<Record<string, unknown>>;
   notes?: readonly ReaderDocument[];
+  // The fields the row's type has a place for, where `properties` hold no more than the row does.
+  written?: readonly string[];
 }
 export interface TextFilePlan {
   key: string;
@@ -331,6 +345,16 @@ function progressOf(
     ? before["progress"]
     : status;
 }
+/** Whether a row came in from Reader's feed, and wasn't in Marfa before it was moved there. */
+export function fromFeed(
+  properties: Readonly<Record<string, unknown>>,
+): boolean {
+  const said = properties["reader_metadata"] as
+    Readonly<Record<string, unknown>> | undefined;
+  return (
+    properties["reader_location"] === "feed" && said?.["moved_to_feed"] !== true
+  );
+}
 function mapped(
   account: string,
   row: ReaderDocument,
@@ -344,6 +368,8 @@ function mapped(
     Object.entries(old).filter(
       ([key]) =>
         !key.startsWith("reader_") &&
+        // The kit's own marks on a mapped row, which say that an entry holds no word of the vendor's.
+        !key.startsWith("@") &&
         !(kind === "highlight" && key === "body") &&
         ![
           "canonical_key",
@@ -366,6 +392,12 @@ function mapped(
         ].includes(key),
     ),
   );
+  // On a type without a place for it, a row says nothing of where its document was.
+  const listed =
+    kind === "document"
+      ? typeof old["reader_location"] === "string"
+      : old["canonical_key"] === canonical;
+  const moved = row.location === "feed" && listed && !fromFeed(old);
   const values: Record<string, unknown> = {
     ...kept,
     account,
@@ -381,6 +413,7 @@ function mapped(
         summary: row.summary,
         notes: row.notes,
         tags: row.tags ?? null,
+        moved_to_feed: moved || undefined,
       }).filter(([, value]) => value !== undefined),
     ),
   };
@@ -401,10 +434,12 @@ function mapped(
       source_id: enrichment.sourceId ?? canonical,
       properties: values,
       changed_at: date(row.updated_at),
+      // A row that took another ID keeps its first key, so its link can be another.
       ...(enrichment.sourceId !== undefined &&
-        old["canonical_key"] === enrichment.sourceId &&
-        enrichment.sourceId !== canonical && {
-          movedFrom: enrichment.sourceId,
+        enrichment.sourceId !== canonical &&
+        typeof old["canonical_key"] === "string" &&
+        old["canonical_key"] !== canonical && {
+          movedFrom: old["canonical_key"],
         }),
     },
     textFiles: [],
@@ -499,6 +534,18 @@ function mapped(
   if (result.textFiles.length)
     values["reader_text_files"] = result.textFiles.map(({ key }) => key);
   result.entry.properties = properties(values);
+  const unsaid =
+    enrichment.written === undefined
+      ? []
+      : unsaidFields(
+          kind === "document" ? "source" : kind,
+          old,
+          enrichment.written,
+        ).filter((field) => values[field] === undefined);
+  if (unsaid.length > 0)
+    result.entry.keep = unsaid.includes("readwise_color")
+      ? [...unsaid, "color"]
+      : unsaid;
   return result;
 }
 export function mapReaderSource(

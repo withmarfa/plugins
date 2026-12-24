@@ -256,6 +256,105 @@ describe("with Reader on and sources on another type", () => {
   );
 });
 
+it("brings back neither a document nor a highlight deleted for good, with both on another type", async () => {
+  const made = await fixture(readerOn, true);
+  map(made, "source", "core.media.article");
+  map(made, "highlight", "core.highlight");
+  const { marfa, vendor } = made;
+  // The export then says nothing new of either.
+  for (const one of [
+    ...vendor.sources,
+    ...vendor.sources.flatMap(({ highlights }) => highlights),
+  ])
+    one.updated_at = "2026-10-01T00:00:00.000Z";
+  await made.once();
+  // The export is read whole again, now that the rows are there.
+  const state = marfa.connectorState?.["state"] as {
+    identities: { start: string };
+  };
+  state.identities.start = "2026-10-01T00:00:00.000Z";
+  await made.once();
+  for (const link of [document, highlight])
+    marfa.purgeById(only(made, link).id);
+  for (const id of ["doc-1", "hi-1"])
+    Object.assign(vendor.documents.get(id) ?? {}, {
+      updated_at: new Date().toISOString(),
+    });
+  for (let at = 0; at < 3; at++) {
+    await made.once();
+    expect([...linked(made, document), ...linked(made, highlight)]).toEqual([]);
+  }
+  expect(vendor.documents.has("doc-1")).toBe(true);
+});
+
+it("doesn't bring back a document deleted for good once the export first has it, with sources on another type", async () => {
+  const made = await fixture(readerOn, true);
+  map(made, "source", "core.media.article");
+  const { marfa, vendor } = made;
+  const [source] = vendor.sources.splice(0, 1);
+  if (source === undefined) throw new Error("no source");
+  await made.once();
+  marfa.purgeById(only(made, document).id);
+  vendor.sources.push(source);
+  await made.once();
+  await made.once();
+  expect(
+    made
+      .rows("core.media.article")
+      .map(({ properties }) => properties["title"]),
+  ).toEqual(["Book"]);
+  expect(only(made, highlight).state).toBe("active");
+});
+
+it("saves each document's files once with files on Marfa's own file type, and again once the document changes", async () => {
+  const made = await fixture(readerOn);
+  const { marfa, vendor } = made;
+  marfa.types.set("core.file", {
+    id: "core.file",
+    fields: {
+      title: { type: "string" },
+      blob_ref: { type: "string" },
+      mime_type: { type: "string" },
+    },
+  });
+  marfa.mapping.version += 1;
+  marfa.mapping.kinds["file"] = {
+    enabled: true,
+    target_type: "core.file",
+    tier: "feed",
+  };
+  marfa.saveMapping();
+  const files = () =>
+    made
+      .rows("core.file")
+      .map(({ properties, version }) => [
+        properties["canonical_key"],
+        properties["blob_ref"],
+        version,
+      ]);
+  await made.once();
+  await made.once();
+  const [html, manifest, ...more] = files().sort();
+  expect(html?.[0]).toBe(`${document}:content:html`);
+  expect(manifest?.[0]).toBe(`${document}:content:manifest`);
+  expect(more).toEqual([]);
+  await made.once();
+  expect(files().sort()).toEqual([html, manifest]);
+  expect(problems(made)).toEqual([]);
+
+  const read = vendor.documents.get("doc-1");
+  if (read === undefined) throw new Error("no document");
+  read.html_content = "<p>Rewritten</p>";
+  read.updated_at = new Date().toISOString();
+  await made.once();
+  await made.once();
+  const after = files().sort();
+  expect(after.map(([key]) => key)).toEqual([html?.[0], manifest?.[0]]);
+  expect(after[0]?.[1]).not.toBe(html?.[1]);
+  await made.once({ readwise_account: "other" }).catch(() => undefined);
+  expect(files().sort()).toEqual(after);
+});
+
 const progressWords = [
   { value: "planned", group: "not_started" },
   { value: "started", group: "in_progress" },
@@ -302,19 +401,88 @@ describe("the progress of a document on another type", () => {
     return { made, read, row: () => only(made, document) };
   };
 
-  it.each(["planned", "started", "finished", "abandoned"])(
-    "keeps %s set in Marfa, and never sends it",
-    async (progress) => {
-      const { made, read, row } = await reading("article", 0.3);
-      made.marfa.edit(row().id, { progress });
-      await made.once();
-      read.reading_progress = 0.97;
-      for (const readwise_reader of [true, true, false, true])
-        await made.once({ readwise_reader });
-      expect(row().properties["progress"]).toBe(progress);
-      expect(read.reading_progress).toBe(0.97);
-    },
-  );
+  it("follows Reader as someone reads", async () => {
+    const { made, read, row } = await reading("article", 0.3);
+    expect(row().properties["progress"]).toBe("started");
+    read.reading_progress = 0.97;
+    await made.once();
+    expect(row().properties["progress"]).toBe("finished");
+    read.reading_progress = 0;
+    await made.once();
+    expect(row().properties["progress"]).toBeUndefined();
+    expect(problems(made)).toEqual([]);
+  });
+
+  it.each([
+    ["finished", 0.3, 1],
+    ["planned", 0.3, 0],
+  ])("sends %s set in Marfa to Reader once", async (progress, from, to) => {
+    const { made, read, row } = await reading("article", from);
+    made.marfa.edit(row().id, { progress });
+    for (let run = 0; run < 3; run++) await made.once();
+    expect(read.reading_progress).toBe(to);
+    expect(row().properties["progress"]).toBe(progress);
+    expect(made.vendor.writes).toHaveLength(1);
+    expect(problems(made)).toEqual([]);
+  });
+
+  it("leaves a word Reader has none for until the document is read on, with Reader turned off and on between", async () => {
+    const { made, read, row } = await reading("article", 0.3);
+    made.marfa.edit(row().id, { progress: "abandoned" });
+    read.title = "Retitled in Reader";
+    for (const readwise_reader of [true, true, false, true])
+      await made.once({ readwise_reader });
+    expect(row().properties).toMatchObject({
+      title: "Retitled in Reader",
+      progress: "abandoned",
+    });
+    expect(made.vendor.writes).toEqual([]);
+    read.reading_progress = 0.97;
+    await made.once();
+    expect(row().properties["progress"]).toBe("finished");
+  });
+
+  it("keeps a word set before the connector noted what Reader last said, until the document is read on", async () => {
+    const { made, read, row } = await reading("article", 0.3);
+    for (const { record } of made.marfa.agreements.values()) {
+      const beside = record["beside"] as Record<string, unknown> | undefined;
+      if (beside !== undefined) delete record["beside"];
+    }
+    made.marfa.edit(row().id, { progress: "abandoned" });
+    await made.once();
+    await made.once();
+    expect(row().properties["progress"]).toBe("abandoned");
+    read.reading_progress = 0.97;
+    await made.once();
+    expect(row().properties["progress"]).toBe("finished");
+  });
+
+  it("follows Reader again once the kind is back on its own type, however long the document's text is", async () => {
+    const { made, read, row } = await reading("article", 0.3);
+    const { mapping } = made.marfa;
+    Object.assign(read, { summary: "Long ".repeat(2_000) });
+    await made.once();
+    mapping.kinds["source"] = { enabled: true };
+    made.marfa.saveMapping();
+    const { version } = mapping;
+    mapping.rewrites = [
+      {
+        number: version,
+        version,
+        kinds: ["source"],
+        requested_at: "2026-09-25T09:00:00.000Z",
+      },
+    ];
+    await made.once();
+    await made.once();
+    expect(row().type).toBe("readwise.source");
+    read.reading_progress = 0.97;
+    await made.once();
+    expect(row().properties["progress"]).toBe("finished");
+    made.marfa.edit(row().id, { progress: "planned" });
+    await made.once();
+    expect(read.reading_progress).toBe(0);
+  });
 
   it("never sends a PDF's, and takes Reader's once it moves", async () => {
     const { made, read, row } = await reading("pdf", 0.3, {
