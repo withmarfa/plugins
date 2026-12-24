@@ -1,4 +1,4 @@
-import { readdir, rm } from "node:fs/promises";
+import { readdir, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
   childEnvironment,
@@ -8,10 +8,10 @@ import {
   type Spawn,
 } from "./child.js";
 import { CodeRefused, type CodeStore } from "./code.js";
-import { readIfThere, writeSecret } from "./files.js";
+import { checkWritable, readIfThere, writeSecret } from "./files.js";
 import { safePluginName, type Home } from "./home.js";
 import type { Log } from "./log.js";
-import type { Assigned, Code, HostApi } from "./marfa.js";
+import type { Assigned, Code, HostApi, Minted } from "./marfa.js";
 import {
   readMintRecord,
   reserveStart,
@@ -85,6 +85,17 @@ const exitMeaning: Record<number, string> = {
   4: "a setting is missing or not one it can use",
 };
 
+function mintRefusal(refused: Exclude<Minted, { kind: "ok" }>): string {
+  switch (refused.kind) {
+    case "failed":
+      return refused.reason;
+    case "unlinked":
+      return "Marfa refused this host's key";
+    case "unassigned":
+      return "Marfa says it is not assigned to this host";
+  }
+}
+
 function readOnlyTypes(entry: Assigned): string[] {
   return [
     ...new Set(
@@ -93,6 +104,10 @@ function readOnlyTypes(entry: Assigned): string[] {
         .map((kind) => kind.type),
     ),
   ];
+}
+
+function said(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function describeExit(exit: Exit): string {
@@ -120,6 +135,7 @@ function runInterval(entry: Assigned): number | undefined {
 
 const inputsReplacedReason =
   "a system file its sandbox was given has been replaced";
+const unassignedReason = "it is no longer assigned to this host";
 const fenceReason = "the operating-system sandbox can start again";
 
 function privateHostsSetting(entry: Assigned): string | undefined {
@@ -186,6 +202,8 @@ interface Slot {
   running?: Running | undefined;
   hold?: Hold | undefined;
   restartAt?: number | undefined;
+  // Why the start that `restartAt` tries again did not go through.
+  startError?: string | undefined;
   // Exited 0 by itself, as a connector that read a pause does: it starts again only once a later look shows it not paused.
   pausedOn?: number | undefined;
   crashes: number;
@@ -198,6 +216,7 @@ interface Slot {
   codeFailures: number;
   codeRetryAt?: number | undefined;
   codeError?: string | undefined;
+  pruneError?: string | undefined;
   fenceChecks: number;
   replacements?: { count: number; at: number };
   unchecked: number;
@@ -388,20 +407,30 @@ export class Supervisor {
   }
 
   private async forgetUnassigned(seen: ReadonlySet<string>): Promise<void> {
-    let names: string[];
-    try {
-      names = await readdir(this.options.home.connectors);
-    } catch {
-      return;
-    }
-    for (const name of names) {
+    for (const name of await this.kept()) {
       if (seen.has(name)) continue;
+      await this.forget(name, unassignedReason);
+    }
+  }
+
+  private async kept(): Promise<string[]> {
+    try {
+      return await readdir(this.options.home.connectors);
+    } catch {
+      return [];
+    }
+  }
+
+  private async forget(name: string, why: string): Promise<void> {
+    try {
       await rm(join(this.options.home.connectors, name), {
         recursive: true,
         force: true,
       });
+      this.log(`${name}: deleted its key and code, since ${why}`);
+    } catch (error) {
       this.log(
-        `${name}: deleted its key and code, since it is no longer assigned to this host`,
+        `${name}: could not delete its key and code (${said(error)}), though ${why}; delete its folder by hand`,
       );
     }
   }
@@ -409,10 +438,12 @@ export class Supervisor {
   private async unlink(): Promise<void> {
     this.unlinked = true;
     this.log(
-      "Marfa refused this host's key: the host was removed, or linked again on another machine. Its connectors are stopped and their keys and code deleted. To run connectors here again, install with a new link: marfa-connector-host install '<link>'",
+      "Marfa refused this host's key: the host was removed, or linked again on another machine. Its connectors stop, and their keys and code are deleted. To run connectors here again, install with a new link: marfa-connector-host install '<link>'",
     );
     await this.stop();
-    await rm(this.options.home.connectors, { recursive: true, force: true });
+    for (const name of await this.kept())
+      await this.forget(name, "Marfa refused this host's key");
+    await rmdir(this.options.home.connectors).catch(() => undefined);
   }
 
   async stop(): Promise<void> {
@@ -441,13 +472,19 @@ export class Supervisor {
           await this.drive(slot);
         } while (asked());
       } catch (error) {
-        this.log(
-          `${slot.plugin}: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        this.putOff(slot, `could not start: ${said(error)}`);
       } finally {
         slot.busy = false;
       }
     })();
+  }
+
+  private putOff(slot: Slot, why: string): void {
+    slot.crashes += 1;
+    const wait = doubling(restartMs, longestRestartMs, slot.crashes);
+    slot.restartAt = this.now() + wait;
+    slot.startError = why;
+    this.log(`${slot.plugin}: ${why}; trying again in ${duration(wait)}`);
   }
 
   private async reportSandbox(slot: Slot): Promise<void> {
@@ -489,7 +526,7 @@ export class Supervisor {
     } catch (error) {
       if (first && !signal.aborted)
         this.log(
-          `${slot.plugin}: could not report its sandbox mode (${error instanceof Error ? error.message : String(error)}); trying again after the next poll`,
+          `${slot.plugin}: could not report its sandbox mode (${said(error)}); trying again after the next poll`,
         );
     } finally {
       delete report.pending;
@@ -500,15 +537,9 @@ export class Supervisor {
     if (this.stopping) return;
     const { plugin } = slot;
     if (slot.removed) {
-      await this.stopChild(slot, "it is no longer assigned to this host");
+      await this.stopChild(slot, unassignedReason);
       this.slots.delete(plugin);
-      await rm(this.options.home.connector(plugin), {
-        recursive: true,
-        force: true,
-      });
-      this.log(
-        `${plugin}: deleted its key and code, since it is no longer assigned to this host`,
-      );
+      await this.forget(plugin, unassignedReason);
       return;
     }
     await this.reportPending(slot);
@@ -520,7 +551,7 @@ export class Supervisor {
     const code = entry.connector.code;
     if (code === undefined) {
       await this.stopChild(slot, `version ${entry.version} carries no code`);
-      await this.options.code.prune(plugin, undefined);
+      await this.prune(slot, undefined);
       if (slot.noCodeVersion !== entry.version) {
         slot.noCodeVersion = entry.version;
         this.log(
@@ -757,7 +788,7 @@ export class Supervisor {
       );
       slot.reachError = undefined;
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
+      const reason = said(error);
       if (slot.reachError !== reason && !this.stopping)
         this.log(
           `${slot.plugin}: could not read ${setting} (${reason}); it runs with this machine denied until a read succeeds`,
@@ -867,7 +898,7 @@ export class Supervisor {
       const message =
         error instanceof CodeRefused
           ? error.message
-          : `could not keep its code: ${error instanceof Error ? error.message : String(error)}`;
+          : `could not keep its code: ${said(error)}`;
       slot.codeFailures += 1;
       const wait = doubling(codeRetryMs, longestCodeRetryMs, slot.codeFailures);
       slot.codeRetryAt = this.now() + wait;
@@ -876,6 +907,18 @@ export class Supervisor {
         `${slot.plugin} ${slot.entry.version}: ${message}${slot.running === undefined ? "" : `; version ${slot.running.version} keeps running`}; trying again in ${duration(wait)}`,
       );
       return undefined;
+    }
+  }
+
+  private async prune(slot: Slot, keep: string | undefined): Promise<void> {
+    try {
+      await this.options.code.prune(slot.plugin, keep);
+      slot.pruneError = undefined;
+    } catch (error) {
+      const why = said(error);
+      if (slot.pruneError !== why)
+        this.log(`${slot.plugin}: could not delete old code (${why})`);
+      slot.pruneError = why;
     }
   }
 
@@ -898,7 +941,7 @@ export class Supervisor {
       storage.available = false;
       if (!slot.reservationFailed)
         this.log(
-          `${plugin}: could not record its launch sequence (${error instanceof Error ? error.message : String(error)})`,
+          `${plugin}: could not record its launch sequence (${said(error)})`,
         );
       slot.reservationFailed = true;
     };
@@ -923,27 +966,33 @@ export class Supervisor {
             ? `version ${entry.version} replaces ${mintedFor ?? "an unknown version"}`
             : undefined;
     if (cause !== undefined) {
+      const unkept = (error: unknown): void => {
+        this.putOff(
+          slot,
+          `not started, since its key could not be kept: ${said(error)}`,
+        );
+      };
+      // Each mint revokes the last key and is written in the owner's audit log.
+      try {
+        checkWritable(home.connector(plugin));
+      } catch (error) {
+        unkept(error);
+        return;
+      }
       const minted = await this.options.api.mint(plugin);
       if (minted.kind !== "ok") {
-        const now = this.now();
-        if (minted.kind === "unlinked" || minted.kind === "unassigned") {
-          this.nextPollAt = now;
-          this.log(
-            `${plugin}: Marfa would not mint its key (${minted.kind === "unlinked" ? "it refused this host's key" : "it is not assigned to this host"}), so the host asks Marfa again`,
-          );
-          return;
-        }
-        slot.crashes += 1;
-        const wait = doubling(restartMs, longestRestartMs, slot.crashes);
-        slot.restartAt = now + wait;
-        this.log(
-          `${plugin}: could not mint its key (${minted.reason}); trying again in ${duration(wait)}`,
-        );
+        if (minted.kind !== "failed") this.nextPollAt = this.now();
+        this.putOff(slot, `could not mint its key (${mintRefusal(minted)})`);
         return;
       }
       key = minted.key;
       keyId = minted.keyId;
-      writeSecret(home.key(plugin), key);
+      try {
+        writeSecret(home.key(plugin), key);
+      } catch (error) {
+        unkept(error);
+        return;
+      }
       if (storage.available) {
         try {
           writeMintRecord(marker, {
@@ -1027,6 +1076,7 @@ export class Supervisor {
       running.fenceCheckAt = running.startedAt + this.fenceWait(slot);
     else slot.fenceChecks = 0;
     slot.running = running;
+    slot.startError = undefined;
     // The connector reads the request as its first run starts.
     if (request !== null) slot.actedRequest = request;
     this.log(
@@ -1047,7 +1097,7 @@ export class Supervisor {
       if (slot.entry === entry || slot.entry.key_id === keyId)
         void this.reportSandbox(slot);
     }
-    await this.options.code.prune(plugin, code.sha256);
+    await this.prune(slot, code.sha256);
   }
 
   private exited(slot: Slot, running: Running, exit: Exit): void {
@@ -1165,7 +1215,7 @@ export class Supervisor {
     } catch (failure) {
       slot.pending = pending;
       this.log(
-        `${slot.plugin}: could not report the failure to Marfa (${failure instanceof Error ? failure.message : String(failure)}); trying again after the next poll`,
+        `${slot.plugin}: could not report the failure to Marfa (${said(failure)}); trying again after the next poll`,
       );
     }
   }
@@ -1265,7 +1315,10 @@ export class Supervisor {
             slot.uncheckedUntil,
           );
         if (slot.restartAt !== undefined)
-          return stopped("waiting to start again", slot.restartAt);
+          return stopped(
+            slot.startError ?? "waiting to start again",
+            slot.restartAt,
+          );
         return stopped("starting");
       });
     return {

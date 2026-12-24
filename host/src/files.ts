@@ -39,6 +39,13 @@ export function writeSecret(path: string, text: string): void {
   writeWhole(path, text, 0o600);
 }
 
+// Tries what `writeWhole` does, so a folder that would refuse a file is found out before there is one to lose.
+export function checkWritable(folder: string): void {
+  const tried = join(folder, `.${randomBytes(6).toString("hex")}.tried`);
+  writeWhole(tried, "\n", 0o600);
+  rmSync(tried);
+}
+
 export function readIfThere(path: string): string | undefined {
   try {
     return readFileSync(path, "utf8");

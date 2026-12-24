@@ -15,7 +15,7 @@ import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   commandLink,
   install,
@@ -38,7 +38,15 @@ import { takeLock } from "../src/lock.js";
 import { RedeemRefused } from "../src/marfa.js";
 import { ServiceRefused, type Owned, type Service } from "../src/service.js";
 import { updatesOff } from "../src/update.js";
-import { assigned, marfaAnswer, scratch, until } from "./helpers.js";
+import {
+  assigned,
+  connectorCode,
+  logOf,
+  marfaAnswer,
+  scratch,
+  sha256,
+  until,
+} from "./helpers.js";
 
 function printed(): Io & { lines: string[] } {
   const lines: string[] = [];
@@ -632,6 +640,57 @@ describe("running the connector host", () => {
       "install with a new link: marfa-connector-host install '<link>'",
     );
   });
+});
+
+describe("a host whose loop fails", () => {
+  it("stops its connectors, frees the folder and exits 1, which its service starts again", async () => {
+    const home = await linked();
+    const code = connectorCode();
+    mkdirSync(home.code("rss"), { recursive: true });
+    writeFileSync(home.codeFile("rss", sha256(code)), code);
+    let connectors: unknown = [
+      assigned("rss", "0.0.1", {
+        url: "https://code.example.com/rss",
+        sha256: sha256(code),
+        size: code.length,
+      }),
+    ];
+    const clock = vi.spyOn(Date, "now");
+    const running = run({
+      home,
+      env: {},
+      execPath: process.execPath,
+      stopped: new Promise(() => undefined),
+      send: (input, init) => {
+        const { url } = new Request(input, init);
+        return Promise.resolve(
+          url.endsWith("/self")
+            ? marfaAnswer(200, { id: "host-1", name: "Studio Mac", connectors })
+            : marfaAnswer(201, {
+                plugin: "rss",
+                key: "marfa_k1_rss",
+                key_id: "key-1",
+                source: "rss",
+              }),
+        );
+      },
+      tickMs: 10,
+    });
+    try {
+      await until(() => logOf(home, "rss").includes("START "));
+      // An answer the loop cannot read, at the poll a clock that jumps asks for.
+      connectors = null;
+      const jumped = performance.timeOrigin + performance.now() + 3_600_000;
+      clock.mockImplementation(() => jumped);
+      expect(await running).toBe(1);
+    } finally {
+      clock.mockRestore();
+    }
+    const log = readFileSync(home.hostLog, "utf8");
+    expect(log).toContain("failed, so it stops every connector");
+    expect(log).toMatch(/rss: stopped/);
+    expect(existsSync(home.lock)).toBe(false);
+  }, 60_000);
 });
 
 describe("a host whose Marfa another server answers for", () => {

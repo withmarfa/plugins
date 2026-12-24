@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -11,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeSecret, writeWhole } from "../src/files.js";
 import { takeInputs } from "../src/inputs.js";
 import { maxHeapMb, permissionFlags } from "../src/permission-flags.js";
@@ -1270,6 +1271,126 @@ describe("the connector host's supervisor", () => {
     await step();
     expect(api.polls).toBe(back + 1);
     expect(supervisor.status().pollError).toBeUndefined();
+  });
+
+  describe("when a connector's folder is not the host's to change", () => {
+    const readOnly: string[] = [];
+    const lock = (folder: string): void => {
+      mkdirSync(folder, { recursive: true });
+      chmodSync(folder, 0o500);
+      readOnly.push(folder);
+    };
+    afterEach(() => {
+      for (const folder of readOnly.splice(0))
+        if (existsSync(folder)) chmodSync(folder, 0o700);
+    });
+
+    it("makes no key it could not keep, waits longer each time, says why, and starts once it can", async () => {
+      const { home, api, server, clock, step, supervisor, lines, spawned } =
+        supervised();
+      api.connectors = [
+        assigned("rss", "0.0.1", server.serve("rss", connectorCode())),
+        assigned("news", "0.0.1", server.serve("news", connectorCode())),
+      ];
+      mkdirSync(home.code("rss"), { recursive: true });
+      lock(home.connector("rss"));
+      for (let n = 0; n < 60; n++) {
+        await step();
+        clock.advance(1000);
+      }
+      expect(api.keys.map((key) => key.split("_")[2])).toEqual(["news"]);
+      expect(spawned("news")).toBe(1);
+      expect(
+        lines
+          .filter((line) => line.startsWith("rss: "))
+          .map((line) => /trying again in (.*)$/.exec(line)?.[1]),
+      ).toEqual(["5 s", "10 s", "20 s", "40 s"]);
+      const rss = supervisor.status().connectors[0];
+      expect(rss?.detail).toMatch(
+        /^not started, since its key could not be kept: EACCES/,
+      );
+      expect(rss?.nextStart).toBeDefined();
+      chmodSync(home.connector("rss"), 0o700);
+      clock.advance(5 * minute);
+      await step();
+      expect(spawned("rss")).toBe(1);
+      expect(supervisor.status().connectors[0]?.detail).toBe("running");
+    });
+
+    it("waits longer each time when the key Marfa just made cannot be written", async () => {
+      const { home, api, server, clock, step, supervisor } = supervised();
+      api.connectors = [
+        assigned("rss", "0.0.1", server.serve("rss", connectorCode())),
+      ];
+      const mint = api.mint.bind(api);
+      api.mint = (plugin) => {
+        lock(home.connector(plugin));
+        return mint(plugin);
+      };
+      mkdirSync(home.code("rss"), { recursive: true });
+      for (let n = 0; n < 30; n++) {
+        await step();
+        chmodSync(home.connector("rss"), 0o700);
+        clock.advance(1000);
+      }
+      expect(api.keys).toHaveLength(3);
+      expect(supervisor.status().connectors[0]?.detail).toContain(
+        "its key could not be kept",
+      );
+    });
+
+    it("waits longer each time when it cannot read the key it kept", async () => {
+      const { home, api, server, clock, step, supervisor, lines } =
+        supervised();
+      api.connectors = [
+        assigned("rss", "0.0.1", server.serve("rss", connectorCode())),
+      ];
+      writeSecret(home.key("rss"), "marfa_k1_rss");
+      chmodSync(home.key("rss"), 0);
+      for (let n = 0; n < 30; n++) {
+        await step();
+        clock.advance(1000);
+      }
+      expect(lines.filter((line) => line.includes("EACCES"))).toHaveLength(3);
+      expect(supervisor.status().connectors[0]?.detail).toMatch(
+        /^could not start: EACCES/,
+      );
+    });
+
+    it("logs a leftover folder it cannot delete once, and starts every connector", async () => {
+      const { home, api, server, step, poll, spawned, lines } = supervised();
+      api.connectors = [
+        assigned("rss", "0.0.1", server.serve("rss", connectorCode())),
+      ];
+      mkdirSync(home.connector("gone"), { recursive: true });
+      writeFileSync(join(home.connector("gone"), "key"), "marfa_k1_gone");
+      lock(home.connector("gone"));
+      await step();
+      await poll();
+      await poll();
+      expect(spawned("rss")).toBe(1);
+      expect(lines.filter((line) => line.startsWith("gone: "))).toEqual([
+        expect.stringMatching(
+          /^gone: could not delete its key and code \(EACCES/,
+        ),
+      ]);
+    });
+
+    it("still leaves when Marfa refuses the host's key, deleting every key it can", async () => {
+      const { home, api, server, step, poll, lines } = supervised();
+      api.connectors = [
+        assigned("rss", "0.0.1", server.serve("rss", connectorCode())),
+        assigned("news", "0.0.1", server.serve("news", connectorCode())),
+      ];
+      await step();
+      lock(home.connector("news"));
+      api.answer = { kind: "unlinked" };
+      expect(await poll()).toBe("unlinked");
+      expect(existsSync(home.connector("rss"))).toBe(false);
+      expect(lines.join("\n")).toContain(
+        "news: could not delete its key and code (EACCES",
+      );
+    });
   });
 
   it("asks Marfa at once and wakes every connector when the clock jumps, as after sleep", async () => {

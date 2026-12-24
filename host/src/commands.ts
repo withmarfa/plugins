@@ -401,10 +401,20 @@ export async function run(options: RunOptions): Promise<number> {
     await supervisor.stop();
     log("stopped");
     return 0;
+  } catch (error) {
+    log(
+      `failed, so it stops every connector and exits for its service to start it again: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
+    );
+    await supervisor.stop();
+    return 1;
   } finally {
     checks.abort();
     await checking;
-    rmSync(home.status, { force: true });
+    try {
+      rmSync(home.status, { force: true });
+    } catch {
+      // `status` reads it only while a live `run` holds the lock.
+    }
     lock.release();
   }
 }
