@@ -44,7 +44,6 @@ let items: VendorItem[];
 let writes: VendorWrite[];
 let refuseNextWrite: number | undefined;
 let refuseNextPut: number | undefined;
-let hangNext: string | undefined;
 let loseNext: string | undefined;
 let allowed: number;
 let readOnlyToken: boolean;
@@ -62,7 +61,6 @@ beforeEach(async () => {
   writes = [];
   refuseNextWrite = undefined;
   refuseNextPut = undefined;
-  hangNext = undefined;
   loseNext = undefined;
   allowed = Infinity;
   readOnlyToken = false;
@@ -101,10 +99,6 @@ beforeEach(async () => {
       const named = /^\/items\/(.+)$/.exec(req.url ?? "/")?.[1];
       if (named !== undefined && forbidden.has(decodeURIComponent(named))) {
         res.writeHead(403).end();
-        return;
-      }
-      if (hangNext === req.method) {
-        hangNext = undefined;
         return;
       }
       // What follows still lands: only its answer is lost.
@@ -403,25 +397,18 @@ describe("the template, run as a process", () => {
     expect(marfa.row("acct:1").state).toBe("active");
   });
 
-  it("makes the item again when the row is restored and the vendor no longer has it", async () => {
-    items = [{ id: "1", title: "One", created: "2026-09-01T10:00:00.000Z" }];
+  it("keeps a restored row whose item the vendor no longer has, and says that it waits", async () => {
+    items = listOf(2);
     expect((await once()).code).toBe(0);
-    const mine = marfa.row("acct:1");
-    marfa.trash(mine.id);
+    const row = marfa.row("acct:0");
+    marfa.trash(row.id);
     expect((await once()).code).toBe(0);
-    items = items.filter((item) => item.id !== "1");
-
-    marfa.restore(mine.id);
-    writes.length = 0;
+    items = items.slice(1);
+    marfa.restore(row.id);
     expect((await once()).code).toBe(0);
-    expect(writes.map((write) => [write.method, write.path])).toEqual([
-      ["POST", "/items"],
-    ]);
-    expect(writes[0]?.idempotencyKey).toBe(`${mine.id}:1`);
-    const made = items.find((item) => item.id.startsWith("made-"));
-    expect(made?.title).toBe("One");
-    expect(marfa.row("acct:1").properties["example_id"]).toBe(made?.id);
-    expect(marfa.row("acct:1").state).toBe("active");
+    expect((await once()).code).toBe(0);
+    expect(marfa.byId(row.id).state).toBe("active");
+    expect(conditions()[`change-refused:${row.id}`]).toContain("404");
   });
 
   it("keeps a change the vendor refuses, unsent until the row changes, and the run lands", async () => {
@@ -472,24 +459,6 @@ describe("the template, run as a process", () => {
     expect(items[0]?.deleted).toBe(true);
   });
 
-  it("makes the item again on the next run where the vendor answered the remake with 503", async () => {
-    items = [{ id: "1", title: "One", created: "2026-09-01T10:00:00.000Z" }];
-    expect((await once()).code).toBe(0);
-    const mine = marfa.row("acct:1");
-    marfa.trash(mine.id);
-    expect((await once()).code).toBe(0);
-    items = items.filter((item) => item.id !== "1");
-    marfa.restore(mine.id);
-    refuseNextWrite = 503;
-    expect((await once()).code).toBe(0);
-    expect(items).toEqual([]);
-    expect(marfa.row("acct:1").properties["example_id"]).toBe("1");
-    expect((await once()).code).toBe(0);
-    const made = items.find((item) => item.id.startsWith("made-"));
-    expect(made?.title).toBe("One");
-    expect(marfa.row("acct:1").properties["example_id"]).toBe(made?.id);
-  });
-
   it("sends a create the vendor refused again under a key of its own once the row changes", async () => {
     const theirs = marfa.insert(
       undefined,
@@ -532,7 +501,7 @@ describe("the template, run as a process", () => {
     });
   });
 
-  it("makes one item and one row where the answer to a create is lost, and holds new items until it is settled", async () => {
+  it("makes one item and one row where the answer to a create is lost, and reads in the other new items meanwhile", async () => {
     items = listOf(1);
     expect((await once()).code).toBe(0);
     items.push({ ...items[0], id: "new", created: "2026-09-02" });
@@ -544,15 +513,19 @@ describe("the template, run as a process", () => {
     );
     loseNext = "POST";
     expect((await once()).code).toBe(0);
-    expect(marfa.rows).toHaveLength(2);
-    expect(conditions()["unclaimed"]).toContain("new items wait (2)");
+    expect(marfa.rows.map((row) => row.properties["example_id"])).toEqual([
+      "0",
+      undefined,
+      "new",
+    ]);
+    expect(conditions()["unclaimed"]).toContain(theirs.id);
     expect((await once()).code).toBe(0);
     expect(marfa.byId(theirs.id).properties["example_id"]).toBe("made-1");
     expect([items.length, marfa.rows.length]).toEqual([3, 3]);
     expect(conditions()).toEqual({});
   });
 
-  it("deletes what a create with no answer made once its row is in the bin, and asks nothing for one the vendor refused", async () => {
+  it("deletes what a create with no answer made once its row is in the bin, brings it back with the row, and asks nothing for one the vendor refused", async () => {
     const make = (title: string) =>
       marfa.insert(undefined, { title }, "example.item", "person");
     const refused = make("Refused");
@@ -572,6 +545,10 @@ describe("the template, run as a process", () => {
     expect((await once()).code).toBe(0);
     expect(items.map((item) => item.deleted)).toEqual([true]);
     expect(marfa.rows.filter((row) => row.state === "active")).toEqual([]);
+
+    marfa.restore(lost.id);
+    expect((await once()).code).toBe(0);
+    expect(items.map((item) => item.deleted)).toEqual([false]);
   });
 
   it("links a replayed create before updating it, so a refused update leaves one item, linked", async () => {
@@ -593,28 +570,6 @@ describe("the template, run as a process", () => {
       ["made-1", "Theirs, edited again"],
     ]);
     expect(marfa.byId(theirs.id).properties["example_id"]).toBe("made-1");
-  });
-
-  it("links a replayed remake before updating it, so a refused update leaves one item, linked", async () => {
-    items = [{ id: "1", title: "One", created: "2026-09-01T10:00:00.000Z" }];
-    expect((await once()).code).toBe(0);
-    const mine = marfa.row("acct:1");
-    marfa.trash(mine.id);
-    expect((await once()).code).toBe(0);
-    items = items.filter((item) => item.id !== "1");
-    marfa.restore(mine.id);
-    marfa.refuseNext(`PATCH /items/${mine.id}`, 503, "unavailable");
-    expect((await once()).code).not.toBe(0);
-    marfa.edit(mine.id, { title: "One, back" });
-    refuseNextPut = 422;
-    expect((await once()).code).toBe(0);
-    expect(marfa.row("acct:1").properties["example_id"]).toBe("made-1");
-    marfa.edit(mine.id, { title: "One, back again" });
-    expect((await once()).code).toBe(0);
-    expect(items.map((item) => [item.id, item.title, item.deleted])).toEqual([
-      ["made-1", "One, back again", false],
-    ]);
-    expect(marfa.row("acct:1").properties["example_id"]).toBe("made-1");
   });
 
   it("exits 4 when the vendor refuses the token, naming the setting and never its value", async () => {
@@ -878,6 +833,20 @@ describe("the template, run as a process", () => {
     expect(conditions()).toEqual({});
   });
 
+  it("goes on after the vendor refuses each delete of a large batch", async () => {
+    items = listOf(30);
+    expect((await once()).code).toBe(0);
+    for (const row of marfa.rows.slice(0, 25)) marfa.trash(row.id);
+    for (const { id } of items.slice(0, 25)) forbidden.add(id);
+    expect((await once()).code).toBe(1);
+    const value = confirmation("deletes-held", "example_confirm_deletes");
+    expect((await once({ example_confirm_deletes: value })).code).toBe(0);
+    expect((await once()).code).toBe(0);
+    expect(Object.values(conditions()).join()).toContain(
+      "waits until the row is restored in Marfa: the example vendor answered 403",
+    );
+  });
+
   it("holds a large batch of deletes of items the listing leaves out", async () => {
     items = listOf(30);
     expect((await once()).code).toBe(0);
@@ -1036,10 +1005,10 @@ describe("the template, run as a process", () => {
     expect(conditions()["unreadable"]).toContain("1 item");
   });
 
-  it("fails the run, to be tried again, when the vendor does not answer a read in time", async () => {
+  it("fails the run, to be tried again, when the vendor does not answer a read", async () => {
     items = [{ id: "1", title: "One", created: "2026-09-01T10:00:00.000Z" }];
-    hangNext = "GET";
-    const { code, output } = await once({ example_timeout_ms: 300 });
+    loseNext = "GET";
+    const { code, output } = await once();
     expect(code).toBe(1);
     expect(output).toContain("the example vendor did not answer");
     expect(marfa.runs.at(-1)?.outcome).toBe("failed");
@@ -1047,20 +1016,20 @@ describe("the template, run as a process", () => {
     expect(marfa.rows.map((row) => row.source_id)).toEqual(["acct:1"]);
   });
 
-  it("waits a change to the next run when the vendor does not answer a write in time", async () => {
+  it("waits a change to the next run when the vendor does not answer a write", async () => {
     items = [{ id: "1", title: "One", created: "2026-09-01T10:00:00.000Z" }];
     expect((await once()).code).toBe(0);
     const mine = marfa.row("acct:1");
     marfa.edit(mine.id, { title: "One, edited" });
-    hangNext = "PUT";
-    expect((await once({ example_timeout_ms: 300 })).code).toBe(0);
+    loseNext = "PUT";
+    expect((await once()).code).toBe(0);
     expect(marfa.runs.at(-1)?.outcome).toBe("succeeded");
     expect(marfa.runs.at(-1)?.summary).toContain(
       "1 change waits: the example vendor did not answer",
     );
-    expect(items[0]?.title).toBe("One");
     expect((await once()).code).toBe(0);
     expect(items[0]?.title).toBe("One, edited");
+    expect(conditions()).toEqual({});
   });
 
   it.each([
@@ -1069,18 +1038,12 @@ describe("the template, run as a process", () => {
       "an address that is not the vendor's",
       { example_url: "https://api.example.com.vendor.example" },
     ],
-    ["a time limit that is not a number", { example_timeout_ms: "soon" }],
-    ["a time limit of zero", { example_timeout_ms: 0 }],
-    [
-      "a time limit longer than a timer holds",
-      { example_timeout_ms: 3_000_000_000 },
-    ],
   ])("stops the run, exits 4 and writes nothing, on %s", async (_, given) => {
     items = [{ id: "1", title: "One", created: "2026-09-01T10:00:00.000Z" }];
     const { code, output } = await once(given);
     expect(code).toBe(4);
     expect(output).toContain("the connector cannot run with its settings: ");
-    expect(output).toMatch(/example_(url|timeout_ms)/);
+    expect(output).toContain("example_url");
     expect(marfa.rows).toEqual([]);
     expect(vendorCalls).toEqual([]);
   });
