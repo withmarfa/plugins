@@ -381,7 +381,8 @@ async function syncCalendar(
   const gone = new Set<string>();
   // The listing and these individual reads can advance independently.
   // A single lookup answers every reason for checking an unlisted event.
-  const deferred = new Set(kept?.deferred);
+  const again = new Set(kept?.deferred);
+  const deferred = new Set(again);
   const lookups = new Set(deferred);
   if (whole) {
     // A whole read lists what Google still holds: a row it does not list is
@@ -433,6 +434,7 @@ async function syncCalendar(
     gone,
     waiting,
     refused,
+    again,
   );
   await withMoves(run, scoped, calendar.id, plan);
   if (plan.entries.length > 0) await scoped.upsert(eventType, plan.entries);
@@ -537,6 +539,7 @@ async function planEvents(
   gone: ReadonlySet<string>,
   waiting: ReadonlySet<string>,
   refusedReads: ReadonlySet<string>,
+  again: ReadonlySet<string>,
 ): Promise<Plan> {
   const { api, access } = run;
   const account = access.account;
@@ -649,8 +652,8 @@ async function planEvents(
     }
     const seen = cancelled.get(id) ?? [];
     let all: Cancellation[] = seen;
-    if (run.context.hints !== undefined) {
-      // The row may hold the edit this run sends, so no cancellation is carried over from it: Google is asked for those of every year, once per calendar.
+    if (run.context.hints !== undefined || again.has(id)) {
+      // The row may hold the edit this run sends, or lack a date Google cancelled, so no cancellation is carried over from it: Google is asked for those of every year, once per calendar.
       if (!whole) {
         inventory ??= await api.inventory(calendar.id);
         all = [...seen, ...cancellationsOf(inventory, id)];

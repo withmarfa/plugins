@@ -88,6 +88,8 @@ export function connector(options?: GoogleOptions) {
         readOnly: eventReadOnly,
         derived: eventDerived,
         retired: eventRetired,
+        agreedBase: true,
+        merges: ["recurrence"],
         revive: "delivered",
       },
     ],

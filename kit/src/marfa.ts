@@ -1772,6 +1772,8 @@ export class Marfa {
           },
         },
       );
+      // An item in the bin shows none.
+      if (response.status === 404) return { data: [], next_cursor: null };
       if (data === undefined) throw refusal(response, error);
       return data;
     });

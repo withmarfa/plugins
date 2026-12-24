@@ -104,10 +104,10 @@ export async function parseJson(
   }
   if (!response.ok) {
     throw classify(
+      settings,
       response.status,
       body,
       response.headers.get("Retry-After"),
-      settings.now(),
     );
   }
   return body;

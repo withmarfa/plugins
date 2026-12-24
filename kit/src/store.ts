@@ -628,6 +628,7 @@ export class Store {
     private readonly process: string,
     private readonly hooks?: {
       changed(id: string): void;
+      isUnanswered(id: string): boolean;
       acknowledged(id: string): void;
       agreed(id: string, link: string, changed: boolean): void;
       unagreed(id: string): void;
@@ -813,7 +814,11 @@ export class Store {
     for (const key of ["byHand", "wrote", "beside"] as const)
       if (Object.keys(next[key] ?? {}).length === 0)
         Reflect.deleteProperty(next, key);
-    if (next.state !== "trashed" && next.waiting?.[stateKey] === undefined)
+    if (
+      next.state !== "trashed" &&
+      next.waiting?.[stateKey] === undefined &&
+      this.hooks?.isUnanswered(id) !== true
+    )
       Reflect.deleteProperty(next, "beforeTrash");
     const waits = Object.entries(next.edited ?? {}).filter(
       ([key]) => next.waiting?.[key] !== undefined,

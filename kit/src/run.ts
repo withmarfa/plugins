@@ -2714,26 +2714,32 @@ export async function runOnce<E extends SettingsDeclaration>(
     const { gaveUp } = setup.marfa;
     if (gaveUp !== undefined) throw gaveUp;
   };
-  const store = new Store(setup.marfa, setup.connectorId, setup.process, {
-    changed: (id) => {
-      const ownership = owners.get(id) ?? new Set<Scope | undefined>();
-      ownership.add(activeScope);
-      owners.set(id, ownership);
-      activeScope?.ids.add(id);
+  const store: Store = new Store(
+    setup.marfa,
+    setup.connectorId,
+    setup.process,
+    {
+      changed: (id) => {
+        const ownership = owners.get(id) ?? new Set<Scope | undefined>();
+        ownership.add(activeScope);
+        owners.set(id, ownership);
+        activeScope?.ids.add(id);
+      },
+      isUnanswered: (id) => outbound.get(id)?.acknowledged === false,
+      acknowledged: (id) => {
+        const ownership = owners.get(id);
+        ownership?.delete(undefined);
+        if (ownership?.size === 0) owners.delete(id);
+      },
+      agreed: (id, link, changed) => {
+        proof.noteAgreed(id, link, changed);
+      },
+      unagreed: (id) => {
+        proof.noteUnagreed(id);
+      },
+      check: checkDurability,
     },
-    acknowledged: (id) => {
-      const ownership = owners.get(id);
-      ownership?.delete(undefined);
-      if (ownership?.size === 0) owners.delete(id);
-    },
-    agreed: (id, link, changed) => {
-      proof.noteAgreed(id, link, changed);
-    },
-    unagreed: (id) => {
-      proof.noteUnagreed(id);
-    },
-    check: checkDurability,
-  });
+  );
   const serial = async <T>(
     scope: Scope | undefined,
     work: () => Promise<T>,
@@ -2790,7 +2796,12 @@ export async function runOnce<E extends SettingsDeclaration>(
   const unreachedKeys = new Set<string>();
   const unreachedBatches: { prefixes: string[]; exceptKeys: string[] }[] = [];
   const waiting = new Map<string, { message: string; ids: Set<string> }>();
-  const unreached = (id: string, error: Unreachable): void => {
+  // Rows that a change with no answer takes something out of.
+  const leaving = new Map<string, Unreachable>();
+  const unreached = (change: Change, error: Unreachable): void => {
+    const { id } = change.item;
+    for (const { removed } of Object.values(change.connections ?? {}))
+      for (const row of removed) leaving.set(row.trashed_with ?? row.id, error);
     if (error.scope === undefined) {
       raised.set(`unreachable:${id}`, error.message);
       return;
@@ -4614,19 +4625,28 @@ export async function runOnce<E extends SettingsDeclaration>(
     isRevived,
     keepBeforeTrash: async (item, value) => {
       check();
-      if (activeOutbound?.change.kind !== "trashed")
-        throw new Error("keepBeforeTrash is called only while a trash is sent");
+      if (activeOutbound === undefined)
+        throw new Error(
+          "keepBeforeTrash is called only while a change is sent",
+        );
       if (outboundBusy)
         throw new Error("outbound journal operations must be awaited");
-      const kept = checkedJson(value) as JsonValue;
-      if (Buffer.byteLength(JSON.stringify(kept)) > beforeTrashBytes)
-        return false;
+      const { kind } = activeOutbound.change;
       outboundBusy = true;
       try {
         await store.fetch([item.id]);
         const agreement = store.get(item.id);
         if (agreement === undefined) return false;
+        const wanted =
+          typeof value === "function"
+            ? value(structuredClone(agreement.beforeTrash))
+            : value;
+        if (wanted === undefined) return true;
+        const kept = checkedJson(wanted) as JsonValue;
+        if (Buffer.byteLength(JSON.stringify(kept)) > beforeTrashBytes)
+          return false;
         const trashing = agreement.state !== "trashed";
+        if (trashing && kind !== "trashed") return false;
         if (trashing && agreement.waiting?.[stateKey] === undefined)
           throw new Unreachable(
             `${item.id} went to the bin after this run read Marfa, so the trash waits for the next run`,
@@ -6797,19 +6817,27 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (
       kind.agreedBase !== true ||
       change.kind === "created" ||
-      change.made !== undefined ||
-      change.changed.size === 0
+      change.made !== undefined
     )
       return change;
+    // Marfa shows no versions of an item in the bin, so a trash has no base to
+    // give. An `agreed` without the field still says that it overtook an edit,
+    // whose value a connector would otherwise keep as the agreed one.
+    const fields =
+      change.kind === "trashed"
+        ? changedInMarfa(agreement, kind.merges ?? [], change.item.properties)
+        : [...change.changed];
+    if (fields.length === 0) return change;
     const agreed: Record<string, JsonValue> = {};
     const wanted = new Map<string, string[]>();
-    for (const field of change.changed) {
+    for (const field of fields) {
       const vendor = agreement.moved?.[field] ?? agreement.vendor[field] ?? "";
       const marfa = agreement.marfa[field] ?? "";
       if (vendor === "") agreed[field] = null;
       else wanted.set(field, marfa === "" ? [vendor] : [vendor, marfa]);
     }
-    if (wanted.size === 0) return { ...change, agreed };
+    if (wanted.size === 0 || change.kind === "trashed")
+      return { ...change, agreed };
     const versions = (await setup.marfa.versions(change.item.id)).reverse();
     for (const [field, marks] of wanted) {
       for (const marked of marks) {
@@ -7517,7 +7545,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           return { taken: true, answer: answer ?? undefined };
         } catch (error) {
           if (error instanceof Unreachable) {
-            unreached(change.item.id, error);
+            unreached(change, error);
             return { taken: false, why: "unreachable" };
           }
           if (error instanceof Declined && error.leave)
@@ -7693,6 +7721,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       await store.flush([current.id]);
     }
     if (changeKind === "trashed") {
+      const unanswered = leaving.get(current.id);
+      if (unanswered !== undefined) {
+        unreached(change, unanswered);
+        return;
+      }
       if (!outbound.has(current.id) && journaledFill("trashed")) {
         trashUnsent("behind");
         return;
@@ -7753,7 +7786,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         return;
       }
       if (error instanceof Unreachable) {
-        unreached(current.id, error);
+        unreached(change, error);
         return;
       }
       if (error instanceof Refused) {
@@ -9094,7 +9127,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       } catch (error) {
         check();
         if (error instanceof Unreachable) {
-          unreached(id, error);
+          unreached(change, error);
           return;
         }
         if (
@@ -9223,7 +9256,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             await decline(kind, item, [...change.changed], change, error);
             // Back from another row's trash, a declined remake only returns it.
             if (cascade) returned(id);
-          } else if (error instanceof Unreachable) unreached(id, error);
+          } else if (error instanceof Unreachable) unreached(change, error);
           else if (error instanceof Refused) refuse(id, change, error);
           else throw error;
           return "waits";
@@ -9487,7 +9520,16 @@ export async function runOnce<E extends SettingsDeclaration>(
         for (const id of rows.marked) order.add(id);
         for (const id of rows.awaitingCopy) awaitingCopy.add(id);
       }
-      for (const id of order) {
+      // A vendor's delete can take what is in the thing deleted, so what a
+      // person moved out of it goes first. The rest keep the order they were
+      // changed in: an edit may need something deleted before it.
+      const isMoved = (id: string): boolean =>
+        inLane(id)?.item.state !== "trashed" &&
+        store.get(id)?.waiting?.[connectionsKey] !== undefined;
+      for (const id of [
+        ...[...order].filter(isMoved),
+        ...[...order].filter((id) => !isMoved(id)),
+      ]) {
         if (done.has(id) || awaitingCopy.has(id)) continue;
         const agreement = store.get(id);
         const found = await find(id);
@@ -9548,7 +9590,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             raised.set(`declined:${item.id}`, error.message);
             purged.delete(item.id);
           } else if (error instanceof NoRoom) unsent.roomless += 1;
-          else if (error instanceof Unreachable) unreached(item.id, error);
+          else if (error instanceof Unreachable) unreached(change, error);
           else if (error instanceof Refused) await refusedPurge(item, error);
           else throw error;
           continue;
