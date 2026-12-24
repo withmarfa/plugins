@@ -14,6 +14,7 @@ import {
   mapHighlight,
   ofAnotherAccount,
   parsePage,
+  unsaidFields,
   validId,
   type ExportClient,
   type ExportPage,
@@ -1011,6 +1012,9 @@ export class ReaderIdentities {
       );
     let exportText: string | undefined;
     let exportColor: string | null | undefined;
+    // What the export says of it, which is nothing where a whole read of it found none.
+    let exported: Readonly<Record<string, unknown>> | undefined =
+      alias === undefined && this.prepared ? {} : undefined;
     if (kind === "highlight" && alias && sourceId !== undefined) {
       const sources = await this.sourceEvidence(sourceId);
       try {
@@ -1033,18 +1037,6 @@ export class ReaderIdentities {
             throw new Error(
               "Reader lifecycle active alias needs complete export reconciliation",
             );
-          const evidence = selected[0];
-          if (evidence === undefined)
-            throw new Error("Reader lifecycle active alias is unavailable");
-          this.enriched.set(
-            canonical,
-            mapHighlight(
-              this.account,
-              evidence.source.user_book_id,
-              evidence.highlight,
-              evidence.source.source,
-            ).properties,
-          );
         }
         exportText = readerExportPassage(sources, {
           sourceId,
@@ -1057,9 +1049,19 @@ export class ReaderIdentities {
         throw error;
       }
       this.exportSources.set(sourceId, sources);
-      exportColor = sources
-        .flatMap(({ highlights }) => highlights)
-        .find(({ id }) => id === Number(alias.readwiseId))?.color;
+      const [found] = sources.flatMap((source) =>
+        source.highlights
+          .filter(({ id }) => id === Number(alias.readwiseId))
+          .map((highlight) => ({ source, highlight })),
+      );
+      exportColor = found?.highlight.color;
+      if (found !== undefined && found.highlight.is_deleted !== true)
+        exported = mapHighlight(
+          this.account,
+          found.source.user_book_id,
+          found.highlight,
+          found.source.source,
+        ).properties;
     }
     const linked = await this.context.inspect(type, { links: [canonical] });
     const existing = (held.get(canonical) ?? []).filter(
@@ -1123,8 +1125,26 @@ export class ReaderIdentities {
       throw new Error(
         "Reader canonical holder differs from the verified active alias",
       );
+    const written = this.context.written?.(type) ?? [];
+    if (
+      kind === "document" &&
+      alias !== undefined &&
+      written.length > 0 &&
+      unsaidFields(
+        "source",
+        { ...this.enriched.get(canonical), ...row?.properties },
+        written,
+      ).length > 0
+    ) {
+      const source = (await this.sourceEvidence(Number(alias.readwiseId))).find(
+        (one) => one.external_id === document.id && one.is_deleted !== true,
+      );
+      if (source !== undefined)
+        exported = mapSource(this.account, source).properties;
+    }
     const properties = {
       ...this.enriched.get(canonical),
+      ...exported,
       ...row?.properties,
       // Reader never says the color, so one a mapped type lacks or Readwise later changed is in the export alone.
       ...(exportColor !== undefined && {
@@ -1156,6 +1176,7 @@ export class ReaderIdentities {
       enrichment: {
         sourceId: natural ?? waiting?.source_id ?? canonical,
         properties,
+        ...(exported === undefined && { written }),
       },
     };
   }

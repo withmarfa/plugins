@@ -172,10 +172,50 @@ export function readerIdentity(
     );
   return `${account}:reader-${kind}:${id}`;
 }
+// What the export alone says of a row Reader manages.
+export const exportedFields = {
+  source: [
+    "readwise_id",
+    "external_id",
+    "asin",
+    "readable_title",
+    "readwise_source",
+    "source_url",
+    "cover_image_url",
+    "unique_url",
+    "readwise_url",
+  ],
+  highlight: [
+    "readwise_id",
+    "readwise_source_id",
+    "external_id",
+    "readwise_source",
+    "readwise_color",
+    "location",
+    "location_type",
+    "highlighted_at",
+    "readwise_created_at",
+    "readwise_updated_at",
+    "is_discard",
+    "readwise_url",
+  ],
+} as const;
+/** Of these fields, those that a row holding `properties` says nothing of, since its type has no place for them. */
+export function unsaidFields(
+  kind: keyof typeof exportedFields,
+  properties: Readonly<Record<string, unknown>>,
+  written: readonly string[],
+): string[] {
+  return exportedFields[kind].filter(
+    (field) => properties[field] === undefined && !written.includes(field),
+  );
+}
 export interface ReaderEnrichment {
   sourceId?: string;
   properties?: Readonly<Record<string, unknown>>;
   notes?: readonly ReaderDocument[];
+  // The fields the row's type has a place for, where `properties` hold no more than the row does.
+  written?: readonly string[];
 }
 export interface TextFilePlan {
   key: string;
@@ -477,6 +517,18 @@ function mapped(
   if (result.textFiles.length)
     values["reader_text_files"] = result.textFiles.map(({ key }) => key);
   result.entry.properties = properties(values);
+  const unsaid =
+    enrichment.written === undefined
+      ? []
+      : unsaidFields(
+          kind === "document" ? "source" : kind,
+          old,
+          enrichment.written,
+        ).filter((field) => values[field] === undefined);
+  if (unsaid.length > 0)
+    result.entry.keep = unsaid.includes("readwise_color")
+      ? [...unsaid, "color"]
+      : unsaid;
   return result;
 }
 export function mapReaderSource(

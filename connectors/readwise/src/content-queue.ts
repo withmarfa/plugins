@@ -363,6 +363,7 @@ async function preserve(
     notes,
     sourceId: parent.source_id ?? job.canonical,
     properties: enrichment,
+    written: context.written(job.type),
   });
   // Each picture address is looked for whatever the setting, so a manifest either connector writes lists a picture Marfa holds as kept.
   const whole = contentPlan(job.canonical, row, mapped.textFiles, {

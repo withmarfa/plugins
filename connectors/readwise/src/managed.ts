@@ -7,6 +7,7 @@ import type {
   SettingsDeclaration,
 } from "@withmarfa/connector";
 import {
+  exportedFields,
   identity,
   isReaderManaged,
   mapSource,
@@ -57,35 +58,6 @@ export class HeldRow extends Error {}
 
 /** An entry to write, or for a row Reader manages, whose values it copies, the read that makes one: call it just before the write. */
 export type Prepared = Entry | (() => Promise<Entry>);
-
-// What the export alone says of a row Reader manages.
-const exportedFields = {
-  source: [
-    "readwise_id",
-    "external_id",
-    "asin",
-    "readable_title",
-    "readwise_source",
-    "source_url",
-    "cover_image_url",
-    "unique_url",
-    "readwise_url",
-  ],
-  highlight: [
-    "readwise_id",
-    "readwise_source_id",
-    "external_id",
-    "readwise_source",
-    "readwise_color",
-    "location",
-    "location_type",
-    "highlighted_at",
-    "readwise_created_at",
-    "readwise_updated_at",
-    "is_discard",
-    "readwise_url",
-  ],
-} as const;
 
 export interface FoundHighlights {
   rows: Found;
@@ -391,6 +363,7 @@ export class SharedRows {
       notes,
       ...(current.source_id ? { sourceId: current.source_id } : {}),
       properties,
+      ...(exportEntry === undefined && { written: this.context.written(type) }),
     };
     // An export key and passage never replace Reader's established canonical fields.
     if (type === "readwise.highlight" && exportEntry !== undefined)
