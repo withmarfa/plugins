@@ -296,6 +296,11 @@ async function carryDiscussion(
   }
   const { place } = found;
   let current = found.discussion;
+  context.holdIfMoved(
+    change,
+    discussionAnswer(context, current),
+    [...change.changed].filter((field) => stated || field !== "state_reason"),
+  );
   try {
     if (Object.keys(patch).length > 0) {
       current = await updateDiscussion(place.octokit, node, patch);
@@ -475,6 +480,7 @@ async function carryComment(
   if (change.kind === "trashed") {
     await keepComment(context, item, found.comment.body);
   }
+  context.holdIfMoved(change, commentAnswer(context, found.comment));
   try {
     if (binned) {
       await deleteDiscussionComment(octokit, node, { owner, repo });

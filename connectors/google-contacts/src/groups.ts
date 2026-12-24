@@ -18,7 +18,6 @@ import {
 import { groupType, inCollection, personType } from "./config.js";
 import { groupEntry } from "./entry.js";
 import {
-  changedSince,
   linkOf,
   named,
   noLongerHeld,
@@ -207,20 +206,19 @@ const builtInStays =
 export async function renameGroup(
   change: Change,
   link: string,
+  context: WriteContext,
   session: Session,
 ): Promise<Entry | undefined> {
   const { item } = change;
   if (!change.changed.has("title")) return undefined;
   const title = titleFor(item);
-  const groups = await session.groups();
-  const read = groups.get(link);
   // Google takes a stale etag for a group (People API, live check 2026-12-17),
   // so it is read again right before.
   const now = await session.api.group(link);
   if (now === undefined) throw noLongerHeld(item);
   if (now.builtIn)
     throw new Declined(`Marfa doesn't rename ${named(item)}: ${builtInStays}`);
-  if (read !== undefined && read.title !== now.title) throw changedSince(item);
+  context.holdIfMoved(change, groupEntry(session.account, now));
   let group = now;
   if (now.title !== title)
     try {
@@ -228,7 +226,7 @@ export async function renameGroup(
     } catch (error) {
       throw isTaken(error) ? taken(item) : error;
     }
-  groups.set(link, group);
+  session.seen.groups?.set(link, group);
   return groupEntry(session.account, group);
 }
 

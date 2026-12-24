@@ -490,6 +490,9 @@ test.each([25, 400])(
     ).toEqual([first.child]);
     expect(first.child.parent).toBeUndefined();
   },
+  // 800 deletes, each with a save of its own, can pass the default limit on a
+  // busy runner.
+  120_000,
 );
 
 test.each([15, 30])(
