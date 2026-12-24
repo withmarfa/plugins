@@ -382,7 +382,7 @@ describe("a purge of an item the connector never agreed", () => {
   });
 
   it.each(["before", "after"])(
-    "isn't sent, nor is a journaled edit, where what the journal agreed holds nothing of the vendor's, purged %s the next run",
+    "isn't sent for one whose agreement holds nothing of the vendor's, nor is an unanswered edit of it, purged %s the next run",
     async (when) => {
       const held = holding("e1");
       const id = put("e0");
