@@ -620,6 +620,9 @@ export class ScriptedServer {
   readonly withheldReach = new Set<string>();
   // The key is refused as a revoked one is: 401 at every door.
   revoked = false;
+  // Answers in Marfa's place each request `from` accepts, as a proxy that asks
+  // for a sign-in does: with no contract header and no envelope.
+  proxied: { status: number; from?: (request: Request) => boolean } | undefined;
   // A server before 0.0.145 answers an item without `read_only_reason`.
   readOnlyReasonField = true;
   // A server before 0.0.166 names no `trashed_by_server` on an item in the
@@ -1859,6 +1862,12 @@ export class ScriptedServer {
       },
     };
     this.requests.push(request);
+
+    if (this.proxied !== undefined && this.proxied.from?.(request) !== false) {
+      res.writeHead(this.proxied.status, { "Content-Type": "text/html" });
+      res.end("<title>Sign in</title>");
+      return;
+    }
 
     const cut =
       this.cutAnswer?.route === `${method} ${url.pathname}`

@@ -326,6 +326,42 @@ describe("a key the server refuses", () => {
   });
 });
 
+describe("another server answering at Marfa's address", () => {
+  it("does not end a connector running under --every with a 401: it says what answered, and runs again once Marfa does", async () => {
+    const held = vendor([one]);
+    const exit = every(held, "15m");
+    await harness.clock.sleeping(15 * minute);
+    harness.server.proxied = { status: 401 };
+    await harness.clock.wake(minute);
+    await until(() => said().includes("the heartbeat failed"));
+    expect(said()).toContain(
+      `${harness.server.url} answered 401, but not as Marfa: the answer has no X-Marfa-Contract header`,
+    );
+    await harness.clock.wake(15 * minute);
+    await until(() => said().includes("so it starts no run until Marfa says"));
+    harness.server.proxied = undefined;
+    await harness.clock.wake(15_000);
+    await until(() => held.runs === 2);
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
+  it.each([
+    [401, "GET /keys/current"],
+    [403, "POST /connectors"],
+    [403, "GET /connectors/connector-1/settings"],
+    [404, "GET /connectors/connector-1/settings"],
+  ])("exits 1, not 3, for its %i to %s", async (status, route) => {
+    harness.server.proxied = {
+      status,
+      from: ({ method, path }) => `${method} ${path}` === route,
+    };
+    expect(await harness.once(vendor([one]))).toBe(1);
+    expect(said()).toContain(`answered ${String(status)}, but not as Marfa`);
+    expect(harness.server.rows).toEqual([]);
+  });
+});
+
 describe("a registration the server lost", () => {
   it("is registered again, and the connector goes on running", async () => {
     const held = vendor([one]);

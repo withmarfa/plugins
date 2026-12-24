@@ -317,10 +317,14 @@ async function registerAndCheck<E extends SettingsDeclaration>(
   try {
     id = await marfa.register(connector.name, connector.description, readOnly);
   } catch (error) {
-    // The registration is the connector's own door, so a 403 there is the
-    // key: Marfa registers only the key a host minted for the plugin's
+    // The registration is the connector's own door, so a 403 of Marfa's there
+    // is the key: Marfa registers only the key a host minted for the plugin's
     // connector (`plugin_install_required`).
-    if (error instanceof Refusal && error.status === 403) {
+    if (
+      error instanceof Refusal &&
+      error.status === 403 &&
+      error.code !== "unknown"
+    ) {
       return {
         refusal: `Marfa will not register this connector: ${notHostKey(connector)} (${describe(error)})`,
       };
@@ -589,7 +593,7 @@ function startProblem(error: unknown, server: string, guide: string): string {
     return `could not start: the server at MARFA_API_URL (${server}) refused MARFA_API_KEY (${describe(error)}): the key is wrong or revoked. Set MARFA_API_KEY to a key minted for this connector, as ${guide} says.`;
   }
   if (cause === "marfa") {
-    return `could not start: the server at MARFA_API_URL (${server}) did not answer (${describe(error)}). Check MARFA_API_URL and that the server is up, then start the connector again.`;
+    return `could not start: Marfa did not answer at MARFA_API_URL (${server}): ${describe(error)}. Check MARFA_API_URL and that the server is up, then start the connector again.`;
   }
   return `could not start against the server at MARFA_API_URL (${server}): ${describe(error)}`;
 }
@@ -601,7 +605,10 @@ function settingsRefusal(
   connector: Pick<Connector, "name" | "readme">,
 ): string | undefined {
   if (!(error instanceof Refusal)) return undefined;
-  if (error.status === 404 || error.status === 403) {
+  if (
+    (error.status === 404 || error.status === 403) &&
+    error.code !== "unknown"
+  ) {
     return `${unhostedProblem(connector)} (${describe(error)})`;
   }
   return undefined;

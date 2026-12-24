@@ -2,6 +2,7 @@ import type { Gate, Open, Passage } from "./gate.js";
 import type { HeldSettings } from "./settings.js";
 import { isDeepStrictEqual } from "node:util";
 import {
+  CONTRACT_HEADER,
   pages,
   type components,
   type MarfaClient,
@@ -199,6 +200,14 @@ function transportError(error: TypeError): Error {
   });
 }
 
+// Marfa names its contract on every answer, a refusal included.
+const fromMarfa = ({ headers }: Response): boolean =>
+  headers.has(CONTRACT_HEADER);
+
+function notMarfa(url: string, status: number): string {
+  return `${new URL(url).origin} answered ${String(status)}, but not as Marfa: the answer has no ${CONTRACT_HEADER} header. A proxy or another server may be answering at this address, asking for a sign-in of its own or removing the header. Let the connector reach Marfa there directly`;
+}
+
 // How long a call may take: `whole` for all of it; `quiet` without a byte of
 // its body sent and for the answer after the last, so a large upload is never
 // cut off for its size.
@@ -264,6 +273,12 @@ export function marfaFetch(
             : request.clone(),
           ends,
         );
+        // Read as Marfa's, a 401 would condemn the key and a 404 say that a row
+        // or a type is gone.
+        if ([401, 404].includes(response.status) && !fromMarfa(response)) {
+          await response.body?.cancel();
+          throw new MarfaUnreachable(notMarfa(request.url, response.status));
+        }
         if (response.status !== 429 || gate === undefined) return response;
         gate.close(retryAfter(response));
         if (open === undefined) return response;
@@ -296,7 +311,7 @@ export function causeOf(error: unknown): Cause {
     if (at instanceof MarfaAddress) return "address";
     if (at instanceof KeyNarrowed) return "key";
     if (!(at instanceof Refusal)) continue;
-    if (at.status === 401) return "key";
+    if (at.status === 401 && at.code === "unauthorized") return "key";
     if (
       (at.status === 404 && at.code === "connector_not_found") ||
       at.code === "unknown_type"
@@ -379,6 +394,14 @@ function written(
 }
 
 function refusal(response: Response, error: unknown): Refusal {
+  if (!fromMarfa(response))
+    return new Refusal(
+      response.status,
+      "unknown",
+      notMarfa(response.url, response.status),
+      {},
+      retryAfter(response),
+    );
   const envelope = (
     error as
       | { error?: { code?: unknown; message?: unknown; details?: unknown } }

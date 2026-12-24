@@ -28,7 +28,7 @@ it("logs the reason a connector cannot start, and its copy reaches the OpenTelem
       MARFA_API_URL: closed,
     }),
   ).toBe(1);
-  const reason = `could not start: the server at MARFA_API_URL (${closed}) did not answer`;
+  const reason = `could not start: Marfa did not answer at MARFA_API_URL (${closed})`;
   expect(harness.lines.join("\n")).toContain(reason);
   expect(
     collector.logRecords().some((record) => record.body.includes(reason)),
