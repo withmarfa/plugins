@@ -187,6 +187,8 @@ describe("an item a person made whose link a run that left it out did not write"
       );
       expect(harness.server.rows).toHaveLength(2);
       expect(Object.keys(harness.problems())).toContain(`link-taken:${id}`);
+      await runs(held);
+      expect(Object.keys(harness.problems())).toContain(`link-taken:${id}`);
     },
   );
 });

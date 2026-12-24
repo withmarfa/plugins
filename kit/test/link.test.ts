@@ -155,30 +155,57 @@ describe("setLink", () => {
     expect(harness.server.byId(theirs.id).version).toBe(3);
   });
 
-  it("is refused by the server where another row of the type carries the value, naming both", async () => {
-    const holder = harness.server.insert(
-      undefined,
-      { title: "Holder", vendor_id: "v-taken" },
-      "test.entry",
-      "person",
-    );
-    const theirs = harness.server.insert(
-      undefined,
-      { title: "Theirs" },
-      "test.entry",
-      "person",
-    );
-    const held = vendor([]);
-    held.vendorIdFor = (change) =>
-      change.item.id === theirs.id ? "v-taken" : undefined;
-    expect(await harness.twoWay(held)).toBe(1);
-    expect(harness.lastRun().outcome).toBe("failed");
-    expect(harness.lastRun().error).toContain(holder.id);
-    expect(harness.lastRun().error).toContain(theirs.id);
-    expect(
-      harness.server.byId(theirs.id).properties["vendor_id"],
-    ).toBeUndefined();
-  });
+  it.each([
+    ["created", false],
+    ["created", true],
+    ["made again", false],
+    ["made again", true],
+  ])(
+    "is not written where another row carries it, and the row is %s once and waits (journaled: %s)",
+    async (how, journaled) => {
+      const holder = harness.server.insert(
+        undefined,
+        { title: "Holder", vendor_id: "v-taken" },
+        "test.entry",
+        "person",
+      );
+      const theirs = harness.server.insert(
+        undefined,
+        { title: "Theirs" },
+        "test.entry",
+        "person",
+      );
+      const held = { ...vendor([]), journaled };
+      const remade = how === "made again";
+      held.vendorIdFor = ({ kind }) => {
+        if (kind !== "created") return undefined;
+        return remade ? "v-first" : "v-taken";
+      };
+      if (remade) {
+        await harness.twoWay(held);
+        harness.server.trash(theirs.id);
+        await harness.twoWay(held);
+        harness.server.restore(theirs.id);
+        held.gone = new Map([[theirs.id, "v-taken"]]);
+      } else if (journaled) {
+        // So it is the replay that gets the answer.
+        held.pushFail = { id: theirs.id, error: new Error("no answer") };
+        expect(await harness.twoWay(held)).toBe(1);
+      }
+      held.changes.length = 0;
+      for (let run = 0; run < 3; run += 1) {
+        expect(await harness.twoWay(held)).toBe(0);
+        expect(held.changes).toHaveLength(remade ? 0 : 1);
+        expect(held.remakes ?? []).toHaveLength(remade ? 1 : 0);
+        const problems = harness.problems();
+        expect(problems[`change-refused:${theirs.id}`]).toContain(holder.id);
+        expect(Object.keys(problems).join()).not.toContain("unanswered");
+      }
+      expect(harness.server.byId(theirs.id).properties["vendor_id"]).toBe(
+        remade ? "v-first" : undefined,
+      );
+    },
+  );
 });
 
 describe("a row the vendor has not been told about", () => {
@@ -573,7 +600,7 @@ describe("a row the vendor moved, relinked by its entry", () => {
 });
 
 describe("a link put back", () => {
-  it("that another row took meanwhile waits with a condition, and the run goes on", async () => {
+  it("waits for the row that took it to have its own back, in one run", async () => {
     const two = {
       source_id: "a:2",
       properties: { title: "Two", vendor_id: "v2" },
@@ -587,11 +614,11 @@ describe("a link put back", () => {
     harness.server.edit(second.id, { vendor_id: "v1" });
     held.entries = [];
     expect(await harness.twoWay(held)).toBe(0);
-    expect(harness.lastRun().summary).toContain(
-      `the vendor_id of ${first.id} was changed in Marfa and cannot be put back`,
-    );
     expect(harness.server.byId(second.id).properties["vendor_id"]).toBe("v2");
-    expect(await harness.twoWay(held)).toBe(0);
     expect(harness.server.byId(first.id).properties["vendor_id"]).toBe("v1");
+    expect(Object.keys(harness.problems())).toEqual([
+      `link-put-back:${second.id}`,
+      `link-put-back:${first.id}`,
+    ]);
   });
 });
