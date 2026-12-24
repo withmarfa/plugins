@@ -120,6 +120,14 @@ export const linkedType: TypeDefinition = {
   link_field: "vendor_id",
 };
 
+export const labelledType: TypeDefinition = {
+  ...linkedType,
+  fields: {
+    ...linkedType.fields,
+    labels: { type: "array", items_type: "string" },
+  },
+};
+
 export const noteType: TypeDefinition = {
   ...linkedType,
   id: "test.note",

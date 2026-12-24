@@ -546,12 +546,16 @@ describe("the type check on start", () => {
       fields: { origin: { type: "string", required: true } },
     });
     harness.server.store({ ...testType, parent: "test.base" });
-    const connector = testConnector(vendor([entry]));
+    const connector = testConnector(
+      vendor([
+        { ...entry, properties: { ...entry.properties, origin: "Vendor" } },
+      ]),
+    );
     const child = {
       ...connector,
       types: [
         {
-          fields: testFields,
+          fields: [...testFields, "origin"],
           type: { ...testType, parent: "test.base" },
         },
       ],

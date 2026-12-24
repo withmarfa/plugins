@@ -107,7 +107,7 @@ test("a task deleted in Google and restored in Marfa at once comes back in Googl
   w.tasks.remove(task);
   await w.once();
   expect(w.row(task).state).toBe("archived");
-  w.marfa.restore(w.row(task).id);
+  w.marfa.transition(w.row(task).id, "active");
   await w.settled();
   expect(task.deleted).toBe(false);
   expect(w.row(task).state).toBe("active");

@@ -336,7 +336,7 @@ describe("a list deleted in Reminders", () => {
     w.bridge.lists.delete(first);
     await ok(w);
     expect(w.marfa.byId(row.id).state).toBe("archived");
-    w.marfa.restore(row.id);
+    w.marfa.transition(row.id, "active");
     await ok(w);
     expect(problem(w, "apple-reminders-remade:")).toContain("made it again");
     await ok(w);
