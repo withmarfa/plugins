@@ -252,6 +252,11 @@ export class MusicStub {
   readonly meanwhile: { target: RegExp; then: () => void }[] = [];
   artworkReads = 0;
   artworkMisses = 0;
+  // Whether iTunesLibrary lists a playlist as soon as Music makes it.
+  listsNew = true;
+  // Playlists iTunesLibrary doesn't list yet. The library doesn't serve one, and
+  // only the write that made it may touch it.
+  readonly unlisted = new Set<string>();
   // Albums whose artwork iTunesLibrary doesn't load at the moment.
   readonly missingArtwork = new Set<string>();
 
@@ -450,8 +455,11 @@ export class MusicStub {
   private sections(): [string, Json][] {
     const byId = <T extends { id: string }>(items: Iterable<T>): T[] =>
       [...items].sort((a, b) => (a.id < b.id ? -1 : 1));
+    const playlists = byId(this.playlists.values()).filter(
+      (one) => !this.unlisted.has(one.id),
+    );
     const listed = new Set(
-      [...this.playlists.values()]
+      playlists
         .filter((one) => one.kind !== "apple_music")
         .flatMap((one) => one.entries),
     );
@@ -465,7 +473,7 @@ export class MusicStub {
         "folders",
         { ...one },
       ]),
-      ...byId(this.playlists.values()).map((one): [string, Json] => [
+      ...playlists.map((one): [string, Json] => [
         "playlists",
         {
           ...this.servedPlaylist(one),
@@ -748,6 +756,7 @@ export class MusicStub {
     };
     this.playlists.set(playlist.id, playlist);
     this.made.set(request, playlist.id);
+    if (!this.listsNew) this.unlisted.add(playlist.id);
     return {
       applied: true,
       id: playlist.id,
@@ -827,7 +836,7 @@ export class MusicStub {
     const playlist = this.playlists.get(id);
     if (playlist === undefined)
       throw notFound("Music has no such playlist. It may have been deleted.");
-    if (this.readOnly(playlist) !== null)
+    if (this.readOnly(playlist) !== null || this.unlisted.has(id))
       throw refused("read_only_playlist", "This playlist is read only.");
     const served = this.servedPlaylist(playlist);
     if (served.etag !== etag) throw conflict("playlist", served);

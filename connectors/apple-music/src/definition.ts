@@ -24,7 +24,7 @@ import {
 } from "./rows.js";
 import { newMemory, sessionFor, type Memory } from "./session.js";
 import { name, settings, type Settings } from "./settings.js";
-import { carry, preflight, remake, unclaimed } from "./write.js";
+import { carry, preflight, remake, unclaimed, unlisted } from "./write.js";
 
 const source = "apple-music";
 
@@ -175,6 +175,7 @@ export function connectorWith(memory: Memory) {
             ? undefined
             : (hints.get(songType.id) ?? new Set());
         const left = await unclaimed(context, library);
+        const waited = unlisted(context.state, library);
         const playlists = library.playlists.filter(
           (one) => !left.playlists.has(one.id) && !left.made.has(one.id),
         );
@@ -217,7 +218,11 @@ export function connectorWith(memory: Memory) {
             context,
             playlistType.id,
             "playlist_id",
-            new Set([...library.playlists.map((one) => one.id), ...left.made]),
+            new Set([
+              ...library.playlists.map((one) => one.id),
+              ...left.made,
+              ...waited,
+            ]),
           );
           await archiveGone(context, albumType.id, "album_id", albums);
           await archiveGone(

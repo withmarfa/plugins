@@ -302,7 +302,7 @@ export async function proveAppleMusic(
     );
 
     await check(
-      "apple-music: a playlist made in Marfa is made once in Music, in its folder, with its songs in Marfa's order, on the same row",
+      "apple-music: a playlist made in Marfa is made once in Music, in its folder, with its songs in Marfa's order, on the same row, though Music's library lists it only later",
       async () => {
         const from = bridge.writes.length;
         const made = await create(marfa, playlistType, {
@@ -312,6 +312,14 @@ export async function proveAppleMusic(
         await connect(await folderRow(trips.id), made, parentOf);
         await connect(await songRow(sideB.id), made, inCollection, 2);
         await connect(await songRow(single.id), made, inCollection, 1);
+        bridge.listsNew = false;
+        await run();
+        await run();
+        assert.equal((await byId(playlistType, made.id)).state, "active");
+        assert.deepEqual(await members(made.id), ["1 Single", "2 Side B"]);
+        assert.deepEqual(sentSince(from), ["/v1/music/playlists"]);
+        bridge.listsNew = true;
+        bridge.unlisted.clear();
         await settled();
         const held = onlyInMusic("Packing");
         assert.deepEqual(
