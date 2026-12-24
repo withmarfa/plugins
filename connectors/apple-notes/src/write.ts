@@ -744,19 +744,13 @@ function resumed(
 function planBody(
   item: Item,
   note: Note,
+  held: string,
   base: string | undefined,
   writing: Writing,
 ): BodyPlan {
   const { memory } = writing;
   const value = item.properties["body"];
   const wanted = typeof value === "string" ? value : "";
-  const held = note.body;
-  // Left unagreed, so it is sent once Notes can read the note.
-  if (held === null)
-    throw new Declined(
-      `Notes' text of ${named(item)} can't be read on this Mac, so what changed stays in Marfa until it can`,
-      { leave: true },
-    );
   const record = memory.own.get(note.id);
   // A tag line Notes wrote for a tag the connector added is no change made in
   // Notes, and is no text for the edit to hold.
@@ -833,9 +827,11 @@ async function changeNote(
       );
     }
   }
-  const plan = change.changed.has("body")
-    ? planBody(item, found, baseOf(change), writing)
-    : undefined;
+  const edited = change.changed.has("body");
+  const plan =
+    edited && found.body !== null
+      ? planBody(item, found, found.body, baseOf(change), writing)
+      : undefined;
 
   let add: string[] = [];
   let remove: string[] = [];
@@ -914,6 +910,11 @@ async function changeNote(
       session,
       memory,
     );
+  if (edited && plan === undefined) {
+    const waits = `Notes' text of ${named(item)} can't be read on this Mac, so the text changed in Marfa stays there and is sent once Notes can read it`;
+    context.log.condition(`edit-waits:${item.id}`, waits);
+    throw new Declined(waits, { leave: true });
+  }
   return entryFor(note, session, item, plan?.wanted);
 }
 

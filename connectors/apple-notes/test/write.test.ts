@@ -985,20 +985,39 @@ describe("tags, the pin and the folder", () => {
       return made;
     }
 
-    it("holds an edit to its text in Marfa, and sends it once Notes can read it", async () => {
+    const moveTo = (row: Row, folder: NotesFolder) => {
+      w.marfa.removeEdge(
+        w.marfa.edges.find(
+          (one) => one.from_id === row.id && one.edge_type === "in-collection",
+        )?.id ?? "",
+      );
+      w.marfa.drawEdge(row.id, folderRow(w, folder.id).id, "in-collection");
+    };
+
+    it("holds an edit to its text in Marfa and says so, sends the rest, and sends the text once Notes can read it", async () => {
+      const work = w.bridge.folder("Work");
       const { note, row } = await unreadable();
       const still = () => {
         w.clock.at =
           Date.parse(w.marfa.byId(row.id).updated_at) + quietMs + 1_000;
       };
       w.marfa.edit(row.id, { body: "First draft\n\nMine" });
+      w.marfa.setTags(row.id, ["favorite"]);
+      moveTo(row, work);
       still();
-      await ok(w);
-      await ok(w);
-      expect(noteRow(w, note.id).properties["body"]).toBe(
-        "First draft\n\nMine",
-      );
-      expect(w.bridge.notes.get(note.id)?.body).toBe("First draft");
+      for (let run = 0; run < 2; run += 1) {
+        await ok(w);
+        expect(w.bridge.notes.get(note.id)).toMatchObject({
+          body: "First draft",
+          pinned: true,
+          folder: work.id,
+        });
+        expect(noteRow(w, note.id).properties["body"]).toBe(
+          "First draft\n\nMine",
+        );
+        expect(problems(w)[`edit-waits:${row.id}`]).toContain("can't be read");
+      }
+      expect(w.bridge.writes()).toHaveLength(2);
       expect(copies()).toEqual([]);
       expect(problem("declined:")).toBe("");
 
@@ -1013,6 +1032,7 @@ describe("tags, the pin and the folder", () => {
         "First draft\n\nMine",
       );
       expect(copies()).toEqual([]);
+      expect(problem("edit-waits:")).toBe("");
     });
 
     it("keeps the row's text when a tag is added", async () => {
@@ -1038,12 +1058,7 @@ describe("tags, the pin and the folder", () => {
     it("keeps the row's text when it is moved to another folder", async () => {
       const work = w.bridge.folder("Work");
       const { note, row } = await unreadable();
-      w.marfa.removeEdge(
-        w.marfa.edges.find(
-          (one) => one.from_id === row.id && one.edge_type === "in-collection",
-        )?.id ?? "",
-      );
-      w.marfa.drawEdge(row.id, folderRow(w, work.id).id, "in-collection");
+      moveTo(row, work);
       await ok(w);
       expect(w.bridge.notes.get(note.id)?.folder).toBe(work.id);
       expect(noteRow(w, note.id).properties["body"]).toBe("First draft");

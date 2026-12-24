@@ -72,7 +72,7 @@ export function readOnlyReasonOf(
 
 export function noteEntry(note: Note, view: View): Entry {
   const unread = !note.locked && hasUnreadable(note, "body");
-  const body = note.locked || unread ? null : note.body;
+  const body = note.locked || note.body === "" ? null : note.body;
   const folder = view.folderById.get(note.folder);
   const account =
     note.account === null ? undefined : view.accounts.get(note.account);
@@ -83,7 +83,7 @@ export function noteEntry(note: Note, view: View): Entry {
     properties: {
       note_id: note.id,
       title: titleOf(note.title),
-      body: body === "" ? null : body,
+      ...(!unread && { body }),
       folder_id: note.folder,
       folder: folder?.name ?? null,
       account_id: note.account,
