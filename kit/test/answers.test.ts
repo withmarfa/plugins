@@ -204,7 +204,11 @@ describe("an answer written onto the row", () => {
     const held = vendor([
       {
         ...one,
-        properties: { ...one.properties, note: "closed", link: "closed-at" },
+        properties: {
+          ...one.properties,
+          note: "closed",
+          link: "https://closed.example",
+        },
       },
     ]);
     await harness.twoWay(held);
@@ -296,13 +300,16 @@ describe("an answer meeting a person's write", () => {
     harness.server.edit(row.id, { title: "Edited" });
     held.entries = [];
     held.answer = (change) => {
-      harness.server.edit(row.id, { note: "the person's", link: "x" });
+      harness.server.edit(row.id, {
+        note: "the person's",
+        link: "https://x.example",
+      });
       return {
         source_id: "a:1",
         properties: {
           ...change.item.properties,
           note: "the vendor's",
-          link: "y",
+          link: "https://y.example",
         },
       };
     };

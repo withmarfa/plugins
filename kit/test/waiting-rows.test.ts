@@ -635,7 +635,10 @@ describe("a waiting change to a row that syncs both ways", () => {
     "keeps the rest where the owner's edit has no room beside it, %s",
     async (_, edits) => {
       harness.server.types.set(linkedType.id, { ...linkedType });
-      const other = { source_id: "other", properties: { vendor_id: "v2" } };
+      const other = {
+        source_id: "other",
+        properties: { title: "Other", vendor_id: "v2" },
+      };
       const held = vendor([linked("First", "N"), other]);
       expect(await harness.twoWay(held)).toBe(0);
       const long = "x".repeat(32_000);

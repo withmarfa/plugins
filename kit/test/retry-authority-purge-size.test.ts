@@ -21,7 +21,7 @@ it("retains a compact failed purge while another row has journaled work", async 
         ["one", "two"].map((id) => ({
           source_id: id,
           properties: {
-            title: id === "two" ? "x".repeat(140_000) : id,
+            title: id === "two" ? "x".repeat(100_000) : id,
             vendor_id: `vendor-${id}`,
           },
         })),

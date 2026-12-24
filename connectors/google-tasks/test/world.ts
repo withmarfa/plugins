@@ -3,7 +3,11 @@ import { Harness } from "../../../kit/test/harness.js";
 // The built kit, the same one the connector imports, so the errors it throws
 // are the classes the run checks for.
 import { start } from "../../../kit/dist/main.js";
-import { ScriptedServer, type Row } from "../../../kit/test/scripted-server.js";
+import {
+  coreTask,
+  ScriptedServer,
+  type Row,
+} from "../../../kit/test/scripted-server.js";
 import {
   GoogleTasksStub,
   type StubList,
@@ -20,30 +24,11 @@ import { Memory } from "../src/memory.js";
 export const account = "sub-1111111111";
 
 function coreTypes(marfa: ScriptedServer): void {
-  const strings = (...names: string[]) =>
-    Object.fromEntries(names.map((name) => [name, { type: "string" }]));
-  const groups = ["not_started", "in_progress", "completed", "canceled"];
-  marfa.types.set("core.task", {
-    id: "core.task",
-    fields: {
-      ...strings("title", "description", "body", "timezone"),
-      due_at: { type: "datetime" },
-      completed_at: { type: "datetime" },
-      status: {
-        type: "status",
-        status_values: groups.map((value) => ({ value, group: value })),
-      },
-      precision: {
-        type: "enum",
-        enum_values: ["year", "month", "day", "time"],
-      },
-      url: { type: "url" },
-    },
-  });
+  marfa.store(coreTask);
   marfa.types.set("core.collection", {
     id: "core.collection",
     roles: ["container"],
-    fields: strings("title", "description"),
+    fields: { title: { type: "string" }, description: { type: "string" } },
   });
 }
 

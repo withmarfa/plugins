@@ -124,6 +124,18 @@ function row(link: string) {
   return found;
 }
 
+// A row can hold what its type took before the entries had members.
+function beforeMembers(write: () => void): void {
+  const type = marfa.types.get("github.issue");
+  if (type === undefined) throw new Error("no github.issue");
+  marfa.types.set("github.issue", {
+    ...type,
+    fields: { ...(type["fields"] as object), assignees: { type: "array" } },
+  });
+  write();
+  marfa.types.set("github.issue", type);
+}
+
 function copies() {
   return marfa.rows.filter((one) =>
     (marfa.tags.get(one.id) ?? []).includes("conflicted-copy"),
@@ -294,9 +306,11 @@ describe("an issue changed in Marfa", () => {
       assignees: ["alice"],
     });
     await ok();
-    marfa.edit(row(issue.node).id, {
-      assignees: ["alice", { name: "bob" }],
-    });
+    beforeMembers(() =>
+      marfa.edit(row(issue.node).id, {
+        assignees: ["alice", { name: "bob" }],
+      }),
+    );
     await settled();
     expect(issue.assignees).toEqual(["alice"]);
     expect(row(issue.node).properties["assignees"]).toEqual([
@@ -327,7 +341,9 @@ describe("an issue changed in Marfa", () => {
       assignees: ["someone"],
     });
     await ok();
-    marfa.edit(row(issue.node).id, { assignees: ["someone"] });
+    beforeMembers(() =>
+      marfa.edit(row(issue.node).id, { assignees: ["someone"] }),
+    );
     await settled();
     expect(row(issue.node).properties["assignees"]).toEqual([
       { name: "someone" },
@@ -346,10 +362,12 @@ describe("an issue changed in Marfa", () => {
       assignees: ["someone"],
     });
     await ok();
-    marfa.edit(row(issue.node).id, {
-      title: "Renamed",
-      assignees: ["someone"],
-    });
+    beforeMembers(() =>
+      marfa.edit(row(issue.node).id, {
+        title: "Renamed",
+        assignees: ["someone"],
+      }),
+    );
     await settled();
     expect(issue.title).toBe("Renamed");
     expect(issue.assignees).toEqual(["someone"]);
@@ -907,11 +925,13 @@ describe("a row made in Marfa", () => {
 
   it("is created with the assignees it names and says so for one it cannot read", async () => {
     await ok();
-    marfa.insert(
-      undefined,
-      { title: "Owned", assignees: [{ name: "someone" }, "other"] },
-      "github.issue",
-      "person",
+    beforeMembers(() =>
+      marfa.insert(
+        undefined,
+        { title: "Owned", assignees: [{ name: "someone" }, "other"] },
+        "github.issue",
+        "person",
+      ),
     );
     marfa.drawEdge(
       marfa.rows.at(-1)?.id ?? "",

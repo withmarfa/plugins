@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ConnectionDefinition } from "../src/define.js";
 import type { Row } from "./scripted-server.js";
-import { Harness, vendor, type Vendor } from "./harness.js";
+import { Harness, linkedType, vendor, type Vendor } from "./harness.js";
 import { uuidV7 } from "../src/values.js";
 
 let harness: Harness;
@@ -364,6 +364,10 @@ describe("a declined edit kept as a conflicted copy", () => {
 
   it("keeps the condition of a declined create with no field values standing each run", async () => {
     const held = vendor([]);
+    held.kindType = {
+      ...linkedType,
+      fields: { ...linkedType.fields, title: { type: "string" } },
+    };
     await harness.twoWay(held);
     const row = harness.server.insert("mine", {}, "test.entry");
     held.declined = new Set([row.id]);

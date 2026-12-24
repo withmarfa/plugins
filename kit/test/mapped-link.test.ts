@@ -176,7 +176,11 @@ describe("an item a person made whose link a run that left it out did not write"
     "is left without it where another row on %s holds it by now, and a condition says so",
     async (target) => {
       const { held, id, link } = await madeWithoutLink(target, titleAlone);
-      harness.server.insert("a:theirs", { vendor_id: link }, target);
+      harness.server.insert(
+        "a:theirs",
+        { title: "Theirs", vendor_id: link },
+        target,
+      );
       await runs(held);
       expect(harness.server.byId(id).properties).not.toHaveProperty(
         "vendor_id",

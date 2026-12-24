@@ -390,7 +390,7 @@ describe("a locked note", () => {
     const moved = noteRow(w, diary.id);
     const untouched = noteRow(w, plain.id);
     w.marfa.transition(moved.id, "archived");
-    w.marfa.restore(moved.id);
+    w.marfa.transition(moved.id, "active");
     await ok(w);
 
     w.bridge.edit(diary.id, { locked: true });
@@ -1223,7 +1223,7 @@ describe("a note that Notes locks under a new identifier", () => {
     );
     // A row that stays is archived as any note gone from Notes, with its text.
     expect(w.marfa.byId(row.id)).toMatchObject({ state: "archived" });
-    w.marfa.restore(row.id);
+    w.marfa.transition(row.id, "active");
     await ok(w);
     await ok(w);
 

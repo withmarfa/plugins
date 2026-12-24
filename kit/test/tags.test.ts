@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Change, Entry } from "../src/define.js";
-import { Harness, vendor, type Vendor } from "./harness.js";
+import { Harness, labelledType, vendor, type Vendor } from "./harness.js";
 
 let harness: Harness;
 beforeEach(async () => {
@@ -327,10 +327,11 @@ it("loses and doubles no tag when a run stops between Marfa's write and the agre
 
 it.each([
   ["as Marfa tags", undefined],
-  ["in a field", { field: "note" }],
+  ["in a field", { field: "labels" }],
 ] as const)(
   "sends once the tags changed in Marfa, kept %s, before a run that failed",
   async (_where, kept) => {
+    harness.server.installType({ ...labelledType });
     harness.server.mapping = {
       version: 1,
       kinds: { entry: kept === undefined ? {} : { tags: kept } },
@@ -340,7 +341,7 @@ it.each([
     expect(await harness.twoWay(held)).toBe(0);
     const row = harness.server.row("one");
     if (kept === undefined) harness.server.setTags(row.id, ["a", "m"]);
-    else harness.server.edit(row.id, { note: ["a", "m"] });
+    else harness.server.edit(row.id, { labels: ["a", "m"] });
     held.fail = new Error("the vendor's read broke");
     expect(await harness.twoWay(held)).not.toBe(0);
     expect(await harness.twoWay(held)).not.toBe(0);
@@ -421,16 +422,16 @@ it("writes no tag where the owner maps tags to none, and still carries the favor
 });
 
 it("keeps the tags in a field where the owner maps them to one, and removes no Marfa tag on the switch", async () => {
+  harness.server.installType({ ...labelledType });
   harness.server.mapping = {
     version: 1,
-    kinds: { entry: { tags: { field: "note" } } },
+    kinds: { entry: { tags: { field: "labels" } } },
     rewrites: [],
   };
   const held = bookmarks(["a", "b"]);
-  // A field of the type holding a list: the scripted server takes any value.
   expect(await harness.twoWay(held)).toBe(0);
   const row = harness.server.row("one");
-  expect(row.properties["note"]).toEqual(["a", "b"]);
+  expect(row.properties["labels"]).toEqual(["a", "b"]);
   expect(tagsOf(row.id)).toEqual([]);
 
   // Back to Marfa tags: a union, and the field keeps what it holds.

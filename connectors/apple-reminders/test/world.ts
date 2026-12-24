@@ -2,7 +2,11 @@ import { Harness } from "../../../kit/test/harness.js";
 // The built kit, the same one the connector imports, so the errors it throws
 // are the classes the run checks for.
 import { start } from "../../../kit/dist/main.js";
-import { ScriptedServer, type Row } from "../../../kit/test/scripted-server.js";
+import {
+  coreTask,
+  ScriptedServer,
+  type Row,
+} from "../../../kit/test/scripted-server.js";
 import {
   AppleBridgeStub,
   stubKey,
@@ -18,36 +22,11 @@ export const types = [reminderType, listType];
 export const edges = ["in-collection", "parent-of"];
 
 export function coreTypes(marfa: ScriptedServer): void {
-  const strings = (...names: string[]) =>
-    Object.fromEntries(names.map((name) => [name, { type: "string" }]));
-  const groups = ["not_started", "in_progress", "completed", "canceled"];
-  marfa.types.set("core.task", {
-    id: "core.task",
-    fields: {
-      ...strings("title", "description", "body", "place", "notes", "timezone"),
-      due_at: { type: "datetime" },
-      starts_at: { type: "datetime" },
-      completed_at: { type: "datetime" },
-      status: {
-        type: "status",
-        status_values: groups.map((value) => ({ value, group: value })),
-      },
-      priority: {
-        type: "enum",
-        enum_values: ["low", "medium", "high", "urgent"],
-      },
-      precision: {
-        type: "enum",
-        enum_values: ["year", "month", "day", "time"],
-      },
-      url: { type: "url" },
-      recurrence: { type: "array", items_type: "string" },
-    },
-  });
+  marfa.store(coreTask);
   marfa.types.set("core.collection", {
     id: "core.collection",
     roles: ["container"],
-    fields: strings("title", "description"),
+    fields: { title: { type: "string" }, description: { type: "string" } },
   });
 }
 

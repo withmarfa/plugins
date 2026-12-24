@@ -1286,7 +1286,7 @@ describe("a highlight", () => {
     await ok();
     expect(w.marfa.byId(row.id).state).toBe("archived");
     if (only !== undefined) kept.push(only);
-    w.marfa.restore(row.id);
+    w.marfa.transition(row.id, "active");
     await ok();
     expect(sent("PUT", `raindrop/${String(one._id)}`)).toHaveLength(0);
     expect(w.raindrop.bookmarks.get(one._id)?.highlights).toHaveLength(1);
