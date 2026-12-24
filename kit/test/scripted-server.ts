@@ -1523,6 +1523,10 @@ export class ScriptedServer {
     return new Date(this.clock).toISOString();
   }
 
+  get time(): number {
+    return this.clock;
+  }
+
   advance(ms: number): void {
     this.clock += ms;
     this.wall += ms;
