@@ -256,6 +256,37 @@ describe("with Reader on and sources on another type", () => {
   );
 });
 
+it("brings back neither a document nor a highlight deleted for good, with both on another type", async () => {
+  const made = await fixture(readerOn, true);
+  map(made, "source", "core.media.article");
+  map(made, "highlight", "core.highlight");
+  const { marfa, vendor } = made;
+  // The export then says nothing new of either.
+  for (const one of [
+    ...vendor.sources,
+    ...vendor.sources.flatMap(({ highlights }) => highlights),
+  ])
+    one.updated_at = "2026-10-01T00:00:00.000Z";
+  await made.once();
+  // The export is read whole again, now that the rows are there.
+  const state = marfa.connectorState?.["state"] as {
+    identities: { start: string };
+  };
+  state.identities.start = "2026-10-01T00:00:00.000Z";
+  await made.once();
+  for (const link of [document, highlight])
+    marfa.purgeById(only(made, link).id);
+  for (const id of ["doc-1", "hi-1"])
+    Object.assign(vendor.documents.get(id) ?? {}, {
+      updated_at: new Date().toISOString(),
+    });
+  for (let at = 0; at < 3; at++) {
+    await made.once();
+    expect([...linked(made, document), ...linked(made, highlight)]).toEqual([]);
+  }
+  expect(vendor.documents.has("doc-1")).toBe(true);
+});
+
 it("saves each document's files once with files on Marfa's own file type, and again once the document changes", async () => {
   const made = await fixture(readerOn);
   const { marfa, vendor } = made;

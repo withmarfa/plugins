@@ -507,16 +507,14 @@ export class ReaderIdentities {
       .filter(([key, aliases]) => !this.off(key) && !this.said(key, aliases))
       .sort((a, b) => rank(a) - rank(b));
   }
-  /** Notes what to ask the export for again. A row Reader has not taken over leaves only the export's key when it is deleted for good, so what it says of its Reader object goes with it. */
+  /** Notes what to ask the export for again. A row made under the export's key can leave only that key when it is deleted for good, and on another type always does, so what it says of its Reader object goes with it. */
   private noteToAsk(kept: ReadonlySet<string>): void {
     const ask = new Set<string>();
     for (const [key, aliases] of Object.entries(this.bridge.aliases)) {
       if (kept.has(key) || this.off(key)) continue;
       if (multipleAliases(aliases)) ask.add(severalOf(key));
       else if (
-        this.rowsRead
-          ?.get(key)
-          ?.some(({ properties }) => properties["canonical_key"] === key)
+        this.rowsRead?.get(key)?.some(({ source_id: made }) => made === key)
       )
         continue;
       if (this.isDocument(key)) ask.add(key);
