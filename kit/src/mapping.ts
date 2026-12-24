@@ -348,10 +348,9 @@ export class FieldMap {
       if (rendered.fault === undefined) {
         // Still rendered, since a new row has nothing to keep.
         if (rendered.text !== "") properties[key] = rendered.text;
-        const read =
-          entry.keep === undefined ? [] : templateNames(source.template);
-        if (entry.keep?.some((name) => read.includes(name)) === true)
-          unwritten.push(key);
+        const reads = (name: string) =>
+          templateNames(source.template).includes(name);
+        if (entry.keep?.some(reads) === true) unwritten.push(key);
         continue;
       }
       unwritten.push(key);
