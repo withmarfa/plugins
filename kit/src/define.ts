@@ -720,10 +720,9 @@ export interface PreflightContext<
    * batch: every delete of every whole and what each cascade takes.
    *
    * A confirmation passes one batch, and is spent once the vendor takes the
-   * first delete of it.
-   * What is left of a held batch stays held, however few, until its value is
-   * given, so call this on every run with a trash or purge to send. Only from
-   * `preflight`.
+   * first delete of it. What is left of a held batch stays held, however few,
+   * until its value is given, so call this on every run with a trash or purge
+   * to send. Only from `preflight`.
    */
   readonly holdDeletes: (batch: DeleteBatch) => void;
   /**

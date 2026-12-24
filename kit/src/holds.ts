@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import type { Setting, SettingsDeclaration } from "./define.js";
-import { purgesPerRun } from "./store.js";
 
 /**
  * The default `limit` of a hold: a batch of more than this, and of more than a
@@ -215,6 +214,9 @@ export interface KeptHolds {
   // Archives a run released and has not yet all written, which the next run
   // finishes first.
   releasing?: { hashes: Record<string, string> };
+  // Purges a value released, which go on the runs that can purge them with no
+  // other value, for as long as each scheduled run names them.
+  purging?: Record<string, string>;
   // A spent value confirms nothing again, so the owner may leave it set or
   // clear it.
   confirmed?: { deletes?: string; archives?: string };
@@ -286,8 +288,10 @@ export function readHolds(kept: Record<string, unknown>): KeptHolds {
       );
   }
   const gathered = packedByType(kept["gathered"]);
+  const purging = packedByType(kept["purging"]);
   return {
     ...(gathered !== undefined && { gathered }),
+    ...(purging !== undefined && { purging }),
     ...(releasing !== undefined && { releasing }),
     ...(Object.keys(confirmed).length > 0 && { confirmed }),
     ...(Object.keys(unconfirmed).length > 0 && { unconfirmed }),
@@ -365,6 +369,7 @@ export class Holds {
   private readonly pending = new Map<string, Map<string, string | undefined>>();
   // Never kept: the connector names what the vendor withdrew on every run.
   private readonly purging = new Map<string, Set<string>>();
+  private readonly released = new Map<string, Set<string>>();
   private releasing: { hashes: Map<string, Set<string>> } | undefined;
   private archivesSpent: string | undefined;
   private deletes: KeptBatch;
@@ -395,6 +400,11 @@ export class Holds {
           new Map([...one].map((hash) => [hash, undefined])),
         );
     }
+    for (const [type, list] of Object.entries(options.stored.purging ?? {})) {
+      const one = unpacked(list);
+      if (one !== undefined && options.archiving.has(type))
+        this.released.set(type, one);
+    }
     const { confirmed, unconfirmed } = options.stored;
     this.archivesSpent = confirmed?.archives;
     this.deletes = {
@@ -411,6 +421,13 @@ export class Holds {
         new Set(this.pending.get(type)?.keys()),
       ]),
     );
+  }
+
+  private release(type: string, purges: readonly string[]): void {
+    if (purges.length === 0) return;
+    const held = this.released.get(type) ?? new Set<string>();
+    for (const key of purges) held.add(keyHash(type, key));
+    this.released.set(type, held);
   }
 
   holdsArchives(type: string): boolean {
@@ -454,7 +471,11 @@ export class Holds {
   kept(deleted = false): KeptHolds {
     const releasing = this.releasing;
     let room = releaseLimit;
-    for (const hashes of releasing?.hashes.values() ?? []) room -= hashes.size;
+    for (const hashes of [
+      ...(releasing?.hashes.values() ?? []),
+      ...this.released.values(),
+    ])
+      room -= hashes.size;
     const gathered: Record<string, string> = {};
     for (const [type, held] of this.pending) {
       if (room <= 0) break;
@@ -479,6 +500,11 @@ export class Holds {
             ]),
           ),
         },
+      }),
+      ...(this.released.size > 0 && {
+        purging: Object.fromEntries(
+          [...this.released].map(([type, hashes]) => [type, packed(hashes)]),
+        ),
       }),
       ...(Object.keys(confirmed).length > 0 && { confirmed }),
       ...((held === true || this.archivesUnconfirmed.size > 0) && {
@@ -772,8 +798,7 @@ export class Holds {
     const over: {
       type: string;
       doomed: string[];
-      taken: string[];
-      idle: string[];
+      purged: string[];
       going: number;
       total: number;
       left: boolean;
@@ -786,6 +811,7 @@ export class Holds {
       ...this.pending.keys(),
       ...purging.keys(),
       ...this.archivesUnconfirmed,
+      ...this.released.keys(),
     ])) {
       const earlier = this.heldBefore.get(type);
       const held =
@@ -804,8 +830,11 @@ export class Holds {
         wait(earlier !== undefined);
         continue;
       }
-      const withdrawn = [...(purging.get(type) ?? [])].sort();
-      const purged = new Set(withdrawn);
+      const purged = purging.get(type) ?? new Set<string>();
+      const released = this.released.get(type);
+      const isReleased = (key: string): boolean =>
+        released?.has(keyHash(type, key)) === true;
+      const withdrawn = [...purged].filter((key) => !isReleased(key)).sort();
       // A batch takes every active row only when the kind holds no more rows
       // than the batch has keys, so one row more than the batch is all that
       // needs listing, unless the quarter rule or a batch held earlier needs the
@@ -826,16 +855,21 @@ export class Holds {
         wait(earlier !== undefined);
         continue;
       }
+      const cleared = [...purged].filter(isReleased);
+      purges.set(type, cleared);
+      if (settling.whole) {
+        this.released.delete(type);
+        this.release(type, cleared);
+      }
       const doomed = matching(type, held, active.keys).filter(
         (key) => !purged.has(key),
       );
-      const taken = withdrawn.filter((key) => active.keys.has(key));
-      const going = doomed.length + taken.length;
+      const taken = withdrawn.filter((key) => active.keys.has(key)).length;
+      const going = doomed.length + taken;
       // A held purge is not kept, so any purge of the kind may be the batch's.
       const waits =
         earlier !== undefined &&
-        (taken.length > 0 ||
-          doomed.some((key) => earlier.has(keyHash(type, key))));
+        (taken > 0 || doomed.some((key) => earlier.has(keyHash(type, key))));
       // Where the listing stopped first there are more counted rows than this
       // batch, so it is not a hold. A key the connector holds is written, even
       // when the short listing never reached it. A key the count leaves out is
@@ -850,15 +884,14 @@ export class Holds {
         over.push({
           type,
           doomed,
-          taken,
-          idle: withdrawn.filter((key) => !active.keys.has(key)),
+          purged: withdrawn,
           going,
           total: active.total,
           left,
         });
       else {
         writes.set(type, doomed);
-        purges.set(type, withdrawn);
+        purges.set(type, [...cleared, ...withdrawn]);
       }
     }
     this.pending.clear();
@@ -877,22 +910,12 @@ export class Holds {
     }
     if (over.length > 0) {
       const setting = confirmSetting(this.options.connector, "archives");
-      // Purges that take no active row go last: a value names only as many as
-      // one run makes, and one for a row Marfa doesn't hold is named every run.
-      const all = [
-        ...over.flatMap(({ type, doomed, taken }) => [
-          ...doomed.map((key) => ({ type, key, purge: false, idle: false })),
-          ...taken.map((key) => ({ type, key, purge: true, idle: false })),
-        ]),
-        ...over.flatMap(({ type, idle }) =>
-          idle.map((key) => ({ type, key, purge: true, idle: true })),
-        ),
-      ];
+      const all = over.flatMap(({ type, doomed, purged }) => [
+        ...doomed.map((key) => ({ type, key, purge: false })),
+        ...purged.map((key) => ({ type, key, purge: true })),
+      ]);
       const withPurges = all.some(({ purge }) => purge);
-      let purgeRoom = purgesPerRun;
-      const part = all
-        .filter(({ purge }) => !purge || purgeRoom-- > 0)
-        .slice(0, releaseLimit);
+      const part = all.slice(0, releaseLimit);
       const count = part.length;
       const offered = confirmationOf(
         count,
@@ -904,10 +927,9 @@ export class Holds {
       const given = this.options.env[setting];
       // Kept in the order offered, so the state keeps the part the value
       // names, and a later run that hears nothing of them offers it again.
-      const confirmed = new Set(given === offered ? part : []);
-      const unreleased = all.filter((one) => !confirmed.has(one));
-      for (const { type, key, purge, idle } of unreleased) {
-        if (!idle) unconfirmed.add(type);
+      const unreleased = given === offered ? all.slice(count) : all;
+      for (const { type, key, purge } of unreleased) {
+        unconfirmed.add(type);
         if (!purge) keep(type, [key]);
       }
       if (given === offered) {
@@ -924,6 +946,8 @@ export class Holds {
           released.set(type, [...(released.get(type) ?? []), ...keys]);
         writes.clear();
         for (const [type, keys] of released) writes.set(type, keys);
+        for (const { type, key, purge } of part)
+          if (purge) this.release(type, [key]);
       } else {
         const { vendor } = this.options;
         const one = all.length === 1;

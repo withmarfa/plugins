@@ -457,31 +457,38 @@ describe("a held batch of purges, which no state keeps", () => {
     );
     const released = await settled(keys(0, 30), part.kept, { value });
     expect(released.purged).toHaveLength(30);
-    expect(released.kept).toEqual({ confirmed: { archives: value } });
+    expect(released.kept.confirmed).toEqual({ archives: value });
+    expect(released.kept.unconfirmed).toBeUndefined();
   });
 
-  it("asks for no more than one run purges, the active rows first", async () => {
-    const rows = marfa(keys(1_000, 2_500));
-    const run = async (value: string, stored: KeptHolds) => {
+  it("goes on over the runs after its value, as many as each purges, and holds what the vendor withdraws since", async () => {
+    const rows = marfa(keys(0, 3_000));
+    let stored: KeptHolds = {};
+    const run = async (named: readonly string[], value = "", whole = true) => {
       const one = holds({ test_confirm_archives: value }, stored);
-      one.holds.purge("t", keys(0, 2_500));
-      await one.holds.settle(rows.settling);
-      for (const purged of rows.purged) rows.rows.delete(purged);
-      return {
-        kept: one.holds.kept(),
-        held: one.conditions.get("archives-held"),
-      };
+      one.holds.purge("t", named);
+      rows.purged.length = 0;
+      await one.holds.settle({ ...rows.settling, whole });
+      const purged = rows.purged
+        .filter((row) => rows.rows.has(row))
+        .slice(0, 1_000);
+      for (const row of purged) rows.rows.delete(row);
+      stored = JSON.parse(JSON.stringify(one.holds.kept())) as KeptHolds;
+      return { purged, held: one.conditions.get("archives-held") };
     };
-    let last = await run("", {});
-    expect(last.held).toContain("purge the first 1000 of them");
-    for (const left of [500, 0]) {
-      const value = valueIn(last.held, "archives");
-      expect(value).toMatch(/^1000:/);
-      last = await run(value, last.kept);
-      expect(rows.rows.size).toBe(left);
-      last = await run("", last.kept);
-    }
-    expect(last.held).toBeUndefined();
+    const batch = keys(0, 2_500);
+    const value = valueIn((await run(batch)).held, "archives");
+    expect(value).toMatch(/^2500:/);
+    expect((await run(batch, value)).purged).toEqual(keys(0, 1_000));
+    await run([], "", false);
+    // The vendor gives 200 of the rest back, and withdraws 300 others.
+    const now = [...keys(1_000, 2_300), ...keys(2_500, 2_800)];
+    const second = await run(now);
+    expect(second.purged).toEqual(keys(1_000, 2_000));
+    expect(second.held).toContain("300 of the 2000 active Entry rows");
+    const third = await run([...now, ...keys(2_300, 2_500)]);
+    expect(third.purged).toEqual(keys(2_000, 2_300));
+    expect(third.held).toContain("500 of the 1000 active Entry rows");
   });
 
   it("ends once a run that reads everything names none", async () => {
