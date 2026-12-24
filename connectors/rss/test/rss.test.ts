@@ -1788,7 +1788,11 @@ describe("limits on what a feed holds", () => {
       readFeed(
         at("https://example.org/rss.xml"),
         rss(
-          `<!-- <item> --><![CDATA[x]]>${"<item><title>a</title><guid>a</guid></item>".repeat(maxFeedEntries)}`,
+          `<!-- <item> --><![CDATA[x]]>${Array.from(
+            { length: maxFeedEntries },
+            (_, at) =>
+              `<item><title>a</title><guid>${String(at)}</guid></item>`,
+          ).join("")}`,
         ),
       ).entries,
     ).toHaveLength(maxFeedEntries);
@@ -2294,6 +2298,44 @@ describe("the connector, run as a process", () => {
         /^created 0, updated 1, archived 0, unchanged 1, skipped 0\. .*no id or link to be known by/,
       ),
     ]);
+  });
+
+  const item = (title: string, day: number, id = "1") =>
+    `<item><guid>${id}</guid><title>${title}</title><link>https://example.org/${title}</link><pubDate>${new Date(Date.UTC(2026, 8, day)).toUTCString()}</pubDate></item>`;
+  const feedOf = (...items: string[]) => ({
+    body: `<?xml version="1.0"?><rss version="2.0"><channel><title>T</title>${items.join("")}</channel></rss>`,
+  });
+
+  it("keeps the newest of entries that share an ID, on the row already held, and says on every run how many are left out", async () => {
+    served["/shared.xml"] = feedOf(item("old", 1));
+    expect((await once(["/shared.xml"])).code).toBe(0);
+    const [held] = marfa.rows.map((row) => row.id);
+    served["/shared.xml"] = {
+      ...feedOf(
+        item("newest", 3),
+        item("old", 1),
+        item("middle", 2),
+        item("other", 1, "2"),
+      ),
+      etag: '"shared-2"',
+    };
+    for (let run = 0; run < 2; run += 1) {
+      expect((await once(["/shared.xml"])).code).toBe(0);
+      expect(marfa.runs.at(-1)?.summary).toContain(
+        `2 entries in feed 1 in rss_feeds (${base}) share an ID with another entry and are left out`,
+      );
+    }
+    expect(asked.map((request) => request.answered)).toEqual([200, 200, 304]);
+    expect(marfa.rows).toHaveLength(2);
+    expect(row("1").id).toBe(held);
+    expect(row("1").properties["title"]).toBe("newest");
+  });
+
+  it("says nothing of an entry its feed lists twice over", async () => {
+    served["/twice.xml"] = feedOf(item("same", 1), item("same", 1));
+    expect((await once(["/twice.xml"])).code).toBe(0);
+    expect(marfa.rows).toHaveLength(1);
+    expect(marfa.runs.at(-1)?.summary).not.toContain("share");
   });
 
   it("keeps two feeds that declare one id apart, whichever is listed first, and says so", async () => {

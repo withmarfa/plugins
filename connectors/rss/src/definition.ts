@@ -52,6 +52,7 @@ interface FeedState {
   was?: string[];
   shared?: string[];
   unkeyed?: number;
+  repeated?: number;
   dropped?: number;
   unconverted?: number;
   substituted?: number;
@@ -274,6 +275,15 @@ export function connector() {
               : `${name} ran out of time to convert its markup, so ${String(late)} entries are not written yet and the feed is read again next run`,
           );
         }
+        const repeated = held.repeated ?? 0;
+        if (repeated > 0) {
+          log.condition(
+            `repeated:${feed.key}`,
+            repeated === 1
+              ? `an entry in ${name} shares an ID with another entry and is left out; of entries with one ID, the latest dated is kept`
+              : `${String(repeated)} entries in ${name} share an ID with another entry and are left out; of entries with one ID, the latest dated is kept`,
+          );
+        }
         const count = held.unkeyed ?? 0;
         if (count > 0) {
           log.condition(
@@ -435,6 +445,7 @@ export function connector() {
           ...(shared.length > 0 && { shared }),
           ...(fetched.moved && { moved: true as const }),
           ...(parsed.unkeyed > 0 && { unkeyed: parsed.unkeyed }),
+          ...(parsed.repeated > 0 && { repeated: parsed.repeated }),
           ...(parsed.dropped > 0 && { dropped: parsed.dropped }),
           ...(parsed.unconverted > 0 && { unconverted: parsed.unconverted }),
           ...(parsed.substituted > 0 && { substituted: parsed.substituted }),

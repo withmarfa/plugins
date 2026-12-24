@@ -29,6 +29,10 @@ To change the address of a feed that has no name:
 
 Doing both in one edit doesn't work.
 
+## Entries that share an ID
+
+An entry is known by the ID its feed gives it (`guid`, Atom `id` or JSON Feed `id`), or by its link where it gives none. Atom, RSS and JSON Feed each take an ID to name one entry, so entries of one feed that share an ID are one item. The entry with the latest date is kept (`updated` or `date_modified` where the feed has one, else the publication date), or the last listed where the dates don't tell them apart. A condition says how many entries are left out. An entry that a feed lists twice with the same content isn't counted.
+
 ## Images
 
 An entry's `image_url` is the first of these that the entry has:
