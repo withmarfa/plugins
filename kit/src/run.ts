@@ -8759,13 +8759,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     carrying = [...order];
     for (const id of await keptCopies(copying)) order.add(id);
     for (const id of await taggedSince(settledKinds)) order.add(id);
-    if (settledKinds.size > 0 || (twoWay && read.resync)) {
-      // Kept before anything that may fail, so the next run does not settle
-      // again what a person changes from now on, and reads each purge from now
-      // on in the log. The tags are read again there.
+    // Kept before anything that may fail, so the next run reads each purge from
+    // now on in the log, and does not settle again what a person changes from
+    // now on. The tags are read again there.
+    if (settledKinds.size > 0 || (twoWay && read.resync))
       await passLog(read.cursor);
-      await saveOutbound();
-    }
+    if (settledKinds.size > 0) await saveOutbound();
     // Everything the log named is noted; the cursor passes it once the final
     // flush keeps that on the instance.
     if (connector.preflight !== undefined) {

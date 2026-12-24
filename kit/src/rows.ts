@@ -1703,6 +1703,7 @@ export class Rows {
         beside: entry.properties[besideKey] as Record<string, JsonValue>,
       }),
     });
+    if (value !== undefined) this.byLink.set(value, id);
     if (carriable(agreement.waiting)) this.marked.add(id);
     if (entry.connections !== undefined) {
       const { file, ...content } = entry;
@@ -3090,7 +3091,6 @@ export class Rows {
         throw taken(again);
       }
     }
-    this.index(written);
     // Only the value sent: what the server merged in beside it is a
     // person's change, still to carry.
     const agreement = this.store.get(item.id);
@@ -3114,6 +3114,7 @@ export class Rows {
       next.made = agreement.attempted;
     }
     this.store.set(item.id, next);
+    this.index(written);
   }
 
   private knowOf(entries: readonly Entry[]): Promise<void> {
