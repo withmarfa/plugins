@@ -117,6 +117,7 @@ export async function sessionFor(
     context.state,
     seen,
     writing.memory,
+    writing.options?.now ?? Date.now,
   );
 }
 
@@ -155,6 +156,7 @@ export class Session {
     private readonly state: State,
     readonly seen: Seen,
     readonly memory: Memory,
+    readonly now: () => number,
   ) {}
 
   async relist(): Promise<Map<string, TaskList>> {

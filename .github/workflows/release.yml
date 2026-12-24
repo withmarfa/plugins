@@ -5,8 +5,9 @@ name: Release
 # archives and their installer, `plugins.json`, a checksums file and the
 # Sigstore bundle of the build attestation. A tag on a commit whose CI run on
 # `main` hasn't passed builds nothing. A manual run builds all of it and
-# publishes nothing. The macOS job checks the signature on each darwin
-# archive's `lib/node` before anything is published.
+# publishes nothing. Before anything is published, the macOS job checks the
+# signature on each darwin archive's `lib/node` and starts the host of its own
+# platform.
 on:
   push:
     tags: ["v*"]
@@ -138,7 +139,7 @@ jobs:
     name: Sign
     needs: build
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:
@@ -165,6 +166,12 @@ jobs:
             rm -rf "$dir"
           done
           test "$found" = 2
+      - name: Start the host of this runner's platform
+        run: |
+          case "$(uname -m)" in arm64) arch=arm64 ;; *) arch=x64 ;; esac
+          dir=$(mktemp -d)
+          tar -xzf release-assets/marfa-connector-host-*-darwin-"$arch".tar.gz -C "$dir" --strip-components=1
+          sh "$dir/install.sh" --check-start "$dir"
 
   publish:
     name: Publish

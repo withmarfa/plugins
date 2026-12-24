@@ -243,6 +243,20 @@ test("two labels of one name are refused, until one is renamed", async () => {
   ]);
 });
 
+test("a label whose name is taken isn't said to have made nothing where asking whose it is meets a refused sign-in", async () => {
+  w.people.addGroup("Club");
+  w.make({ title: "Club" }, groupType);
+  w.people.onCall = (call) => {
+    if (/^POST .*\/contactGroups$/.test(call))
+      w.people.arm(/^GET /, { kind: "ended" }, 100);
+  };
+  await w.once();
+  w.people.onCall = undefined;
+  const [held] = w.harness.kept()["outbound"] as object[];
+  expect(held).toMatchObject({ request: { op: "create" } });
+  expect(held).not.toHaveProperty("requestNotApplied");
+});
+
 test("a contact that Google can't take is refused, and made once it can", async () => {
   const ada = w.make({
     name: "Ada",
@@ -258,3 +272,44 @@ test("a contact that Google can't take is refused, and made once it can", async 
   expect(w.linked(ada).fields["biographies"]).toEqual([{ value: "Short" }]);
   expect(w.harness.problems()).toEqual({});
 });
+
+test.each([
+  ["every request", /./],
+  ["the creates alone", /^POST .*(:createContact|\/contactGroups)$/],
+])(
+  "a create and a restore go on the first run after Google accepts the sign-in it refused for %s",
+  async (_, on) => {
+    w.people.add(named("Grace"));
+    await w.settled();
+    const grace = w.row(w.called("Grace")[0]);
+    w.marfa.trash(grace.id);
+    await w.settled();
+    expect(w.called("Grace")).toEqual([]);
+
+    const ada = w.make({ name: "Ada" });
+    const club = w.make({ title: "Club" }, groupType);
+    w.into(ada, club);
+    w.marfa.restore(grace.id);
+    const token = w.google.door();
+    w.google.onToken = () => token;
+    w.people.arm(on, { kind: "ended" }, 100);
+    await w.once();
+    w.soon();
+    w.people.add(named("Seen"));
+    await w.once();
+    expect(w.called("Ada")).toEqual([]);
+    expect(w.problems).toContain("marfa plugins sign-in google-contacts");
+    expect(w.problems).not.toContain("refused");
+    expect(w.problems).not.toContain("never said whether it made");
+
+    w.soon();
+    w.people.disarm();
+    w.google.onToken = () => undefined;
+    await w.once();
+    expect(w.called("Ada")).toEqual([w.linked(ada)]);
+    expect(w.called("Grace")).toEqual([w.linked(grace)]);
+    expect(w.row(w.group("Club")).id).toBe(club.id);
+    await w.settled();
+    expect(w.harness.problems()).toEqual({});
+  },
+);

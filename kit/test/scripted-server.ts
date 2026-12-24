@@ -3035,7 +3035,7 @@ export class ScriptedServer {
         return;
       }
       if (method === "GET" && parts[2] === "versions") {
-        if (row === undefined) {
+        if (row === undefined || row.state === "trashed") {
           refuse(404, "item_not_found");
           return;
         }

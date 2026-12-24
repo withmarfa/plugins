@@ -334,13 +334,20 @@ describe("a trash of the series in Marfa", () => {
       [two.id, "again-2"],
     ]);
     held.unreachable = new Set([one.id]);
+    // The vendor no longer has either, so a read says that both are gone.
+    held.archived = ["v1", "v2"];
     expect(await harness.twoWay(held)).toBe(0);
     expect(kinds((held.remakes ?? []).map(({ change }) => change))).toEqual([
       "restored a:1",
     ]);
     expect(harness.agreement(two.id)).toMatchObject({ stateBy: "cascade" });
+    expect([one, two].map(({ id }) => harness.server.byId(id).state)).toEqual([
+      "active",
+      "active",
+    ]);
 
     held.unreachable = undefined;
+    held.archived = [];
     held.remakes = [];
     expect(await harness.twoWay(held)).toBe(0);
     expect(kinds((held.remakes ?? []).map(({ change }) => change))).toEqual([

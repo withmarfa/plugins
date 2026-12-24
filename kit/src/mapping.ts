@@ -347,7 +347,11 @@ export class FieldMap {
       );
       const rendered = render(source.template, context);
       if (rendered.fault === undefined) {
+        // Still rendered, since a new row has nothing to keep.
         if (rendered.text !== "") properties[key] = rendered.text;
+        const reads = (name: string) =>
+          templateNames(source.template).includes(name);
+        if (entry.keep?.some(reads) === true) unwritten.push(key);
         continue;
       }
       unwritten.push(key);

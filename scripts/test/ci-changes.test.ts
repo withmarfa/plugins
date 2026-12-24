@@ -44,7 +44,7 @@ describe("what a change runs beyond formatting and the scan", () => {
     [
       "a fixture under agent files, which a test could read",
       [".agents/skills/x/fixtures/input.json"],
-      ["code", "tests", "proof", "plugins", "bundles"],
+      ["code", "tests", "proof", "plugins", "bundles", "macos"],
     ],
     [
       "a file that only looks like an agent directory",
@@ -78,6 +78,11 @@ describe("what a change runs beyond formatting and the scan", () => {
     ],
     ["the kit's tests", ["kit/test/scripted-server.ts"], ["code", "tests"]],
     [
+      "a fixture of the host, which a test starts in the macOS sandbox",
+      ["host/test/fixtures/macos-reach.c"],
+      ["code", "tests", "proof", "plugins", "bundles", "macos"],
+    ],
+    [
       "a shared package's source",
       ["shared/google/src/google.ts"],
       ["code", "tests", "proof", "plugins", "bundles"],
@@ -96,7 +101,7 @@ describe("what a change runs beyond formatting and the scan", () => {
     [
       "a workflow no job of ci.yml reads",
       [".github/workflows/audit.yml"],
-      ["code", "tests", "proof", "plugins", "bundles"],
+      ["code", "tests", "proof", "plugins", "bundles", "macos"],
     ],
     [
       "a scenario of the proof, which no unit test imports and no bundle runs",
@@ -141,7 +146,7 @@ describe("what a change runs beyond formatting and the scan", () => {
     [
       "the script that fetches and keeps the pinned Node, which the tests, the host's proof and the bundles use",
       ["scripts/node-pin.ts"],
-      ["code", "tests", "proof", "bundles"],
+      ["code", "tests", "proof", "bundles", "macos"],
     ],
     [
       "where a bundle is found",
@@ -151,7 +156,7 @@ describe("what a change runs beyond formatting and the scan", () => {
     [
       "the flags a bundle is run under, which the host, the proof and the bundles share",
       ["host/src/permission-flags.ts"],
-      ["code", "tests", "proof", "bundles"],
+      ["code", "tests", "proof", "bundles", "macos"],
     ],
     ...[
       "host/src/launch.ts",
@@ -160,13 +165,30 @@ describe("what a change runs beyond formatting and the scan", () => {
       "host/src/sandbox-paths.ts",
       "host/src/macos-profile.ts",
       "host/src/this-machine.ts",
+    ].map((path): [string, string[], Job[]] => [
+      `what starts each bundle in the sandbox (${path})`,
+      [path],
+      ["code", "tests", "proof", "bundles", "macos"],
+    ]),
+    ...[
+      "host/src/child.ts",
+      "host/src/inputs.ts",
+      "host/src/log.ts",
+      "host/src/sandbox.ts",
+      "host/src/service.ts",
+    ].map((path): [string, string[], Job[]] => [
+      `what starts a connector or the service, which no bundle's help reaches (${path})`,
+      [path],
+      ["code", "tests", "proof", "macos"],
+    ]),
+    ...[
       "host/sandbox/src/main.rs",
       "host/sandbox/Cargo.lock",
       "host/sandbox/.cargo/config.toml",
       "scripts/release/compile-native-launcher.sh",
       "scripts/release/rust-toolchain.sh",
     ].map((path): [string, string[], Job[]] => [
-      `what starts each bundle in the sandbox (${path})`,
+      `the Linux launcher (${path})`,
       [path],
       ["code", "tests", "proof", "bundles"],
     ]),
@@ -178,8 +200,18 @@ describe("what a change runs beyond formatting and the scan", () => {
     [
       "the Node the host carries, which the tests and the host's proof run on and the bundles are made for",
       ["host/node.json"],
-      ["tests", "proof", "bundles"],
+      ["tests", "proof", "bundles", "macos"],
     ],
+    ...[
+      "host/test/macos-profile.test.ts",
+      "host/test/sandbox-os.test.ts",
+      "scripts/test/pinned-node.ts",
+      "vitest.config.ts",
+    ].map((path): [string, string[], Job[]] => [
+      `what decides which tests start the macOS sandbox, and how (${path})`,
+      [path],
+      ["code", "tests", "macos"],
+    ]),
     [
       "a test of the connector host",
       ["host/test/supervisor.test.ts"],
@@ -215,7 +247,7 @@ describe("what a change runs beyond formatting and the scan", () => {
     [
       "the monorepo pin",
       ["scripts/monorepo.commit"],
-      ["code", "tests", "proof", "plugins", "bundles"],
+      ["code", "tests", "proof", "plugins", "bundles", "macos"],
     ],
     [
       "a plugin's type definition",
@@ -276,7 +308,7 @@ describe("what a change runs beyond formatting and the scan", () => {
     [
       "the release workflow",
       [".github/workflows/release.yml"],
-      ["code", "tests", "proof", "plugins", "bundles"],
+      ["code", "tests", "proof", "plugins", "bundles", "macos"],
     ],
     [
       "the proof's plugins group",
@@ -293,22 +325,22 @@ describe("what a change runs beyond formatting and the scan", () => {
     [
       "a dependency",
       ["pnpm-lock.yaml"],
-      ["code", "tests", "proof", "plugins", "bundles"],
+      ["code", "tests", "proof", "plugins", "bundles", "macos"],
     ],
     [
       "the workflow",
       [".github/workflows/ci.yml"],
-      ["code", "tests", "proof", "plugins", "bundles"],
+      ["code", "tests", "proof", "plugins", "bundles", "macos"],
     ],
     [
       "the CodeQL workflow, which a test reads",
       [".github/workflows/codeql.yml"],
-      ["code", "tests", "proof", "plugins", "bundles"],
+      ["code", "tests", "proof", "plugins", "bundles", "macos"],
     ],
     [
       "the description check's workflow, which a test reads",
       [".github/workflows/pr-description.yml"],
-      ["code", "tests", "proof", "plugins", "bundles"],
+      ["code", "tests", "proof", "plugins", "bundles", "macos"],
     ],
     [
       "the description check",
@@ -318,19 +350,23 @@ describe("what a change runs beyond formatting and the scan", () => {
     [
       "the classifier",
       ["scripts/ci-changes.ts"],
-      ["code", "tests", "proof", "plugins", "bundles"],
+      ["code", "tests", "proof", "plugins", "bundles", "macos"],
     ],
     [
       "a path no rule names",
       ["tools/new.ts"],
-      ["code", "tests", "proof", "plugins", "bundles"],
+      ["code", "tests", "proof", "plugins", "bundles", "macos"],
     ],
     [
       "documentation beside a test",
       ["README.md", "kit/test/main.test.ts"],
       ["code", "tests"],
     ],
-    ["an empty change", [], ["code", "tests", "proof", "plugins", "bundles"]],
+    [
+      "an empty change",
+      [],
+      ["code", "tests", "proof", "plugins", "bundles", "macos"],
+    ],
   ])("%s", (_, paths, expected) => {
     expect(runs(paths)).toEqual(expected);
   });
@@ -369,6 +405,7 @@ interface Workflow {
       name?: string;
       needs?: string | string[];
       if?: string;
+      "runs-on"?: string;
       outputs?: Record<string, string>;
       permissions?: Record<string, string>;
       steps: {
@@ -529,7 +566,7 @@ describe("which unit tests a change runs", () => {
 });
 
 describe("what a draft runs", () => {
-  it("leaves the proof and the plugin check for ready for review, and Checks to the diff", () => {
+  it("leaves every slow job for ready for review, and Checks to the diff", () => {
     for (const paths of [["kit/src/main.ts"], ["README.md"], []]) {
       const answer = classify(paths);
       expect(forDraft(answer)).toEqual({
@@ -538,6 +575,7 @@ describe("what a draft runs", () => {
         proof: false,
         plugins: false,
         bundles: false,
+        macos: false,
       });
     }
   });
@@ -564,9 +602,10 @@ describe("each job reads its answer", () => {
   it("publishes every answer the classifier gives, and the Node the host carries", () => {
     expect(jobs["changes"]?.outputs).toEqual({
       ...Object.fromEntries(
-        ["code", "tests", "proof", "plugins", "bundles", "full", "scope"].map(
-          (name) => [name, `\${{ steps.classify.outputs.${name} }}`],
-        ),
+        [...JOBS, "full", "scope"].map((name) => [
+          name,
+          `\${{ steps.classify.outputs.${name} }}`,
+        ]),
       ),
       node: "${{ steps.pin.outputs.version }}",
     });
@@ -625,6 +664,48 @@ describe("each job reads its answer", () => {
       MARFA_SANDBOX_BIN:
         "${{ runner.temp }}/cargo/x86_64-unknown-linux-musl/release/sandbox",
     });
+  });
+
+  const macosTests = commands("macos").flatMap(
+    (command) => command.match(/\S+\.test\.ts/g) ?? [],
+  );
+
+  it("starts the macOS sandbox on a Mac only when the classifier says so, and when it cannot tell, on the pinned Node", () => {
+    const macos = jobs["macos"];
+    expect(macos?.["runs-on"]).toBe("macos-latest");
+    expect(macos?.needs).toBe("changes");
+    expect(macos?.if).toBe(
+      `\${{ !cancelled() && !(${held}) && (needs.changes.result != 'success' || needs.changes.outputs.macos != 'false') }}`,
+    );
+    const setup = macos?.steps.find((step) =>
+      step.uses?.startsWith("actions/setup-node@"),
+    );
+    expect(setup?.with?.["node-version"]).toBe(
+      "${{ needs.changes.outputs.node }}",
+    );
+    expect(macosTests).toEqual([
+      "host/test/macos-profile.test.ts",
+      "host/test/sandbox-os.test.ts",
+    ]);
+  });
+
+  it("starts the macOS sandbox for every file of the host that those tests import, directly or through another", () => {
+    const reached = new Set<string>();
+    const visit = (path: string): void => {
+      if (reached.has(path)) return;
+      reached.add(path);
+      for (const [, next = ""] of readFileSync(
+        join(root, path),
+        "utf8",
+      ).matchAll(/from "(\.[^"]*)\.[jt]s"/g))
+        visit(join(dirname(path), `${next}.ts`));
+    };
+    macosTests.forEach(visit);
+    const host = [...reached].filter((path) => path.startsWith("host/"));
+    expect(host).toContain("host/src/macos-profile.ts");
+    expect(host.filter((path) => !affected(path).jobs.has("macos"))).toEqual(
+      [],
+    );
   });
 
   it("runs the tests on the oldest Node the runtime supports and on the pinned one", () => {
@@ -766,6 +847,7 @@ describe("each job reads its answer", () => {
       proof: 45,
       plugins: 10,
       bundles: 25,
+      macos: 5,
       stop: 5,
       gate: 5,
     });
@@ -1083,9 +1165,10 @@ describe("the classifier as CI runs it", () => {
   }
 
   const skipped =
-    "code=false\ntests=false\nproof=false\nplugins=false\nbundles=false\nfull=true\nscope=all\n";
+    "code=false\ntests=false\nproof=false\nplugins=false\nbundles=false\nmacos=false\nfull=true\nscope=all\n";
   const everything =
-    "code=true\ntests=true\nproof=true\nplugins=true\nbundles=true\nfull=true\nscope=all\n";
+    "code=true\ntests=true\nproof=true\nplugins=true\nbundles=true\nmacos=true\nfull=true\nscope=all\n";
+  const kit = everything.replace("macos=true", "macos=false");
 
   it("skips the code checks and the proof for documentation", () => {
     expect(outputs("pull_request", base, docs)).toBe(skipped);
@@ -1093,21 +1176,21 @@ describe("the classifier as CI runs it", () => {
 
   it("skips them for agent files alone, and runs them for the code beside them", () => {
     expect(outputs("pull_request", docs, agents)).toBe(skipped);
-    expect(outputs("pull_request", agents, code)).toBe(everything);
-    expect(outputs("pull_request", base, code)).toBe(everything);
+    expect(outputs("pull_request", agents, code)).toBe(kit);
+    expect(outputs("pull_request", base, code)).toBe(kit);
   });
 
-  it("runs everything for a workflow, and for a move of code into an agent directory", () => {
+  it("runs everything for a workflow, and what the code affected for its move into an agent directory", () => {
     expect(outputs("pull_request", code, workflow)).toBe(everything);
-    expect(outputs("pull_request", workflow, moved)).toBe(everything);
+    expect(outputs("pull_request", workflow, moved)).toBe(kit);
   });
 
   it("runs only the quick checks for a draft, whatever the diff, and all of them once it is ready", () => {
     expect(outputs("pull_request", base, docs, { draft: true })).toBe(
-      "code=false\ntests=false\nproof=false\nplugins=false\nbundles=false\nfull=false\nscope=all\n",
+      "code=false\ntests=false\nproof=false\nplugins=false\nbundles=false\nmacos=false\nfull=false\nscope=all\n",
     );
     expect(outputs("pull_request", "invalid", docs, { draft: true })).toBe(
-      "code=true\ntests=false\nproof=false\nplugins=false\nbundles=false\nfull=false\nscope=all\n",
+      "code=true\ntests=false\nproof=false\nplugins=false\nbundles=false\nmacos=false\nfull=false\nscope=all\n",
     );
     expect(outputs("pull_request", base, docs, { draft: false })).toBe(skipped);
   });
@@ -1121,9 +1204,9 @@ describe("the classifier as CI runs it", () => {
   it("classifies a push after a commit with a green run, as a pull request is", () => {
     expect(outputs("push", base, docs)).toBe(skipped);
     expect(outputs("push", docs, agents, { runs: "3" })).toBe(skipped);
-    expect(outputs("push", agents, code)).toBe(everything);
+    expect(outputs("push", agents, code)).toBe(kit);
     expect(outputs("push", code, workflow)).toBe(everything);
-    expect(outputs("push", workflow, moved)).toBe(everything);
+    expect(outputs("push", workflow, moved)).toBe(kit);
   });
 
   it("asks which push runs of ci.yml on main succeeded for the commit before the push", () => {

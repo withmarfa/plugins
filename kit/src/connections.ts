@@ -687,8 +687,14 @@ export class Connections {
         [...current.keys()].filter((one) => agreed.has(one)),
       ))
         wanted.add(target);
-    // No edge is drawn to a row in the bin, so only one the row already holds stays.
-    const standing = binned.filter(([, row]) => current.has(row.id));
+    const mirror =
+      !this.isRetired(spec.type, type) &&
+      (this.mirrored(spec, type) || seeding);
+    // No edge is drawn to a row in the bin, so only one the row already holds
+    // stays, or one a person removed, which is still to be carried.
+    const standing = binned.filter(
+      ([, row]) => current.has(row.id) || (!mirror && agreed.has(row.id)),
+    );
     for (const [, row] of standing) wanted.add(row.id);
     const resolved = new Map([...live, ...standing]);
     const absent = sought
@@ -699,9 +705,6 @@ export class Connections {
         .filter((key) => absent.includes(key))
         .map((key) => [key, undefined]),
     );
-    const mirror =
-      !this.isRetired(spec.type, type) &&
-      (this.mirrored(spec, type) || seeding);
     // An edge a purge took is no change a person made: it is let go, never
     // put back.
     if (said === undefined && mirror) {

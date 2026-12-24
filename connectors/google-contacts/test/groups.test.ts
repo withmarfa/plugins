@@ -48,6 +48,18 @@ async function trashed(group: StubGroup): Promise<string> {
   return id;
 }
 
+test("a label takes the name of one trashed just before, which a contact just left", async () => {
+  const { club, listed } = await clubbed();
+  const other = w.group("Other");
+  w.apart(w.row(listed), w.row(club));
+  w.marfa.trash(w.row(club).id);
+  w.marfa.edit(w.row(other).id, { title: "Club" });
+  await w.settled();
+  expect(w.people.groups.has(club.id)).toBe(false);
+  expect(w.group("Club").id).toBe(other.id);
+  expect(w.problems).toBe("{}");
+});
+
 test("a label is joined, left and renamed both ways", async () => {
   const { club, listed } = await clubbed();
   const other = w.group("Other");
