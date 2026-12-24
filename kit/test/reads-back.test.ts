@@ -2,8 +2,10 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import {
   defineConnector,
   type ConnectionDefinition,
+  type Connector,
   type Entry,
   type Item,
+  type Kind,
   type RunContext,
   type TypeDefinition,
 } from "../src/define.js";
@@ -20,6 +22,11 @@ const own: TypeDefinition = {
     origin: { type: "string" },
     record: { type: "object" },
   },
+};
+const linked: TypeDefinition = {
+  ...own,
+  link_field: "key",
+  fields: { ...own.fields, key: { type: "string" } },
 };
 const hosts: ConnectionDefinition = {
   id: "in-collection",
@@ -59,6 +66,8 @@ const entry = (properties: Record<string, unknown>): Entry => ({
 async function ran(
   run: (context: RunContext<[]>) => Promise<void>,
   fields = readsBack,
+  onChange?: Connector<[]>["onChange"],
+  policy?: Kind["policy"],
 ): Promise<number> {
   const connector = defineConnector({
     name: "test",
@@ -67,16 +76,25 @@ async function ran(
     types: [
       {
         name: "entry",
-        type: own,
-        fields: ["title", "file_url", "origin", "record"],
+        type: onChange ? linked : own,
+        fields: [
+          "title",
+          "file_url",
+          "origin",
+          "record",
+          ...(onChange ? ["key"] : []),
+        ],
         readOnly: ["record"],
         derived: ["record"],
         readsBack: fields,
+        ...(onChange && { direction: "both" as const }),
+        ...(policy && { policy }),
       },
     ],
     connections: [hosts],
     settings: [],
     run,
+    ...(onChange && { onChange }),
   });
   return start(connector, harness.runtime(["--once"]));
 }
@@ -162,6 +180,54 @@ it("keeps what a derive sets, and answers it on a row a connection finds", async
     origin: "https://a.test",
     record: { refused: ["b"] },
   });
+});
+
+it.each([target, own.id])(
+  "keeps what an answer to an edit gives on %s, and nothing the answer repeats from the row",
+  async (type) => {
+    harness.server.types.set(own.id, { ...linked });
+    if (type === target) mapped();
+    const sent = sends({
+      key: "a:1",
+      origin: "https://a.test",
+      file_url: "https://a.test/1",
+    });
+    const answers: Connector<[]>["onChange"] = ({ item }) =>
+      Promise.resolve({
+        source_id: "a:1",
+        properties: { ...item.properties, record: { replaced: ["One"] } },
+      });
+    const twoWay = (run: typeof sent) => ran(run, readsBack, answers);
+    expect(await twoWay(sent), harness.lines.join("\n")).toBe(0);
+    harness.server.edit(harness.server.row("a:1").id, {
+      title: "Mine",
+      origin: "http://localhost",
+    });
+    expect(await twoWay(() => Promise.resolve())).toBe(0);
+    expect(harness.server.row("a:1").properties["title"]).toBe("Mine");
+    let found: Item[] = [];
+    await twoWay(async (context) => {
+      found = (await context.held(own.id)).rows;
+    });
+    expect(found.map(({ properties }) => properties)).toMatchObject([
+      {
+        origin: "https://a.test",
+        file_url: "https://a.test/1",
+        record: { replaced: ["One"] },
+      },
+    ]);
+  },
+);
+
+it("shows a policy the values the row's type has no place for", async () => {
+  mapped();
+  const origins: unknown[] = [];
+  const seen: Kind["policy"] = (_item, given) => {
+    if (given !== undefined) origins.push(given.properties["origin"]);
+    return {};
+  };
+  await ran(sends({ origin: "https://a.test" }), readsBack, undefined, seen);
+  expect(new Set(origins)).toEqual(new Set(["https://a.test"]));
 });
 
 it("leaves out only the value there is no room for", async () => {

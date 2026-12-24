@@ -255,6 +255,18 @@ export function forRow(
   };
 }
 
+// With the values its type has no place for, which are kept beside the row.
+function whole(entry: Entry): Entry {
+  const beside = entry.properties[besideKey] as
+    Readonly<Record<string, unknown>> | undefined;
+  return beside === undefined
+    ? entry
+    : {
+        ...entry,
+        properties: { ...cleaned(beside), ...entry.properties },
+      };
+}
+
 function forRowOf(
   kind: Spec,
   item: Item | undefined,
@@ -263,7 +275,7 @@ function forRowOf(
 ): Spec {
   if (suspended(kind, item, entry))
     return { ...kind, owned: false, twoWay: false };
-  const policy = kind.policy?.(item, entry, archiving);
+  const policy = kind.policy?.(item, entry && whole(entry), archiving);
   const finerNow = finerOf(kind, item, entry);
   const base = finerNow === undefined ? kind : { ...kind, finerNow };
   if (policy === undefined) return base;
@@ -894,6 +906,20 @@ export class Rows {
       ...narrowed,
       properties: { ...narrowed.properties, [besideKey]: beside },
     };
+  }
+
+  // What was kept, with the fields these values name in place of their own.
+  private besideWith(
+    agreement: Agreement,
+    values: Readonly<Record<string, unknown>>,
+  ): Record<string, JsonValue> {
+    const read: Record<string, unknown> = { ...agreement.beside };
+    for (const field of this.kind.readsBack)
+      if (Object.hasOwn(values, field)) read[field] = values[field];
+    return besideOf(
+      this.kind.readsBack.filter((field) => Object.hasOwn(read, field)),
+      read,
+    );
   }
 
   // Never what a write starts from: the row may hold none of what this adds.
@@ -1999,10 +2025,6 @@ export class Rows {
       if (!landed || (written === undefined && kept.length === 0)) continue;
       const agreement = this.store.get(first.id);
       if (agreement !== undefined) {
-        const read: Record<string, unknown> = {
-          ...agreement.beside,
-          ...Object.fromEntries(kept.map((field) => [field, given[field]])),
-        };
         const vendor = { ...agreement.vendor };
         const marfa = { ...agreement.marfa };
         for (const field of changed) {
@@ -2025,10 +2047,7 @@ export class Rows {
           vendor,
           marfa,
           byHand: byHand.filter((field) => !changed.includes(field)),
-          beside: besideOf(
-            this.kind.readsBack.filter((field) => Object.hasOwn(read, field)),
-            read,
-          ),
+          beside: this.besideWith(agreement, given),
         });
       }
       if (written !== undefined)
@@ -2789,6 +2808,24 @@ export class Rows {
     captured: Item,
     recovering = false,
   ): Promise<void> {
+    // An answer can repeat what the row holds, which a person may have changed.
+    const given = this.kind.readsBack.filter(
+      (field) =>
+        Object.hasOwn(answered.properties, field) &&
+        mark(held(answered.properties, field)) !==
+          mark(held(captured.properties, field)),
+    );
+    const settled = this.store.get(id);
+    if (settled !== undefined && given.length > 0)
+      this.store.set(id, {
+        ...settled,
+        beside: this.besideWith(
+          settled,
+          Object.fromEntries(
+            given.map((field) => [field, answered.properties[field]]),
+          ),
+        ),
+      });
     const map = this.kind.fieldMap;
     const status =
       map === undefined ? this.kind.statusField : map.statusField();
