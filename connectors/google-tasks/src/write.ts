@@ -85,7 +85,7 @@ export function carry(
     if (item.type === listType)
       return deleting
         ? deleteList(change, link, context, session)
-        : renameList(change, link, session);
+        : renameList(change, link, context, session);
     return deleting
       ? deleteTask(change, link, context, session)
       : changeTask(change, link, context, session);
@@ -95,6 +95,7 @@ export function carry(
 async function renameList(
   change: Change,
   link: string,
+  context: WriteContext,
   session: Session,
 ): Promise<Entry | undefined> {
   const { item } = change;
@@ -108,19 +109,17 @@ async function renameList(
     throw new TooLong(
       `its title is ${String(title.length)} characters, and Google Tasks takes ${String(longestTitle)}`,
     );
-  const lists = await session.lists();
-  const listed = lists.get(link);
+  const defaultList = await session.defaultList();
   // Google ignores `If-Match` on a list (Tasks API, live check 2026-12-17), so
   // it is read again right before.
   const now = await session.api.list(link);
   if (now === undefined) throw noLongerHeld(item);
-  if (listed !== undefined && listed.title !== now.title)
-    throw changedSince(item);
+  context.holdIfMoved(change, listEntry(session.account, now, defaultList));
   const list =
     now.title === title ? now : await session.api.renameList(link, title);
   if (list !== now) session.memory.wroteList(link, list.updated);
-  lists.set(link, list);
-  return listEntry(session.account, list, await session.defaultList());
+  session.seen.lists?.set(link, list);
+  return listEntry(session.account, list, defaultList);
 }
 
 async function changeTask(

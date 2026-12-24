@@ -1,7 +1,7 @@
 import type { TypeDefinition } from "@withmarfa/connector";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { StubTask } from "../../../scripts/proof/google-tasks-stub.js";
-import { taskFields } from "../src/config.js";
+import { listType, taskFields } from "../src/config.js";
 import taskDefinition from "../src/google.tasks.task.json" with { type: "json" };
 import { World } from "./world.js";
 import type { Row } from "../../../kit/test/scripted-server.js";
@@ -709,3 +709,47 @@ test.each([
     });
   },
 );
+
+test.each([false, true])(
+  "keeps Google's later title of a list, and sends one Google didn't change, where a create got no answer: %s",
+  async (lost) => {
+    const list = w.tasks.addList("First");
+    const other = w.tasks.addList("Second");
+    await w.once();
+    w.marfa.edit(w.row(list).id, { title: "From Marfa" });
+    w.marfa.edit(w.row(other).id, { title: "From Marfa too" });
+    w.later();
+    w.tasks.renameList(list, "From Google, later");
+    if (lost) {
+      w.make("Made in Marfa", {}, listType);
+      w.tasks.arm(/^POST .*\/lists$/, { kind: "lost" });
+    }
+    await w.once();
+    const titles = ["From Google, later", "From Marfa too"];
+    expect([list.title, other.title]).toEqual(titles);
+    expect(w.problems.includes("the vendor has changed title")).toBe(lost);
+    await w.settled();
+    expect([list, other].map((one) => w.row(one).properties["title"])).toEqual(
+      titles,
+    );
+    expect(w.problems).not.toContain("the vendor has changed");
+  },
+);
+
+test("keeps a title that Google gave a list between the read and the write", async () => {
+  const list = w.tasks.addList("First");
+  await w.once();
+  w.marfa.edit(w.row(list).id, { title: "From Marfa" });
+  w.later();
+  w.tasks.onCall = (call) => {
+    // Only a write asks for one list.
+    if (!call.startsWith("GET ") || !call.endsWith(`/lists/${list.id}`)) return;
+    w.tasks.onCall = undefined;
+    w.tasks.renameList(list, "From Google, later");
+  };
+  await w.once();
+  expect(w.tasks.onCall).toBeUndefined();
+  expect(list.title).toBe("From Google, later");
+  await w.settled();
+  expect(w.row(list).properties["title"]).toBe("From Google, later");
+});

@@ -537,3 +537,30 @@ test("labels that Google has again leave a held batch in a run that reads one ch
     expect(w.harness.kept()["gathered"]).toBeUndefined();
   });
 });
+
+test.each([false, true])(
+  "keeps Google's later name of a label, and sends one Google didn't change, where a create got no answer: %s",
+  async (lost) => {
+    const group = w.people.addGroup("First");
+    const other = w.people.addGroup("Second");
+    await w.once();
+    w.marfa.edit(w.row(group).id, { title: "From Marfa" });
+    w.marfa.edit(w.row(other).id, { title: "From Marfa too" });
+    w.later();
+    group.name = "From Google, later";
+    group.updated = new Date(w.google.now()).toISOString();
+    if (lost) {
+      w.make({ title: "Made in Marfa" }, groupType);
+      w.people.arm(createGroup, { kind: "lost" });
+    }
+    await w.once();
+    const names = ["From Google, later", "From Marfa too"];
+    expect([group.name, other.name]).toEqual(names);
+    expect(w.problems.includes("the vendor has changed title")).toBe(lost);
+    await w.settled();
+    expect([group, other].map((one) => w.row(one).properties["title"])).toEqual(
+      names,
+    );
+    expect(w.problems).not.toContain("the vendor has changed");
+  },
+);
