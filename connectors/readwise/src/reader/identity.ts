@@ -445,6 +445,10 @@ export class ReaderIdentities {
     }
     this.enriched.set(key, properties);
   }
+  // As the run began.
+  rowOf(canonical: string): Item | undefined {
+    return this.existing.get(canonical)?.[0];
+  }
   useClient(client: ExportClient): void {
     this.client = client;
   }

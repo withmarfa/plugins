@@ -23,6 +23,7 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
   const states = new Map<string, Map<string, unknown>>();
   const writes: { type: string; entry: Entry }[] = [];
   const archives: string[] = [];
+  const there = new Set<string>();
   const jobs: unknown[] = [];
   const requests: ReaderQuery[] = [];
   const conditions = new Map<string, string>();
@@ -100,6 +101,10 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
         tombstones: [],
       }),
     unread: () => undefined,
+    stillThere: (_type, keys) => {
+      for (const key of keys) there.add(key);
+    },
+    archivesHeld: () => new Set(),
     log: {
       info: () => undefined,
       warn: () => undefined,
@@ -209,6 +214,7 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
     states,
     writes,
     archives,
+    there,
     jobs,
     requests,
     conditions,
@@ -243,6 +249,7 @@ describe("Reader durable metadata", () => {
     f.queue(false);
     await f.run();
     expect(f.writes).toEqual([]);
+    expect(f.there).toContain("one:reader-document:doc");
     expect(f.states.get("reader-list")?.get("listing")).not.toHaveProperty(
       "completed",
     );

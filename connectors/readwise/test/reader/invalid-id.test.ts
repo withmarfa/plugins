@@ -30,6 +30,19 @@ it("brings in the other documents where Reader's ID of one is not valid", async 
     parent_id: bad,
     content: "Under the left-out document",
   });
+  const highlight = "bad\u0001highlight";
+  vendor.documents.set(highlight, {
+    id: highlight,
+    category: "highlight",
+    parent_id: "doc-1",
+    content: "Left out",
+  });
+  vendor.documents.set("note", {
+    id: "note",
+    category: "note",
+    parent_id: highlight,
+    content: "Under the left-out highlight",
+  });
   vendor.documents.set("doc-2", {
     id: "doc-2",
     category: "article",
@@ -38,13 +51,16 @@ it("brings in the other documents where Reader's ID of one is not valid", async 
   await once();
   expect(marfa.row("primary:reader-document:doc-2").state).toBe("active");
   expect(marfa.row("primary:reader-highlight:under").state).toBe("active");
-  expect(said(marfa)).toMatch(/^1 Reader document was left out: /);
+  expect(said(marfa)).toMatch(/^At least 3 Reader documents were left out: /);
+  expect(marfa.problems.get("readwise")).not.toHaveProperty([
+    "readwise:reader-waiting",
+  ]);
   expect(listing(marfa)).toHaveProperty("completed");
   expect(listing(marfa)).not.toHaveProperty("walk");
   expect(listing(marfa)["pending"]).toEqual([]);
 
   // Stands on a run that does not list it, until a read of everything.
-  vendor.documents.delete(bad);
+  for (const id of [bad, highlight, "note"]) vendor.documents.delete(id);
   await once();
   expect(said(marfa)).toBeDefined();
   delete listing(marfa)["fullAt"];

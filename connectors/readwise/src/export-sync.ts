@@ -158,6 +158,34 @@ const refusedIn = (scope: ReadScope): Set<string> =>
       scope.waiting(type).map(({ key }) => key),
     ),
   );
+// Some of these are not written this run, such as one with an edit on its way.
+function stillListed(
+  context: ReadContext,
+  account: string,
+  { results }: ExportPage,
+): void {
+  const links = (kind: Kind, ids: readonly number[]) =>
+    ids.map((id) => identity(account, kind, id));
+  context.stillThere(
+    sourceType.id,
+    links(
+      "source",
+      results
+        .filter((source) => source.is_deleted !== true)
+        .map((source) => source.user_book_id),
+    ),
+  );
+  context.stillThere(
+    highlightType.id,
+    links(
+      "highlight",
+      results
+        .flatMap((source) => source.highlights)
+        .filter((highlight) => highlight.is_deleted !== true)
+        .map((highlight) => highlight.id),
+    ),
+  );
+}
 /** Adds what a page deletes while a row holds it; past the limit, the next whole read finds the rest. */
 async function gather(
   { results }: ExportPage,
@@ -223,6 +251,7 @@ async function write(
 ): Promise<void> {
   const scheduled = context.hints === undefined;
   const refused = refusedIn(scope);
+  stillListed(context, account, page);
   if (scheduled) await gather(page, saved, shared, refused);
   const { results, refused: unnamed } = withValidIds(page.results);
   await returns.prepare(results, saved, scheduled);
@@ -636,7 +665,7 @@ export async function sync(
     }
     return "part";
   }
-  const reachedContent = new Set<string>();
+  const reached = new Set<string>();
   const preserve = async () => {
     if (context.known !== undefined)
       await drainContent(
@@ -645,9 +674,8 @@ export async function sync(
           known: context.known,
           log: {
             ...context.log,
-            unreached: ({ exceptKeys = [] }) => {
-              for (const key of exceptKeys) reachedContent.add(key);
-            },
+            // The report below says it once for every batch.
+            unreached: () => undefined,
             condition: (key, message) => {
               if (key !== "readwise:content-pending")
                 context.log.condition(key, message);
@@ -660,6 +688,7 @@ export async function sync(
           now,
           exportClient: client,
           maxBytes: maximumContentBytes,
+          reached,
           ...(options.pictures !== undefined && { pictures: options.pictures }),
         },
       );
@@ -797,23 +826,10 @@ export async function sync(
       );
     if (context.known !== undefined)
       await drainContent(
-        {
-          ...context,
-          known: context.known,
-          log: {
-            ...context.log,
-            // Independent batches must not mask jobs reached by another drain.
-            unreached: (selectors) => {
-              context.log.unreached({
-                ...selectors,
-                exceptKeys: [...reachedContent],
-              });
-            },
-          },
-        },
+        { ...context, known: context.known },
         reader,
         content.state,
-        { maxJobs: 0 },
+        { maxJobs: 0, reached },
       );
   }
 }

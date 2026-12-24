@@ -45,12 +45,18 @@ export interface ReaderDocument {
   html_content?: string | null;
   raw_source_url?: string | null;
 }
+// A document kept out by an ID that is not valid: its own, or for a note its
+// highlight's. Both IDs are as Reader gave them.
+export interface LeftOut {
+  id: unknown;
+  parent_id?: unknown;
+}
 export interface ReaderPage {
   count: number;
   nextPageCursor: string | null;
   results: ReaderDocument[];
-  // Documents in `count` that `results` leaves out, each for an ID that is not valid.
-  invalid?: number;
+  // Documents in `count` that `results` lacks.
+  leftOut?: LeftOut[];
 }
 const stringFields = [
   "title",
@@ -105,14 +111,17 @@ export function parseReaderPage(value: unknown): ReaderPage {
     throw new Error("Reader returned an invalid page");
   const seen = new Set<string>();
   const results: Record<string, unknown>[] = [];
-  let invalid = Number(value["invalid"] ?? 0);
+  const leftOut: LeftOut[] = Array.isArray(value["leftOut"])
+    ? [...(value["leftOut"] as LeftOut[])]
+    : [];
   for (const row of value["results"]) {
     const id: unknown = record(row) ? row["id"] : undefined;
     if (!record(row) || (typeof id === "string" && id !== "" && seen.has(id)))
       throw new Error("Reader returned an invalid or duplicate document");
     if (typeof id === "string") seen.add(id);
+    const parent_id: unknown = row["parent_id"];
     if (!validId(id)) {
-      invalid++;
+      leftOut.push({ id, parent_id });
       continue;
     }
     if (typeof row["category"] !== "string" || row["category"] === "")
@@ -120,12 +129,14 @@ export function parseReaderPage(value: unknown): ReaderPage {
     for (const field of stringFields)
       if (row[field] != null && typeof row[field] !== "string")
         throw new Error(`Reader returned invalid ${field}`);
-    // Only a document left out has such an ID, so what is under it has no parent here.
-    results.push(
-      row["parent_id"] != null && !validId(row["parent_id"])
-        ? { ...row, parent_id: null }
-        : row,
-    );
+    // Only a document left out has such an ID, so a highlight under it has no
+    // parent here, and a note under it is nothing without its highlight.
+    const orphan = parent_id != null && !validId(parent_id);
+    if (orphan && parent_id !== "" && row["category"] === "note") {
+      leftOut.push({ id, parent_id });
+      continue;
+    }
+    results.push(orphan ? { ...row, parent_id: null } : row);
     for (const field of ["word_count", "highlight_offset"])
       if (row[field] != null && !Number.isSafeInteger(row[field]))
         throw new Error(`Reader returned invalid ${field}`);
@@ -146,7 +157,7 @@ export function parseReaderPage(value: unknown): ReaderPage {
   return {
     ...(value as unknown as ReaderPage),
     results: results as unknown as ReaderDocument[],
-    ...(invalid > 0 && { invalid }),
+    ...(leftOut.length > 0 && { leftOut }),
   };
 }
 export function readerIdentity(

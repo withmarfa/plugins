@@ -64,6 +64,8 @@ export interface ReaderContext extends Pick<
   | "known"
   | "waiting"
   | "unread"
+  | "stillThere"
+  | "archivesHeld"
   | "log"
   | "pendingOutbound"
 > {
@@ -340,6 +342,7 @@ export async function sync(
       { waitUntil: (until) => context.waitUntil(until) },
     );
   const pictures = context.written(readerPictureType.id).length > 0;
+  const reached = new Set<string>();
   const content: ContentWork = options.content ?? {
     enqueue: enqueueContent,
     drain: (ctx, client, state) =>
@@ -347,14 +350,33 @@ export async function sync(
         now,
         exportClient,
         maxBytes: config.contentMaxBytes,
+        reached,
         ...(pictures && { pictures: pictureListing(pictureScope.state) }),
       }),
   };
+  const linkOf = ({ id, category }: ReaderDocument): string =>
+    readerIdentity(
+      config.account,
+      category === "highlight" ? "highlight" : "document",
+      id,
+    );
   const cached = new Map<string, ReaderDocument | undefined>();
+  // Reader has these, whatever then keeps one out of Marfa, such as the feed or a full queue.
+  const found = (documents: readonly ReaderDocument[]): void => {
+    for (const document of documents) cached.set(document.id, document);
+    const links = new Set(documents.map(linkOf));
+    for (const type of [sourceType.id, highlightType.id])
+      context.stillThere(type, links);
+    if (saved.reconcile !== undefined)
+      saved.reconcile.confirmed = saved.reconcile.confirmed.filter(
+        (key) => !links.has(key),
+      );
+  };
   const get = async (id: string): Promise<ReaderDocument | undefined> => {
     if (cached.has(id)) return cached.get(id);
     const value = await reader.document(id);
-    cached.set(id, value);
+    if (value === undefined) cached.set(id, value);
+    else found([value]);
     return value;
   };
   const contain = (error: unknown, key: string): void => {
@@ -390,10 +412,33 @@ export async function sync(
     }
     return true;
   };
+  // A row archived while Reader had no such document comes back with it, though
+  // the feed is left out. It keeps the place it had, since a row in the feed is
+  // never found gone.
+  const returned = (document: ReaderDocument): ReaderDocument | undefined => {
+    const row = identities.rowOf(linkOf(document));
+    const parent = document.parent_id
+      ? identities.rowOf(
+          readerIdentity(config.account, "document", document.parent_id),
+        )
+      : undefined;
+    const place = (one: Item | undefined) => one?.properties["reader_location"];
+    if (
+      row?.state !== "archived" ||
+      readerArchived(row.properties) ||
+      [row, parent].some((one) => place(one) === "feed")
+    )
+      return undefined;
+    const location = place(row);
+    return {
+      ...document,
+      location: typeof location === "string" ? location : null,
+    };
+  };
   const importDocuments = async (
     documents: readonly ReaderDocument[],
   ): Promise<boolean> => {
-    for (const document of documents) cached.set(document.id, document);
+    found(documents);
     const combined = new Map<string, ReaderDocument>();
     const notes = new Map<string, ReaderDocument[]>();
     const pending = new Set(saved.pending);
@@ -445,7 +490,8 @@ export async function sync(
     for (const document of sorted) {
       context.signal.throwIfAborted();
       try {
-        if (!(await inScope(document))) {
+        const shown = (await inScope(document)) ? document : returned(document);
+        if (shown === undefined) {
           settled(document);
           continue;
         }
@@ -470,8 +516,8 @@ export async function sync(
           );
         const mapped =
           document.category === "highlight"
-            ? mapReaderHighlight(config.account, document, enrichment)
-            : mapReaderSource(config.account, document, enrichment);
+            ? mapReaderHighlight(config.account, shown, enrichment)
+            : mapReaderSource(config.account, shown, enrichment);
         if (
           waiting.entry(mapped.entry) ||
           (document.category === "highlight" &&
@@ -511,7 +557,7 @@ export async function sync(
             if (parentIdentity.purged) {
               mapped.entry.connections = { "excerpt-of": [], references: [] };
               mapped.conditions.push("purged-parent");
-            } else if (!combined.has(parent.id)) {
+            } else if (shown === document && !combined.has(parent.id)) {
               combined.set(parent.id, parent);
               const parentMapped = mapReaderSource(
                 config.account,
@@ -681,19 +727,26 @@ export async function sync(
     if (saved.reconcile === undefined) return;
     const inventory = await held(context, config.account);
     const current = saved.reconcile;
+    // Confirmed gone by an earlier read, and not found since.
+    const batch = new Set(
+      [sourceType.id, highlightType.id].flatMap((type) => [
+        ...context.archivesHeld(type, current.remaining),
+      ]),
+    );
+    current.remaining = current.remaining.filter(
+      (key) =>
+        inventory.get(key)?.state === "active" &&
+        !batch.has(key) &&
+        (config.includeFeed || !inFeed(config.account, inventory, key)),
+    );
     for (const key of [...current.remaining]) {
-      const row = inventory.get(key);
-      const scoped =
-        config.includeFeed || !inFeed(config.account, inventory, key);
-      if (row?.state === "active" && scoped) {
-        try {
-          const answer = await get(idFromKey(config.account, key));
-          // An answer means the item survives: it is out of scope, never a confirmed deletion.
-          if (answer === undefined) current.confirmed.push(key);
-        } catch (error) {
-          contain(error, key);
-          continue;
-        }
+      try {
+        const answer = await get(idFromKey(config.account, key));
+        // An answer means the item survives: it is out of scope, never a confirmed deletion.
+        if (answer === undefined) current.confirmed.push(key);
+      } catch (error) {
+        contain(error, key);
+        continue;
       }
       current.remaining = current.remaining.filter(
         (candidate) => candidate !== key,
@@ -701,8 +754,7 @@ export async function sync(
       await checkpoint(scope, saved);
     }
     if (current.remaining.length > 0) return;
-    // The kit holds a large batch, and keeps its keys until it is confirmed or
-    // an upsert sends one again.
+    // The kit keeps the keys of a large batch until it is confirmed.
     await archive(
       inventory,
       current.confirmed.filter((key) => !waiting.key(key)),
@@ -822,7 +874,7 @@ export async function sync(
       };
       const total = walk.total ?? page.count;
       const before = walk.invalid ?? 0;
-      const here = page.invalid ?? 0;
+      const here = page.leftOut?.length ?? 0;
       const listed = page.results.length + here;
       if (page.count !== total - walk.identities.length - before)
         await incomplete(
@@ -856,22 +908,9 @@ export async function sync(
       walk.identities = [...observedIds];
       walk.invalid = before + here;
       const observed = new Set(
-        page.results
-          .filter((row) => row.category !== "note")
-          .map((row) =>
-            readerIdentity(
-              config.account,
-              row.category === "highlight" ? "highlight" : "document",
-              row.id,
-            ),
-          ),
+        page.results.filter((row) => row.category !== "note").map(linkOf),
       );
       walk.missing = walk.missing.filter((key) => !observed.has(key));
-      // Confirmed gone while other lookups still wait, and listed since.
-      if (saved.reconcile !== undefined)
-        saved.reconcile.confirmed = saved.reconcile.confirmed.filter(
-          (key) => !observed.has(key),
-        );
       if (page.nextPageCursor === null) {
         saved.completed = walk.start;
         // Only a read of everything shows that Reader lists fewer.
@@ -968,7 +1007,7 @@ export async function sync(
       if (invalid > 0)
         context.log.condition(
           "readwise:reader-invalid-id",
-          `${String(invalid)} Reader ${invalid === 1 ? "document was" : "documents were"} left out: ${invalid === 1 ? "its ID" : "the ID of each"} ${invalidId}`,
+          `At least ${String(invalid)} Reader ${invalid === 1 ? "document was" : "documents were"} left out: ${invalid === 1 ? "its ID" : "the ID of each"}, or that of the highlight it is under, ${invalidId}`,
         );
       const left = saved.reconcile?.remaining ?? [];
       for (const [type, kind] of [

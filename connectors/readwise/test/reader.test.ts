@@ -112,8 +112,8 @@ describe("shared Reader mapping", () => {
       results: [document, { id: "" }, { category: "article" }],
     });
     expect(parsed.results).toEqual([document]);
-    expect(parsed.invalid).toBe(2);
-    expect(parseReaderPage(parsed).invalid).toBe(2);
+    expect(parsed.leftOut).toHaveLength(2);
+    expect(parseReaderPage(parsed).leftOut).toHaveLength(2);
     for (const id of [document.id, "bad\u0001id"])
       expect(() =>
         parseReaderPage({
