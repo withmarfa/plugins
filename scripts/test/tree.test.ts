@@ -333,6 +333,24 @@ describe("the tree", () => {
     expect(workflows.flatMap((file) => unpinnedActions(file.text))).toEqual([]);
   });
 
+  it("releases only a commit whose CI run on main passed", () => {
+    const { jobs } = parse(
+      readFileSync(resolve(root, ".github/workflows/release.yml"), "utf8"),
+    ) as {
+      jobs: Record<
+        string,
+        { needs?: string | string[]; steps: { if?: string; run?: string }[] }
+      >;
+    };
+    const waitsForCi = (job: string): boolean =>
+      job === "require-green-ci" ||
+      [jobs[job]?.needs ?? []].flat().some(waitsForCi);
+    expect(Object.keys(jobs).filter((job) => !waitsForCi(job))).toEqual([]);
+    const [gate] = jobs["require-green-ci"]?.steps ?? [];
+    expect(gate?.if).toBe("${{ github.event_name == 'push' }}");
+    expect(gate?.run).toContain("actions/workflows/ci.yml/runs?head_sha=");
+  });
+
   it("keeps every test file where the test runner looks", () => {
     expect(
       [

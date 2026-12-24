@@ -695,7 +695,9 @@ export async function proveTracker(
           const output = said.join("");
           const failed = output
             .split("\n")
-            .find((line) => line.includes("unknown_type"));
+            .find((line) =>
+              line.includes("may not write type proof.attachment"),
+            );
           if (
             failed === undefined ||
             !output.includes("marfa plugins install") ||
@@ -721,7 +723,7 @@ export async function proveTracker(
               `the attachment row was ${String(kept?.id)} and is ${String(again?.id)}; the parent reads ${parent.body}`,
             );
           }
-          return `${failed.slice(failed.indexOf("run failed"))}; the connector stopped naming the plugin to install, registered nothing, and once it was installed again the run found the attachment row kept as ${again.id} and carried the edit to the tracker`;
+          return `${failed.slice(failed.indexOf("the key"))}; the connector stopped naming the plugin to install, registered nothing, and once it was installed again the run found the attachment row kept as ${again.id} and carried the edit to the tracker`;
         } finally {
           launched.kill("SIGTERM");
           await exited;
