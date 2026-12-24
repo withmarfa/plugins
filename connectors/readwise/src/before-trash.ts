@@ -9,9 +9,11 @@ import { plainPassage, readwisePassageLimit } from "./display.js";
 import { everyPage } from "./highlight-create.js";
 import {
   readerHighlight,
+  sentAgain,
   sourceOf,
   type Identities,
 } from "./highlight-outbound.js";
+import type { HighlightDetail } from "./highlights-client.js";
 import { ReadFailed } from "./http.js";
 import { colorFields, mapSource, properties, webUrl } from "./mapping.js";
 import { text, type OutboundContext, type Vendor } from "./outbound-vendor.js";
@@ -129,23 +131,38 @@ async function noteOf(
   ).note;
 }
 
-export async function keepHeld(
-  { item, beforeTrash }: Change,
+// A row in the bin takes no new ID, so where Reader has the highlight too, Readwise can hold it under a later one than the row names.
+async function inReadwise(
+  item: Item,
   { reader, highlights }: Identities,
   context: OutboundContext,
   vendor: Vendor,
+): Promise<HighlightDetail | undefined> {
+  const known =
+    reader === undefined
+      ? highlights
+      : ((await exportIdOf(item, context)) ?? highlights);
+  const held =
+    known === undefined ? undefined : await vendor.highlights.highlight(known);
+  return reader === undefined
+    ? held
+    : (held ?? (await sentAgain(known, context, vendor)));
+}
+
+export async function keepHeld(
+  { item, beforeTrash }: Change,
+  identities: Identities,
+  context: OutboundContext,
+  vendor: Vendor,
 ): Promise<void> {
+  const { reader } = identities;
   const left = unsaid(context);
   // Reader marks a document only by a passage it holds, which a row edited in Marfa may not have.
   const marks = reader !== undefined && text(item, "reader_passage") === "";
   // An earlier try can have kept what the vendor has changed since.
   const again = beforeTrash !== undefined;
   if (nothing(left) && !marks && !again) return;
-  const known =
-    highlights ??
-    (reader === undefined ? undefined : await exportIdOf(item, context));
-  const detail =
-    known === undefined ? undefined : await vendor.highlights.highlight(known);
+  const detail = await inReadwise(item, identities, context, vendor);
   // Reader takes far fewer reads a minute, but Highlights can lag behind it.
   const fromReader =
     reader !== undefined && (detail === undefined || !nothing(left));

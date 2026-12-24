@@ -28,6 +28,7 @@ import { exportIdOf } from "./reader/identity.js";
 import type { ReaderBody } from "./reader/reader-write-client.js";
 import { withReadBack } from "./read-back.js";
 import { digestOf, replacedWith, written, type Written } from "./replaced.js";
+import type { ReturnedState } from "./returned.js";
 
 const excerptOf = "excerpt-of";
 
@@ -67,6 +68,20 @@ export function identitiesOf(change: Change): Identities {
   };
 }
 
+/** The live highlight the source sent in place of the one a row names, where it has. */
+export async function sentAgain(
+  id: number | undefined,
+  { state }: OutboundContext,
+  { highlights }: Vendor,
+): Promise<HighlightDetail | undefined> {
+  const { returned = [] } = (state.get("export") ?? {}) as ReturnedState;
+  for (const [sent, held] of [...returned].reverse()) {
+    const standing = held === id ? await highlights.highlight(sent) : undefined;
+    if (standing !== undefined) return standing;
+  }
+  return undefined;
+}
+
 const originFields = ["readwise_id", "external_id", "readwise_source", "url"];
 
 /** The highlight's IDs, from what the connector keeps beside the row where its type says less. */
@@ -85,7 +100,9 @@ export async function keptIdentities(
   )
     return known;
   // A purge takes what was kept along, so only the address Readwise holds still says.
-  const detail = await vendor.highlights.highlight(known.highlights);
+  const detail =
+    (await vendor.highlights.highlight(known.highlights)) ??
+    (await sentAgain(known.highlights, context, vendor));
   const [, id] =
     /^https:\/\/read\.readwise\.io\/read\/([^/?#]+)$/.exec(detail?.url ?? "") ??
     [];

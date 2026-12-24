@@ -110,3 +110,64 @@ it("marks a mapped highlight from Reader in its document again when it leaves th
     }),
   );
 });
+
+it.each([
+  ["on", "binned", "in the same interval"],
+  ["on", "binned", "while the delete waits"],
+  ["on", "binned and deleted for good", "in the same interval"],
+  ["off", "binned", "in the same interval"],
+  ["off", "binned", "while the delete waits"],
+  ["off", "binned and deleted for good", "in the same interval"],
+])(
+  "with Reader %s, deletes a highlight in Reader that was %s, on a type without a color, when Readwise gave it a second ID %s",
+  async (reader, how, when) => {
+    const run = await fixture({ readwise_reader: reader === "on" }, true);
+    const { marfa, vendor } = run;
+    marfa.types.set(target, {
+      id: target,
+      fields: { text: string, note: string },
+    });
+    marfa.mapping.version = 1;
+    marfa.mapping.kinds["highlight"] = {
+      enabled: true,
+      target_type: target,
+      tier: "feed",
+    };
+    marfa.saveMapping();
+    const [source] = vendor.sources;
+    const [first] = source?.highlights ?? [];
+    if (source === undefined || first === undefined)
+      throw new Error("no highlight");
+    source.is_deleted = false;
+    Object.assign(first, {
+      is_deleted: false,
+      color: "pink",
+      url: "https://read.readwise.io/read/hi-1",
+    });
+    await run.once();
+    await run.once();
+    const row = run
+      .rows(target)
+      .find(({ properties }) => properties["note"] === "Note");
+    if (row === undefined) throw new Error("no row");
+    marfa.trash(row.id);
+    if (how !== "binned") marfa.purgeById(row.id);
+    if (when === "while the delete waits") {
+      vendor.fail("down", /^DELETE/);
+      await run.once();
+      expect(vendor.documents.has("hi-1")).toBe(true);
+    }
+    const updated_at = new Date(Date.now() + 60_000).toISOString();
+    source.highlights.push({ ...first, id: 12, updated_at });
+    Object.assign(first, { is_deleted: true, updated_at });
+    Object.assign(source, { updated_at });
+    await run.once();
+    await run.once();
+    expect(vendor.documents.has("hi-1")).toBe(false);
+    expect(
+      Object.keys(marfa.problems.get("readwise") ?? {}).filter(
+        (key) => key !== "readwise:returned",
+      ),
+    ).toEqual([]);
+  },
+);
