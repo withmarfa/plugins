@@ -12,6 +12,7 @@ import {
 } from "@withmarfa/apple-bridge";
 import {
   Declined,
+  judgeBatch,
   LinkTaken,
   overHold,
   Refused,
@@ -20,6 +21,7 @@ import {
   type Entry,
   type Item,
   type JsonValue,
+  type KeptBatch,
   type OutboundIntent,
   type PreflightContext,
   type RunContext,
@@ -233,6 +235,12 @@ async function carriedSong(
   }
   const refused: string[] = [];
   const plan = await membership(change, link, context, session, refused);
+  if (plan.held !== undefined) {
+    // One value confirms one playlist, so its songs go though another holds them.
+    for (const step of plan.steps)
+      await sent(step, link, context, session, refused);
+    throw plan.held;
+  }
   let wrote = plan.took;
 
   const wanted: { favorite?: boolean; disliked?: boolean; rating?: number } =
@@ -315,7 +323,7 @@ async function membership(
   context: WriteContext,
   session: Session,
   refused: string[],
-): Promise<{ steps: Step[]; took: boolean }> {
+): Promise<{ steps: Step[]; took: boolean; held?: Unreachable }> {
   const connected = change.connections?.[inCollection];
   if (connected === undefined) return { steps: [], took: false };
   const byPlaylist = new Map<string, Wanted>();
@@ -352,19 +360,26 @@ async function membership(
   }
   const steps: Step[] = [];
   let took = false;
+  let held: Unreachable | undefined;
   for (const [link, wanted] of byPlaylist) {
-    const step = await playlistStep(
-      link,
-      song,
-      wanted,
-      context,
-      session,
-      refused,
-    );
-    if (step === "took") took = true;
-    else if (step !== undefined) steps.push(step);
+    try {
+      const step = await playlistStep(
+        link,
+        song,
+        wanted,
+        context,
+        session,
+        refused,
+      );
+      if (step === "took") took = true;
+      else if (step !== undefined) steps.push(step);
+    } catch (error) {
+      const removals = session.removals.get(link);
+      if (error !== removals || !(removals instanceof Unreachable)) throw error;
+      held = removals;
+    }
   }
-  return { steps, took };
+  return { steps, took, ...(held !== undefined && { held }) };
 }
 
 // The change to the playlist `link` names, or "took" where an earlier change
@@ -600,6 +615,9 @@ async function sent(
     refused.push(undone.message);
     return false;
   }
+  const removals = session.removals.get(playlist.id);
+  if (step.wanted.remove && removals !== undefined && "spent" in removals)
+    keepRemovals(context.state, playlist.id, removals);
   for (const one of step.adds) membership.asked.add(one);
   for (const one of step.placing) membership.placed.add(one);
   if (answer.notAdded.includes(song)) {
@@ -617,8 +635,85 @@ const unconnected = (playlist: Playlist): Unreachable =>
     { scope: `apple-music-playlist:${playlist.id}` },
   );
 
-const removalsKey = "removals_confirmed";
-const confirmRemovals = "apple_music_confirm_removals";
+type Reading = Pick<
+  RunContext<Settings>,
+  "env" | "inspect" | "linked" | "state"
+>;
+
+// The songs Music holds in the playlist and Marfa doesn't, though it has their
+// rows. `undefined` where the mapping keeps no songs in playlists.
+async function removedFrom(
+  playlist: Playlist,
+  context: Reading,
+): Promise<string[] | undefined> {
+  const connected = await context.linked(
+    songType.id,
+    inCollection,
+    { type: playlistType.id, id: playlist.id },
+    { rows: "all" },
+  );
+  if (connected === undefined) return undefined;
+  const members = new Set(
+    connected.rows
+      .map((row) => textOf(row, "song_id"))
+      .filter((one) => one !== undefined),
+  );
+  const missing = [...new Set(playlist.entries)].filter(
+    (one) => !members.has(one),
+  );
+  const removed: string[] = [];
+  for (let at = 0; at < missing.length; at += 500) {
+    const { items } = await context.inspect(songType.id, {
+      links: missing.slice(at, at + 500),
+    });
+    for (const row of items) {
+      const id = textOf(row, "song_id");
+      if (id !== undefined && row.state === "active") removed.push(id);
+    }
+  }
+  return removed;
+}
+
+const removalsKey = "removals";
+
+const removalsIn = (state: State): Readonly<Record<string, KeptBatch>> =>
+  (state.get(removalsKey) as Record<string, KeptBatch> | undefined) ?? {};
+
+function keepRemovals(state: State, playlist: string, kept: KeptBatch): void {
+  const others = Object.entries(removalsIn(state)).filter(
+    ([id]) => id !== playlist,
+  );
+  state.setFromRead(
+    removalsKey,
+    Object.fromEntries([
+      ...others,
+      ...(Object.keys(kept).length > 0 ? [[playlist, kept] as const] : []),
+    ]),
+  );
+}
+
+// Ends each hold with nothing left to remove, since no change then asks.
+export async function endRemovals(
+  context: Reading,
+  session: Session,
+): Promise<void> {
+  const { env, state } = context;
+  for (const [id, kept] of Object.entries(removalsIn(state))) {
+    if (kept.held !== true) continue;
+    const playlist = session.playlist(id);
+    const left =
+      playlist === undefined ? [] : await removedFrom(playlist, context);
+    if (left?.length !== 0) continue;
+    const ended = judgeBatch({
+      over: false,
+      count: 0,
+      members: [],
+      given: env.apple_music_confirm_removals,
+      kept,
+    });
+    keepRemovals(state, id, ended.kept);
+  }
+}
 
 // Holds a run's removals from a playlist where they would take more than 20
 // songs and a quarter of it, or more than 100, until the owner confirms them.
@@ -628,57 +723,26 @@ async function holdRemovals(
   session: Session,
 ): Promise<void> {
   const decided = session.removals.get(playlist.id);
-  if (decided === null) return;
-  if (decided !== undefined) throw decided;
-  const songs = [...new Set(playlist.entries)];
-  const connected = await context.linked(
-    songType.id,
-    inCollection,
-    {
-      type: playlistType.id,
-      id: playlist.id,
-    },
-    { rows: "all" },
-  );
-  if (connected === undefined) throw unconnected(playlist);
-  const members = new Set(
-    connected.rows
-      .map((row) => textOf(row, "song_id"))
-      .filter((one) => one !== undefined),
-  );
-  const missing = songs.filter((one) => !members.has(one));
-  const removing: string[] = [];
-  for (let at = 0; at < missing.length; at += 500) {
-    const { items } = await context.inspect(songType.id, {
-      links: missing.slice(at, at + 500),
-    });
-    for (const row of items) {
-      const id = textOf(row, "song_id");
-      if (id !== undefined && row.state === "active") removing.push(id);
-    }
-  }
-  if (!overHold(removing.length, songs.length)) {
-    session.removals.set(playlist.id, null);
+  if (decided instanceof Unreachable) throw decided;
+  if (decided !== undefined) return;
+  const removing = await removedFrom(playlist, context);
+  if (removing === undefined) throw unconnected(playlist);
+  const size = new Set(playlist.entries).size;
+  const over = overHold(removing.length, size);
+  const { ask, kept } = judgeBatch({
+    over,
+    count: removing.length,
+    members: [playlist.id, ...removing],
+    given: context.env.apple_music_confirm_removals,
+    kept: removalsIn(context.state)[playlist.id],
+  });
+  if (ask === undefined) {
+    session.removals.set(playlist.id, kept);
     return;
   }
-  const value = `${String(removing.length)}:${createHash("sha256")
-    .update(JSON.stringify([playlist.id, [...removing].sort()]))
-    .digest("hex")
-    .slice(0, 12)}`;
-  const spent = context.state.get(removalsKey);
-  const used = Array.isArray(spent)
-    ? spent.filter((one) => typeof one === "string")
-    : [];
-  if (
-    context.env.apple_music_confirm_removals === value &&
-    !used.includes(value)
-  ) {
-    context.state.set(removalsKey, [...used, value].slice(-20));
-    session.removals.set(playlist.id, null);
-    return;
-  }
+  keepRemovals(context.state, playlist.id, kept);
   const held = new Unreachable(
-    `Marfa would remove ${String(removing.length)} of the ${String(songs.length)} songs in the playlist ${playlistNamed(playlist)} in Music, so none is removed. To remove them, set ${confirmRemovals}=${value} for one run.`,
+    `Marfa would remove ${String(removing.length)} of the ${String(size)} songs in the playlist ${playlistNamed(playlist)} in Music${over ? "" : ", the last of a batch held earlier"}, so none is removed. To remove ${removing.length === 1 ? "it" : "them"}, set apple_music_confirm_removals=${ask} for one run.`,
     { scope: `apple-music-removals:${playlist.id}` },
   );
   session.removals.set(playlist.id, held);
