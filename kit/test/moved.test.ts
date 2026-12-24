@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { TypeDefinition } from "../src/define.js";
+import type { Entry, TypeDefinition } from "../src/define.js";
 import { Unreachable } from "../src/rows.js";
 import {
   Harness,
