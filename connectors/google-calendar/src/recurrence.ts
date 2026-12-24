@@ -1,12 +1,72 @@
-import { compact, wallClockToInstant } from "./time.js";
+import { compact, dayStart, localDate, wallClockToInstant } from "./time.js";
 
 export type Cancellation =
   | { readonly kind: "instant"; readonly ms: number }
   | { readonly kind: "day"; readonly day: string };
 
-const line = /^EXDATE((?:;[^:;]*)*):(.*)$/is;
+const line = /^(EXDATE|RDATE)((?:;[^:;]*)*):(.*)$/is;
 const dateOnly = /^(\d{4})(\d{2})(\d{2})$/;
 const dateTime = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$/;
+
+function valuesOf(
+  text: string,
+  zone: string,
+  name = "EXDATE",
+): { raw: string; at?: Cancellation }[] {
+  const match = line.exec(text.trim());
+  if (match?.[1]?.toUpperCase() !== name) return [];
+  const params = new Map<string, string>();
+  for (const param of (match[2] ?? "").split(";")) {
+    const at = param.indexOf("=");
+    if (at > 0) {
+      params.set(
+        param.slice(0, at).toUpperCase(),
+        param.slice(at + 1).replace(/^"|"$/g, ""),
+      );
+    }
+  }
+  return (match[3] ?? "").split(",").map((raw) => {
+    const value = raw.trim();
+    const day = dateOnly.exec(value);
+    if (day !== null) {
+      return {
+        raw,
+        at: {
+          kind: "day",
+          day: `${day[1] ?? ""}-${day[2] ?? ""}-${day[3] ?? ""}`,
+        },
+      };
+    }
+    const time = dateTime.exec(value);
+    if (time === null) return { raw };
+    const wall = {
+      year: Number(time[1]),
+      month: Number(time[2]),
+      day: Number(time[3]),
+      hour: Number(time[4]),
+      minute: Number(time[5]),
+      second: Number(time[6]),
+    };
+    if (time[7] === "Z") {
+      const ms = Date.UTC(
+        wall.year,
+        wall.month - 1,
+        wall.day,
+        wall.hour,
+        wall.minute,
+        wall.second,
+      );
+      return { raw, at: { kind: "instant", ms } };
+    }
+    try {
+      const ms = wallClockToInstant(params.get("TZID") ?? zone, wall);
+      return { raw, at: { kind: "instant", ms } };
+    } catch {
+      // A zone the database does not know: Marfa refuses such a line too.
+      return { raw };
+    }
+  });
+}
 
 export function removed(
   lines: readonly string[],
@@ -14,57 +74,80 @@ export function removed(
 ): { instants: Set<number>; days: Set<string> } {
   const instants = new Set<number>();
   const days = new Set<string>();
-  for (const text of lines) {
-    const match = line.exec(text.trim());
-    if (match === null) continue;
-    const params = new Map<string, string>();
-    for (const param of (match[1] ?? "").split(";")) {
-      const at = param.indexOf("=");
-      if (at > 0) {
-        params.set(
-          param.slice(0, at).toUpperCase(),
-          param.slice(at + 1).replace(/^"|"$/g, ""),
-        );
-      }
-    }
-    for (const raw of (match[2] ?? "").split(",")) {
-      const value = raw.trim();
-      const day = dateOnly.exec(value);
-      if (day !== null) {
-        days.add(`${day[1] ?? ""}-${day[2] ?? ""}-${day[3] ?? ""}`);
-        continue;
-      }
-      const time = dateTime.exec(value);
-      if (time === null) continue;
-      const wall = {
-        year: Number(time[1]),
-        month: Number(time[2]),
-        day: Number(time[3]),
-        hour: Number(time[4]),
-        minute: Number(time[5]),
-        second: Number(time[6]),
-      };
-      if (time[7] === "Z") {
-        instants.add(
-          Date.UTC(
-            wall.year,
-            wall.month - 1,
-            wall.day,
-            wall.hour,
-            wall.minute,
-            wall.second,
-          ),
-        );
-        continue;
-      }
-      try {
-        instants.add(wallClockToInstant(params.get("TZID") ?? zone, wall));
-      } catch {
-        // A zone the database does not know: Marfa refuses such a line too.
-      }
-    }
+  for (const { at } of lines.flatMap((text) => valuesOf(text, zone))) {
+    if (at?.kind === "instant") instants.add(at.ms);
+    if (at?.kind === "day") days.add(at.day);
   }
   return { instants, days };
+}
+
+export interface Series {
+  readonly zone: string;
+  readonly allDay: boolean;
+}
+
+// The date as Google names the occurrence it cancels, however a line writes it, or `undefined` where it is none of the series'.
+function occurrenceAt(
+  at: Cancellation | undefined,
+  { zone, allDay }: Series,
+): Cancellation | undefined {
+  if (at === undefined || (at.kind === "day") === allDay) return at;
+  if (at.kind === "day") return undefined;
+  const day = localDate(zone, at.ms);
+  return dayStart(zone, day) === at.ms ? { kind: "day", day } : undefined;
+}
+
+export function takenOut(
+  lines: readonly string[],
+  series: Series,
+): Map<string, Cancellation> {
+  const out = new Map<string, Cancellation>();
+  for (const { at } of lines.flatMap((text) => valuesOf(text, series.zone))) {
+    const one = occurrenceAt(at, series);
+    if (one !== undefined) out.set(keyOf(one), one);
+  }
+  return out;
+}
+
+/** Whether two sets of lines that take no date out repeat alike. Google writes an `RDATE` back in the series' own zone (live calendar, 2026-12-24). */
+export function sameRules(
+  a: readonly string[],
+  b: readonly string[],
+  series: Series,
+): boolean {
+  const key = (lines: readonly string[]) =>
+    [
+      ...new Set(
+        lines.flatMap((text) => {
+          const extra = valuesOf(text, series.zone, "RDATE");
+          return extra.length === 0
+            ? [text.trim().split(/[:;]/).sort().join(";")]
+            : extra.map(({ raw, at }) => {
+                const one = occurrenceAt(at, series);
+                return `RDATE;${one === undefined ? raw.trim() : keyOf(one)}`;
+              });
+        }),
+      ),
+    ]
+      .sort()
+      .join("\n");
+  return key(a) === key(b);
+}
+
+export function withoutBack(
+  text: string,
+  series: Series,
+  isBack: (key: string) => boolean,
+): string[] {
+  const values = valuesOf(text, series.zone);
+  const left = values.filter(({ at }) => {
+    const one = occurrenceAt(at, series);
+    return one === undefined || !isBack(keyOf(one));
+  });
+  if (left.length === values.length) return [text];
+  if (left.length === 0) return [];
+  const head = text.slice(0, text.indexOf(":") + 1);
+  return [`${head}${left.map(({ raw }) => raw).join(",")}`];
 }
 
 // Google's own `EXDATE` lines are kept as they came; the occurrences it cancelled by name follow in one line of their own,

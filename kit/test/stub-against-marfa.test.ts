@@ -228,6 +228,7 @@ const steps: Step[] = [
   bulk("p"),
   { person: "archive", item: "p" },
   read("p"),
+  versions("p"),
   transition("p", "active"),
   read("p"),
   { person: "trash", item: "p" },
@@ -246,7 +247,6 @@ const steps: Step[] = [
   drop("edited"),
   versions("edited"),
   purge("edited"),
-  versions("edited"),
 
   // A cascade.
   ...["root", "child", "sibling", "leaf", "gone"].map((name) => bulk(name)),

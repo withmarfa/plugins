@@ -559,10 +559,14 @@ export function capBytes(text: string, bytes: number): string {
   return kept;
 }
 
-// `Store.set` gives up `beside` where it has no room, so nothing else is given
-// up for it.
+// `Store.set` gives up `sent` and `beside` where it has no room, so nothing else
+// is given up for them.
 export function fits(agreement: Agreement, spare = 0): boolean {
-  const rest = JSON.stringify({ ...agreement, beside: undefined });
+  const rest = JSON.stringify({
+    ...agreement,
+    sent: undefined,
+    beside: undefined,
+  });
   return Buffer.byteLength(rest) <= recordBytes - spare;
 }
 
@@ -617,6 +621,7 @@ export class Store {
     private readonly process: string,
     private readonly hooks?: {
       changed(id: string): void;
+      isUnanswered(id: string): boolean;
       acknowledged(id: string): void;
       check(): void;
     },
@@ -809,7 +814,11 @@ export class Store {
     for (const key of ["byHand", "wrote", "beside"] as const)
       if (Object.keys(next[key] ?? {}).length === 0)
         Reflect.deleteProperty(next, key);
-    if (next.state !== "trashed" && next.waiting?.[stateKey] === undefined)
+    if (
+      next.state !== "trashed" &&
+      next.waiting?.[stateKey] === undefined &&
+      this.hooks?.isUnanswered(id) !== true
+    )
       Reflect.deleteProperty(next, "beforeTrash");
     const waits = Object.entries(next.edited ?? {}).filter(
       ([key]) => next.waiting?.[key] !== undefined,
