@@ -414,6 +414,8 @@ process, with one exception on macOS: the kernel can still send `SIGIO` or
 `SIGURG` for it. macOS ignores both unless the receiving program handles
 them, so they can't end a process. The sandbox blocks outside Unix sockets
 except those the system's resolver needs.
+On Linux, a connector can see whether a file it names exists, and its size and
+dates, but not what the file holds.
 On Linux, the sandbox also stops a connector from starting another process or
 making a namespace, and from listening for or accepting a connection. It can
 still start threads. Unless the connector's
