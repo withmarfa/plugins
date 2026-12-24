@@ -473,6 +473,28 @@ it("keeps a document and a highlight deleted for good before Reader first lists 
   ).toEqual(["primary:highlight:21", "primary:source:2"]);
 });
 
+it("lets go of the content that waits for sources once they are turned off, which stopped the listing", async () => {
+  const run = await connected(readerOn);
+  const { marfa } = run;
+  marfa.mapping.version += 1;
+  marfa.mapping.kinds["source"] = { enabled: false };
+  marfa.saveMapping();
+  await run.once();
+  const state = marfa.connectorState?.["state"] as Record<string, unknown>;
+  const canonical = (at: number) => `primary:reader-document:doc-${String(at)}`;
+  state["content-queue"] = Array.from({ length: 128 }, (_, at) => ({
+    id: `doc-${String(at)}`,
+    canonical: canonical(at),
+    type: "readwise.source",
+    revision: "a".repeat(64),
+  }));
+  await run.once();
+  expect(
+    (marfa.connectorState?.["state"] as typeof state)["content-queue"],
+  ).toEqual([]);
+  expect(Object.keys(marfa.problems.get("readwise") ?? {})).toEqual([]);
+});
+
 it("asks Reader for no document it lists anyway when the export is read whole each day, and for one the export has changed", async () => {
   const run = await connected(readerOn);
   const { vendor, marfa } = run;
