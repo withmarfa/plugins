@@ -985,6 +985,36 @@ describe("tags, the pin and the folder", () => {
       return made;
     }
 
+    it("holds an edit to its text in Marfa, and sends it once Notes can read it", async () => {
+      const { note, row } = await unreadable();
+      const still = () => {
+        w.clock.at =
+          Date.parse(w.marfa.byId(row.id).updated_at) + quietMs + 1_000;
+      };
+      w.marfa.edit(row.id, { body: "First draft\n\nMine" });
+      still();
+      await ok(w);
+      await ok(w);
+      expect(noteRow(w, note.id).properties["body"]).toBe(
+        "First draft\n\nMine",
+      );
+      expect(w.bridge.notes.get(note.id)?.body).toBe("First draft");
+      expect(copies()).toEqual([]);
+      expect(problem("declined:")).toBe("");
+
+      w.bridge.edit(note.id, { unreadable: [] });
+      still();
+      await ok(w);
+      // The read's own write of the note's dates starts the quiet period again.
+      still();
+      await ok(w);
+      expect(w.bridge.notes.get(note.id)?.body).toBe("First draft\n\nMine");
+      expect(noteRow(w, note.id).properties["body"]).toBe(
+        "First draft\n\nMine",
+      );
+      expect(copies()).toEqual([]);
+    });
+
     it("keeps the row's text when a tag is added", async () => {
       const { note, row } = await unreadable();
       w.marfa.setTags(row.id, ["food"]);

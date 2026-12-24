@@ -440,16 +440,13 @@ async function entryFor(
 ): Promise<Entry> {
   await session.library();
   const entry = noteEntry(note, session.view());
+  if (body === undefined) return entry;
   // The person's text, so the next read, which brings Notes' own rendering
-  // of it, is a change and reaches the row. Where Notes can't read its text,
-  // the row's is what it holds.
-  const text =
-    body ?? (entry.keep === undefined ? undefined : textOf(item, "body"));
-  if (text === undefined) return entry;
+  // of it, is a change and reaches the row.
   return {
     ...entry,
     keep: undefined,
-    properties: { ...entry.properties, body: text },
+    properties: { ...entry.properties, body },
   };
 }
 
@@ -754,8 +751,12 @@ function planBody(
   const value = item.properties["body"];
   const wanted = typeof value === "string" ? value : "";
   const held = note.body;
+  // Left unagreed, so it is sent once Notes can read the note.
   if (held === null)
-    throw decline(item, "Notes' text of it can't be read on this Mac");
+    throw new Declined(
+      `Notes' text of ${named(item)} can't be read on this Mac, so what changed stays in Marfa until it can`,
+      { leave: true },
+    );
   const record = memory.own.get(note.id);
   // A tag line Notes wrote for a tag the connector added is no change made in
   // Notes, and is no text for the edit to hold.

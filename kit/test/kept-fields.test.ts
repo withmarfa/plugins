@@ -183,6 +183,21 @@ describe("a field the entry keeps", () => {
     expect(harness.server.row("a:1").properties["note"]).toBe("Mine");
   });
 
+  it("is not cleared by an answer that keeps it, which says nothing of what the vendor holds", async () => {
+    const given = held();
+    await ran(given);
+    const { id } = harness.server.row("a:1");
+    given.answer = () => ({
+      source_id: "a:1",
+      properties: { title: "Mine", vendor_id: "v1", note: null },
+      keep: ["note"],
+    });
+    harness.server.edit(id, { title: "Mine" });
+    given.entries = [];
+    expect(await ran(given)).toMatchObject({ title: "Mine", note: "Hello" });
+    expect(harness.agreement(id)?.["vendor"]).toHaveProperty("note");
+  });
+
   it("is written again from a refused entry without being cleared", async () => {
     const given = held();
     await ran(given);

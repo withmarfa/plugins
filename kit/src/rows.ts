@@ -2838,6 +2838,7 @@ export class Rows {
         field !== this.kind.link &&
         field !== status &&
         !sent.has(field) &&
+        answered.keep?.includes(field) !== true &&
         Object.hasOwn(answered.properties, field),
     );
     for (let attempt = 0; attempt < 2; attempt += 1) {

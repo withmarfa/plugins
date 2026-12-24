@@ -772,21 +772,20 @@ export function carried(input: CarriedInput): Agreement {
   const { fields, agreement, properties, state, changed, answered } = input;
   const marfa = { ...agreement?.marfa };
   const vendor = { ...agreement?.vendor };
+  // A field the answer keeps says nothing of what the vendor holds.
+  const unknown = new Set(answered?.keep);
   for (const field of changed) {
     const value = mark(held(properties, field));
     if (value === "") Reflect.deleteProperty(marfa, field);
     else marfa[field] = value;
-    if (answered !== undefined) continue;
+    if (answered !== undefined && !unknown.has(field)) continue;
     if (value === "") Reflect.deleteProperty(vendor, field);
     else vendor[field] = value;
   }
-  const answeredSide =
-    answered === undefined
-      ? undefined
-      : sideOf(fields, cleaned(answered.properties));
-  if (answeredSide !== undefined) {
-    for (const field of fields) Reflect.deleteProperty(vendor, field);
-    Object.assign(vendor, answeredSide);
+  if (answered !== undefined) {
+    const said = fields.filter((field) => !unknown.has(field));
+    for (const field of said) Reflect.deleteProperty(vendor, field);
+    Object.assign(vendor, sideOf(said, cleaned(answered.properties)));
   }
   // The row does not take the answer over a person's value, so the vendor's
   // next read still has to find it changed.
