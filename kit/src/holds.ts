@@ -354,6 +354,11 @@ export class Holds {
     const purging = this.purging.get(type);
     for (const key of keys) purging?.delete(key);
     if (purging?.size === 0) this.purging.delete(type);
+    this.stillThere(type, keys);
+  }
+
+  // A purge stands: the vendor can still have what it withdrew.
+  stillThere(type: string, keys: Iterable<string>): void {
     const held = this.pending.get(type);
     if (held === undefined) return;
     for (const key of keys) held.delete(keyHash(type, key));

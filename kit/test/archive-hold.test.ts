@@ -486,6 +486,48 @@ it("ends a held batch on a later run once the vendor sends its rows again", asyn
   expect(held()).toBeUndefined();
 });
 
+it.each([true, false])(
+  "takes out of a held batch what the vendor still has, with no upsert (scoped %s)",
+  async (scoped) => {
+    const f = fixture();
+    f.vendor({ held: names(0, 40) });
+    expect(await f.once()).toBe(0);
+    f.vendor({ held: names(30, 40), gone: names(0, 30) });
+    expect(await f.once(), harness.lines.join("\n")).toBe(0);
+    const first = value();
+
+    const known: string[][] = [];
+    f.reads((context) => {
+      const run = scoped ? context.forScope("all") : context;
+      known.push([...run.archivesHeld(testType.id, names(0, 40))]);
+      run.stillThere(testType.id, ["e0"]);
+      return Promise.resolve();
+    });
+    expect(await f.once({ [confirm]: first })).toBe(0);
+    const second = value();
+    expect(second).toMatch(/^29:/);
+    expect(f.active(names(0, 30))).toBe(30);
+    expect(await f.once({ [confirm]: second })).toBe(0);
+    expect(f.state("e0")).toBe("active");
+    expect(f.active(names(1, 30))).toBe(0);
+    expect(known).toEqual([names(0, 30), names(1, 30)]);
+  },
+);
+
+it("holds an archive named after the vendor was said to have it, and keeps a purge named before", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once()).toBe(0);
+  f.reads(async (context) => {
+    await context.purge(testType.id, ["e0"]);
+    context.stillThere(testType.id, names(0, 2));
+    await context.archive(testType.id, ["e1"]);
+  });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(f.state("e0")).toBeUndefined();
+  expect(f.state("e1")).toBe("archived");
+});
+
 it("drops a held archive the vendor sends again", async () => {
   const f = fixture();
   f.vendor({ held: names(0, 40) });
