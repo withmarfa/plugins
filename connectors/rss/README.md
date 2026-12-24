@@ -17,6 +17,18 @@ Reads Atom, RSS and JSON feeds into Marfa, one item for each entry. It only read
 4. Optionally map the kinds to your own types and tiers: `marfa plugins mapping show rss`, then `marfa plugins mapping set rss <file>`.
 5. Optionally save pictures: the `picture` kind ships off, so turn it on as [Pictures](#pictures) says.
 
+## Change a feed's address
+
+A line of `rss_feeds` can name its feed, as `name=address`. A named feed is known by its name, so you can change its address and its entries stay as they are. A feed without a name is known by its address: changing it brings every entry in again, as a second item.
+
+To change the address of a feed that has no name:
+
+1. Add a name to its line, and keep the old address.
+2. Let the connector run once.
+3. Change the address.
+
+Doing both in one edit doesn't work.
+
 ## Images
 
 An entry's `image_url` is the first of these that the entry has:

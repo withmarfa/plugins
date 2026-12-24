@@ -215,16 +215,27 @@ export function connector() {
       // the kit would otherwise take them as cleared.
       const raise = (feed: Feed, held: FeedState): void => {
         const name = feedName(feed);
+        // An unnamed feed is known by its address, so a new one would read as a
+        // new feed.
+        const unnamed = feed.key === feed.address;
+        const steps =
+          "give it a name (name=address) in rss_feeds, let it run once, then change the address";
         if (held.moved === true) {
           log.condition(
             `moved:${feed.key}`,
-            `${name} has moved permanently, and is followed; update its address in rss_feeds`,
+            unnamed
+              ? `${name} has moved permanently, and is followed. To update its address, ${steps}`
+              : `${name} has moved permanently, and is followed; update its address in rss_feeds`,
           );
         }
         if (held.gone === true && held.address === feed.address) {
           log.condition(
             `gone:${feed.key}`,
-            `${name} answered 410, so it is not read again while its address stays the same; remove it from rss_feeds, or change its address if the feed has a new one`,
+            `${name} answered 410, so it is not read again while its address stays the same. ${
+              unnamed
+                ? `Remove it from rss_feeds, or, if the feed has a new address, ${steps}`
+                : "Remove it from rss_feeds, or change its address if the feed has a new one"
+            }`,
           );
         }
         const long = held.dropped ?? 0;
@@ -331,6 +342,9 @@ export function connector() {
           ...(shared.length > 0 && { shared }),
         };
         kept[feed.key] = carried;
+        // Saved before the read, so a new name holds though no feed can be read.
+        if (id !== undefined && id !== feed.key)
+          await checkpointed(feed, id, carried);
         if (held.gone === true && held.address === feed.address) {
           raise(feed, carried);
           continue;

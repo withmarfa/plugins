@@ -2525,7 +2525,7 @@ describe("the connector, run as a process", () => {
     served[`/private/${token}/feed.xml`] = { body: "", status: 410 };
     const gone = `/private/${token}/feed.xml`;
     expect((await once(["/rss.xml", gone])).code).toBe(0);
-    const said = `feed 2 in rss_feeds (${base}) answered 410, so it is not read again while its address stays the same; remove it from rss_feeds, or change its address if the feed has a new one`;
+    const said = `feed 2 in rss_feeds (${base}) answered 410, so it is not read again while its address stays the same. Remove it from rss_feeds, or, if the feed has a new address, give it a name (name=address) in rss_feeds, let it run once, then change the address`;
     expect(marfa.runs.at(-1)?.summary).toContain(said);
     for (let run = 0; run < 2; run += 1) {
       expect((await once(["/rss.xml", gone])).code).toBe(0);
@@ -2594,7 +2594,7 @@ describe("the connector, run as a process", () => {
       const summary = marfa.runs.at(-1)?.summary ?? "";
       for (const position of [1, 2]) {
         expect(summary).toContain(
-          `feed ${String(position)} in rss_feeds (${base}) has moved permanently, and is followed; update its address in rss_feeds`,
+          `feed ${String(position)} in rss_feeds (${base}) has moved permanently, and is followed. To update its address, give it a name (name=address) in rss_feeds, let it run once, then change the address`,
         );
       }
       expect(summary).not.toContain(`feed 3 in rss_feeds (${base}) has moved`);
@@ -2612,6 +2612,48 @@ describe("the connector, run as a process", () => {
     expect(kept).not.toContain(fresh);
   });
 
+  it("tells the owner of an unnamed feed that moved to name it before changing its address", async () => {
+    served["/old.xml"] = {
+      redirect: "/rss.xml",
+      redirectStatus: 301,
+      body: "",
+    };
+    const { output } = await once(["/old.xml"]);
+    expect(output).toMatch(/moved permanently.*name/);
+  });
+
+  it("leaves one row for each entry when the owner follows the moved condition's steps", async () => {
+    served["/old.xml"] = { redirect: "/rss.xml", body: "" };
+    expect((await once(["/old.xml"])).code).toBe(0);
+    const rows = marfa.rows.map((row) => row.id);
+    expect(rows).toHaveLength(2);
+    const named = (path: string) => `news=${base}${path}`;
+    expect((await once([], ["--once"], named("/old.xml"))).code).toBe(0);
+    expect((await once([], ["--once"], named("/rss.xml"))).code).toBe(0);
+    expect(marfa.rows.map((row) => row.id)).toEqual(rows);
+    expect(marfa.runs.at(-1)?.summary).not.toContain("moved");
+  });
+
+  it("leaves one row for each entry when a feed that answers 410 is named before its address changes", async () => {
+    expect((await once(["/rss.xml"])).code).toBe(0);
+    const rows = marfa.rows.map((row) => row.id);
+    served["/new.xml"] = { body: fixture("rss.xml") };
+    served["/rss.xml"] = { body: "", status: 410 };
+    await once(["/rss.xml"]);
+    const named = (path: string) => `news=${base}${path}`;
+    await once([], ["--once"], named("/rss.xml"));
+    expect((await once([], ["--once"], named("/new.xml"))).code).toBe(0);
+    expect(marfa.rows.map((row) => row.id)).toEqual(rows);
+  });
+
+  it("tells the owner of a named feed that moved to update its address", async () => {
+    served["/old.xml"] = { redirect: "/rss.xml", body: "" };
+    expect((await once([], ["--once"], `news=${base}/old.xml`)).code).toBe(0);
+    expect(marfa.runs.at(-1)?.summary).toContain(
+      `feed 1 in rss_feeds (${base}) has moved permanently, and is followed; update its address in rss_feeds`,
+    );
+  });
+
   it("says a moved feed has moved when it did not answer this run, from what the last run saw", async () => {
     served["/old.xml"] = { body: "", redirect: "/rss.xml" };
     expect((await once(["/old.xml"])).code).toBe(0);
@@ -2620,7 +2662,7 @@ describe("the connector, run as a process", () => {
     const summary = marfa.runs.at(-1)?.summary ?? "";
     expect(summary).toContain("could not be fetched");
     expect(summary).toContain(
-      `feed 1 in rss_feeds (${base}) has moved permanently, and is followed; update its address in rss_feeds`,
+      `feed 1 in rss_feeds (${base}) has moved permanently, and is followed. To update its address, give it a name (name=address) in rss_feeds, let it run once, then change the address`,
     );
   });
 
