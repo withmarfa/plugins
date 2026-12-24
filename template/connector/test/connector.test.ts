@@ -833,6 +833,20 @@ describe("the template, run as a process", () => {
     expect(conditions()).toEqual({});
   });
 
+  it("holds the last few of a large batch until the owner confirms them", async () => {
+    items = listOf(30);
+    expect((await once()).code).toBe(0);
+    const trashed = marfa.rows.slice(0, 25);
+    for (const row of trashed) marfa.trash(row.id);
+    expect((await once()).code).toBe(1);
+    for (const row of trashed.slice(5)) marfa.restore(row.id);
+    expect((await once()).code).toBe(1);
+    expect(deleted()).toBe(0);
+    const value = confirmation("deletes-held", "example_confirm_deletes");
+    expect((await once({ example_confirm_deletes: value })).code).toBe(0);
+    expect(deleted()).toBe(5);
+  });
+
   it("goes on after the vendor refuses each delete of a large batch", async () => {
     items = listOf(30);
     expect((await once()).code).toBe(0);
