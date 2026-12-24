@@ -389,6 +389,15 @@ export function watchedFields(kind: Spec): string[] {
   return kind.fields.filter((field) => !kind.observed?.has(field));
 }
 
+export function linkOf(
+  { link }: Pick<Spec, "link">,
+  properties: Readonly<Record<string, unknown>>,
+): string | undefined {
+  if (link === undefined) return undefined;
+  const value = held(properties, link);
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
 /** Whether Marfa's own clean-up put the item in the bin, as at the end of a feed window. */
 export function trashedByMarfa(item: Item): boolean {
   return item.trashed_by_server === true;
@@ -1808,10 +1817,7 @@ export class Rows {
   }
 
   linkOf(properties: Readonly<Record<string, unknown>>): string | undefined {
-    const link = this.kind.link;
-    if (link === undefined) return undefined;
-    const value = held(properties, link);
-    return typeof value === "string" && value !== "" ? value : undefined;
+    return linkOf(this.kind, properties);
   }
 
   private asMade(id: string, row: NewRow): Item {

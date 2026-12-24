@@ -7,8 +7,6 @@ import {
   changedInMarfa,
   createKey,
   held,
-  lastEdited,
-  laterThan,
   mark,
   movedByAnswer,
   noteEdited,
@@ -70,7 +68,6 @@ import {
 } from "./marfa.js";
 import {
   carriable,
-  chosenTrash,
   forRow,
   mirrors,
   putBackText,
@@ -101,6 +98,13 @@ import {
   type Settling,
 } from "./holds.js";
 import { OwnerLinks } from "./owner-links.js";
+import {
+  observe,
+  placedInLog,
+  readEdits,
+  readPurge,
+  readUnagreed,
+} from "./log-reading.js";
 import { statusHistory } from "./status-history.js";
 import { finishStatusReturn, type StatusReturn } from "./status-return.js";
 import {
@@ -291,14 +295,6 @@ const marksPerRequest = 200;
 
 // About 100 bytes each, a small part of the state's cap.
 const relinkedCap = 1000;
-
-// Events that move a row between states and change none of its fields.
-const quiet = new Set([
-  "item.trashed",
-  "item.restored",
-  "item.state_changed",
-  "item.purged",
-]);
 
 export function describe(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
@@ -604,142 +600,6 @@ function partFrames(map: TypeMap, seen: Seen): Seen {
       ...frame,
       item: map.apart(frame.item),
     })),
-  };
-}
-
-export function observe(
-  kind: Spec,
-  seen: Seen,
-  agreed: Agreement,
-): { next: Agreement; own: number } {
-  const latest = seen.frames.at(-1)?.item;
-  const agreement =
-    latest === undefined
-      ? agreed
-      : statusAsSeen(kind.fieldMap, agreed, latest.properties);
-  const waiting: Record<string, string> = { ...agreement.waiting };
-  Reflect.deleteProperty(waiting, stateKey);
-  let edited = agreement.edited;
-  let stateSince = agreement.waiting?.[stateKey];
-  let stateSeen = agreement.edited?.[stateKey];
-  let state = agreement.state;
-  let stateBy = agreement.stateBy;
-  let stateAt = agreement.stateAt;
-  let own = 0;
-  for (const { item } of seen.frames) {
-    const policy = forRow(kind, item);
-    if (policy.owned === false) continue;
-    const fieldsToWatch = watchedFields(policy);
-    if (
-      item.state === state &&
-      changedInMarfa(agreement, fieldsToWatch, item.properties).length === 0
-    ) {
-      own += 1;
-    }
-    const noted = noteWaiting(
-      { ...agreement, waiting, ...(edited !== undefined && { edited }) },
-      fieldsToWatch,
-      item.properties,
-      item.updated_at,
-    );
-    for (const key of Object.keys(waiting)) {
-      if (!key.startsWith("@")) Reflect.deleteProperty(waiting, key);
-    }
-    Object.assign(waiting, noted.waiting);
-    edited = noted.edited;
-    if (
-      item.state === "trashed" &&
-      unchosenTrash(item) &&
-      state !== "trashed"
-    ) {
-      state = "trashed";
-      stateBy = "cascade";
-      stateAt = item.updated_at;
-      stateSince = undefined;
-      continue;
-    }
-    const after = laterThan(item.updated_at, stateAt);
-    if (stateBy === "cascade" && after) {
-      if (state === "trashed" && item.state === "active" && policy.twoWay) {
-        // Back with the row that took it: offered to remake before the
-        // vendor is read, since the vendor's own cascade may have deleted it.
-        state = "active";
-        stateAt = item.updated_at;
-      } else if (state === "trashed" && item.state !== "trashed") {
-        state = agreedState(item.state);
-        stateBy = undefined;
-      } else if (state === "trashed" && chosenTrash(item)) {
-        // Restored since, unseen, and then binned: the vendor still has it.
-        state = "active";
-        stateBy = undefined;
-      } else if (state !== "trashed" && item.state !== state) {
-        stateBy = undefined;
-      }
-    }
-    if (stateBy === "vendor" && item.state !== state && after) {
-      stateBy = undefined;
-    }
-    stateSince =
-      policy.twoWay && item.state !== state
-        ? lastEdited(stateSince, stateSeen, item.state, item.updated_at)
-        : undefined;
-    stateSeen = item.state;
-  }
-  if (stateBy === "cascade" && state === "active")
-    stateSince ??= stateAt ?? agreement.stateAt;
-  // Whichever way the row moved since, the vendor may stand at the other.
-  const last = seen.frames.at(-1)?.item;
-  const since = agreement.waiting?.[stateKey];
-  if (
-    agreement.doubted === true &&
-    last !== undefined &&
-    !unchosenTrash(last) &&
-    last.state === state &&
-    stateBy === undefined &&
-    since !== undefined &&
-    !laterThan(since, last.updated_at) &&
-    forRow(kind, last).twoWay
-  ) {
-    state = state === "trashed" ? "active" : "trashed";
-    stateSince = last.updated_at;
-  }
-  // Restored and binned again since the vendor took the last trash.
-  if (
-    agreement.delivered !== undefined &&
-    last !== undefined &&
-    state === "trashed" &&
-    stateBy === undefined &&
-    stateSince === undefined &&
-    last.trashed_at !== agreement.delivered
-  ) {
-    state = "active";
-    stateSince = last.updated_at;
-  }
-  if (stateSince !== undefined) {
-    waiting[stateKey] = stateSince;
-    if (stateSeen !== undefined) edited = { ...edited, [stateKey]: stateSeen };
-  }
-  const next: Agreement = { ...agreement, state };
-  Reflect.deleteProperty(next, "waiting");
-  Reflect.deleteProperty(next, "stateBy");
-  Reflect.deleteProperty(next, "stateAt");
-  if (stateSince === undefined) Reflect.deleteProperty(next, "doubted");
-  if (stateBy !== undefined) next.stateBy = stateBy;
-  if (stateBy !== undefined && stateAt !== undefined) next.stateAt = stateAt;
-  if (Object.keys(waiting).length > 0) next.waiting = waiting;
-  if (edited !== undefined) next.edited = edited;
-  if (!carriable(next.waiting)) {
-    Reflect.deleteProperty(next, "refused");
-    Reflect.deleteProperty(next, "declined");
-    Reflect.deleteProperty(next, "made");
-    if (next.tags?.due !== true) Reflect.deleteProperty(next, "copying");
-  }
-  return {
-    next:
-      latest === undefined
-        ? next
-        : statusUnsent(kind.fieldMap, agreement, next, latest.properties),
-    own,
   };
 }
 
@@ -5418,25 +5278,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     return { committed: true };
   };
 
-  // A link a person changed on a row purged before a run saw it would steer the
-  // purge. The window's first frame vouches for the link it shows where it
-  // changed no field or is the connector's own create; a later frame showing
-  // another link, or a first that may have set it, vouches for none. Outside
-  // the window a differing link was kept.
-  const vouched = (kind: Spec, seen: Seen): string | undefined => {
-    const [first, ...rest] = seen.frames;
-    if (first === undefined) return undefined;
-    const { rows } = lane(kind.type);
-    const own =
-      first.event === "item.created" && first.item.source === kind.source;
-    if (!own && (first.event === undefined || !quiet.has(first.event))) {
-      return undefined;
-    }
-    const link = rows.linkOf(first.item.properties);
-    return rest.every((frame) => rows.linkOf(frame.item.properties) === link)
-      ? link
-      : undefined;
-  };
   // A row holding a link other than the agreed one, until its put-back, keeps
   // the agreed one here, which its purge would otherwise lose with the
   // agreement; so does a binned row. A row whose create got no link back keeps
@@ -8617,59 +8458,28 @@ export async function runOnce<E extends SettingsDeclaration>(
         // keys as tombstones, named as the log last showed the row.
         const agreed = relinked.get(id);
         relinked.delete(id);
-        const own = rows.linkOf(last.properties);
-        const { position } = seen;
-        const placed = (purge: Purge): Purge => {
-          const link = rows.linkOf(purge.properties);
-          return {
-            ...purge,
-            ...(position !== undefined && {
-              logged: {
-                position,
-                ...((link === undefined || link !== own) && {
-                  link: link ?? null,
-                }),
-              },
-            }),
-          };
-        };
         // A run that went no further read it before and settled its link.
         const known = purged.get(id);
         if (known !== undefined) {
-          if (known.logged === undefined) purged.set(id, placed(known));
+          if (known.logged === undefined)
+            purged.set(id, placedInLog(kind, known, seen));
           continue;
         }
-        const overtakes = pending !== undefined && settles(pending, last);
-        if (own !== undefined) {
-          if (!settling && shared.has(id)) continue;
-          // Kept the newest, so the vendor's copy is known as the owner's
-          // whatever was given up before.
-          if (ownersItem(spec, last) && !shared.has(id))
-            ownerLinks.add(spec.type, own);
-        }
-        if ((kind.twoWay || making(pending)) && trashedByMarfa(last)) {
-          // Nobody asked for it, so what waits to be sent goes with the row.
-          refusedOutbound.delete(id);
-          await finishOutbound(id);
-          continue;
-        }
-        if (
-          unchosenTrash(last) &&
-          pending?.change.kind === "trashed" &&
-          !pending.acknowledged &&
-          !making(pending)
-        ) {
+        const { ownersLink, letsGo, found } = readPurge(spec, seen, last, {
+          pending,
+          shared: shared.has(id),
+          relinked: agreed,
+          overflowed,
+          begun: carriedKinds[last.type],
+          preflights: connector.preflight !== undefined,
+          keepsProperties: keepsProperties(kind),
+        });
+        if (ownersLink !== undefined) ownerLinks.add(spec.type, ownersLink);
+        if (letsGo === true) {
           refusedOutbound.delete(id);
           await finishOutbound(id);
         }
-        const before =
-          last.state === "trashed" &&
-          fromBefore(
-            last.trashed_at ?? last.updated_at,
-            carriedKinds[last.type],
-          );
-        const keep = keepsProperties(kind);
-        if (overtakes) {
+        if (found?.is === "overtaking" && pending !== undefined) {
           // Settles the unanswered write it overtakes, by the link its journal
           // agreed: the row's own may be one a person typed. It is kept while
           // its kind is off, since nothing else would settle that write.
@@ -8677,116 +8487,50 @@ export async function runOnce<E extends SettingsDeclaration>(
           purged.set(id, purge);
           const link = linkNamed(purge);
           // Sent again before the vendor is read, so asked about before that.
-          if (link !== undefined && link !== own)
+          if (link !== undefined && link !== rows.linkOf(last.properties))
             relinkedPurges.set(id, { type: last.type, link });
-        } else if (before) {
-          purgedBefore.add(id);
-        } else if (
-          kind.twoWay &&
-          kind.link !== undefined &&
-          own !== undefined
-        ) {
-          const link =
-            agreed !== undefined
-              ? agreed.link
-              : overflowed
-                ? undefined
-                : vouched(kind, seen);
-          if (unchosenTrash(last)) {
-            if (
-              connector.preflight !== undefined &&
-              link === own &&
-              position !== undefined
-            )
-              notePurgedWith(last.type, last, own, position);
-          } else if (link === undefined) {
-            raised.set(
-              `purge-unvouched:${id}`,
-              `the purge of ${id} is not carried, since its link may have been changed in Marfa since the vendor last had it`,
-            );
-          } else {
-            purged.set(id, placed(purgeOf(last, kind.link, link, keep)));
-            if (link !== own) relinkedPurges.set(id, { type: last.type, link });
-          }
+        } else if (found?.is === "from before") purgedBefore.add(id);
+        else if (found?.is === "with another")
+          notePurgedWith(last.type, last, found.link, found.position);
+        else if (found?.is === "unvouched")
+          raised.set(
+            `purge-unvouched:${id}`,
+            `the purge of ${id} is not carried, since its link may have been changed in Marfa since the vendor last had it`,
+          );
+        else if (found?.is === "purge") {
+          purged.set(id, found.purge);
+          if (found.link !== rows.linkOf(last.properties))
+            relinkedPurges.set(id, { type: last.type, link: found.link });
         }
         continue;
       }
       if (agreement === undefined) {
-        const unlinked =
-          kind.link !== undefined && rows.linkOf(last.properties) === undefined;
-        if (
-          kind.twoWay &&
-          unlinked &&
-          last.state === "active" &&
-          rows.known(id) !== undefined &&
-          !fromBefore(last.updated_at, carriedKinds[last.type])
-        ) {
-          store.set(id, {
-            vendor: {},
-            marfa: {},
-            state: "active",
-            waiting: {
-              [createKey]: seen.frames[0]?.item.updated_at ?? last.updated_at,
-            },
-          });
+        const made = readUnagreed(spec, seen, last, {
+          inMarfa: rows.known(id) !== undefined,
+          setAside: () => aside.list().some(rowOf(last)),
+          begun: carriedKinds[last.type],
+        });
+        if (made === "unagreed") unagreed += 1;
+        else if (made !== undefined) {
+          store.set(id, made);
           order.add(id);
-        } else if (
-          kind.twoWay &&
-          !unlinked &&
-          !aside.list().some(rowOf(last))
-        ) {
-          unagreed += 1;
         }
         continue;
       }
-      let { frames } = seen;
-      // The link a stopped run wrote is looked for in every frame, since a
-      // person may have typed over it. An edit from before it went with the
-      // vendor's write, so what waits is counted from it.
-      for (const [at, { item }] of seen.frames.entries()) {
-        const agreed = vouch(kind, item, agreement);
-        if (agreed === agreement) continue;
-        // A create's is agreed only where the row still holds it, in `carry`.
-        const replaced = agreement.link !== undefined;
-        const next = replaced ? agreed : agreement;
-        if (
-          replaced &&
-          agreement.attempted !== undefined &&
-          agreement.connections !== undefined
-        ) {
-          remade.set(id, agreement.connections);
-          connected.set(id, item.updated_at);
-        }
-        agreement = {
-          ...next,
-          waiting: Object.fromEntries(
-            Object.entries(next.waiting ?? {}).filter(([key]) =>
-              key.startsWith("@"),
-            ),
-          ),
-        };
-        frames = seen.frames.slice(at);
-        break;
+      const edits = readEdits(spec, seen, last, agreement, {
+        vouch,
+        settled: settledKinds.has(last.type),
+      });
+      if (edits.remade !== undefined) {
+        remade.set(id, edits.remade.connections);
+        connected.set(id, edits.remade.at);
       }
       // Kept before the cursor passes the frames, so a put-back that fails
       // later in the run loses nothing a purge needs.
-      if (kind.twoWay) keepAgreedLink(kind, last, agreement);
-      const observed = observe(
-        spec,
-        // Only how the row stands now can differ from what it was settled to.
-        settledKinds.has(last.type)
-          ? { frames: frames.slice(-1), purged: false }
-          : { frames, purged: false },
-        agreement,
-      );
-      own += observed.own;
-      const next = observed.next;
-      // A remake's first try holds only while its restore does.
-      if (next.link !== undefined && last.state !== "active") {
-        Reflect.deleteProperty(next, "attempted");
-      }
-      store.set(id, next);
-      if (carriable(next.waiting)) order.add(id);
+      if (kind.twoWay) keepAgreedLink(kind, last, edits.agreed);
+      own += edits.own;
+      store.set(id, edits.next);
+      if (carriable(edits.next.waiting)) order.add(id);
     }
     await keepPurgesWhileOff();
     await dropCopiesPurges(read.rows);
