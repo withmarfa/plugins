@@ -822,6 +822,21 @@ describe("a list in the bin", () => {
   });
 });
 
+test("a subtask binned in Marfa goes though its task is completed while Google doesn't answer", async () => {
+  const parent = w.tasks.add("Parent");
+  const child = w.tasks.add("Child", { parent: parent.id });
+  await w.once();
+  w.marfa.trash(w.row(child).id);
+  w.marfa.edit(w.row(parent).id, { status: "completed" });
+  w.tasks.arm(/^DELETE /, { kind: "down" }, 10);
+  await w.once();
+  w.tasks.disarm();
+  await w.settled();
+  await w.settled();
+  expect([child.deleted, parent.status]).toEqual([true, "completed"]);
+  expect(state(child)).toBe("trashed");
+});
+
 describe("a task binned in Marfa and restored in Google", () => {
   let task: StubTask;
   let parent: StubTask;
