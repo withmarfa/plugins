@@ -1374,6 +1374,19 @@ export class Marfa {
     return this.sifted(rows);
   }
 
+  // Subtypes included, each under its own name.
+  async countRows(
+    types: readonly string[],
+    source: string,
+    state: string,
+  ): Promise<Readonly<Record<string, number>>> {
+    const { data, error, response } = await this.client.GET("/items/stats", {
+      params: { query: { by: "type", type: types.join(","), source, state } },
+    });
+    if (data === undefined) throw refusal(response, error);
+    return data;
+  }
+
   async taggedRows(type: string): Promise<TaggedRow[]> {
     const rows: TaggedRow[] = [];
     for await (const { item: raw, tags } of this.walkReads(

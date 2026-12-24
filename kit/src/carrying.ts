@@ -189,7 +189,10 @@ export function placesBefore(
 ): Places {
   const former =
     settledFor(agreement, carrying) ??
-    (unsettled === undefined ? carrying[0] : undefined);
+    (unsettled === undefined
+      ? (carrying.slice(0, -1).find(({ target }) => target === type) ??
+        carrying[0])
+      : undefined);
   if (former !== undefined && (type === former.target || type === own))
     return placesOn(former, type);
   if (former === undefined || unsettled !== undefined) return unsettled ?? {};

@@ -2610,6 +2610,10 @@ export class ScriptedServer {
       this.tableDoor(method, parts, url, input, headers, send, refuse, res);
       return;
     }
+    if (method === "GET" && url.pathname === "/items/stats") {
+      this.countItems(url.searchParams, send);
+      return;
+    }
     if (method === "GET" && url.pathname === "/items") {
       this.listItems(url.searchParams, send, refuse);
       this.afterRead?.(request);
@@ -3115,6 +3119,23 @@ export class ScriptedServer {
       parent = this.types.get(parent)?.["parent"];
     }
     return false;
+  }
+
+  // `by=type` alone, which the kit asks for.
+  private countItems(query: URLSearchParams, send: Send): void {
+    const types = (query.get("type") ?? "").split(",");
+    const states = query.get("state")?.split(",");
+    const counts: Record<string, number> = {};
+    for (const row of this.rows)
+      if (
+        this.permission(row.type) !== "none" &&
+        !this.hidden(row) &&
+        types.some((type) => this.ofType(row, type)) &&
+        (query.get("source") === null || row.source === query.get("source")) &&
+        states?.includes(row.state) !== false
+      )
+        counts[row.type] = (counts[row.type] ?? 0) + 1;
+    send(200, counts);
   }
 
   private listItems(query: URLSearchParams, send: Send, refuse: Refuse): void {

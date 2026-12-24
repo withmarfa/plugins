@@ -18,8 +18,9 @@ afterAll(removeCertificate);
 
 quietRun({
   undeleted: { picture: "A picture stays while Marfa holds its entry" },
+  unchanging: { picture: "A picture is saved once, by its address" },
   sizes: [20, 420],
-  async hold(size) {
+  async hold(size, mapped) {
     const marfa = await new ScriptedServer("rss", {
       types: ["rss.entry", "rss.picture"],
       edges: ["attached-to"],
@@ -35,8 +36,16 @@ quietRun({
         `<item><title>Entry ${String(at)}</title><guid>${String(at)}</guid><description>${at === 0 ? pictured : "Text"}</description><pubDate>Wed, 16 Sep 2026 09:00:00 GMT</pubDate></item>`,
     ).join("");
     let other = "";
-    // Served whole each time, with no validator, so every run reads it all.
-    const feed = createServer((_req, res) => {
+    // The count has it served whole each time, so every run reads it all.
+    const etag = '"feed"';
+    const feed = createServer((req, res) => {
+      if (mapped === true) {
+        res.setHeader("ETag", etag);
+        if (req.headers["if-none-match"] === etag) {
+          res.writeHead(304).end();
+          return;
+        }
+      }
       res
         .writeHead(200, { "Content-Type": "application/xml" })
         .end(

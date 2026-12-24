@@ -30,6 +30,7 @@ import {
   type RestRepository,
   everyRow,
   type Row,
+  writtenAs,
 } from "./entries.js";
 import {
   asApp,
@@ -150,9 +151,15 @@ export interface Kept {
   open?: Page[];
   closed?: { since: string; pages: Page[] };
   // `full` where the first page was full last time: its ETag cannot say nothing lies past it.
-  comments?: { since: string; etag?: string; full?: boolean };
+  // Progress under other `written` fields is not read on from.
+  comments?: {
+    since: string;
+    etag?: string;
+    full?: boolean;
+    written?: string;
+  };
   checked?: string;
-  discussions?: { since: string };
+  discussions?: { since: string; written?: string };
   paused?: boolean;
   // Set while a row under a repository that left the installation is active: only `takeOut` revisits it.
   leaving?: boolean;
@@ -878,19 +885,22 @@ async function readAll(
     const octokit = discussionClients.get(installation);
     if (octokit === undefined) return repository;
     const [owner = "", name = ""] = repository.name.split("/");
+    const mark = writtenAs(context, discussionType, commentType);
     try {
       const since = await syncDiscussions(
         scoped,
         octokit,
         { node, owner, name, hidden: privateIn(privacy, node) },
-        repository.discussions,
+        repository.discussions?.written === mark
+          ? repository.discussions
+          : undefined,
         check,
         homesOf,
       );
       coverage.reached(`discussions-unreadable:${node}`);
       return since === undefined
         ? repository
-        : { ...repository, discussions: since };
+        : { ...repository, discussions: { ...since, written: mark } };
     } catch (error) {
       const why = discussionsRefusal(error);
       if (why === undefined) throw error;
@@ -1540,10 +1550,13 @@ async function syncRepository(
       one.repository.node === node,
   );
   const comments = new Map<string, RestComment>();
-  let since = repository.comments?.since ?? started.toISOString();
-  let etag = repository.comments?.etag;
-  let full = repository.comments?.full ?? false;
-  if (repository.comments === undefined) {
+  const mark = writtenAs(context, commentType);
+  const last =
+    repository.comments?.written === mark ? repository.comments : undefined;
+  let since = last?.since ?? started.toISOString();
+  let etag = last?.etag;
+  let full = last?.full ?? false;
+  if (last === undefined) {
     let began: string | undefined;
     for (const comment of await octokit.paginate(
       "GET /repos/{owner}/{repo}/issues/comments",
@@ -1559,11 +1572,7 @@ async function syncRepository(
     const at = began === undefined ? Number.NaN : Date.parse(began);
     if (!Number.isNaN(at)) since = new Date(at).toISOString();
   } else {
-    const changed = await changedComments(
-      octokit,
-      { owner, repo: name },
-      repository.comments,
-    );
+    const changed = await changedComments(octokit, { owner, repo: name }, last);
     if (changed !== undefined) {
       for (const comment of changed.comments) {
         comments.set(comment.node_id, comment);
@@ -1634,6 +1643,7 @@ async function syncRepository(
       since,
       ...(etag !== undefined && { etag }),
       ...(full && { full }),
+      written: mark,
     },
     ...(repository.checked !== undefined && { checked: repository.checked }),
     private: hidden,

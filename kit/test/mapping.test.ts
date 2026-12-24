@@ -505,7 +505,7 @@ describe("a rewrite back from a former target", () => {
     expect(harness.lastRun().outcome).toBe("succeeded");
   });
 
-  it("leaves a row that was never on the kind's own type, and keeps the request open saying why", async () => {
+  it("moves a row that was never on the kind's own type, and clears the request", async () => {
     mapTo(target);
     const held = vendor([one]);
     expect(await harness.twoWay(held)).toBe(0);
@@ -522,11 +522,18 @@ describe("a rewrite back from a former target", () => {
     ];
     held.entries = [];
     expect(await quiet(held), harness.lines.join("\n")).toBe(0);
-    expect(harness.server.byId(id).type).toBe(target);
-    expect(harness.server.rewritesDone).toEqual([]);
-    expect(harness.problems()["rewrite:7"]).toContain(
-      `${id} is left on ${target}, since it was never on ${linkedType.id}`,
-    );
+    expect(harness.server.byId(id).type).toBe(linkedType.id);
+    // The ticket had no place for the entry's link.
+    expect(harness.server.byId(id).properties).toEqual({
+      title: "One",
+      note: "first",
+      vendor_id: "v1",
+    });
+    expect(harness.server.rewritesDone).toEqual([7]);
+    expect(harness.problems()).toEqual({});
+    held.entries = [one];
+    expect(await quiet(held)).toBe(0);
+    expect(harness.server.byId(id).properties).toEqual(one.properties);
   });
 
   it("moves no row from a type another kind's rows were landed on too, and keeps the request open saying why", async () => {
@@ -559,26 +566,27 @@ describe("a rewrite back from a former target", () => {
         },
       ];
     };
-    // The entry is moved onto the target and on to a third type; with the
-    // kit's own record alone, its row would go back from the target.
     mapTo(target);
     ask(1, ["entry"]);
     expect(await quiet(held), harness.lines.join("\n")).toBe(0);
     expect(harness.server.byId(entry).type).toBe(target);
-    harness.server.mapping.version = 2;
-    harness.server.mapping.kinds["entry"] = {
-      enabled: true,
-      target_type: "common.ticket.bug",
-    };
+    // The kit lets no second kind onto the target, so a state that says both
+    // wrote there is one an earlier release kept.
+    harness.server.byId(noted).type = target;
+    Object.assign(harness.server.connectorState ?? {}, {
+      landed: { [linkedType.id]: [target], [noteType.id]: [target] },
+      onTypes: undefined,
+    });
     harness.server.mapping.kinds["note"] = {
       enabled: true,
       target_type: target,
     };
-    ask(2, ["note"]);
-    expect(await quiet(held), harness.lines.join("\n")).toBe(0);
-    expect(harness.server.byId(noted).type).toBe(target);
-    // Both kinds' rows are on the target now, and both kinds leave it.
+    harness.server.saveMapping();
     harness.server.mapping.version = 3;
+    harness.server.mapping.kinds["entry"] = {
+      enabled: true,
+      target_type: "common.ticket.bug",
+    };
     harness.server.mapping.kinds["note"] = {
       enabled: true,
       target_type: noteType.id,
@@ -589,13 +597,13 @@ describe("a rewrite back from a former target", () => {
     expect(await quiet(held), harness.lines.join("\n")).toBe(0);
     expect(harness.server.byId(entry).type).toBe(target);
     expect(harness.server.byId(noted).type).toBe(target);
-    expect(harness.server.rewritesDone).toEqual([1, 2]);
+    expect(harness.server.rewritesDone).toEqual([1]);
     expect(harness.problems()["rewrite:3"]).toContain(
       `the kind entry's rows on ${target} are not moved, since the rows of note may be there too`,
     );
   });
 
-  it("fails a run whose every write is refused because its rows are out of the key's reach", async () => {
+  it("succeeds where every row the vendor sends is out of the key's reach, and says where they wait", async () => {
     const held = vendor([one, two]);
     await mappedBack(held);
     harness.server.mapping.rewrites = [];
@@ -603,8 +611,10 @@ describe("a rewrite back from a former target", () => {
       { ...one, properties: { ...one.properties, title: "1" } },
       { ...two, properties: { ...two.properties, title: "2" } },
     ];
-    expect(await quiet(held)).not.toBe(0);
-    expect(harness.lastRun().outcome).toBe("failed");
+    expect(await quiet(held)).toBe(0);
+    expect(harness.lastRun().outcome).toBe("succeeded");
+    expect(Object.keys(harness.problems())).toEqual(["mapping-former:entry"]);
+    expect(harness.problems()["mapping-former:entry"]).toContain(target);
   });
 });
 

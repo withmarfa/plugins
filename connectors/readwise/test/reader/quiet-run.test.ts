@@ -22,6 +22,7 @@ quietRun({
     list: booksOff,
     picture: "Readwise's pictures are fetched from public addresses alone",
   },
+  unchanging: { file: "A changed document has files of their own revision" },
   conditions: ["readwise:reader-adoption:doc"],
   sizes: [20, 420],
   async hold(size, mapped) {
