@@ -392,6 +392,12 @@ function mapped(
         ].includes(key),
     ),
   );
+  // On a type without a place for it, a row says nothing of where its document was.
+  const listed =
+    kind === "document"
+      ? typeof old["reader_location"] === "string"
+      : old["canonical_key"] === canonical;
+  const moved = row.location === "feed" && listed && !fromFeed(old);
   const values: Record<string, unknown> = {
     ...kept,
     account,
@@ -407,23 +413,19 @@ function mapped(
         summary: row.summary,
         notes: row.notes,
         tags: row.tags ?? null,
+        moved_to_feed: moved || undefined,
       }).filter(([, value]) => value !== undefined),
     ),
   };
   for (const field of metadataFields) values[`reader_${field}`] = row[field];
   if (kind === "document") {
     const progress = progressOf(row, old) ?? null;
-    const moved =
-      row.location === "feed" &&
-      typeof old["reader_location"] === "string" &&
-      !fromFeed(old);
     Object.assign(values, {
       progress,
       reader_metadata: {
         ...(values["reader_metadata"] as Record<string, unknown>),
         reading_progress: row.reading_progress ?? null,
         progress,
-        ...(moved && { moved_to_feed: true }),
       },
     });
   }

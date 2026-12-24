@@ -106,6 +106,22 @@ it.each(["Reader", "Marfa"])(
   },
 );
 
+it.each([undefined, "new"])(
+  "archives a highlight that Reader lists in its feed, which is left out, once Reader deletes it, with %s as its place before",
+  async (location) => {
+    const run = await library();
+    if (location !== undefined) await run.change("hi-1", { location });
+    await run.change("doc-1", { location: "feed" });
+    await run.change("hi-1", { location: "feed" });
+    await run.nextDay();
+    expect(run.highlight()?.state).toBe("active");
+    run.vendor.documents.delete("hi-1");
+    await run.nextDay();
+    expect(run.highlight()?.state).toBe("archived");
+    expect(run.document()?.state).toBe("active");
+  },
+);
+
 it("leaves active what came in from the feed and Reader deleted once the feed is left out", async () => {
   const run = await fixture(readerOn, true);
   const fed = { readwise_reader_include_feed: true };
