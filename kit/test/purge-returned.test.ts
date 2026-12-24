@@ -4,6 +4,7 @@ import {
   type Entry,
   type SettingsDeclaration,
 } from "../src/define.js";
+import { Unreachable } from "../src/rows.js";
 import { Harness, linkedType, vendor, type Vendor } from "./harness.js";
 import { start } from "./installed.js";
 
@@ -179,7 +180,12 @@ function collection(members: number) {
     ]),
   );
   const deleted: string[] = [];
-  const use = { hold: false, stopAfter: Infinity, unread: false };
+  const use = {
+    hold: false,
+    stopAfter: Infinity,
+    unread: false,
+    unreachable: new Set<string>(),
+  };
   const connector = defineConnector({
     name: "test",
     source: "test",
@@ -211,6 +217,7 @@ function collection(members: number) {
       if (kind !== "purged") return Promise.resolve(undefined);
       if (deleted.length >= use.stopAfter) throw new Error("stopped");
       const name = String(item.source_id);
+      if (use.unreachable.has(name)) throw new Unreachable("no answer");
       deleted.push(name);
       held.delete(name);
       if (name === "root")
@@ -289,6 +296,23 @@ describe.each([
   });
 });
 
+it.each(["first", "last"])(
+  "a purge that a run with the type unread couldn't send still goes once another delete of that run moved its item (tried %s)",
+  async (which) => {
+    const f = collection(2);
+    expect(await f.once(), harness.lines.join("\n")).toBe(0);
+    for (const name of which === "first" ? ["e0", "root"] : ["root", "e0"])
+      binAndPurge(name);
+    Object.assign(f.use, { unread: true, unreachable: new Set(["e0"]) });
+    expect(await f.once()).toBe(0);
+    expect(f.deleted).toEqual(["root"]);
+    Object.assign(f.use, { unread: false, unreachable: new Set() });
+    expect(await f.once(), harness.lines.join("\n")).toBe(0);
+    expect(f.deleted).toEqual(["root", "e0"]);
+    expect(harness.problems()[letGo]).toBeUndefined();
+  },
+);
+
 describe("a purge the vendor may have been asked for", () => {
   it("still goes where its item came back, once it got no answer from the journal", async () => {
     const held = vendor([entry("e0")]);
@@ -308,6 +332,31 @@ describe("a purge the vendor may have been asked for", () => {
     harness.clock.advance(day);
     expect(await run(held)).toEqual(["purged v-e0"]);
   });
+
+  it.each([false, true])(
+    "doesn't go where its item came back after the run that only settled its answered trash (revives: %s)",
+    async (revive) => {
+      const held = vendor([entry("e0")]);
+      held.revive = revive;
+      held.journaled = true;
+      await run(held);
+      const { id } = harness.server.row("e0");
+      harness.server.trash(id);
+      harness.server.refuseWhere(
+        "POST /connectors/connector-1/agreements",
+        () => held.changes.length > 0,
+        400,
+        "invalid_request",
+      );
+      expect(await run(held, 1)).toEqual(["trashed v-e0"]);
+      harness.server.stopRefusing();
+      harness.server.purgeById(id);
+      expect(await run(held)).toEqual([]);
+      held.entries = [entry("e0", late)];
+      expect(await run(held)).toEqual([]);
+      expect(harness.problems()[letGo]).toContain(String(live("e0")));
+    },
+  );
 
   it.each([
     ["trash", false],

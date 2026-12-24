@@ -55,9 +55,11 @@ export {
 export {
   isBackSince,
   isDeleteIntent,
+  isUnansweredDelete,
   journaledDelete,
   sendDelete,
   settleDelete,
+  unansweredDeletes,
   type JournaledDelete,
 } from "./deletes.js";
 export {

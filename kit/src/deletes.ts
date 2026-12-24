@@ -37,6 +37,22 @@ export function isDeleteIntent({
   return kind === "trashed" || kind === "purged";
 }
 
+/** Whether an intent holds a delete that may have landed, since the vendor neither took nor refused it. */
+export function isUnansweredDelete(
+  held: Pick<OutboundIntent, "request"> | undefined,
+): boolean {
+  return typeof journaledDelete(held)?.version === "string";
+}
+
+/**
+ * The deletes that got no answer. Before a delete that changes other items, such
+ * as that of the collection they are in, check that none of theirs is among
+ * these: the change would read as a restore, and the item would stay.
+ */
+export function unansweredDeletes({ outbound }: Journal): OutboundIntent[] {
+  return outbound.pending().filter(isUnansweredDelete);
+}
+
 /**
  * Whether the vendor holds the item live at another version than right before a delete that got no answer.
  *
@@ -49,8 +65,7 @@ export function isBackSince(
   held: Pick<OutboundIntent, "request"> | undefined,
   version: string,
 ): boolean {
-  const before = journaledDelete(held)?.version;
-  return typeof before === "string" && before !== version;
+  return isUnansweredDelete(held) && journaledDelete(held)?.version !== version;
 }
 
 /**
