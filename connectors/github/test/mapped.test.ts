@@ -11,7 +11,7 @@ import {
   it,
   vi,
 } from "vitest";
-import { ScriptedServer } from "../../../kit/test/scripted-server.js";
+import { coreTask, ScriptedServer } from "../../../kit/test/scripted-server.js";
 import {
   appKey,
   GitHubStub,
@@ -82,25 +82,7 @@ beforeEach(async () => {
     file: "github.file",
     file_image: "github.file.image",
   };
-  marfa.types.set("core.task", {
-    id: "core.task",
-    fields: {
-      title: text,
-      body: text,
-      url: text,
-      completed_at: { type: "datetime" },
-      assignees: { type: "array", items_type: "object" },
-      status: {
-        type: "status",
-        status_values: [
-          "not_started",
-          "in_progress",
-          "completed",
-          "canceled",
-        ].map((value) => ({ value, group: value })),
-      },
-    },
-  });
+  marfa.store(coreTask);
   marfa.types.set("common.ticket", {
     id: "common.ticket",
     parent: "core.task",

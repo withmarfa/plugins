@@ -171,7 +171,7 @@ test("a label deleted in Google keeps its people in Marfa, and a restore puts th
   await w.settled();
   w.later();
   await w.settled();
-  w.marfa.restore(id);
+  w.marfa.transition(id, "active");
   await w.settled();
   expect(inGoogle(listed)).toEqual(["Club"]);
   expect(w.row(w.group("Club")).id).toBe(id);

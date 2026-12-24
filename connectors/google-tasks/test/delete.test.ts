@@ -512,7 +512,7 @@ describe("a list in the bin", () => {
     await w.once();
     await w.settled(settings());
     const row = w.row(work);
-    w.marfa.restore(row.id);
+    w.marfa.transition(row.id, "active");
     await w.once();
     expect(w.problems).toContain("so it was made again, empty");
     await w.settled();
@@ -523,7 +523,7 @@ describe("a list in the bin", () => {
     expect(w.row(again[0]).id).toBe(row.id);
     const [one] = held;
     if (one === undefined) throw new Error("no task");
-    w.marfa.restore(w.row(one).id);
+    w.marfa.transition(w.row(one).id, "active");
     await w.settled();
     expect(w.inGoogle("One")).toHaveLength(1);
     expect(w.inGoogle("One")[0]?.list).toBe(again[0]?.id);
@@ -594,7 +594,7 @@ describe("a list in the bin", () => {
     bin();
     await w.once();
     await w.settled(settings());
-    for (const one of more) w.marfa.restore(w.row(one).id);
+    for (const one of more) w.marfa.transition(w.row(one).id, "active");
     w.tasks.calls.length = 0;
     await w.once();
     const asked = w.tasks.calls.filter((one) => one.startsWith("GET"));

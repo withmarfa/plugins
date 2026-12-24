@@ -695,7 +695,8 @@ it("purges the rows of a journal full of refused creates", async () => {
   const most = largestState();
   // Each value is short enough that no purge gives it up.
   const text = "n".repeat(900);
-  const ids = refuseCreates(f, 100, { title: text, note: text, link: text });
+  const link = "https://a.example/".padEnd(900, "n");
+  const ids = refuseCreates(f, 100, { title: text, note: text, link });
   expect(await f.once(), said()).toBe(0);
   expect(outbound()).toHaveLength(100);
   for (const id of ids) {
@@ -752,7 +753,8 @@ describe("the purge of a row the journal holds waits there", () => {
     expect(await f.once(), said()).toBe(0);
     const most = largestState();
     const text = "n".repeat(900);
-    const ids = refuseCreates(f, 100, { title: text, note: text, link: text });
+    const link = "https://a.example/".padEnd(900, "n");
+    const ids = refuseCreates(f, 100, { title: text, note: text, link });
     expect(await f.once(), said()).toBe(0);
     for (const id of ids) {
       harness.server.trash(id);

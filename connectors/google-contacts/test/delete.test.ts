@@ -324,7 +324,7 @@ test("a contact made again takes the row's value over one Marfa couldn't show", 
     birthday: "1990-06-04",
     notes: "Mine",
   });
-  for (const { id } of [mine, theirs]) w.marfa.restore(id);
+  for (const { id } of [mine, theirs]) w.marfa.transition(id, "active");
   w.soon();
   await w.settled();
   expect(w.linked(mine).fields).toMatchObject({

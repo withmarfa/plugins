@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ConnectionDefinition, Entry } from "../src/define.js";
-import { Harness, testType, vendor, type Vendor } from "./harness.js";
+import {
+  Harness,
+  labelledType,
+  testType,
+  vendor,
+  type Vendor,
+} from "./harness.js";
 import type { Request } from "./scripted-server.js";
 
 let harness: Harness;
@@ -357,10 +363,11 @@ describe("a create", () => {
 
   it.each([
     ["none", ["favorite"], undefined],
-    [{ field: "note" }, ["favorite"], ["a", "b"]],
+    [{ field: "labels" }, ["favorite"], ["a", "b"]],
   ] as const)(
     "keeps the owner's choice of where tags go: %j",
-    async (tags, sent, note) => {
+    async (tags, sent, labels) => {
+      harness.server.installType({ ...labelledType });
       harness.server.mapping = {
         version: 1,
         kinds: { entry: { tags } },
@@ -375,7 +382,7 @@ describe("a create", () => {
       await run(held);
       expect(pages()[0]?.[0]?.tags).toEqual(sent);
       expect(tagsOf("a")).toEqual(sent);
-      expect(harness.server.row("a").properties["note"]).toEqual(note);
+      expect(harness.server.row("a").properties["labels"]).toEqual(labels);
       expect(tagsOf("b")).toEqual([]);
       expect(held.changes).toEqual([]);
     },

@@ -776,6 +776,9 @@ describe("a series", () => {
       const series = row(`${me}/weekly`).id;
       if (state === "purged") server.purgeById(series);
       else server.transition(series, state);
+      // The bin takes the occurrence with its series.
+      if (state === "trashed")
+        server.restore(row(`${me}/weekly_20261026T100000Z`).id);
       calendar.cancel(me, "weekly");
 
       expect(await once()).toBe(0);
