@@ -24,7 +24,7 @@ export type Reach = ProviderAddress["reach"];
 export function reachOf(base: string): Reach {
   return providerAddress(base, "readwise_api_url", apiOrigin).reach;
 }
-/** The API as messages name it, and the scope a rate limit or a refused token waits on. */
+/** The API as messages name it, and the scope a rate limit or a 403 waits on. */
 export type Api = "Reader" | "Readwise" | "Readwise Books";
 export class ReadwiseThrottleError extends Error {}
 export class RateLimited extends ReadwiseThrottleError {
