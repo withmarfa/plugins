@@ -34,7 +34,7 @@ import {
   updateDiscussionComment,
 } from "./discussions.js";
 import { holdUncounted } from "./counted.js";
-import { status, type App, type Client } from "./github.js";
+import { mayHaveLanded, type App, type Client } from "./github.js";
 import { whereOf } from "./placed.js";
 import {
   allKept,
@@ -389,7 +389,7 @@ async function createRow(
       body: marked(item),
     });
   } catch (error) {
-    if ((status(error) ?? 0) >= 500) {
+    if (mayHaveLanded(error)) {
       const landed = await looking(context, item, node, async () =>
         linkMade(
           context,
@@ -569,7 +569,7 @@ async function createComment(
         body: marked(item),
       });
     } catch (error) {
-      if ((status(error) ?? 0) < 500) {
+      if (!mayHaveLanded(error)) {
         return refused(
           error,
           found.place,

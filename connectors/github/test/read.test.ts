@@ -146,7 +146,10 @@ describe("a first sync", () => {
     github.addIssue(second);
     github.readFailure = second.name;
     const failed = await once();
-    expect(failed.code, failed.output).toBe(1);
+    expect(failed.code, failed.output).toBe(0);
+    expect(conditions()[`repository-unreadable:${second.node}`]).toContain(
+      "someone/second could not be read (Repository listing failed",
+    );
     expect(kept()[first.node]?.["comments"]).toBeDefined();
     expect(kept()[second.node]?.["comments"]).toBeUndefined();
     github.readFailure = undefined;
@@ -158,6 +161,16 @@ describe("a first sync", () => {
         .map((one) => one.status),
     ).toEqual([304, 304]);
     expect(kept()[second.node]?.["comments"]).toBeDefined();
+    expect(conditions()).toEqual({});
+  });
+
+  it("fails where every repository does", async () => {
+    const only = github.addRepository("someone/only");
+    github.addIssue(only);
+    github.readFailure = only.name;
+    const failed = await once();
+    expect(failed.code).toBe(1);
+    expect(failed.output).toContain("Repository listing failed");
   });
 
   it("keeps only acknowledged repository progress after a refused issue", async () => {

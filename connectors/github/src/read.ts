@@ -37,6 +37,7 @@ import {
   asInstallation,
   asPersonalToken,
   ClockSkew,
+  isUnanswered,
   RateLimitWaiting,
   PermissionRequired,
   namedAtMost,
@@ -249,6 +250,10 @@ type Privacy = ReadonlyMap<string, boolean>;
 function privateIn(privacy: Privacy, node: string): boolean {
   return privacy.get(node) ?? true;
 }
+
+// A repository with its issues turned off is read for its pull requests alone.
+const unreadableOf = (repository: RestRepository): string =>
+  `${repository.has_issues === false ? "pull-requests-unreadable" : "repository-unreadable"}:${repository.node_id}`;
 
 // Asked a little early, so an issue GitHub shows late under an earlier time is still read.
 const overlap = 5 * 60 * 1000;
@@ -815,6 +820,22 @@ async function readAll(
     };
     Reflect.deleteProperty(next[node], "paused");
   }
+  let done = 0;
+  const failures: Error[] = [];
+  // One repository's failure costs it this run, and costs no other anything.
+  const failOne = (key: string, name: string, error: unknown): void => {
+    signal.throwIfAborted();
+    if (
+      !isUnanswered(error) ||
+      (personal !== undefined && status(error) === 401)
+    )
+      throw error;
+    failures.push(error);
+    log.condition(
+      key,
+      `${name} could not be read (${error.message}), so its rows are left as they are and the next run reads it`,
+    );
+  };
   const listing: Listing = new Map();
   const readUnlisted = async (
     node: string,
@@ -869,8 +890,11 @@ async function readAll(
     try {
       await readUnlisted(node, repository);
     } catch (error) {
-      if (!rateLimited(error)) throw error;
       next[node] = repository;
+      if (!rateLimited(error)) {
+        failOne(`repository-lost:${node}`, repository.name, error);
+        continue;
+      }
       waiting.push(repository.name);
     }
   }
@@ -959,7 +983,7 @@ async function readAll(
     if (at === undefined || octokit === undefined || repository === undefined)
       return;
     const scoped = context.forScope(`repository:${node}`);
-    const unreadable = `${at.repository.has_issues === false ? "pull-requests-unreadable" : "repository-unreadable"}:${node}`;
+    const unreadable = unreadableOf(at.repository);
     await scoped.upsert(repositoryType, [repositoryEntry(at.repository, true)]);
     try {
       // GitHub answers each issue of such a repository 410, as if deleted.
@@ -1125,13 +1149,20 @@ async function readAll(
           next[node] = await readReleases(scoped, node, repository);
           await save(scoped, node, next[node]);
         }
+        done += 1;
       } catch (error) {
-        if (!rateLimited(error)) throw error;
-        waiting.push(at.repository.full_name);
+        if (rateLimited(error)) waiting.push(at.repository.full_name);
+        else
+          failOne(
+            `${releasesUnreadable}${node}`,
+            at.repository.full_name,
+            error,
+          );
       }
     }
     if (releaseRefusals.length > 0 && releaseRefusals.length === listed.size)
       throw new Error(releaseRefusals.join("; "));
+    if (done === 0 && failures[0] !== undefined) throw failures[0];
     if (waiting.length > 0) {
       log.condition(
         "rate-limit-reserve",
@@ -1158,13 +1189,18 @@ async function readAll(
         node,
         checked === undefined || now - Date.parse(checked) >= checkEvery,
       );
+      done += 1;
     } catch (error) {
-      if (!rateLimited(error)) throw error;
+      if (!rateLimited(error)) {
+        failOne(unreadableOf(at.repository), at.repository.full_name, error);
+        continue;
+      }
       waiting.push(at.repository.full_name);
     }
   }
   if (permissions.length > 0 && permissions.length === listed.size)
     throw new Error(permissions.join("; "));
+  if (done === 0 && failures[0] !== undefined) throw failures[0];
   await stars.settle(context, {
     listed: new Set(listed.keys()),
     kept: new Set([...Object.keys(next), ...retained]),

@@ -5,6 +5,7 @@ import type {
   State,
 } from "@withmarfa/connector";
 import { RequestError } from "@octokit/request-error";
+import { FetchTimedOut } from "@withmarfa/connector/fetch";
 import {
   childOf,
   inRepository,
@@ -164,6 +165,7 @@ interface Blob {
 
 function refusal(error: unknown): string | undefined {
   if (error instanceof PermissionRequired) return error.message;
+  if (error instanceof FetchTimedOut) return "GitHub did not answer in time";
   if (
     error instanceof RequestError &&
     error.status === 422 &&

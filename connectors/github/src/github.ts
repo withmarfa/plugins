@@ -543,6 +543,10 @@ export function asInstallation(
   return octokit;
 }
 
+// A create that got this for an answer may have landed all the same.
+export const mayHaveLanded = (error: unknown): boolean =>
+  error instanceof FetchTimedOut || (status(error) ?? 0) >= 500;
+
 // An answer from GitHub that is an error, or none in time.
 export const isUnanswered = (error: unknown): error is Error =>
   error instanceof RequestError ||

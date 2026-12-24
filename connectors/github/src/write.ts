@@ -15,6 +15,7 @@ import {
   type Target,
   type WatchContext,
 } from "@withmarfa/connector";
+import { FetchTimedOut } from "@withmarfa/connector/fetch";
 import {
   blockedBy,
   relatesTo,
@@ -40,6 +41,7 @@ import {
   asInstallation,
   rateLimited,
   ClockSkew,
+  mayHaveLanded,
   reads,
   skewAtMost,
   status,
@@ -164,6 +166,7 @@ export function refusedApp(error: unknown): boolean {
 
 export function unreachable(error: unknown): string | undefined {
   if (rateLimited(error)) return "GitHub's rate limit ran out";
+  if (error instanceof FetchTimedOut) return "GitHub did not answer in time";
   if (
     error instanceof GraphqlResponseError &&
     error.errors?.some((one) => !refusedTypes.has(one.type)) === true
@@ -1144,7 +1147,7 @@ async function createIssue(
       })
     ).data as RestIssue;
   } catch (error) {
-    if ((status(error) ?? 0) >= 500) {
+    if (mayHaveLanded(error)) {
       const landed = await looking(context, item, node, async () =>
         linkMade(
           context,
@@ -1357,7 +1360,7 @@ async function createComment(
         )
       ).data as RestComment;
     } catch (error) {
-      if ((status(error) ?? 0) < 500) {
+      if (!mayHaveLanded(error)) {
         return refusedOrWaits(
           error,
           octokit,
