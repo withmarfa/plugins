@@ -86,6 +86,14 @@ export interface Issue {
   transferred?: { from: string; at: string; late?: boolean };
   app?: boolean;
   unlisted?: number;
+  events?: IssueEvent[];
+}
+
+export interface IssueEvent {
+  event: "labeled" | "unlabeled" | "assigned" | "unassigned";
+  name: string;
+  actor: string;
+  created_at: string;
 }
 
 export interface Check {
@@ -296,6 +304,9 @@ export class GitHubStub {
   };
   clockAhead = 0;
   revokeAfter: number | undefined;
+  // Assignees GitHub ignores, since they may not be assigned.
+  unassignable = new Set(["nobody-here"]);
+  private names = new Map<string, string>();
   private grants = new Map<string, Grant>();
   private budgets = new Map<string, Budget>();
   private server: Server | undefined;
@@ -423,8 +434,6 @@ export class GitHubStub {
       body: null,
       state: "open",
       state_reason: null,
-      labels: [],
-      assignees: [],
       user: "someone",
       created_at: at,
       updated_at: at,
@@ -432,9 +441,45 @@ export class GitHubStub {
       parent: null,
       blocked_by: [],
       ...fields,
+      labels: [],
+      assignees: [],
     };
+    this.hold(made, fields, made.user);
     this.issues.push(made);
     return made;
+  }
+
+  // Takes the labels and assignees named, whatever their case, and records an event for each that comes or goes, as GitHub does for a create too.
+  private hold(
+    issue: Issue,
+    fields: Partial<Pick<Issue, "labels" | "assignees">>,
+    actor: string,
+  ): boolean {
+    const before = issue.events?.length ?? 0;
+    const events = (issue.events ??= []);
+    for (const [field, scope, comes, goes] of [
+      ["labels", issue.repository, "labeled", "unlabeled"],
+      ["assignees", "", "assigned", "unassigned"],
+    ] as const) {
+      const wanted = fields[field];
+      if (wanted === undefined) continue;
+      const named = new Set(
+        wanted.map((name) => {
+          const key = `${scope} ${name.toLowerCase()}`;
+          const first = this.names.get(key) ?? name;
+          this.names.set(key, first);
+          return first;
+        }),
+      );
+      const at = { actor, created_at: new Date(this.current()).toISOString() };
+      for (const name of issue[field])
+        if (!named.has(name)) events.push({ event: goes, name, ...at });
+      for (const name of named)
+        if (!issue[field].includes(name))
+          events.push({ event: comes, name, ...at });
+      issue[field] = [...named];
+    }
+    return events.length > before;
   }
 
   addPullRequest(
@@ -506,8 +551,17 @@ export class GitHubStub {
     return made;
   }
 
-  edit(issue: Issue, fields: Partial<Issue>): void {
+  edit(
+    issue: Issue,
+    { labels, assignees, ...fields }: Partial<Issue>,
+    actor = "someone",
+  ): void {
     Object.assign(issue, fields, { updated_at: this.now() });
+    this.hold(
+      issue,
+      { ...(labels && { labels }), ...(assignees && { assignees }) },
+      actor,
+    );
   }
 
   editComment(comment: Comment, body: string): void {
@@ -640,6 +694,7 @@ export class GitHubStub {
       number,
       repository: target.node,
       updated_at: at,
+      events: [...(issue.events ?? [])],
       transferred: {
         from: issue.repository,
         at,
@@ -1653,6 +1708,38 @@ export class GitHubStub {
       return;
     }
     if (
+      (match = /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)\/events$/.exec(
+        path,
+      )) &&
+      method === "GET"
+    ) {
+      const repository = this.readable(req, match[1] ?? "", match[2] ?? "");
+      const issue = this.issues.find(
+        (one) =>
+          one.repository === repository?.node &&
+          one.number === Number(match?.[3]),
+      );
+      if (repository === undefined || issue === undefined) {
+        send(404, { message: "Not Found" });
+        return;
+      }
+      page(
+        (issue.events ?? []).map(({ event, name, actor, created_at }) => ({
+          event,
+          created_at,
+          // Seen on api.github.com: the actor of an assignment is the assignee.
+          ...(event === "labeled" || event === "unlabeled"
+            ? { actor: { login: actor }, label: { name } }
+            : {
+                actor: { login: name },
+                assignee: { login: name },
+                assigner: { login: actor },
+              }),
+        })),
+      );
+      return;
+    }
+    if (
       (match = /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/.exec(path)) &&
       method === "GET"
     ) {
@@ -1765,6 +1852,10 @@ export class GitHubStub {
       }
       return false;
     };
+    const assignable = (): string[] =>
+      ((fields["assignees"] as string[] | undefined) ?? []).filter(
+        (login) => !this.unassignable.has(login),
+      );
     const created = (held: { unlisted?: number }, made: unknown): void => {
       if (this.loseNextCreate) {
         this.loseNextCreate = false;
@@ -1796,7 +1887,7 @@ export class GitHubStub {
         title: String(fields["title"]),
         body: typeof body === "string" && body !== "" ? body : null,
         labels: (fields["labels"] as string[] | undefined) ?? [],
-        assignees: (fields["assignees"] as string[] | undefined) ?? [],
+        assignees: assignable(),
         user: bot,
         app: true,
       });
@@ -1824,9 +1915,7 @@ export class GitHubStub {
         next.labels = fields["labels"] as string[];
       }
       if (Array.isArray(fields["assignees"])) {
-        next.assignees = (fields["assignees"] as string[]).filter(
-          (login) => login !== "nobody-here",
-        );
+        next.assignees = assignable();
       }
       if (fields["state"] === "closed" && issue.state !== "closed") {
         next.state = "closed";
@@ -1843,10 +1932,60 @@ export class GitHubStub {
         send(502, { message: "Server Error" });
         return true;
       }
-      this.edit(issue, next);
+      this.edit(issue, next, bot);
       if (this.losesCloses && fields["state"] === "closed")
         send(502, { message: "Server Error" });
       else send(200, this.restIssue(issue));
+      return true;
+    }
+    match =
+      /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)\/(labels|assignees)(?:\/([^/]*))?$/.exec(
+        path,
+      );
+    if ((method === "POST" || method === "DELETE") && match !== null) {
+      const issue = issueAt(match);
+      if (issue === undefined || issue.deleted === true) {
+        send(issue === undefined ? 404 : 410, { message: "Not Found" });
+        return true;
+      }
+      if (refused(this.repositoryOf(issue))) return true;
+      const field = match[4] as "labels" | "assignees";
+      const one = match[5];
+      const given =
+        field === "assignees"
+          ? method === "POST"
+            ? assignable()
+            : ((fields["assignees"] as string[] | undefined) ?? [])
+          : one !== undefined && one !== ""
+            ? [decodeURIComponent(one)]
+            : ((fields["labels"] as string[] | undefined) ??
+              // Without a name, a delete removes every label.
+              issue.labels);
+      const keys = new Set(given.map((name) => name.toLowerCase()));
+      const gone = issue[field].filter((name) => keys.has(name.toLowerCase()));
+      if (method === "DELETE" && field === "labels" && gone.length === 0) {
+        send(404, { message: "Label does not exist" });
+        return true;
+      }
+      if (
+        this.hold(
+          issue,
+          {
+            [field]:
+              method === "POST"
+                ? [...issue[field], ...given]
+                : issue[field].filter((name) => !gone.includes(name)),
+          },
+          bot,
+        )
+      )
+        issue.updated_at = this.now();
+      if (field === "labels")
+        send(
+          200,
+          issue.labels.map((name) => ({ name })),
+        );
+      else send(method === "POST" ? 201 : 200, this.restIssue(issue));
       return true;
     }
     match = /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)\/comments$/.exec(path);

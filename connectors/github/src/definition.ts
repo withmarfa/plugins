@@ -29,6 +29,7 @@ import {
 import { carryDiscussions, remakeDiscussions } from "./discussion-write.js";
 import { apiAddress, defaultBase, spacingOf, type App } from "./github.js";
 import { eventHeader, hints } from "./hooks.js";
+import { listFields } from "./lists.js";
 import { notificationType } from "./notifications.js";
 import { read } from "./read.js";
 import { fileKinds, filesConnection } from "./files.js";
@@ -292,6 +293,8 @@ export function connector(settings: Settings = {}) {
           githubClosedBy,
         ],
         derived: ["private", "github_files"],
+        agreedBase: true,
+        merges: listFields,
         revive: true,
         // A second issue on GitHub would notify other people of a duplicate nobody asked for.
         conflictedCopy: { create: false, condition: issueCopyCondition },

@@ -273,7 +273,12 @@ describe("an issue changed in Marfa", () => {
       labels: ["bug"],
       assignees: ["someone"],
     });
-    expect(written()).toEqual([`PATCH /issues/${String(issue.number)}`]);
+    const at = `/issues/${String(issue.number)}`;
+    expect(written()).toEqual([
+      `PATCH ${at}`,
+      `POST ${at}/labels`,
+      `POST ${at}/assignees`,
+    ]);
   });
 
   it("sends an assignee by name", async () => {
