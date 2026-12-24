@@ -44,17 +44,15 @@ const partsOf: Readonly<Record<string, readonly Part[]>> = {
 interface Edit {
   readonly type: string;
   readonly link: string;
-  /** The repository its row names, `undefined` where the connector keeps none, or more than one, of that name. */
+  // `undefined` where the row names no repository, or the connector keeps none, or two, of that name.
   readonly home: string | undefined;
   readonly parts: readonly Part[];
 }
 
 type Missing = Readonly<Partial<Record<Part, ReadonlySet<string>>>>;
 
-/**
- * Holds each edit of an item this run did not read, so that none is sent over a later change on GitHub.
- * Reads some of those items by node ID, so that an edit does not wait for as long as the reason lasts.
- */
+// An edit of an item this run did not read waits, so that it is not sent over a later change on GitHub.
+// Some of those items are read by node ID, so that an edit does not wait for as long as the reason lasts.
 export async function readUnsent(
   context: Context,
   app: App,
@@ -73,7 +71,7 @@ export async function readUnsent(
     : await readByNode(
         context,
         app,
-        reached.limited,
+        reached.limitedInstallations,
         kept,
         edits.filter(({ home, parts }) =>
           parts.some((part) => lacks(part, home)),
@@ -121,7 +119,6 @@ function missingFrom(
   return missing;
 }
 
-/** The rows with a change to send, of the types of which the run left something unread. */
 async function editsIn(
   context: Context,
   kept: Readonly<Record<string, Kept>>,
@@ -233,11 +230,10 @@ const asks: readonly Asking[] = [
   },
 ];
 
-/** Reads some of these and hands over what GitHub shows. An installation whose limit ran low is asked for nothing. */
 async function readByNode(
   context: Context,
   app: App,
-  limited: ReadonlySet<number>,
+  limitedInstallations: ReadonlySet<number>,
   kept: Readonly<Record<string, Kept>>,
   edits: readonly Edit[],
 ): Promise<ReadonlySet<string>> {
@@ -245,7 +241,10 @@ async function readByNode(
   if (edits.length === 0) return read;
   const installations = new Set(
     Object.values(kept)
-      .filter((one) => one.paused !== true && !limited.has(one.installation))
+      .filter(
+        (one) =>
+          one.paused !== true && !limitedInstallations.has(one.installation),
+      )
       .map((one) => one.installation),
   );
   if (installations.size === 0) return read;

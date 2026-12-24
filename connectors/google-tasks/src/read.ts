@@ -63,8 +63,8 @@ function unanswered(context: Context): boolean {
   context.log.condition(
     "google-tasks-unanswered",
     first.suspended === true
-      ? `Google never said whether it made ${title}, so nothing is read from Google Tasks while that can't be settled. If ${title} is in the bin, restore it or delete it for good.`
-      : `Google never said whether it made ${title}, so nothing is read from Google Tasks until the next run finds out.`,
+      ? `Google never said whether it made ${title}, so no task is read from Google Tasks while that can't be settled. If ${title} is in the bin, restore it or delete it for good.`
+      : `Google never said whether it made ${title}, so no task is read from Google Tasks until the next run finds out.`,
   );
   return true;
 }

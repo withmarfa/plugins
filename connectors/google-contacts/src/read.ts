@@ -46,8 +46,8 @@ function unanswered(context: Context): boolean {
   context.log.condition(
     "google-contacts-unanswered",
     first.suspended === true
-      ? `Google never said whether it made ${row}, so nothing is read from Google Contacts while that can't be settled. If ${row} is in the bin, restore it or delete it for good.`
-      : `Google never said whether it made ${row}, so nothing is read from Google Contacts until the next run finds out.`,
+      ? `Google never said whether it made ${row}, so no contact is read from Google Contacts while that can't be settled. If ${row} is in the bin, restore it or delete it for good.`
+      : `Google never said whether it made ${row}, so no contact is read from Google Contacts until the next run finds out.`,
   );
   return true;
 }

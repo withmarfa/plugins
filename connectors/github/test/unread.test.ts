@@ -199,7 +199,7 @@ describe("an edit of what a run did not read", () => {
           enabled: true,
           target_type: "owner.message",
           tier: "feed",
-        } as (typeof marfa.mapping.kinds)[string];
+        };
       }
       const second = github.addRepository("someone/unreached");
       const read = ours(github.addIssue(repository), "Read");

@@ -3989,7 +3989,7 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
 
   it("sends no edit over a later one in a calendar Google refuses to list, though the mapping leaves out the etag", async () => {
     mapTo(from("title", "starts_at", "ends_at", "timezone"));
-    const event = (id: string, calendarId = me) =>
+    const event = (id: string, calendarId = me) => {
       calendar.put(calendarId, {
         id,
         ...self,
@@ -3997,6 +3997,7 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
         start: at("2026-10-24T09:00:00Z"),
         end: at("2026-10-24T10:00:00Z"),
       });
+    };
     event("e1");
     event("t1", team);
     await landed();

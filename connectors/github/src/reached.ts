@@ -8,22 +8,21 @@ import {
 
 export type Part = "issues" | "discussions" | "discussionComments";
 
-/** What a scheduled run read of each repository, by its node ID. */
+// What a scheduled run read, by the node IDs of the repositories.
 export class Reached {
   readonly read: Readonly<Record<Part, Set<string>>> = {
     issues: new Set(),
     discussions: new Set(),
     discussionComments: new Set(),
   };
-  /** The repositories with Issues or Discussions turned off, of which a write says so itself. */
+  // Turned off on GitHub. A write to what is in one says so itself.
   readonly off: Readonly<Record<Part, Set<string>>> = {
     issues: new Set(),
     discussions: new Set(),
     discussionComments: new Set(),
   };
-  /** The installations whose hourly limit stopped a read. */
-  readonly limited = new Set<number>();
-  /** Set where a limit or the clock stopped the whole read. */
+  readonly limitedInstallations = new Set<number>();
+  // Set where a limit or the clock ended the whole read, so nothing more is asked.
   stopped = false;
 }
 
@@ -32,10 +31,10 @@ interface Doubted {
   readonly read: Reached["read"];
 }
 
-// Keyed by the state, which the read and the writes of one run share and no other run does.
+// The read and the writes of one run share its state, and no other run does.
 const doubted = new WeakMap<State, Doubted>();
 
-/** Has the write of each of these check where GitHub places it, since Marfa doesn't say. */
+// Marfa doesn't prove where these are, so the write of each checks where GitHub places it.
 export function doubt(
   { state }: { readonly state: State },
   links: ReadonlySet<string>,
@@ -47,7 +46,6 @@ export function doubt(
 export const notAllRead = (name: string): string =>
   `this run did not read all of ${name} from GitHub, so a change made in Marfa there is not sent over a later one`;
 
-/** Holds an edit where GitHub places its item in a repository that this run didn't read. */
 export function holdUnread(
   change: Change,
   { state }: Pick<WatchContext<SettingsDeclaration>, "state">,

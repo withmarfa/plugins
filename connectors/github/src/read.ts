@@ -547,7 +547,7 @@ async function readAll(
       if (personal !== undefined && !rateLimited(error)) throw error;
       if (rateLimited(error)) {
         deferred.add(installation.id);
-        covered.limited.add(installation.id);
+        covered.limitedInstallations.add(installation.id);
         waiting.push(`${who}'s repositories`);
         log.condition(
           "rate-limit-reserve",
@@ -885,7 +885,7 @@ async function readAll(
       if (!rateLimited(error)) throw error;
       next[node] = repository;
       waiting.push(repository.name);
-      covered.limited.add(repository.installation);
+      covered.limitedInstallations.add(repository.installation);
     }
   }
 
@@ -1183,7 +1183,7 @@ async function readAll(
     } catch (error) {
       if (!rateLimited(error)) throw error;
       waiting.push(at.repository.full_name);
-      covered.limited.add(at.installation);
+      covered.limitedInstallations.add(at.installation);
     }
   }
   if (permissions.length > 0 && permissions.length === listed.size)

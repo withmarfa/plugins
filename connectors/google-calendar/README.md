@@ -11,6 +11,8 @@ Reads the calendars and events of one Google account into Marfa, and carries cha
 
 Marfa marks an event read only, with the reason, when Google or the event's guests keep Marfa from changing it: an event on a calendar the account can only view, a kind of event Google reserves, a locked event, an event someone else organizes, or an event with a guest other than the account. The connector declines an edit to it and puts the edit back.
 
+Where your mapping leaves out `etag`, the connector can't tell from an event's row whether Google changed the event since. While Google refuses a calendar's events, a change made in Marfa to one of them then waits, with a condition.
+
 ## Deleting and restoring
 
 An event you move to Marfa's bin is deleted in Google Calendar, and a purge after that sends nothing. Restore the row in Marfa, and the same event comes back in Google.
