@@ -4391,8 +4391,35 @@ export async function runOnce<E extends SettingsDeclaration>(
     const moved = rows.movedIn(now, item, compared).map(namedField);
     if (moved.length > 0)
       throw new Moved(
-        `the change made in Marfa to ${item.id} waits, since the vendor has changed ${moved.join(", ")} since a run last read it; the next run that reads it settles the two`,
+        `the change made in Marfa to ${item.id} waits, since the vendor changed ${moved.join(", ")} as well and the two could not be settled in this run; the next run settles them`,
+        now,
+        compared,
       );
+  };
+  // Settles with the vendor's item what `holdIfMoved` found, as a read of it
+  // would, and answers whether the rest of the row's change may go.
+  const settleCompared = async (
+    item: Item,
+    { now, compared }: Moved,
+  ): Promise<boolean> => {
+    const { rows } = lane(item.type);
+    const settled = await rows.settleCompared(now, item.id, compared);
+    if (settled.length > 0) {
+      aside.told(rowOf(item), {
+        change: { kind: "updated", item, changed: new Set() },
+        answer: {
+          source_id: now.source_id,
+          properties: Object.fromEntries(
+            settled.map((field) => [field, now.properties[field]]),
+          ),
+          ...(now.keep !== undefined && { keep: now.keep }),
+          ...(now.changed_at !== undefined && { changed_at: now.changed_at }),
+        },
+        linkOf: (type, { properties }) => lane(type).rows.linkOf(properties),
+      });
+      await saveWaiting();
+    }
+    return !rows.awaitingCopy.has(item.id);
   };
   // One object for preflight and every outbound callback, since a connector
   // keys what preflight approved by it.
@@ -5041,6 +5068,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         answer,
         linkOf: (type, { properties }) => lane(type).rows.linkOf(properties),
       });
+    await saveWaiting();
+  };
+  const saveWaiting = async (): Promise<void> => {
     if (
       JSON.stringify(savedWaiting()) !==
       JSON.stringify(acknowledged.waitingRows ?? [])
@@ -7479,6 +7509,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   const carry = async (
     item: Item,
     agreement: Agreement,
+    again = false,
   ): Promise<"unplaced" | undefined> => {
     if (recovered.has(item.id)) return;
     if (holds.asksFor(item.id) && !sendingConfirmed) return;
@@ -7675,6 +7706,15 @@ export async function runOnce<E extends SettingsDeclaration>(
           connected && changeKind !== "created" ? moved : undefined,
         );
         return;
+      }
+      // Once only: a vendor that changes the item at every look would hold the
+      // run for good.
+      if (error instanceof Moved && !again) {
+        if (!(await settleCompared(current, error))) return;
+        const row = rows.known(current.id);
+        const left = store.get(current.id);
+        if (row !== undefined && left !== undefined)
+          return carry(row, left, true);
       }
       if (error instanceof Unreachable) {
         unreached(change, error);

@@ -101,79 +101,260 @@ async function first(
   await run();
 }
 
-describe("an edit of a field the vendor has changed", () => {
-  it("waits with a condition while no run reads the change, and gives way to it once one does", async () => {
+const titles = () => ({
+  marfa: row().properties["title"],
+  vendor: held.entries[0]?.properties["title"],
+});
+const conditions = (): string[] =>
+  Object.keys(harness.problems()).map((key) => key.split(":")[0] ?? key);
+const refusing = (field: string, value: string): void => {
+  harness.server.beforeAnswer = ({ method, path, body }) => {
+    const { properties } = (body ?? {}) as Partial<Entry>;
+    if (method === "PATCH" && properties?.[field] === value)
+      harness.server.refuseNext(`PATCH ${path}`, 400, "invalid_properties");
+  };
+};
+
+describe("an edit of a field the vendor has changed, in a run that reads nothing", () => {
+  beforeEach(async () => {
     await first();
-    harness.server.edit(row().id, { title: "Mine" });
-    holds({ title: "Theirs" });
     cannotRead();
-    for (let runs = 0; runs < 2; runs += 1) {
-      await run();
-      expect(took).toEqual([]);
-      expect(condition()).toContain("title");
-    }
-    canRead();
-    await run();
-    expect(took).toEqual([]);
-    expect(row().properties["title"]).toBe("Theirs");
-    expect(condition()).toBeUndefined();
   });
 
-  it("is sent once a run has read the change and kept the later edit", async () => {
-    await first();
+  it("gives way to a later change, with nothing left to send and no other field read", async () => {
+    harness.server.edit(row().id, { title: "Mine" });
+    holds({ title: "Theirs", note: "Their note" });
+    await run();
+    expect(titles()).toEqual({ marfa: "Theirs", vendor: "Theirs" });
+    expect(row().properties["note"]).toBe("Agreed note");
+    expect(held.changes).toHaveLength(1);
+    expect(conditions()).toEqual(["conflict-lost"]);
+    canRead();
+    await run();
+    expect(row().properties["note"]).toBe("Their note");
+    expect(held.changes).toHaveLength(1);
+    expect(harness.problems()).toEqual({});
+  });
+
+  it("goes over an earlier change", async () => {
     holds({ title: "Theirs" });
     harness.server.advance(5_000);
     harness.server.edit(row().id, { title: "Mine" });
-    cannotRead();
-    await run();
-    expect(took).toEqual([]);
-    canRead();
     await run();
     expect(took).toEqual([["title"]]);
-    expect(condition()).toBeUndefined();
+    expect(titles()).toEqual({ marfa: "Mine", vendor: "Mine" });
+    expect(conditions()).toEqual(["conflict-kept"]);
+    await run();
+    expect(harness.problems()).toEqual({});
   });
 
-  it("waits where the vendor changed it after the run read the item", async () => {
-    await first();
+  it("goes with what is left of it", async () => {
+    harness.server.edit(row().id, { title: "Mine", note: "My note" });
+    holds({ title: "Theirs" });
+    await run();
+    expect(took).toEqual([["note"]]);
+    expect(row().properties).toMatchObject({
+      title: "Theirs",
+      note: "My note",
+    });
+  });
+
+  it("is kept as a conflicted copy where the kind keeps copies", async () => {
+    held.conflictedCopy = { create: false };
     harness.server.edit(row().id, { title: "Mine" });
-    held.duringChange = () => {
-      holds({ title: "Theirs" });
-    };
+    holds({ title: "Theirs" });
+    await run();
+    const copies = harness.server.rows.filter(
+      ({ id }) => harness.server.copiesAsked.get(id) === row().id,
+    );
+    expect(copies.map(({ properties }) => properties["title"])).toEqual([
+      "Mine",
+    ]);
+    expect(titles()).toEqual({ marfa: "Theirs", vendor: "Theirs" });
+  });
+
+  it("sends nothing while Marfa may still take the copy", async () => {
+    held.conflictedCopy = { create: false };
+    harness.server.edit(row().id, { title: "Mine", link: "https://mine.test" });
+    holds({ title: "Theirs" });
+    harness.server.refuseNext("POST /items", 400, "validation_error");
     await run();
     expect(took).toEqual([]);
-    held.duringChange = undefined;
+    expect(row().properties["title"]).toBe("Mine");
+    expect(conditions()).toEqual(["conflict-lost"]);
     await run();
-    expect(took).toEqual([]);
+    expect(took).toEqual([["link"]]);
     expect(row().properties["title"]).toBe("Theirs");
   });
 
   it.each([
-    ["an archive", "active", "archived", ["archived", "archived"]],
-    // The vendor's change since says that it has the item again.
-    ["a restore", "archived", "active", ["restored"]],
-  ] as const)(
-    "takes %s with it until the change is read",
-    async (_, before, after, kinds) => {
-      await first();
-      if (before !== row().state) harness.server.transition(row().id, before);
-      await run();
-      held.changes.length = 0;
-      took.length = 0;
-      harness.server.edit(row().id, { title: "Mine" });
-      harness.server.transition(row().id, after);
-      holds({ title: "Theirs" });
-      cannotRead();
-      await run();
-      expect(took).toEqual([]);
-      canRead();
-      await run();
-      expect(held.changes.map(({ kind }) => kind)).toEqual(kinds);
-      expect(row()).toMatchObject({
-        state: after,
-        properties: { title: "Theirs" },
-      });
-    },
-  );
+    ["an archive", "active", "archived"],
+    ["a restore", "archived", "active"],
+  ] as const)("leaves %s to go alone", async (_, before, after) => {
+    if (before !== row().state) harness.server.transition(row().id, before);
+    await run();
+    held.changes.length = 0;
+    took.length = 0;
+    harness.server.edit(row().id, { title: "Mine" });
+    harness.server.transition(row().id, after);
+    holds({ title: "Theirs" });
+    await run();
+    expect(took).toEqual([[]]);
+    expect(row()).toMatchObject({
+      state: after,
+      properties: { title: "Theirs" },
+    });
+    expect(harness.agreement(row().id)).toMatchObject({ state: after });
+  });
+
+  it("goes where Marfa refuses the vendor's value of another field", async () => {
+    refusing("title", "Theirs");
+    harness.server.edit(row().id, { title: "Mine" });
+    holds({ title: "Theirs", note: "Their note" });
+    harness.server.advance(5_000);
+    harness.server.edit(row().id, { note: "My note" });
+    // The title was edited before the vendor changed it, and the note after.
+    await run();
+    expect(took).toEqual([["note"]]);
+    expect(titles()).toEqual({ marfa: "Mine", vendor: "Theirs" });
+    expect(conditions()).toEqual(["conflict-kept", "conflict-held"]);
+    await run();
+    expect(took).toEqual([["note"]]);
+    expect(conditions()).toEqual(["conflict-held"]);
+
+    harness.server.beforeAnswer = undefined;
+    await run();
+    expect(titles()).toEqual({ marfa: "Theirs", vendor: "Theirs" });
+    expect(took).toEqual([["note"]]);
+  });
+
+  it("takes an edit made in Marfa meanwhile over the vendor's change", async () => {
+    harness.server.edit(row().id, { title: "Mine" });
+    holds({ title: "Theirs" });
+    let edited = false;
+    harness.server.beforeAnswer = ({ method }) => {
+      if (method !== "PATCH" || edited) return;
+      edited = true;
+      harness.server.advance(5_000);
+      harness.server.edit(row().id, { title: "Mine, later" });
+    };
+    await run();
+    expect(titles()).toEqual({
+      marfa: "Mine, later",
+      vendor: "Mine, later",
+    });
+  });
+
+  it("waits with a condition where the vendor changes it again before the write", async () => {
+    harness.server.edit(row().id, { title: "Mine" });
+    let looks = 0;
+    held.duringChange = () => {
+      looks += 1;
+      holds({ title: `Theirs ${String(looks)}` });
+      harness.server.advance(1_000);
+      harness.server.edit(row().id, { title: `Mine ${String(looks)}` });
+    };
+    await run();
+    expect(looks).toBe(2);
+    expect(took).toEqual([]);
+    expect(condition()).toMatch(/title.*the next run settles them/);
+    held.duringChange = undefined;
+    await run();
+    expect(condition()).toBeUndefined();
+    expect(titles()).toEqual({ marfa: "Mine 2", vendor: "Mine 2" });
+  });
+
+  it("lets a trash that follows go first", async () => {
+    harness.server.edit(row().id, { title: "Mine" });
+    held.duringChange = () => {
+      holds({ title: `Theirs at ${at()}` });
+      harness.server.edit(row().id, { title: `Mine at ${at()}` });
+    };
+    await run();
+    held.duringChange = undefined;
+    held.changes.length = 0;
+    harness.server.trash(row().id);
+    await run();
+    expect(held.changes.map(({ kind }) => kind)).toEqual(["trashed"]);
+    expect(harness.problems()).toEqual({});
+  });
+
+  it("loses neither side where the run is cut off between the two writes", async () => {
+    harness.server.edit(row().id, { title: "Mine" });
+    holds({ title: "Theirs", note: "Their note" });
+    harness.server.advance(5_000);
+    harness.server.edit(row().id, { note: "My note" });
+    const { agreements } = harness.server;
+    let kept: typeof agreements | undefined;
+    held.duringChange = () => {
+      if (row().properties["title"] !== "Theirs") return;
+      kept = structuredClone(agreements);
+      throw new Error("cut off");
+    };
+    expect(await harness.twoWay(held)).toBe(1);
+    if (kept === undefined) throw new Error("the run was not cut off");
+    // A run that is killed saves nothing after the last write it made.
+    for (const [id, one] of kept) agreements.set(id, one);
+    held.duringChange = undefined;
+    expect(took).toEqual([]);
+    await run();
+    expect(took.flat()).toContain("note");
+    expect(row().properties).toMatchObject({
+      title: "Theirs",
+      note: "My note",
+    });
+    expect(held.entries[0]?.properties).toMatchObject({
+      title: "Theirs",
+      note: "My note",
+    });
+  });
+
+  it("leaves what the item does not say of the row as it is", async () => {
+    held.tagKind = { tags: true, favorite: true };
+    canRead();
+    held.entries = held.entries.map((entry) => ({
+      ...entry,
+      tags: ["theirs"],
+      favorite: true,
+      readOnlyReason: "The vendor keeps it",
+    }));
+    await run();
+    cannotRead();
+    const before = [...(harness.server.tags.get(row().id) ?? [])];
+    expect(before).toContain("theirs");
+    harness.server.edit(row().id, { title: "Mine" });
+    holds({ title: "Theirs" });
+    await run();
+    expect(row().properties["title"]).toBe("Theirs");
+    expect(row().read_only_reason).toBe("The vendor keeps it");
+    expect(harness.server.tags.get(row().id)).toEqual(before);
+  });
+});
+
+it("keeps the vendor's entry that Marfa refused, with what was settled since", async () => {
+  await first();
+  refusing("title", "Too long");
+  holds({ title: "Too long" });
+  await run();
+  expect(harness.kept()["waitingRows"]).toHaveLength(1);
+
+  cannotRead();
+  harness.server.edit(row().id, { note: "My note" });
+  holds({ title: "Too long", note: "Their note" });
+  await run();
+  expect(row().properties).toMatchObject({
+    title: "Agreed",
+    note: "Their note",
+  });
+  expect(harness.kept()["waitingRows"]).toHaveLength(1);
+
+  harness.server.beforeAnswer = undefined;
+  await run();
+  expect(row().properties).toMatchObject({
+    title: "Too long",
+    note: "Their note",
+  });
+  expect(took).toEqual([]);
 });
 
 describe("an edit goes", () => {
@@ -292,37 +473,39 @@ describe("an edit goes", () => {
   });
 });
 
-it("holds an edit of a field nothing was agreed for where the vendor has a value for it", async () => {
+it("settles an edit of a field nothing was agreed for where the vendor has a value for it", async () => {
   await first({ note: undefined });
   harness.server.edit(row().id, { note: "Mine" });
   holds({ note: "Theirs" });
   cannotRead();
   await run();
   expect(took).toEqual([]);
-  canRead();
-  await run();
   expect(row().properties["note"]).toBe("Theirs");
 });
 
-it("lets go of a journaled edit, so that the run reads the vendor's change", async () => {
-  held.journaled = true;
-  await first();
-  const { id } = row();
-  harness.server.edit(id, { title: "Mine" });
-  held.unreachable = new Set([id]);
-  await run();
-  expect(harness.kept()["outbound"]).toHaveLength(1);
+it.each([true, false])(
+  "lets go of a journaled edit and settles it, whether the run reads the change: %s",
+  async (reads) => {
+    held.journaled = true;
+    await first();
+    const { id } = row();
+    harness.server.edit(id, { title: "Mine" });
+    held.unreachable = new Set([id]);
+    await run();
+    expect(harness.kept()["outbound"]).toHaveLength(1);
 
-  held.unreachable = undefined;
-  holds({ title: "Theirs" });
-  await run();
-  expect(took).toEqual([]);
-  expect(harness.kept()["outbound"]).toBeUndefined();
-  expect(row().properties["title"]).toBe("Theirs");
-  expect(harness.problems()).toEqual({
-    [`conflict-lost:${id}`]: expect.any(String) as string,
-  });
-});
+    held.unreachable = undefined;
+    holds({ title: "Theirs" });
+    if (!reads) cannotRead();
+    await run();
+    expect(took).toEqual([]);
+    expect(harness.kept()["outbound"]).toBeUndefined();
+    expect(row().properties["title"]).toBe("Theirs");
+    expect(harness.problems()).toEqual({
+      [`conflict-lost:${id}`]: expect.any(String) as string,
+    });
+  },
+);
 
 it("sends a journaled edit again where the vendor holds what it sent", async () => {
   held.journaled = true;
@@ -374,7 +557,7 @@ describe("on a mapped kind", () => {
     cannotRead();
     await run();
     expect(took).toEqual([]);
-    expect(condition()).toContain("title");
+    expect(row().properties["name"]).toBe("Theirs");
   });
 
   it("is not held by a field the mapping leaves out", async () => {
@@ -386,24 +569,41 @@ describe("on a mapped kind", () => {
   });
 
   it.each([
-    ["another word", "open", "doing", []],
-    ["another word that the row shows as the same", "doing", "waiting", []],
-    ["nothing", "open", "open", [["status"]]],
+    ["another word", "open", "done", "doing", [], "doing"],
+    [
+      "another word that the row shows as the same",
+      "doing",
+      "done",
+      "waiting",
+      [],
+      "doing",
+    ],
+    [
+      "another word that the row shows as the one it holds",
+      "open",
+      "doing",
+      "waiting",
+      [],
+      "doing",
+    ],
+    ["the word the row holds", "open", "doing", "doing", [["status"]], "doing"],
+    ["nothing", "open", "done", "open", [["status"]], "done"],
   ])(
     "compares a status by the vendor's own word: %s",
-    async (_, before, after, sent) => {
+    async (_, before, edit, after, sent, shown) => {
       holds({ status: before });
       await run();
-      harness.server.edit(row().id, { status: "done" });
+      harness.server.edit(row().id, { status: edit });
       holds({ status: after });
       cannotRead();
       await run();
       expect(took).toEqual(sent);
-      canRead();
-      await run();
-      expect(row().properties["status"]).toBe(
-        after === "waiting" ? "doing" : sent.length > 0 ? "done" : after,
+      expect(row().properties["status"]).toBe(shown);
+      expect(held.entries[0]?.properties["status"]).toBe(
+        sent.length > 0 ? edit : after,
       );
+      await run();
+      expect(took).toEqual(sent);
     },
   );
 });
