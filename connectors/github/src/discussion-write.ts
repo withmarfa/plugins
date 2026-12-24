@@ -33,6 +33,7 @@ import {
   updateDiscussion,
   updateDiscussionComment,
 } from "./discussions.js";
+import { holdUncounted } from "./counted.js";
 import { status, type App, type Client } from "./github.js";
 import { whereOf } from "./placed.js";
 import {
@@ -472,6 +473,7 @@ async function carryComment(
         : `${item.id} was written on GitHub by someone other than the App, so its edit in Marfa is not sent`,
     );
   }
+  if (binned) holdUncounted(context, item);
   if (change.kind === "trashed") {
     await keepComment(context, item, found.comment.body);
   }

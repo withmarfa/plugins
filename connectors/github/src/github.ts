@@ -543,6 +543,12 @@ export function asInstallation(
   return octokit;
 }
 
+// An answer from GitHub that is an error, or none in time.
+export const isUnanswered = (error: unknown): error is Error =>
+  error instanceof RequestError ||
+  error instanceof GraphqlResponseError ||
+  error instanceof FetchTimedOut;
+
 export function status(error: unknown): number | undefined {
   return error instanceof RequestError ? error.status : undefined;
 }
@@ -653,6 +659,19 @@ export async function unlessUnchanged(
     if (status(error) === 304 && etag !== undefined) return undefined;
     throw error;
   }
+}
+
+// How many a listing holds, from the address of its last page.
+export async function countOf(
+  octokit: Client,
+  route: string,
+  parameters: Record<string, string>,
+): Promise<number> {
+  const answer = await octokit.request(route, { ...parameters, per_page: 1 });
+  const last = /[?&]page=(\d+)[^>]*>; rel="last"/.exec(
+    answer.headers.link ?? "",
+  )?.[1];
+  return last === undefined ? (answer.data as unknown[]).length : Number(last);
 }
 
 // Where some nodes are gone, GraphQL answers the rest and nulls for those, not a failure.

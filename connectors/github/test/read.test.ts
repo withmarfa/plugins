@@ -187,7 +187,11 @@ describe("a first sync", () => {
     const second = github.addRepository("someone/second");
     github.addIssue(first);
     github.addIssue(second);
-    marfa.stateAnswer = { value: {} };
+    // The kit saves its state before the read too.
+    github.onAsked = ({ path }) => {
+      if (path === "/repos/someone/first/issues")
+        marfa.stateAnswer = { value: {} };
+    };
     const result = await once();
     expect(result.code, result.output).toBe(1);
     expect(kept()[first.node]?.["comments"]).toBeDefined();
@@ -195,6 +199,7 @@ describe("a first sync", () => {
     expect(
       github.asked.some((one) => one.path === "/repos/someone/second/issues"),
     ).toBe(false);
+    github.onAsked = undefined;
     marfa.stateAnswer = undefined;
     await ok();
     expect(kept()[second.node]?.["comments"]).toBeDefined();

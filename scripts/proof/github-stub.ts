@@ -288,6 +288,7 @@ export class GitHubStub {
     { left: number; status: 403 | 429; title?: string } | undefined;
   mutationsLimited = 0;
   mutationsFailing = 0;
+  queriesFailing = 0;
   listingsFailing = 0;
   pullListsRefused = new Set<string>();
   deletesRefused = false;
@@ -1182,10 +1183,12 @@ export class GitHubStub {
         return;
       }
       const next = at * size < all.length;
+      const pageAt = (number: number, rel: string): string =>
+        `<${this.url}${url.pathname}?${new URLSearchParams({ ...Object.fromEntries(url.searchParams), page: String(number) }).toString()}>; rel="${rel}"`;
       send(200, slice, {
         etag,
         ...(next && {
-          link: `<${this.url}${url.pathname}?${new URLSearchParams({ ...Object.fromEntries(url.searchParams), page: String(at + 1) }).toString()}>; rel="next"`,
+          link: `${pageAt(at + 1, "next")}, ${pageAt(Math.ceil(all.length / size), "last")}`,
         }),
       });
     };
@@ -2788,6 +2791,14 @@ export class GitHubStub {
       send(401, { message: "Bad credentials" });
       return;
     }
+    if (this.queriesFailing > 0 && !isMutation(body)) {
+      this.queriesFailing -= 1;
+      send(200, {
+        data: null,
+        errors: [{ type: "SERVICE_UNAVAILABLE", message: "Try again later" }],
+      });
+      return;
+    }
     const withCommits = body.query.includes("statusCheckRollup");
     const errors: { type: string; message: string; path: unknown[] }[] = [];
     const checksRefusal = !withCommits
@@ -3195,6 +3206,16 @@ export class GitHubStub {
                 nameWithOwner: `${repository.owner}/${repository.name}`,
                 hasIssuesEnabled: repository.issuesOff !== true,
                 hasDiscussionsEnabled: repository.discussionsOff !== true,
+                issues: {
+                  totalCount: this.issues.filter(
+                    (one) =>
+                      one.repository === id &&
+                      one.pull !== true &&
+                      one.deleted !== true &&
+                      one.movedTo === undefined &&
+                      one.state === "open",
+                  ).length,
+                },
               };
         }),
       };

@@ -56,6 +56,7 @@ import {
   repositoriesByNode,
   repositoryByNode,
   updateComment,
+  type SeenRepository,
 } from "./graph.js";
 import {
   asSent,
@@ -71,6 +72,7 @@ import {
   type ListField,
   type Lists,
 } from "./lists.js";
+import { holdUncounted } from "./counted.js";
 import { whereOf } from "./placed.js";
 import type { Kept } from "./read.js";
 import { everywhere, unsettle } from "./unsettled.js";
@@ -496,15 +498,9 @@ export async function goneOrWaits(
       node,
     ]);
   }
-  const all = new Map<
-    string,
-    { name: string; issues: boolean; discussions: boolean }
-  >();
+  const all = new Map<string, SeenRepository>();
   for (const [installation, nodes] of byInstallation) {
-    let found: Map<
-      string,
-      { name: string; issues: boolean; discussions: boolean }
-    >;
+    let found: Map<string, SeenRepository>;
     try {
       found = await repositoriesByNode(
         looker(context, app, installation),
@@ -1008,6 +1004,7 @@ async function carryIssue(
       now && { ...now, properties: { github_id: node } },
     );
   }
+  if (closing) holdUncounted(context, item);
   const patch: Record<string, unknown> = {};
   for (const field of ["title", "body"] as const) {
     if (change.changed.has(field)) patch[field] = text(item, field) ?? "";
@@ -1085,7 +1082,7 @@ async function carryIssue(
 }
 
 // GitHub says only that an issue was reopened once, so of one reopened before its trash, its last change tells whether it was again.
-const openingOf = ({ reason, updatedAt }: Issue): string =>
+export const openingOf = ({ reason, updatedAt }: Issue): string =>
   reason === "reopened" ? updatedAt : "first";
 
 const isRefused = (error: unknown): boolean => {
@@ -1259,6 +1256,7 @@ async function carryComment(
         : `${item.id} was written on GitHub by someone other than the App, so its edit in Marfa is not sent`,
     );
   }
+  if (binned) holdUncounted(context, item);
   if (change.kind === "trashed") {
     await keepComment(context, item, found.comment.body);
   }

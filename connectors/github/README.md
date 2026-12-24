@@ -24,11 +24,16 @@ When you change an issue in Marfa and GitHub changes the same field before the n
 
 Labels and assignees are merged instead, whichever change is later. The connector sends GitHub only the labels and assignees that you added or removed in Marfa, one by one, so those that other people add on GitHub stay, and those that they remove don't come back. The next run then writes GitHub's list to the issue in Marfa. When the connector doesn't know the list that both sides last had, it adds what is new in Marfa and removes nothing. GitHub ignores an assignee who may not be assigned: a condition names them, and the next run takes them out in Marfa.
 
-## Issues and comments in the bin
+## What a new row, the bin and a restore do on GitHub
 
+- **An issue, discussion or comment you make in Marfa** is posted on GitHub under the App's name: an issue or a discussion in the repository that you connect it to with `github.in-repository`, and a comment in the thread that you connect it to with `comments-on`. Until you connect it, it isn't sent, and a condition says so.
 - **An issue you put in the bin** is closed on GitHub as not planned if it was open. When you restore it, the connector reopens it, whatever your mapping carries. An issue that was closed before stays closed, with its reason. So does one whose status you set to a closed one in Marfa, before the bin or in it, and one that somebody has closed again on GitHub since. When you restore an issue that was closed on GitHub, before the bin or in it, it takes that status in Marfa. If the connector doesn't know whether the issue was open, it leaves the issue closed and raises a condition.
 - **An issue that somebody reopened** on GitHub before the connector knew whether its own close arrived stays open, and its row comes out of the bin. So does one that was already reopened once before the bin, if anything on it changed since the close was sent, because GitHub doesn't say when an issue was reopened. A condition names an issue whose row was purged.
 - **A comment you put in the bin** is deleted on GitHub if the App wrote it, and posted again when you restore it. If your mapping leaves out its text and the text is too long to keep, the comment stays on GitHub, with a condition. A comment that somebody else wrote stays on GitHub.
+- **A discussion you put in the bin** stays as it is on GitHub.
+- **Large batches.** The connector counts what the trashes and purges of one run would close and delete in each repository. Where that is more than 20 issues and more than a quarter of the open ones, more than 20 comments and more than a quarter of those there, the same for the two together, or more than 100, it sends nothing and stops. The condition `deletes-held` gives the value to store in `github_confirm_deletes`, which lets that one batch through. A batch that grows or shrinks needs a new value.
+  - **What counts.** The connector asks GitHub for each item at that moment, and counts it in the repository that GitHub shows it in, whatever your mapping keeps. An issue that is already closed, a discussion, a comment that the App didn't write and an item in a repository that `github_repositories` leaves out don't count.
+  - **When GitHub doesn't answer,** the closes and deletes of a batch of more than 20 wait for a run that can count them, and everything else goes on.
 
 ## Add it
 
