@@ -323,7 +323,7 @@ export async function proveConnectorHost(
     const updates = await running.command(["updates", "off"]);
     if (updates.code !== 0) throw new Error(updates.stderr);
     await check(
-      "connector-host: while the host cannot check the sandbox, it starts no connector, and local status says so",
+      "connector-host: while the host cannot check the sandbox, it starts no connector, local status says so, and Marfa shows one failed run with the reason and no path",
       async () => {
         running.start({ TMPDIR: join(work, "absent") });
         try {
@@ -335,14 +335,27 @@ export async function proveConnectorHost(
               ),
             () => running.log,
           );
-          const { registration, host_sandbox: reported } = await control();
+          if ((await control()).registration !== null)
+            throw new Error(`reported at its first tries:\n${running.log}`);
+          await until(
+            async () => (await lastRun()) !== undefined,
+            () => running.log,
+          );
+          const told = await lastRun();
           if (
             running.log.includes("started version") ||
-            registration !== null ||
-            reported !== null
+            (await control()).host_sandbox !== null
           )
             throw new Error(`a connector started:\n${running.log}`);
-          return "the host tried twice, with a longer wait after the second, and RSS never started, registered or had a mode reported";
+          if (
+            told?.outcome !== "failed" ||
+            told.error?.startsWith(
+              "The connector was not started: its host could not check the operating-system sandbox: ",
+            ) !== true ||
+            told.error.includes(work)
+          )
+            throw new Error(`Marfa was told ${JSON.stringify(told)}`);
+          return `the host tried again with longer waits, RSS never started or had a mode reported, and Marfa shows a failed run: ${told.error}`;
         } finally {
           await running.stop();
         }

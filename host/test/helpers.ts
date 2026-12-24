@@ -85,6 +85,7 @@ process.exit(${String(behavior.exit)});
 export class CodeServer {
   readonly files = new Map<string, Buffer>();
   readonly redirects = new Map<string, string>();
+  readonly unreachable = new Set<string>();
   readonly asked: string[] = [];
   // Chunks the last answer handed out, so a test can see a fetch was cut.
   handedOut = 0;
@@ -102,6 +103,12 @@ export class CodeServer {
   readonly transport: Transport = (url) => {
     const address = url.toString();
     this.asked.push(address);
+    if (this.unreachable.has(address))
+      return Promise.reject(
+        new TypeError("fetch failed", {
+          cause: new Error("getaddrinfo ENOTFOUND code.example.com"),
+        }),
+      );
     const redirect = this.redirects.get(address);
     const bytes = this.files.get(address);
     let cancelled = false;
@@ -224,9 +231,17 @@ export class ScriptedApi implements HostApi {
       : Promise.resolve("accepted");
   }
 
-  reportStartFailure(failure: StartFailure): Promise<void> {
+  reportAnswer: "reported" | "key refused" | Error = "reported";
+
+  reportStartFailure(
+    failure: StartFailure,
+  ): Promise<"reported" | "key refused"> {
+    if (this.reportAnswer !== "reported")
+      return this.reportAnswer instanceof Error
+        ? Promise.reject(this.reportAnswer)
+        : Promise.resolve(this.reportAnswer);
     this.reports.push(failure);
-    return Promise.resolve();
+    return Promise.resolve("reported");
   }
 
   privateHosts(

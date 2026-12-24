@@ -1623,6 +1623,156 @@ describe("the connector host's supervisor", () => {
     );
   });
 
+  describe("a connector it cannot start", () => {
+    const wrong = "0".repeat(64);
+
+    it("reports refused code with the reason once, and not again after a restart", async () => {
+      const first = supervised();
+      const { api, home, server } = first;
+      const code = server.serve("rss?token=secret", connectorCode());
+      api.connectors = [assigned("rss", "0.0.1", { ...code, sha256: wrong })];
+      await first.step();
+      expect(api.reports).toEqual([]);
+      for (let n = 0; n < 20; n++) await first.poll();
+      expect(api.keys).toHaveLength(1);
+      expect(api.reports).toEqual([
+        expect.objectContaining({
+          plugin: "rss",
+          key: api.keys[0],
+          readOnlyTypes: ["rss.entry"],
+          error: `The connector was not started: its code was refused: the code at https://code.example.com/rss does not have the SHA-256 the plugin names, ${wrong}`,
+        }),
+      ]);
+      await first.supervisor.stop();
+      const second = supervised(undefined, undefined, { home, api });
+      second.server.serve("rss?token=secret", "another page each time");
+      await second.step();
+      for (let n = 0; n < 5; n++) await second.poll();
+      expect(second.supervisor.status().connectors[0]?.detail).toContain(
+        "so it was not kept",
+      );
+      expect(api.reports).toHaveLength(1);
+      // The witness: another code it refuses is another reason.
+      api.connectors = [
+        assigned("rss", "0.0.2", { ...code, sha256: "1".repeat(64) }),
+      ];
+      for (let n = 0; n < 40; n++) await second.poll();
+      expect(api.reports).toHaveLength(2);
+    });
+
+    it("starts on the key it reported with, and reports the same refusal again once it has run", async () => {
+      const { api, server, step, poll, spawned } = supervised();
+      const code = server.serve("rss", connectorCode());
+      const refused = assigned("rss", "0.0.1", { ...code, sha256: wrong });
+      api.connectors = [refused];
+      await step();
+      await poll();
+      expect(api.reports).toHaveLength(1);
+      api.connectors = [assigned("rss", "0.0.1", code)];
+      for (let n = 0; n < 5; n++) await poll();
+      expect(spawned("rss")).toBe(1);
+      expect(api.keys).toHaveLength(1);
+      api.connectors = [];
+      await poll();
+      api.connectors = [refused];
+      for (let n = 0; n < 5; n++) await poll();
+      expect(api.reports).toHaveLength(2);
+    });
+
+    it("reports nothing for code that the next try fetches, or that the network keeps from it", async () => {
+      const { api, server, step, poll, spawned, supervisor } = supervised();
+      const code = server.serve("rss", connectorCode());
+      const bytes = server.files.get(code.url);
+      if (bytes === undefined) throw new Error("nothing is served");
+      server.files.delete(code.url);
+      const away = server.serve("news", connectorCode());
+      server.unreachable.add(away.url);
+      api.connectors = [
+        assigned("rss", "0.0.1", code),
+        assigned("news", "0.0.1", away),
+      ];
+      await step();
+      expect(supervisor.status().connectors[0]?.detail).toContain(
+        "answered 404",
+      );
+      server.files.set(code.url, bytes);
+      for (let n = 0; n < 20; n++) await poll();
+      expect(spawned("rss")).toBe(1);
+      expect(supervisor.status().connectors[1]?.detail).toContain(
+        "could not fetch https://code.example.com/news: fetch failed: getaddrinfo ENOTFOUND",
+      );
+      expect(api.reports).toEqual([]);
+    });
+
+    it("reports nothing while the version before keeps running", async () => {
+      const { api, server, step, poll, supervisor } = supervised();
+      const code = server.serve("rss", connectorCode());
+      api.connectors = [assigned("rss", "0.0.1", code)];
+      await step();
+      api.connectors = [assigned("rss", "0.0.2", { ...code, sha256: wrong })];
+      for (let n = 0; n < 5; n++) await poll();
+      expect(supervisor.status().connectors[0]?.state).toBe("running");
+      expect(api.reports).toEqual([]);
+    });
+
+    it("reports a sandbox it cannot check once for each reason, naming no path", async () => {
+      let tries = 0;
+      let why =
+        "ENOENT: no such file, realpath '/Users/Jane Doe/Library/node' (4";
+      const { api, server, clock, step, poll, supervisor } = supervised(
+        undefined,
+        () => {
+          tries += 1;
+          return Promise.resolve({
+            mode: "unknown",
+            reason: `${why}${String(tries)})`,
+          });
+        },
+      );
+      api.connectors = [
+        assigned("rss", "0.0.1", server.serve("rss", connectorCode())),
+      ];
+      await step();
+      for (let n = 0; n < 50; n++) {
+        clock.advance(1000);
+        await step();
+      }
+      expect(tries).toBeGreaterThan(2);
+      expect(api.reports).toEqual([]);
+      for (let n = 0; n < 20; n++) await poll();
+      expect(api.reports.map((report) => report.error)).toEqual([
+        expect.stringMatching(
+          /^The connector was not started: its host could not check the operating-system sandbox: ENOENT: no such file, realpath \[path\] \(4\d+\)$/,
+        ),
+      ]);
+      expect(supervisor.status().connectors[0]?.detail).toContain("Jane Doe");
+      why = "the signal peer did not start (";
+      for (let n = 0; n < 10; n++) await poll();
+      expect(api.reports).toHaveLength(2);
+    });
+
+    it("tries a report that did not reach Marfa again, on a new key once Marfa refuses the old one", async () => {
+      const { api, home, server, step, poll } = supervised();
+      const code = server.serve("rss", connectorCode());
+      api.connectors = [assigned("rss", "0.0.1", { ...code, sha256: wrong })];
+      writeSecret(home.key("rss"), "marfa_k1_old");
+      writeWhole(
+        home.minted("rss"),
+        JSON.stringify({ version: "0.0.1", start_sequence: 1 }),
+      );
+      api.reportAnswer = new Error("503 unavailable");
+      await step();
+      for (let n = 0; n < 5; n++) await poll();
+      expect(api.keys).toEqual([]);
+      api.reportAnswer = "key refused";
+      for (let n = 0; n < 5; n++) await poll();
+      api.reportAnswer = "reported";
+      for (let n = 0; n < 20; n++) await poll();
+      expect(api.reports).toHaveLength(1);
+      expect(api.reports[0]?.key).toBe(api.keys.at(-1));
+    });
+  });
+
   it("reports nothing for a connector whose key registered", async () => {
     const { api, server, step, starts, clock, supervisor } = supervised();
     const failing = server.serve("rss-1", connectorCode({ exit: 1 }));

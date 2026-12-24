@@ -94,6 +94,10 @@ export class Home {
     return join(this.connector(plugin), "minted");
   }
 
+  reported(plugin: string): string {
+    return join(this.connector(plugin), "reported");
+  }
+
   code(plugin: string): string {
     return join(this.connector(plugin), "code");
   }

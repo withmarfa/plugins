@@ -4,6 +4,7 @@ import {
   createClient,
   type components,
 } from "@withmarfa/client";
+import { messageOf } from "./message.js";
 import type { Mode } from "./sandbox.js";
 
 export type Self = components["schemas"]["ConnectorHostSelf"];
@@ -16,15 +17,6 @@ type Refusal =
   | { ok: false; from: "marfa"; status: number; code?: string; reason: string }
   | { ok: false; from: "another server"; reason: string }
   | { ok: false; from: "nothing"; reason: string };
-
-function said(error: unknown): string {
-  if (!(error instanceof Error)) return String(error);
-  // `fetch` says only "fetch failed", and why in its cause.
-  const { cause } = error;
-  return cause instanceof Error && cause.message !== ""
-    ? `${error.message}: ${cause.message}`
-    : error.message;
-}
 
 function notMarfa(origin: string, status: number): Refusal {
   return {
@@ -56,7 +48,7 @@ async function call<T>(
   } catch (error) {
     if (error instanceof ContractMismatchError && error.served === null)
       return notMarfa(origin, error.status);
-    return { ok: false, from: "nothing", reason: said(error) };
+    return { ok: false, from: "nothing", reason: messageOf(error) };
   }
 }
 
@@ -164,7 +156,9 @@ export interface HostApi {
     sequence: number,
     signal?: AbortSignal,
   ): Promise<"accepted" | "conflict">;
-  reportStartFailure(failure: StartFailure): Promise<void>;
+  reportStartFailure(
+    failure: StartFailure,
+  ): Promise<"reported" | "key refused">;
   privateHosts(
     registration: string,
     credential: string,
@@ -266,8 +260,10 @@ export function hostApi(
           signal: timeout(),
         }),
       );
-      if (!registered.ok)
+      if (!registered.ok) {
+        if (refusedKey(registered)) return "key refused";
         throw new Error(`registering was refused: ${registered.reason}`);
+      }
       const at = failed.at.toISOString();
       const reported = await call(origin, () =>
         connector.POST("/connectors/{id}/runs", {
@@ -283,6 +279,7 @@ export function hostApi(
       );
       if (!reported.ok)
         throw new Error(`the run was refused: ${reported.reason}`);
+      return "reported";
     },
     async privateHosts(registration, credential, setting, signal) {
       const connector = createClient({

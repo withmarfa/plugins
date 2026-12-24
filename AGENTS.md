@@ -44,7 +44,7 @@ Use Node 22.13 or later, which pnpm 11 needs. No Marfa checkout is needed.
 - **The kit redacts every secret** from the log, conditions, run reports, errors and telemetry as soon as it reads it.
 - **The host's keys** (`host.key` and `connectors/<plugin>/key`) are mode 600. A connector's key goes only into that connector's `MARFA_API_KEY`, never on a command line or in `status`. The host deletes the connectors' keys when Marfa refuses its own, when it is installed again and when a connector leaves it.
 - **Marfa sends nothing about itself until its owner sets where.** Shipped code carries no vendor token, name or dependency, and sends nothing by default. The kit exports telemetry over OTLP only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and loads that code only then.
-- **A failure must reach the owner.** A failed run is recorded in Marfa with its error. A start that fails before the connector is registered is logged, and exported when telemetry is on. A failure before telemetry starts, such as a missing `MARFA_API_KEY`, is logged only.
+- **A failure must reach the owner.** A failed run is recorded in Marfa with its error. A start that fails before the connector is registered is logged, and exported when telemetry is on. The connector host records a failed run for a connector that ended before it registered, or that it cannot start because its code is refused or its sandbox cannot be checked. A failure before telemetry starts, such as a missing `MARFA_API_KEY`, is logged only.
 - **No personal detail of any machine or person** in this repository: no absolute paths, hostnames, account names or credentials. Configuration comes from the environment.
 
 ## Getting work to `main`
