@@ -3179,18 +3179,22 @@ export class Rows {
     // Asks though this run has asked before or a row already holds the link.
     fresh?: Fresh;
   }): Promise<void> {
-    // An owner's item may hold a link a row of the connector also holds.
     const fresh = (
       prefix: string,
       values: readonly string[] = [],
-      held: ReadonlyMap<string, string>,
+      holds: (value: string) => boolean,
     ) =>
       [...new Set(values)].filter(
         (value) =>
           named.fresh !== undefined ||
-          (!this.asked.has(`${prefix}${value}`) &&
-            (!held.has(value) || this.ownersHold(held.get(value)))),
+          (!this.asked.has(`${prefix}${value}`) && !holds(value)),
       );
+    // An owner's item may hold a link a row of the connector also holds, and so
+    // may a row that was not agreed under it.
+    const settled = (link: string): boolean => {
+      const id = this.byLink.get(link);
+      return id !== undefined && !this.ownersHold(id) && this.goesBy(id, link);
+    };
     const learn = (
       prefix: string,
       values: readonly string[],
@@ -3205,9 +3209,7 @@ export class Rows {
       }
     };
     const links =
-      this.kind.link === undefined
-        ? []
-        : fresh("link:", named.links, this.byLink);
+      this.kind.link === undefined ? [] : fresh("link:", named.links, settled);
     if (links.length > 0) {
       learn(
         "link:",
@@ -3218,7 +3220,7 @@ export class Rows {
         }),
       );
     }
-    const keys = fresh("key:", named.keys, this.byKey);
+    const keys = fresh("key:", named.keys, (key) => this.byKey.has(key));
     if (keys.length > 0) {
       learn(
         "key:",
@@ -3274,12 +3276,21 @@ export class Rows {
       this.heldBoth(other, value, item.id);
       this.ownerLinks?.delete(this.kind.type, value);
     }
-    // A plain property lets two rows hold one link. A row agreed under another
-    // had this one typed, so the vendor's entry is not its own.
-    const agreed = this.store.get(item.id)?.link;
-    if (shared !== undefined && agreed !== undefined && agreed !== value)
+    if (
+      !this.goesBy(item.id, value) &&
+      (this.store.get(item.id)?.link !== undefined ||
+        (other !== undefined && this.goesBy(other, value)))
+    )
       return;
     this.byLink.set(value, item.id);
+  }
+
+  // Whether the vendor's entry under the link is the row's. A plain property
+  // lets two rows hold one link, and the entry is of the row agreed under it.
+  private goesBy(id: string, link: string): boolean {
+    return (
+      this.kind.ownerItems === undefined || this.store.get(id)?.link === link
+    );
   }
 
   private ownersHold(id: string | undefined): boolean {

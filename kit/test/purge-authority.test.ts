@@ -493,6 +493,23 @@ describe("a purge of an item the connector never agreed", () => {
     expect(await run(held)).toEqual([]);
   });
 
+  it("isn't sent for one that holds the link of an item the vendor then changes", async () => {
+    const held = holding("e1");
+    map();
+    await run(held);
+    const id = put("e0", target);
+    harness.server.edit(id, { vendor_id: "v-e1" });
+    held.entries = [
+      { ...entry("e1"), properties: { title: "New", vendor_id: "v-e1" } },
+    ];
+    await run(held);
+    expect(harness.server.row("e1").properties["title"]).toBe("New");
+    harness.server.trash(id);
+    expect(await run(held)).toEqual([]);
+    harness.server.purgeById(id);
+    expect(await run(held)).toEqual([]);
+  });
+
   it("isn't sent where the state has no room to name it, and the run says so", async () => {
     const held = holding("e1");
     held.token = "x".repeat(511 * 1024);
