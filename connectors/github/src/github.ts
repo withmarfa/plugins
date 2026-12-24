@@ -6,7 +6,7 @@ import { paginateRest } from "@octokit/plugin-paginate-rest";
 import { retry } from "@octokit/plugin-retry";
 import { throttling } from "@octokit/plugin-throttling";
 import { RequestError } from "@octokit/request-error";
-import type { Secret } from "@withmarfa/connector";
+import { SettingsRefused, type Secret } from "@withmarfa/connector";
 import {
   BodyTooLarge,
   FetchRefused,
@@ -380,9 +380,11 @@ function jwtOf(app: App, signer: () => Signer) {
   };
 }
 
+const clockClaim = /'(?:Expiration time|Issued at)' claim/;
+
 function skewOf(error: unknown): number | undefined {
   if (!(error instanceof RequestError) || error.status !== 401) return;
-  if (!/'(?:Expiration time|Issued at)' claim/.test(error.message)) return;
+  if (!clockClaim.test(error.message)) return;
   const date = Date.parse(String(error.response?.headers.date));
   return Number.isNaN(date)
     ? undefined
@@ -491,6 +493,25 @@ export function asApp(app: App, signal: AbortSignal): Client {
     authStrategy: createAppAuth,
     auth: { appId: app.appId, createJwt: jwtOf(app, () => signer) },
   });
+}
+
+/** Rethrows what GitHub answered to the App itself, as the owner's to mend where the App is gone or the key is not one of its own. */
+export function refusedAsApp(error: unknown): never {
+  if (error instanceof RequestError) {
+    // GitHub documents neither answer. Asked on 2026-12-24, it gave them to a
+    // key that isn't the App's and to an ID that no App has.
+    if (error.status === 401 && !clockClaim.test(error.message))
+      throw new SettingsRefused(
+        "GitHub refused github_private_key (401): it is not a key of the App that github_app_id names. Generate a private key in the App's settings on GitHub, and save it with `marfa plugins secret github github_private_key`",
+        { cause: error },
+      );
+    if (error.status === 404 && error.message.includes("Integration not found"))
+      throw new SettingsRefused(
+        "GitHub has no App with the ID in github_app_id (404). Save the ID of an App you have, and one of its private keys in github_private_key",
+        { cause: error },
+      );
+  }
+  throw error;
 }
 
 /** As `@octokit/auth-app` does, a 401 this soon after minting is taken for

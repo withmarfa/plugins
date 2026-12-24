@@ -214,6 +214,8 @@ export interface Asked {
 }
 
 // A second at every write, so `updated_at` orders them.
+const noApp = "Integration not found";
+
 export class GitHubStub {
   url = "";
   get settings(): Record<string, string | number> {
@@ -916,7 +918,7 @@ export class GitHubStub {
       return undecodable;
     }
     if (![String(this.appId), this.appClientId].includes(String(claims.iss))) {
-      return undecodable;
+      return noApp;
     }
     const now = Math.floor(Date.now() / 1000) + this.clockAhead;
     const exp = typeof claims.exp === "number" ? claims.exp : 0;
@@ -1216,7 +1218,7 @@ export class GitHubStub {
     if (asApp) {
       const refusal = this.jwtRefusal(req);
       if (refusal !== undefined) {
-        send(401, { message: refusal });
+        send(refusal === noApp ? 404 : 401, { message: refusal });
         return;
       }
     }

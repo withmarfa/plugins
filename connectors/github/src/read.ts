@@ -1,7 +1,8 @@
-import type {
-  SettingsDeclaration,
-  RunContext,
-  ScopedRunContext,
+import {
+  SettingsRefused,
+  type SettingsDeclaration,
+  type RunContext,
+  type ScopedRunContext,
 } from "@withmarfa/connector";
 import {
   blockedBy,
@@ -34,6 +35,7 @@ import {
 } from "./entries.js";
 import {
   asApp,
+  refusedAsApp,
   asInstallation,
   asPersonalToken,
   ClockSkew,
@@ -381,8 +383,8 @@ export async function read(
     );
   } catch (error) {
     if ("token" in app && status(error) === 401)
-      throw new Error(
-        "GitHub rejected github_personal_token (401); existing rows and progress are kept",
+      throw new SettingsRefused(
+        "GitHub refused github_personal_token (401). Create a token again as the connector's README says, and save it with `marfa plugins secret github github_personal_token`",
         { cause: error },
       );
     if (rateLimited(error)) {
@@ -444,7 +446,9 @@ async function readAll(
   const installations: Installation[] =
     "token" in app
       ? [{ id: 0, account: { login: "the personal token" } }]
-      : await asApp(app, signal).paginate("GET /app/installations");
+      : await asApp(app, signal)
+          .paginate("GET /app/installations")
+          .catch(refusedAsApp);
   coverage.reached("clock-skew");
   const unplaced = light ? [] : unplacedKinds(context);
   if (unplaced.length > 0)
