@@ -234,6 +234,25 @@ interface Slot {
   work: Promise<void>;
 }
 
+function freshSlot(entry: Assigned, seenAt: number): Slot {
+  return {
+    plugin: entry.plugin,
+    entry,
+    seenAt,
+    removed: false,
+    crashes: 0,
+    mintFor3: false,
+    mintedFor3: false,
+    codeFailures: 0,
+    fenceChecks: 0,
+    unchecked: 0,
+    unresolved: new Set(),
+    busy: false,
+    again: false,
+    work: Promise.resolve(),
+  };
+}
+
 export interface ConnectorStatus {
   plugin: string;
   version: string;
@@ -369,22 +388,7 @@ export class Supervisor {
       seen.add(entry.plugin);
       const slot = this.slots.get(entry.plugin);
       if (slot === undefined) {
-        this.slots.set(entry.plugin, {
-          plugin: entry.plugin,
-          entry,
-          seenAt: now,
-          removed: false,
-          crashes: 0,
-          mintFor3: false,
-          mintedFor3: false,
-          codeFailures: 0,
-          fenceChecks: 0,
-          unchecked: 0,
-          unresolved: new Set(),
-          busy: false,
-          again: false,
-          work: Promise.resolve(),
-        });
+        this.slots.set(entry.plugin, freshSlot(entry, now));
       } else {
         const report = slot.sandboxReport;
         if (report && !report.keyId) report.keyId = entry.key_id;
@@ -536,10 +540,15 @@ export class Supervisor {
   private async drive(slot: Slot): Promise<void> {
     if (this.stopping) return;
     const { plugin } = slot;
+    // Set aside by the removal below while `kick` had one more drive to do.
+    if (this.slots.get(plugin) !== slot) return;
     if (slot.removed) {
       await this.stopChild(slot, unassignedReason);
-      this.slots.delete(plugin);
       await this.forget(plugin, unassignedReason);
+      this.slots.delete(plugin);
+      // A poll can assign it again meanwhile. Its key and code are gone, so it starts as a new one does.
+      if (!slot.removed)
+        this.slots.set(plugin, freshSlot(slot.entry, slot.seenAt));
       return;
     }
     await this.reportPending(slot);

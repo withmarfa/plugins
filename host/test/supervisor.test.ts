@@ -17,6 +17,7 @@ import { writeSecret, writeWhole } from "../src/files.js";
 import { takeInputs } from "../src/inputs.js";
 import { maxHeapMb, permissionFlags } from "../src/permission-flags.js";
 import type { Assigned } from "../src/marfa.js";
+import { pollMs } from "../src/supervisor.js";
 import {
   assigned,
   connectorCode,
@@ -1215,6 +1216,37 @@ describe("the connector host's supervisor", () => {
     await until(() => logOf(home, "rss").includes("TERM"));
     expect(existsSync(home.connector("rss"))).toBe(false);
     expect(supervisor.status().connectors).toEqual([]);
+  });
+
+  it("starts a connector assigned again while it is being removed once, on a key of its own", async () => {
+    const { api, server, step, clock, spawned, supervisor, home, lines } =
+      supervised();
+    const slow = connectorCode().replace(
+      'console.log("TERM"); process.exit(0);',
+      'console.log("TERM"); setTimeout(() => process.exit(0), 300);',
+    );
+    const entry = assigned("rss", "0.0.1", server.serve("rss-1", slow));
+    api.connectors = [entry];
+    await step();
+    await until(() => logOf(home, "rss").includes("START "));
+    api.connectors = [];
+    clock.advance(pollMs);
+    await supervisor.step();
+    api.connectors = [entry];
+    clock.advance(pollMs);
+    await supervisor.step();
+    // The witness: it came back while its first process was still stopping.
+    expect(lines.some((line) => line.startsWith("rss: stopped"))).toBe(false);
+    await supervisor.settled();
+    for (let n = 0; n < 3; n++) {
+      clock.advance(pollMs);
+      await step();
+    }
+    expect(spawned("rss")).toBe(2);
+    expect(api.keys).toHaveLength(2);
+    expect(supervisor.status().connectors[0]).toMatchObject({
+      state: "running",
+    });
   });
 
   it("stops every connector and deletes their keys and code when Marfa refuses the host's key", async () => {
