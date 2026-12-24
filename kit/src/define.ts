@@ -502,8 +502,9 @@ export interface Change {
    *
    * Set only on a kind with `agreedBase`. A field is left out where Marfa's
    * version history holds neither value. Absent for a create, where
-   * `made` is set, and where `changed` is empty. A trash has it for each of the
-   * kind's `merges` whose edit in Marfa it overtook, to keep for a restore.
+   * `made` is set, and where `changed` is empty. A trash has it only where it
+   * overtook an edit in Marfa of a field in the kind's `merges`, and without
+   * that field (`null` for none), so keep no such value of `item` for a restore.
    */
   readonly agreed?: Readonly<Record<string, JsonValue>>;
   /**

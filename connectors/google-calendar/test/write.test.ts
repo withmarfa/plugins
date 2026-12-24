@@ -2684,20 +2684,25 @@ describe("a series", () => {
       },
     );
 
-    it("brings back a date put back in Marfa just before its series was trashed", async () => {
+    it("sends the edit that a trash overtook once the series is restored, and brings back no date cancelled in Google", async () => {
       calendar.put(me, series);
       cancel("2026-10-26T10:00:00Z");
-      cancel("2026-11-02T10:00:00Z");
       await landed();
       const { id } = row(`${me}/weekly`);
-      edit(weekly, "EXDATE:20261102T100000Z");
+      edit(twenty, "EXDATE:20261102T100000Z");
       server.trash(id);
       await landed();
+      expect(calendar.event(me, "weekly")?.["status"]).toBe("cancelled");
+      expect(conditions()).toEqual({});
       server.restore(id);
       await landed();
-      expect(cancelled("2026-10-26T10:00:00Z")).toBe(false);
+      expect(calendar.event(me, "weekly")).toMatchObject({
+        status: "confirmed",
+        recurrence: [twenty],
+      });
+      expect(cancelled("2026-10-26T10:00:00Z")).toBe(true);
       expect(cancelled("2026-11-02T10:00:00Z")).toBe(true);
-      await settled(weekly, "EXDATE:20261102T100000Z");
+      await settled(twenty, "EXDATE:20261026T100000Z,20261102T100000Z");
     });
 
     it("sends an extra date over none of Google's where Google only writes it in another form", async () => {

@@ -882,20 +882,44 @@ describe("a kind that names fields to merge", () => {
   });
 
   it.each([
-    ["note", { note: "a" }],
-    ["title", undefined],
+    ["the note", { note: "Mine" }, "a", {}],
+    [
+      "the note, where there was none",
+      { note: "Mine" },
+      undefined,
+      { note: null },
+    ],
+    ["the title, which isn't merged", { title: "Mine" }, "a", undefined],
   ])(
-    "hands a trash that overtook an edit of the %s its base where the field is merged",
-    async (field, base) => {
-      const given = merging();
-      const row = await bothChanged(given, { [field]: "Mine" }, {});
-      harness.server.trash(row.id);
+    "tells a trash that it overtook an edit of %s",
+    async (_, edited, note, agreed) => {
+      const given = merging({ entries: [entry({ note })] });
       await run(given);
-      expect(given.changes.map(({ kind, agreed }) => [kind, agreed])).toEqual([
-        ["trashed", base],
+      const { id } = harness.server.row("a:1");
+      harness.server.edit(id, edited);
+      harness.server.trash(id);
+      await run(given);
+      expect(given.changes.map((one) => [one.kind, one.agreed])).toEqual([
+        ["trashed", agreed],
       ]);
     },
   );
+
+  it("sends an edit without its base where the row goes to the bin just before the base is read", async () => {
+    const given = merging();
+    const { id } = await bothChanged(given, { note: "Mine" }, {});
+    harness.server.beforeAnswer = ({ path }) => {
+      if (path !== `/items/${id}/versions`) return;
+      harness.server.beforeAnswer = undefined;
+      harness.server.trash(id);
+    };
+    await run(given);
+    expect(given.changes.map((one) => [one.kind, one.agreed])).toEqual([
+      ["updated", {}],
+    ]);
+    await run(given);
+    expect(given.changes.map(({ kind }) => kind)).toEqual(["trashed"]);
+  });
 
   it("is refused without an agreed base, onChange or both directions", () => {
     const said = /merges fields/;

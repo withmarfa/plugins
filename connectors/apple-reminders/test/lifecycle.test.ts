@@ -224,14 +224,14 @@ describe("a trash and a restore", () => {
 
   it("declines a purge of a reminder brought back on the phone after a run that carried its trash failed", async () => {
     const trashed = w.bridge.reminder("Back", w.inbox);
-    const last = w.bridge.reminder("Last", w.inbox);
+    const edited = w.bridge.reminder("Edited", w.inbox);
     await ok(w);
     const row = reminderRow(w, trashed.id);
     w.marfa.trash(row.id);
-    w.marfa.trash(reminderRow(w, last.id).id);
+    w.marfa.edit(reminderRow(w, edited.id).id, { title: "Edited again" });
     // Another program answers on the bridge's port once the trash has landed.
     w.bridge.beforeWrite = (target) => {
-      if (target.includes(last.id)) w.bridge.impostor = true;
+      if (target.includes(edited.id)) w.bridge.impostor = true;
     };
     expect(await w.once()).not.toBe(0);
     expect(w.bridge.reminders.has(trashed.id)).toBe(false);

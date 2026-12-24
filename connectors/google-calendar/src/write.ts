@@ -1378,9 +1378,10 @@ async function keepAgreed(
   { agreed, item }: Change,
   context: WriteContext,
 ): Promise<void> {
-  const edited = agreed !== undefined && Object.hasOwn(agreed, "recurrence");
-  const lines = linesOf((edited ? agreed : item.properties)["recurrence"]);
-  // Where they are too long to keep, a restore leaves out every date Google has cancelled.
+  // The row's lines are an edit that the trash overtook, and never agreed.
+  if (agreed !== undefined) return;
+  const lines = linesOf(item.properties["recurrence"]);
+  // Where nothing is kept, a restore leaves out every date Google has cancelled.
   if (lines.length > 0)
     await context.keepBeforeTrash(
       item,
