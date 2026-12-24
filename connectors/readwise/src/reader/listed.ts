@@ -4,10 +4,10 @@ const mostBytes = 64 * 1024;
 const hashes = 8;
 
 /**
- * The keys a walk of many runs has listed, in a few bits each. It never forgets
- * one that was. It can take one for listed that was not: one in 1,700 where the
- * walk lists 32,000 or fewer, and one in 60 at 60,000. A walk with another
- * `salt` takes others.
+ * Many keys in a few bits each, such as those a walk of many runs has listed.
+ * It never forgets one that was added. It can take one for added that was not:
+ * one in 1,700 with 32,000 keys or fewer in the room `of` gives them, and one in
+ * 60 with 60,000. Another `salt` takes others.
  */
 export class Listed {
   private constructor(

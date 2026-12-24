@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { packWithin, unpackIdentities } from "./checkpoint.js";
 import { claimLimit, claimsKey, pendingClaim, readClaims } from "./claims.js";
+import { Listed } from "./listed.js";
 import type { CheckpointState, Item, RunContext } from "@withmarfa/connector";
 import {
   accountOf,
@@ -49,8 +50,8 @@ interface Bridge {
   start?: string;
   lower?: string;
   walk?: string;
-  // Claims Marfa holds no row of that had no room here, so they are asked for once an object of theirs is read.
-  leftOut?: "highlights" | "documents";
+  // What to ask the export for again, by the walk under way or last ended, then by the last whole one until this one ends.
+  toAsk?: (string | null)[];
 }
 export interface Resolved {
   canonical: string;
@@ -63,6 +64,9 @@ const maxBytes = 512 * 1024;
 // The whole state shares 512 KiB with the listing's progress and the content work.
 const aliasBytes = 96 * 1024;
 const maxCursors = 4096;
+// 16 KiB: with 20,000 documents noted, one in 16 others is asked for too.
+const toAskRoom = 8_192;
+const toAskSalt = "claims";
 const catalogVersion = "reader-claims-with-walk-evidence";
 const fullEvery = 24 * 60 * 60 * 1000;
 function timestamp(value: unknown): value is string {
@@ -233,11 +237,14 @@ export async function exportIdOf(
     ? undefined
     : readwiseId(await withReadBack(row, ["readwise_id"], context));
 }
+type RowsByKey = ReadonlyMap<string, readonly Item[]>;
+const severalOf = (key: string) => `several ${key}`;
 export class ReaderIdentities {
-  private readonly existing = new Map<string, Item[]>();
+  private readonly toAsk: (Listed | undefined)[];
   // The Reader ID of each source a row holds, by its Highlights ID.
   private readonly readerParents = new Map<string, string>();
-  private rowsRead: Promise<void> | undefined;
+  private rowsRead: RowsByKey | undefined;
+  private reading: Promise<RowsByKey> | undefined;
   private documentsRead: Promise<void> | undefined;
   private readonly pendingCreates: Item[] = [];
   private readonly claimed = new Set<string>();
@@ -258,7 +265,8 @@ export class ReaderIdentities {
     stored: unknown,
   ) {
     this.lifecycleReady = state.get("lifecycle-ready") === catalogVersion;
-    if (stored === undefined)
+    if (stored === undefined) {
+      this.toAsk = [];
       this.bridge = {
         account,
         endpoint,
@@ -267,12 +275,12 @@ export class ReaderIdentities {
         seen: [],
         complete: false,
       };
-    else {
+    } else {
       if (
         !record(stored) ||
         Buffer.byteLength(JSON.stringify(stored)) > maxBytes ||
         Object.keys(stored)
-          .filter((key) => !["start", "lower", "walk", "leftOut"].includes(key))
+          .filter((key) => !["start", "lower", "walk", "toAsk"].includes(key))
           .sort()
           .join(",") !== "account,aliases,complete,cursor,endpoint,seen" ||
         stored["account"] !== account ||
@@ -289,9 +297,12 @@ export class ReaderIdentities {
         (stored["walk"] !== undefined &&
           (typeof stored["walk"] !== "string" ||
             !/^[a-f0-9]{32}$/.test(stored["walk"]))) ||
-        ![undefined, "highlights", "documents"].includes(
-          stored["leftOut"] as string | undefined,
-        ) ||
+        (stored["toAsk"] !== undefined &&
+          (!Array.isArray(stored["toAsk"]) ||
+            stored["toAsk"].length > 2 ||
+            stored["toAsk"].some(
+              (keys) => keys !== null && typeof keys !== "string",
+            ))) ||
         (stored["start"] !== undefined && !timestamp(stored["start"])) ||
         (stored["lower"] !== undefined &&
           (!timestamp(stored["lower"]) || stored["start"] === undefined))
@@ -313,10 +324,10 @@ export class ReaderIdentities {
         ...(typeof stored["lower"] === "string"
           ? { lower: stored["lower"] }
           : {}),
-        ...(stored["leftOut"] !== undefined && {
-          leftOut: stored["leftOut"] as NonNullable<Bridge["leftOut"]>,
-        }),
       };
+      this.toAsk = ((stored["toAsk"] ?? []) as (string | null)[]).map((keys) =>
+        keys === null ? undefined : Listed.read(keys, toAskSalt),
+      );
     }
   }
   static async load(
@@ -338,11 +349,12 @@ export class ReaderIdentities {
     await result.keepClaims();
     return result;
   }
-  /** Only once something needs them: a run that finds nothing new asks for no row. */
-  private rows(): Promise<void> {
-    return (this.rowsRead ??= this.readRows());
+  /** The rows of each Reader object, read only once something needs them: a run that finds nothing new asks for none. */
+  private rows(): Promise<RowsByKey> {
+    return (this.reading ??= this.readRows());
   }
-  private async readRows(): Promise<void> {
+  private async readRows(): Promise<RowsByKey> {
+    const found = new Map<string, Item[]>();
     for (const type of ["readwise.source", "readwise.highlight"]) {
       const { rows } = await this.context.held(type, {
         state: "any",
@@ -376,7 +388,7 @@ export class ReaderIdentities {
           type === "readwise.source" ? "document" : "highlight",
           id,
         );
-        this.existing.set(key, [...(this.existing.get(key) ?? []), row]);
+        found.set(key, [...(found.get(key) ?? []), row]);
         if (exportId(readwiseId) && row.source_id) {
           this.alias(
             key,
@@ -397,6 +409,7 @@ export class ReaderIdentities {
         }
       }
     }
+    return (this.rowsRead = found);
   }
   private async keepClaims(): Promise<void> {
     const stored = readClaims(this.state.get(claimsKey));
@@ -454,10 +467,20 @@ export class ReaderIdentities {
     )
       this.pendingCreates.push(row);
   }
+  private isDocument(key: string): boolean {
+    return key.startsWith(`${this.account}:reader-document:`);
+  }
+  private off(key: string): boolean {
+    return (
+      this.context.written?.(
+        this.isDocument(key) ? "readwise.source" : "readwise.highlight",
+      ).length === 0
+    );
+  }
   /** Whether the rows say what these claims do, so that the next run has it from them. */
   private said(key: string, aliases: readonly Alias[]): boolean {
     if (multipleAliases(aliases)) return false;
-    const rows = this.existing.get(key) ?? [];
+    const rows = this.rowsRead?.get(key) ?? [];
     return aliases.every(({ readwiseId, sourceId, parent }) =>
       rows.some(({ properties }) => {
         const under = properties["readwise_source_id"];
@@ -474,21 +497,36 @@ export class ReaderIdentities {
   }
   /** The claims to keep, those that matter most first. One of a kind that is turned off matters to nothing. */
   private unsaid(): [string, Alias[]][] {
-    const off = (type: string) => this.context.written?.(type).length === 0;
-    const documents = `${this.account}:reader-document:`;
-    const without = {
-      documents: off("readwise.source"),
-      highlights: off("readwise.highlight"),
-    };
     const rank = ([key, aliases]: [string, Alias[]]) =>
-      multipleAliases(aliases) ? 0 : key.startsWith(documents) ? 1 : 2;
+      multipleAliases(aliases) ? 0 : this.isDocument(key) ? 1 : 2;
     return Object.entries(this.bridge.aliases)
-      .filter(
-        ([key, aliases]) =>
-          !without[key.startsWith(documents) ? "documents" : "highlights"] &&
-          !this.said(key, aliases),
-      )
+      .filter(([key, aliases]) => !this.off(key) && !this.said(key, aliases))
       .sort((a, b) => rank(a) - rank(b));
+  }
+  /** Notes what to ask the export for again. A row Reader has not taken over leaves only the export's key when it is deleted for good, so what it says of its Reader object goes with it. */
+  private noteToAsk(kept: ReadonlySet<string>): void {
+    const ask = new Set<string>();
+    for (const [key, aliases] of Object.entries(this.bridge.aliases)) {
+      if (kept.has(key) || this.off(key)) continue;
+      if (multipleAliases(aliases)) ask.add(severalOf(key));
+      else if (
+        this.rowsRead
+          ?.get(key)
+          ?.some(({ properties }) => properties["canonical_key"] === key)
+      )
+        continue;
+      if (this.isDocument(key)) ask.add(key);
+      else
+        for (const { parent } of aliases)
+          if (validId(parent))
+            ask.add(readerIdentity(this.account, "document", parent));
+    }
+    if (ask.size === 0) return;
+    const noted = (this.toAsk[0] ??= Listed.of(toAskRoom, toAskSalt));
+    for (const key of ask) noted.add(key);
+  }
+  private asks(key: string): boolean {
+    return this.toAsk.some((keys) => keys?.has(key));
   }
   private async save(): Promise<void> {
     let entries = this.unsaid();
@@ -498,14 +536,14 @@ export class ReaderIdentities {
       entries = this.unsaid();
       ({ packed, kept } = packWithin(entries, aliasBytes));
     }
-    const left = entries.slice(kept);
-    if (left.length > 0)
-      this.bridge.leftOut =
-        this.bridge.leftOut === "documents" ||
-        left.some(([key]) => key.startsWith(`${this.account}:reader-document:`))
-          ? "documents"
-          : "highlights";
-    const stored = { ...this.bridge, aliases: packed };
+    this.noteToAsk(new Set(entries.slice(0, kept).map(([key]) => key)));
+    const stored = {
+      ...this.bridge,
+      aliases: packed,
+      ...(this.toAsk.some((keys) => keys !== undefined) && {
+        toAsk: Array.from(this.toAsk, (keys) => keys?.toString() ?? null),
+      }),
+    };
     const saved = await this.state.checkpoint("identities", stored);
     if (!saved.committed)
       throw new ProgressNotSaved("Reader identity cache", saved.reason);
@@ -630,7 +668,7 @@ export class ReaderIdentities {
       };
       if (full) {
         delete this.bridge.lower;
-        delete this.bridge.leftOut;
+        this.toAsk.splice(0, Infinity, undefined, this.toAsk[0]);
       }
       // Overlap the prior walk to discover claims added while its pages were read.
       else this.bridge.lower = previous;
@@ -696,6 +734,7 @@ export class ReaderIdentities {
       }
       this.bridge.cursor = page.nextPageCursor;
       this.bridge.complete = page.nextPageCursor === null;
+      if (this.bridge.complete) this.toAsk.splice(1);
       await this.save();
       if (this.bridge.complete) {
         if (fromStart && this.bridge.lower === undefined) {
@@ -772,34 +811,43 @@ export class ReaderIdentities {
       );
     return active[0];
   }
-  /** What the export says of an object, asked for where what was read of it had no room to keep. */
+  /** What the export says of an object, asked for where what was read of it is not kept. */
   private async aliasesOf(
     kind: "document" | "highlight",
     id: string,
     parentId?: string | null,
   ): Promise<readonly Alias[]> {
     const key = readerIdentity(this.account, kind, id);
-    const { leftOut } = this.bridge;
-    if (this.bridge.aliases[key] === undefined)
-      if (kind === "document" && leftOut === "documents")
-        await (this.documentsRead ??= this.readDocuments());
-      else if (
-        kind === "highlight" &&
-        leftOut !== undefined &&
-        validId(parentId)
-      )
-        for (const { readwiseId } of await this.aliasesOf("document", parentId))
-          for (const source of await this.sourceEvidence(Number(readwiseId)))
-            this.observe(
-              {
-                ...source,
-                highlights: source.highlights.filter(
-                  ({ external_id: external }) => external === id,
-                ),
-              },
-              this.walk(),
-            );
-    return this.bridge.aliases[key] ?? [];
+    const { aliases } = this.bridge;
+    if (
+      !this.off(key) &&
+      (aliases[key] === undefined || this.asks(severalOf(key)))
+    )
+      if (kind === "document") await this.askDocument(key);
+      else if (validId(parentId)) {
+        const under = readerIdentity(this.account, "document", parentId);
+        if (this.asks(under)) await this.askHighlight(id, under);
+      }
+    return aliases[key] ?? [];
+  }
+  private async askDocument(key: string): Promise<void> {
+    if (this.asks(key)) await (this.documentsRead ??= this.readDocuments());
+  }
+  private async askHighlight(id: string, under: string): Promise<void> {
+    const { aliases } = this.bridge;
+    if (aliases[under] === undefined || this.asks(severalOf(under)))
+      await this.askDocument(under);
+    for (const { readwiseId } of aliases[under] ?? [])
+      for (const source of await this.sourceEvidence(Number(readwiseId)))
+        this.observe(
+          {
+            ...source,
+            highlights: source.highlights.filter(
+              ({ external_id: external }) => external === id,
+            ),
+          },
+          this.walk(),
+        );
   }
   private async readDocuments(): Promise<void> {
     for await (const { results } of this.exportPages({}))
@@ -903,8 +951,8 @@ export class ReaderIdentities {
   /** The export source of a claim, which the row alone says where Marfa holds no row of the source. */
   private sourceOf(key: string, alias: Alias): number | undefined {
     if (alias.sourceId !== undefined) return alias.sourceId;
-    const under = this.existing
-      .get(key)
+    const under = this.rowsRead
+      ?.get(key)
       ?.find(({ properties }) => properties["readwise_id"] === alias.readwiseId)
       ?.properties["readwise_source_id"];
     return exportId(under) ? Number(under) : undefined;
@@ -914,7 +962,7 @@ export class ReaderIdentities {
     const type =
       kind === "highlight" ? "readwise.highlight" : "readwise.source";
     const canonical = readerIdentity(this.account, kind, document.id);
-    await this.rows();
+    const held = await this.rows();
     if (this.claimed.has(canonical))
       return {
         canonical,
@@ -1014,7 +1062,7 @@ export class ReaderIdentities {
         .find(({ id }) => id === Number(alias.readwiseId))?.color;
     }
     const linked = await this.context.inspect(type, { links: [canonical] });
-    const existing = (this.existing.get(canonical) ?? []).filter(
+    const existing = (held.get(canonical) ?? []).filter(
       (row) =>
         !multiple ||
         row.source_id === alias?.natural ||

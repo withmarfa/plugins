@@ -130,9 +130,15 @@ function library({ documents, each }: Shape) {
           });
       }
     },
-    /** Holds a row of each highlight alone, as the export writes it. */
-    holdHighlights: () => {
-      for (const { user_book_id: id, highlights } of sources)
+    /** Holds a row of each as the export writes them, before Reader lists them, or of each highlight alone. */
+    holdExported: (only?: "highlight") => {
+      for (const { user_book_id: id, external_id, highlights } of sources) {
+        if (only === undefined)
+          row("source", `one:source:${String(id)}`, {
+            readwise_id: String(id),
+            readwise_source: "reader",
+            external_id,
+          });
         for (const one of highlights)
           row("highlight", `one:highlight:${String(one.id)}`, {
             readwise_id: String(one.id),
@@ -140,6 +146,14 @@ function library({ documents, each }: Shape) {
             readwise_source: "reader",
             external_id: one.external_id,
           });
+      }
+    },
+    /** Deletes the row under this link for good, which leaves its keys and nothing it held. */
+    purge: (link: string) => {
+      const at = rows.findIndex(({ source_id }) => source_id === link);
+      if (at < 0) throw new Error(`no row of ${link}`);
+      rows.splice(at, 1);
+      purged.add(link);
     },
     load: () =>
       ReaderIdentities.load("one", "https://example.com", context, state),
@@ -228,7 +242,7 @@ describe("the claims of a large library", () => {
     const f = library({ documents: 1_600, each: 10 });
     const first = await f.load();
     expect(await first.prepare(f.client, 1)).toBe(true);
-    expect(f.size()).toBeLessThan(100 * 1024);
+    expect(f.size()).toBeLessThan(120 * 1024);
     f.purged.add("one:highlight:400015999");
     const next = await f.load();
     expect(await next.prepare(f.client, 1)).toBe(true);
@@ -253,7 +267,7 @@ describe("the claims of a large library", () => {
     const f = library({ documents: 8_000, each: 1 });
     const first = await f.load();
     expect(await first.prepare(f.client, 1)).toBe(true);
-    expect(f.size()).toBeLessThan(100 * 1024);
+    expect(f.size()).toBeLessThan(120 * 1024);
     for (const at of [0, 7_998, 7_999])
       f.purged.add(`one:source:${String(20_000_000 + at)}`);
     const next = await f.load();
@@ -269,6 +283,87 @@ describe("the claims of a large library", () => {
     expect(f.asked).toEqual([{}]);
   });
 
+  it.each([undefined, "highlight"] as const)(
+    "are asked for where a row that only the export made is deleted for good before Reader lists it, with rows of %s",
+    async (only) => {
+      const f = library({ documents: 5_000, each: 10 });
+      if (only !== undefined)
+        Object.assign(f.context, {
+          written: (type: string) =>
+            type === `readwise.${only}` ? ["readwise_id"] : [],
+        });
+      f.holdExported(only);
+      const first = await f.load();
+      expect(await first.prepare(f.client, 1)).toBe(true);
+      expect(f.size()).toBeLessThan(24 * 1024);
+      f.purge("one:highlight:400000007");
+      f.purge("one:highlight:400049999");
+      if (only === undefined) f.purge("one:source:20004999");
+      const next = await f.load();
+      expect(await next.prepare(f.client, 1)).toBe(true);
+      f.asked.length = 0;
+      const purged = async (passageAt: number, of: number) =>
+        (await next.resolve(passage(passageAt, of))).purged;
+      expect(await purged(7, 0)).toBe(true);
+      expect(await purged(8, 0)).toBe(false);
+      if (only === undefined) {
+        expect(f.asked).toEqual([{ sourceId: 20_000_000 }]);
+        expect(
+          await next.resolve({ id: "reader-only", category: "article" }),
+        ).toMatchObject({ purged: false });
+        expect(f.asked).toHaveLength(1);
+        expect(
+          await next.resolve({ id: readerId(4_999), category: "article" }),
+        ).toMatchObject({ purged: true });
+      }
+      expect(await purged(49_999, 4_999)).toBe(true);
+      expect(f.asked.filter(({ sourceId }) => sourceId === undefined)).toEqual([
+        {},
+      ]);
+    },
+  );
+
+  it("are kept through the next whole read of the export while it is under way", async () => {
+    const f = library({ documents: 2, each: 1 });
+    f.holdExported();
+    await (await f.load()).prepare(f.client, 1);
+    f.purge("one:source:20000001");
+    const next = await f.load();
+    const page = f.client.page.bind(f.client);
+    const halves: ExportClient = {
+      ...f.client,
+      page: async (query) => ({
+        ...(await page(query)),
+        ...(query.cursor === undefined &&
+          query.sourceId === undefined && {
+            results: f.sources.slice(0, 1),
+            nextPageCursor: "second",
+          }),
+      }),
+    };
+    expect(await next.prepare(halves, 1, true)).toBe(false);
+    const edited = await f.load();
+    edited.useClient(f.client);
+    expect(
+      await edited.resolve({ id: readerId(1), category: "article" }),
+    ).toMatchObject({ purged: true });
+  });
+
+  it("that name one highlight twice still refuse it where they have no room, though its row says one of them", async () => {
+    const f = library({ documents: 400, each: 10 });
+    f.holdAll();
+    for (const { highlights } of f.sources)
+      for (const one of [...highlights])
+        highlights.push({ ...one, id: one.id + 100_000_000 });
+    await (await f.load()).prepare(f.client, 1);
+    const next = await f.load();
+    await next.prepare(f.client, 1);
+    for (const at of [0, 3_999])
+      await expect(
+        next.resolve(passage(at, Math.floor(at / 10))),
+      ).rejects.toThrow(/multiple export IDs/);
+  });
+
   it("of a kind that is turned off are not kept", async () => {
     const f = library({ documents: 1_600, each: 10 });
     const off = "readwise.highlight";
@@ -278,12 +373,10 @@ describe("the claims of a large library", () => {
     const identities = await f.load();
     await identities.prepare(f.client, 1);
     const saved = JSON.stringify(f.saved.get("identities"));
-    expect(saved).not.toContain("leftOut");
+    expect(saved).not.toContain("toAsk");
     writes(() => ["title"]);
     await identities.prepare(f.client, 1, true);
-    expect(JSON.stringify(f.saved.get("identities"))).toContain(
-      '"leftOut":"highlights"',
-    );
+    expect(f.saved.get("identities")).toHaveProperty("toAsk");
   });
 
   it("are said by the highlights alone where sources are turned off, before Reader lists them and after", async () => {
@@ -292,10 +385,10 @@ describe("the claims of a large library", () => {
       written: (type: string) =>
         type === "readwise.source" ? [] : ["readwise_id"],
     });
-    f.holdHighlights();
+    f.holdExported("highlight");
     const first = await f.load();
     await first.prepare(f.client, 1);
-    expect(f.size()).toBeLessThan(1_000);
+    expect(f.size()).toBeLessThan(24 * 1024);
     const next = await f.load();
     await next.prepare(f.client, 1);
     expect(await next.resolve(passage(7, 1))).toMatchObject({
@@ -352,6 +445,32 @@ describe("the claims of a large library", () => {
       await stored(`one:reader-highlight:${readerId(1_000_000)}`),
     ).toBeUndefined();
   });
+});
+
+it("keeps a document and a highlight deleted for good before Reader first lists them", async () => {
+  const run = await connected(readerOn, true);
+  const { vendor, marfa } = run;
+  // Nothing of the export is new to the second run.
+  for (const one of vendor.sources.flatMap((source) => [
+    source,
+    ...source.highlights,
+  ]))
+    one.updated_at = "2026-10-01T00:00:00.000Z";
+  vendor.fail("unauthorized", /GET \/v3\/list/);
+  await run.once().catch(() => undefined);
+  for (const link of ["primary:highlight:11", "primary:source:1"]) {
+    const { id, properties } = marfa.row(link);
+    expect(properties["canonical_key"]).toBe(link);
+    marfa.purgeById(id);
+  }
+  await run.once();
+  await run.once();
+  expect(
+    marfa.rows
+      .filter(({ type }) => type !== "readwise.file")
+      .map(({ properties }) => properties["canonical_key"])
+      .sort(),
+  ).toEqual(["primary:highlight:21", "primary:source:2"]);
 });
 
 it("asks Reader for no document it lists anyway when the export is read whole each day, and for one the export has changed", async () => {
