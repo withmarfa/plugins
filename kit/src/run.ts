@@ -2636,6 +2636,7 @@ async function applyMapping<E extends SettingsDeclaration>(
         const others = connector.types.filter(({ type }) => type.id !== own);
         if (others.length === 0) return undefined;
         const kept = await keptState();
+        if (mayHold(kept, own, target)) return undefined;
         const holder = others.find(({ type }) =>
           mayHold(kept, type.id, target),
         );
@@ -3172,7 +3173,14 @@ export async function runOnce<E extends SettingsDeclaration>(
       specs.set(type, {
         ...spec,
         formerTypes: new Set(former.map(([held]) => held)),
-        formerLive: former.some(([, { live }]) => live !== 0),
+        formerLive: former.some(
+          ([held, { live }]) =>
+            live !== 0 &&
+            !connector.types.some(
+              (kind) =>
+                kind.type.id !== type && mayHold(stored, kind.type.id, held),
+            ),
+        ),
       });
   }
   const waitingNew = (type: string): string[] =>

@@ -945,9 +945,13 @@ export async function planKinds<E extends SettingsDeclaration>(
     }
     const holder = await heldBy?.(target, own);
     if (holder !== undefined) {
+      const first =
+        mapping.kinds[holder.kind]?.enabled === false
+          ? `turn ${holder.kind} on, map it onto another type and `
+          : "";
       stop(
         "mapping-held",
-        `the kind ${label} is mapped onto ${target}, which still holds rows of the kind ${holder.kind}, so the connector could not tell their items apart, and the kind brings nothing. To move those rows, run ${holder.command}, or map ${label} onto another type`,
+        `the kind ${label} is mapped onto ${target}, which still holds rows of the kind ${holder.kind}, so the connector could not tell their items apart, and the kind brings nothing. To move those rows, ${first}run ${holder.command}, or map ${label} onto another type`,
       );
       continue;
     }

@@ -885,6 +885,47 @@ describe("a kind mapped onto a type that holds another kind's rows", () => {
     expect(harness.problems()).toEqual({});
   });
 
+  it("says to turn the first on again where it's off", async () => {
+    carry(task);
+    await ran();
+    carry(task, { enabled: false });
+    carry(task, {}, "note");
+    await ran();
+    expect(stopped()).toContain("turn entry on");
+  });
+
+  // An earlier release kept no counts, and named every type a kind was mapped
+  // onto, whether or not it wrote there.
+  describe("in the state of an earlier release", () => {
+    beforeEach(async () => {
+      held.entries = [];
+      carry(task);
+      await ran();
+      carry(own);
+      held.entries = [entry(1)];
+      carry(task, {}, "note");
+      await ran();
+      const state = harness.server.connectorState;
+      expect(state?.["landed"]).toMatchObject({
+        [own]: expect.arrayContaining([task]) as unknown,
+      });
+      Reflect.deleteProperty(state ?? {}, "onTypes");
+    });
+
+    it("goes on with a kind that already synced there", async () => {
+      held.notes = [entry(9), entry(8)];
+      await ran();
+      expect(stopped()).toBeUndefined();
+      expect(row(8).type).toBe(task);
+    });
+
+    it("holds no new entry of the kind that left", async () => {
+      held.entries = [entry(1), { ...entry(7), movedFrom: "v700" }];
+      await ran();
+      expect(row(7).type).toBe(own);
+    });
+  });
+
   it("frees the rewrite of the first when it leaves without having written there", async () => {
     carry(task);
     await ran();
