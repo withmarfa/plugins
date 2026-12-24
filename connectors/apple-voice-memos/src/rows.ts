@@ -16,18 +16,20 @@ export function recordingEntry(
   recording: Recording,
   folders: ReadonlyMap<string, Folder>,
 ): Entry {
+  const unread =
+    recording.transcriptState === "unknown" ||
+    recording.transcriptState === "unreadable";
   const body =
     recording.transcriptState === "present" ? recording.transcript : null;
   const folder =
     recording.folder === null ? undefined : folders.get(recording.folder);
   return {
     source_id: recordingKey(recording.id),
-    ...((recording.transcriptState === "unknown" ||
-      recording.transcriptState === "unreadable") && { keep: ["body"] }),
+    ...(unread && { keep: ["body"] }),
     properties: {
       recording_id: recording.id,
       title: recording.title === "" ? untitledRecording : recording.title,
-      body: body === "" ? null : body,
+      ...(!unread && { body: body === "" ? null : body }),
       recorded_at: recording.recorded,
       duration_seconds: recording.duration,
       folder_id: recording.folder,
