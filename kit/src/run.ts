@@ -6758,6 +6758,24 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...(choice.favorite && { favorite: tagged.tags.includes(favoriteTag) }),
     };
   };
+  // A connection of a row in the bin waits for its restore.
+  const movedOf = async (
+    { kind, current, changeKind }: Planned,
+    agreement: Agreement,
+  ): Promise<Carried | undefined> =>
+    current.state !== "trashed" &&
+    kind.connections.size > 0 &&
+    (changeKind === "created" ||
+      agreement.waiting?.[connectionsKey] !== undefined)
+      ? connections.changes(
+          current,
+          kind,
+          agreement,
+          (await connections.edgesOf([current.id])).get(current.id)?.edges ??
+            [],
+          changeKind === "created",
+        )
+      : undefined;
   const changeOf = async (
     { kind, current, changeKind, unlinked }: Planned,
     agreement: Agreement,
@@ -6786,7 +6804,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...(agreement.beforeTrash !== undefined && {
         beforeTrash: agreement.beforeTrash,
       }),
-      ...(moved !== undefined && { connections: moved.connections }),
+      ...(moved !== undefined &&
+        Object.keys(moved.connections).length > 0 && {
+          connections: moved.connections,
+        }),
       ...(agreement.refused !== undefined && {
         refused: agreement.refused.change,
       }),
@@ -6922,25 +6943,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       changeKind === "trashed"
         ? { item: plan.current, changed: [] }
         : sendable(kind, plan.current, agreement);
-    const moved =
-      current.state !== "trashed" &&
-      kind.connections.size > 0 &&
-      (changeKind === "created" ||
-        agreement.waiting?.[connectionsKey] !== undefined)
-        ? await connections.changes(
-            current,
-            kind,
-            agreement,
-            (await connections.edgesOf([current.id])).get(current.id)?.edges ??
-              [],
-            changeKind === "created",
-          )
-        : undefined;
     const change = await changeOf(
       { ...plan, current },
       agreement,
       changed,
-      Object.keys(moved?.connections ?? {}).length > 0 ? moved : undefined,
+      await movedOf({ ...plan, current }, agreement),
     );
     const marked = sending(change);
     return (
@@ -7714,22 +7721,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         store.set(current.id, agreement);
       }
     }
-    // A connection of a row in the bin waits for its restore.
-    const binned = current.state === "trashed";
-    const moved =
-      !binned &&
-      kind.connections.size > 0 &&
-      (changeKind === "created" ||
-        agreement.waiting?.[connectionsKey] !== undefined)
-        ? await connections.changes(
-            current,
-            kind,
-            agreement,
-            (await connections.edgesOf([current.id])).get(current.id)?.edges ??
-              [],
-            changeKind === "created",
-          )
-        : undefined;
+    const planned: Planned = { kind, current, changeKind, unlinked };
+    const moved = await movedOf(planned, agreement);
     if (changeKind === "created" && moved?.unplaced === true) {
       return "unplaced";
     }
@@ -7749,7 +7742,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             key === connectKey ||
             mirrors(kind, key, current.properties) ||
             behind.includes(key) ||
-            (binned && key === connectionsKey),
+            (current.state === "trashed" && key === connectionsKey),
         ),
       );
       const next = withoutWaiting(agreement);
@@ -7760,12 +7753,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       store.set(current.id, settledConnections(next, moved));
       return;
     }
-    const change = await changeOf(
-      { kind, current, changeKind, unlinked },
-      agreement,
-      changed,
-      connected ? moved : undefined,
-    );
+    const change = await changeOf(planned, agreement, changed, moved);
     const unseen =
       changeKind !== "created" &&
       (changed.length > 0 || connected) &&
