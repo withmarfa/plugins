@@ -143,6 +143,11 @@ export interface Entry {
   source_id: string;
   /** An absent or `null` property is cleared on a write; an `onChange` answer changes only those it names. */
   properties: Readonly<Record<string, unknown>>;
+  /**
+   * Fields the vendor couldn't give this time. Each keeps what Marfa holds, as does a
+   * target whose template reads one.
+   */
+  keep?: readonly string[] | undefined;
   occurred_at?: string | undefined;
   /** When the vendor last changed the entry: where Marfa also changed, the later wins and no time loses. */
   changed_at?: string | undefined;

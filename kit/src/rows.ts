@@ -820,7 +820,8 @@ export class Rows {
         field !== undefined &&
         !Object.keys(given.properties).some((key) => key.startsWith("@")) &&
         !Object.hasOwn(entry.properties, statusVendorKey) &&
-        !Object.hasOwn(given.properties, field)
+        !Object.hasOwn(given.properties, field) &&
+        given.keep?.includes(field) !== true
       ) {
         entry = {
           ...entry,
@@ -889,7 +890,10 @@ export class Rows {
 
   private withBeside(given: Entry, narrowed: Entry): Entry {
     if (this.kind.readsBack.length === 0) return narrowed;
-    const beside = besideOf(this.kind.readsBack, cleaned(given.properties));
+    const beside = besideOf(
+      this.kind.readsBack.filter((field) => !given.keep?.includes(field)),
+      cleaned(given.properties),
+    );
     return {
       ...narrowed,
       properties: { ...narrowed.properties, [besideKey]: beside },
@@ -1457,7 +1461,7 @@ export class Rows {
     return unchangedAtVendor(
       this.asRead(agreement),
       this.kind.fields.filter((field) => !this.kind.derived.has(field)),
-      entry.properties,
+      entry,
     );
   }
 
@@ -1518,6 +1522,13 @@ export class Rows {
     if (map?.statusField() === undefined) {
       const field = this.kind.statusField;
       if (map !== undefined || field === undefined) return merged;
+      // A status the vendor couldn't give is no observation of it.
+      if (entry.keep?.includes(field) === true) {
+        const paired = agreement?.paired;
+        return paired === undefined
+          ? merged
+          : { ...merged, agreement: { ...merged.agreement, paired } };
+      }
       const observation = Object.hasOwn(entry.properties, statusVendorKey)
         ? entry.properties[statusVendorKey]
         : entry.properties[field];
@@ -1673,7 +1684,14 @@ export class Rows {
         }),
       ...(was?.copy !== undefined && { copy: was.copy }),
       ...(this.kind.readsBack.length > 0 && {
-        beside: entry.properties[besideKey] as Record<string, JsonValue>,
+        beside: {
+          ...Object.fromEntries(
+            Object.entries(was?.beside ?? {}).filter(([field]) =>
+              entry.keep?.includes(field),
+            ),
+          ),
+          ...(entry.properties[besideKey] as Record<string, JsonValue>),
+        },
       }),
     });
     if (carriable(agreement.waiting)) this.marked.add(id);

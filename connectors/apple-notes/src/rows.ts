@@ -70,24 +70,16 @@ export function readOnlyReasonOf(
   return undefined;
 }
 
-// `kept` is the body Marfa holds for the note. A body the bridge could not
-// read is that one, since an entry without a body clears it.
-export function noteEntry(
-  note: Note,
-  view: View,
-  kept: string | undefined,
-): Entry {
-  const body = note.locked
-    ? null
-    : hasUnreadable(note, "body")
-      ? (kept ?? null)
-      : note.body;
+export function noteEntry(note: Note, view: View): Entry {
+  const unread = !note.locked && hasUnreadable(note, "body");
+  const body = note.locked || unread ? null : note.body;
   const folder = view.folderById.get(note.folder);
   const account =
     note.account === null ? undefined : view.accounts.get(note.account);
   const readOnlyReason = readOnlyReasonOf(note, folder, account);
   return {
     source_id: noteKey(note.id),
+    ...(unread && { keep: ["body"] }),
     properties: {
       note_id: note.id,
       title: titleOf(note.title),

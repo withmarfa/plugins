@@ -1358,6 +1358,40 @@ describe("a note whose text the bridge cannot read", () => {
     expect(problems(w)["body-unreadable"]).toContain("1 note has a body");
   });
 
+  it("keeps a templated body, and takes the rest of the note", async () => {
+    w.marfa.mapping.version = 1;
+    w.marfa.mapping.kinds["note"] = {
+      enabled: true,
+      target_type: "core.note",
+      tier: "feed",
+      fields: {
+        title: { from: "title" },
+        body: { template: "{{ body }} (note)" },
+      },
+    };
+    w.marfa.saveMapping();
+    const folder = w.bridge.folder("Notes");
+    const note = w.bridge.note(folder, "Plan", "First draft");
+    await ok(w);
+    const row = () => {
+      const found = w.marfa.rows.find((one) => one.type === "core.note");
+      if (found === undefined) throw new Error("no note");
+      return found;
+    };
+
+    w.bridge.edit(note.id, { title: "Plan v2", unreadable: ["body"] });
+    await ok(w);
+    await ok(w);
+    expect(row().properties).toMatchObject({
+      title: "Plan v2",
+      body: "First draft (note)",
+    });
+
+    w.bridge.edit(note.id, { body: "Second draft", unreadable: [] });
+    await ok(w);
+    expect(row().properties["body"]).toBe("Second draft (note)");
+  });
+
   it("has no body to keep when Marfa never held one, and does not blank the rest", async () => {
     const folder = w.bridge.folder("Notes");
     const note = w.bridge.note(folder, "New", "Text", {

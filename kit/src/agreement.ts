@@ -285,14 +285,26 @@ export function laterThan(
   return !Number.isNaN(a) && (Number.isNaN(b) || a > b);
 }
 
+function leftAsHeld(
+  entry: Pick<Entry, "keep" | "properties">,
+): ReadonlySet<string> {
+  return new Set([
+    ...named(entry.properties, unwrittenKey),
+    ...(entry.keep ?? []),
+  ]);
+}
+
 export function unchangedAtVendor(
   agreement: Agreement,
   fields: readonly string[],
-  properties: Readonly<Record<string, unknown>>,
+  entry: Pick<Entry, "keep" | "properties">,
 ): boolean {
-  const theirs = cleaned(properties);
+  const theirs = cleaned(entry.properties);
+  const unknown = leftAsHeld(entry);
   return fields.every(
-    (field) => mark(held(theirs, field)) === at(agreement.vendor, field),
+    (field) =>
+      unknown.has(field) ||
+      mark(held(theirs, field)) === at(agreement.vendor, field),
   );
 }
 
@@ -492,7 +504,15 @@ export function merge(input: MergeInput): Merged {
     }
   };
 
-  const unwritten = named(entry.properties, unwrittenKey);
+  // Where nothing is agreed and the row already holds the entry's value, as
+  // after a create, that value is agreed.
+  const unwritten = new Set(
+    [...leftAsHeld(entry)].filter(
+      (field) =>
+        agreement !== undefined ||
+        mark(held(row.properties, field)) !== mark(held(theirs, field)),
+    ),
+  );
   const unread = named(row.properties, unreadKey);
   for (const field of fields) {
     if (unwritten.has(field)) {
@@ -631,7 +651,11 @@ export function merge(input: MergeInput): Merged {
   }
   const adopting = input.adopt === true && agreement !== undefined;
   for (const [key, since] of Object.entries(agreement?.waiting ?? {})) {
-    if (fields.includes(key) || (adopting && key === stateKey)) continue;
+    if (
+      (fields.includes(key) && !unwritten.has(key)) ||
+      (adopting && key === stateKey)
+    )
+      continue;
     waiting[key] = since;
     const last = agreement?.edited?.[key];
     if (last !== undefined) edited[key] = last;

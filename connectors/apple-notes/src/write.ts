@@ -439,11 +439,18 @@ async function entryFor(
   body?: string,
 ): Promise<Entry> {
   await session.library();
-  const entry = noteEntry(note, session.view(), textOf(item, "body"));
-  if (body === undefined) return entry;
+  const entry = noteEntry(note, session.view());
   // The person's text, so the next read, which brings Notes' own rendering
-  // of it, is a change and reaches the row.
-  return { ...entry, properties: { ...entry.properties, body } };
+  // of it, is a change and reaches the row. Where Notes can't read its text,
+  // the row's is what it holds.
+  const text =
+    body ?? (entry.keep === undefined ? undefined : textOf(item, "body"));
+  if (text === undefined) return entry;
+  return {
+    ...entry,
+    keep: undefined,
+    properties: { ...entry.properties, body: text },
+  };
 }
 
 function sendableTags(tags: readonly string[] | undefined): string[] {

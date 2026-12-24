@@ -12,27 +12,18 @@ export const untitledRecording = "Untitled recording";
 export const recordingKey = (id: string): string => `recording:${id}`;
 export const folderKey = (id: string): string => `folder:${id}`;
 
-// Whether a recording's body is the one Marfa already holds, since an entry
-// without a body clears it.
-export const keepsBody = (recording: Recording): boolean =>
-  recording.transcriptState === "unknown" ||
-  recording.transcriptState === "unreadable";
-
-// `kept` is the body Marfa holds for the recording.
 export function recordingEntry(
   recording: Recording,
   folders: ReadonlyMap<string, Folder>,
-  kept: string | undefined,
 ): Entry {
-  const body = keepsBody(recording)
-    ? (kept ?? null)
-    : recording.transcriptState === "present"
-      ? recording.transcript
-      : null;
+  const body =
+    recording.transcriptState === "present" ? recording.transcript : null;
   const folder =
     recording.folder === null ? undefined : folders.get(recording.folder);
   return {
     source_id: recordingKey(recording.id),
+    ...((recording.transcriptState === "unknown" ||
+      recording.transcriptState === "unreadable") && { keep: ["body"] }),
     properties: {
       recording_id: recording.id,
       title: recording.title === "" ? untitledRecording : recording.title,

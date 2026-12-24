@@ -1,0 +1,196 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Entry, TypeDefinition } from "../src/define.js";
+import {
+  Harness,
+  linkedType,
+  testFields,
+  vendor,
+  type Vendor,
+} from "./harness.js";
+
+const ownType: TypeDefinition = {
+  ...linkedType,
+  fields: {
+    ...linkedType.fields,
+    status: {
+      type: "status",
+      status_values: [
+        { value: "open", group: "not_started" },
+        { value: "done", group: "completed" },
+      ],
+    },
+  },
+};
+const kindFields = [...testFields, "status"];
+const target = "common.ticket.task";
+
+type FieldSource = { from: string } | { fixed: unknown } | { template: string };
+
+let harness: Harness;
+beforeEach(async () => {
+  harness = await Harness.create();
+  harness.server.types.set(ownType.id, { ...ownType });
+  harness.server.installType({
+    id: target,
+    label: "Task",
+    fields: {
+      title: { type: "string" },
+      summary: { type: "string" },
+      label: { type: "string" },
+      body: { type: "string" },
+      status: {
+        type: "status",
+        status_values: [
+          { value: "not_started", group: "not_started" },
+          { value: "completed", group: "completed" },
+        ],
+      },
+    },
+  });
+});
+afterEach(async () => {
+  await harness.close();
+});
+
+function mapFields(fields: Record<string, FieldSource>, version = 1): void {
+  harness.server.mapping.version = version;
+  harness.server.mapping.kinds["entry"] = {
+    enabled: true,
+    target_type: target,
+    tier: "feed",
+    fields,
+  };
+}
+
+const whole: Entry = {
+  source_id: "a:1",
+  properties: {
+    title: "One",
+    note: "Hello",
+    vendor_id: "v1",
+    status: "done",
+  },
+};
+
+// The vendor could not give the note or the status this time.
+const unread = (title: string): Entry => ({
+  source_id: "a:1",
+  properties: { title, vendor_id: "v1" },
+  keep: ["note", "status"],
+});
+
+function held(entries: Entry[] = [whole]): Vendor {
+  return { ...vendor(entries), kindType: ownType, kindFields };
+}
+
+async function ran(given: Vendor): Promise<Record<string, unknown>> {
+  expect(await harness.twoWay(given), harness.lines.join("\n")).toBe(0);
+  return harness.server.row("a:1").properties;
+}
+
+describe("a field the entry keeps", () => {
+  it("holds what the row holds, while the rest of the entry is written, and takes the vendor's again once it can be read", async () => {
+    const given = held();
+    await ran(given);
+    given.entries = [unread("Two")];
+    expect(await ran(given)).toMatchObject({
+      title: "Two",
+      note: "Hello",
+      status: "done",
+    });
+    expect(await ran(given)).toMatchObject({ note: "Hello", status: "done" });
+    expect(harness.problems()).toEqual({});
+
+    given.entries = [
+      {
+        ...whole,
+        properties: { ...whole.properties, note: "Later", status: "open" },
+      },
+    ];
+    expect(await ran(given)).toMatchObject({ note: "Later", status: "open" });
+    expect(given.changes).toEqual([]);
+  });
+
+  it("leaves a template that reads it as it is, though another value it reads changed, and writes fixed and other fields", async () => {
+    mapFields({
+      title: { from: "title" },
+      summary: { template: "{{ title }}: {{ note }}" },
+      body: { from: "note" },
+      label: { fixed: "imported" },
+      status: { from: "status" },
+    });
+    const given = held();
+    await ran(given);
+    harness.server.edit(harness.server.row("a:1").id, { label: "mine" });
+    given.entries = [unread("Two")];
+    expect(await ran(given)).toMatchObject({
+      title: "Two",
+      summary: "One: Hello",
+      body: "Hello",
+      label: "imported",
+      status: "completed",
+    });
+    expect(
+      Object.keys(harness.problems()).filter((key) =>
+        key.startsWith("mapping-"),
+      ),
+    ).toEqual([]);
+
+    given.entries = [
+      { ...whole, properties: { ...whole.properties, title: "Two" } },
+    ];
+    expect(await ran(given)).toMatchObject({ summary: "Two: Hello" });
+  });
+
+  it("makes a new row without it, rendering a template with it empty, and takes it once it can be read with nothing to put back", async () => {
+    mapFields({
+      title: { from: "title" },
+      summary: { template: "{{ note }} (read)" },
+      body: { from: "note" },
+    });
+    const given = held([unread("One")]);
+    const made = await ran(given);
+    expect(made["summary"]).toBe(" (read)");
+    expect(made).not.toHaveProperty("body");
+
+    given.entries = [whole];
+    expect(await ran(given)).toMatchObject({
+      summary: "Hello (read)",
+      body: "Hello",
+    });
+    expect(harness.problems()).toEqual({});
+  });
+
+  it("is no change at the vendor, so a row in the bin stays there", async () => {
+    const given = { ...held(), revive: true };
+    await ran(given);
+    harness.server.trash(harness.server.row("a:1").id);
+    await ran(given);
+    given.entries = [unread("One")];
+    await ran(given);
+    expect(harness.server.row("a:1").state).toBe("trashed");
+  });
+
+  it("is still sent to the vendor where a person changed it", async () => {
+    const given = held();
+    await ran(given);
+    given.entries = [unread("One")];
+    harness.server.edit(harness.server.row("a:1").id, { note: "Mine" });
+    await ran(given);
+    expect(given.changes.map(({ changed }) => [...changed])).toEqual([
+      ["note"],
+    ]);
+    expect(harness.server.row("a:1").properties["note"]).toBe("Mine");
+  });
+
+  it("is written again from a refused entry without being cleared", async () => {
+    const given = held();
+    await ran(given);
+    const { id } = harness.server.row("a:1");
+    given.entries = [unread("Two")];
+    harness.server.refuseNext(`PATCH /items/${id}`, 400, "invalid_properties");
+    await harness.twoWay(given);
+    given.entries = [];
+    expect(await ran(given)).toMatchObject({ title: "Two", note: "Hello" });
+  });
+});
