@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type {
   Entry,
   HeldRows,
@@ -56,6 +57,35 @@ export class HeldRow extends Error {}
 /** An entry to write, or for a row Reader manages, whose values it copies, the read that makes one: call it just before the write. */
 export type Prepared = Entry | (() => Promise<Entry>);
 
+// What the export alone says of a row Reader manages.
+const exportedFields = {
+  source: [
+    "readwise_id",
+    "external_id",
+    "asin",
+    "readable_title",
+    "readwise_source",
+    "source_url",
+    "cover_image_url",
+    "unique_url",
+    "readwise_url",
+  ],
+  highlight: [
+    "readwise_id",
+    "readwise_source_id",
+    "external_id",
+    "readwise_source",
+    "readwise_color",
+    "location",
+    "location_type",
+    "highlighted_at",
+    "readwise_created_at",
+    "readwise_updated_at",
+    "is_discard",
+    "readwise_url",
+  ],
+} as const;
+
 export interface FoundHighlights {
   rows: Found;
   /** The links of the documents Reader manages among those the highlights are from. */
@@ -73,6 +103,8 @@ export class SharedRows {
     private readonly reader: ReaderReader,
     private readonly preserve?: (job: ContentJob) => Promise<void>,
     private readonly held: Held = nothingHeld,
+    // Set where Reader's own listing keeps the rows it manages current.
+    private readonly readerListing = false,
   ) {}
   private check(row: Item): void {
     if (this.held.key(row.id))
@@ -264,6 +296,36 @@ export class SharedRows {
       )
     );
   }
+  /** Whether asking Reader for a row would bring nothing the row lacks, so that a daily read of a large library asks it for none. */
+  private saidAlready(kind: Kind, row: Item, entry: Entry): boolean {
+    if (!this.readerListing) return false;
+    const { properties: held } = row;
+    const written = new Set(this.context.written(kinds[kind]));
+    const same = (field: string, value: unknown, was = held[field]) =>
+      !written.has(field) || isDeepStrictEqual(was ?? null, value ?? null);
+    const { properties: said } = entry;
+    const refused = (from: Item["properties"]) =>
+      Object.fromEntries(
+        Object.entries(
+          (from["original_values"] ?? {}) as Record<string, unknown>,
+        ).filter(([field]) => !field.startsWith("reader_")),
+      );
+    return (
+      // On another type, Reader's daily listing notes the IDs a row lacks.
+      ["readwise_id", "readwise_source_id"].every(
+        (field) => held[field] === undefined || held[field] === said[field],
+      ) &&
+      exportedFields[kind].every((field) => same(field, said[field])) &&
+      same("original_values", refused(said), refused(held)) &&
+      (kind === "source" ||
+        ((written.has("readwise_color") || same("color", said["color"])) &&
+          same(
+            "text",
+            said["text"],
+            held["readwise_text"] ?? held["reader_passage"] ?? held["text"],
+          )))
+    );
+  }
   private async managed(
     type: string,
     held: Item,
@@ -424,10 +486,14 @@ export class SharedRows {
     if (held !== undefined) this.check(held);
     if (held !== undefined && source.source === ownSourceType)
       entry.properties = ownSourceValues(source, held, entry.properties);
-    return held !== undefined &&
-      isReaderManaged(kinds.source, held.properties, this.account)
-      ? () => this.managed(kinds.source, held, entry)
-      : entry;
+    if (
+      held === undefined ||
+      !isReaderManaged(kinds.source, held.properties, this.account)
+    )
+      return entry;
+    return this.saidAlready("source", held, entry)
+      ? undefined
+      : () => this.managed(kinds.source, held, entry);
   }
   highlight(
     source: Source,
@@ -453,7 +519,9 @@ export class SharedRows {
       held !== undefined &&
       isReaderManaged(kinds.highlight, held.properties, this.account)
     )
-      return () => this.managed(kinds.highlight, held, entry);
+      return to.row === undefined && this.saidAlready("highlight", held, entry)
+        ? undefined
+        : () => this.managed(kinds.highlight, held, entry);
     const kept = held?.properties ?? {};
     if (held === undefined && this.held.passage(highlight.text))
       throw new HeldRow(

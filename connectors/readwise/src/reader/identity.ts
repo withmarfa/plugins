@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { packIdentities, unpackIdentities } from "./checkpoint.js";
+import { packWithin, unpackIdentities } from "./checkpoint.js";
 import { claimLimit, claimsKey, pendingClaim, readClaims } from "./claims.js";
 import type { CheckpointState, Item, RunContext } from "@withmarfa/connector";
 import {
@@ -15,6 +15,8 @@ import {
   parsePage,
   validId,
   type ExportClient,
+  type ExportPage,
+  type Query,
   type ReaderDocument,
   type Source,
   type ReaderEnrichment,
@@ -22,11 +24,13 @@ import {
 import type { settings } from "../settings.js";
 import { ProgressNotSaved } from "../held.js";
 import { colorFields } from "../mapping.js";
+import { readwiseId, type OutboundContext } from "../outbound-vendor.js";
+import { withReadBack } from "../read-back.js";
 export type IdentityContext = Pick<
   RunContext<typeof settings>,
   "inspect" | "held" | "pendingOutbound" | "log" | "waiting"
 > &
-  Partial<Pick<RunContext<typeof settings>, "hints">>;
+  Partial<Pick<RunContext<typeof settings>, "hints" | "written">>;
 interface Alias {
   natural: string;
   readwiseId: string;
@@ -45,6 +49,8 @@ interface Bridge {
   start?: string;
   lower?: string;
   walk?: string;
+  // Claims Marfa holds no row of that had no room here, so they are asked for once an object of theirs is read.
+  leftOut?: "highlights" | "documents";
 }
 export interface Resolved {
   canonical: string;
@@ -54,6 +60,9 @@ export interface Resolved {
   previousProperties?: Readonly<Record<string, unknown>>;
 }
 const maxBytes = 512 * 1024;
+// The whole state shares 512 KiB with the listing's progress and the content work.
+const aliasBytes = 96 * 1024;
+const maxCursors = 4096;
 const catalogVersion = "reader-claims-with-walk-evidence";
 const fullEvery = 24 * 60 * 60 * 1000;
 function timestamp(value: unknown): value is string {
@@ -138,7 +147,8 @@ function validateAliases(
 }
 function multipleAliases(aliases: readonly Alias[]): boolean {
   return (
-    aliases.some(
+    aliases.length > 1 &&
+    (aliases.some(
       (alias) =>
         alias.observed !== undefined &&
         aliases.some(
@@ -150,17 +160,17 @@ function multipleAliases(aliases: readonly Alias[]): boolean {
             other.sourceId === alias.sourceId,
         ),
     ) ||
-    new Set(aliases.map((alias) => alias.readwiseId)).size > 1 ||
-    new Set(
-      aliases.flatMap((alias) =>
-        alias.sourceId === undefined ? [] : [alias.sourceId],
-      ),
-    ).size > 1 ||
-    new Set(
-      aliases.flatMap((alias) =>
-        alias.parent === undefined ? [] : [alias.parent],
-      ),
-    ).size > 1
+      new Set(aliases.map((alias) => alias.readwiseId)).size > 1 ||
+      new Set(
+        aliases.flatMap((alias) =>
+          alias.sourceId === undefined ? [] : [alias.sourceId],
+        ),
+      ).size > 1 ||
+      new Set(
+        aliases.flatMap((alias) =>
+          alias.parent === undefined ? [] : [alias.parent],
+        ),
+      ).size > 1)
   );
 }
 function unpackAliases(
@@ -172,25 +182,36 @@ function unpackAliases(
   return aliases;
 }
 /** The Highlights ID the export last gave the Reader object a row is linked to. */
-export function exportIdOf(
+export async function exportIdOf(
   row: Item,
-  state: { get(key: string): unknown },
-): number | undefined {
-  const stored = state.get("identities");
-  if (!record(stored)) return undefined;
-  const aliases =
-    unpackAliases(stored["aliases"], String(accountOf(row)))[
-      String(row.properties["canonical_key"])
-    ] ?? [];
-  const ids = new Set(aliases.map(({ readwiseId }) => readwiseId));
-  if (ids.size > 1)
-    for (const { readwiseId, active } of aliases)
-      if (active !== true) ids.delete(readwiseId);
-  const [id, another] = ids;
-  return id === undefined || another !== undefined ? undefined : Number(id);
+  context: Pick<OutboundContext, "state" | "inspect" | "written">,
+): Promise<number | undefined> {
+  const stored = context.state.get("identities");
+  const aliases = record(stored)
+    ? (unpackAliases(stored["aliases"], String(accountOf(row)))[
+        String(row.properties["canonical_key"])
+      ] ?? [])
+    : [];
+  const said = (id: string, status: boolean) =>
+    aliases.some((one) => one.readwiseId === id && one.active === status);
+  const all = [...new Set(aliases.map(({ readwiseId }) => readwiseId))];
+  const [id, another] =
+    all.length > 1
+      ? all.filter((one) => said(one, true) && !said(one, false))
+      : all;
+  if (another !== undefined) return undefined;
+  if (id !== undefined) return Number(id);
+  // Several claims of which none is active name no one highlight.
+  return aliases.length > 0
+    ? undefined
+    : readwiseId(await withReadBack(row, ["readwise_id"], context));
 }
 export class ReaderIdentities {
   private readonly existing = new Map<string, Item[]>();
+  // The Reader ID of each source a row holds, by its Highlights ID.
+  private readonly readerParents = new Map<string, string>();
+  private rowsRead: Promise<void> | undefined;
+  private documentsRead: Promise<void> | undefined;
   private readonly pendingCreates: Item[] = [];
   private readonly claimed = new Set<string>();
   private readonly enriched = new Map<
@@ -224,7 +245,7 @@ export class ReaderIdentities {
         !record(stored) ||
         Buffer.byteLength(JSON.stringify(stored)) > maxBytes ||
         Object.keys(stored)
-          .filter((key) => !["start", "lower", "walk"].includes(key))
+          .filter((key) => !["start", "lower", "walk", "leftOut"].includes(key))
           .sort()
           .join(",") !== "account,aliases,complete,cursor,endpoint,seen" ||
         stored["account"] !== account ||
@@ -241,6 +262,9 @@ export class ReaderIdentities {
         (stored["walk"] !== undefined &&
           (typeof stored["walk"] !== "string" ||
             !/^[a-f0-9]{32}$/.test(stored["walk"]))) ||
+        ![undefined, "highlights", "documents"].includes(
+          stored["leftOut"] as string | undefined,
+        ) ||
         (stored["start"] !== undefined && !timestamp(stored["start"])) ||
         (stored["lower"] !== undefined &&
           (!timestamp(stored["lower"]) || stored["start"] === undefined))
@@ -262,6 +286,9 @@ export class ReaderIdentities {
         ...(typeof stored["lower"] === "string"
           ? { lower: stored["lower"] }
           : {}),
+        ...(stored["leftOut"] !== undefined && {
+          leftOut: stored["leftOut"] as NonNullable<Bridge["leftOut"]>,
+        }),
       };
     }
   }
@@ -278,15 +305,25 @@ export class ReaderIdentities {
       endpoint,
       state.get("identities"),
     );
-    const readerParents = new Map<string, string>();
+    for (const intent of context.pendingOutbound())
+      if (!intent.acknowledged && intent.change.kind === "created")
+        result.addPendingCreate(intent.change.item);
+    await result.keepClaims();
+    return result;
+  }
+  /** Only once something needs them: a run that finds nothing new asks for no row. */
+  private rows(): Promise<void> {
+    return (this.rowsRead ??= this.readRows());
+  }
+  private async readRows(): Promise<void> {
     for (const type of ["readwise.source", "readwise.highlight"]) {
-      const { rows } = await context.held(type, {
+      const { rows } = await this.context.held(type, {
         state: "any",
         includeUnlinked: true,
       });
       for (const row of rows) {
-        if (ofAnotherAccount(row, account)) continue;
-        result.addPendingCreate(row);
+        if (ofAnotherAccount(row, this.account)) continue;
+        this.addPendingCreate(row);
         const managed = readerIdOf(type, row.properties);
         const id = managed ?? row.properties["external_id"];
         if (!validId(id)) continue;
@@ -301,29 +338,30 @@ export class ReaderIdentities {
         if (
           type === "readwise.highlight" &&
           managed === undefined &&
-          (typeof parentId !== "string" || !readerParents.has(parentId))
+          row.properties["readwise_source"] !== "reader" &&
+          (typeof parentId !== "string" || !this.readerParents.has(parentId))
         )
           continue;
         if (type === "readwise.source" && typeof exportId === "string")
-          readerParents.set(exportId, id);
+          this.readerParents.set(exportId, id);
         const key = readerIdentity(
-          account,
+          this.account,
           type === "readwise.source" ? "document" : "highlight",
           id,
         );
-        result.existing.set(key, [...(result.existing.get(key) ?? []), row]);
+        this.existing.set(key, [...(this.existing.get(key) ?? []), row]);
         if (typeof exportId === "string" && row.source_id) {
-          result.alias(
+          this.alias(
             key,
             {
               natural: row.source_id,
               readwiseId: exportId,
               ...(type === "readwise.highlight" &&
               typeof parentId === "string" &&
-              readerParents.has(parentId)
+              this.readerParents.has(parentId)
                 ? {
                     sourceId: Number(parentId),
-                    parent: readerParents.get(parentId) ?? "",
+                    parent: this.readerParents.get(parentId) ?? "",
                   }
                 : {}),
             },
@@ -332,11 +370,6 @@ export class ReaderIdentities {
         }
       }
     }
-    for (const intent of context.pendingOutbound())
-      if (!intent.acknowledged && intent.change.kind === "created")
-        result.addPendingCreate(intent.change.item);
-    await result.keepClaims();
-    return result;
   }
   private async keepClaims(): Promise<void> {
     const stored = readClaims(this.state.get(claimsKey));
@@ -394,18 +427,58 @@ export class ReaderIdentities {
     )
       this.pendingCreates.push(row);
   }
-  private async save(): Promise<void> {
-    validateAliases(this.bridge.aliases, this.account);
-    // The checkpoint also holds listing progress and content work. Keep only IDs
-    // here and compress their repeated account and parent keys to leave room.
-    const stored = {
-      ...this.bridge,
-      aliases: packIdentities(this.bridge.aliases, "identity aliases"),
+  /** Whether the rows say what these claims do, so that the next run has it from them. */
+  private said(key: string, aliases: readonly Alias[]): boolean {
+    if (multipleAliases(aliases)) return false;
+    const rows = this.existing.get(key) ?? [];
+    return aliases.every(({ readwiseId, sourceId, parent }) =>
+      rows.some(({ properties }) => {
+        const under = properties["readwise_source_id"];
+        const heldParent = this.readerParents.get(String(under));
+        return (
+          properties["readwise_id"] === readwiseId &&
+          (sourceId === undefined || under === String(sourceId)) &&
+          (parent === undefined ||
+            heldParent === undefined ||
+            heldParent === parent)
+        );
+      }),
+    );
+  }
+  /** The claims to keep, those that matter most first. One of a kind that is turned off matters to nothing. */
+  private unsaid(): [string, Alias[]][] {
+    const off = (type: string) => this.context.written?.(type).length === 0;
+    const documents = `${this.account}:reader-document:`;
+    const without = {
+      documents: off("readwise.source"),
+      highlights: off("readwise.highlight"),
     };
-    if (Buffer.byteLength(JSON.stringify(stored)) > maxBytes)
-      throw new Error(
-        "Reader identity cache exceeds its bounded capacity; import is paused without discarding identities",
-      );
+    const rank = ([key, aliases]: [string, Alias[]]) =>
+      multipleAliases(aliases) ? 0 : key.startsWith(documents) ? 1 : 2;
+    return Object.entries(this.bridge.aliases)
+      .filter(
+        ([key, aliases]) =>
+          !without[key.startsWith(documents) ? "documents" : "highlights"] &&
+          !this.said(key, aliases),
+      )
+      .sort((a, b) => rank(a) - rank(b));
+  }
+  private async save(): Promise<void> {
+    let entries = this.unsaid();
+    let { packed, kept } = packWithin(entries, aliasBytes);
+    if (kept < entries.length && this.rowsRead === undefined) {
+      await this.rows();
+      entries = this.unsaid();
+      ({ packed, kept } = packWithin(entries, aliasBytes));
+    }
+    const left = entries.slice(kept);
+    if (left.length > 0)
+      this.bridge.leftOut =
+        this.bridge.leftOut === "documents" ||
+        left.some(([key]) => key.startsWith(`${this.account}:reader-document:`))
+          ? "documents"
+          : "highlights";
+    const stored = { ...this.bridge, aliases: packed };
     const saved = await this.state.checkpoint("identities", stored);
     if (!saved.committed)
       throw new ProgressNotSaved("Reader identity cache", saved.reason);
@@ -445,6 +518,54 @@ export class ReaderIdentities {
     }
     this.enriched.set(key, properties);
   }
+  private walk(): string {
+    if (this.bridge.walk === undefined)
+      throw new Error("Reader identity walk is unavailable");
+    return this.bridge.walk;
+  }
+  private observe(source: Source, walk: string): void {
+    // Reader lists nothing under an ID that is not valid.
+    if (
+      source.source !== "reader" ||
+      (source.external_id && !validId(source.external_id))
+    )
+      return;
+    if (source.external_id)
+      this.alias(
+        readerIdentity(this.account, "document", source.external_id),
+        {
+          natural: identity(this.account, "source", source.user_book_id),
+          readwiseId: String(source.user_book_id),
+        },
+        source.is_deleted ? {} : mapSource(this.account, source).properties,
+      );
+    for (const highlight of source.highlights) {
+      if (!validId(highlight.external_id)) continue;
+      this.alias(
+        readerIdentity(this.account, "highlight", highlight.external_id),
+        {
+          natural: identity(this.account, "highlight", highlight.id),
+          readwiseId: String(highlight.id),
+          observed: walk,
+          sourceId: source.user_book_id,
+          parent:
+            source.external_id === "" ? null : (source.external_id ?? null),
+          ...(typeof source.is_deleted === "boolean" &&
+          typeof highlight.is_deleted === "boolean"
+            ? { active: !source.is_deleted && !highlight.is_deleted }
+            : {}),
+        },
+        highlight.is_deleted
+          ? {}
+          : mapHighlight(
+              this.account,
+              source.user_book_id,
+              highlight,
+              source.source,
+            ).properties,
+      );
+    }
+  }
   useClient(client: ExportClient): void {
     this.client = client;
   }
@@ -480,7 +601,10 @@ export class ReaderIdentities {
         start: new Date().toISOString(),
         walk: randomUUID().replaceAll("-", ""),
       };
-      if (full) delete this.bridge.lower;
+      if (full) {
+        delete this.bridge.lower;
+        delete this.bridge.leftOut;
+      }
       // Overlap the prior walk to discover claims added while its pages were read.
       else this.bridge.lower = previous;
       this.prepared = false;
@@ -524,62 +648,14 @@ export class ReaderIdentities {
         at--;
         continue;
       }
-      const walk = this.bridge.walk;
-      if (walk === undefined)
-        throw new Error("Reader identity walk is unavailable");
+      const walk = this.walk();
+      if (page.results.some(({ source }) => source === "reader"))
+        await this.rows();
       for (const source of page.results) {
         const held = collected.get(source.user_book_id) ?? [];
         held.push(source);
         collected.set(source.user_book_id, held);
-        if (source.source !== "reader") continue;
-        // Reader lists nothing under an ID that is not valid.
-        if (source.external_id && !validId(source.external_id)) continue;
-        if (source.external_id) {
-          const parent = readerIdentity(
-            this.account,
-            "document",
-            source.external_id,
-          );
-          this.alias(
-            parent,
-            {
-              natural: identity(this.account, "source", source.user_book_id),
-              readwiseId: String(source.user_book_id),
-            },
-            source.is_deleted ? {} : mapSource(this.account, source).properties,
-          );
-        }
-        for (const highlight of source.highlights) {
-          if (!validId(highlight.external_id)) continue;
-          const key = readerIdentity(
-            this.account,
-            "highlight",
-            highlight.external_id,
-          );
-          this.alias(
-            key,
-            {
-              natural: identity(this.account, "highlight", highlight.id),
-              readwiseId: String(highlight.id),
-              observed: walk,
-              sourceId: source.user_book_id,
-              parent:
-                source.external_id === "" ? null : (source.external_id ?? null),
-              ...(typeof source.is_deleted === "boolean" &&
-              typeof highlight.is_deleted === "boolean"
-                ? { active: !source.is_deleted && !highlight.is_deleted }
-                : {}),
-            },
-            highlight.is_deleted
-              ? {}
-              : mapHighlight(
-                  this.account,
-                  source.user_book_id,
-                  highlight,
-                  source.source,
-                ).properties,
-          );
-        }
+        this.observe(source, walk);
       }
       if (page.nextPageCursor !== null) {
         const digest = createHash("sha256")
@@ -587,7 +663,7 @@ export class ReaderIdentities {
           .digest("hex");
         if (this.bridge.seen.includes(digest))
           throw new Error("Readwise export repeated an identity cursor");
-        if (this.bridge.seen.length >= 4096)
+        if (this.bridge.seen.length >= maxCursors)
           throw new Error("Readwise identity cursor history is full");
         this.bridge.seen.push(digest);
       }
@@ -647,30 +723,66 @@ export class ReaderIdentities {
       );
     return selected;
   }
-  private async sourceEvidence(sourceId: number): Promise<readonly Source[]> {
-    const cached = this.exportSources.get(sourceId);
-    if (cached !== undefined) return cached;
+  /** What the export says of an object, asked for where what was read of it had no room to keep. */
+  private async aliasesOf(
+    kind: "document" | "highlight",
+    id: string,
+    parentId?: string | null,
+  ): Promise<readonly Alias[]> {
+    const key = readerIdentity(this.account, kind, id);
+    const { leftOut } = this.bridge;
+    if (this.bridge.aliases[key] === undefined)
+      if (kind === "document" && leftOut === "documents")
+        await (this.documentsRead ??= this.readDocuments());
+      else if (
+        kind === "highlight" &&
+        leftOut !== undefined &&
+        validId(parentId)
+      )
+        for (const { readwiseId } of await this.aliasesOf("document", parentId))
+          for (const source of await this.sourceEvidence(Number(readwiseId)))
+            this.observe(
+              {
+                ...source,
+                highlights: source.highlights.filter(
+                  ({ external_id: external }) => external === id,
+                ),
+              },
+              this.walk(),
+            );
+    return this.bridge.aliases[key] ?? [];
+  }
+  private async readDocuments(): Promise<void> {
+    for await (const { results } of this.exportPages({}))
+      for (const source of results)
+        this.observe({ ...source, highlights: [] }, this.walk());
+  }
+  private async *exportPages(query: Query): AsyncGenerator<ExportPage> {
     if (this.client === undefined)
       throw new Error("Reader export client is unavailable");
-    const sources: Source[] = [];
-    let cursor: string | undefined;
     const seen = new Set<string>();
-    for (;;) {
+    for (let cursor: string | undefined; ;) {
       const page = parsePage(
-        await this.client.page({ sourceId, ...(cursor ? { cursor } : {}) }),
+        await this.client.page({ ...query, ...(cursor && { cursor }) }),
       );
-      sources.push(...page.results);
-      if (page.nextPageCursor === null) {
-        this.exportSources.set(sourceId, sources);
-        return sources;
-      }
+      yield page;
+      if (page.nextPageCursor === null) return;
       if (seen.has(page.nextPageCursor))
         throw new Error("Reader export preservation repeated a cursor");
-      if (seen.size >= 4096)
+      if (seen.size >= maxCursors)
         throw new Error("Reader export preservation cursor history is full");
       seen.add(page.nextPageCursor);
       cursor = page.nextPageCursor;
     }
+  }
+  private async sourceEvidence(sourceId: number): Promise<readonly Source[]> {
+    const cached = this.exportSources.get(sourceId);
+    if (cached !== undefined) return cached;
+    const sources: Source[] = [];
+    for await (const { results } of this.exportPages({ sourceId }))
+      sources.push(...results);
+    this.exportSources.set(sourceId, sources);
+    return sources;
   }
   private async verifyCurrentAliases(
     document: ReaderDocument,
@@ -739,11 +851,21 @@ export class ReaderIdentities {
         "Reader lifecycle identity needs complete export reconciliation",
       );
   }
+  /** The export source of a claim, which the row alone says where Marfa holds no row of the source. */
+  private sourceOf(key: string, alias: Alias): number | undefined {
+    if (alias.sourceId !== undefined) return alias.sourceId;
+    const under = this.existing
+      .get(key)
+      ?.find(({ properties }) => properties["readwise_id"] === alias.readwiseId)
+      ?.properties["readwise_source_id"];
+    return exportId(under) ? Number(under) : undefined;
+  }
   async resolve(document: ReaderDocument): Promise<Resolved> {
     const kind = document.category === "highlight" ? "highlight" : "document";
     const type =
       kind === "highlight" ? "readwise.highlight" : "readwise.source";
     const canonical = readerIdentity(this.account, kind, document.id);
+    await this.rows();
     if (this.claimed.has(canonical))
       return {
         canonical,
@@ -761,7 +883,7 @@ export class ReaderIdentities {
       throw new Error(
         "Reader identity admission is blocked by a pending explicit create; only its outbound confirmation can link the local row",
       );
-    const aliases = this.bridge.aliases[canonical] ?? [];
+    const aliases = await this.aliasesOf(kind, document.id, document.parent_id);
     const multiple = multipleAliases(aliases);
     if (multiple && kind !== "highlight")
       throw new Error(
@@ -783,6 +905,7 @@ export class ReaderIdentities {
           (previous, value) => ({ ...previous, ...value }),
           undefined,
         );
+    const sourceId = alias && this.sourceOf(canonical, alias);
     if (
       kind === "highlight" &&
       alias?.parent !== undefined &&
@@ -793,8 +916,8 @@ export class ReaderIdentities {
       );
     let exportText: string | undefined;
     let exportColor: string | null | undefined;
-    if (kind === "highlight" && alias?.sourceId !== undefined) {
-      const sources = await this.sourceEvidence(alias.sourceId);
+    if (kind === "highlight" && alias && sourceId !== undefined) {
+      const sources = await this.sourceEvidence(sourceId);
       try {
         if (multiple) {
           const selected = sources.flatMap((source) =>
@@ -802,7 +925,7 @@ export class ReaderIdentities {
               .filter(
                 (highlight) =>
                   source.is_deleted === false &&
-                  source.user_book_id === alias.sourceId &&
+                  source.user_book_id === sourceId &&
                   source.external_id === document.parent_id &&
                   source.source === "reader" &&
                   highlight.id === Number(alias.readwiseId) &&
@@ -829,7 +952,7 @@ export class ReaderIdentities {
           );
         }
         exportText = readerExportPassage(sources, {
-          sourceId: alias.sourceId,
+          sourceId,
           highlightId: Number(alias.readwiseId),
           readerId: document.id,
           parentId: document.parent_id,
@@ -838,7 +961,7 @@ export class ReaderIdentities {
         if (multiple) await this.setLifecycleReady(false);
         throw error;
       }
-      this.exportSources.set(alias.sourceId, sources);
+      this.exportSources.set(sourceId, sources);
       exportColor = sources
         .flatMap(({ highlights }) => highlights)
         .find(({ id }) => id === Number(alias.readwiseId))?.color;
@@ -854,7 +977,14 @@ export class ReaderIdentities {
       canonical,
       ...(multiple && alias
         ? [alias.natural]
-        : aliases.map((value) => value.natural)),
+        : aliases.flatMap((value) => [
+            value.natural,
+            identity(
+              this.account,
+              kind === "highlight" ? "highlight" : "source",
+              Number(value.readwiseId),
+            ),
+          ])),
       ...existing.flatMap((row) => (row.source_id ? [row.source_id] : [])),
     ];
     const keyed = await this.context.inspect(type, {
@@ -904,8 +1034,8 @@ export class ReaderIdentities {
       ...(alias
         ? {
             readwise_id: alias.readwiseId,
-            ...(alias.sourceId !== undefined
-              ? { readwise_source_id: String(alias.sourceId) }
+            ...(sourceId !== undefined
+              ? { readwise_source_id: String(sourceId) }
               : {}),
           }
         : {}),

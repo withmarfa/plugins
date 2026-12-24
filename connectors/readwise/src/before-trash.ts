@@ -143,7 +143,7 @@ export async function keepHeld(
   if (nothing(left) && !marks && !again) return;
   const known =
     highlights ??
-    (reader === undefined ? undefined : exportIdOf(item, context.state));
+    (reader === undefined ? undefined : await exportIdOf(item, context));
   const detail =
     known === undefined ? undefined : await vendor.highlights.highlight(known);
   // Reader takes far fewer reads a minute, but Highlights can lag behind it.

@@ -40,6 +40,7 @@ import { parseConfig } from "./config.js";
 import type { settings } from "../settings.js";
 import { ReaderIdentities } from "./identity.js";
 import { packIdentities, unpackIdentities } from "./checkpoint.js";
+import { Listed } from "./listed.js";
 import { heldRows, ProgressNotSaved } from "../held.js";
 import { untilNextRun, upsertPage, waitingText } from "../page.js";
 import { highlightReadsBack, sourceReadsBack } from "../read-back.js";
@@ -86,10 +87,10 @@ interface Walk {
   lower: string | null;
   cursor: string | null;
   seen: string[];
-  total: number | null;
-  identities: string[];
+  // How many documents its pages held so far, and in a full walk, which.
+  listed: number;
+  keys?: string;
   full: boolean;
-  missing: string[];
 }
 interface Reconcile {
   remaining: string[];
@@ -107,6 +108,8 @@ interface Progress {
   pending: string[];
 }
 const fullEvery = 24 * 60 * 60 * 1000;
+// Each is asked for by ID. The next full walk finds the rest.
+const missingLimit = 3_000;
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const timestamp = (value: unknown): value is string =>
@@ -133,10 +136,8 @@ function progress(
     return values;
   };
   saved.pending = restore(saved.pending);
-  if (saved.walk !== undefined) {
-    saved.walk.missing = restore(saved.walk.missing);
-    saved.walk.identities = restore(saved.walk.identities);
-  }
+  // The walk starts again for another fingerprint, whatever it held.
+  if (saved.fingerprint !== fingerprint) delete saved.walk;
   if (saved.reconcile !== undefined) {
     saved.reconcile.remaining = restore(saved.reconcile.remaining);
     saved.reconcile.confirmed = restore(saved.reconcile.confirmed);
@@ -158,13 +159,9 @@ function progress(
       (walk.lower !== null && !timestamp(walk.lower)) ||
       (walk.cursor !== null && typeof walk.cursor !== "string") ||
       !strings(walk.seen) ||
-      !strings(walk.missing) ||
-      !strings(walk.identities) ||
-      new Set(walk.identities).size !== walk.identities.length ||
-      (walk.total !== null &&
-        (!Number.isSafeInteger(walk.total) ||
-          walk.total < walk.identities.length)) ||
-      (walk.total === null && walk.identities.length !== 0) ||
+      !Number.isSafeInteger(walk.listed) ||
+      walk.listed < 0 ||
+      (walk.keys !== undefined && typeof walk.keys !== "string") ||
       typeof walk.full !== "boolean"
     )
       throw new Error("Reader saved walk is invalid");
@@ -184,13 +181,6 @@ async function checkpoint(scope: ReaderScope, saved: Progress): Promise<void> {
   const stored = {
     ...saved,
     pending: compact(saved.pending),
-    ...(saved.walk !== undefined && {
-      walk: {
-        ...saved.walk,
-        missing: compact(saved.walk.missing),
-        identities: compact(saved.walk.identities),
-      },
-    }),
     ...(saved.reconcile !== undefined && {
       reconcile: {
         remaining: compact(saved.reconcile.remaining),
@@ -618,14 +608,16 @@ export async function sync(
         throw new Error(
           "Reader pending metadata queue is full; page progress is retained",
         );
-      if (!(await content.enqueue(queueScope.state, jobs))) {
+      // The files of a row that is never written have nothing to go with.
+      const kept = jobs.filter(({ type }) => context.written(type).length > 0);
+      if (!(await content.enqueue(queueScope.state, kept))) {
         context.log.condition(
           "readwise:reader-content-backlog",
           "Reader listing is paused until bounded content work has room",
         );
         return false;
       }
-      if (pictures) await admitPictures(pictureScope.state, jobs, context.log);
+      if (pictures) await admitPictures(pictureScope.state, kept, context.log);
     }
     const entriesOf = (type: string) =>
       entries.filter((one) => one.type === type).map(({ entry }) => entry);
@@ -769,9 +761,6 @@ export async function sync(
         saved.completed === undefined ||
         saved.fullAt === undefined ||
         now() - Date.parse(saved.fullAt) >= fullEvery;
-      const inventory = full
-        ? await held(context, config.account)
-        : new Map<string, HeldRow>();
       saved.walk = {
         start: new Date(now()).toISOString(),
         lower: full
@@ -779,14 +768,16 @@ export async function sync(
           : new Date(Date.parse(saved.completed ?? "") - 300_000).toISOString(),
         cursor: null,
         seen: [],
-        total: null,
-        identities: [],
+        listed: 0,
         full,
-        missing: [...inventory.keys()],
       };
       await checkpoint(scope, saved);
     }
     let restarted = false;
+    let total: number | undefined;
+    // Someone goes on using Reader between the runs of one walk, which moves its count. What no page then listed is asked for by ID, and the next walk reads what changed since this one began.
+    let moves = resumed;
+    const here = new Set<string>();
     for (let at = 0; at < maxPages; at++) {
       context.signal.throwIfAborted();
       const walk: Walk | undefined = saved.walk;
@@ -806,13 +797,16 @@ export async function sync(
         )
           throw error;
         saved.walk = {
-          ...walk,
+          start: walk.start,
+          lower: walk.lower,
+          full: walk.full,
           cursor: null,
           seen: [],
-          total: null,
-          identities: [],
-          missing: [...(await held(context, config.account)).keys()],
+          listed: 0,
         };
+        total = undefined;
+        moves = false;
+        here.clear();
         await checkpoint(scope, saved);
         restarted = true;
         at--;
@@ -824,20 +818,17 @@ export async function sync(
         await checkpoint(scope, saved);
         throw new Error(message);
       };
-      const total = walk.total ?? page.count;
-      if (page.count !== total - walk.identities.length)
+      if (total === undefined || moves) total = walk.listed + page.count;
+      if (page.count !== total - walk.listed)
         await incomplete(
           "Reader remaining count does not match the listing progress",
         );
-      const observedIds = new Set([
-        ...walk.identities,
-        ...page.results.map((row) => row.id),
-      ]);
+      const unique = page.results.every(({ id }) => !here.has(id));
+      for (const { id } of page.results) here.add(id);
       if (
-        observedIds.size !== walk.identities.length + page.results.length ||
+        (!unique && !moves) ||
         page.results.length > page.count ||
-        (page.nextPageCursor === null &&
-          (page.count !== page.results.length || observedIds.size !== total))
+        (page.nextPageCursor === null && page.count !== page.results.length)
       )
         await incomplete(
           "Reader listing count does not match its unique documents",
@@ -845,7 +836,7 @@ export async function sync(
       if (page.results.length === 0 && page.nextPageCursor !== null)
         await incomplete("Reader returned an empty intermediate listing page");
       if (page.nextPageCursor !== null) {
-        const digest = hash(page.nextPageCursor);
+        const digest = hash(page.nextPageCursor).slice(0, 16);
         if (walk.seen.includes(digest))
           throw new Error("Reader repeated a listing cursor");
         if (walk.seen.length >= 4096)
@@ -853,25 +844,34 @@ export async function sync(
         walk.seen.push(digest);
       }
       if (!(await importDocuments(page.results))) return false;
-      walk.total = total;
-      walk.identities = [...observedIds];
-      const observed = new Set(
-        page.results
-          .filter((row) => row.category !== "note")
-          .map((row) =>
+      const listed = !walk.full
+        ? undefined
+        : walk.keys === undefined
+          ? Listed.of(total, walk.start)
+          : Listed.read(walk.keys, walk.start);
+      for (const { id, category } of page.results)
+        if (category !== "note")
+          listed?.add(
             readerIdentity(
               config.account,
-              row.category === "highlight" ? "highlight" : "document",
-              row.id,
+              category === "highlight" ? "highlight" : "document",
+              id,
             ),
-          ),
-      );
-      walk.missing = walk.missing.filter((key) => !observed.has(key));
+          );
+      walk.listed += page.results.length;
+      if (listed !== undefined) walk.keys = listed.toString();
       if (page.nextPageCursor === null) {
         saved.completed = walk.start;
-        if (walk.full) {
+        if (listed !== undefined) {
           saved.fullAt = walk.start;
-          saved.reconcile = { remaining: walk.missing, confirmed: [] };
+          const missing = [...(await held(context, config.account))].flatMap(
+            ([key, { state }]) =>
+              state === "active" && !listed.has(key) ? [key] : [],
+          );
+          saved.reconcile = {
+            remaining: missing.slice(0, missingLimit),
+            confirmed: [],
+          };
         }
         delete saved.walk;
         await checkpoint(scope, saved);

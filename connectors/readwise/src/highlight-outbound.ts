@@ -249,7 +249,7 @@ export const colorWaits = () =>
 async function updateInReader(
   change: Change,
   id: string,
-  { state }: OutboundContext,
+  context: OutboundContext,
   vendor: Vendor,
 ): Promise<Entry | undefined> {
   const { item } = change;
@@ -257,7 +257,7 @@ async function updateInReader(
   const before = await readerHighlight(id, vendor);
   if (before === undefined) throw gone("Reader");
   const document = await sendToReader(before, wanted.note, change, vendor);
-  const known = readwiseId(item) ?? exportIdOf(item, state);
+  const known = readwiseId(item) ?? (await exportIdOf(item, context));
   let detail: HighlightDetail | undefined;
   if (wanted.color !== undefined) {
     detail =

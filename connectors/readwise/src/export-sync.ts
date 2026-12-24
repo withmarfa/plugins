@@ -585,6 +585,7 @@ export async function sync(
             );
         },
     options.held,
+    options.readerListing === true && !hinted,
   );
   const shape = hash([
     readerBase,
