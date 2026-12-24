@@ -53,6 +53,7 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
   ];
   let allowQueue = true;
   let writeFails = false;
+  let archiveFails = false;
   const context: ReaderContext = {
     env: {
       readwise_account: "one",
@@ -143,6 +144,7 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
           return Promise.resolve();
         },
         archive: (_type, keys) => {
+          if (archiveFails) return Promise.reject(new Error("archive failed"));
           archives.push(...keys);
           return Promise.resolve();
         },
@@ -219,6 +221,9 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
     },
     failWrite: () => {
       writeFails = true;
+    },
+    failArchive: (fails: boolean) => {
+      archiveFails = fails;
     },
   };
 }
@@ -484,13 +489,42 @@ describe("Reader upgrade to display fields and kinds", () => {
   });
 });
 describe("Reader upstream disappearance", () => {
-  it("preflights the entire confirmed set before archiving any row", async () => {
+  it("hands every confirmed deletion to the kit and then asks only for changes", async () => {
     const f = fixture();
     f.setPages([[]]);
     for (let n = 0; n < 21; n++) f.rows.push(stored(String(n)));
     await f.run();
-    expect(f.archives).toEqual([]);
-    expect(f.conditions.has("readwise:reader-delete-limit")).toBe(true);
+    await f.run();
+    expect(f.archives).toHaveLength(21);
+    expect(f.requests.at(-1)?.updatedAfter).toBeDefined();
+  });
+  it("archives the confirmed set on the next run where a run stopped before archiving it", async () => {
+    const f = fixture();
+    f.setPages([[]]);
+    for (let n = 0; n < 21; n++) f.rows.push(stored(String(n)));
+    f.failArchive(true);
+    await expect(f.run()).rejects.toThrow("archive failed");
+    f.failArchive(false);
+    const asked = f.requests.length;
+    await f.run();
+    expect(f.archives).toHaveLength(21);
+    expect(f.requests[asked]?.updatedAfter).toBeDefined();
+  });
+  it("leaves out of the confirmed set a document that Reader lists again while others are confirmed", async () => {
+    const f = fixture();
+    f.setPages([[]]);
+    f.rows.push(stored("back"), stored("unanswered"));
+    const answer = f.reader.document.bind(f.reader);
+    f.reader.document = (id) =>
+      id === "unanswered"
+        ? Promise.reject(new Error("lookup failed"))
+        : answer(id);
+    await f.run();
+    f.setPages([[{ id: "back", category: "article" }]]);
+    await f.run();
+    f.reader.document = answer;
+    await f.run();
+    expect(f.archives).toEqual(["one:reader-document:unanswered"]);
   });
   it("archives a small missing set only after complete listing and direct emptiness", async () => {
     const f = fixture();
@@ -546,7 +580,6 @@ describe("Reader upstream disappearance", () => {
     expect(f.archives).toEqual(
       documents.map((document) => `one:reader-document:${document.id}`),
     );
-    expect(f.conditions.has("readwise:reader-delete-limit")).toBe(false);
   });
   it("archives nothing for a document that has moved out of Reader's archive", async () => {
     const f = fixture();

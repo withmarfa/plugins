@@ -692,23 +692,12 @@ export async function sync(
       await checkpoint(scope, saved);
     }
     if (current.remaining.length > 0) return;
-    const gone = [...new Set(current.confirmed)].filter(
-      (key) => !waiting.key(key),
+    // The kit holds a large batch, and keeps its keys until it is confirmed or
+    // an upsert sends one again.
+    await archive(
+      inventory,
+      current.confirmed.filter((key) => !waiting.key(key)),
     );
-    const waits = (key: string) => inventory.get(key)?.waits === true;
-    await archive(inventory, gone.filter(waits));
-    const confirmed = gone.filter((key) => !waits(key));
-    if (confirmed.length > 20) {
-      context.log.condition(
-        "readwise:reader-delete-limit",
-        `${String(confirmed.length)} missing Reader items exceed the safety limit; none are archived`,
-      );
-      delete saved.reconcile;
-      delete saved.fullAt;
-      await checkpoint(scope, saved);
-      return;
-    }
-    await archive(inventory, confirmed);
     delete saved.reconcile;
     await checkpoint(scope, saved);
   };
@@ -864,6 +853,11 @@ export async function sync(
           ),
       );
       walk.missing = walk.missing.filter((key) => !observed.has(key));
+      // Confirmed gone while other lookups still wait, and listed since.
+      if (saved.reconcile !== undefined)
+        saved.reconcile.confirmed = saved.reconcile.confirmed.filter(
+          (key) => !observed.has(key),
+        );
       if (page.nextPageCursor === null) {
         saved.completed = walk.start;
         if (walk.full) {
