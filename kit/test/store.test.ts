@@ -196,6 +196,20 @@ describe("agreement acknowledgments", () => {
       clear: [],
     });
   });
+  it("keeps the others where one is too large or its row is gone, and answers which it did not", async () => {
+    const { store, calls } = fixture([
+      { written: 1, cleared: 0, skipped: ["gone"] },
+    ]);
+    store.set("ok", agreement);
+    store.set("gone", agreement);
+    const large = { ...agreement, link: "x".repeat(17_000) };
+    store.set("large", large);
+    const unkept = await store.keep(["ok", "gone", "large"], () => undefined);
+    expect([...unkept].sort()).toEqual(["gone", "large"]);
+    expect(calls).toHaveLength(1);
+    expect(store.get("gone")).toBeUndefined();
+    expect(store.get("large")).toEqual(large);
+  });
   it.each([
     undefined,
     {},

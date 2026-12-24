@@ -1,7 +1,9 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Change, Entry } from "../src/define.js";
+import { Unreachable } from "../src/rows.js";
 import {
   Harness,
+  labelledType,
   linkedType,
   testFields,
   vendor,
@@ -256,6 +258,358 @@ it("keeps a tag re-added in Marfa after a stop between Marfa's removal reaching 
   expect(await harness.twoWay(held)).toBe(0);
   expect(tagsOf(row.id)).toEqual(["a", "y"]);
   expect(thing(held, "one").tags.sort()).toEqual(["a", "y"]);
+});
+
+describe("a tag or favorite a run was about to write when it was cut off", () => {
+  type Request = { method: string; path: string; body: unknown };
+  const tagWrite = ({ method, path }: Request) =>
+    method === "PUT" && path.endsWith("/tags");
+  const save = ({ method, path }: Request) =>
+    `${method} ${path}` === agreementRoute();
+  const inField = () => {
+    harness.server.installType({ ...labelledType });
+    harness.server.mapping = {
+      version: 1,
+      kinds: { entry: { tags: { field: "labels" } } },
+      rewrites: [],
+    };
+  };
+  const fieldWrite = ({ method, path, body }: Request) =>
+    method === "PATCH" &&
+    path.startsWith("/items/") &&
+    JSON.stringify(body).includes('"labels"');
+
+  // Refuses every request from the first this answers for.
+  async function cutOff(
+    held: Vendor,
+    from: (request: Request) => boolean,
+  ): Promise<void> {
+    let down = false;
+    harness.server.beforeAnswer = (request) => {
+      if (request.path.endsWith("/hold")) return;
+      down ||= from(request);
+      if (down)
+        harness.server.refuseWhere(
+          `${request.method} ${request.path}`,
+          () => true,
+          503,
+          "unavailable",
+        );
+    };
+    expect(await harness.twoWay(held)).not.toBe(0);
+    harness.server.beforeAnswer = undefined;
+    harness.server.stopRefusing();
+  }
+  const ran = async (held: Vendor) => {
+    held.changes = [];
+    expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    return tagChanges(held).map(({ tags, favorite }) => ({
+      ...tags,
+      ...(favorite !== undefined && { favorite }),
+    }));
+  };
+  const id = () => harness.server.row("one").id;
+  const wrote = (): ((request: Request) => boolean) => {
+    const before = harness.server.tagWrites;
+    return (one) => save(one) && harness.server.tagWrites > before;
+  };
+
+  it.each([
+    ["before Marfa took it", () => tagWrite],
+    ["before it was agreed", wrote],
+  ])("is not sent back where the service removed it, %s", async (_, when) => {
+    const held = bookmarks({ one: ["a", "x"] });
+    thing(held, "one").favorite = true;
+    await ran(held);
+    Object.assign(thing(held, "one"), { tags: ["a"], favorite: false });
+    await cutOff(held, when());
+    expect(await ran(held)).toEqual([]);
+    expect(tagsOf(id())).toEqual(["a"]);
+    expect(thing(held, "one")).toMatchObject({ tags: ["a"], favorite: false });
+  });
+
+  it("is removed in Marfa where the service added it and has since removed it", async () => {
+    const held = bookmarks({ one: ["a"] });
+    await ran(held);
+    Object.assign(thing(held, "one"), { tags: ["a", "x"], favorite: true });
+    await cutOff(held, wrote());
+    expect(tagsOf(id())).toEqual(["a", "favorite", "x"]);
+    Object.assign(thing(held, "one"), { tags: ["a"], favorite: false });
+    expect(await ran(held)).toEqual([]);
+    expect(tagsOf(id())).toEqual(["a"]);
+  });
+
+  it("is sent as removed where a person took it off since", async () => {
+    const held = bookmarks({ one: ["a"] });
+    await ran(held);
+    Object.assign(thing(held, "one"), { tags: ["a", "x"], favorite: true });
+    await cutOff(held, wrote());
+    harness.server.setTags(id(), ["a"]);
+    expect(await ran(held)).toEqual([
+      { added: [], removed: ["x"], favorite: false },
+    ]);
+    expect(tagsOf(id())).toEqual(["a"]);
+  });
+
+  it("is agreed by what the row holds now where the log is lost", async () => {
+    const held = bookmarks({ one: ["a"] });
+    await ran(held);
+    thing(held, "one").tags = ["a", "x"];
+    await cutOff(held, wrote());
+    thing(held, "one").tags = ["a"];
+    harness.server.tooOld = true;
+    expect(await ran(held)).toEqual([]);
+    expect(tagsOf(id())).toEqual(["a"]);
+  });
+
+  it("goes by nothing the row held before the write", async () => {
+    const held = bookmarks({ one: ["a", "x"] });
+    await ran(held);
+    harness.server.setTags(id(), ["a"]);
+    harness.server.setTags(id(), ["a", "x"]);
+    thing(held, "one").tags = ["a"];
+    await cutOff(held, tagWrite);
+    expect(tagsOf(id())).toEqual(["a", "x"]);
+    expect(await ran(held)).toEqual([]);
+    expect(tagsOf(id())).toEqual(["a"]);
+  });
+
+  it("holds for tags kept in a field", async () => {
+    inField();
+    const held = bookmarks({ one: ["a"] });
+    await ran(held);
+    const labels = () => harness.server.row("one").properties["labels"];
+    thing(held, "one").tags = ["a", "x"];
+    await cutOff(
+      held,
+      (one) => save(one) && (labels() as string[]).includes("x"),
+    );
+    thing(held, "one").tags = ["a"];
+    expect(await ran(held)).toEqual([]);
+    expect(labels()).toEqual(["a"]);
+    thing(held, "one").tags = [];
+    await cutOff(held, fieldWrite);
+    expect(await ran(held)).toEqual([]);
+    expect(labels()).toEqual([]);
+  });
+
+  it.each([
+    ["none", { tags: "none" as const, favorite: false }],
+    ["the tags alone", { favorite: false }],
+  ])(
+    "holds once a choice of the owner's brings more than %s",
+    async (_, before) => {
+      harness.server.mapping = {
+        version: 1,
+        kinds: { entry: before },
+        rewrites: [],
+      };
+      const held = bookmarks({ one: ["a"] });
+      await ran(held);
+      thing(held, "one").tags = ["a", "x"];
+      harness.server.mapping = {
+        version: 2,
+        kinds: { entry: {} },
+        rewrites: [],
+      };
+      await cutOff(held, wrote());
+      expect(tagsOf(id())).toEqual(["a", "x"]);
+      thing(held, "one").tags = ["a"];
+      expect(await ran(held)).toEqual([]);
+      expect(tagsOf(id())).toEqual(["a"]);
+    },
+  );
+
+  it.each([
+    ["before it was sent", (held: Vendor) => () => held.changes.length > 0],
+    ["for the save alone", () => save],
+  ])("is still sent as removed after a run cut off %s", async (_, when) => {
+    const held = bookmarks({ one: ["a", "x"] });
+    thing(held, "one").favorite = true;
+    await ran(held);
+    harness.server.setTags(id(), ["a"]);
+    const { answer } = held;
+    held.answer = () => {
+      throw new Unreachable("not sent");
+    };
+    held.changes = [];
+    await cutOff(held, when(held));
+    held.answer = answer;
+    expect(await ran(held)).toEqual([
+      { added: [], removed: ["x"], favorite: false },
+    ]);
+    expect(tagsOf(id())).toEqual(["a"]);
+    expect(thing(held, "one").tags).toEqual(["a"]);
+  });
+
+  it("gives way to an undo once the service took it without an answer", async () => {
+    const held = bookmarks({ one: ["a", "x"] });
+    await ran(held);
+    const { answer } = held;
+    held.answer = (change) => {
+      answer?.(change);
+      throw new Unreachable("no answer");
+    };
+    harness.server.setTags(id(), ["a", "y", "favorite"]);
+    expect(await ran(held)).toHaveLength(1);
+    expect(thing(held, "one")).toMatchObject({
+      tags: ["a", "y"],
+      favorite: true,
+    });
+    held.answer = answer;
+    harness.server.setTags(id(), ["a", "x"]);
+    expect(await ran(held)).toEqual([
+      { added: ["x"], removed: ["y"], favorite: false },
+    ]);
+    expect(tagsOf(id())).toEqual(["a", "x"]);
+    expect(thing(held, "one")).toMatchObject({
+      tags: ["a", "x"],
+      favorite: false,
+    });
+    await ran(held);
+    expect(harness.agreement(id())?.["tags"]).not.toHaveProperty("sent");
+  });
+
+  it("gives way to an undo that no run has read the service since", async () => {
+    const held = bookmarks({ one: ["a"] });
+    await ran(held);
+    const { answer, entries } = held;
+    held.answer = (change) => {
+      answer?.(change);
+      throw new Unreachable("no answer");
+    };
+    harness.server.setTags(id(), ["a", "y"]);
+    await ran(held);
+    held.answer = answer;
+    held.entries = [];
+    harness.server.setTags(id(), ["a", "z"]);
+    expect(await ran(held)).toEqual([{ added: ["z"], removed: [] }]);
+    held.entries = entries;
+    expect(await ran(held)).toEqual([{ added: [], removed: ["y"] }]);
+    expect(tagsOf(id())).toEqual(["a", "z"]);
+  });
+
+  it("is saved in one request for all the rows, and nothing is written where that fails", async () => {
+    const keys = Array.from({ length: 60 }, (_, at) => String(at + 1));
+    const held = bookmarks(
+      Object.fromEntries(keys.map((key) => [key, ["a", "x"]])),
+    );
+    await ran(held);
+    await ran(held);
+    const saves = (since: number) =>
+      harness.server.requests.slice(since).filter(save).length;
+    let since = harness.server.requests.length;
+    await ran(held);
+    const quiet = saves(since);
+    for (const key of keys) thing(held, key).tags = ["a"];
+    since = harness.server.requests.length;
+    await ran(held);
+    expect(saves(since)).toBe(quiet + 1);
+    for (const key of keys) thing(held, key).tags = ["a", "y"];
+    const writes = harness.server.tagWrites;
+    await cutOff(
+      held,
+      (one) => save(one) && JSON.stringify(one.body).includes('"writing"'),
+    );
+    expect(harness.server.tagWrites).toBe(writes);
+  });
+
+  it("sends the others where a row was purged meanwhile", async () => {
+    const keys = Array.from({ length: 5 }, (_, at) => String(at + 1));
+    const held = bookmarks(
+      Object.fromEntries(keys.map((key) => [key, ["a", "x"]])),
+    );
+    await ran(held);
+    for (const key of keys)
+      harness.server.setTags(harness.server.row(key).id, ["a"]);
+    harness.server.beforeAnswer = (request) => {
+      if (!JSON.stringify(request.body ?? "").includes('"sent"')) return;
+      harness.server.beforeAnswer = undefined;
+      harness.server.purge("3");
+    };
+    expect(await ran(held)).toHaveLength(4);
+  });
+
+  it("gives way to an undo of what was sent once another writer was met", async () => {
+    const held = bookmarks({ one: ["a"] });
+    await ran(held);
+    thing(held, "one").tags = ["a", "x"];
+    harness.server.beforeTagWrite = (row) => {
+      harness.server.setTags(row, ["a", "m"]);
+    };
+    held.changes = [];
+    await cutOff(held, () => held.changes.length > 0);
+    expect(thing(held, "one").tags).toEqual(["a", "x", "m"]);
+    harness.server.setTags(id(), ["a", "x"]);
+    expect(await ran(held)).toEqual([{ added: [], removed: ["m"] }]);
+    expect(tagsOf(id())).toEqual(["a", "x"]);
+  });
+
+  it("sends nothing from before its kind began to be carried anew", async () => {
+    const held = bookmarks({ one: ["a"] });
+    await ran(held);
+    thing(held, "one").tags = ["a", "x"];
+    await cutOff(held, wrote());
+    harness.server.setTags(id(), ["a"]);
+    held.carriesFrom = "a later version";
+    expect(await ran(held)).toEqual([]);
+    expect(await ran(held)).toEqual([]);
+  });
+
+  it("carries none of the tags kept in original_values", async () => {
+    const service = Array.from({ length: 102 }, (_, at) => `t${String(at)}`);
+    const held = bookmarks({ one: ["a"] });
+    held.kindType = {
+      ...linkedType,
+      fields: { ...linkedType.fields, original_values: { type: "object" } },
+    };
+    held.kindFields = [...testFields, "original_values"];
+    await ran(held);
+    harness.server.setTags(id(), ["a", "mine"]);
+    thing(held, "one").tags = ["a", ...service];
+    const { version } = harness.server.row("one");
+    // The entry's write, then the one for what the person's tag left no room for.
+    await cutOff(
+      held,
+      (one) => save(one) && harness.server.row("one").version > version + 1,
+    );
+    held.entries = [];
+    held.changes = [];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes.map(({ changed }) => [...changed])).not.toContainEqual([
+      "original_values",
+    ]);
+    expect(raised("put-back:")).toEqual([]);
+  });
+
+  it("writes the tags of a row whose agreement has no room to say so", async () => {
+    const tags = (first: string) =>
+      Array.from({ length: 90 }, (_, at) =>
+        `${first}${String(at)}`.padEnd(100, "-"),
+      );
+    const held = bookmarks({ one: tags("a") });
+    await ran(held);
+    thing(held, "one").tags = tags("b");
+    expect(await ran(held)).toEqual([]);
+    expect(tagsOf(id())).toEqual(tags("b").sort());
+  });
+});
+
+it("removes in Marfa a tag the service took off as it took another", async () => {
+  const held = bookmarks({ one: ["a", "x"] });
+  thing(held, "one").favorite = true;
+  await harness.twoWay(held);
+  const { id } = harness.server.row("one");
+  harness.server.setTags(id, ["a", "x", "m", "favorite"]);
+  held.answer = () => {
+    Object.assign(thing(held, "one"), { tags: ["a", "m"], favorite: false });
+    return thing(held, "one");
+  };
+  expect(await harness.twoWay(held)).toBe(0);
+  held.changes = [];
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(held.changes).toEqual([]);
+  expect(tagsOf(id)).toEqual(["a", "m"]);
 });
 
 it("lands a checkpointed page's tags though a later page fails", async () => {

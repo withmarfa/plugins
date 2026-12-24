@@ -1120,10 +1120,6 @@ export class ScriptedServer {
       this.movedByOthers.add(id);
   }
 
-  setWriter(id: string, key: string): void {
-    this.writers.set(id, { ...connectorWriter, id: key });
-  }
-
   stateWriter(id: string): StateWriter | null {
     return this.stateWriters.get(id) ?? null;
   }
@@ -2980,7 +2976,7 @@ export class ScriptedServer {
         return;
       }
       if (method === "GET" && parts[2] === "versions") {
-        if (row === undefined) {
+        if (row === undefined || row.state === "trashed") {
           refuse(404, "item_not_found");
           return;
         }

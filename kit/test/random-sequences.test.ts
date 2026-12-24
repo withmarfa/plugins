@@ -7,9 +7,31 @@ import { Harness, testType, vendor, type Vendor } from "./harness.js";
 const count = Number(process.env["RANDOM_SEQUENCES"] ?? 0);
 const first = Number(process.env["RANDOM_SEED"] ?? Date.now() % 1_000_000);
 
+const faults = [
+  "a value sent that no one typed",
+  "a person's edit lost to an older value",
+  "the service's change lost to an older value",
+  "a condition that names an edit no one made",
+  "two sides that never agree",
+  "a tag or favorite sent that no one changed",
+  "a person's tag or favorite lost",
+  "the service's tag or favorite lost",
+  "tags or a favorite that never agree",
+  "a run with no fault that fails",
+  // The two sides agreed nothing yet, so the service's values stand.
+  "a change lost on an item whose create was cut off",
+  // Said by a run that stopped before its report.
+  "a person's edit lost in a conflict with no word",
+  "the service's change lost in a conflict with no word",
+] as const;
+type Fault = (typeof faults)[number];
+const allowed: readonly Fault[] = faults.slice(-3);
+
 const fields = ["title", "note", "link"] as const;
-type Field = (typeof fields)[number];
+const tagNames = ["a", "b", "c"] as const;
+const favorite = "favorite";
 type Side = "marfa" | "service";
+type Value = string | boolean;
 
 function randomFrom(seed: number): () => number {
   let state = seed;
@@ -21,35 +43,175 @@ function randomFrom(seed: number): () => number {
   };
 }
 
-interface Held {
-  readonly id: string;
-  readonly values: Record<Field, string>;
-  changed: number;
+// A change that a person made on one side, over what that side then held.
+interface Made {
+  readonly side: Side;
+  readonly value: Value;
+  readonly at: number;
+  // Not one from the other side that no run is known to have carried here: this
+  // may have been made over it or beside it, and nothing says which.
+  readonly over: Made | undefined;
+  readonly before: Value;
+  // The other side has held it.
+  reached: boolean;
+  // A run that carried it to the service ended well.
+  known: boolean;
 }
 
-// The last value each side gave a field since both held the same.
-type Since = Partial<Record<Side, { value: string; at: number }>>;
+// One field, tag or favorite of one item, as each side holds it.
+class Unit {
+  private here: Record<Side, { value: Value; from: Made | undefined }>;
+  private made: Made[] = [];
+  // Sent over a change that the run could not have read, which only the
+  // connector's own check at the service can prevent.
+  raced = false;
+
+  constructor(
+    readonly name: string,
+    value: Value,
+  ) {
+    this.here = {
+      marfa: { value, from: undefined },
+      service: { value, from: undefined },
+    };
+  }
+
+  value(side: Side): Value {
+    return this.here[side].value;
+  }
+
+  last(side: Side): Made | undefined {
+    return this.changes().findLast((one) => one.side === side);
+  }
+
+  wasSet(side: Side, value: Value): boolean {
+    return this.typed.has(`${side} ${String(value)}`);
+  }
+  private readonly typed = new Set<string>();
+
+  set(side: Side, value: Value, at: number): void {
+    const { from } = this.here[side];
+    const one: Made = {
+      side,
+      value,
+      at,
+      over:
+        side === "service" && from?.side === "marfa" && !from.known
+          ? undefined
+          : from,
+      before: this.here[side].value,
+      reached: false,
+      known: false,
+    };
+    this.typed.add(`${side} ${String(value)}`);
+    this.made.push(one);
+    this.here[side] = { value, from: one };
+  }
+
+  before(side: Side): Value | undefined {
+    return this.made.findLast((one) => one.side === side)?.before;
+  }
+
+  // One undone before the other side heard of it changed nothing.
+  private changes(): Made[] {
+    return this.made.filter((one) => {
+      let first = one;
+      const undone = new Set<Made>();
+      for (;;) {
+        undone.add(first);
+        if (first.over?.side !== one.side || first.over.reached) break;
+        first = first.over;
+      }
+      const last = this.made.findLast(
+        (other) =>
+          undone.has(other) ||
+          (other.side === one.side &&
+            [...undone].some((earlier) => follows(other, earlier))),
+      );
+      return (
+        last === undefined ||
+        last.value !== first.before ||
+        [...undone, last].some(({ reached }) => reached)
+      );
+    });
+  }
+
+  // The connector wrote this on one side.
+  carried(side: Side, value: Value): void {
+    if (this.here[side].value === value) return;
+    const from = this.made.findLast((one) => one.value === value);
+    if (from !== undefined && from.side !== side) from.reached = true;
+    this.here[side] = { value, from };
+  }
+
+  // The run ended well, so what it carried here is agreed.
+  ended(): void {
+    const { from } = this.here.service;
+    if (from?.side === "marfa") from.known = true;
+  }
+
+  contested(): boolean {
+    const changes = this.changes();
+    return changes.some((one) =>
+      changes.some(
+        (other) =>
+          one.side !== other.side &&
+          !follows(one, other) &&
+          !follows(other, one),
+      ),
+    );
+  }
+
+  // What the two sides should hold: the one value, or either of two that were
+  // set apart.
+  wanted(): readonly Made[] {
+    const [mine, theirs] = [this.last("marfa"), this.last("service")];
+    if (mine === undefined || theirs === undefined)
+      return [mine ?? theirs].filter((one) => one !== undefined);
+    if (follows(mine, theirs)) return [mine];
+    if (follows(theirs, mine)) return [theirs];
+    return [mine, theirs];
+  }
+
+  settle(): void {
+    this.made = [];
+    this.raced = false;
+    this.here.marfa.from = undefined;
+    this.here.service.from = undefined;
+  }
+}
+
+function follows(one: Made, other: Made): boolean {
+  for (let over = one.over; over !== undefined; over = over.over)
+    if (over === other) return true;
+  return false;
+}
+
+interface Thing {
+  readonly id: string;
+  readonly units: Map<string, Unit>;
+  changed: number;
+  // No run that read it has ended well.
+  fresh: boolean;
+  // Changed in Marfa while it was.
+  early: boolean;
+}
 
 class Sequence {
   readonly steps: string[] = [];
-  readonly lost: string[] = [];
+  readonly found: [Fault, string][] = [];
   private readonly random: () => number;
-  private readonly items = new Map<string, Held>();
-  private readonly since = new Map<string, Since>();
-  // What the service took from Marfa where the answer was lost or the run was
-  // cut off. It reads as the service's change, which can win over a later edit.
-  private readonly unanswered = new Map<string, string>();
-  // Fields whose journaled write may be sent again before the service is read:
-  // whether that replaces what the service took since is the connector's to say.
-  private readonly journaled = new Set<string>();
-  private readonly replaceable = new Set<string>();
+  private readonly things = new Map<string, Thing>();
   private readonly held: Vendor = vendor();
   private readonly timed: boolean;
   private readonly answers: "whole" | "none";
   private made = 0;
-  private failing: "before" | "after" | undefined;
-  private readonly taken = new Map<string, string>();
-  private answerLost = false;
+  private failing: "before" | "after" | "killed" | undefined;
+  private down = false;
+  private readAt = 0;
+  // The fields and tags of a send that got no answer.
+  private unanswered: { id: string; name: string }[] = [];
+  private words = new Set<string>();
 
   private constructor(
     private readonly harness: Harness,
@@ -58,15 +220,17 @@ class Sequence {
     this.random = randomFrom(seed);
     this.timed = this.chance(0.6);
     this.answers = this.chance(0.7) ? "whole" : "none";
-    this.held.journaled = this.chance(0.6);
+    this.held.journaled = this.chance(0.5);
+    this.held.tagKind = { tags: true, favorite: true };
     this.held.duringChange = () => {
-      if (this.chance(0.15)) this.edit(this.pick(["marfa", "service"]), true);
+      if (this.chance(0.15)) this.edit(this.pick(["marfa", "service"]));
     };
     this.held.answer = (change) => this.take(change);
     this.held.twoWayRead = async (context) => {
+      this.readAt = this.now();
       await context.upsert(
         testType.id,
-        [...this.items.values()].map((one) => this.entry(one)),
+        [...this.things.values()].map((one) => this.entry(one)),
       );
     };
     this.steps.push(
@@ -100,10 +264,16 @@ class Sequence {
     return server.time;
   }
 
-  private entry(one: Held): Entry {
+  private entry(one: Thing): Entry {
+    const value = (name: string) => one.units.get(name)?.value("service");
     return {
       source_id: one.id,
-      properties: { ...one.values, vendor_id: one.id },
+      properties: {
+        ...Object.fromEntries(fields.map((name) => [name, value(name)])),
+        vendor_id: one.id,
+      },
+      tags: tagNames.filter((name) => value(name) === true),
+      favorite: value(favorite) === true,
       ...(this.timed && { changed_at: new Date(one.changed).toISOString() }),
     };
   }
@@ -112,190 +282,283 @@ class Sequence {
     return this.harness.server.rows.find(({ source_id }) => source_id === id);
   }
 
-  private noted(side: Side, id: string, field: Field, value: string): void {
-    const key = `${id} ${field}`;
-    this.since.set(key, {
-      ...this.since.get(key),
-      [side]: { value, at: this.harness.server.time },
-    });
+  // What the connector wrote in Marfa since this last looked.
+  private look(): void {
+    for (const one of this.things.values()) {
+      const row = this.row(one.id);
+      if (row === undefined) continue;
+      const tags = this.harness.server.tags.get(row.id) ?? [];
+      for (const [name, unit] of one.units)
+        unit.carried(
+          "marfa",
+          isField(name) ? String(row.properties[name]) : tags.includes(name),
+        );
+    }
   }
 
-  private edit(side: Side, sending = false): void {
-    if (this.items.size === 0) return;
-    const one = this.pick([...this.items.values()]);
-    const field = this.pick(fields);
-    const row = this.row(one.id);
-    if (row?.state !== "active") return;
-    // A send replaces what the service took of the same field since the read.
-    if (
-      sending &&
-      side === "service" &&
-      this.since.get(`${one.id} ${field}`)?.marfa !== undefined
-    )
-      return;
+  private edit(side: Side, named?: { id: string; name: string }): void {
+    const one =
+      named === undefined
+        ? this.pick([...this.things.values()])
+        : this.things.get(named.id);
+    const row = one && this.row(one.id);
+    if (one === undefined || row === undefined) return;
+    if (side === "marfa" && row.state !== "active") return;
+    this.look();
+    const name =
+      named?.name ?? this.pick([...fields, ...fields, ...tagNames, favorite]);
+    const unit = one.units.get(name) as Unit;
+    const now = unit.value(side);
+    const before = unit.before(side);
+    const undo = before !== undefined && before !== now && this.chance(0.3);
     this.made += 1;
-    const value =
-      field === "link"
-        ? `https://${side}.example/${String(this.made)}`
-        : `${side} ${String(this.made)}`;
-    if (side === "marfa") this.harness.server.edit(row.id, { [field]: value });
+    const value = !isField(name)
+      ? now !== true
+      : undo
+        ? before
+        : name === "link"
+          ? `https://${side}.example/${String(this.made)}`
+          : `${side} ${String(this.made)}`;
+    unit.set(side, value, this.now());
+    one.early ||= side === "marfa" && one.fresh;
+    if (side === "service") one.changed = this.now();
+    else if (isField(name)) this.harness.server.edit(row.id, { [name]: value });
     else {
-      one.values[field] = value;
-      one.changed = this.now();
-      if (this.journaled.has(`${one.id} ${field}`))
-        this.replaceable.add(`${one.id} ${field}`);
+      const tags = this.harness.server.tags.get(row.id) ?? [];
+      this.harness.server.setTags(
+        row.id,
+        value === true ? [...tags, name] : tags.filter((tag) => tag !== name),
+      );
     }
-    this.noted(side, one.id, field, value);
-    this.steps.push(`${side} sets ${field} of ${one.id} to ${value}`);
+    this.steps.push(`${side} sets ${name} of ${one.id} to ${String(value)}`);
+  }
+
+  // Trashes an item in Marfa, or restores one, which the service only closes. The
+  // journaling stand-in answers a remake of what the service still holds as made,
+  // so it is given none.
+  private move(): void {
+    const row = this.row(this.pick([...this.things.keys()]));
+    if (row === undefined) return;
+    const trash = row.state === "active";
+    if (!trash && this.held.journaled === true) return;
+    if (trash) this.harness.server.trash(row.id);
+    else this.harness.server.restore(row.id);
+    this.steps.push(
+      `marfa ${trash ? "trashes" : "restores"} ${String(row.source_id)}`,
+    );
   }
 
   private take(change: Change): Entry | undefined {
-    const one = this.items.get(String(change.item.properties["vendor_id"]));
+    const one = this.things.get(String(change.item.properties["vendor_id"]));
     if (one === undefined) return undefined;
-    const failing = this.failing;
+    this.look();
+    const { failing } = this;
     this.failing = undefined;
-    if (this.held.journaled === true)
-      for (const field of change.changed)
-        this.journaled.add(`${one.id} ${field}`);
-    if (failing === "before") throw new Unreachable("not sent");
-    if (change.kind === "trashed") this.items.delete(one.id);
-    for (const field of fields)
-      if (change.changed.has(field))
-        one.values[field] = String(change.item.properties[field]);
-    if (change.changed.size > 0) one.changed = this.now();
+    const sent: [string, Value][] = [
+      ...[...change.changed].map((name): [string, Value] => [
+        name,
+        String(change.item.properties[name]),
+      ]),
+      ...(change.tags?.added ?? []).map((name): [string, Value] => [
+        name,
+        true,
+      ]),
+      ...(change.tags?.removed ?? []).map((name): [string, Value] => [
+        name,
+        false,
+      ]),
+      ...(change.favorite === undefined
+        ? []
+        : [[favorite, change.favorite] as [string, Value]]),
+    ];
     this.steps.push(
-      `  sent ${change.kind} ${one.id}: ${[...change.changed].map((field) => `${field}=${String(change.item.properties[field])}`).join(", ")}`,
+      `  sent ${change.kind} ${one.id}: ${sent.map(([name, value]) => `${name}=${String(value)}`).join(", ")}${failing === undefined ? "" : `, fails ${failing}`}`,
     );
-    for (const field of change.changed)
-      this.taken.set(`${one.id} ${field}`, one.values[field as Field]);
-    if (failing === "after") {
-      this.answerLost = true;
-      throw new Unreachable("no answer");
+    if (failing === "before") throw new Unreachable("not sent");
+    for (const [name, value] of sent) {
+      const unit = one.units.get(name) as Unit;
+      // Over a write that raced it, the service gets its own value back.
+      if (
+        !unit.wasSet("marfa", value) &&
+        !(unit.raced && unit.last("service")?.value === value)
+      )
+        this.find(
+          one,
+          isField(name)
+            ? "a value sent that no one typed"
+            : "a tag or favorite sent that no one changed",
+          `${name}: ${String(value)}`,
+        );
+      const theirs = unit.last("service");
+      if (theirs !== undefined && theirs.at > this.readAt) unit.raced = true;
+      unit.carried("service", value);
     }
+    if (sent.length > 0) one.changed = this.now();
+    if (failing !== undefined)
+      this.unanswered.push(...sent.map(([name]) => ({ id: one.id, name })));
+    if (failing === "killed") this.down = true;
+    if (failing === "after") throw new Unreachable("no answer");
     return this.answers === "whole" ? this.entry(one) : undefined;
   }
 
-  private async sync(faults: boolean): Promise<void> {
+  private async sync(faulty: boolean): Promise<void> {
     const { server } = this.harness;
     let left = Infinity;
-    if (faults && this.chance(0.45)) left = Math.floor(this.random() * 8);
-    if (faults && this.chance(0.35))
-      this.failing = this.pick(["before", "after"]);
+    if (faulty && this.chance(0.5)) left = Math.floor(this.random() * 24);
+    if (faulty && this.chance(0.4))
+      this.failing = this.pick(["before", "after", "killed"]);
     this.steps.push(
-      `run${left === Infinity ? "" : `, cut off after ${String(left)} writes`}${this.failing === undefined ? "" : `, a send fails ${this.failing}`}`,
+      `run${left === Infinity ? "" : `, cut off after ${String(left)} requests`}`,
     );
-    let stopped = false;
+    this.down = false;
     server.beforeAnswer = ({ method, path }) => {
       // A hold not let go keeps the next run from starting.
       if (path.endsWith("/hold")) return;
-      const writes = method !== "GET" && !/lookup|bulk-get|\/runs/.test(path);
-      if (writes && left === 0) stopped = true;
-      if (writes) left -= 1;
-      if (stopped)
+      if (left === 0) this.down = true;
+      left -= 1;
+      if (this.down)
         server.refuseWhere(`${method} ${path}`, () => true, 503, "unavailable");
+      else if (faulty && this.chance(0.01)) this.edit("marfa");
     };
     const code = await this.harness.twoWay(this.held);
     server.beforeAnswer = undefined;
     server.stopRefusing();
-    if (code !== 0 || this.answerLost)
-      for (const [key, value] of this.taken) this.unanswered.set(key, value);
-    this.taken.clear();
-    this.answerLost = false;
     this.failing = undefined;
-    if (!faults && code !== 0)
-      this.lost.push(
-        `a run with no fault failed: ${this.harness.lines.slice(-3).join("; ")}`,
-      );
+    this.look();
+    if (code === 0)
+      for (const one of this.things.values()) {
+        one.fresh = false;
+        for (const unit of one.units.values()) unit.ended();
+      }
+    if (!faulty && code !== 0)
+      this.found.push([
+        "a run with no fault that fails",
+        this.harness.lines.slice(-3).join("; "),
+      ]);
     this.said();
   }
 
-  // No condition names a conflict where only one side changed anything.
-  private said(): void {
-    for (const key of Object.keys(this.harness.problems())) {
-      const [name, id] = key.split(":");
-      if (name === undefined || !/^(conflict-|put-back)/.test(name)) continue;
-      const source = this.harness.server.byId(id ?? "").source_id ?? "";
-      this.steps.push(`  says ${name} of ${source}`);
-      const both = fields.some((field) => {
-        const key = `${source} ${field}`;
-        const since = this.since.get(key);
-        return (
-          since?.marfa !== undefined &&
-          (since.service !== undefined || this.unanswered.has(key))
-        );
-      });
-      if (!both) this.lost.push(`${name} of ${source}, which no one contested`);
-    }
+  private find(one: Thing, fault: Fault, what: string): void {
+    this.found.push([
+      one.early ? "a change lost on an item whose create was cut off" : fault,
+      `${one.id} ${what}`,
+    ]);
   }
 
-  // What each side holds once two runs met no fault.
-  private settled(): void {
-    for (const one of this.items.values()) {
-      const row = this.row(one.id);
-      if (row?.state !== "active") continue;
+  private said(): void {
+    for (const [key, message] of Object.entries(this.harness.problems())) {
+      const [name, id] = key.split(":");
+      if (name === undefined || !/^(conflict-|put-back)/.test(name)) continue;
+      const one = this.things.get(
+        this.harness.server.byId(id ?? "").source_id ?? "",
+      );
+      if (one === undefined) continue;
+      this.steps.push(`  says ${name} of ${one.id}: ${message}`);
       for (const field of fields) {
-        const key = `${one.id} ${field}`;
-        const { marfa, service } = this.since.get(key) ?? {};
-        this.since.delete(key);
-        this.journaled.delete(key);
-        const replaced = this.replaceable.delete(key);
-        const [here, there] = [row.properties[field], one.values[field]];
-        if (here !== there)
-          this.lost.push(`${key}: ${String(here)} here, ${there} there`);
-        const wanted =
-          marfa === undefined || service === undefined
-            ? [marfa ?? service]
-            : [marfa, service];
-        if (
-          wanted[0] !== undefined &&
-          !wanted.some((one) => one?.value === there) &&
-          this.unanswered.get(key) !== there
-        )
-          this.lost.push(
-            `${key}: ${there}, not ${wanted.map((one) => one?.value).join(" or ")}`,
+        if (!new RegExp(`\\b${field}\\b`).test(message.split(" on ")[0] ?? ""))
+          continue;
+        this.words.add(`${one.id} ${field}`);
+        if (one.units.get(field)?.contested() !== true)
+          this.find(
+            one,
+            "a condition that names an edit no one made",
+            `${name} of ${field}`,
           );
-        this.unanswered.delete(key);
-        // The service gives one time for a whole item, which only its latest
-        // change moves, so a value of its own can win a later edit in Marfa.
-        if (
-          this.timed &&
-          !replaced &&
-          marfa !== undefined &&
-          service !== undefined &&
-          service.at > marfa.at &&
-          there !== service.value
-        )
-          this.lost.push(`${key}: ${there}, though ${service.value} is later`);
       }
     }
   }
 
-  private async play(): Promise<void> {
-    for (let at = 1; at <= 3; at += 1) {
-      const id = `v${String(at)}`;
-      this.items.set(id, {
-        id,
-        values: {
-          title: `${id} title`,
-          note: `${id} note`,
-          link: `https://a.example/${id}`,
-        },
-        changed: this.now(),
-      });
+  // What each side holds once three runs met no fault.
+  private settled(): void {
+    for (const one of this.things.values()) {
+      const row = this.row(one.id);
+      if (row?.state !== "active") continue;
+      for (const [name, unit] of one.units) {
+        const key = `${one.id} ${name}`;
+        const [here, there] = [unit.value("marfa"), unit.value("service")];
+        const field = isField(name);
+        const lose = (side: Side): void => {
+          this.find(
+            one,
+            side === "marfa"
+              ? field
+                ? "a person's edit lost to an older value"
+                : "a person's tag or favorite lost"
+              : field
+                ? "the service's change lost to an older value"
+                : "the service's tag or favorite lost",
+            `${name}: ${String(there)}, not ${String(unit.last(side)?.value)}`,
+          );
+        };
+        const wanted = unit.wanted();
+        if (here !== there)
+          this.find(
+            one,
+            field
+              ? "two sides that never agree"
+              : "tags or a favorite that never agree",
+            `${name}: ${String(here)} here, ${String(there)} there`,
+          );
+        else if (!unit.raced) {
+          const lost = wanted.filter(({ value }) => value !== there);
+          if (wanted.length > 0 && lost.length === wanted.length)
+            for (const { side } of lost) lose(side);
+          else if (field && lost.length > 0 && !this.words.has(key))
+            this.find(
+              one,
+              lost[0]?.side === "marfa"
+                ? "a person's edit lost in a conflict with no word"
+                : "the service's change lost in a conflict with no word",
+              `${name}: ${String(there)}, not ${String(lost[0]?.value)}`,
+            );
+        }
+        unit.settle();
+      }
+      one.early = false;
     }
+    this.words = new Set();
+  }
+
+  private add(): void {
+    const id = `v${String(this.things.size + 1)}`;
+    this.things.set(id, {
+      id,
+      units: new Map<string, Unit>(
+        [
+          ["title", `${id} title`],
+          ["note", `${id} note`],
+          ["link", `https://a.example/${id}`],
+          ["a", true],
+          ["b", false],
+          ["c", true],
+          [favorite, false],
+        ].map(([name, value]) => [
+          name as string,
+          new Unit(name as string, value as Value),
+        ]),
+      ),
+      changed: this.now(),
+      fresh: true,
+      early: false,
+    });
+    this.steps.push(`the service adds ${id}`);
+  }
+
+  private async play(): Promise<void> {
+    this.add();
+    this.add();
     await this.sync(false);
+    for (const one of this.things.values())
+      for (const unit of one.units.values()) unit.settle();
     for (let round = 0; round < 3; round += 1) {
+      if (this.chance(0.3)) this.add();
       for (let step = 0; step < 3; step += 1) {
+        for (const named of this.unanswered.splice(0))
+          if (this.chance(0.5)) this.edit("marfa", named);
         const edits = Math.floor(this.random() * 4);
         for (let at = 0; at < edits; at += 1)
-          this.edit(this.pick(["marfa", "service", "service"]));
-        if (this.items.size > 1 && this.chance(0.05)) {
-          const row = this.row(this.pick([...this.items.keys()]));
-          if (row?.state === "active") {
-            this.steps.push(`trash ${String(row.source_id)}`);
-            this.harness.server.trash(row.id);
-          }
-        }
+          this.edit(this.pick(["marfa", "service"]));
+        if (this.chance(0.1)) this.move();
         await this.sync(true);
       }
       const during = this.held.duringChange;
@@ -307,20 +570,36 @@ class Sequence {
   }
 }
 
+function isField(name: string): name is (typeof fields)[number] {
+  return (fields as readonly string[]).includes(name);
+}
+
 it(
   `loses no value in ${String(count)} random sequences from seed ${String(first)}`,
   async () => {
-    const losing: string[] = [];
-    let values = 0;
+    const tally = new Map<Fault, number>(faults.map((fault) => [fault, 0]));
+    const shown = new Map<Fault, string[]>(faults.map((fault) => [fault, []]));
     for (let seed = first; seed < first + count; seed += 1) {
-      const { steps, lost } = await Sequence.run(seed);
-      values += lost.length;
-      if (lost.length > 0) losing.push([...steps, ...lost].join("\n"));
+      const { steps, found } = await Sequence.run(seed);
+      for (const [fault, said] of found) {
+        tally.set(fault, (tally.get(fault) ?? 0) + 1);
+        const seen = shown.get(fault) ?? [];
+        if (seen.length < Number(process.env["RANDOM_SHOW"] ?? 0))
+          seen.push([...steps, `${fault}: ${said}`].join("\n"));
+      }
     }
     console.log(
-      `${String(count)} sequences from seed ${String(first)}: ${String(losing.length)} lost ${String(values)} values`,
+      [
+        `${String(count)} sequences from seed ${String(first)}`,
+        ...[...tally].map(([fault, times]) => `${String(times)}\t${fault}`),
+      ].join("\n"),
     );
-    expect(losing.slice(0, 3).join("\n\n")).toBe("");
+    console.log([...shown.values()].flat().join("\n\n"));
+    expect(
+      [...tally].filter(
+        ([fault, times]) => times > 0 && !allowed.includes(fault),
+      ),
+    ).toEqual([]);
   },
   count * 5_000,
 );

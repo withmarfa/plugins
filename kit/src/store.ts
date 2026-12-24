@@ -136,8 +136,6 @@ export interface Kept extends KeptHolds {
   // For each kind's own type, as `carryingNow` lists them.
   carrying?: Record<string, Carrying[]>;
   moving?: Moving;
-  // A rewrite wrote rows since the cursor, which the log shows as any write.
-  rewritten?: true;
   // What rewrites left out, by condition, until a run that ends well says it.
   leftOut?: Record<string, LeftOut>;
   carried?: Record<string, CarriedKind>;
@@ -175,7 +173,6 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     ...(kept.relinked !== undefined && { relinked: kept.relinked }),
     ...(kept.mapping !== undefined && { mapping: kept.mapping }),
     ...(kept.watched !== undefined && { watched: kept.watched }),
-    ...(kept.rewritten === true && { rewritten: true }),
     ...(kept.landed !== undefined && { landed: kept.landed }),
     ...(kept.landedUnder !== undefined && {
       landedUnder: kept.landedUnder,
@@ -512,7 +509,6 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...(isMapping(mapping) && { mapping }),
     ...(Array.isArray(watched) &&
       watched.every((type) => typeof type === "string") && { watched }),
-    ...(kept["rewritten"] === true && { rewritten: true }),
     ...(Object.keys(landed).length > 0 && { landed }),
     ...(Object.keys(landedUnder).length > 0 && { landedUnder }),
     ...(onTypes !== undefined && { onTypes }),
@@ -569,6 +565,11 @@ export function fits(agreement: Agreement, spare = 0): boolean {
   return Buffer.byteLength(rest) <= recordBytes - spare;
 }
 
+// Whether it can be kept with nothing given up.
+export function fitsWhole(agreement: Agreement): boolean {
+  return Buffer.byteLength(JSON.stringify(agreement)) <= recordBytes;
+}
+
 // The reason goes first where both would pass the instance's cap, and nothing
 // is answered where even the mark would, so the mark never costs the row its
 // agreement.
@@ -607,7 +608,6 @@ export class AgreementBlocked extends Error {
 export class Store {
   private readonly read = new Map<string, Agreement | null>();
   private readonly pending = new Map<string, Agreement | null>();
-  private readonly kept = new Map<string, string>();
   readonly oversized = new Set<string>();
 
   constructor(
@@ -666,16 +666,24 @@ export class Store {
     const wanted = [...new Set(ids)].filter((id) => !this.read.has(id));
     for (let at = 0; at < wanted.length; at += perRequest) {
       const page = wanted.slice(at, at + perRequest);
-      const found = await this.marfa.lookupAgreements(this.connectorId, page);
+      const found = (
+        await this.marfa.lookupAgreements(this.connectorId, page)
+      ).map((row) => ({ ...row, agreement: agreementOf(row.record) }));
       for (const id of page) this.read.set(id, null);
-      for (const row of found) {
+      const unsure = found.flatMap(({ item_id: id, agreement }) =>
+        agreement?.statusWrite === undefined ? [] : [id],
+      );
+      const live = new Map(
+        (await this.marfa.raw.withWriters(unsure, [])).map(
+          (item) => [item.id, item] as const,
+        ),
+      );
+      for (const { item_id: id, agreement, updated_at: at } of found) {
         this.read.set(
-          row.item_id,
-          (await this.recoverStatus(row.item_id, agreementOf(row.record))) ??
-            null,
+          id,
+          (await this.recoverStatus(id, agreement, live.get(id))) ?? null,
         );
-        savedAt?.set(row.item_id, row.updated_at);
-        this.kept.set(row.item_id, row.updated_at);
+        savedAt?.set(id, at);
       }
     }
   }
@@ -683,11 +691,13 @@ export class Store {
   private async recoverStatus(
     id: string,
     agreement: Agreement | undefined,
+    live?: Item,
   ): Promise<Agreement | undefined> {
     const intended = agreement?.statusWrite;
     if (!agreement || !intended) return agreement;
     const raw = this.marfa.raw;
-    const current = await raw.item(id, true);
+    // A bulk read leaves out the bin.
+    const current = live ?? (await raw.item(id, true));
     if (!current || current.version <= intended.version) return agreement;
     const successor =
       current.version === intended.version + 1
@@ -771,11 +781,6 @@ export class Store {
     }
   }
 
-  // When Marfa last took the row's agreement, as this run first read it.
-  keptAt(id: string): string | undefined {
-    return this.kept.get(id);
-  }
-
   get(id: string): Agreement | undefined {
     const pending = this.pending.get(id);
     if (pending !== undefined) return pending ?? undefined;
@@ -819,8 +824,9 @@ export class Store {
     );
     Reflect.deleteProperty(next, "moved");
     if (moved.length > 0) next.moved = Object.fromEntries(moved);
-    if (Buffer.byteLength(JSON.stringify(next)) > recordBytes)
-      Reflect.deleteProperty(next, "beside");
+    for (const key of ["sent", "beside"] as const)
+      if (next[key] !== undefined && !fitsWhole(next))
+        Reflect.deleteProperty(next, key);
     for (const key of ["theirs", "edited", "moved"] as const)
       if (next[key] !== undefined && !fits(next))
         Reflect.deleteProperty(next, key);
@@ -836,6 +842,30 @@ export class Store {
   clear(id: string): void {
     this.hooks?.changed(id);
     this.pending.set(id, null);
+  }
+
+  // Keeps what these say before it is acted on, and answers the rows that Marfa
+  // kept nothing of, which must then not be acted on.
+  async keep(
+    ids: Iterable<string>,
+    check: () => void,
+  ): Promise<ReadonlySet<string>> {
+    const unkept = new Set<string>();
+    let left = [...ids];
+    while (left.length > 0)
+      try {
+        await this.flush(left, check);
+        break;
+      } catch (error) {
+        if (!(error instanceof AgreementBlocked)) throw error;
+        for (const id of error.ids) {
+          unkept.add(id);
+          if (error.reason === "agreement-skipped") this.forget(id);
+        }
+        // One that is too large stops the save of every other.
+        left = left.filter((id) => !unkept.has(id));
+      }
+    return unkept;
   }
 
   async flush(only?: readonly string[], check?: () => void): Promise<void> {

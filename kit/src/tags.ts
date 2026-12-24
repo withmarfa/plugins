@@ -1,9 +1,12 @@
 import {
+  laterThan,
   mark,
+  withoutWriting,
   type Adopt,
   type Agreement,
   type AgreedTags,
   type TagPart,
+  type TagWrite,
 } from "./agreement.js";
 import type { Change, Entry, Item } from "./define.js";
 import {
@@ -13,7 +16,7 @@ import {
   type TaggedRow,
 } from "./marfa.js";
 import type { Spec } from "./rows.js";
-import { capBytes, fits, reasonBytes } from "./store.js";
+import { capBytes, fits, fitsWhole, reasonBytes } from "./store.js";
 import { cleaned } from "./values.js";
 
 export const favoriteTag = "favorite";
@@ -357,6 +360,69 @@ function agreedTest(agreed: AgreedTags): (tag: string) => boolean {
   return (tag) => marks.has(mark(tag));
 }
 
+// Agrees on each part of a write that a side is seen to have taken: both sides
+// held it, whatever became of it since.
+function agreeSeen(
+  agreed: AgreedTags,
+  { added, removed, favorite }: TagWrite,
+  side: {
+    readonly tags?: ReadonlySet<string> | undefined;
+    readonly favorite?: boolean | undefined;
+  },
+): AgreedTags {
+  const next = { ...agreed };
+  const { tags } = side;
+  if (tags !== undefined) {
+    const taken = added.filter((tag) => tags.has(tag));
+    const gone = new Set(removed.filter((tag) => !tags.has(tag)));
+    if (next.marks === undefined)
+      next.held = [...new Set([...(next.held ?? []), ...taken])].filter(
+        (tag) => !gone.has(tag),
+      );
+    else {
+      const marks = new Set([...gone].map((tag) => mark(tag)));
+      next.marks = [
+        ...new Set([...next.marks, ...taken.map((tag) => mark(tag))]),
+      ].filter((held) => !marks.has(held));
+    }
+  }
+  if (favorite !== undefined && side.favorite === favorite)
+    next.favorite = favorite;
+  return next;
+}
+
+// Agrees on what a run cut off before it saved that had written of a row's
+// tags, as far as the row is seen to have held it since.
+export function agreeWrittenTags(
+  agreed: AgreedTags,
+  choice: TagChoice,
+  rows: readonly { readonly raw: Item; readonly tags: readonly string[] }[],
+): AgreedTags {
+  const { writing } = agreed;
+  if (writing === undefined) return agreed;
+  let next = { ...agreed };
+  delete next.writing;
+  for (const row of rows)
+    if (laterThan(row.raw.updated_at, writing.since))
+      next = agreeSeen(next, writing, {
+        ...(tagsOn(choice) && { tags: new Set(carriedTags(row, choice)) }),
+        favorite: row.tags.includes(favoriteTag),
+      });
+  return next;
+}
+
+function withSentTags(
+  sent: TagWrite | undefined,
+  { added, removed, favorite }: TagWrite,
+): TagWrite {
+  return {
+    ...sent,
+    added: [...new Set([...(sent?.added ?? []), ...added])],
+    removed: [...new Set([...(sent?.removed ?? []), ...removed])],
+    ...(favorite !== undefined && { favorite }),
+  };
+}
+
 // Whether Marfa holds a tag or favorite the two sides did not agree, less what
 // the vendor did not take.
 export function tagsChanged(
@@ -482,6 +548,7 @@ export function apartTags(
   const next = { ...known };
   delete next.refused;
   delete next.untaken;
+  delete next.writing;
   const favorites = [mark("favorite:true"), mark("favorite:false")];
   const untaken = new Set(
     known.untaken?.filter(
@@ -536,7 +603,8 @@ export interface TagHost {
     get(id: string): Agreement | undefined;
     set(id: string, agreement: Agreement): void;
   };
-  keep(id: string): Promise<boolean>;
+  // Saves what these agree, and answers those Marfa did not keep.
+  keep(ids: readonly string[]): Promise<ReadonlySet<string>>;
   condition(key: string, message: string): void;
   check(): void;
   spec(type: string): Spec | undefined;
@@ -589,9 +657,23 @@ function list(tags: Iterable<string>): string {
   return [...tags].join(", ");
 }
 
-// Before either side loses a tag or the favorite, the agreement is kept without
-// it, so a run that stops after the removal never removes it again once a
-// person puts it back.
+interface TagPlan {
+  readonly row: DueTags;
+  readonly spec: Spec;
+  readonly choice: TagChoice;
+  readonly agreed: AgreedTags | undefined;
+  readonly side: MarfaTags;
+  readonly carried: "yes" | "never" | "later";
+  readonly vendorTags: Set<string> | undefined;
+  readonly vendorFavorite: boolean | undefined;
+  readonly unknown: string[];
+  readonly tags: Set<string>;
+  readonly favorite: boolean;
+  readonly sending: TagWrite | undefined;
+  // As it stands while either side has yet to take what the other holds.
+  readonly waiting: AgreedTags;
+}
+
 export class TagSync {
   constructor(private readonly host: TagHost) {}
 
@@ -620,11 +702,63 @@ export class TagSync {
       this.host.check();
       const ids = reading.slice(at, at + readBatch);
       const reads = await this.host.marfa.taggedMany(ids);
+      const plans = new Map<string, TagPlan>();
       for (const id of ids) {
         const row = due.get(id);
-        if (row !== undefined) await this.settle(id, row, reads.get(id));
+        const plan = row && this.plan(id, row, reads.get(id));
+        if (plan !== undefined) plans.set(id, plan);
       }
+      const unkept = await this.keepWrites(plans);
+      for (const [id, plan] of plans)
+        if (unkept.has(id)) this.put(id, plan.waiting);
+        else await this.settle(id, plan);
     }
+  }
+
+  // Saves what each plan is about to write on either side, in one request, and
+  // answers the rows that must not be written.
+  private async keepWrites(
+    plans: ReadonlyMap<string, TagPlan>,
+  ): Promise<ReadonlySet<string>> {
+    const keeping: string[] = [];
+    for (const [id, plan] of plans) {
+      const { side, tags, favorite, choice, sending, waiting } = plan;
+      const added = [...tags].filter((tag) => !side.tags.has(tag));
+      const removed = [...side.tags].filter((tag) => !tags.has(tag));
+      const lands =
+        added.length > 0 || removed.length > 0 || favorite !== side.favorite;
+      if (!lands && sending === undefined) continue;
+      const { epoch, seen, adopt } = waiting;
+      const next: AgreedTags = {
+        // Nothing is agreed yet under this choice, whatever was under another.
+        ...(epoch === epochOf(choice)
+          ? waiting
+          : {
+              epoch: epochOf(choice),
+              ...(seen !== undefined && { seen }),
+              ...(adopt !== undefined && { adopt }),
+              due: true,
+            }),
+        ...(lands && {
+          writing: {
+            since: side.raw.updated_at,
+            added,
+            removed,
+            ...(choice.favorite && { favorite }),
+          },
+        }),
+        ...(sending !== undefined && {
+          sent: withSentTags(waiting.sent, sending),
+        }),
+      };
+      const agreement = this.host.store.get(id);
+      // Written all the same where the agreement has no room for it.
+      if (agreement === undefined || !fitsWhole({ ...agreement, tags: next }))
+        continue;
+      this.host.store.set(id, { ...agreement, tags: next });
+      keeping.push(id);
+    }
+    return this.host.keep(keeping);
   }
 
   private vendorRefused(id: string, vendor: VendorTags | undefined): void {
@@ -740,211 +874,186 @@ export class TagSync {
     return { capped };
   }
 
-  private async settle(
+  // What the merge of the two sides asks of each, or nothing where the row's
+  // tags are done with or wait.
+  private plan(
     id: string,
     row: DueTags,
-    first: TaggedRow | undefined,
-  ): Promise<void> {
+    read: TaggedRow | undefined,
+  ): TagPlan | undefined {
     const before = this.host.store.get(id)?.tags;
-    if (this.host.store.get(id) === undefined) return;
+    if (this.host.store.get(id) === undefined) return undefined;
     // In the bin or purged: kept due, since the log that named its tags is
     // passed and the row may come back.
-    if (first === undefined) {
+    if (read === undefined) {
       if (before?.due !== true)
         this.put(id, { ...(before ?? { epoch: "" }), due: true });
-      return;
+      return undefined;
     }
-    const spec = row.spec ?? this.host.spec(first.item.type);
+    const spec = row.spec ?? this.host.spec(read.item.type);
     const choice = spec?.off === undefined ? spec?.tags : undefined;
     if (spec === undefined || choice === undefined) {
       if (before?.due === true) this.put(id, settled(before));
-      return;
+      return undefined;
     }
     this.vendorRefused(id, row.vendor);
     const epoch = epochOf(choice);
     let agreed = before?.epoch === epoch ? before : undefined;
+    if (agreed !== undefined) {
+      // Not where the log said already what the row held since.
+      agreed = agreeWrittenTags(agreed, choice, [read]);
+      if (agreed.sent !== undefined && row.vendor !== undefined) {
+        agreed = agreeSeen(agreed, agreed.sent, {
+          tags: row.vendor.tags?.landable,
+          favorite: row.vendor.favorite,
+        });
+        delete agreed.sent;
+      }
+    }
     const statedTags = row.vendor?.tags?.landable ?? before?.seen?.tags;
     const statedFavorite = row.vendor?.favorite ?? before?.seen?.favorite;
-    const waiting = (): AgreedTags => ({
-      ...(before ?? { epoch }),
+    const waiting: AgreedTags = {
+      ...(agreed ?? before ?? { epoch }),
       seen: seenOf(statedTags, statedFavorite),
       due: true,
-    });
-    let test = agreed === undefined ? undefined : agreedTest(agreed);
-    let kept = agreed;
-    let read: TaggedRow | undefined = first;
+    };
+    const side = this.marfaSide(read, choice, id);
+    if (side === undefined) {
+      this.put(id, waiting);
+      return undefined;
+    }
+    if (!this.host.owns(spec, read.item, row.entry)) {
+      if (before?.due === true) this.put(id, settled(before));
+      return undefined;
+    }
+    const carried = choice.sends
+      ? this.host.carries(spec, read.item, row.entry)
+      : "never";
+    if (before?.adopt !== undefined) {
+      const { parts, changed } = before.adopt;
+      const whole = (part: TagPart) => !changed && parts.includes(part);
+      agreed = apartTags(
+        choice,
+        {
+          ...(agreed ?? { epoch }),
+          ...(whole("tags") &&
+            statedTags !== undefined && { held: [...statedTags] }),
+          ...(whole("favorite") &&
+            statedFavorite !== undefined && { favorite: statedFavorite }),
+        },
+        side,
+        parts,
+        changed || carried === "never" ? undefined : agreed,
+      );
+    }
+    const test = agreed === undefined ? undefined : agreedTest(agreed);
+    const keepVendor = carried === "never";
+    // The vendor's tags, or where only marks are agreed and it said
+    // nothing, those of Marfa's it is known to hold.
+    let vendorTags: Set<string> | undefined;
+    let unknown: string[] = [];
+    if (tagsOn(choice)) {
+      if (statedTags !== undefined) vendorTags = new Set(statedTags);
+      else if (agreed?.held !== undefined) vendorTags = new Set(agreed.held);
+      else if (agreed?.marks !== undefined) {
+        const marks = new Set(agreed.marks);
+        const inMarfa = new Set([...side.tags].map((tag) => mark(tag)));
+        vendorTags = new Set([...side.tags].filter((tag) => test?.(tag)));
+        unknown = [...marks].filter((held) => !inMarfa.has(held));
+      }
+    }
+    const vendorFavorite = choice.favorite
+      ? (statedFavorite ?? agreed?.favorite)
+      : undefined;
+    const tags =
+      vendorTags === undefined
+        ? new Set(side.tags)
+        : mergeTags(vendorTags, side.tags, test, keepVendor);
+    const untaken = new Set(agreed?.untaken);
+    for (const tag of vendorTags ?? [])
+      if (!side.tags.has(tag) && untaken.has(mark(`-${tag}`))) tags.delete(tag);
+    const favorite =
+      vendorFavorite === undefined ||
+      (!side.favorite && untaken.has(mark("favorite:false")))
+        ? side.favorite
+        : mergeFavorite(
+            vendorFavorite,
+            side.favorite,
+            agreed?.favorite,
+            keepVendor,
+          );
+    let sending: TagWrite | undefined;
+    if (carried === "yes") {
+      const vendor = vendorTags ?? tags;
+      const added = [...tags].filter(
+        (tag) => !vendor.has(tag) && !untaken.has(mark(`+${tag}`)),
+      );
+      const removed = [...vendor].filter(
+        (tag) => !tags.has(tag) && !untaken.has(mark(`-${tag}`)),
+      );
+      const flips =
+        vendorFavorite !== undefined &&
+        vendorFavorite !== favorite &&
+        !untaken.has(mark(`favorite:${String(favorite)}`));
+      if (added.length > 0 || removed.length > 0 || flips)
+        sending = { added, removed, ...(flips && { favorite }) };
+    }
+    return {
+      row,
+      spec,
+      choice,
+      agreed,
+      side,
+      carried,
+      vendorTags,
+      vendorFavorite,
+      unknown,
+      tags,
+      favorite,
+      sending,
+      waiting,
+    };
+  }
+
+  private async settle(id: string, first: TagPlan): Promise<void> {
+    let plan = first;
     for (let attempt = 0; ; attempt += 1) {
       this.host.check();
-      if (attempt > 0) read = await this.host.marfa.tagged(id);
-      if (read === undefined) {
-        this.put(id, waiting());
-        return;
-      }
-      const side = this.marfaSide(read, choice, id);
-      if (side === undefined) {
-        this.put(id, waiting());
-        return;
-      }
-      if (!this.host.owns(spec, read.item, row.entry)) {
-        if (before?.due === true) this.put(id, settled(before));
-        return;
-      }
-      const carried = choice.sends
-        ? this.host.carries(spec, read.item, row.entry)
-        : "never";
-      if (before?.adopt !== undefined) {
-        const { parts, changed } = before.adopt;
-        const whole = (part: TagPart) => !changed && parts.includes(part);
-        agreed = apartTags(
-          choice,
-          {
-            ...(agreed ?? { epoch }),
-            ...(whole("tags") &&
-              statedTags !== undefined && { held: [...statedTags] }),
-            ...(whole("favorite") &&
-              statedFavorite !== undefined && { favorite: statedFavorite }),
-          },
-          side,
-          parts,
-          changed || carried === "never" ? undefined : agreed,
-        );
-        test = agreedTest(agreed);
-        kept = agreed;
-      }
-      const keepVendor = carried === "never";
-      // The vendor's tags, or where only marks are agreed and it said
-      // nothing, those of Marfa's it is known to hold.
-      let vendorTags: Set<string> | undefined;
-      let unknown: string[] = [];
-      if (tagsOn(choice)) {
-        if (statedTags !== undefined) vendorTags = new Set(statedTags);
-        else if (agreed?.held !== undefined) vendorTags = new Set(agreed.held);
-        else if (agreed?.marks !== undefined) {
-          const marks = new Set(agreed.marks);
-          const inMarfa = new Set([...side.tags].map((tag) => mark(tag)));
-          vendorTags = new Set([...side.tags].filter((tag) => test?.(tag)));
-          unknown = [...marks].filter((held) => !inMarfa.has(held));
-        }
-      }
-      const vendorFavorite = choice.favorite
-        ? (statedFavorite ?? agreed?.favorite)
-        : undefined;
-      const tags =
-        vendorTags === undefined
-          ? new Set(side.tags)
-          : mergeTags(vendorTags, side.tags, test, keepVendor);
-      const untaken = new Set(agreed?.untaken);
-      for (const tag of vendorTags ?? [])
-        if (!side.tags.has(tag) && untaken.has(mark(`-${tag}`)))
-          tags.delete(tag);
-      const favorite =
-        vendorFavorite === undefined ||
-        (!side.favorite && untaken.has(mark("favorite:false")))
-          ? side.favorite
-          : mergeFavorite(
-              vendorFavorite,
-              side.favorite,
-              agreed?.favorite,
-              keepVendor,
-            );
-
-      // Kept without what either side is about to lose.
-      if (kept !== undefined && test !== undefined) {
-        const held = agreedTest(kept);
-        const sending = carried === "yes";
-        const losing = new Set(
-          [...side.tags, ...(sending ? (vendorTags ?? []) : [])].filter(
-            (tag) =>
-              !tags.has(tag) && held(tag) && !untaken.has(mark(`-${tag}`)),
-          ),
-        );
-        const unfavoring =
-          kept.favorite === true &&
-          !favorite &&
-          !untaken.has(mark("favorite:false")) &&
-          (side.favorite || (sending && vendorFavorite === true));
-        if (losing.size > 0 || unfavoring) {
-          const shrunk: AgreedTags = {
-            ...kept,
-            ...(kept.held !== undefined && {
-              held: kept.held.filter((tag) => !losing.has(tag)),
-            }),
-            ...(kept.marks !== undefined && {
-              marks: kept.marks.filter(
-                (held) => ![...losing].some((tag) => mark(tag) === held),
-              ),
-            }),
-            seen: seenOf(statedTags, statedFavorite),
-            due: true,
-          };
-          if (unfavoring) delete shrunk.favorite;
-          if (!this.put(id, shrunk) || !(await this.host.keep(id))) {
-            this.put(id, waiting());
-            return;
-          }
-          kept = shrunk;
-        }
-      }
-
-      const landed = await this.land(id, choice, side, tags, favorite);
-      if (landed === "gone" || landed === "refused") {
-        this.put(id, waiting());
-        return;
-      }
-      if (landed === "stale") {
-        if (attempt + 1 >= staleTries) {
-          this.host.condition(
-            `tags-stale:${id}`,
-            `the tags of ${id} changed in Marfa while they were merged, so they are merged again next run`,
-          );
-          this.put(id, waiting());
+      if (attempt > 0) {
+        const again = this.plan(id, plan.row, await this.host.marfa.tagged(id));
+        if (again === undefined) return;
+        plan = again;
+        if ((await this.keepWrites(new Map([[id, plan]]))).has(id)) {
+          this.put(id, plan.waiting);
           return;
         }
-        continue;
       }
-      const capped = landed.capped;
-      await this.finish(id, {
-        waiting,
-        spec,
-        vendor: row.vendor,
-        choice,
-        epoch,
-        agreed,
-        side,
-        carried,
-        vendorTags,
-        vendorFavorite,
-        unknown,
-        tags,
-        favorite,
-        capped,
-      });
+      const { choice, side, tags, favorite, waiting } = plan;
+      const landed = await this.land(id, choice, side, tags, favorite);
+      if (landed === "stale" && attempt + 1 < staleTries) continue;
+      if (typeof landed === "object") {
+        await this.finish(id, plan, landed.capped);
+        return;
+      }
+      if (landed === "stale")
+        this.host.condition(
+          `tags-stale:${id}`,
+          `the tags of ${id} changed in Marfa while they were merged, so they are merged again next run`,
+        );
+      this.put(id, waiting);
       return;
     }
   }
 
   private async finish(
     id: string,
-    settling: {
-      waiting: () => AgreedTags;
-      spec: Spec;
-      vendor: VendorTags | undefined;
-      choice: TagChoice;
-      epoch: string;
-      agreed: AgreedTags | undefined;
-      side: MarfaTags;
-      carried: "yes" | "never" | "later";
-      vendorTags: Set<string> | undefined;
-      vendorFavorite: boolean | undefined;
-      unknown: string[];
-      tags: Set<string>;
-      favorite: boolean;
-      capped: string[];
-    },
+    settling: TagPlan,
+    cappedNow: readonly string[],
   ): Promise<void> {
-    const { choice, epoch, agreed, side, carried, unknown } = settling;
+    const { choice, agreed, side, carried, unknown, sending } = settling;
     let { tags, favorite } = settling;
-    let capped = new Set(settling.capped);
+    let { sent } = agreed ?? {};
+    let capped: ReadonlySet<string> = new Set(cappedNow);
     const vendorCapped = [...capped].filter((tag) => tag !== favoriteTag);
     if (vendorCapped.length > 0) {
       this.host.condition(
@@ -982,101 +1091,83 @@ export class TagSync {
         if (untaken.has(held) && (carried === "yes" || !refused.has(held)))
           standing.add(held);
     }
-    if (carried === "yes") {
-      const added =
-        vendorTags === undefined
-          ? []
-          : [...tags].filter(
-              (tag) => !vendorTags?.has(tag) && !untaken.has(mark(`+${tag}`)),
-            );
-      const removed =
-        vendorTags === undefined
-          ? []
-          : [...vendorTags].filter(
-              (tag) => !tags.has(tag) && !untaken.has(mark(`-${tag}`)),
-            );
-      const flip =
-        vendorFavorite !== undefined &&
-        vendorFavorite !== favorite &&
-        !untaken.has(mark(`favorite:${String(favorite)}`))
-          ? favorite
-          : undefined;
-      if (added.length > 0 || removed.length > 0 || flip !== undefined) {
-        const change: Change = {
-          kind: "updated",
-          item: side.item,
-          changed: new Set(),
-          ...(tagsOn(choice) &&
-            (added.length > 0 || removed.length > 0) && {
-              tags: { added, removed },
-            }),
-          ...(flip !== undefined && { favorite: flip }),
-        };
-        const sent = await this.host.send(change);
-        const refuse = (message: string): void => {
-          reason = message;
-          const marks = [
-            ...added.map((tag) => mark(`+${tag}`)),
-            ...removed.map((tag) => mark(`-${tag}`)),
-            ...(flip === undefined ? [] : [mark(`favorite:${String(flip)}`)]),
-          ];
-          for (const held of marks) {
-            standing.add(held);
-            refused.add(held);
-          }
-        };
-        if (!sent.taken) {
-          if (sent.why === "refused") refuse(sent.message);
-          if (sent.why === "declined") {
-            const back = await this.putBack(id, settling, {
-              tags,
-              favorite,
-              added,
-              removed,
-              flip,
-              sent,
-            });
-            if (back === "waiting") return;
-            if ("refused" in back) refuse(back.refused);
-            else {
-              tags = back.tags;
-              favorite = back.favorite;
-              capped = back.capped;
-            }
-          }
-        } else {
-          const answered =
-            sent.answer === undefined
-              ? undefined
-              : vendorTagsOf(sent.answer, choice);
-          if (answered?.tags !== undefined)
-            vendorTags = new Set(answered.tags.landable);
-          else if (vendorTags !== undefined)
-            vendorTags = new Set(
-              [...vendorTags, ...added].filter((tag) => !removed.includes(tag)),
-            );
-          vendorFavorite = answered?.favorite ?? flip ?? vendorFavorite;
-          const left: string[] = [];
-          for (const tag of added)
-            if (vendorTags?.has(tag) === false) {
-              standing.add(mark(`+${tag}`));
-              left.push(`adding ${tag}`);
-            }
-          for (const tag of removed)
-            if (vendorTags?.has(tag) === true) {
-              standing.add(mark(`-${tag}`));
-              left.push(`removing ${tag}`);
-            }
-          if (flip !== undefined && vendorFavorite !== flip) {
-            standing.add(mark(`favorite:${String(flip)}`));
-            left.push(flip ? "the favorite" : "unfavoriting");
-          }
-          if (left.length > 0)
-            this.host.condition(
-              `tags-untaken:${id}`,
-              `the vendor did not take ${list(left)} on ${id}, so it is not sent again while Marfa holds it`,
-            );
+    if (sending !== undefined) {
+      const { added, removed, favorite: flip } = sending;
+      const change: Change = {
+        kind: "updated",
+        item: side.item,
+        changed: new Set(),
+        ...(tagsOn(choice) &&
+          (added.length > 0 || removed.length > 0) && {
+            tags: { added, removed },
+          }),
+        ...(flip !== undefined && { favorite: flip }),
+      };
+      const outcome = await this.host.send(change);
+      const refuse = (message: string): void => {
+        reason = message;
+        const marks = [
+          ...added.map((tag) => mark(`+${tag}`)),
+          ...removed.map((tag) => mark(`-${tag}`)),
+          ...(flip === undefined ? [] : [mark(`favorite:${String(flip)}`)]),
+        ];
+        for (const held of marks) {
+          standing.add(held);
+          refused.add(held);
         }
+      };
+      if (!outcome.taken) {
+        if (outcome.why === "unreachable") sent = withSentTags(sent, sending);
+        if (outcome.why === "refused") refuse(outcome.message);
+        if (outcome.why === "declined") {
+          const back = await this.putBack(id, settling, {
+            tags,
+            favorite,
+            added,
+            removed,
+            flip,
+            sent: outcome,
+          });
+          if (back === "waiting") return;
+          if ("refused" in back) refuse(back.refused);
+          else {
+            tags = back.tags;
+            favorite = back.favorite;
+            capped = back.capped;
+          }
+        }
+      } else {
+        const answered =
+          outcome.answer === undefined
+            ? undefined
+            : vendorTagsOf(outcome.answer, choice);
+        if (answered?.tags !== undefined)
+          vendorTags = new Set(answered.tags.landable);
+        else if (vendorTags !== undefined)
+          vendorTags = new Set(
+            [...vendorTags, ...added].filter((tag) => !removed.includes(tag)),
+          );
+        vendorFavorite = answered?.favorite ?? flip ?? vendorFavorite;
+        const left: string[] = [];
+        for (const tag of added)
+          if (vendorTags?.has(tag) === false) {
+            standing.add(mark(`+${tag}`));
+            left.push(`adding ${tag}`);
+          }
+        for (const tag of removed)
+          if (vendorTags?.has(tag) === true) {
+            standing.add(mark(`-${tag}`));
+            left.push(`removing ${tag}`);
+          }
+        if (flip !== undefined && vendorFavorite !== flip) {
+          standing.add(mark(`favorite:${String(flip)}`));
+          left.push(flip ? "the favorite" : "unfavoriting");
+        }
+        if (left.length > 0)
+          this.host.condition(
+            `tags-untaken:${id}`,
+            `the vendor did not take ${list(left)} on ${id}, so it is not sent again while Marfa holds it`,
+          );
       }
     }
 
@@ -1096,9 +1187,12 @@ export class TagSync {
       } else {
         const test = agreed === undefined ? undefined : agreedTest(agreed);
         const vendor = vendorTags;
+        // One the answer shows the vendor changed meanwhile stays as agreed too,
+        // for the next settle to bring in.
         const both = new Set([...inMarfa].filter((tag) => vendor.has(tag)));
-        for (const tag of vendor)
-          if (!tags.has(tag) && test?.(tag) === true) both.add(tag);
+        for (const tag of new Set([...inMarfa, ...vendor]))
+          if (tags.has(tag) !== vendor.has(tag) && test?.(tag) === true)
+            both.add(tag);
         const sorted = [...both].sort();
         agreedTags =
           unknown.length > 0
@@ -1114,8 +1208,7 @@ export class TagSync {
     if (vendorFavorite === undefined) agreedFavorite = agreed?.favorite;
     else if (vendorFavorite === favoriteInMarfa && favorite === favoriteInMarfa)
       agreedFavorite = favoriteInMarfa;
-    else if (agreed?.favorite !== undefined && favorite !== agreed.favorite)
-      agreedFavorite = agreed.favorite;
+    else agreedFavorite = agreed?.favorite;
 
     // Left due while either side has yet to take what the other holds.
     const sends = carried !== "never";
@@ -1160,8 +1253,9 @@ export class TagSync {
       );
     }
     this.put(id, {
-      epoch,
+      epoch: epochOf(choice),
       ...agreedTags,
+      ...(sent !== undefined && { sent }),
       ...(agreedFavorite !== undefined && { favorite: agreedFavorite }),
       ...(standing.size > 0 && { untaken: [...standing].sort() }),
       ...(stillRefused.length > 0 && {
@@ -1184,11 +1278,7 @@ export class TagSync {
   // back settles it again, under the same copy.
   private async putBack(
     id: string,
-    settling: {
-      waiting: () => AgreedTags;
-      choice: TagChoice;
-      vendorFavorite: boolean | undefined;
-    },
+    settling: TagPlan,
     declined: {
       tags: Set<string>;
       favorite: boolean;
@@ -1214,8 +1304,9 @@ export class TagSync {
         : (settling.vendorFavorite ?? !flip);
     const parts = [sent.message];
     if (sent.keepCopy) {
-      if (!this.put(id, settling.waiting()) || !(await this.host.keep(id))) {
-        this.put(id, settling.waiting());
+      const { waiting } = settling;
+      if (!this.put(id, waiting) || (await this.host.keep([id])).has(id)) {
+        this.put(id, waiting);
         return "waiting";
       }
       const read = await this.host.marfa.tagged(id);
@@ -1245,7 +1336,7 @@ export class TagSync {
         `tags-declined:${id}`,
         `${parts.join("; ")}; putting the vendor's tags back is waiting`,
       );
-      this.put(id, settling.waiting());
+      this.put(id, settling.waiting);
       return "waiting";
     }
     const agreement = this.host.store.get(id);
@@ -1264,14 +1355,9 @@ export class TagSync {
   // Marfa did not take the write, so the row settles again next run.
   private async keepLeft(
     id: string,
-    settling: {
-      spec: Spec;
-      vendor: VendorTags | undefined;
-      side: MarfaTags;
-    },
+    { spec, row: { vendor }, side }: TagPlan,
     capped: readonly string[],
   ): Promise<string | undefined | false> {
-    const { spec, vendor, side } = settling;
     const held = heldLeft(side.item);
     // Without an entry this run, the refused tags are those it kept.
     const refused =
@@ -1293,6 +1379,13 @@ export class TagSync {
     if (next === undefined) delete view["original_values"];
     else view["original_values"] = next;
     this.host.check();
+    const agreed = this.host.store.get(id);
+    if (agreed !== undefined) {
+      const marks = { original_values: mark(next) };
+      const writing = { version: side.raw.version, marks };
+      this.host.store.set(id, { ...agreed, writing });
+      if ((await this.host.keep([id])).has(id)) return false;
+    }
     let written: Item;
     try {
       written = (
@@ -1327,7 +1420,7 @@ export class TagSync {
       const now = mark(cleaned(written.properties)["original_values"]);
       if (now === "") delete marfa["original_values"];
       else marfa["original_values"] = now;
-      this.host.store.set(id, { ...agreement, marfa });
+      this.host.store.set(id, { ...withoutWriting(agreement), marfa });
     }
     return leftMark(left);
   }

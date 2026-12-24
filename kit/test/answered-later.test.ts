@@ -24,9 +24,20 @@ const statusType: TypeDefinition = {
 };
 
 // A service that answers each write with the whole item as it holds it.
-async function service(journaled: boolean) {
+async function service(journaled: boolean, mapped = false) {
   const { server } = harness;
   server.types.set(statusType.id, { ...statusType });
+  if (mapped) {
+    const target = "common.ticket.task";
+    const { link_field, ...task } = { ...statusType, id: target };
+    expect(link_field).toBe("vendor_id");
+    server.types.set(target, task);
+    server.mapping.kinds["entry"] = {
+      enabled: true,
+      target_type: target,
+      fields: { title: { from: "title" }, status: { from: "status" } },
+    };
+  }
   const item = {
     properties: {
       title: "One",
@@ -68,8 +79,8 @@ async function service(journaled: boolean) {
 }
 
 describe("an edit sent again, whose answer states another field as the service holds it now", () => {
-  const replayed = async () => {
-    const one = await service(true);
+  const replayed = async (mapped = false) => {
+    const one = await service(true, mapped);
     const { id } = one.row();
     harness.server.edit(id, { title: "Mine" });
     one.held.unreachable = new Set([id]);
@@ -112,6 +123,53 @@ describe("an edit sent again, whose answer states another field as the service h
     expect(harness.problems()).toEqual({});
     expect(await run()).toEqual([]);
   });
+
+  it.each([
+    ["the row", { link: "https://a.example/mine" }, "theirs"],
+    ["it", { note: "mine, later" }, "mine, later"],
+  ])(
+    "goes by when a person last edited another field, where %s was edited as it was sent",
+    async (_, since, wins) => {
+      const { held, id, row, run, item, change } = await replayed();
+      held.unreachable = new Set([id]);
+      harness.server.edit(id, { note: "mine" });
+      await run();
+      change("note", "theirs");
+      held.duringChange = () => {
+        held.duringChange = undefined;
+        harness.server.advance(60_000);
+        harness.server.edit(id, since);
+      };
+      held.unreachable = undefined;
+      await run();
+      await run();
+      expect(row().properties["note"]).toBe(wins);
+      expect(item.properties["note"]).toBe(wins);
+    },
+  );
+
+  it.each([false, true])(
+    "sends a status that a person set back from one agreed since, mapped %s",
+    async (mapped) => {
+      const { held, id, run, change, item } = await replayed(mapped);
+      held.unreachable = new Set([id]);
+      change("status", "doing");
+      await run();
+      held.unreachable = undefined;
+      held.answer = ({ changed, item: row }) => {
+        for (const field of changed)
+          item.properties[field] = row.properties[field];
+        return undefined;
+      };
+      const { twoWayRead } = held;
+      held.twoWayRead = () => Promise.resolve();
+      expect(await run()).toEqual([["title"]]);
+      harness.server.edit(id, { status: "open" });
+      held.twoWayRead = (context) => twoWayRead?.(context) ?? Promise.resolve();
+      expect(await run()).toEqual([["status"]]);
+      expect(item.properties["status"]).toBe("open");
+    },
+  );
 
   it("keeps what was agreed since the edit was first sent", async () => {
     const { id, held, row, run, change } = await replayed();
@@ -187,6 +245,45 @@ describe("the answer to an edit the service took after it changed another field"
   });
 });
 
+describe("the answer to a change of tags alone", () => {
+  const tagged = async () => {
+    const one = await service(false);
+    one.held.tagKind = { tags: true };
+    let tags = ["a"];
+    const entry = (): Entry => ({
+      source_id: "a:1",
+      ...structuredClone(one.item),
+      tags: [...tags],
+    });
+    one.held.twoWayRead = (context) => context.upsert(statusType.id, [entry()]);
+    await one.run();
+    one.held.answer = ({ tags: changed }) => {
+      tags = [...tags, ...(changed?.added ?? [])];
+      one.change("note", "theirs");
+      one.change("status", "done");
+      return entry();
+    };
+    harness.server.setTags(one.row().id, ["a", "mine"]);
+    return { ...one, entry };
+  };
+  const theirs = { note: "theirs", status: "done" };
+
+  it("is written to the row, a status with it", async () => {
+    const { row, run } = await tagged();
+    await run();
+    expect(row().properties).toMatchObject(theirs);
+  });
+
+  it("stands over a read from before it", async () => {
+    const { held, row, run, entry } = await tagged();
+    const before = entry();
+    await run();
+    held.twoWayRead = (context) => context.upsert(statusType.id, [before]);
+    expect(await run()).toEqual([]);
+    expect(row().properties).toMatchObject(theirs);
+  });
+});
+
 it("a restore from the bin brings in what the service changed as it took the trash", async () => {
   const { held, row, run, change } = await service(false);
   const { id } = row();
@@ -202,6 +299,129 @@ it("a restore from the bin brings in what the service changed as it took the tra
   expect(row()).toMatchObject({
     state: "active",
     properties: { note: "theirs" },
+  });
+});
+
+describe("a trash and then a restore, where the two sides were agreed to differ", () => {
+  // A title of a person's from before the kind was carried back.
+  const settled = async (revive = false) => {
+    const { server } = harness;
+    server.types.set(statusType.id, { ...statusType });
+    const item = {
+      title: "Theirs",
+      note: "first",
+      status: "open",
+      vendor_id: "v1",
+    } as Record<string, unknown>;
+    let changed: string | undefined;
+    const held = vendor();
+    held.kindType = statusType;
+    held.kindFields = [...testFields, "status"];
+    held.revive = revive;
+    held.carries = [];
+    const entry = (): Entry => ({
+      source_id: "a:1",
+      properties: { ...item },
+      ...(changed !== undefined && { changed_at: changed }),
+    });
+    held.twoWayRead = (context) => context.upsert(statusType.id, [entry()]);
+    held.answer = ({ kind }) => {
+      if (kind === "trashed")
+        Object.assign(item, { status: "done", note: "as it took it" });
+      if (kind === "restored") item["status"] = "open";
+      return entry();
+    };
+    const run = async () => {
+      expect(await harness.twoWay(held)).toBe(0);
+    };
+    await run();
+    const { id } = server.row("a:1");
+    server.edit(id, { title: "Mine" });
+    held.carries = undefined;
+    await run();
+    await run();
+    expect(server.row("a:1").properties["title"]).toBe("Mine");
+    server.trash(id);
+    await run();
+    return {
+      held,
+      item,
+      run,
+      id,
+      row: () => server.row("a:1"),
+      touch: () => {
+        changed = new Date(
+          Date.parse(server.row("a:1").updated_at) + 1000,
+        ).toISOString();
+      },
+    };
+  };
+
+  it("takes no value the service did not change for a new one", async () => {
+    const { run, id, row } = await settled();
+    harness.server.restore(id);
+    await run();
+    await run();
+    expect(row().properties).toMatchObject({
+      title: "Mine",
+      note: "as it took it",
+      status: "open",
+    });
+  });
+
+  it("takes one that the service changes while the item is back", async () => {
+    const { run, id, row, item, touch } = await settled();
+    harness.server.restore(id);
+    item["title"] = "Theirs, later";
+    item["status"] = "doing";
+    touch();
+    await run();
+    await run();
+    expect(row().properties).toMatchObject({
+      title: "Theirs, later",
+      note: "as it took it",
+      status: "doing",
+    });
+  });
+
+  it("leaves both sides as they are where it was restored while the kind was off", async () => {
+    const { held, run, id, row, item } = await settled();
+    held.carries = [];
+    await run();
+    harness.server.restore(id);
+    await run();
+    held.carries = undefined;
+    await run();
+    const { note } = row().properties;
+    expect(note).not.toBe(item["note"]);
+    harness.server.edit(id, { link: "https://a.example/mine" });
+    await run();
+    await run();
+    expect(row().properties["note"]).toBe(note);
+  });
+
+  it("takes a value the service then goes back to", async () => {
+    const { held, run, id, row, item } = await settled();
+    harness.server.restore(id);
+    item["note"] = "later";
+    held.answer = ({ kind }) => {
+      if (kind === "restored") item["note"] = "first";
+      return undefined;
+    };
+    await run();
+    expect(row().properties["note"]).toBe("later");
+    await run();
+    expect(row().properties["note"]).toBe("first");
+  });
+
+  it("takes only what the service changed, its close with it, where that brings the item back", async () => {
+    const { run, row, item } = await settled(true);
+    item["note"] = "theirs";
+    await run();
+    expect(row()).toMatchObject({
+      state: "active",
+      properties: { title: "Mine", note: "theirs", status: "done" },
+    });
   });
 });
 

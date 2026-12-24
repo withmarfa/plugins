@@ -79,6 +79,9 @@ const create = (...sent: Parameters<typeof item>): Asked => ({
 const read = (name: string): Step => ({
   ask: ["GET", `/items/{${name}}?state=any&include=writer`],
 });
+const versions = (name: string): Step => ({
+  ask: ["GET", `/items/{${name}}/versions`],
+});
 const patch = (name: string, version: number, properties: Body, more = {}) => ({
   ask: ["PATCH", `/items/{${name}}`, { version, properties, ...more }] as const,
 });
@@ -239,8 +242,11 @@ const steps: Step[] = [
   bulk("edited"),
   { person: "edit", item: "edited" },
   read("edited"),
+  versions("edited"),
   drop("edited"),
+  versions("edited"),
   purge("edited"),
+  versions("edited"),
 
   // A cascade.
   ...["root", "child", "sibling", "leaf", "gone"].map((name) => bulk(name)),

@@ -5,6 +5,7 @@ import {
   mark,
   sideOf,
   unreadKey,
+  without,
   type AgreedTags,
   type Agreement,
 } from "./agreement.js";
@@ -278,14 +279,6 @@ export function freshOn(
     (free ? quiet : byHand).push(field);
   }
   return { quiet, byHand, wrote };
-}
-
-function without<T>(
-  values: Readonly<Record<string, T>> | undefined,
-  fields: ReadonlySet<string>,
-): Record<string, T> | undefined {
-  const left = Object.entries(values ?? {}).filter(([key]) => !fields.has(key));
-  return left.length === 0 ? undefined : Object.fromEntries(left);
 }
 
 // Agrees what `landed` says the row holds of these fields, so nothing of it is

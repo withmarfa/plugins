@@ -402,7 +402,7 @@ describe("the hold at any window the server allows", () => {
     const held = vendor([linked]);
     await harness.twoWay(held);
     const row = harness.server.row("a:1");
-    const agreed = JSON.stringify(harness.agreement(row.id));
+    const agreed = harness.agreement(row.id);
     harness.server.holdMs = 400;
     held.entries = [
       {
@@ -428,7 +428,10 @@ describe("the hold at any window the server allows", () => {
     expect(await harness.twoWay(held)).toBe(1);
     // The client dropped the connection while the update was pending.
     expect(aborted).toBe(true);
-    expect(JSON.stringify(harness.agreement(row.id))).toBe(agreed);
+    expect(harness.agreement(row.id)).toEqual({
+      ...agreed,
+      writing: expect.anything() as unknown,
+    });
     expect(harness.lastRun().outcome).toBe("failed");
   });
 
