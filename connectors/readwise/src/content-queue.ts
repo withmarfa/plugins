@@ -297,15 +297,12 @@ async function preserve(
   const target = await context.inspect(job.type, { links: [job.canonical] });
   if (target.tombstones.length || target.items[0]?.state === "trashed")
     return { complete: true, progressed: false };
-  if (target.items.length !== 1)
-    throw new Error("Reader content waits for its unambiguous parent item");
-  const parent = target.items[0];
-  if (!parent) throw new Error("Reader content parent was not found");
   const row = await document(client, job.id);
-  if (!row)
-    throw new Error(
-      "Reader content lookup returned no document; retained content remains unchanged",
-    );
+  // Deleted in Reader. Asked before the parent, which may never have landed.
+  if (!row) return { complete: true, progressed: false };
+  const [parent, ...others] = target.items;
+  if (parent === undefined || others.length > 0)
+    throw new Error("Reader content waits for its unambiguous parent item");
   const mapper =
     row.category === "highlight" ? mapReaderHighlight : mapReaderSource;
   const notes: ReaderDocument[] = [];
