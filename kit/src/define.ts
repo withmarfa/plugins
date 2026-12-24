@@ -1107,10 +1107,9 @@ export interface Connector<
   changed?(context: ChangedContext<E>): Promise<boolean>;
   /**
    * Runs before any outbound callback with two lists, each change as `onChange`
-   * sees it: every pending purge whose link the kit can vouch for (cascade
-   * observations, journaled and overtaking purges), less a refused one until it
-   * is due again, and every trash the run would send (carried, replayed or
-   * overtaking).
+   * sees it: every pending purge whose link the kit can vouch for (cascaded,
+   * journaled and overtaking ones too), less a refused one until it is due, and
+   * every trash the run would send (carried, replayed or overtaking).
    *
    * Not among the trashes: a cascade's, a refused one still standing, a
    * journaled one answered or awaiting replay. A row trashed then purged is
