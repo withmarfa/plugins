@@ -159,10 +159,6 @@ export function replacingOf(request: JsonValue): Replacing | undefined {
   return request as unknown as Replacing;
 }
 
-export function eventIdOf(calendarId: string, link: string): string {
-  return link.slice(calendarId.length + 1);
-}
-
 export function splitLink(
   link: string,
 ): { calendarId: string; eventId: string } | undefined {

@@ -36,7 +36,14 @@ export interface Undoing {
   bookmark?: string;
 }
 
-export type Request = Making | Undoing;
+/** A collection made again and linked, whose bookmarks are yet to be put back. */
+export interface Filling {
+  op: "fill";
+  kind: "collection";
+  made: string;
+}
+
+export type Request = Making | Undoing | Filling;
 
 // A create without what was there before could take the owner's own for what it made.
 export function requestOf(value: JsonValue): Request | undefined {
@@ -45,7 +52,7 @@ export function requestOf(value: JsonValue): Request | undefined {
   }
   const { op, kind, before } = value as Readonly<Record<string, JsonValue>>;
   if (
-    (op !== "create" && op !== "delete") ||
+    (op !== "create" && op !== "delete" && op !== "fill") ||
     (kind !== "bookmark" && kind !== "collection" && kind !== "highlight")
   ) {
     return undefined;
@@ -130,7 +137,7 @@ export class Unclaimed {
     for (const held of pending) {
       if (held.acknowledged || held.requestNotApplied === true) continue;
       const request = requestOf(held.request);
-      if (request === undefined) continue;
+      if (request === undefined || request.op === "fill") continue;
       if (request.op === "delete") {
         const ids = this.undone.get(request.kind) ?? new Set<string>();
         ids.add(request.made);

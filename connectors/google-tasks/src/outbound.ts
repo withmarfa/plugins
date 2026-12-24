@@ -8,7 +8,7 @@ import {
   type JsonValue,
   type OutboundIntent,
 } from "@withmarfa/connector";
-import { GoogleError } from "@withmarfa/google";
+import { journaled } from "@withmarfa/google";
 import { isGone, type Task } from "./api.js";
 import { taskFields, listType } from "./config.js";
 import {
@@ -226,25 +226,25 @@ async function send(
 ): Promise<Settled> {
   const { item } = held.change;
   let entry: Entry;
-  try {
-    if (making.kind === "list") {
-      const list = await session.api.createList(titleOf(making.body));
-      (await session.lists()).set(list.id, list);
-      await context.setLink(item, list.id);
-      entry = listEntry(session.account, list, await session.defaultList());
-    } else {
-      const list = making.list ?? "";
-      const task = await session.api.createTask(
-        list,
-        making.body,
-        making.parent,
+  if (making.kind === "list") {
+    const list = await journaled(
+      session.api.createList(titleOf(making.body)),
+      session.now,
+    );
+    (await session.lists()).set(list.id, list);
+    await context.setLink(item, list.id);
+    entry = listEntry(session.account, list, await session.defaultList());
+  } else {
+    const list = making.list ?? "";
+    let task: Task;
+    try {
+      task = await journaled(
+        session.api.createTask(list, making.body, making.parent),
+        session.now,
       );
-      session.took(task, list);
-      await context.setLink(item, task.id);
-      entry = createdEntry(item, task, list, session);
-    }
-  } catch (error) {
-    if (making.parent !== undefined && (isRefusal(error) || isGone(error))) {
+    } catch (error) {
+      if (making.parent === undefined || !(isRefusal(error) || isGone(error)))
+        throw error;
       const alone = { ...making };
       Reflect.deleteProperty(alone, "parent");
       context.log.condition(
@@ -258,23 +258,12 @@ async function send(
       );
       return send(next, alone, context, session);
     }
-    throw notApplied(error) ?? error;
+    session.took(task, list);
+    await context.setLink(item, task.id);
+    entry = createdEntry(item, task, list, session);
   }
   await context.outbound.acknowledge(item.id, held.token, entry);
   return { entry, live: true };
-}
-
-// A throttled request is one Google did not act on.
-function notApplied(error: unknown): Unreachable | undefined {
-  return error instanceof GoogleError &&
-    error.kind === "passing" &&
-    error.retryAt !== undefined &&
-    (error.status === 429 || error.status === 403)
-    ? new Unreachable(error.message, {
-        retryAt: error.retryAt,
-        requestNotApplied: true,
-      })
-    : undefined;
 }
 
 /**

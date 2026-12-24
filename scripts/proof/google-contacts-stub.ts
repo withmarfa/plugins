@@ -49,6 +49,7 @@ export type Fault =
         | "throttled"
         | "missing"
         | "invalid"
+        | "ended"
         | "hung";
     }
   | { kind: "hung"; after: true };
@@ -857,6 +858,12 @@ function insteadOf(fault: Fault): Reply | undefined {
       return invalid("Request contains an invalid argument.").reply;
     case "down":
       return refused(503, "UNAVAILABLE", "The service is unavailable.").reply;
+    case "ended":
+      return refused(
+        401,
+        "UNAUTHENTICATED",
+        "Request had invalid authentication credentials.",
+      ).reply;
     default:
       return undefined;
   }

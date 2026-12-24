@@ -9,10 +9,11 @@ export {
   type GoogleLook,
   type GoogleNeeds,
 } from "./google.js";
-export { afterDelete, didNothing, noteDelete, wasDeleted } from "./deletes.js";
+export { afterDelete, noteDelete, wasDeleted } from "./deletes.js";
 export {
-  classify,
+  didNothing,
   GoogleError,
+  journaled,
   toChangeError,
   type Condition,
   type GoogleErrorKind,

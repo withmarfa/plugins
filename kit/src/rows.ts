@@ -2115,11 +2115,15 @@ export class Rows {
       }
       const agreement = this.store.get(row.id);
       // A row restored since agreed isn't put away again on the
-      // vendor's word: the restore carries and reinstates its copy.
+      // vendor's word: the restore carries and reinstates its copy. One out
+      // of another row's trash can wait for the row above it first.
       if (
         row.state === "active" &&
         agreement !== undefined &&
-        agreement.state !== "active"
+        (agreement.state !== "active" ||
+          (this.kind.twoWay &&
+            agreement.stateBy === "cascade" &&
+            agreement.waiting?.[stateKey] !== undefined))
       ) {
         this.counts.skipped += 1;
         continue;
