@@ -144,32 +144,6 @@ export function readerIdentity(
     );
   return `${account}:reader-${kind}:${id}`;
 }
-export interface ExistingIdentity {
-  id: string;
-  source_id: string | null;
-  state: string;
-}
-export interface ResolvedIdentity {
-  sourceId: string;
-  state?: string;
-}
-export function reconcileIdentity(
-  canonical: string,
-  candidates: readonly ExistingIdentity[],
-): ResolvedIdentity {
-  const unique = new Map(candidates.map((row) => [row.id, row]));
-  if (unique.size > 1)
-    throw new Error(
-      "Readwise identity conflict; multiple existing rows or tombstones match",
-    );
-  const row = unique.values().next().value;
-  if (row === undefined) return { sourceId: canonical };
-  if (!row.source_id)
-    throw new Error(
-      "Readwise identity conflict; existing row has no natural key",
-    );
-  return { sourceId: row.source_id, state: row.state };
-}
 export interface ReaderEnrichment {
   sourceId?: string;
   properties?: Readonly<Record<string, unknown>>;
