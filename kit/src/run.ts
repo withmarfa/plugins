@@ -5505,7 +5505,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       const from = unreadFrom.get(own) ?? (off ? stored.cursor : undefined);
       if (from === undefined) continue;
       const target = applied.plan?.kinds.get(own)?.target ?? own;
-      unreadFrom.delete(own);
+      let refused = false;
       for (const type of new Set(off ? [target, own] : [own])) {
         let logged: LogRead;
         try {
@@ -5517,7 +5517,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           ).read();
         } catch (error) {
           if (!(error instanceof Refusal)) throw error;
-          if (error.code === "type_not_permitted") unreadFrom.set(own, from);
+          if (error.code === "type_not_permitted") refused = true;
           // The type its owner mapped it onto may be gone from Marfa, and its
           // rows with it.
           else if (error.code !== "unknown_type") throw error;
@@ -5534,6 +5534,8 @@ export async function runOnce<E extends SettingsDeclaration>(
           else if (making(record) || deleting(record)) await finishOutbound(id);
         }
       }
+      if (refused) unreadFrom.set(own, from);
+      else unreadFrom.delete(own);
     }
   };
   // Those whose link another row names too, asked of Marfa in batches.
