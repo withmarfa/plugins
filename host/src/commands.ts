@@ -292,10 +292,11 @@ export async function run(options: RunOptions): Promise<number> {
       options.env,
       AbortSignal.timeout(lookupMs),
     );
+  const instanceId = readIfThere(home.instanceId)?.trim();
   const sandbox = new ConnectorSandbox(options.execPath, log, ports);
   const supervisor = new Supervisor({
     api: hostApi(host.origin, key, options.send, {
-      id: readIfThere(home.instanceId)?.trim() || undefined,
+      id: instanceId === "" ? undefined : instanceId,
       keep: (id) => {
         try {
           writeWhole(home.instanceId, `${id}\n`);
