@@ -362,6 +362,25 @@ describe("another server answering at Marfa's address", () => {
     expect(said()).toContain(`answered ${String(status)}, but not as Marfa`);
     expect(harness.server.rows).toEqual([]);
   });
+
+  it.each([
+    ["GET /connectors/connector-1/settings", 502],
+    ["POST /items/bulk", 502],
+    ["POST /items/bulk", 413],
+  ])(
+    "says of the answer to %s only where the %i comes from",
+    async (route, status) => {
+      harness.server.proxied = {
+        status,
+        from: ({ method, path }) => `${method} ${path}` === route,
+      };
+      await harness.once(vendor([one]));
+      expect(said()).toContain(
+        `${harness.server.url} answered ${String(status)}, but not as Marfa: the answer has no X-Marfa-Contract header, so it came from a proxy in front of Marfa or from another server at this address`,
+      );
+      expect(said()).not.toMatch(/sign-in|directly/);
+    },
+  );
 });
 
 describe("a registration the server lost", () => {

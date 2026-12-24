@@ -199,7 +199,10 @@ const fromMarfa = ({ headers }: Response): boolean =>
   headers.has(CONTRACT_HEADER);
 
 function notMarfa(url: string, status: number): string {
-  return `${new URL(url).origin} answered ${String(status)}, but not as Marfa: the answer has no ${CONTRACT_HEADER} header. A proxy or another server may be answering at this address, asking for a sign-in of its own or removing the header. Let the connector reach Marfa there directly`;
+  const said = `${new URL(url).origin} answered ${String(status)}, but not as Marfa: the answer has no ${CONTRACT_HEADER} header`;
+  return [401, 403, 404].includes(status)
+    ? `${said}. A proxy or another server may be answering at this address, asking for a sign-in of its own or removing the header. Let the connector reach Marfa there directly`
+    : `${said}, so it came from a proxy in front of Marfa or from another server at this address`;
 }
 
 // How long a call may take: `whole` for all of it; `quiet` without a byte of

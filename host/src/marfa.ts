@@ -20,10 +20,14 @@ type Refusal =
   | { ok: false; from: "nothing"; reason: string };
 
 function notMarfa(origin: string, status: number): Refusal {
+  const said = `${origin} answered ${String(status)}, but not as Marfa: the answer has no ${CONTRACT_HEADER} header`;
   return {
     ok: false,
     from: "another server",
-    reason: `${origin} answered ${String(status)}, but not as Marfa: the answer has no ${CONTRACT_HEADER} header. A proxy or another server may be answering at this address, asking for a sign-in of its own or removing the header. Let this host reach Marfa there directly`,
+    reason:
+      status < 300 || [401, 403, 404].includes(status)
+        ? `${said}. A proxy or another server may be answering at this address, asking for a sign-in of its own or removing the header. Let this host reach Marfa there directly`
+        : `${said}, so it came from a proxy in front of Marfa or from another server at this address`,
   };
 }
 
@@ -101,7 +105,7 @@ export async function redeem(
     };
   if (answer.from === "another server")
     throw new RedeemRefused(
-      `${answer.reason}, then install again with the same link.`,
+      `${answer.reason}. Install again with the same link once Marfa answers there.`,
     );
   if (answer.from === "nothing")
     throw new RedeemRefused(
