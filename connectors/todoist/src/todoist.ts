@@ -1,6 +1,6 @@
 import { recurrenceRules } from "./recurrence.js";
 import { createHash } from "node:crypto";
-import type { Entry } from "@withmarfa/connector";
+import { SettingsRefused, type Entry } from "@withmarfa/connector";
 import {
   guardedFetch,
   providerAddress,
@@ -140,7 +140,9 @@ async function request(
       response.status === 401 ||
       (response.status === 403 && init.forbiddenIsAnswer !== true)
     ) {
-      throw new Error(`Todoist refused the token: ${String(response.status)}`);
+      throw new SettingsRefused(
+        `Todoist refused todoist_api_token (HTTP ${String(response.status)}). Copy the token from Todoist again, and save it with \`marfa plugins secret todoist todoist_api_token\``,
+      );
     }
     if (response.status === 429) {
       let wait = waitOf(response.headers.get("Retry-After"));
