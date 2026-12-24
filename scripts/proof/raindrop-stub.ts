@@ -602,7 +602,8 @@ export class RaindropStub {
       query["search"] === undefined
         ? [...this.bookmarks.values()]
         : [...this.searchIndex.values()];
-    const newestFirst = query["sort"] === "-lastUpdate";
+    const byCreated = (a: StubBookmark, b: StubBookmark): number =>
+      Date.parse(a.created) - Date.parse(b.created) || a._id - b._id;
     return source
       .filter((one) => counted || !this.hidden.has(one._id))
       .filter((one) =>
@@ -614,9 +615,11 @@ export class RaindropStub {
         (one) => after === undefined || one.lastUpdate.slice(0, 10) > after,
       )
       .sort((a, b) =>
-        newestFirst
+        query["sort"] === "-lastUpdate"
           ? Date.parse(b.lastUpdate) - Date.parse(a.lastUpdate) || b._id - a._id
-          : Date.parse(a.created) - Date.parse(b.created) || a._id - b._id,
+          : query["sort"] === "-created"
+            ? byCreated(b, a)
+            : byCreated(a, b),
       );
   }
 
