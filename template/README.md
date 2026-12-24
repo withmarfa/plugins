@@ -49,7 +49,7 @@ A connector host runs only a connector from a release, because only a release ad
 
 To run a connector before its release, start a throwaway Marfa and act as its host yourself. A connector starts only with the key that its host mints for it, never with a key you make by hand. Don't use a Marfa whose items you want to keep.
 
-Work in the repository's root. `scripts/monorepo.sh` downloaded the server and the `marfa` command to `vendor/`. In the commands, `<name>` is the `name` in `src/definition.ts`.
+Work in the repository's root, with the connector built. If you haven't run `scripts/monorepo.sh` yet, run it first: it downloads the server and the `marfa` command to `vendor/`. In the commands, `<name>` is the `name` in `src/definition.ts`.
 
 1. In one terminal, start the server on a free port, in a folder of its own:
 
@@ -119,7 +119,7 @@ Work in the repository's root. `scripts/monorepo.sh` downloaded the server and t
    as_owner items update <id> --version <version> --prop <field>=<value>
    ```
 
-7. After you change the code, run `pnpm build` and run the connector again. After you change the definition, also run `pnpm connectors:generate`, and install the plugin again with a later version, such as `--version 0.0.1`.
+7. After you change the code, run `pnpm build` and run the connector again. After you change the definition, also run `pnpm connectors:generate`, and install the plugin again with a later version, such as `--version 0.0.1`. If you added a type or a connection type, also mint the key again with the second command of step 4, because a key can write only the types its plugin named when it was minted.
 8. When you're done, stop the server with Control-C and delete its folder.
 
 After a release, [Run a plugin's connector on a connector host](https://docs.marfa.so/use/run-a-plugin-connector) says how an owner installs the connector and links a host.

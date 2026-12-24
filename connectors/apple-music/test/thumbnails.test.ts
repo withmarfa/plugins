@@ -12,7 +12,7 @@ afterEach(async () => {
   await w.close();
 });
 
-/** An album the library serves, since it holds a song. */
+// The bridge serves only an album that holds a song.
 function album(title: string, artwork: Uint8Array): StubAlbum {
   const made = w.bridge.album(title, { artwork });
   w.bridge.song(`A song on ${title}`, made);

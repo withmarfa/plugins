@@ -228,7 +228,7 @@ export class MusicStub {
   readonly playlists = new Map<string, StubPlaylist>();
   readonly albums = new Map<string, StubAlbum>();
   readonly songs = new Map<string, StubSong>();
-  /** Deleted playlists the bridge keeps a copy of, with the playlist a restore made of it. */
+  // Deleted playlists the bridge keeps a copy of, with the playlist a restore made of it.
   readonly deleted = new Map<string, StubPlaylist & { restoredAs?: string }>();
   /** Each create or restore `request`, with the playlist it made. */
   readonly made = new Map<string, string>();
@@ -241,7 +241,7 @@ export class MusicStub {
   unavailableAnswers = Infinity;
   /** The next write whose target matches answers this way and changes nothing. */
   readonly refusals: { target: RegExp; status: number; body: Json }[] = [];
-  /** Songs Music doesn't add to a playlist though the library holds them. */
+  // Songs Music doesn't add to a playlist though the library holds them.
   readonly refuseToAdd = new Set<string>();
   libraryReads = 0;
   // The next write to a matching target is made, and its answer lost.
@@ -323,7 +323,7 @@ export class MusicStub {
     return album;
   }
 
-  /** A song on `on`, or on an album with no title of its own, since Music gives every song an album. */
+  // Music gives every song an album, so one on none gets an album with no title.
   song(
     title: string,
     on: StubAlbum | null,

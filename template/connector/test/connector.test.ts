@@ -231,7 +231,6 @@ const deleted = (): number =>
 const conditions = (): Record<string, string> =>
   marfa.problems.get("example") ?? {};
 
-/** The value a held batch asks for, from the condition that holds it. */
 function confirmation(condition: string, setting: string): string {
   const held = conditions()[condition] ?? "";
   const value = new RegExp(`${setting}=(\\S+) for one run`).exec(held)?.[1];

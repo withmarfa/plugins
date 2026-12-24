@@ -80,7 +80,6 @@ export async function proveAppleMusic(
       assert.ok(data, JSON.stringify(error));
       return data.data;
     };
-    /** The titles of the songs Marfa holds in a collection, each with its position, in order. */
     const members = async (id: string): Promise<string[]> => {
       const names = new Map(
         (await rows(songType)).map((row) => [
@@ -138,7 +137,6 @@ export async function proveAppleMusic(
       }
       return shown.sort();
     };
-    /** Three more runs, the last changing nothing on either side. */
     const settled = async (): Promise<void> => {
       await run();
       await run();
