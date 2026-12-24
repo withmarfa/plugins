@@ -80,7 +80,7 @@ export function carry(
       return deleting ? undefined : create(change, context, session);
     if (item.type === groupType)
       return deleting
-        ? removeGroup(item, link, session)
+        ? removeGroup(item, link, context, session)
         : renameGroup(change, link, session);
     return deleting
       ? removePerson(change, link, context, session)

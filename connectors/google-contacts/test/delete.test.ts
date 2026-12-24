@@ -396,26 +396,30 @@ test.each([
   },
 );
 
-test("a contact made in Marfa and recovered after the delete that overtook its create was lost stays", async () => {
-  await w.once();
-  const ada = w.make({ name: "Ada" });
-  w.people.arm(create, { kind: "lost" });
-  await w.once();
-  const [person] = w.called("Ada");
-  if (person === undefined) throw new Error("not made");
-  w.marfa.trash(ada.id);
-  w.soon();
-  w.people.arm(remove, { kind: "lost" });
-  await w.once();
-  expect(person.gone).toBe("binned");
-  w.people.recover(person);
-  w.soon();
-  await w.once();
-  expect(w.problems).toContain("restored or changed there");
-  await w.settled();
-  expect([person.gone, removals()]).toEqual([undefined, 1]);
-  expect(w.row(person).state).toBe("active");
-});
+test.each(["trash", "purge"] as const)(
+  "a label and a person who has it both go by a %s, though Google was down for the person",
+  async (act) => {
+    const club = w.people.addGroup("Club");
+    const [ada, bob] = ["Ada", "Bob"].map((name) =>
+      w.people.add({ names: [{ givenName: name }] }, [club]),
+    ) as [ReturnType<typeof w.people.add>, ReturnType<typeof w.people.add>];
+    await w.once();
+    const ids = [w.row(ada).id, w.row(club).id];
+    w.soon();
+    for (const id of ids) {
+      w.marfa.trash(id);
+      if (act === "purge") w.marfa.purgeById(id);
+    }
+    w.people.arm(remove, { kind: "down" });
+    await w.once();
+    w.soon();
+    await w.once();
+    await w.settled();
+    expect([ada.gone, bob.gone]).toEqual(["binned", undefined]);
+    expect(w.people.groups.has(club.id)).toBe(false);
+    expect(w.problems).not.toContain("restored");
+  },
+);
 
 test.each([
   ["lost", "after"],

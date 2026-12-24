@@ -1,5 +1,5 @@
 import {
-  isDeleteIntent,
+  isUnansweredDelete,
   SettingsRefused,
   takeTurns,
   type Entry,
@@ -197,7 +197,12 @@ export async function read(
     unclaimed: new Unclaimed(context.pendingOutbound()),
     undecided: context
       .pendingOutbound()
-      .some((one) => !one.acknowledged && isDeleteIntent(one)),
+      .some(
+        (one) =>
+          !one.acknowledged &&
+          isUnansweredDelete(one) &&
+          one.change.kind === "trashed",
+      ),
     refused: new Map(),
   };
   if (shared.files.copies && user.pro === false) {
