@@ -117,6 +117,11 @@ export class Unreachable extends Error {
   }
 }
 
+// Thrown for the connector by `holdIfMoved`.
+export class Moved extends Unreachable {
+  override name = "Moved";
+}
+
 /** Thrown by `onChange` or `remake` where the vendor will not take the change as it stands. See `Connector.onChange`. */
 export class Refused extends Error {
   override name = "Refused";
@@ -1505,6 +1510,39 @@ export class Rows {
       entry,
     });
     return this.withStatus(entry, row.properties, agreement, merged, kind);
+  }
+
+  // Those of the fields that a read of the entry would write to the row, or
+  // find changed on both sides.
+  movedIn(
+    given: Entry,
+    item: Item,
+    fields: readonly string[],
+  ): readonly string[] {
+    const agreement = this.store.get(item.id);
+    if (
+      agreement === undefined ||
+      // Older than what was agreed: a read skips it too.
+      (given.changed_at !== undefined &&
+        laterThan(agreement.changedAt, given.changed_at))
+    )
+      return [];
+    const entry = this.narrowed(given);
+    const { kept, taken, properties } = this.merged(
+      entry,
+      item,
+      agreement,
+      fields,
+    );
+    const moved = new Set([...kept, ...taken]);
+    // Two of the vendor's words can read as one of the row's.
+    const status = this.kind.fieldMap?.statusField();
+    if (
+      status !== undefined &&
+      literalOf(properties, status) !== literalOf(item.properties, status)
+    )
+      moved.add(status);
+    return fields.filter((field) => moved.has(field));
   }
 
   private withStatus(

@@ -509,8 +509,8 @@ export interface Change {
   /**
    * For each field in `changed`, the value the vendor held when the two sides
    * last agreed, or the row's where Marfa's history doesn't hold that, `null`
-   * for none: diff the person's edit against it, and compare it with the
-   * vendor's object to see whether the vendor moved since.
+   * for none: diff the person's edit against it. `holdIfMoved` tells whether
+   * the vendor changed the item since.
    *
    * Set only on a kind with `agreedBase`. A field is left out where Marfa's
    * version history holds neither value. Absent for a create, where
@@ -639,6 +639,22 @@ export interface WatchContext<E extends SettingsDeclaration> {
   readonly secret: Secret;
   /** Writes the vendor's id onto the link property at the change's version, retrying once if the row moved. A value another row carries is refused, naming both. */
   readonly setLink: (item: Item, value: string) => Promise<void>;
+  /**
+   * Holds an edit of a field the vendor has changed since the two sides last
+   * agreed: it throws, so call it once the change is known to be one to send
+   * and nothing is sent yet. The edit then waits, with a condition, for the run
+   * that reads the vendor's change and settles the two.
+   *
+   * `now` is the vendor's item as read just before the write, mapped as `run`
+   * maps it. Name in `sends` the fields the write sends, where it leaves out
+   * some of `change.changed`: only those hold it. It never throws for a field
+   * of `merges`, or for a create, a trash, a purge or a change of no field.
+   */
+  readonly holdIfMoved: (
+    change: Change,
+    now: Entry,
+    sends?: Iterable<string>,
+  ) => void;
   /**
    * Whether the row left the bin because the vendor brought it back, or the
    * row whose trash took it, and not because a person restored it.

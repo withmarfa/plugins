@@ -75,6 +75,7 @@ import {
   connectKey,
   Declined,
   LinkTaken,
+  Moved,
   ownersItem,
   Refused,
   Rows,
@@ -4368,6 +4369,20 @@ export async function runOnce<E extends SettingsDeclaration>(
         `the status of ${change.item.id} changed while preparing the write; its current choice will be checked again`,
       );
   };
+  const holdIfMoved = (
+    { changed, item, kind }: Change,
+    now: Entry,
+    sends: Iterable<string> = changed,
+  ): void => {
+    const compared = [...sends].filter((field) => changed.has(field));
+    if (kind === "created" || compared.length === 0) return;
+    const { rows } = lane(item.type);
+    const moved = rows.movedIn(now, item, compared).map(namedField);
+    if (moved.length > 0)
+      throw new Moved(
+        `the change made in Marfa to ${item.id} waits, since the vendor has changed ${moved.join(", ")} since a run last read it; the next run that reads it settles the two`,
+      );
+  };
   // One object for preflight and every outbound callback, since a connector
   // keys what preflight approved by it.
   let preflighting = false;
@@ -4566,6 +4581,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     log,
     secret,
     setLink: (item, value) => lane(item.type).rows.setLink(item, value),
+    holdIfMoved,
     isRevived,
     keepBeforeTrash: async (item, value) => {
       check();
@@ -8948,6 +8964,13 @@ export async function runOnce<E extends SettingsDeclaration>(
         }
       } catch (error) {
         check();
+        if (error instanceof Moved && record.operation === "change") {
+          // While it is journaled, no read settles the row.
+          await finishOutbound(id);
+          recovered.delete(id);
+          order.add(id);
+          return;
+        }
         if (error instanceof Unreachable) {
           unreached(id, error);
           return;
