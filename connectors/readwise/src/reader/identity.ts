@@ -1066,6 +1066,8 @@ export class ReaderIdentities {
       (row) =>
         !multiple ||
         row.source_id === alias?.natural ||
+        (alias !== undefined &&
+          row.properties["readwise_id"] === alias.readwiseId) ||
         row.properties["canonical_key"] === canonical,
     );
     const naturals = [

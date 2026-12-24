@@ -349,10 +349,12 @@ function mapped(
       source_id: enrichment.sourceId ?? canonical,
       properties: values,
       changed_at: date(row.updated_at),
+      // A row that took another ID keeps its first key, so its link can be another.
       ...(enrichment.sourceId !== undefined &&
-        old["canonical_key"] === enrichment.sourceId &&
-        enrichment.sourceId !== canonical && {
-          movedFrom: enrichment.sourceId,
+        enrichment.sourceId !== canonical &&
+        typeof old["canonical_key"] === "string" &&
+        old["canonical_key"] !== canonical && {
+          movedFrom: old["canonical_key"],
         }),
     },
     textFiles: [],

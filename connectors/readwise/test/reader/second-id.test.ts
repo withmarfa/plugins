@@ -119,3 +119,38 @@ it("goes on following Reader once the export deletes a document's source and giv
       .map(({ properties }) => [properties["note"], properties["readwise_id"]]),
   ).toEqual([["Noted", "12"]]);
 });
+
+it("keeps one row of a highlight that came back with a second ID before Reader first listed it", async () => {
+  const run = await fixture(readerOn, true);
+  const { vendor } = run;
+  const [source] = vendor.sources;
+  if (!source) throw new Error("no source");
+  const listsNothing = async () => {
+    vendor.fail("unauthorized", /GET \/v3\/list/);
+    await run.once().catch(() => undefined);
+  };
+  Object.assign(source, {
+    is_deleted: false,
+    highlights: [highlight(11, old)],
+  });
+  await listsNothing();
+  const [{ id } = { id: "" }] = run
+    .rows("readwise.highlight")
+    .filter(({ properties }) => properties["external_id"] === "hi-1");
+  source.highlights = [highlight(11, now(), true), highlight(12, now())];
+  await listsNothing();
+  expect(run.marfa.byId(id).properties["canonical_key"]).toBe(
+    "primary:highlight:12",
+  );
+  await run.once();
+  await run.once();
+  expect(
+    run
+      .rows("readwise.highlight")
+      .filter(({ properties }) => properties["external_id"] === "hi-1")
+      .map((row) => [row.id, row.state, row.properties["canonical_key"]]),
+  ).toEqual([[id, "active", "primary:reader-highlight:hi-1"]]);
+  expect(run.marfa.problems.get("readwise")).not.toHaveProperty(
+    "readwise:reader-waiting",
+  );
+});
