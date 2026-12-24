@@ -77,7 +77,7 @@ import {
 } from "./lists.js";
 import { holdUncounted } from "./counted.js";
 import { whereOf } from "./placed.js";
-import type { Kept } from "./read.js";
+import { readAgain, type Kept } from "./read.js";
 import { everywhere, unsettle } from "./unsettled.js";
 
 export type Context = WatchContext<SettingsDeclaration>;
@@ -1094,7 +1094,21 @@ async function carryIssue(
   const answer = await answerIssue(context, octokit, node, related);
   return binned
     ? settleDelete(change, context, answer)
-    : asSent(answer, item, rows);
+    : answerLists(context, answer, item, rows, place.repository.node);
+}
+
+function answerLists(
+  context: Context,
+  entry: Entry | undefined,
+  item: Item,
+  rows: Partial<Lists>,
+  repository: string,
+): Entry | undefined {
+  if (entry === undefined) return undefined;
+  const answer = asSent(entry, item, rows);
+  if (answer !== entry)
+    readAgain(context.state, repository, String(entry.properties["github_id"]));
+  return answer;
 }
 
 // GitHub says only that an issue was reopened once, so of one reopened before its trash, its last change tells whether it was again.
@@ -1242,7 +1256,7 @@ async function placeIssue(
     where,
   );
   const answer = await answerIssue(context, octokit, made.node_id, related);
-  return asSent(answer, item, rows);
+  return answerLists(context, answer, item, rows, where.repository.node);
 }
 
 async function carryComment(

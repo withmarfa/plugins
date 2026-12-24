@@ -272,6 +272,21 @@ it("tells of an assignee GitHub ignores once, takes it out in Marfa and unassign
   ]);
 });
 
+it("takes an assignee GitHub ignores out in Marfa where no listing holds the issue any longer", async () => {
+  const issue = github.addIssue(repository, {
+    assignees: ["ann"],
+    state: "closed",
+    state_reason: "completed",
+    closed_at: github.ago(1),
+  });
+  await ok();
+  issue.unlisted = Infinity;
+  edit(issue, "assignees", ["ann", "nobody-here"]);
+  expect(await ok()).toContain("so the next run takes them out in Marfa");
+  expect(inMarfa(issue, "assignees")).toEqual(["ann", "nobody-here"]);
+  await bothHold(issue, "assignees", ["ann"]);
+});
+
 it("never sends the delete of a label named as a dot, which would take every label off", async () => {
   const issue = github.addIssue(repository, { labels: [".", "bug"] });
   await ok();

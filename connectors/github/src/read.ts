@@ -2,6 +2,7 @@ import type {
   SettingsDeclaration,
   RunContext,
   ScopedRunContext,
+  State,
 } from "@withmarfa/connector";
 import {
   blockedBy,
@@ -168,6 +169,8 @@ export interface Kept {
   leaving?: boolean;
   private?: boolean;
   waiting?: Record<string, string>;
+  // Issues the next run reads by node, since a listing may leave them out.
+  again?: string[];
   releases?: KeptReleases;
 }
 
@@ -243,6 +246,23 @@ function keptOf(value: unknown): Record<string, Kept> {
 
 function numbersOf(pages: readonly Page[] | undefined): number[] {
   return (pages ?? []).flatMap((page) => numbersIn(page.numbers));
+}
+
+export function readAgain(
+  state: State,
+  repository: string,
+  issue: string,
+): void {
+  const kept = keptOf(state.get("repositories"));
+  const one = kept[repository];
+  if (one !== undefined)
+    state.set("repositories", {
+      ...kept,
+      [repository]: {
+        ...one,
+        again: [...new Set([...(one.again ?? []), issue])],
+      },
+    });
 }
 
 type Privacy = ReadonlyMap<string, boolean>;
@@ -1420,6 +1440,7 @@ async function syncRepository(
     ...held,
     ...returningIssues,
     ...waitedBefore.keys(),
+    ...(repository.again ?? []),
     ...prs.flatMap((pr) =>
       pr.closingIssues
         .filter((one) => options.synced.has(one.repository.id))

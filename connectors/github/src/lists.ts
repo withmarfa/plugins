@@ -163,13 +163,12 @@ export function missingFrom(
   return logins.filter((login) => !held.has(keyOf(login)));
 }
 
-// Where GitHub holds anything but what the row does, the answer says what Marfa sent, so the next read takes GitHub's list as a change and writes it to the row.
+// Where GitHub holds anything but what the row does, the answer says what Marfa sent, so the next read takes GitHub's list as a change and writes it to the row. Otherwise it's the entry itself.
 export function asSent(
-  entry: Entry | undefined,
+  entry: Entry,
   { properties }: Item,
   rows: Partial<Lists>,
-): Entry | undefined {
-  if (entry === undefined) return undefined;
+): Entry {
   const sorted = (names: readonly string[]): string =>
     [...names].sort().join("\n");
   const sent = listFields.flatMap((field) => {
@@ -179,8 +178,10 @@ export function asSent(
       ? []
       : [[field, properties[field] ?? null] as const];
   });
-  return {
-    ...entry,
-    properties: { ...entry.properties, ...Object.fromEntries(sent) },
-  };
+  return sent.length === 0
+    ? entry
+    : {
+        ...entry,
+        properties: { ...entry.properties, ...Object.fromEntries(sent) },
+      };
 }
