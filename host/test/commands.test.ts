@@ -749,7 +749,9 @@ describe("a host whose address another Marfa answers at", () => {
     const said = await wrong.says(
       "Could not reach Marfa: another Marfa answers at https://marfa.example.com",
     );
-    expect(said).toContain("Start that one on its own data again");
+    expect(said).toContain(
+      "Start the one it is linked to on its own data again",
+    );
     expect(said).not.toContain("No connector is assigned");
     expect(await wrong.stop()).toBe(0);
     expect(readFileSync(home.hostKey, "utf8")).toBe("marfa_k1_host_secret");

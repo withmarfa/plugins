@@ -243,7 +243,7 @@ export function hostApi(
     if ("unread" in served)
       return `${origin} refused this host's key and did not say which Marfa it is (${served.unread})`;
     if (linked.id !== undefined)
-      return `another Marfa answers at ${origin}, not the one this host is linked to. Start that one on its own data again, or, if this one replaces it, ${newLink}`;
+      return `another Marfa answers at ${origin}, not the one this host is linked to. Start the one it is linked to on its own data again, or, if the new one replaces it, as after a restore from a backup, ${newLink}`;
     return `Marfa at ${origin} refused this host's key, and this host does not know which Marfa it is linked to: it was removed there, or another Marfa answers. Start the Marfa it is linked to on its own data again, or ${newLink}`;
   };
   return {

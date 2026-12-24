@@ -1315,6 +1315,9 @@ describe("the connector host's supervisor", () => {
       await step();
       expect(supervisor.status().pollError).toBe("another Marfa answers");
       await host.refuse("news");
+      expect(host.lines.at(-1)).toMatch(
+        /^news: exited 3 .*; it starts again once the Marfa this host is linked to answers$/,
+      );
       for (let n = 0; n < 30; n++) {
         clock.advance(minute);
         await step();
