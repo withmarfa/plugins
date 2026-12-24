@@ -66,7 +66,7 @@ ending() {
     printf 'did not end within %s seconds.' "$limit"
   elif [ -s "$notes/err" ]; then
     # Node prints the line at fault and its stack around the error's own line.
-    said=$(sed -n '/Error/{p;q;}' "$notes/err")
+    said=$(sed -n -e '/^[A-Za-z]*Error:/{p;q;}' -e '/^[A-Za-z]*Error \[/{p;q;}' "$notes/err")
     [ -n "$said" ] || said=$(sed -n '/./{p;q;}' "$notes/err")
     printf 'cannot start: %s.' "$(printf '%s' "$said" | cut -c 1-300)"
   else
