@@ -35,6 +35,7 @@ describe("a library an earlier sending doubled", () => {
       marfa.edit(archived, { text: "Cleaned and archived" });
       marfa.transition(archived, "archived");
       marfa.trash(binned);
+      marfa.trash(purged);
       marfa.purgeById(purged);
       marfa.edit(noted, { note: "My note" });
       if (updated) await run.walk();
