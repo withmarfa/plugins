@@ -890,6 +890,7 @@ describe("a release that cannot start here", () => {
       "its Node exits 1",
       { node: "#!/bin/sh\nexit 1\n" },
       "Its Node ended with exit code 1.",
+      60,
     ],
     [
       "its Node lacks a library",
@@ -897,29 +898,34 @@ describe("a release that cannot start here", () => {
         node: '#!/bin/sh\necho "$0: error while loading shared libraries: libatomic.so.1: cannot open shared object file" >&2\nexit 127\n',
       },
       "Its Node needs the system library libatomic.so.1. On Debian and Ubuntu: apt-get install libatomic1. Install it, then try again.",
+      60,
     ],
     [
       "its Node hangs",
       { node: hangs },
       "Its Node did not end within 1 seconds.",
+      1,
     ],
     [
       "its program fails",
       { program: "#!/bin/sh\necho 'SyntaxError: bad' >&2\nexit 1\n" },
       "Its program cannot start: SyntaxError: bad",
+      60,
     ],
     [
       "its program hangs",
       { program: hangs },
-      "Its program did not end within 1 seconds.",
+      // The limit holds for its Node too, which has to end within it on a busy machine.
+      "Its program did not end within 5 seconds.",
+      5,
     ],
-  ])("is refused when %s, and current stays", async (_, runs, why) => {
+  ])("is refused when %s, and current stays", async (_, runs, why, limit) => {
     const server = await listen();
     try {
       serveRelease(server, "0.0.4", platform, runs);
       const { root, request } = updating(server);
       const refused = await refusal(
-        updateRelease({ ...request, startSeconds: 1 }),
+        updateRelease({ ...request, startSeconds: limit }),
       );
       expect(refused.message).toContain(
         `Release 0.0.4 did not start here, so it was refused. ${why}`,

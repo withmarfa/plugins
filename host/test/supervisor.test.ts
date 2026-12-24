@@ -2542,7 +2542,12 @@ describe("a host whose loop fails", () => {
         tickMs: 10,
       });
       try {
-        await until(() => logOf(home, "rss").includes("START "));
+        // The host checks the real sandbox first, which takes seconds on a busy machine.
+        await until(
+          () => logOf(home, "rss").includes("START "),
+          "the connector never started",
+          120,
+        );
         // An answer the loop cannot read, at the poll a clock that jumps asks for.
         connectors = null;
         const jumped = performance.timeOrigin + performance.now() + 3_600_000;

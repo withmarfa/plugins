@@ -420,8 +420,9 @@ export function everyFile(folder: string): string {
 export async function until(
   done: () => boolean | Promise<boolean>,
   said = "the condition never held",
+  seconds = 10,
 ): Promise<void> {
-  for (let tries = 0; tries < 400; tries++) {
+  for (let tries = 0; tries < seconds * 40; tries++) {
     if (await done()) return;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
