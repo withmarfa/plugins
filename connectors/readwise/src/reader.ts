@@ -345,7 +345,7 @@ function progressOf(
     ? before["progress"]
     : status;
 }
-/** Whether a row came in from Reader's feed, and not from the library that Reader then moved it from. */
+/** Whether a row came in from Reader's feed, and wasn't in Marfa before it was moved there. */
 export function fromFeed(
   properties: Readonly<Record<string, unknown>>,
 ): boolean {
