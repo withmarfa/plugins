@@ -232,12 +232,18 @@ describe("an issue that may be mid-transfer", () => {
     issues: Issue[],
     options: {
       held?: string[];
+      purged?: string[];
       events?: string[];
       firstSeen?: Record<string, string>;
     } = {},
   ): Promise<string[]> {
     const context = {
       known: () => Promise.resolve(new Set(options.held ?? [])),
+      inspect: () =>
+        Promise.resolve({
+          items: [],
+          tombstones: (options.purged ?? []).map((key) => ({ key })),
+        }),
       linked: () => Promise.resolve({ rows: [], waiting: [] }),
       log: {},
     };
@@ -292,6 +298,7 @@ describe("an issue that may be mid-transfer", () => {
   ): Promise<string[]> {
     const context = {
       known: () => Promise.resolve(new Set<string>()),
+      inspect: () => Promise.resolve({ items: [], tombstones: [] }),
       linked: () =>
         Promise.resolve({
           rows: Array.from({ length: rows }, (_, index) => ({
@@ -348,9 +355,10 @@ describe("an issue that may be mid-transfer", () => {
     ).toEqual([]);
   });
 
-  it("is written where its timeline shows a transfer, or Marfa has a row for it", async () => {
+  it("is written where its timeline shows a transfer, or Marfa has a row for it or had one that was purged", async () => {
     const lately = [issue("N1", hour, 30_000), issue("N2", hour, 30_000)];
     expect(await waiting(lately, { events: ["N1"] })).toEqual(["N2"]);
     expect(await waiting(lately, { held: ["N2"] })).toEqual(["N1"]);
+    expect(await waiting(lately, { purged: ["N2"] })).toEqual(["N1"]);
   });
 });

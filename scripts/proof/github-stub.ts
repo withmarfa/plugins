@@ -273,6 +273,7 @@ export class GitHubStub {
   loseNextCreate = false;
   // Each close lands, and is answered as failed.
   losesCloses = false;
+  failsCloses = false;
   // With `loseNextCreate`, what the create made is missing from the next listing, as one GitHub has not indexed yet.
   listLate = false;
   writesLimited:
@@ -1837,6 +1838,10 @@ export class GitHubStub {
       }
       if (typeof fields["state_reason"] === "string") {
         next.state_reason = fields["state_reason"];
+      }
+      if (this.failsCloses && fields["state"] === "closed") {
+        send(502, { message: "Server Error" });
+        return true;
       }
       this.edit(issue, next);
       if (this.losesCloses && fields["state"] === "closed")

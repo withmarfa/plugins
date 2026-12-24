@@ -4,7 +4,7 @@ import {
   Declined,
   isBackSince,
   isDeleteIntent,
-  journaledDelete,
+  isUnansweredDelete,
   LinkTaken,
   Refused,
   sendDelete,
@@ -1503,8 +1503,8 @@ async function deleteEvent(
   if (found === "not found") return undefined;
   if (found === "deleted" || found["status"] === "cancelled") {
     // The delete that got no answer may be what deleted it.
-    const sent = typeof journaledDelete(held)?.version === "string";
-    if (change.delivered !== true && !sent) return undefined;
+    if (change.delivered !== true && !isUnansweredDelete(held))
+      return undefined;
     return { event: found === "deleted" ? {} : found };
   }
   const version = versionOf(found);

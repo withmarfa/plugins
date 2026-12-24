@@ -25,7 +25,8 @@ import { rowsIn, whereOf, type Placing } from "./placed.js";
 // Live check, 2026-12-04, three transfers between private repositories: the new issue keeps its `created_at` and answers at once, and the target's issue list omits it for several seconds more. Its comments are copied a moment after, with new ids and node ids and the old `created_at`, `updated_at` and text. The `TransferredEvent` (REST timeline and GraphQL alike) shows 3 to 15 seconds after, as the old issue address turns from 200 to 301 and an old comment address from 200 to 404, never 301. Old node ids no longer resolve in GraphQL.
 // Not seen: the event before the 301, a lag past `transferWindow`, and whether the copies keep their author (one account made every item). Those stay guarded.
 
-type Context = Placing & Pick<RunContext<SettingsDeclaration>, "log">;
+type Context = Placing &
+  Pick<RunContext<SettingsDeclaration>, "log" | "inspect">;
 
 // How long GitHub may take to record a transfer on the new issue's timeline (15 seconds at most in the live check): an issue Marfa has no row for, changed within it and made earlier, with no transfer on its timeline, waits for the next run.
 export const transferWindow = 2 * 60 * 1000;
@@ -132,10 +133,22 @@ export async function movedFrom(
   );
   const fresh = issues.filter((one) => !seen.has(one.node));
   if (fresh.length === 0) return { moves, waiting };
+  const lately = fresh.filter((issue) => mayBeMoving(issue, now));
+  // One whose row was purged was here before, so it isn't one just moved here.
+  const purged = new Set(
+    lately.length === 0
+      ? []
+      : (
+          await context.inspect(issueType, {
+            source_ids: lately.map((one) => one.node),
+          })
+        ).tombstones.map(({ key }) => key),
+  );
   const holding = (issue: Issue): boolean => {
     const since = Date.parse(firstSeen.get(issue.node) ?? "");
     return (
       mayBeMoving(issue, now) &&
+      !purged.has(issue.node) &&
       (Number.isNaN(since) || now - since < transferWindow)
     );
   };
