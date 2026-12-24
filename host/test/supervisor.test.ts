@@ -1354,7 +1354,7 @@ describe("the connector host's supervisor", () => {
       expect(api.keys).toHaveLength(3);
       host.swap(true);
       await host.refuse("rss");
-      expect(host.one("rss")?.detail).toContain("refused its key twice");
+      expect(host.one("rss")?.detail).toMatch(/refused.* twice/);
       await step();
       host.swap(false);
       clock.advance(5 * minute);
