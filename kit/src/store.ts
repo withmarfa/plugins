@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { at, held, stateKey, type Agreement } from "./agreement.js";
 import { readStatusReturn, type StatusReturn } from "./status-return.js";
 import { readHolds, unpacked, type KeptHolds } from "./holds.js";
@@ -623,7 +624,8 @@ export class Store {
     private readonly hooks?: {
       changed(id: string): void;
       acknowledged(id: string): void;
-      agreed(id: string, link: string): void;
+      agreed(id: string, link: string, changed: boolean): void;
+      unagreed(id: string): void;
       check(): void;
     },
   ) {}
@@ -676,11 +678,13 @@ export class Store {
       const found = await this.marfa.lookupAgreements(this.connectorId, page);
       for (const id of page) this.read.set(id, null);
       for (const row of found) {
-        this.read.set(
+        const agreement = await this.recoverStatus(
           row.item_id,
-          (await this.recoverStatus(row.item_id, agreementOf(row.record))) ??
-            null,
+          agreementOf(row.record),
         );
+        this.read.set(row.item_id, agreement ?? null);
+        if (agreement?.link !== undefined)
+          this.hooks?.agreed(row.item_id, agreement.link, false);
         savedAt?.set(row.item_id, row.updated_at);
       }
     }
@@ -785,8 +789,6 @@ export class Store {
 
   set(id: string, agreement: Agreement): void {
     this.hooks?.changed(id);
-    if (agreement.link !== undefined && agreement.link !== this.get(id)?.link)
-      this.hooks?.agreed(id, agreement.link);
     // An agreement rebuilt for its fields keeps the row's agreed tags, when it
     // was settled, who wrote what, what the vendor held before its trash, and
     // what the connector reads back.
@@ -828,6 +830,9 @@ export class Store {
       if (next[key] !== undefined && !fits(next))
         Reflect.deleteProperty(next, key);
     this.pending.set(id, next);
+    if (next.link !== undefined)
+      this.hooks?.agreed(id, next.link, !isDeepStrictEqual(next, was));
+    else if (was?.link !== undefined) this.hooks?.unagreed(id);
   }
 
   // A purged row's agreement goes with it on the instance.
@@ -838,6 +843,7 @@ export class Store {
 
   clear(id: string): void {
     this.hooks?.changed(id);
+    if (this.get(id)?.link !== undefined) this.hooks?.unagreed(id);
     this.pending.set(id, null);
   }
 

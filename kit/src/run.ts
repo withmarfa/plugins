@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import {
+  agreedLink,
   agreedPosition,
   agreedState,
   at,
@@ -69,6 +70,7 @@ import {
 import {
   carriable,
   forRow,
+  isTold,
   mirrors,
   putBackText,
   watchedFields,
@@ -82,6 +84,7 @@ import {
   tallied,
   trashedByMarfa,
   unchosenTrash,
+  unpaired,
   Unreachable,
   type Counts,
   type CopyKept,
@@ -436,6 +439,9 @@ const unansweredBytes = 96 * 1024;
 // Past this many, purges given up share one condition.
 const givenUpNamed = 5;
 
+// What the state keeps of the log, which only a run that passed it moves.
+type LogKeys = "cursor" | "watched" | "instance";
+
 const unreadIn = (lost: number): string =>
   `${String(lost)} ${lost === 1 ? "purge that waited is" : "purges that waited are"} no longer in Marfa's log, so ${lost === 1 ? "it is" : "they are"} not sent and the vendor may still hold ${lost === 1 ? "that row" : "those rows"}`;
 
@@ -446,7 +452,12 @@ function leaveLog(kept: Kept): number {
     (sum, { at }) => sum + unpackPositions(at).length,
     0,
   );
-  for (const key of ["cursor", "loggedPurges", "purgedWith"] as const)
+  for (const key of [
+    "cursor",
+    "loggedPurges",
+    "purgedWith",
+    "agreedSince",
+  ] as const)
     Reflect.deleteProperty(kept, key);
   return waited;
 }
@@ -2715,8 +2726,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       ownership?.delete(undefined);
       if (ownership?.size === 0) owners.delete(id);
     },
-    agreed: (id, link) => {
-      if (connector.onChange !== undefined) proof.noteAgreed(id, link);
+    agreed: (id, link, changed) => {
+      proof.noteAgreed(id, link, changed);
+    },
+    unagreed: (id) => {
+      proof.noteUnagreed(id);
     },
     check: checkDurability,
   });
@@ -2891,12 +2905,14 @@ export async function runOnce<E extends SettingsDeclaration>(
   }
   const stored = loaded ?? { state: {}, conditions: {} };
   const elsewhere =
-    stored.cursor !== undefined && stored.instance !== setup.instance;
+    stored.instance !== undefined && stored.instance !== setup.instance;
   if (elsewhere) {
     const lost = leaveLog(stored);
     if (lost > 0) raised.set("purges-unread", unreadIn(lost));
   }
-  const proof = new PurgeProof(stored);
+  // The names of the items nothing was agreed for came with the instance.
+  const unnamed = stored.cursor !== undefined && stored.instance === undefined;
+  const proof = new PurgeProof(stored, connector.onChange !== undefined);
   if (
     applied.plan !== undefined &&
     stored.mapping?.version !== applied.plan.version
@@ -4824,7 +4840,10 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   const relinked = new Map(
     Object.entries(stored.relinked?.rows ?? {}).filter(
-      ([, row]) => specs.get(row.type)?.twoWay === true,
+      ([, { type }]) =>
+        connector.onChange !== undefined &&
+        specs.has(type) &&
+        specs.get(type)?.off === undefined,
     ),
   );
   const relinkedBefore = new Map(relinked);
@@ -4845,13 +4864,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     {
       waitingRows,
       ...progress
-    }: Pick<Kept, "state" | "conditions" | "cursor" | "watched"> & {
+    }: Pick<Kept, "state" | "conditions" | LogKeys> & {
       readonly waitingRows: readonly WaitingRow[];
     },
-    saysLeftOut: boolean,
+    { closing, saysLeftOut }: { closing: boolean; saysLeftOut: boolean },
   ): { kept: Kept; linksGivenUp: number; unagreedFit: boolean } => {
     const rest = withPurges({
-      instance: setup.instance,
       ...statusRecovery,
       ...holds.kept(),
       ...(ownKeys.length > 0 && { ownKeys }),
@@ -4875,7 +4893,17 @@ export async function runOnce<E extends SettingsDeclaration>(
         },
       }),
     });
-    // The owner's links take what room the rest of the state leaves.
+    const log =
+      read === undefined || rest.cursor !== read.cursor
+        ? "unread"
+        : read.resync
+          ? "listed"
+          : "passed";
+    // The names go first, since no purge goes by the log without them all.
+    const names = proof.unagreed(stateBytes(rest), log);
+    // The next run then compares every row.
+    if (names === undefined) Reflect.deleteProperty(rest, "cursor");
+    Object.assign(rest, names);
     const links = ownerLinks.kept(stateBytes(rest));
     const kept: Kept = {
       ...rest,
@@ -4883,24 +4911,26 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...keptCarrying(),
       ...(leftOut !== undefined && saysLeftOut && { leftOut }),
     };
-    const { proof: proved, whole: unagreedFit } = proof.kept(
-      stateBytes(kept),
-      read === undefined || kept.cursor !== read.cursor
-        ? "unread"
-        : read.resync
-          ? "listed"
-          : "passed",
-    );
-    Object.assign(kept, proved);
-    // The next run then compares every row, so no purge goes by the log alone.
-    if (!unagreedFit) Reflect.deleteProperty(kept, "cursor");
-    return { kept, linksGivenUp: links.givenUp, unagreedFit };
+    Object.assign(kept, proof.agreed(stateBytes(kept), log, closing));
+    return {
+      kept,
+      linksGivenUp: links.givenUp,
+      unagreedFit: names !== undefined,
+    };
   };
-  const followed = (): Pick<Kept, "cursor" | "watched"> => ({
+  const followed = (): Pick<Kept, LogKeys> => ({
     ...(acknowledged.cursor !== undefined && { cursor: acknowledged.cursor }),
     ...(acknowledged.watched !== undefined && {
       watched: acknowledged.watched,
     }),
+    ...(acknowledged.instance !== undefined && {
+      instance: acknowledged.instance,
+    }),
+  });
+  const passed = (cursor: string): Pick<Kept, LogKeys> => ({
+    cursor,
+    watched,
+    instance: setup.instance,
   });
   const envelope = (
     vendorState: Record<string, unknown>,
@@ -4929,7 +4959,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         ]),
         ...followed(),
       },
-      true,
+      { closing: false, saysLeftOut: true },
     ).kept;
   const saveOutbound = async (): Promise<string> => {
     check();
@@ -5039,6 +5069,17 @@ export async function runOnce<E extends SettingsDeclaration>(
     )
       await saveOutbound();
   };
+  // Asked of every change as it goes, whichever path it came by. A purge has no
+  // agreement to ask, and is only ever kept with a link that was vouched for.
+  const goesByAgreed = ({ kind, item }: Change): boolean => {
+    const link = linkNamed(item);
+    return (
+      kind === "purged" ||
+      link === undefined ||
+      link === store.get(item.id)?.link ||
+      link === outbound.get(item.id)?.agreement?.link
+    );
+  };
   // Whether this run sent a delete the vendor took, or may have taken.
   let deleteSent = false;
   const invoke = async <T>(
@@ -5052,6 +5093,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     check();
     checkVendorRetry();
     const change = prepare === undefined ? given : await prepare(given);
+    if (!goesByAgreed(change))
+      throw new Unreachable(
+        `${change.item.id} holds a link the vendor didn't agree, so nothing of it is sent`,
+      );
     const deletes = change.kind === "trashed" || change.kind === "purged";
     activeOutbound = {
       change: structuredClone(change),
@@ -5386,7 +5431,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     linkTaken.clear();
     const lost = [...relinked, ...relinkedPurges].flatMap(
       ([id, { type, link }]) =>
-        link !== undefined && (purged.has(id) || goesByLost(id, link))
+        link !== undefined &&
+        specs.get(type)?.twoWay === true &&
+        (purged.has(id) || goesByLost(id, link))
           ? [{ id, type, link }]
           : [],
     );
@@ -5788,17 +5835,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     );
     return off.length === 0 ? undefined : new Set(off);
   };
-  // Whether the row holds a link that nothing was agreed under.
-  const unpaired = (
-    kind: Spec,
-    item: Item,
-    agreement: Agreement | undefined,
-  ): boolean =>
-    lane(kind.type).rows.linkOf(item.properties) !== undefined &&
-    agreement?.link === undefined &&
-    agreement?.attempted === undefined &&
-    agreement?.linking === undefined &&
-    agreement?.copy !== true;
   // Read before the log, so a change made meanwhile is a frame the settled
   // agreement differs from.
   const settleKind = async (
@@ -5826,6 +5862,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       const kind = forRow(spec, item);
       const link = rows.linkOf(item.properties);
       const held = store.get(id);
+      if (
+        unpaired(kind, item, held) &&
+        !(link !== undefined && proof.agreedSince(id, link))
+      )
+        proof.noteUnagreed(id);
       if (kind.owned === false) continue;
       if (held?.copy === true) {
         if (
@@ -5853,11 +5894,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (item.state === "active") differing += 1;
         continue;
       }
-      if (
-        unpaired(kind, item, held) &&
-        !(link !== undefined && proof.agreedSince(id, link))
-      )
-        proof.noteUnagreed(id);
       // A create sent and not answered finishes with the row as it stands,
       // where no journal holds what was sent.
       if (
@@ -6064,7 +6100,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     return changed;
   };
   let recorded = false;
-  let unagreed = 0;
+  // The rows the log named that nothing was agreed for.
+  const unagreed = new Set<string>();
 
   const withoutWaiting = (agreement: Agreement): Agreement => {
     const next = { ...agreement };
@@ -6320,6 +6357,28 @@ export async function runOnce<E extends SettingsDeclaration>(
     for (const key of Object.keys(acknowledged.conditions))
       if (saysUnanswered(key) && !raised.has(key)) found.add(key);
   };
+  // From what is known as the run ends, since the vendor may have sent one.
+  const sayUnagreed = (): void => {
+    const waits = [...new Set([...unagreed, ...waitingIds])].filter((id) => {
+      const agreement = store.get(id);
+      if (agreement === undefined) return unagreed.has(id);
+      const row = inLane(id);
+      return (
+        row?.spec.twoWay === true &&
+        unpaired(row.spec, row.item, agreement) &&
+        agreement.attempted === undefined &&
+        (unagreed.has(id) ||
+          carriable(agreement.waiting) ||
+          agreement.tags?.due === true)
+      );
+    });
+    if (waits.length === 0) return;
+    const one = waits.length === 1;
+    raised.set(
+      "unagreed",
+      `${String(waits.length)} ${one ? "row has" : "rows have"} nothing agreed with the vendor yet, so nothing is carried for ${one ? "it" : "them"} until the vendor next sends ${one ? "it" : "them"}, and for one in the bin, until it is restored first: ${someOf(waits)}`,
+    );
+  };
   const linkedAs = (kind: Spec, item: Item, link: string | undefined): Item => {
     if (
       kind.link === undefined ||
@@ -6535,7 +6594,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...agreement,
       vendor: { ...agreement.vendor, [kind.link]: marked },
       marfa: { ...agreement.marfa, [kind.link]: marked },
-      link: linking,
+      link: agreedLink(linking),
     };
     Reflect.deleteProperty(next, "linking");
     Reflect.deleteProperty(next, "attempted");
@@ -6594,7 +6653,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (kind.owned === false) return { skip: "foreign" };
     if (connector.onChange === undefined || !kind.twoWay)
       return { skip: "foreign" };
-    if (unpaired(kind, item, agreement)) return { skip: "foreign" };
+    const holdsUnagreed = unpaired(kind, item, agreement);
+    if (holdsUnagreed && agreement.attempted === undefined)
+      return { skip: "foreign" };
     // What changed before a trash nobody chose waits for the row's restore.
     if (agreement.stateBy === "cascade") return { skip: "cascade", kind };
     if (item.state === "trashed" && unchosenTrash(item))
@@ -6602,21 +6663,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     // A link on a row whose create sent got none back, that `setLink` did not
     // keep as its own, is not the connector's to use: nothing is carried by
     // it, and it is left alone, whoever put it there.
-    if (
-      kind.link !== undefined &&
-      agreement.link === undefined &&
-      agreement.attempted !== undefined &&
-      item.state !== "trashed" &&
-      lane(kind.type).rows.linkOf(item.properties) !== undefined
-    )
+    if (holdsUnagreed && item.state !== "trashed")
       return { skip: "held", kind };
     // A trash of a row whose create sent got no link back carries no link
     // the row holds since, which a person may have typed.
-    const unlinked =
-      kind.link !== undefined &&
-      agreement.link === undefined &&
-      (lane(kind.type).rows.linkOf(item.properties) === undefined ||
-        (item.state === "trashed" && agreement.attempted !== undefined));
+    const unlinked = kind.link !== undefined && agreement.link === undefined;
     if (
       unlinked &&
       item.state === "trashed" &&
@@ -7173,6 +7224,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       } else if (had !== undefined) store.set(id, { ...had, copy: true });
       const agreement = store.get(id);
       if (agreement !== undefined) keepAgreedLink(kind, item, agreement);
+      if (agreement?.link === undefined) proof.noteUnagreed(id);
     }
   };
   const siftCopies = async (
@@ -7373,7 +7425,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     await store.flush(undefined, check);
     acknowledged = {
       ...acknowledged,
-      ...(cursor !== undefined && { cursor, watched }),
+      ...(cursor !== undefined && passed(cursor)),
       carried: carriedKinds,
     };
   };
@@ -7434,7 +7486,8 @@ export async function runOnce<E extends SettingsDeclaration>(
           ? "never"
           : outbound.has(item.id) ||
               sharesLink(item.id) ||
-              leftUnread(spec.type, item.id)
+              leftUnread(spec.type, item.id) ||
+              !isTold(spec, item, store.get(item.id))
             ? "later"
             : "yes",
       send: async (change) => {
@@ -8369,11 +8422,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     // A type the cursor did not follow, such as a kind moved to another target,
     // is compared whole with what was agreed. One that begins is listed whole,
     // so the others' changes are still read from where the cursor stood.
-    const cursor = watched.some(
-      (type) => unfollowed(type) && !listing.includes(type),
-    )
-      ? undefined
-      : stored.cursor;
+    const cursor =
+      unnamed ||
+      watched.some((type) => unfollowed(type) && !listing.includes(type))
+        ? undefined
+        : stored.cursor;
     read = await new Watch(
       setup.marfa,
       watching,
@@ -8381,7 +8434,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       setup.signal,
       endsOf(connector.connections ?? []),
     ).read();
-    if (read.resync && (cursor !== undefined || elsewhere)) {
+    if (read.resync && (cursor !== undefined || elsewhere || unnamed)) {
       raised.set(
         "resync",
         "the log no longer holds the cursor, so every row of the connector's types was compared with what was last agreed; a row purged meanwhile could not be seen, so its purge is not sent and the vendor keeps it",
@@ -8531,13 +8584,13 @@ export async function runOnce<E extends SettingsDeclaration>(
         store.clear(id);
         relinked.delete(id);
         agreement = undefined;
-        proof.noteUnagreed(id);
       }
       if (seen.purged) {
         // The instance drops a purged row's agreement and keeps its
         // keys as tombstones, named as the log last showed the row.
         const agreed = relinked.get(id);
-        relinked.delete(id);
+        // Named, for a next run that reads the purge again without it.
+        if (relinked.delete(id)) proof.noteUnagreed(id);
         // A run that went no further read it before and settled its link.
         const known = purged.get(id);
         if (known !== undefined) {
@@ -8598,7 +8651,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           setAside: () => aside.list().some(rowOf(last)),
           begun: carriedKinds[last.type],
         });
-        if (made === "unagreed") unagreed += 1;
+        if (made === "unagreed") unagreed.add(id);
         else if (made !== undefined) {
           store.set(id, made);
           order.add(id);
@@ -8615,9 +8668,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       // Kept before the cursor passes the frames, so a put-back that fails
       // later in the run loses nothing a purge needs.
-      if (kind.twoWay) keepAgreedLink(kind, last, edits.agreed);
+      if (connector.onChange !== undefined)
+        keepAgreedLink(kind, last, edits.agreed);
       own += edits.own;
-      if (kind.twoWay && unpaired(kind, last, edits.next)) unagreed += 1;
+      if (unpaired(kind, last, edits.next)) unagreed.add(id);
       store.set(id, edits.next);
       if (carriable(edits.next.waiting)) order.add(id);
     }
@@ -8699,16 +8753,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (!carriable(store.get(id)?.waiting)) order.delete(id);
     carrying = [...order];
     for (const id of await keptCopies(copying)) order.add(id);
-    if (unagreed > 0) {
-      raised.set(
-        "unagreed",
-        `${String(unagreed)} ${unagreed === 1 ? "row" : "rows"} the log named ${unagreed === 1 ? "has" : "have"} nothing agreed with the vendor yet, so nothing is carried for ${unagreed === 1 ? "it" : "them"} until the vendor next sends ${unagreed === 1 ? "it" : "them"}`,
-      );
-    }
     for (const id of await taggedSince(settledKinds)) order.add(id);
-    if (settledKinds.size > 0) {
+    if (settledKinds.size > 0 || (twoWay && read.resync)) {
       // Kept before anything that may fail, so the next run does not settle
-      // again what a person changes from now on. The tags are read again there.
+      // again what a person changes from now on, and reads each purge from now
+      // on in the log. The tags are read again there.
       await passLog(read.cursor);
       await saveOutbound();
     }
@@ -8817,9 +8866,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         why: "It goes once every other change of the run has.",
       });
     }
-    // Before a purge is sent, so no later run reads one this run settled from
-    // the log and sends it again.
-    if (purged.size > 0) await passLog(read.cursor);
+    // Before anything is sent, so no later run reads a purge this run settled
+    // from the log and sends it again.
+    if (twoWay || purged.size > 0) await passLog(read.cursor);
     // Let go with the condition that says so, in the one save below. What the
     // vendor already answered is settled instead.
     const unconfirmed = [...confirming.values()].filter(({ item }) => {
@@ -9607,6 +9656,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   const pastLog = recorded && flushed && read?.cursor !== undefined;
   connections.sayRefused();
   sayUnanswered();
+  sayUnagreed();
 
   const all = [...lanes.values()].map(({ rows }) => rows);
   const seeded = all.reduce((sum, rows) => sum + rows.seeded, 0);
@@ -9699,10 +9749,10 @@ export async function runOnce<E extends SettingsDeclaration>(
           : { ...acknowledged.state, ...Object.fromEntries(fromRead) },
         conditions: {},
         ...(pastLog && read?.cursor !== undefined
-          ? { cursor: read.cursor, watched }
+          ? passed(read.cursor)
           : followed()),
       },
-      failure !== undefined,
+      { closing: true, saysLeftOut: failure !== undefined },
     );
   let closing = close();
   if (

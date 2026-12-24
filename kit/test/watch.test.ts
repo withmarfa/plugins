@@ -193,7 +193,7 @@ describe("what is carried back", () => {
       [["created", theirs.id]],
     );
     expect(harness.lastRun().summary).toContain(
-      "2 rows the log named have nothing agreed with the vendor yet",
+      "2 rows have nothing agreed with the vendor yet",
     );
 
     held.entries = [one, two];

@@ -1,4 +1,5 @@
 import {
+  agreedLink,
   agreedState,
   at,
   besideKey,
@@ -396,6 +397,32 @@ export function linkOf(
   if (link === undefined) return undefined;
   const value = held(properties, link);
   return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+type Held = Pick<Item, "properties">;
+
+// Whether the two sides agreed on the row under the link it holds.
+export function isTold(
+  kind: Pick<Spec, "link">,
+  { properties }: Held,
+  agreement: Agreement | undefined,
+): boolean {
+  if (agreement === undefined) return false;
+  if (kind.link === undefined) return true;
+  const link = linkOf(kind, properties);
+  return link !== undefined && link === agreement.link;
+}
+
+// Whether the row holds a link and nothing was agreed under any. Nothing of
+// such a row goes to the vendor.
+export function unpaired(
+  kind: Pick<Spec, "link">,
+  { properties }: Held,
+  agreement: Agreement | undefined,
+): boolean {
+  return (
+    linkOf(kind, properties) !== undefined && agreement?.link === undefined
+  );
 }
 
 /** Whether Marfa's own clean-up put the item in the bin, as at the end of a feed window. */
@@ -1651,7 +1678,7 @@ export class Rows {
       ...agreement,
       ...(theirs !== undefined && { theirs }),
       ...(tags !== undefined && { tags }),
-      ...(value !== undefined && { link: value }),
+      ...(value !== undefined && { link: agreedLink(value) }),
       ...(was?.connections !== undefined && { connections: was.connections }),
       ...(was?.apart !== undefined && { apart: was.apart }),
       ...(was?.pending !== undefined && { pending: was.pending }),
@@ -2102,11 +2129,10 @@ export class Rows {
         if (archived === undefined) continue;
         this.index(archived);
         const side = sideOf(this.kind.fields, archived.properties);
-        const link = this.linkOf(archived.properties);
         this.store.set(row.id, {
           vendor: side,
           marfa: side,
-          ...(agreement ?? (link !== undefined && { link })),
+          ...agreement,
           state: "archived",
           stateBy: "vendor",
           stateAt: archived.updated_at,
@@ -2771,13 +2797,7 @@ export class Rows {
     return new Set(
       own
         .filter((item) => {
-          const agreement = this.store.get(item.id);
-          return (
-            agreement !== undefined &&
-            (this.kind.link === undefined ||
-              (agreement.link !== undefined &&
-                agreement.link === this.linkOf(item.properties)))
-          );
+          return isTold(this.kind, item, this.store.get(item.id));
         })
         .map((item) => item.id),
     );
@@ -3082,7 +3102,7 @@ export class Rows {
       vendor: { ...agreement?.vendor, [link]: marked },
       marfa: { ...agreement?.marfa, [link]: marked },
       state: agreement?.state ?? "active",
-      link: value,
+      link: agreedLink(value),
     };
     // The agreed link put back answers no write that still waits for its own.
     if (before?.link !== value) {
@@ -3256,6 +3276,11 @@ export class Rows {
       this.heldBoth(other, value, item.id);
       this.ownerLinks?.delete(this.kind.type, value);
     }
+    // A plain property lets two rows hold one link. A row agreed under another
+    // had this one typed, so the vendor's entry is not its own.
+    const agreed = this.store.get(item.id)?.link;
+    if (shared !== undefined && agreed !== undefined && agreed !== value)
+      return;
     this.byLink.set(value, item.id);
   }
 
