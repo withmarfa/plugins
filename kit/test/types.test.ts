@@ -159,18 +159,6 @@ describe("a connector of several types", () => {
     );
   });
 
-  it("refuses a key that may not write every type it declares", async () => {
-    harness.server.grants = {
-      type_permissions: { "test.entry": "write", "test.note": "read" },
-    };
-    const held: Held = { entries: [], notes: [], archived: [], changes: [] };
-    expect(await once(held)).toBe(3);
-    expect(harness.lastRun().error).toContain(
-      "may not write type test.note, which the connector writes",
-    );
-    expect(harness.server.requestsTo("POST", "/types/normalize")).toEqual([]);
-  });
-
   it("takes a key reaching every type it declares, and refuses one reaching another", async () => {
     harness.server.grants = {
       type_permissions: { "test.entry": "write", "test.note": "write" },

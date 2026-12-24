@@ -8,9 +8,10 @@ import type {
   Item,
   Kind,
   SettingsDeclaration,
+  TypeDefinition,
 } from "./define.js";
 import type { EdgeType } from "./marfa.js";
-import type { Narrowed } from "./own-types.js";
+import { updateCommand, type Narrowed } from "./own-types.js";
 import { wireOf } from "./shipped.js";
 import { loadTemplates, render, templateNames } from "./template.js";
 import { cleaned, fingerprint } from "./values.js";
@@ -515,9 +516,16 @@ export class TypeMap {
   // Finds the copies no tag tells among rows of a target.
   sift: ((rows: readonly Item[]) => Promise<void>) | undefined;
 
-  constructor(kinds: Iterable<KindPlan>) {
+  private open: string | undefined;
+
+  constructor(
+    kinds: Iterable<KindPlan>,
+    // The kinds' own types that the key does not reach.
+    private readonly closed: Pick<ReadonlySet<string>, "has"> = new Set(),
+  ) {
     for (const kind of kinds) {
       if (kind.off !== undefined) continue;
+      this.open ??= kind.target;
       if (kind.fields !== undefined) {
         this.onTarget.set(kind.target, kind.fields);
         if (kind.target !== kind.own) this.onOwn.set(kind.own, kind.fields);
@@ -538,7 +546,16 @@ export class TypeMap {
   // rows written before the mapping until a rewrite moves them.
   reads(type: string): string[] {
     const target = this.toTarget.get(type);
-    return target === undefined ? [type] : [target, type];
+    return [
+      ...(target === undefined ? [] : [target]),
+      ...(this.closed.has(type) ? [] : [type]),
+    ];
+  }
+
+  // A type to look rows up under by their IDs, whatever type each is of: Marfa
+  // refuses one the key does not reach.
+  readable(type: string): string {
+    return this.reads(type)[0] ?? this.open ?? type;
   }
 
   out(type: string): string {
@@ -833,15 +850,21 @@ export function kindEnabled(kind: Kind, mapping: Mapping): boolean {
   return entry?.enabled ?? kind.enabled ?? true;
 }
 
-// A kind is stopped alone, with a condition, where its target is gone, cannot
-// hold its file, or is another kind's type or still holds another kind's rows,
-// since the kit could not tell their rows apart.
+// The kinds' own types that the key does not write, each with what Marfa says of
+// it. It says nothing of one no enabled kind lands on.
+export type Unwritten = ReadonlyMap<string, string | undefined>;
+
+// A kind is stopped alone, with a condition, where the key does not write its
+// own type, or its target is gone, cannot hold its file, or is another kind's
+// type or still holds another kind's rows, since the kit could not tell their
+// rows apart.
 export async function planKinds<E extends SettingsDeclaration>(
   connector: Connector<E>,
   mapping: Mapping,
-  resolve: (type: string) => Promise<ResolvedType | undefined>,
+  resolve: (type: string | TypeDefinition) => Promise<ResolvedType | undefined>,
   edgeTypes: () => Promise<readonly EdgeType[]>,
   heldBy?: (target: string, own: string) => Promise<Holder | undefined>,
+  unwritten: Unwritten = new Map(),
 ): Promise<Plan> {
   const conditions = new Map<string, string>();
   const notes = new Map<string, string>();
@@ -889,6 +912,13 @@ export async function planKinds<E extends SettingsDeclaration>(
       });
       continue;
     }
+    if (target === own && unwritten.has(own)) {
+      stop(
+        "type-not-written",
+        `the kind ${label} brings nothing, since the connector's key does not write the type ${own}. ${unwritten.get(own) ?? `The installed plugin may not name the kind: update it with \`${updateCommand(connector.name)}\``}`,
+      );
+      continue;
+    }
     const entry =
       kind.name === undefined ? undefined : mapping.kinds[kind.name];
     const link = kind.type.link_field;
@@ -904,7 +934,7 @@ export async function planKinds<E extends SettingsDeclaration>(
     );
     const ownType =
       needsVocabulary || entry?.fields !== undefined
-        ? await resolve(own)
+        ? await resolve(unwritten.has(own) ? kind.type : own)
         : undefined;
     if (target === own) {
       const shaped = shapeFields({
@@ -1040,7 +1070,7 @@ export async function planKinds<E extends SettingsDeclaration>(
   return {
     version: mapping.version,
     kinds: plans,
-    map: new TypeMap(plans.values()),
+    map: new TypeMap(plans.values(), unwritten),
     conditions,
     notes,
   };

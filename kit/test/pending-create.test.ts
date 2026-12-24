@@ -498,6 +498,7 @@ it("hands a purge after another row's trash the pending create it overtakes", as
 
 describe("a purge over a pending create while its kind is off", () => {
   const task = "common.ticket.task";
+  const unreached = "out of the key's reach";
   const turn = (enabled: boolean): void => {
     const { mapping, types } = harness.server;
     mapping.version += 1;
@@ -521,11 +522,26 @@ describe("a purge over a pending create while its kind is off", () => {
           turn(on);
         },
       ],
+      [
+        unreached,
+        (_, on) => {
+          const { server } = harness;
+          server.ownersTypes.add("test.entry");
+          server.grants = {
+            type_permissions: {
+              ...(on && { "test.entry": "write" }),
+              "test.note": "write",
+            },
+          };
+        },
+      ],
     ];
 
   it.each([
     ...ways.map(([way, put]) => [way, "a row", put, false] as const),
-    ...ways.map(([way, put]) => [way, "an owner's item", put, true] as const),
+    ...ways
+      .filter(([way]) => way !== unreached)
+      .map(([way, put]) => [way, "an owner's item", put, true] as const),
   ])(
     "%s is sent for %s once it is on again, and lets the kind's new entries in",
     async (_, __, put, owners) => {
@@ -554,7 +570,7 @@ describe("a purge over a pending create while its kind is off", () => {
       expect(await f.once()).toBe(0);
       expect(await f.once()).toBe(0);
       expect(f.seen()).toEqual([]);
-      expect(harness.kept()["outbound"]).toMatchObject([{ purged: {} }]);
+      expect(harness.kept()["outbound"]).toHaveLength(1);
 
       put(f, true);
       f.sends([
@@ -578,6 +594,8 @@ describe("a purge over a pending create while its kind is off", () => {
       put(f, false);
       harness.server.trash(row.id, null);
       harness.server.purgeById(row.id);
+      expect(await f.once()).toBe(0);
+      put(f, true);
       expect(await f.once()).toBe(0);
       expect(harness.kept()["outbound"]).toBeUndefined();
       expect(f.seen()).toEqual([]);

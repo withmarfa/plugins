@@ -157,6 +157,23 @@ describe("a mapping preview", () => {
     );
   });
 
+  it("with a draft renders though the key does not write the kind's own type, unless the draft lands there", async () => {
+    harness.server.mapping.kinds = {};
+    harness.server.deleteType("test.entry");
+    const elsewhere = ask({
+      mapping: { enabled: true, target_type: target, tier: "feed" },
+    });
+    const own = ask();
+    expect(await harness.once(vendor([one]))).toBe(exitCode.stopped);
+    expect(answered(elsewhere.id).result).toMatchObject({
+      type: target,
+      title: "One",
+    });
+    expect(answered(own.id).error).toBe(
+      "the connector's key does not write the type test.entry",
+    );
+  });
+
   it("with a draft applies it to the stored item read back through the mapping in force", async () => {
     expect(await harness.once(vendor([one]))).toBe(exitCode.stopped);
     const row = harness.server.row("a:1");

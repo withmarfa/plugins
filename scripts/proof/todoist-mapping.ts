@@ -11,6 +11,7 @@ import {
   registration,
   purge,
   restore,
+  revisionOf,
   rowsOf,
   trash,
   type Item,
@@ -799,6 +800,55 @@ export async function proveTodoistMapping(
         await runOnce();
         assert.equal(sent(), before + 1);
         return `first "${waited}"; after the rewrite "${binned}"; o moved once it was restored`;
+      },
+    );
+
+    await check(
+      "todoist-mapping: the task kind's own type force-deleted, the kind goes on both ways on the type it is mapped onto, and mapped back onto the owner's type of that ID it stops alone with the way out Marfa gives",
+      async () => {
+        const { error: refused } = await marfa.DELETE("/types/{id}", {
+          params: {
+            path: { id: "todoist.task" },
+            query: {
+              force: true,
+              revision: await revisionOf(marfa, "todoist.task"),
+            },
+          },
+        });
+        assert.equal(refused, undefined, JSON.stringify(refused));
+        const task = async (id: string): Promise<Item> => {
+          const rows = await rowsOf(marfa, "proof.second", "todoist");
+          const row = rows.get(`${account}:${id}`);
+          assert.ok(row, `${id} is not on proof.second`);
+          return row;
+        };
+        todoist.complete("n");
+        await edit(marfa, await task("p"), { title: "Task p, from Marfa" });
+        await runOnce();
+        assert.equal((await task("n")).properties["status"], "completed");
+        assert.equal(todoist.tasks.get("p")?.content, "Task p, from Marfa");
+        assert.equal((await problems())["type-not-written:task"], undefined);
+
+        // Marfa takes no mapping onto a type it doesn't hold.
+        const { error } = await marfa.POST("/types", {
+          body: {
+            id: "todoist.task",
+            label: "Task",
+            description: "The owner's own, under the ID the plugin's type had.",
+            fields: { title: { type: "string" } },
+          },
+        });
+        assert.equal(error, undefined, JSON.stringify(error));
+        await save({
+          enabled: true,
+          target_type: "todoist.task",
+          tier: "feed",
+        });
+        await runOnce();
+        assert.equal((await task("n")).state, "active");
+        const why = (await problems())["type-not-written:task"] ?? "";
+        assert.match(why, /remove the plugin todoist, delete the type, then/);
+        return `"${why}"`;
       },
     );
   } finally {

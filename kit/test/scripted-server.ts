@@ -620,6 +620,11 @@ export class ScriptedServer {
   readonly withheldReach = new Set<string>();
   // The key is refused as a revoked one is: 401 at every door.
   revoked = false;
+  // Types the owner registered in the place of the plugin's own, which the
+  // plugin did not bring.
+  readonly ownersTypes = new Set<string>();
+  // The kinds of the connector installed, by name, with the type of each.
+  private readonly kinds = new Map<string, string>();
   // Answers in Marfa's place each request `from` accepts, as a proxy that asks
   // for a sign-in does: with no contract header and no envelope.
   proxied: { status: number; from?: (request: Request) => boolean } | undefined;
@@ -774,8 +779,47 @@ export class ScriptedServer {
       last_heartbeat_at: null,
       read_only_types: this.readOnlyTypes,
       last_run: null,
-      problems: this.problems.get(this.keySource) ?? {},
+      problems: {
+        ...this.typesNotWritten(),
+        ...this.problems.get(this.keySource),
+      },
     };
+  }
+
+  // As `type_problems` in Marfa's connector_hosts.rs words them.
+  private typesNotWritten(): Record<string, string> {
+    const own = new Set(this.kinds.values());
+    const problems: Record<string, string> = {};
+    for (const [name, ofKind] of this.kinds) {
+      const kind = this.mapping.kinds[name];
+      const type = kind?.target_type ?? ofKind;
+      if (
+        kind?.enabled === false ||
+        !own.has(type) ||
+        this.permission(type) === "write"
+      )
+        continue;
+      const plugin = this.source;
+      const rest = !this.types.has(type)
+        ? `remove the plugin ${plugin}, then install it and set up its connector again. This instance does not hold the type.`
+        : this.ownersTypes.has(type)
+          ? `remove the plugin ${plugin}, delete the type, then install the plugin and set up its connector again. The plugin did not bring the type here.`
+          : `revoke its key, and its host makes a new one. The plugin ${plugin} brought the type, but the key does not hold it.`;
+      problems[`type_not_written:${type}`] =
+        `To let this connector write the type ${type}, ${rest}`;
+    }
+    return problems;
+  }
+
+  // With its items kept, as a forced delete keeps them, and out of the key.
+  deleteType(id: string): void {
+    this.types.delete(id);
+    this.installs = false;
+    this.grants.type_permissions = Object.fromEntries(
+      Object.entries(
+        this.grants.type_permissions ?? this.minted.type_permissions,
+      ).filter(([type]) => type !== id),
+    );
   }
 
   installType(type: Record<string, unknown>): void {
@@ -805,8 +849,11 @@ export class ScriptedServer {
     }[];
     readonly connections?: readonly { readonly id: string }[] | undefined;
   }): void {
-    for (const { name, type } of connector.types)
+    this.kinds.clear();
+    for (const { name, type } of connector.types) {
       if (name !== undefined) this.kindTypes[name] = type.id;
+      this.kinds.set(name ?? type.id, type.id);
+    }
     this.handed = true;
     if (!this.installs) return;
     for (const { type } of connector.types) {
@@ -2204,7 +2251,16 @@ export class ScriptedServer {
         refuse(404, "type_not_found");
         return;
       }
-      send(200, { fields: {}, ...type });
+      const plugged = !this.ownersTypes.has(parts[1] ?? "");
+      send(200, {
+        fields: {},
+        ...type,
+        provenance: {
+          origin: plugged ? "plugin" : "registered",
+          plugin: plugged ? { name: this.source, version: "1.0.0" } : null,
+          created_by: null,
+        },
+      });
       return;
     }
     if (method === "POST" && url.pathname === "/connectors") {
@@ -2626,20 +2682,14 @@ export class ScriptedServer {
       });
       return;
     }
-    if (method === "GET" && parts[0] === "types" && parts[1] !== undefined) {
-      const type = this.types.get(parts[1]);
-      if (type === undefined) {
-        refuse(404, "type_not_found");
+    if (method === "GET" && url.pathname === "/events") {
+      const named = url.searchParams.get("type")?.split(",") ?? [];
+      const closed = named.find((type) => this.permission(type) === "none");
+      if (closed !== undefined) {
+        refuse(403, "type_not_permitted", `Missing type.${closed}:read`);
         return;
       }
-      send(200, type);
-      return;
-    }
-    if (method === "GET" && url.pathname === "/events") {
-      const unknown = url.searchParams
-        .get("type")
-        ?.split(",")
-        .find((type) => !this.types.has(type));
+      const unknown = named.find((type) => !this.types.has(type));
       if (unknown !== undefined) {
         refuse(400, "unknown_type", `Unknown type: ${unknown}`, {
           type: unknown,
@@ -2865,6 +2915,10 @@ export class ScriptedServer {
     }
     if (method === "POST" && url.pathname === "/items/lookup") {
       const type = String(input["type"]);
+      if (this.closed(type)) {
+        refuse(403, "type_not_permitted", `Missing type.${type}:read`);
+        return;
+      }
       if (!this.types.has(type)) {
         refuse(400, "unknown_type", `Unknown type: ${type}`, { type });
         return;
@@ -3983,7 +4037,16 @@ export class ScriptedServer {
   // On a type only the mapping opens, another source's row is the key's only
   // as an owner's item a two-way kind's `owner_items` opens on its current
   // target (`plugins/reach-owner-read`, `plugins/reach-former-read`).
+  // One of the connector's own types, which the key alone opens.
+  private closed(type: string): boolean {
+    return (
+      [...this.kinds.values()].includes(type) &&
+      this.permission(type) === "none"
+    );
+  }
+
   private hidden(row: { type: string; source: string }): boolean {
+    if (this.closed(row.type)) return true;
     if (row.source === this.keySource) return false;
     if (this.reachedByGrant(row.type)) return false;
     // A key that may read the type is answered every source on it.
@@ -4038,6 +4101,7 @@ export class ScriptedServer {
 
   private permission(type: string): string {
     if (
+      ![...this.kinds.values()].includes(type) &&
       Object.values(this.mapping.kinds).some(
         (kind) => kind.enabled !== false && kind.target_type === type,
       )

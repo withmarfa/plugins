@@ -674,6 +674,19 @@ export class Connections {
       kind,
       new Set([...agreed, ...wanted, ...binned.map(([, row]) => row.id)]),
     );
+    // The rows of a kind that is off may be out of reach, so a target named among
+    // them can be any row held that can't be read.
+    if (
+      sought.some(
+        (target) =>
+          this.lanes.get(target.type)?.spec.off !== undefined &&
+          !known.has(keyOf(target)),
+      )
+    )
+      for (const target of await this.absent(
+        [...current.keys()].filter((one) => agreed.has(one)),
+      ))
+        wanted.add(target);
     // No edge is drawn to a row in the bin, so only one the row already holds stays.
     const standing = binned.filter(([, row]) => current.has(row.id));
     for (const [, row] of standing) wanted.add(row.id);
