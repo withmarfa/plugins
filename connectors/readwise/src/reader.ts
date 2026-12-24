@@ -345,6 +345,16 @@ function progressOf(
     ? before["progress"]
     : status;
 }
+/** Whether a row came in from Reader's feed, and not from the library that Reader then moved it from. */
+export function fromFeed(
+  properties: Readonly<Record<string, unknown>>,
+): boolean {
+  const said = properties["reader_metadata"] as
+    Readonly<Record<string, unknown>> | undefined;
+  return (
+    properties["reader_location"] === "feed" && said?.["moved_to_feed"] !== true
+  );
+}
 function mapped(
   account: string,
   row: ReaderDocument,
@@ -403,12 +413,17 @@ function mapped(
   for (const field of metadataFields) values[`reader_${field}`] = row[field];
   if (kind === "document") {
     const progress = progressOf(row, old) ?? null;
+    const moved =
+      row.location === "feed" &&
+      typeof old["reader_location"] === "string" &&
+      !fromFeed(old);
     Object.assign(values, {
       progress,
       reader_metadata: {
         ...(values["reader_metadata"] as Record<string, unknown>),
         reading_progress: row.reading_progress ?? null,
         progress,
+        ...(moved && { moved_to_feed: true }),
       },
     });
   }

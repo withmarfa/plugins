@@ -386,7 +386,11 @@ async function answer(
   );
   const result = mapReaderSource(config.account, row, {
     ...(change.item.source_id != null && { sourceId: change.item.source_id }),
-    properties: held,
+    properties: {
+      ...held,
+      // The item holds the new place, and says only that the one before was another.
+      ...(change.changed.has("reader_location") && { reader_location: "" }),
+    },
   });
   if (result.textFiles.length > 0)
     throw new Refused(

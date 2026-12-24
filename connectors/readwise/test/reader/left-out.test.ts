@@ -81,6 +81,60 @@ it("follows a document that Reader moved to its feed, which is left out, and its
   ).toEqual(["Book", "Never here", "Renamed"]);
 });
 
+it.each(["Reader", "Marfa"])(
+  "archives a document and its highlight that Reader deletes after %s moved them to its feed, which is left out",
+  async (by) => {
+    const run = await library();
+    if (by === "Reader") await run.change("doc-1", { location: "feed" });
+    else {
+      run.marfa.edit(run.document()?.id ?? "", { reader_location: "feed" });
+      await run.once();
+      expect(run.vendor.documents.get("doc-1")?.location).toBe("feed");
+    }
+    run.marfa.edit(run.document()?.id ?? "", { title: "Mine" });
+    await run.once();
+    expect(run.vendor.documents.get("doc-1")?.title).toBe("Mine");
+    await run.nextDay();
+    expect(run.document()?.state).toBe("active");
+    run.vendor.documents.delete("hi-1");
+    await run.nextDay();
+    expect(run.highlight()?.state).toBe("archived");
+    expect(run.document()?.state).toBe("active");
+    run.vendor.documents.delete("doc-1");
+    await run.nextDay();
+    expect(run.document()?.state).toBe("archived");
+  },
+);
+
+it("leaves active what came in from the feed and Reader deleted once the feed is left out", async () => {
+  const run = await fixture(readerOn, true);
+  const fed = { readwise_reader_include_feed: true };
+  const post = run.vendor.documents.get("doc-1");
+  if (!post) throw new Error("no document");
+  post.location = "feed";
+  await run.once(fed);
+  await run.once();
+  Object.assign(post, {
+    title: "Renamed",
+    updated_at: new Date().toISOString(),
+  });
+  await run.once();
+  run.vendor.documents.delete("doc-1");
+  const states = run.marfa.connectorState?.["state"] as {
+    listing: Record<string, unknown>;
+  };
+  delete states.listing["fullAt"];
+  await run.once();
+  const row = () =>
+    run.marfa.rows.find(
+      ({ properties }) => properties["reader_id"] === "doc-1",
+    );
+  expect(row()?.properties["title"]).toBe("Renamed");
+  expect(row()?.state).toBe("active");
+  await run.once(fed);
+  expect(row()?.state).toBe("archived");
+});
+
 it("asks Reader each day for a row its listing can't import, though the export says nothing new", async () => {
   const run = await library();
   await run.change("hi-1", { parent_id: "doc-2" });

@@ -15,6 +15,7 @@ import {
   ReadwiseAuthorizationError,
   parseReaderPage,
   invalidId,
+  fromFeed,
   isReaderManaged,
   mapReaderSource,
   mapReaderHighlight,
@@ -241,7 +242,7 @@ async function held(
   }
   return found;
 }
-// Whether the row, or a document it is under, is in Reader's feed.
+// Whether the row, or a document it is under, came in from Reader's feed.
 function inFeed(
   account: string,
   inventory: ReadonlyMap<string, HeldRow>,
@@ -252,7 +253,7 @@ function inFeed(
     if (seen.has(at))
       throw new Error("Reader stored parent graph contains a cycle");
     seen.add(at);
-    if (row.properties["reader_location"] === "feed") return true;
+    if (fromFeed(row.properties)) return true;
     const parent: unknown = row.properties["reader_parent_id"];
     if (typeof parent !== "string") return false;
     at = readerIdentity(account, "document", parent);
@@ -429,28 +430,20 @@ export async function sync(
     row !== undefined &&
     (row.state === "active" || readerArchived(row.properties));
   // A row archived while Reader had no such document comes back with it, though
-  // the feed is left out. It keeps the place it had, since a row in the feed is
-  // never found gone.
-  const returned = (
+  // the feed is left out.
+  const cameBack = (
     document: ReaderDocument,
     rows: ReadonlyMap<string, Item>,
-  ): ReaderDocument | undefined => {
+  ): boolean => {
     const row = rows.get(linkOf(document));
     const parent = document.parent_id
       ? rows.get(readerIdentity(config.account, "document", document.parent_id))
       : undefined;
-    const place = (one: Item | undefined) => one?.properties["reader_location"];
-    if (
-      row?.state !== "archived" ||
-      readerArchived(row.properties) ||
-      [row, parent].some((one) => place(one) === "feed")
-    )
-      return undefined;
-    const location = place(row);
-    return {
-      ...document,
-      location: typeof location === "string" ? location : null,
-    };
+    return (
+      row?.state === "archived" &&
+      !readerArchived(row.properties) &&
+      ![row, parent].some((one) => one && fromFeed(one.properties))
+    );
   };
   const importDocuments = async (
     documents: readonly ReaderDocument[],
@@ -512,11 +505,11 @@ export async function sync(
         const rows = (await inScope(document))
           ? undefined
           : await (pageRows ??= rowsFor(sorted));
-        const shown =
-          rows === undefined || followsReader(rows.get(linkOf(document)))
-            ? document
-            : returned(document, rows);
-        if (shown === undefined) {
+        if (
+          rows !== undefined &&
+          !followsReader(rows.get(linkOf(document))) &&
+          !cameBack(document, rows)
+        ) {
           settled(document);
           continue;
         }
@@ -541,8 +534,8 @@ export async function sync(
           );
         const mapped =
           document.category === "highlight"
-            ? mapReaderHighlight(config.account, shown, enrichment)
-            : mapReaderSource(config.account, shown, enrichment);
+            ? mapReaderHighlight(config.account, document, enrichment)
+            : mapReaderSource(config.account, document, enrichment);
         if (
           waiting.entry(mapped.entry) ||
           (document.category === "highlight" &&
@@ -583,7 +576,6 @@ export async function sync(
               mapped.entry.connections = { "excerpt-of": [], references: [] };
               mapped.conditions.push("purged-parent");
             } else if (
-              shown === document &&
               !combined.has(parent.id) &&
               (rows === undefined || followsReader(rows.get(linkOf(parent))))
             ) {
