@@ -2543,6 +2543,8 @@ describe("a series", () => {
       calendar.cancel(me, id, { ...rest, start: time, end: time });
     };
     const lines = (): unknown => row(`${me}/weekly`).properties["recurrence"];
+    const overruled = (): string | undefined =>
+      conditions()[`repeat-overruled:${row(`${me}/weekly`).id}`];
     const edit = (...recurrence: string[]): void => {
       server.edit(row(`${me}/weekly`).id, { recurrence });
     };
@@ -2602,12 +2604,114 @@ describe("a series", () => {
       edit(tuesdays);
       await landed();
       expect(calendar.event(me, "weekly")?.["recurrence"]).toEqual([tuesdays]);
-      expect(conditions()).toEqual({
-        [`repeat-overruled:${row(`${me}/weekly`).id}`]: expect.stringContaining(
-          twenty,
-        ) as string,
-      });
+      expect(overruled()).toContain(`which had ${twenty}`);
       await settled(tuesdays, "EXDATE:20261026T100000Z");
+    });
+
+    it.each([
+      ["refused", 400],
+      ["failed", 503],
+    ])(
+      "says that Google's rule went only where Google may have taken Marfa's, where it %s the change",
+      async (_, status) => {
+        calendar.put(me, series);
+        await landed();
+        calendar.put(me, { ...series, recurrence: [twenty] });
+        edit("RRULE:FREQ=WEEKLY;BYDAY=TU");
+        calendar.failNext((call) => call.method === "PATCH", status);
+        await landed();
+        expect(calendar.event(me, "weekly")?.["recurrence"]).toEqual([twenty]);
+        if (status === 400) expect(overruled()).toBeUndefined();
+        else
+          expect(overruled()).toContain(
+            `which had ${twenty}. Google Calendar hasn't said whether it took the change`,
+          );
+      },
+    );
+
+    it("says what Google had where Marfa no longer holds what was agreed", async () => {
+      calendar.put(me, series);
+      await landed();
+      calendar.put(me, { ...series, recurrence: [twenty] });
+      const tuesdays = "RRULE:FREQ=WEEKLY;BYDAY=TU";
+      edit(tuesdays);
+      server.snapshots.delete(row(`${me}/weekly`).id);
+      await landed();
+      expect(calendar.event(me, "weekly")?.["recurrence"]).toEqual([tuesdays]);
+      expect(overruled()).toContain(`which had ${twenty}`);
+    });
+
+    it("keeps the rule changed in Google while a trash didn't reach it, with a date taken out after the restore", async () => {
+      calendar.put(me, series);
+      await landed();
+      const { id } = row(`${me}/weekly`);
+      server.trash(id);
+      calendar.failNext((call) => call.method === "DELETE", 503);
+      await landed();
+      expect(calendar.event(me, "weekly")?.["status"]).toBe("confirmed");
+      calendar.put(me, { ...series, recurrence: [twenty] });
+      server.restore(id);
+      edit(weekly, "EXDATE:20261026T100000Z");
+      await landed();
+      expect(cancelled("2026-10-26T10:00:00Z")).toBe(true);
+      expect(calendar.event(me, "weekly")?.["recurrence"]).toEqual([twenty]);
+      await settled(twenty, "EXDATE:20261026T100000Z");
+    });
+
+    it.each(["before", "after"])(
+      "keeps the rule changed in Google %s it deleted the series",
+      async (when) => {
+        calendar.put(me, series);
+        await landed();
+        const { id } = row(`${me}/weekly`);
+        const change = (): void => {
+          calendar.put(me, {
+            ...series,
+            status: calendar.event(me, "weekly")?.["status"],
+            recurrence: [twenty],
+          });
+        };
+        server.trash(id);
+        if (when === "before") change();
+        await landed();
+        if (when === "after") change();
+        server.restore(id);
+        edit(weekly, "EXDATE:20261026T100000Z");
+        await landed();
+        expect(cancelled("2026-10-26T10:00:00Z")).toBe(true);
+        expect(overruled()).toBeUndefined();
+        await settled(twenty, "EXDATE:20261026T100000Z");
+      },
+    );
+
+    it("brings back a date put back in Marfa just before its series was trashed", async () => {
+      calendar.put(me, series);
+      cancel("2026-10-26T10:00:00Z");
+      cancel("2026-11-02T10:00:00Z");
+      await landed();
+      const { id } = row(`${me}/weekly`);
+      edit(weekly, "EXDATE:20261102T100000Z");
+      server.trash(id);
+      await landed();
+      server.restore(id);
+      await landed();
+      expect(cancelled("2026-10-26T10:00:00Z")).toBe(false);
+      expect(cancelled("2026-11-02T10:00:00Z")).toBe(true);
+      await settled(weekly, "EXDATE:20261102T100000Z");
+    });
+
+    it("sends an extra date over none of Google's where Google only writes it in another form", async () => {
+      calendar.put(me, series);
+      await landed();
+      edit(weekly, "RDATE:20270317T120000Z,20270324T120000Z");
+      await landed();
+      // As a live calendar writes it back.
+      const extra = "RDATE;TZID=Europe/London:20270324T120000,20270317T120000";
+      calendar.put(me, { ...series, recurrence: [weekly, extra] });
+      edit(twenty, "RDATE:20270317T120000Z,20270324T120000Z");
+      await landed();
+      expect(overruled()).toBeUndefined();
+      await settled(twenty, "RDATE:20270317T120000Z,20270324T120000Z");
     });
 
     it("keeps one cancelled past the five years a read looks ahead", async () => {

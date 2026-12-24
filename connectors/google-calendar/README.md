@@ -28,8 +28,8 @@ A series is one row whose `recurrence` holds its rule and an `EXDATE` for each d
 
 - **Add an `EXDATE`** and that occurrence is cancelled in Google. **Take one out** and the occurrence comes back, if Marfa and Google both had it cancelled when they last agreed.
 - **A date that someone cancelled or brought back in Google** since the last run stays as they left it, even if you edit the series in Marfa before the next run. The row takes the date after your edit is sent.
-- **A rule changed on both sides** since the last run goes to Marfa's change, and a condition says what Google had. If you changed only dates in Marfa, Google's rule stays.
-- **Where the connector can't tell** which of the two happened, such as when Marfa no longer keeps the version you both agreed on, the date stays cancelled. Take it out again to bring it back.
+- **A rule changed on both sides** since the last run goes to Marfa's change, whichever was later, and Google's rule is gone from Google Calendar. The condition `repeat-overruled:<id>` holds Google's rule, because nothing else in Marfa keeps it: no conflicted copy is made. To use Google's rule instead, copy it into the event before the next run clears the condition. If you changed only dates in Marfa, Google's rule stays. An extra date (`RDATE`) is part of the rule.
+- **Where the connector can't tell** which of the two happened, such as when Marfa no longer keeps the version you both agreed on, or when you put back a date after a run in which Google never answered, the date stays cancelled. Take it out again to bring it back. Marfa's rule goes to Google, with the same condition if Google's differs.
 
 ## Add it
 

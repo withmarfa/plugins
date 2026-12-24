@@ -4,18 +4,19 @@ export type Cancellation =
   | { readonly kind: "instant"; readonly ms: number }
   | { readonly kind: "day"; readonly day: string };
 
-const line = /^EXDATE((?:;[^:;]*)*):(.*)$/is;
+const line = /^(EXDATE|RDATE)((?:;[^:;]*)*):(.*)$/is;
 const dateOnly = /^(\d{4})(\d{2})(\d{2})$/;
 const dateTime = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$/;
 
 function valuesOf(
   text: string,
   zone: string,
+  name = "EXDATE",
 ): { raw: string; at?: Cancellation }[] {
   const match = line.exec(text.trim());
-  if (match === null) return [];
+  if (match?.[1]?.toUpperCase() !== name) return [];
   const params = new Map<string, string>();
-  for (const param of (match[1] ?? "").split(";")) {
+  for (const param of (match[2] ?? "").split(";")) {
     const at = param.indexOf("=");
     if (at > 0) {
       params.set(
@@ -24,7 +25,7 @@ function valuesOf(
       );
     }
   }
-  return (match[2] ?? "").split(",").map((raw) => {
+  return (match[3] ?? "").split(",").map((raw) => {
     const value = raw.trim();
     const day = dateOnly.exec(value);
     if (day !== null) {
@@ -106,6 +107,31 @@ export function takenOut(
     if (one !== undefined) out.set(keyOf(one), one);
   }
   return out;
+}
+
+/** Whether two sets of lines that take no date out repeat alike. Google writes an `RDATE` back in the series' own zone (live calendar, 2026-12-24). */
+export function sameRules(
+  a: readonly string[],
+  b: readonly string[],
+  series: Series,
+): boolean {
+  const key = (lines: readonly string[]) =>
+    [
+      ...new Set(
+        lines.flatMap((text) => {
+          const extra = valuesOf(text, series.zone, "RDATE");
+          return extra.length === 0
+            ? [text.trim().split(/[:;]/).sort().join(";")]
+            : extra.map(({ raw, at }) => {
+                const one = occurrenceAt(at, series);
+                return `RDATE;${one === undefined ? raw.trim() : keyOf(one)}`;
+              });
+        }),
+      ),
+    ]
+      .sort()
+      .join("\n");
+  return key(a) === key(b);
 }
 
 export function withoutBack(
