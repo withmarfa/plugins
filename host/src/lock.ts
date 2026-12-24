@@ -57,6 +57,28 @@ function sameBoot(a: string | number, b: string | number): boolean {
   return a === b;
 }
 
+// When the process started, as this system writes it, which tells it from a later one given the same ID. No step of the wall clock changes it.
+function startOf(pid: number): string | undefined {
+  try {
+    if (process.platform === "linux") {
+      const stat = readFileSync(`/proc/${String(pid)}/stat`, "utf8");
+      // Field 22 of proc_pid_stat(5). The second field, the program's name, can hold spaces and parentheses.
+      return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+    }
+    if (process.platform !== "darwin") return undefined;
+    const said = execFileSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], {
+      encoding: "utf8",
+      env: { LC_ALL: "C", TZ: "UTC" },
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return said === "" ? undefined : said;
+  } catch {
+    return undefined;
+  }
+}
+
+let ownStart: string | undefined;
+
 const unreadableHeldMs = 5_000;
 
 const takeoverHeldMs = 10_000;
@@ -64,7 +86,16 @@ const takeoverHeldMs = 10_000;
 interface Written {
   pid: number;
   boot: string | number;
+  started?: string;
   version?: string;
+}
+
+function holds(written: Written, wall: () => number): boolean {
+  if (!sameBoot(written.boot, thisBoot(wall)) || !alive(written.pid))
+    return false;
+  const started =
+    written.started === undefined ? undefined : startOf(written.pid);
+  return started === undefined || started === written.started;
 }
 
 function parse(text: string): Written | undefined {
@@ -79,6 +110,9 @@ function parse(text: string): Written | undefined {
       return {
         pid: value.pid,
         boot: value.boot,
+        ...(typeof value.started === "string"
+          ? { started: value.started }
+          : {}),
         ...(typeof value.version === "string"
           ? { version: value.version }
           : {}),
@@ -114,7 +148,7 @@ function look(path: string, wall: () => number): Seen {
     return wall() - mtime < unreadableHeldMs
       ? { kind: "starting", ino }
       : { kind: "stale", ino };
-  if (sameBoot(written.boot, thisBoot(wall)) && alive(written.pid))
+  if (holds(written, wall))
     return {
       kind: "live",
       pid: written.pid,
@@ -179,9 +213,11 @@ export function takeLock(
   version?: string,
 ): { lock: Lock } | { holder: number | undefined } {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  ownStart ??= startOf(process.pid);
   const mine = `${JSON.stringify({
     pid: process.pid,
     boot: thisBoot(wall),
+    ...(ownStart === undefined ? {} : { started: ownStart }),
     ...(version === undefined ? {} : { version }),
   })}\n`;
   const lock: Lock = {

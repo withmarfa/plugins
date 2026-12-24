@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
+  readFileSync,
   readdirSync,
   utimesSync,
   writeFileSync,
@@ -104,6 +105,22 @@ describe("the connector host's run lock", () => {
     writeFileSync(other, lockOf(process.pid, boot));
     expect(holder(other)).toBe(process.pid);
     expect(takeLock(other)).toEqual({ holder: process.pid });
+  });
+
+  it("takes over a lock of this boot whose process ID another program now has", () => {
+    const path = join(scratch(), "run.lock");
+    if (!held(takeLock(path))) throw new Error("not taken");
+    const mine = JSON.parse(readFileSync(path, "utf8")) as {
+      pid: number;
+      started: string;
+    };
+    expect(mine.pid).toBe(process.pid);
+    expect(mine.started).toMatch(/\d/);
+    // The witness: this process, by its ID and its start, holds it.
+    expect(takeLock(path)).toEqual({ holder: process.pid });
+    writeFileSync(path, JSON.stringify({ ...mine, started: "another time" }));
+    expect(holder(path)).toBeUndefined();
+    expect(held(takeLock(path))).toBe(true);
   });
 
   it("stays held by a live process of this boot when the wall clock is stepped by minutes", () => {
