@@ -154,3 +154,47 @@ it("keeps one row of a highlight that came back with a second ID before Reader f
     "readwise:reader-waiting",
   );
 });
+
+it.each([
+  ["put in the bin", "Keep mine", 0],
+  ["deleted for good", "Keep mine", 0],
+  ["put in the bin", "Take the source's copy", 1],
+  ["deleted for good", "Take the source's copy", 1],
+] as const)(
+  "of a highlight %s before Reader first listed it, and with %s, brings in %i once it has a second ID",
+  async (how, readwise_returned_highlights, brought) => {
+    const run = await fixture(
+      { ...readerOn, readwise_returned_highlights },
+      true,
+    );
+    const { marfa, vendor } = run;
+    const [source] = vendor.sources;
+    if (!source) throw new Error("no source");
+    const listsNothing = async () => {
+      vendor.fail("unauthorized", /GET \/v3\/list/);
+      await run.once().catch(() => undefined);
+    };
+    Object.assign(source, {
+      is_deleted: false,
+      highlights: [highlight(11, old)],
+    });
+    await listsNothing();
+    const { id } = marfa.row("primary:highlight:11");
+    if (how === "put in the bin") marfa.trash(id);
+    else marfa.purgeById(id);
+    source.highlights = [highlight(11, now(), true), highlight(12, now())];
+    await listsNothing();
+    for (let at = 0; at < 3; at++) await run.once();
+    expect(
+      run
+        .rows("readwise.highlight")
+        .filter(
+          (row) =>
+            row.state === "active" && row.properties["external_id"] === "hi-1",
+        ),
+    ).toHaveLength(brought);
+    expect(marfa.problems.get("readwise")).not.toHaveProperty(
+      "readwise:reader-waiting",
+    );
+  },
+);

@@ -264,6 +264,7 @@ export class ReaderIdentities {
     private readonly state: CheckpointState,
     endpoint: string,
     stored: unknown,
+    private readonly keepMine: boolean,
   ) {
     this.lifecycleReady = state.get("lifecycle-ready") === catalogVersion;
     if (stored === undefined) {
@@ -336,6 +337,7 @@ export class ReaderIdentities {
     endpoint: string,
     context: IdentityContext,
     state: CheckpointState,
+    keepMine = true,
   ): Promise<ReaderIdentities> {
     const result = new ReaderIdentities(
       account,
@@ -343,6 +345,7 @@ export class ReaderIdentities {
       state,
       endpoint,
       state.get("identities"),
+      keepMine,
     );
     for (const intent of context.pendingOutbound())
       if (!intent.acknowledged && intent.change.kind === "created")
@@ -958,6 +961,22 @@ export class ReaderIdentities {
       ?.properties["readwise_source_id"];
     return exportId(under) ? Number(under) : undefined;
   }
+  /** Whether a person deleted a highlight in Marfa under one of the IDs the export gave it. */
+  private async deletedInMarfa(
+    type: string,
+    aliases: readonly Alias[],
+  ): Promise<boolean> {
+    const keys = aliases.map(({ natural }) => natural);
+    for (const query of [{ links: keys }, { source_ids: keys }]) {
+      const { items, tombstones } = await this.context.inspect(type, query);
+      if (
+        tombstones.length > 0 ||
+        items.some(({ state }) => state === "trashed")
+      )
+        return true;
+    }
+    return false;
+  }
   async resolve(document: ReaderDocument): Promise<Resolved> {
     const kind = document.category === "highlight" ? "highlight" : "document";
     const type =
@@ -1095,7 +1114,14 @@ export class ReaderIdentities {
         row,
       ]),
     );
-    const purged = linked.tombstones.length > 0 || keyed.tombstones.length > 0;
+    const purged =
+      linked.tombstones.length > 0 ||
+      keyed.tombstones.length > 0 ||
+      (this.keepMine &&
+        multiple &&
+        kind === "highlight" &&
+        candidates.size === 0 &&
+        (await this.deletedInMarfa(type, aliases)));
     if (candidates.size > 1 || (purged && candidates.size > 0))
       throw new Error(
         "Reader identity conflict across existing states or tombstones",

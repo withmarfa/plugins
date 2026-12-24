@@ -377,6 +377,7 @@ export async function sync(
     config.exportBase,
     context,
     context.forScope("reader-identities").state,
+    config.keepMine,
   );
   const inScope = async (document: ReaderDocument): Promise<boolean> => {
     if (config.includeFeed) return true;
