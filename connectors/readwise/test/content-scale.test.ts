@@ -191,6 +191,7 @@ function fixture(size: number) {
       ),
     forScope: scope,
     written: () => [...sourceFields, ...highlightFields],
+    unread: () => undefined,
     log: {
       info: () => undefined,
       warn: () => undefined,

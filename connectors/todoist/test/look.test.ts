@@ -223,3 +223,32 @@ it("sends a change to a task that moved to a new project while a create stays un
     expect(harness.problems()["unasked"]).toContain("slow");
   });
 });
+
+it("asks first after the task Todoist last failed to answer for, while a create stays unanswered", async () => {
+  for (const id of ["never", "other"]) todoist.put(todoist.task(id));
+  await running(async (look, harness) => {
+    marfa.insert(
+      undefined,
+      { title: "Made", status: "not_started" },
+      "todoist.task",
+      "person",
+    );
+    for (let at = 0; at < 20; at += 1)
+      todoist.refuseNext(429, {
+        when: ({ commands, path }) =>
+          path.endsWith("/never") ||
+          commands?.some(({ type }) => type === "item_add") === true,
+        headers: { "Retry-After": "3600" },
+      });
+    for (const id of ["never", "other"])
+      marfa.edit(row(id).id, { title: "Marfa" });
+    await look();
+    expect(todoist.tasks.get("other")?.content).toBe("Task other");
+    marfa.edit(row("never").id, { title: "Marfa again" });
+    harness.clock.advance(3_600_000);
+    await look();
+    expect(harness.problems()).toHaveProperty("create-unanswered");
+    expect(todoist.tasks.get("other")?.content).toBe("Marfa");
+    expect(todoist.tasks.get("never")?.content).toBe("Task never");
+  });
+});

@@ -1,9 +1,10 @@
-import type {
-  Entry,
-  Item,
-  RunContext,
-  ScopedUpsertOptions,
-  SettingsDeclaration,
+import {
+  takeTurns,
+  type Entry,
+  type Item,
+  type RunContext,
+  type ScopedUpsertOptions,
+  type SettingsDeclaration,
 } from "@withmarfa/connector";
 import {
   forgetRefusals,
@@ -11,7 +12,6 @@ import {
   rowThumbnail,
   thumbnailFromAddress,
   thumbnailRefused,
-  thumbnailTurns,
   withHeldThumbnail,
   type ThumbnailRefusals,
 } from "@withmarfa/connector/thumbnails";
@@ -177,7 +177,7 @@ export async function makeThumbnails(
   const byId = new Map<string, ThumbnailRow>();
   for (const row of options.rows.values()) byId.set(row.id, row);
   // Each run starts after the row the last one ended on, so rows behind many refused still have their turn.
-  for (const id of thumbnailTurns(byId.keys(), options.cursor)) {
+  for (const id of takeTurns(byId.keys(), options.cursor)) {
     const row = byId.get(id);
     if (row?.image === undefined) continue;
     const { image, thumbnail } = row;

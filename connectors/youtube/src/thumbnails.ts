@@ -1,11 +1,10 @@
-import type { Entry } from "@withmarfa/connector";
+import { takeTurns, type Entry } from "@withmarfa/connector";
 import {
   forgetRefusals,
   heldThumbnail,
   rowThumbnail,
   thumbnailFromAddress,
   thumbnailRefused,
-  thumbnailTurns,
   type ThumbnailRefusals,
 } from "@withmarfa/connector/thumbnails";
 
@@ -86,7 +85,7 @@ export async function makeThumbnails(
   const waiting = pictures.filter((one) => one.thumbnail === undefined);
   let fetched = 0;
   let cursor: string | undefined;
-  for (const key of thumbnailTurns(
+  for (const key of takeTurns(
     waiting.map((one) => one.key),
     kept.cursor,
   )) {

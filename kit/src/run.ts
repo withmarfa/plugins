@@ -209,6 +209,7 @@ import {
   favoriteTag,
   fitTags,
   remadeTags,
+  tagsChanged,
   withHeldTags,
 } from "./tags.js";
 import { saysUnanswered, Unanswered } from "./unanswered.js";
@@ -3449,15 +3450,18 @@ export async function runOnce<E extends SettingsDeclaration>(
     replace: (...args) => run(() => tableWriter.replace(...args)),
     read: (...args) => run(() => tableWriter.read(...args)),
   });
-  const unreadRows = new Map<string, "all" | ReadonlySet<string>>();
+  const unreadRows = new Map<string, "all" | Set<string>>();
   const unread: RunContext<E>["unread"] = (type, keys) => {
     const { spec } = lane(type);
     const before = unreadRows.get(spec.type);
     if (before === "all") return;
-    unreadRows.set(
-      spec.type,
-      keys === undefined ? "all" : new Set([...(before ?? []), ...keys]),
-    );
+    if (keys === undefined) {
+      unreadRows.set(spec.type, "all");
+      return;
+    }
+    const left = before ?? new Set();
+    unreadRows.set(spec.type, left);
+    for (const key of keys) left.add(key);
   };
   const leftUnread = (type: string, id: string): boolean => {
     const left = unreadRows.get(type);
@@ -3468,18 +3472,36 @@ export async function runOnce<E extends SettingsDeclaration>(
   const unsentRows = async (): Promise<
     ReadonlyMap<string, ReadonlySet<string>>
   > => {
-    // A resync names every row, so there a changed tag waits as due for the next run.
-    const tagged = read?.resync === true ? [] : [...loggedTags().keys()];
+    const tagged = new Set([
+      ...loggedTags().keys(),
+      ...waitingIds.filter((id) => store.get(id)?.tags?.due === true),
+    ]);
     await store.fetch(tagged);
-    const links = await linksOf(
-      new Set([
-        ...carrying,
-        ...tagged,
-        ...waitingIds.filter((id) => store.get(id)?.tags?.due === true),
-      ]),
+    const ids = new Set(
+      (await carriedNow()).filter(
+        (id) => store.get(id)?.waiting !== undefined || refusedOutbound.has(id),
+      ),
     );
-    for (const type of links.keys())
-      if (!lane(type).spec.twoWay) links.delete(type);
+    const reads = await setup.marfa.taggedMany(
+      [...tagged].filter((id) => !ids.has(id)),
+    );
+    for (const [id, now] of reads) {
+      const choice = lanes.get(now.item.type)?.spec.tags;
+      if (
+        choice?.sends === true &&
+        tagsChanged(now, choice, store.get(id)?.tags)
+      )
+        ids.add(id);
+    }
+    const links = new Map<string, Set<string>>();
+    for (const id of ids) {
+      const link = store.get(id)?.link;
+      const found = link === undefined ? undefined : await find(id);
+      if (link === undefined || found === undefined) continue;
+      const { type, twoWay } = found.spec;
+      if (!twoWay || lane(type).rows.reached.has(id)) continue;
+      links.set(type, (links.get(type) ?? new Set()).add(link));
+    }
     return links;
   };
   const waitingOf: RunContext<E>["waiting"] = (type) =>
@@ -7157,22 +7179,24 @@ export async function runOnce<E extends SettingsDeclaration>(
       store.set(current.id, settledConnections(next, moved));
       return;
     }
-    if (
-      changeKind !== "created" &&
-      (changed.length > 0 || connected) &&
-      !rows.reached.has(current.id) &&
-      (hints !== undefined || leftUnread(kind.type, current.id))
-    )
-      return;
     const change = await changeOf(
       { kind, current, changeKind, unlinked },
       agreement,
       changed,
       connected ? moved : undefined,
     );
+    const unseen =
+      changeKind !== "created" &&
+      (changed.length > 0 || connected) &&
+      !rows.reached.has(current.id) &&
+      (hints !== undefined || leftUnread(kind.type, current.id));
+    // One whose refusal no longer stands keeps it until the edit is sent.
+    if (unseen && refusedOutbound.has(current.id) && !refusalStands(change))
+      return;
     if (!(await releaseRefused(change))) return;
     if (refusedBefore(current.id, agreement, change)) return;
     if (declinedBefore(current.id, agreement, change)) return;
+    if (unseen) return;
     if (changeKind === "created") {
       // Kept before the vendor is asked, so a run that dies between its
       // answer and the link says so to the next.

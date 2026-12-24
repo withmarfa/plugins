@@ -1,10 +1,9 @@
-import type { Entry, RunContext } from "@withmarfa/connector";
+import { takeTurns, type Entry, type RunContext } from "@withmarfa/connector";
 import {
   forgetRefusals,
   heldThumbnail,
   rowThumbnail,
   thumbnailRefused,
-  thumbnailTurns,
   withHeldThumbnail,
   type ThumbnailRefusals,
 } from "@withmarfa/connector/thumbnails";
@@ -89,7 +88,7 @@ export class Pictures {
           this.waits(id, textOf(row, "image_url"), textOf(row, "thumbnail"));
       }
     if (waiting.size === 0 && !this.left) return;
-    const turns = thumbnailTurns(waiting.keys(), this.cursor).filter(
+    const turns = takeTurns(waiting.keys(), this.cursor).filter(
       (id) =>
         !thumbnailRefused(
           id,

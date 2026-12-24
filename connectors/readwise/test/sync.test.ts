@@ -126,6 +126,7 @@ function fixture() {
           }
         : scope,
     written: () => ["text", "title"],
+    unread: () => undefined,
     log: {
       info: () => undefined,
       warn: () => undefined,

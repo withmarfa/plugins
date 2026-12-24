@@ -44,6 +44,7 @@ import {
   proveReadwiseFirstSync,
   proveReadwiseLimitedSync,
 } from "./readwise-first-sync.js";
+import { proveReadwisePartRead } from "./readwise-part-read.js";
 import { proveReadwiseWithReader } from "./readwise-with-reader.js";
 import { proveSandbox } from "./sandbox.js";
 import { proveRss } from "./rss.js";
@@ -116,6 +117,7 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
     proveReadwiseFirstSync(c.marfa, c.manager, c.url),
   "readwise-limited-sync": (c) =>
     proveReadwiseLimitedSync(c.marfa, c.manager, c.url),
+  "readwise-part-read": (c) => proveReadwisePartRead(c.marfa, c.url),
   sandbox: (c) => proveSandbox(c.url, c.manager),
   raindrop: (c) => proveRaindrop(c.marfa, c.url),
   "apple-notes": (c) => proveAppleNotes(c.marfa, c.url),
