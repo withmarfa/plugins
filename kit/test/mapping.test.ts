@@ -566,26 +566,27 @@ describe("a rewrite back from a former target", () => {
         },
       ];
     };
-    // The entry is moved onto the target and on to a third type; with the
-    // kit's own record alone, its row would go back from the target.
     mapTo(target);
     ask(1, ["entry"]);
     expect(await quiet(held), harness.lines.join("\n")).toBe(0);
     expect(harness.server.byId(entry).type).toBe(target);
-    harness.server.mapping.version = 2;
-    harness.server.mapping.kinds["entry"] = {
-      enabled: true,
-      target_type: "common.ticket.bug",
-    };
+    // The kit lets no second kind onto the target, so a state that says both
+    // wrote there is one an earlier release kept.
+    harness.server.byId(noted).type = target;
+    Object.assign(harness.server.connectorState ?? {}, {
+      landed: { [linkedType.id]: [target], [noteType.id]: [target] },
+      onTypes: undefined,
+    });
     harness.server.mapping.kinds["note"] = {
       enabled: true,
       target_type: target,
     };
-    ask(2, ["note"]);
-    expect(await quiet(held), harness.lines.join("\n")).toBe(0);
-    expect(harness.server.byId(noted).type).toBe(target);
-    // Both kinds' rows are on the target now, and both kinds leave it.
+    harness.server.saveMapping();
     harness.server.mapping.version = 3;
+    harness.server.mapping.kinds["entry"] = {
+      enabled: true,
+      target_type: "common.ticket.bug",
+    };
     harness.server.mapping.kinds["note"] = {
       enabled: true,
       target_type: noteType.id,
@@ -596,7 +597,7 @@ describe("a rewrite back from a former target", () => {
     expect(await quiet(held), harness.lines.join("\n")).toBe(0);
     expect(harness.server.byId(entry).type).toBe(target);
     expect(harness.server.byId(noted).type).toBe(target);
-    expect(harness.server.rewritesDone).toEqual([1, 2]);
+    expect(harness.server.rewritesDone).toEqual([1]);
     expect(harness.problems()["rewrite:3"]).toContain(
       `the kind entry's rows on ${target} are not moved, since the rows of note may be there too`,
     );

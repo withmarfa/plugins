@@ -4,6 +4,7 @@ import type { KindMapping, StatusField } from "../src/mapping.js";
 import {
   Harness,
   linkedType,
+  noteType,
   testFields,
   vendor,
   type Vendor,
@@ -57,19 +58,25 @@ const said = (): string | undefined =>
   harness.problems()["mapping-former:entry"];
 const command = "marfa plugins mapping rewrite test --kind entry";
 
-function carry(type: string, more: Partial<KindMapping> = {}): void {
+function carry(
+  type: string,
+  more: Partial<KindMapping> = {},
+  kind = "entry",
+): void {
   const { mapping } = harness.server;
   mapping.version += 1;
-  mapping.kinds["entry"] = { enabled: true, target_type: type, ...more };
+  mapping.kinds[kind] = { enabled: true, target_type: type, ...more };
   harness.server.saveMapping();
 }
 
-function ask(): void {
+let asked = 0;
+function ask(...kinds: string[]): void {
   const { mapping } = harness.server;
+  asked += 1;
   mapping.rewrites.push({
-    number: mapping.version,
+    number: asked,
     version: mapping.version,
-    kinds: ["entry"],
+    kinds: kinds.length > 0 ? kinds : ["entry"],
     requested_at: "2026-09-25T09:00:00.000Z",
   });
 }
@@ -603,6 +610,24 @@ describe("a status on a former target", () => {
     expect(held.changes).toEqual([]);
   });
 
+  it("takes a word the vendor goes back to once the row is on the kind's own type again", async () => {
+    carry(task);
+    await ran();
+    held.entries = [];
+    harness.server.edit(row(1).id, { status: "done" });
+    await ran();
+    expect(held.changes).toHaveLength(1);
+    carry(own);
+    ask();
+    await ran();
+    expect(row(1).type).toBe(own);
+    expect(status(1)).toBe("done");
+    held.entries = [entry(1, { status: "open" })];
+    await ran();
+    expect(status(1)).toBe("open");
+    expect(held.changes).toEqual([]);
+  });
+
   it("takes the new type's word for the vendor's where the types' words differ", async () => {
     carry(task);
     await ran();
@@ -715,4 +740,296 @@ describe("a status on a former target", () => {
     expect(held.changes).toEqual([]);
     expect(harness.problems()).toEqual({});
   });
+});
+
+const swapped: Partial<KindMapping> = {
+  fields: { title: { from: "note" }, note: { from: "title" } },
+};
+const agreements = "POST /connectors/connector-1/agreements";
+
+describe("a layout that no run finished settling rows for", () => {
+  it.each([
+    ["on the former type", false],
+    ["on the kind's own type", true],
+  ])("is not what rows first made %s are read by", async (_, ownFirst) => {
+    if (ownFirst) {
+      await ran();
+      ask();
+    }
+    carry(task);
+    await ran();
+    expect(row().type).toBe(task);
+    carry(task, swapped);
+    harness.server.refuseWhere(agreements, () => true, 503, "unavailable");
+    expect(await run()).not.toBe(0);
+    harness.server.stopRefusing();
+    held.entries = [];
+    carry(bug);
+    ask();
+    await ran();
+    expect(held.changes).toEqual([]);
+    expect(row().type).toBe(bug);
+    expect(row().properties).toMatchObject({ title: "Entry 1", note: "first" });
+  });
+
+  it("sends nothing of a row that one settled before it was cut short", async () => {
+    held.entries = Array.from({ length: 501 }, (_, at) => entry(at + 1));
+    carry(task);
+    await ran();
+    carry(task, swapped);
+    let writes = 0;
+    harness.server.refuseWhere(
+      agreements,
+      () => (writes += 1) > 1,
+      503,
+      "unavailable",
+    );
+    expect(await run()).not.toBe(0);
+    expect(writes).toBeGreaterThan(1);
+    harness.server.stopRefusing();
+    const listed = held.entries;
+    held.entries = [];
+    carry(bug);
+    ask();
+    await ran();
+    expect(held.changes).toEqual([]);
+    held.entries = listed;
+    await ran();
+    expect(held.changes).toEqual([]);
+    expect(
+      harness.server.rows.filter(
+        ({ properties }) => properties["note"] !== "first",
+      ),
+    ).toEqual([]);
+  });
+
+  it("holds a rewrite back while rows on the new target wait for theirs", async () => {
+    held.entries = [entry(1)];
+    carry(bug, swapped);
+    await ran();
+    carry(task);
+    held.entries.push(entry(2));
+    await ran();
+    expect([row(1).type, row(2).type]).toEqual([bug, task]);
+    held.entries = [];
+    carry(bug);
+    ask();
+    harness.server.refuseWhere(
+      agreements,
+      () => row(2).type === bug,
+      503,
+      "unavailable",
+    );
+    await run();
+    await run();
+    harness.server.stopRefusing();
+    carry(plan);
+    ask();
+    await ran();
+    expect(held.changes).toEqual([]);
+    held.entries = [entry(1), entry(2)];
+    await ran();
+    for (const of of [1, 2]) {
+      expect(row(of).type).toBe(plan);
+      expect(row(of).properties).toMatchObject({
+        title: `Entry ${String(of)}`,
+        note: "first",
+      });
+    }
+  });
+});
+
+describe("a kind mapped onto a type that holds another kind's rows", () => {
+  const note = "test.note";
+  const stopped = (): string | undefined =>
+    harness.problems()["mapping-held:note"];
+  beforeEach(() => {
+    harness.server.types.set(note, { ...noteType });
+    harness.server.grants = {
+      type_permissions: { [own]: "write", [note]: "write" },
+    };
+    held.notes = [entry(9)];
+  });
+
+  it("waits, sends none of them as its own, and starts by itself once a rewrite moved them", async () => {
+    carry(task);
+    await ran();
+    harness.server.edit(row(1).id, { title: "Mine" });
+    harness.server.trash(row(2).id);
+    carry(bug);
+    carry(task, {}, "note");
+    for (let again = 0; again < 2; again += 1) {
+      await ran();
+      expect(held.changes).toEqual([]);
+      expect(row(9).type).toBe(note);
+      expect(stopped()).toContain("the kind entry");
+      expect(stopped()).toContain(command);
+    }
+    ask();
+    await ran();
+    expect(row(1).type).toBe(bug);
+    expect(held.changes.map(({ item }) => item.type)).toEqual([own]);
+    expect(harness.server.rewritesDone).toHaveLength(1);
+    await ran();
+    expect(stopped()).toContain("in the bin");
+    harness.server.purge("a:2");
+    ask();
+    await ran();
+    held.notes = [entry(9), entry(8)];
+    await ran();
+    expect(stopped()).toBeUndefined();
+    expect(row(8).type).toBe(task);
+    ask("note");
+    await ran();
+    expect(row(9).type).toBe(task);
+    expect(harness.problems()).toEqual({});
+  });
+
+  it("frees the rewrite of the first when it leaves without having written there", async () => {
+    carry(task);
+    await ran();
+    carry(bug);
+    carry(task, {}, "note");
+    await ran();
+    carry(note, {}, "note");
+    ask("entry", "note");
+    await ran();
+    expect([1, 2].map((of) => row(of).type)).toEqual([bug, bug]);
+    expect(row(9).type).toBe(note);
+    expect(harness.problems()).toEqual({});
+  });
+
+  it("says how to end it where each is mapped onto the other's", async () => {
+    carry(task);
+    carry(bug, {}, "note");
+    await ran();
+    expect([row(1).type, row(9).type]).toEqual([task, bug]);
+    carry(bug);
+    carry(task, {}, "note");
+    await ran();
+    expect(stopped()).toContain("or map note onto another type");
+    carry(plan, {}, "note");
+    ask("note");
+    await ran();
+    expect(row(9).type).toBe(plan);
+    ask();
+    await ran();
+    expect(row(1).type).toBe(bug);
+    carry(task, {}, "note");
+    ask("note");
+    await ran();
+    expect(row(9).type).toBe(task);
+    expect(held.changes).toEqual([]);
+    expect(harness.problems()).toEqual({});
+  });
+
+  it("says nothing of a type both were mapped onto and neither wrote", async () => {
+    carry(task);
+    carry(task, {}, "note");
+    await ran();
+    expect(harness.server.rows).toEqual([]);
+    carry(bug);
+    await ran();
+    expect(row(9).type).toBe(task);
+    expect(harness.problems()).toEqual({});
+    ask();
+    await ran();
+    expect(harness.server.rewritesDone).toHaveLength(1);
+    expect(row(9).type).toBe(task);
+    expect(harness.problems()).toEqual({});
+  });
+});
+
+describe("an entry whose row may be on the former type under an earlier key", () => {
+  const moved = (of: number): Entry => ({
+    ...entry(of),
+    movedFrom: `v${String(of)}00`,
+  });
+
+  it("is named while it waits, and lands once the rewrite is done", async () => {
+    const given = new Map<string, string>();
+    held.twoWayRead = async (context) => {
+      const mark = context.written(own).join();
+      const changed = held.entries.filter(
+        ({ source_id: key }) => given.get(key) !== mark,
+      );
+      for (const { source_id: key } of changed) given.set(key, mark);
+      await context.upsert(own, changed);
+    };
+    carry(task);
+    await ran();
+    carry(bug);
+    held.entries.push(moved(7));
+    for (let again = 0; again < 2; again += 1) {
+      await ran();
+      expect(harness.server.rows).toHaveLength(2);
+      expect(harness.problems()["mapping-former-new:entry"]).toContain("a:7");
+    }
+    ask();
+    await ran();
+    expect(row(7).type).toBe(bug);
+    expect(harness.server.rows).toHaveLength(3);
+    expect(harness.problems()).toEqual({});
+  });
+
+  it("is not held where the former type has rows in the bin alone", async () => {
+    carry(task);
+    await ran();
+    harness.server.trash(row(2).id);
+    held.entries = [entry(1)];
+    await ran();
+    carry(bug);
+    ask();
+    await ran();
+    held.entries.push(moved(7));
+    await ran();
+    expect(row(7).type).toBe(bug);
+  });
+});
+
+it("reads changes only, while a rewrite can move no row", async () => {
+  const seen = new Set<string>();
+  held.twoWayRead = async (context) => {
+    seen.add(context.written(own).join());
+    await context.upsert(own, held.entries);
+  };
+  held.entries = [entry(1)];
+  carry(task);
+  await ran();
+  carry(bug);
+  await ran();
+  seen.clear();
+  ask();
+  harness.server.refuseWhere(
+    `PATCH /items/${row(1).id}`,
+    () => true,
+    400,
+    "validation_error",
+  );
+  for (let again = 0; again < 3; again += 1) await ran();
+  expect(row(1).type).toBe(task);
+  expect(seen.size).toBe(1);
+  harness.server.stopRefusing();
+  await ran();
+  expect(row(1).type).toBe(bug);
+  expect(seen.size).toBe(2);
+});
+
+it("counts the rows on a target only once something there may have changed", async () => {
+  const counts = (): number =>
+    harness.server.requests.filter(({ path }) =>
+      path.startsWith("/items/stats"),
+    ).length;
+  carry(task);
+  await ran();
+  await ran();
+  const before = counts();
+  await ran();
+  await ran();
+  expect(counts()).toBe(before);
+  harness.server.trash(row(2).id);
+  await ran();
+  carry(bug);
+  await ran();
+  expect(said()).toContain(`1 row on ${task}, 1 in the bin on ${task}`);
 });

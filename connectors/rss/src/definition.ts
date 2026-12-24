@@ -56,8 +56,9 @@ interface FeedState {
   unconverted?: number;
   substituted?: number;
   late?: number;
-  // Validators from an older `renderVersion` are not sent, so the feed is read whole.
+  // Validators from an older `renderVersion`, or from before `written` answered something else, are not sent, so the feed is read whole.
   render?: number;
+  written?: string;
   declared?: string;
   left?: string;
   // Its address answered 410: it is not read again while `address` stays the one that answered.
@@ -149,6 +150,7 @@ export function connector() {
       const rows = await keptBy(context);
       const thumbnails = context.written(rssEntry.id).includes(thumbnailField);
       const keepsText = context.written(rssEntry.id).includes("body");
+      const writtenNow = context.written(rssEntry.id).join(",");
       const known = (state.get("feeds") ?? {}) as Record<string, FeedState>;
       const configured = new Set(feeds.map((feed) => feed.key));
       const claimed = new Set<string>();
@@ -340,7 +342,8 @@ export function connector() {
             feed,
             held.address === feed.address &&
               held.key === feed.key &&
-              held.render === renderVersion
+              held.render === renderVersion &&
+              held.written === writtenNow
               ? held.validators
               : undefined,
             allowed,
@@ -411,6 +414,7 @@ export function connector() {
         const now: FeedState = {
           ...(parsed.late === 0 && { validators: fetched.validators }),
           render: renderVersion,
+          written: writtenNow,
           address: feed.address,
           key: feed.key,
           ...(was.length > 0 && { was }),

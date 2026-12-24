@@ -182,6 +182,8 @@ export interface Spec {
   // The types that may hold rows an earlier mapping put there, which the key can
   // no longer write and may not see.
   readonly formerTypes?: ReadonlySet<string>;
+  // Rows outside the bin may be on one.
+  readonly formerLive?: boolean;
   readonly fieldMap?: FieldMap;
   readonly tags?: TagChoice;
   readonly statusField?: string;
@@ -630,6 +632,7 @@ export class Rows {
   held = 0;
   seeded = 0;
   remembered = 0;
+  readonly heldBack: string[] = [];
   ownersCopies = 0;
   revived = 0;
   private batch = batch();
@@ -1048,7 +1051,8 @@ export class Rows {
       }
       // Its row may be on a former target under the key it had before, and a
       // create would make a second.
-      if (this.kind.formerTypes !== undefined && earlier(entry).length > 0) {
+      if (this.kind.formerLive === true && earlier(entry).length > 0) {
+        this.heldBack.push(entry.source_id);
         this.waitsOnFormer(entry);
         continue;
       }

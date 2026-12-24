@@ -126,6 +126,9 @@ export interface Kept extends KeptHolds {
   // For each kind's own type, how many times rows that waited on a former
   // target, and missed what the vendor sent, came back to the kind.
   rejoined?: Record<string, number>;
+  // For each kind's own type, the keys of entries held back since their rows may
+  // be on a former target under another key.
+  heldBack?: Record<string, string[]>;
   tagChoices?: Record<string, ChoiceSeen>;
   // For each kind's own type, as `carryingNow` lists them.
   carrying?: Record<string, Carrying[]>;
@@ -173,6 +176,7 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     }),
     ...(kept.onTypes !== undefined && { onTypes: kept.onTypes }),
     ...(kept.rejoined !== undefined && { rejoined: kept.rejoined }),
+    ...(kept.heldBack !== undefined && { heldBack: kept.heldBack }),
     ...(kept.gathered !== undefined && { gathered: kept.gathered }),
     ...(kept.tagChoices !== undefined && { tagChoices: kept.tagChoices }),
     ...(kept.carrying !== undefined && { carrying: kept.carrying }),
@@ -417,6 +421,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
     : {};
   const onTypes = onTypesOf(kept["onTypes"]);
   const rejoined = rejoinedOf(kept["rejoined"]);
+  const heldBack = kept["heldBack"];
   const tagChoices = choicesSeenOf(kept["tagChoices"]);
   const carried = carriedOf(kept["carried"]);
   const carrying = carryingIn(kept["carrying"]);
@@ -507,6 +512,9 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...(Object.keys(landedUnder).length > 0 && { landedUnder }),
     ...(onTypes !== undefined && { onTypes }),
     ...(rejoined !== undefined && { rejoined }),
+    ...(isPlaces(heldBack) && {
+      heldBack: structuredClone(heldBack) as Record<string, string[]>,
+    }),
     ...(tagChoices !== undefined && { tagChoices }),
     ...(carrying !== undefined && { carrying }),
     ...(moving !== undefined && { moving }),
