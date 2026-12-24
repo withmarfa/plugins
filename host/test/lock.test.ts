@@ -123,6 +123,17 @@ describe("the connector host's run lock", () => {
     expect(held(takeLock(path))).toBe(true);
   });
 
+  it("is lost once another run writes its own, and leaves that one in place", () => {
+    const path = join(scratch(), "run.lock");
+    const taken = takeLock(path);
+    if (!("lock" in taken)) throw new Error("not taken");
+    expect(taken.lock.lost()).toBe(false);
+    writeFileSync(path, "another run's");
+    expect(taken.lock.lost()).toBe(true);
+    taken.lock.release();
+    expect(readFileSync(path, "utf8")).toBe("another run's");
+  });
+
   it("stays held by a live process of this boot when the wall clock is stepped by minutes", () => {
     const path = join(scratch(), "run.lock");
     const taken = takeLock(path);

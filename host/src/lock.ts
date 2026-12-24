@@ -182,12 +182,12 @@ function place(path: string, text: string): boolean {
   );
   const fd = openSync(temporary, "wx", 0o600);
   try {
-    writeSync(fd, text);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  try {
+    try {
+      writeSync(fd, text);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     linkSync(temporary, path);
     return true;
   } catch (error) {
@@ -203,6 +203,8 @@ function pause(ms: number): void {
 }
 
 export interface Lock {
+  // Whether another process has taken it, as one that cannot see this one does, such as in another container.
+  lost(): boolean;
   release(): void;
 }
 
@@ -221,6 +223,13 @@ export function takeLock(
     ...(version === undefined ? {} : { version }),
   })}\n`;
   const lock: Lock = {
+    lost: () => {
+      try {
+        return readFileSync(path, "utf8") !== mine;
+      } catch {
+        return false;
+      }
+    },
     release: () => {
       try {
         if (readFileSync(path, "utf8") === mine) rmSync(path, { force: true });

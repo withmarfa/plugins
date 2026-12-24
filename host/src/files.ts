@@ -20,12 +20,12 @@ export function writeWhole(path: string, text: string, mode = 0o644): void {
   );
   const fd = openSync(temporary, "wx", mode);
   try {
-    writeSync(fd, text);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  try {
+    try {
+      writeSync(fd, text);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     // A umask can only narrow the mode, but a mode set here is certain.
     chmodSync(temporary, mode);
     renameSync(temporary, path);
