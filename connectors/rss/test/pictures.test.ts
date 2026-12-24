@@ -240,16 +240,34 @@ describe("the pictures an entry points to", () => {
     expect(filesOf("e1")).toHaveLength(1);
   });
 
-  it("takes the key its host mints, which writes the picture type whether or not the kind is on, and refuses one that cannot", async () => {
-    documents["/one.json"] = [{ id: "e1", title: "One" }];
+  it("goes on with the entries where the key writes no picture type, and archives no picture where it writes no entry type", async () => {
+    pictures["/a.png"] = { body: png(1) };
+    documents["/one.json"] = [
+      { id: "e1", title: "One", content_html: img(at("/a.png")) },
+    ];
     expect((await once()).code).toBe(0);
+    const rows = (type: string) =>
+      marfa.rows.filter((row) => row.type === type);
+    expect(rows("rss.picture")).toHaveLength(1);
+    const { types, grants } = marfa;
+    const held = structuredClone(grants);
+    const definition = types.get("rss.picture");
 
-    await marfa.stop();
-    marfa = await new ScriptedServer("rss", { types: ["rss.entry"] }).start();
-    const narrow = await once();
-    expect(narrow.code).toBe(3);
-    expect(narrow.output).toContain("rss.picture");
-    expect(marfa.rows).toEqual([]);
+    marfa.deleteType("rss.picture");
+    documents["/one.json"].push({ id: "e2", title: "Two" });
+    const without = await once();
+    expect(without.code, without.output).toBe(0);
+    expect(without.output).toContain("does not write the type rss.picture");
+    expect(rows("rss.entry")).toHaveLength(2);
+
+    if (definition !== undefined) types.set("rss.picture", definition);
+    marfa.grants = held;
+    marfa.deleteType("rss.entry");
+    const alone = await once();
+    expect(alone.code, alone.output).toBe(0);
+    expect(alone.output).toContain("does not write the type rss.entry");
+    expect(alone.output).not.toContain("archives-held");
+    expect(rows("rss.picture").map((row) => row.state)).toEqual(["active"]);
   });
 
   // A listed private host, whose feed's address the type has no field for.

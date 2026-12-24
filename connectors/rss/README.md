@@ -33,7 +33,7 @@ The thumbnail uses the same private-host rule as saved pictures: an address on a
 
 ## Pictures
 
-The `picture` kind saves the pictures an entry points to as `rss.picture` files, attached to the entry. It ships off. While it is off the connector saves and fetches no picture for the entry, apart from the one image its thumbnail is made from, and keeps the entry's text as it is.
+The `picture` kind saves the pictures an entry points to as `rss.picture` files, attached to the entry. It ships off. While it is off the connector saves and fetches no picture for the entry, apart from the one image its thumbnail is made from, and keeps the entry's text as it is. While the `entry` kind is off, it saves no pictures either, and the saved ones stay as they are.
 
 To turn it on, read the mapping with `marfa plugins mapping show rss`, then save a file that enables the kind at the version the mapping shows:
 
