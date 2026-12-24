@@ -60,6 +60,10 @@ export class Home {
     return join(this.root, "update-error");
   }
 
+  get updateRefused(): string {
+    return join(this.root, "update-refused");
+  }
+
   get serviceRecord(): string {
     return join(this.root, "service.json");
   }

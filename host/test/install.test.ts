@@ -143,6 +143,11 @@ async function standIn(
       mode: 0o644,
     },
     {
+      path: "marfa-connector-host/install.sh",
+      bytes: await readFile(script),
+      mode: 0o644,
+    },
+    {
       path: "marfa-connector-host/lib/sandbox",
       bytes: Buffer.from("#!/bin/sh\n"),
       mode: 0o755,
@@ -451,6 +456,26 @@ describe("host/install.sh", () => {
       }
     },
   );
+
+  it("installs nothing when the host the archive holds cannot start", async () => {
+    const { sys } = await here();
+    const { server, home, env } = await served(
+      "gh",
+      "first",
+      'if [ "$2" = --help ]; then echo "SyntaxError: bad" >&2; exit 1; fi',
+    );
+    try {
+      const ran = await run(["the-link"], env);
+      expect(ran.code).toBe(1);
+      expect(ran.stderr).toContain(
+        "cannot start here: Its program cannot start: SyntaxError: bad",
+      );
+      expect(ran.stderr).toContain("The link was not used");
+      expect(readdirSync(join(rootFor(home, sys), "versions"))).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
 
   it("replaces the copy of the same version once it holds the update lock, leaving no staging folder", async () => {
     const { sys, platform } = await here();

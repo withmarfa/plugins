@@ -18,6 +18,7 @@ import { promisify } from "node:util";
 import { readIfThere, writeWhole } from "./files.js";
 import { Home } from "./home.js";
 import { alive, heldVersion, holder, takeLock, type Lock } from "./lock.js";
+import { messageOf } from "./message.js";
 import {
   maxProofBytes,
   ProofRefused,
@@ -29,6 +30,7 @@ import {
   type ReleaseProof,
   type Vouched,
 } from "./proof.js";
+import { startRefusal } from "./start-check.js";
 
 // Defined by the release build (`bundleHost`); absent in a copy built outside a release.
 declare const MARFA_PLUGINS_REPOSITORY: string | undefined;
@@ -70,6 +72,18 @@ export class UpdateRefused extends Error {
 
 export class UpdateWaits extends UpdateRefused {
   override name = "UpdateWaits";
+}
+
+// A release is never changed once published, so the daily check waits for the next.
+export class StartRefused extends UpdateRefused {
+  override name = "StartRefused";
+
+  constructor(
+    message: string,
+    readonly version: string,
+  ) {
+    super(message);
+  }
 }
 
 export type UpdateOutcome =
@@ -268,10 +282,6 @@ class FetchFailed extends Error {
   }
 }
 
-function said(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 async function updateLock(
   root: string,
   waitMs: number,
@@ -332,7 +342,7 @@ async function placeRelease(placing: Placing): Promise<string> {
       renameSync(stage, dest);
     } catch (error) {
       if (had) renameSync(aside, dest);
-      throw refuse(`Could not put ${version} in place: ${said(error)}.`);
+      throw refuse(`Could not put ${version} in place: ${messageOf(error)}.`);
     }
     try {
       switchCurrent(root, version);
@@ -341,9 +351,10 @@ async function placeRelease(placing: Placing): Promise<string> {
       renameSync(dest, failed);
       if (had) renameSync(aside, dest);
       remove(failed);
-      throw refuse(`Could not switch to ${version}: ${said(error)}.`);
+      throw refuse(`Could not switch to ${version}: ${messageOf(error)}.`);
     }
     if (had) discard(dir, aside);
+    clearRecords(root);
     pruneVersions(root, [placing.running, version]);
     return version;
   } finally {
@@ -351,7 +362,14 @@ async function placeRelease(placing: Placing): Promise<string> {
   }
 }
 
+function clearRecords(root: string): void {
+  const home = new Home(root);
+  for (const record of [home.updateError, home.updateRefused])
+    rmSync(record, { force: true });
+}
+
 const releaseFiles = [
+  "install.sh",
   "bin/marfa-connector-host",
   "lib/node",
   "lib/host.mjs",
@@ -460,7 +478,7 @@ async function fetchWithin(
       throw new FetchFailed(
         `${url} took longer than ${String(totalMs / 1000)} seconds`,
       );
-    throw new FetchFailed(said(error));
+    throw new FetchFailed(messageOf(error));
   } finally {
     clearTimeout(timer);
   }
@@ -501,6 +519,7 @@ export interface UpdateRequest {
   signal?: AbortSignal;
   deadlines?: Partial<Deadlines>;
   lockWaitMs?: number;
+  startSeconds?: number;
 }
 
 export type ReleaseSource = Pick<
@@ -608,7 +627,49 @@ export function checkProof(
       throw new ProofRefused(`it does not name ${file.name} at its SHA-256`);
 }
 
-async function installNewest(request: UpdateRequest): Promise<UpdateOutcome> {
+interface Refused {
+  version: string;
+  reason: string;
+}
+
+function lastRefused(root: string): Refused | undefined {
+  try {
+    const text = readIfThere(new Home(root).updateRefused);
+    const kept = JSON.parse(text ?? "null") as Partial<Refused> | null;
+    return typeof kept?.version === "string" && typeof kept.reason === "string"
+      ? { version: kept.version, reason: kept.reason }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function assertStarts(
+  stage: string,
+  version: string,
+  request: UpdateRequest,
+  signal: AbortSignal,
+): Promise<void> {
+  let why: string | undefined;
+  try {
+    why = await startRefusal(stage, signal, request.startSeconds);
+  } catch (error) {
+    if (signal.aborted) throw refuse("The update was stopped.");
+    throw refuse(
+      `Could not try whether release ${version} starts here: ${messageOf(error)}.`,
+    );
+  }
+  if (why !== undefined)
+    throw new StartRefused(
+      `Release ${version} cannot start here, so it was refused. ${why} The daily check waits for a newer release; to try this one again, run \`marfa-connector-host update\`. ${unchanged}`,
+      version,
+    );
+}
+
+async function installNewest(
+  request: UpdateRequest,
+  refused?: Refused,
+): Promise<UpdateOutcome> {
   if (!hostPlatforms.some((known) => known === request.platform)) {
     throw refuse(
       `This system (${request.platform}) has no connector host build.`,
@@ -623,6 +684,8 @@ async function installNewest(request: UpdateRequest): Promise<UpdateOutcome> {
   const signal = request.signal ?? new AbortController().signal;
   const limits = { ...deadlines, ...request.deadlines };
   if (compareVersions(newest, request.version) <= 0) return { kind: "stay" };
+  if (refused?.version === newest)
+    throw new StartRefused(refused.reason, newest);
   const vouched = await vouchFor(request, release, publisher);
   const name = hostArchiveName(newest, request.platform);
   const { bytes } = await fetchOrWait(
@@ -648,10 +711,10 @@ async function installNewest(request: UpdateRequest): Promise<UpdateOutcome> {
       await untar(archivePath, stage, signal);
     } catch (error) {
       if (signal.aborted) throw refuse("The update was stopped.");
-      throw refuse(`Could not unpack ${name}: ${said(error)}.`);
+      throw refuse(`Could not unpack ${name}: ${messageOf(error)}.`);
     }
     assertWhole(stage, "The archive");
-    if (signal.aborted) throw refuse("The update was stopped.");
+    await assertStarts(stage, newest, request, signal);
     const current = await placeRelease({
       root: request.root,
       version: newest,
@@ -668,7 +731,7 @@ async function installNewest(request: UpdateRequest): Promise<UpdateOutcome> {
       : { kind: "updated", version: current };
   } catch (error) {
     if (error instanceof UpdateRefused) throw error;
-    throw refuse(said(error));
+    throw refuse(messageOf(error));
   } finally {
     rmSync(stage, { recursive: true, force: true });
     rmSync(scratch, { recursive: true, force: true });
@@ -678,16 +741,24 @@ async function installNewest(request: UpdateRequest): Promise<UpdateOutcome> {
 // `status` and `update` give the latest check's reason, so a refusal or a wait is kept until a check goes through.
 export async function updateRelease(
   request: UpdateRequest,
+  refused?: Refused,
 ): Promise<UpdateOutcome> {
-  const record = new Home(request.root).updateError;
+  const home = new Home(request.root);
   try {
-    const outcome = await installNewest(request);
-    rmSync(record, { force: true });
+    const outcome = await installNewest(request, refused);
+    clearRecords(request.root);
     return outcome;
   } catch (error) {
     if (request.signal?.aborted !== true) {
       try {
-        writeWhole(record, `${said(error)}\n`, 0o600);
+        const reason = messageOf(error);
+        writeWhole(home.updateError, `${reason}\n`, 0o600);
+        if (error instanceof StartRefused)
+          writeWhole(
+            home.updateRefused,
+            JSON.stringify({ version: error.version, reason }),
+            0o600,
+          );
       } catch {
         // The record only explains; the update has already failed.
       }
@@ -701,7 +772,7 @@ export interface DailyRequest extends UpdateRequest {
   now?: number;
 }
 
-// A failure writes no time, so the next check tries again.
+// A failure writes no time, so the next check tries again, unless only a newer release can mend it.
 export async function dailyUpdate(
   request: DailyRequest,
 ): Promise<UpdateOutcome> {
@@ -717,7 +788,15 @@ export async function dailyUpdate(
   if (Number.isFinite(recorded) && now - recorded < dayMs) {
     return { kind: "stay" };
   }
-  const outcome = await updateRelease(request);
-  writeWhole(stamp, `${String(now)}\n`);
-  return outcome;
+  const checked = (): void => {
+    writeWhole(stamp, `${String(now)}\n`);
+  };
+  try {
+    const outcome = await updateRelease(request, lastRefused(request.root));
+    checked();
+    return outcome;
+  } catch (error) {
+    if (error instanceof StartRefused) checked();
+    throw error;
+  }
 }

@@ -43,7 +43,7 @@ import {
   type ReleaseProof,
 } from "../src/proof.js";
 import { tarGz } from "../../scripts/release/tar.js";
-import { marfaAnswer, scratch } from "./helpers.js";
+import { marfaAnswer, scratch, until } from "./helpers.js";
 import { fixture, released } from "./proof-fixtures.js";
 
 const repo = "withmarfa/plugins";
@@ -143,9 +143,12 @@ function listen(): Promise<{
   });
 }
 
+const starts = "#!/bin/sh\n";
+
 function archiveFor(
   version: string,
   platform: string,
+  runs: { node?: string; program?: string } = {},
 ): {
   name: string;
   bytes: Buffer;
@@ -155,13 +158,18 @@ function archiveFor(
   const bytes = tarGz([
     {
       path: "marfa-connector-host/bin/marfa-connector-host",
-      bytes: Buffer.from("#!/bin/sh\n"),
+      bytes: Buffer.from(runs.program ?? starts),
       mode: 0o755,
     },
     {
       path: "marfa-connector-host/lib/node",
-      bytes: Buffer.from("node\n"),
+      bytes: Buffer.from(runs.node ?? starts),
       mode: 0o755,
+    },
+    {
+      path: "marfa-connector-host/install.sh",
+      bytes: Buffer.from(starts),
+      mode: 0o644,
     },
     {
       path: "marfa-connector-host/lib/host.mjs",
@@ -833,8 +841,13 @@ describe("run and a newer release", () => {
 
 type Server = Awaited<ReturnType<typeof listen>>;
 
-function serveRelease(server: Server, version: string, platform: string): void {
-  const packed = archiveFor(version, platform);
+function serveRelease(
+  server: Server,
+  version: string,
+  platform: string,
+  runs?: { node?: string; program?: string },
+): void {
+  const packed = archiveFor(version, platform, runs);
   const prefix = `/${repo}`;
   server.routes.set(`${prefix}/releases/latest`, {
     status: 302,
@@ -854,12 +867,143 @@ function serveRelease(server: Server, version: string, platform: string): void {
   });
 }
 
+describe("a release that cannot start here", () => {
+  const platform = "darwin-arm64";
+  const hangs = "#!/bin/sh\nexec sleep 600\n";
+
+  function updating(server: Server): { root: string; request: UpdateRequest } {
+    const root = scratch();
+    plant(root, ["0.0.1"], "0.0.1");
+    return {
+      root,
+      request: {
+        root,
+        version: "0.0.1",
+        platform,
+        repository: repo,
+        ...vouched,
+        origin: server.origin,
+      },
+    };
+  }
+
+  it.each([
+    [
+      "its Node exits 1",
+      { node: "#!/bin/sh\nexit 1\n" },
+      "Its Node ended with exit code 1.",
+    ],
+    [
+      "its Node lacks a library",
+      {
+        node: '#!/bin/sh\necho "$0: error while loading shared libraries: libatomic.so.1: cannot open shared object file" >&2\nexit 127\n',
+      },
+      "Its Node needs the system library libatomic.so.1. On Debian and Ubuntu: apt-get install libatomic1. Install it, then try again.",
+    ],
+    [
+      "its Node hangs",
+      { node: hangs },
+      "Its Node did not end within 1 seconds.",
+    ],
+    [
+      "its program fails",
+      { program: "#!/bin/sh\necho 'SyntaxError: bad' >&2\nexit 1\n" },
+      "Its program cannot start: SyntaxError: bad",
+    ],
+    [
+      "its program hangs",
+      { program: hangs },
+      "Its program did not end within 1 seconds.",
+    ],
+  ])("is refused when %s, and current stays", async (_, runs, why) => {
+    const server = await listen();
+    try {
+      serveRelease(server, "0.0.4", platform, runs);
+      const { root, request } = updating(server);
+      const refused = await refusal(
+        updateRelease({ ...request, startSeconds: 1 }),
+      );
+      expect(refused.message).toContain(
+        `Release 0.0.4 cannot start here, so it was refused. ${why}`,
+      );
+      expect(readFileSync(new Home(root).updateError, "utf8")).toBe(
+        `${refused.message}\n`,
+      );
+      expect(readlinkSync(join(root, "current"))).toBe("versions/0.0.1");
+      expect(readdirSync(join(root, "versions"))).toEqual(["0.0.1"]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("is downloaded once by the daily check, which still installs the next one", async () => {
+    const server = await listen();
+    try {
+      serveRelease(server, "0.0.4", platform, { node: "#!/bin/sh\nexit 1\n" });
+      const { root, request } = updating(server);
+      const downloads = (): number =>
+        server.paths.filter((path) => path.endsWith(".tar.gz")).length;
+      const now = 1_700_000_000_000;
+      const daily = { ...request, env: {}, now };
+      const refused = await refusal(dailyUpdate(daily));
+      expect(await dailyUpdate({ ...daily, now: now + 3_600_000 })).toEqual({
+        kind: "stay",
+      });
+      writeFileSync(new Home(root).updateError, "offline\n");
+      const again = await refusal(dailyUpdate({ ...daily, now: now + dayMs }));
+      expect(again.message).toBe(refused.message);
+      expect(readFileSync(new Home(root).updateError, "utf8")).toBe(
+        `${refused.message}\n`,
+      );
+      expect(downloads()).toBe(1);
+      // The owner's own `update` tries it again.
+      await refusal(updateRelease(request));
+      expect(downloads()).toBe(2);
+      serveRelease(server, "0.0.5", platform);
+      expect(await dailyUpdate({ ...daily, now: now + 2 * dayMs })).toEqual({
+        kind: "updated",
+        version: "0.0.5",
+      });
+      expect(existsSync(new Home(root).updateError)).toBe(false);
+      expect(existsSync(new Home(root).updateRefused)).toBe(false);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("is no refusal when the host stops during the try", async () => {
+    const server = await listen();
+    try {
+      serveRelease(server, "0.0.4", platform, { node: hangs });
+      const { root, request } = updating(server);
+      const stop = new AbortController();
+      const update = updateRelease({ ...request, signal: stop.signal });
+      await until(() =>
+        readdirSync(join(root, "versions")).some(
+          (name) =>
+            name.startsWith(".stage-") &&
+            existsSync(join(root, "versions", name, "install.sh")),
+        ),
+      );
+      stop.abort();
+      expect((await refusal(update)).message).toContain(
+        "The update was stopped.",
+      );
+      expect(existsSync(new Home(root).updateRefused)).toBe(false);
+      expect(readlinkSync(join(root, "current"))).toBe("versions/0.0.1");
+    } finally {
+      await server.close();
+    }
+  });
+});
+
 function stageRelease(root: string, name: string, marker: string): string {
   const stage = join(root, "versions", name);
   mkdirSync(join(stage, "bin"), { recursive: true });
   mkdirSync(join(stage, "lib"));
   writeFileSync(join(stage, "bin", "marfa-connector-host"), "#!/bin/sh\n");
   writeFileSync(join(stage, "lib", "node"), "node\n");
+  writeFileSync(join(stage, "install.sh"), "#!/bin/sh\n");
   writeFileSync(join(stage, "lib", "host.mjs"), marker);
   writeFileSync(join(stage, "lib", "sandbox"), "#!/bin/sh\n");
   return stage;

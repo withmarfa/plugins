@@ -6,6 +6,11 @@
 # With --update in place of the link, it updates the host installed here and
 # keeps its link, keys and service.
 #
+# With --check-start <folder> [<seconds>], it only tries whether the release
+# unpacked in the folder starts on this machine, and changes nothing. It exits
+# with 0 when it does, and with 3 and the reason on standard error when it does
+# not. The host's own update runs this from the archive it was installed from.
+#
 #   MARFA_CONNECTOR_HOST_VERSION           a release such as 0.0.42; the newest when not set
 #   MARFA_CONNECTOR_HOST_CHECKSUMS_SHA256  the SHA-256 of the release's checksums.txt, from
 #                                          a caller that checked the release's attestation itself
@@ -29,6 +34,82 @@ fail() {
   printf '%s\n' "marfa-connector-host: $1" >&2
   exit 1
 }
+
+# Runs a command for at most $limit seconds. Sets `ended` to its exit code and
+# `hung` when it ran out of time.
+try() {
+  rm -f "$notes/hung"
+  "$@" </dev/null >/dev/null 2>"$notes/err" &
+  tried=$!
+  # Its own output goes nowhere, so a caller that reads this script's waits for
+  # no `sleep` left behind.
+  (
+    left=$limit
+    while kill -0 "$tried"; do
+      if [ "$left" -le 0 ]; then
+        : >"$notes/hung"
+        kill -KILL "$tried"
+        exit
+      fi
+      sleep 1
+      left=$((left - 1))
+    done
+  ) </dev/null >/dev/null 2>&1 &
+  ended=0
+  { wait "$tried" || ended=$?; } 2>/dev/null
+  hung=
+  if [ "$ended" -ne 0 ] && [ -e "$notes/hung" ]; then hung=yes; fi
+}
+
+ending() {
+  if [ -n "$hung" ]; then
+    printf 'did not end within %s seconds.' "$limit"
+  elif [ -s "$notes/err" ]; then
+    # Node prints the line at fault and its stack around the error's own line.
+    said=$(sed -n '/Error/{p;q;}' "$notes/err")
+    [ -n "$said" ] || said=$(sed -n '/./{p;q;}' "$notes/err")
+    printf 'cannot start: %s.' "$(printf '%s' "$said" | cut -c 1-300)"
+  else
+    printf 'ended with exit code %s.' "$ended"
+  fi
+}
+
+# Sets `why` to what stops the release unpacked in $1 from starting here, or to
+# nothing. Every release answers these two commands, and neither changes a file.
+check_start() {
+  why=
+  try "$1/lib/node" --version
+  if [ "$ended" -ne 0 ]; then
+    # The Node an archive carries links system libraries that minimal images lack.
+    library=$(sed -n 's/.*error while loading shared libraries: \([^:]*\):.*/\1/p' "$notes/err")
+    case $library in
+      '') why="Its Node $(ending)" ;;
+      libatomic.so.1) hint=" On Debian and Ubuntu: apt-get install libatomic1." ;;
+      libstdc++.so.6) hint=" On Debian and Ubuntu: apt-get install libstdc++6." ;;
+      libgcc_s.so.1) hint=" On Debian and Ubuntu: apt-get install libgcc-s1." ;;
+      *) hint="" ;;
+    esac
+    [ -z "$library" ] ||
+      why="Its Node needs the system library ${library}.${hint} Install it, then try again."
+    return 0
+  fi
+  try "$1/bin/marfa-connector-host" --help
+  [ "$ended" -eq 0 ] || why="Its program $(ending)"
+}
+
+limit=60
+if [ "${1:-}" = --check-start ]; then
+  [ $# -ge 2 ] && [ -d "$2" ] || fail "--check-start takes the folder a release is unpacked in."
+  limit=${3:-$limit}
+  case $limit in '' | *[!0-9]*) fail "'${limit}' is not a number of seconds." ;; esac
+  notes=$(mktemp -d)
+  trap 'rm -rf "$notes"' EXIT
+  trap '[ -z "${tried:-}" ] || kill -KILL "$tried" 2>/dev/null; exit 143' TERM
+  check_start "$2"
+  [ -z "$why" ] && exit 0
+  printf '%s\n' "$why" >&2
+  exit 3
+fi
 
 if [ "${1:-}" = --update ]; then
   mode=update
@@ -154,6 +235,7 @@ else
 fi
 
 work=$(mktemp -d)
+notes=$work
 stage=
 trap 'rm -rf "$work" ${stage:+"$stage"}' EXIT
 
@@ -244,20 +326,8 @@ done
 if [ "$sys" = Linux ] && [ ! -f "$stage/lib/sandbox" ]; then
   fail "${archive} has no lib/sandbox. ${nothing}"
 fi
-# The Node the archive carries links system libraries that minimal images lack.
-if ! "$stage/lib/node" --version >/dev/null 2>"$work/node.err"; then
-  library=$(sed -n 's/.*error while loading shared libraries: \([^:]*\):.*/\1/p' "$work/node.err")
-  if [ -z "$library" ]; then
-    fail "The Node in ${archive} cannot start here: $(cat "$work/node.err") ${nothing}"
-  fi
-  case $library in
-    libatomic.so.1) hint=" On Debian and Ubuntu: apt-get install libatomic1" ;;
-    libstdc++.so.6) hint=" On Debian and Ubuntu: apt-get install libstdc++6" ;;
-    libgcc_s.so.1) hint=" On Debian and Ubuntu: apt-get install libgcc-s1" ;;
-    *) hint="" ;;
-  esac
-  fail "The Node in ${archive} needs the system library ${library}.${hint} Install it, then run this again. ${nothing}"
-fi
+check_start "$stage"
+[ -z "$why" ] || fail "${archive} cannot start here: ${why} ${nothing}"
 if ! "$stage/bin/marfa-connector-host" activate "$version"; then
   fail "Could not put ${version} in place. ${nothing}"
 fi
