@@ -76,7 +76,7 @@ describe("Readwise GET client", () => {
     const client = new Client(base, "token", signal());
     expect((await client.page({})).results).toEqual([]);
     status = 401;
-    await expect(client.page({})).rejects.toThrow("401");
+    await expect(client.page({})).rejects.toMatchObject({ status: 401 });
     status = 200;
     body = "{}";
     await expect(client.page({})).rejects.toThrow("Readwise export");

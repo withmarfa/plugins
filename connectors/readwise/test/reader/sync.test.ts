@@ -1187,7 +1187,7 @@ it.each([401, 403] as const)(
     f.reader.document = () =>
       Promise.reject(new ReadwiseAuthorizationError(status));
     const calls = f.requests.length;
-    await expect(f.run()).rejects.toThrow(`HTTP ${String(status)}`);
+    await expect(f.run()).rejects.toMatchObject({ status });
     expect(f.requests).toHaveLength(calls);
     expect(f.writes).toEqual([]);
   },
