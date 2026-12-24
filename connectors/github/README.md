@@ -46,6 +46,13 @@ A run reads at most 20 pages, or 2,000 releases, of a repository's release listi
 
 With only `release` on, the connector asks GitHub for releases and nothing else. A GitHub App needs read access to Contents, and the `release` webhook event makes a new release arrive within moments.
 
+Setup subscribes the App that it creates to the `release` event. An App that you made another way, or that isn't subscribed yet, gets new releases on the connector's schedule. To add the event, change the App on GitHub:
+
+1. Open the settings of the account or organization that owns the App, then **Developer settings** > **GitHub Apps**, and click **Edit** beside the App.
+2. Check that **Active** is selected under **Webhook**, and open **Permissions & events**.
+3. Under **Repository permissions**, set **Contents** to **Read-only** if it has no access. Each account that the App is installed on then approves the new permission.
+4. Under **Subscribe to events**, select **Release**, and click **Save changes**.
+
 The App may subscribe to more events than the kinds you have on read. A delivery that only kinds that are off read, such as `check_run` or `status` while only `release` is on, is declined when it arrives: the instance checks its signature, answers `202` and stores and counts nothing. A delivery whose event no kind reads, such as `workflow_run`, `push` or `deployment_status`, is declined the same way, whatever kinds are on. A delivery of an event the connector does not name, such as `ping`, is stored and then marked processed without starting a run, so no run is recorded in Marfa for it. `installation`, `installation_repositories` and `repository` deliveries still start a run while any kind is on, since they change what the connector reads.
 
 To show each release as an update notice, turn the other kinds off and map `release` onto `common.notice.update`. The mapping leaves `status` alone, so a notice its reader marked handled stays handled when the release is edited later:
