@@ -853,7 +853,7 @@ describe("a task whose delete got no answer", () => {
   let id: string;
   const on = /^DELETE /;
   const deletes = (): number =>
-    w.tasks.calls.filter((call) => on.test(call)).length;
+    w.tasks.calls.filter((call) => call.startsWith("DELETE ")).length;
   const restore = (one = task): void => {
     w.later();
     w.tasks.edit(one, { deleted: false });
@@ -954,7 +954,7 @@ describe("a task whose delete got no answer", () => {
   test("is deleted by the next run where it was edited between the read and the delete", async () => {
     w.marfa.trash(id);
     w.tasks.onCall = (call) => {
-      if (!on.test(call)) return;
+      if (!call.startsWith("DELETE ")) return;
       w.tasks.onCall = undefined;
       w.tasks.edit(task, { title: "Edited" });
     };
