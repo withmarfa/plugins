@@ -25,7 +25,7 @@ const roomFor = (rest: number): number =>
   );
 
 // How the cursor that a state keeps came about: `listed` read every item.
-export type LogPlace = "unread" | "passed" | "listed";
+type LogPlace = "unread" | "passed" | "listed";
 
 // What still shows, once an item is purged, that the connector agreed it, since
 // Marfa drops the agreement with the item. Only what the connector kept itself
