@@ -26,6 +26,8 @@ The run that sends a change made in Marfa also brings in what changed in Todoist
 
 When you change a task in Marfa and Todoist changes the same field before the next run, the later change wins. Where Todoist's is later, the task takes Todoist's value and your change is kept as a conflicted copy: a row tagged `conflicted-copy` beside the task, holding the task as you left it, with a condition that names it. Copy what you need into the task in Todoist, then put the copy in the bin. The connector never makes a conflicted copy in Todoist, even if you remove its tag.
 
+The connector asks Todoist for the task again just before it sends a change. If the same field changed there since the run read it, your change waits for the next run, and a condition names the task.
+
 ## The bin and a restore
 
 A task you put in the bin in Marfa is deleted in Todoist, which has no bin of its own. Before the delete, the connector keeps what Todoist holds of the task and your mapping leaves out of Marfa. When you restore the task, the connector makes it again in Todoist from the row and from what it kept.

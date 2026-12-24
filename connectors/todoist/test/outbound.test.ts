@@ -3450,6 +3450,37 @@ describe("labels, project and section changed in Marfa", () => {
     expect(todoist.commands()).toHaveLength(1);
   });
 
+  it("sends no edit over a title or a place that Todoist changed after the connector last read the task", async () => {
+    const titled = await placed("a", { project_id: "p-work" });
+    const moved = await placed("b", { project_id: "p-work" });
+    marfa.edit(titled.id, { title: "From Marfa" });
+    marfa.edit(moved.id, { project_id: "p-home" });
+    todoist.before = ({ path }) => {
+      if (path !== "/api/v1/tasks/a") return;
+      todoist.before = undefined;
+      const updated_at = "2027-01-01T00:00:00.000000Z";
+      todoist.edit("a", { content: "From Todoist, later" }).updated_at =
+        updated_at;
+      todoist.edit("b", { project_id: "p-other" }).updated_at = updated_at;
+    };
+    await landed();
+    expect(todoist.before).toBeUndefined();
+    expect(todoist.commands()).toEqual([]);
+    const waits = [titled, moved].map(({ id }) => `unreachable:${id}`).sort();
+    const raised = () =>
+      Object.keys(marfa.problems.get("todoist") ?? {})
+        .filter((key) => key.startsWith("unreachable:"))
+        .sort();
+    expect(raised()).toEqual(waits);
+    await landed();
+    expect(todoist.commands()).toEqual([]);
+    expect(marfa.byId(titled.id).properties["title"]).toBe(
+      "From Todoist, later",
+    );
+    expect(marfa.byId(moved.id).properties["project_id"]).toBe("p-other");
+    expect(raised()).toEqual([]);
+  });
+
   it("makes a moved subtask a task of its own, and the next read leaves its row holding what Todoist holds", async () => {
     todoist.put(todoist.task("p", { project_id: "p-work" }));
     const child = await placed("c", {
