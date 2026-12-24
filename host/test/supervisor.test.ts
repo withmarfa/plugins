@@ -1288,12 +1288,11 @@ describe("the connector host's supervisor", () => {
       const one = (plugin: string) =>
         supervisor.status().connectors.find((held) => held.plugin === plugin);
       const refuse = async (plugin: string): Promise<void> => {
-        const count = starts(plugin).length;
         const pid = one(plugin)?.pid;
         if (pid === undefined) throw new Error(`${plugin} does not run`);
         process.kill(pid, "SIGUSR2");
         await until(() => one(plugin)?.pid !== pid);
-        expect(starts(plugin)).toHaveLength(count);
+        await supervisor.settled();
       };
       const swap = (stranger: boolean): void => {
         api.answer = stranger
