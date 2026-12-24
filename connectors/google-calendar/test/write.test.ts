@@ -3987,6 +3987,40 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
     }
   }
 
+  it("sends no edit over a later one in a calendar Google refuses to list, though the mapping leaves out the etag", async () => {
+    mapTo(from("title", "starts_at", "ends_at", "timezone"));
+    const event = (id: string, calendarId = me) =>
+      calendar.put(calendarId, {
+        id,
+        ...self,
+        summary: "First",
+        start: at("2026-10-24T09:00:00Z"),
+        end: at("2026-10-24T10:00:00Z"),
+      });
+    event("e1");
+    event("t1", team);
+    await landed();
+    const listed = server.rows.find((one) =>
+      String(one.source_id).endsWith(`${team}/t1`),
+    );
+    server.edit(dated("e1").id, { title: "From Marfa" });
+    server.edit(String(listed?.id), { title: "From Marfa too" });
+    calendar.advance(60 * 86_400);
+    calendar.put(me, { ...calendar.event(me, "e1"), summary: "Later" });
+    calendar.failNext(({ path }) => path === eventPath(me), 403, {
+      error: { errors: [{ reason: "forbidden" }] },
+    });
+
+    await landed();
+
+    expect(calendar.event(me, "e1")?.["summary"]).toBe("Later");
+    expect(calendar.event(team, "t1")?.["summary"]).toBe("From Marfa too");
+    expect(conditions()[`edits-unread:${me}`]).toContain("1 change");
+    await landed();
+    expect(dated("e1").properties["title"]).toBe("Later");
+    expect(conditions()[`edits-unread:${me}`]).toBeUndefined();
+  });
+
   it("keeps the elapsed length of an event moved past its old end and a clock change when the end is left out", async () => {
     mapTo(from("title", "starts_at"));
     const ids = putThree({

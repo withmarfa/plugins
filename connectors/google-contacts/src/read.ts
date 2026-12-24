@@ -52,6 +52,24 @@ function unanswered(context: Context): boolean {
   return true;
 }
 
+// The labels Marfa holds already, so one that the create made isn't among them.
+async function readHeldGroups(
+  context: Context,
+  session: Session,
+): Promise<void> {
+  context.unread(groupType);
+  const groups = await session.relist();
+  const held = await context.known(groupType, [...groups.keys()]);
+  await context.upsert(
+    groupType,
+    [...groups.values()].flatMap((one) =>
+      held.has(one.id) && isShown(one)
+        ? [groupEntry(session.account, one)]
+        : [],
+    ),
+  );
+}
+
 export async function readContacts(
   context: Context,
   session: Session,
@@ -60,6 +78,7 @@ export async function readContacts(
   session.seen.written = new Set(written);
   if (unanswered(context)) {
     context.log.unreached(keptOut);
+    if (context.hints === undefined) await readHeldGroups(context, session);
     return;
   }
   const pictures = new Pictures(context, session);

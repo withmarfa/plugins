@@ -1,7 +1,7 @@
 import type { TypeDefinition } from "@withmarfa/connector";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { StubTask } from "../../../scripts/proof/google-tasks-stub.js";
-import { taskFields } from "../src/config.js";
+import { listType, taskFields } from "../src/config.js";
 import taskDefinition from "../src/google.tasks.task.json" with { type: "json" };
 import { World } from "./world.js";
 import type { Row } from "../../../kit/test/scripted-server.js";
@@ -707,5 +707,35 @@ test.each([
       body: "Google",
       due_at: "2026-12-24",
     });
+  },
+);
+
+test.each([false, true])(
+  "keeps Google's later title of a list, and sends one Google didn't change, where a create got no answer: %s",
+  async (lost) => {
+    const list = w.tasks.addList("First");
+    const other = w.tasks.addList("Second");
+    await w.once();
+    w.marfa.edit(w.row(list).id, { title: "From Marfa" });
+    w.marfa.edit(w.row(other).id, { title: "From Marfa too" });
+    w.later();
+    w.tasks.renameList(list, "From Google, later");
+    if (lost) {
+      w.make("Made in Marfa", {}, listType);
+      w.tasks.arm(/^POST .*\/lists$/, { kind: "lost" });
+    }
+    await w.once();
+    expect([list.title, other.title]).toEqual([
+      "From Google, later",
+      "From Marfa too",
+    ]);
+    expect(w.row(list).properties["title"]).toBe("From Google, later");
+    const made = () =>
+      w.marfa.rows.filter(
+        ({ properties }) => properties["title"] === "Made in Marfa",
+      );
+    expect(made()).toHaveLength(lost ? 1 : 0);
+    await w.settled();
+    expect(made()).toHaveLength(lost ? 1 : 0);
   },
 );

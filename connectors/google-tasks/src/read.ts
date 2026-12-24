@@ -69,6 +69,24 @@ function unanswered(context: Context): boolean {
   return true;
 }
 
+// The lists Marfa holds already, so one that the create made isn't among them.
+async function readHeldLists(
+  context: Context,
+  session: Session,
+  lists: ReadonlyMap<string, TaskList>,
+): Promise<void> {
+  context.unread(listType);
+  const held = await context.known(listType, [...lists.keys()]);
+  if (held.size === 0) return;
+  const defaultList = await session.defaultList();
+  await context.upsert(
+    listType,
+    [...lists.values()].flatMap((one) =>
+      held.has(one.id) ? [listEntry(session.account, one, defaultList)] : [],
+    ),
+  );
+}
+
 export async function readTasks(
   context: Context,
   session: Session,
@@ -76,7 +94,11 @@ export async function readTasks(
 ): Promise<void> {
   const lists = await session.relist();
   dropMarks(context, lists);
-  if (unanswered(context)) return;
+  if (unanswered(context)) {
+    if (context.hints === undefined)
+      await readHeldLists(context, session, lists);
+    return;
+  }
   const reader = new Reader(context, session, lists, now);
   if (context.hints !== undefined) {
     await reader.named(context.hints);

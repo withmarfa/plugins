@@ -519,3 +519,34 @@ test("with labels turned off, a labeled contact in the bin stays in Google, and 
   expect([labeled.gone, alone.gone]).toEqual([undefined, "binned"]);
   expect(w.problems).toContain("Your mapping leaves out some of what Google");
 });
+
+test.each([false, true])(
+  "keeps Google's later name of a label, and sends one Google didn't change, where a create got no answer: %s",
+  async (lost) => {
+    const group = w.people.addGroup("First");
+    const other = w.people.addGroup("Second");
+    await w.once();
+    w.marfa.edit(w.row(group).id, { title: "From Marfa" });
+    w.marfa.edit(w.row(other).id, { title: "From Marfa too" });
+    w.later();
+    group.name = "From Google, later";
+    group.updated = new Date(w.google.now()).toISOString();
+    if (lost) {
+      w.make({ title: "Made in Marfa" }, groupType);
+      w.people.arm(/^POST .*\/contactGroups$/, { kind: "lost" });
+    }
+    await w.once();
+    expect([group.name, other.name]).toEqual([
+      "From Google, later",
+      "From Marfa too",
+    ]);
+    expect(w.row(group).properties["title"]).toBe("From Google, later");
+    const made = () =>
+      w.marfa.rows.filter(
+        ({ properties }) => properties["title"] === "Made in Marfa",
+      );
+    expect(made()).toHaveLength(lost ? 1 : 0);
+    await w.settled();
+    expect(made()).toHaveLength(lost ? 1 : 0);
+  },
+);

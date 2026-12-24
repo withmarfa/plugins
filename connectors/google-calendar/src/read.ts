@@ -129,10 +129,29 @@ export const calendarChecks = [
   "calendar-progress:",
   "events-skipped:",
   "events-deferred:",
+  "edits-unread:",
   "read-only-calendar-unknown:",
 ] as const;
 
-function unreachedCalendar(context: Pick<Context, "log">, id: string): void {
+// A write compares the event's etag with the one its row holds. Without one in
+// the row, an edit would go over a later change that this run did not read.
+async function holdEdits(context: Context, id: string): Promise<void> {
+  if (
+    context.hints !== undefined ||
+    context.written(eventType).includes("etag")
+  )
+    return;
+  const unsent = (await context.unsent()).get(eventType) ?? [];
+  const held = [...unsent].filter((link) => splitLink(link)?.calendarId === id);
+  if (held.length === 0) return;
+  context.unread(eventType, held);
+  context.log.condition(
+    `edits-unread:${id}`,
+    `${String(held.length)} ${held.length === 1 ? "change" : "changes"} made in Marfa to events of ${id} ${held.length === 1 ? "waits" : "wait"} until Google shows the calendar's events, since your mapping leaves out \`etag\`, which says whether an event changed in Google.`,
+  );
+}
+
+async function unreachedCalendar(context: Context, id: string): Promise<void> {
   context.log.unreached({
     keys: [
       `calendar-refused:${id}`,
@@ -141,6 +160,7 @@ function unreachedCalendar(context: Pick<Context, "log">, id: string): void {
       `calendar-progress:${id}`,
     ],
   });
+  await holdEdits(context, id);
 }
 
 interface Listed {
@@ -274,14 +294,14 @@ export async function readCalendars(reading: Reading): Promise<void> {
           `calendar-unconfirmed:${id}`,
           `${id} is missing from the account's calendar list, and Google could not say whether it was removed (${error.message}), so it and its events are kept.`,
         );
-        unreachedCalendar(context, id);
+        await unreachedCalendar(context, id);
         continue;
       }
       if (found !== "gone" && found["deleted"] !== true) {
         log.info(
           `${id} is missing from the account's calendar list, but Google still has it there, so it and its events are kept`,
         );
-        unreachedCalendar(context, id);
+        await unreachedCalendar(context, id);
         continue;
       }
     }
@@ -299,7 +319,7 @@ export async function readCalendars(reading: Reading): Promise<void> {
         `calendar-refused:${calendar.id}`,
         `${calendar.title} could not be read (${error.message}), so its rows are left as they are and the other calendars were read.`,
       );
-      unreachedCalendar(context, calendar.id);
+      await unreachedCalendar(context, calendar.id);
     }
   }
 }
@@ -424,6 +444,10 @@ async function syncCalendar(
       refused.add(id);
     }
   }
+  context.unread(
+    eventType,
+    [...refused].map((id) => linkOf(calendar.id, id)),
+  );
   const plan = await planEvents(
     run,
     scoped,
