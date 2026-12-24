@@ -429,7 +429,7 @@ describe("Readwise Books that a run did not read", () => {
       await run.once();
       const { mapping } = run.marfa;
       mapping.version += 1;
-      mapping.kinds["book"] = { enabled: false } as never;
+      mapping.kinds["book"] = { enabled: false };
       await run.once();
       run.asked();
       return { ...run, one, two };
