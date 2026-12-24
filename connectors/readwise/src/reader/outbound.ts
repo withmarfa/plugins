@@ -16,6 +16,7 @@ import {
   readerIdentity,
   readerIdOf,
   readingStatus,
+  type LeftOut,
   type ReaderDocument,
   type ReaderPage,
   type ReaderReader,
@@ -235,8 +236,9 @@ function validateBaseline(value: unknown, operation: Plan): void {
 export async function completeInventory(
   reader: ReaderReader,
   context?: Pick<Context, "waitUntil">,
-): Promise<ReaderDocument[]> {
+): Promise<{ documents: ReaderDocument[]; leftOut: LeftOut[] }> {
   const rows = new Map<string, ReaderDocument>();
+  const leftOut: LeftOut[] = [];
   const cursors = new Set<string>();
   let cursor: string | undefined;
   let total: number | undefined;
@@ -249,7 +251,10 @@ export async function completeInventory(
       await context.waitUntil(error.until);
       continue;
     }
-    if (total !== undefined && page.count + rows.size !== total)
+    if (
+      total !== undefined &&
+      page.count + rows.size + leftOut.length !== total
+    )
       throw new Unreachable(
         "Reader inventory changed while proving completeness",
       );
@@ -261,12 +266,17 @@ export async function completeInventory(
         );
       rows.set(row.id, row);
     }
+    const { leftOut: here = [] } = page;
+    leftOut.push(...here);
     if (page.nextPageCursor === null) {
-      if (rows.size !== total)
+      if (rows.size + leftOut.length !== total)
         throw new Unreachable("Reader inventory is not complete");
-      return [...rows.values()];
+      return { documents: [...rows.values()], leftOut };
     }
-    if (cursors.has(page.nextPageCursor) || page.results.length === 0)
+    if (
+      cursors.has(page.nextPageCursor) ||
+      page.results.length + here.length === 0
+    )
       throw new Unreachable("Reader inventory is not complete");
     cursor = page.nextPageCursor;
     cursors.add(cursor);
@@ -301,20 +311,28 @@ export async function documentDeletes(
       if (id !== undefined) purges.add(id);
     }
     if (purges.size > 0) {
-      const rows = await completeInventory(client, context);
+      const { documents, leftOut } = await completeInventory(client, context);
+      const listed = [...documents, ...leftOut];
       from = {
         where: "in Reader",
-        size: rows.length,
+        size: listed.length,
         deletes: [...purges].map((id) => {
-          const cascade = new Set([id]);
-          for (let size = 0; size !== cascade.size;) {
-            size = cascade.size;
-            for (const row of rows)
-              if (row.parent_id && cascade.has(row.parent_id))
-                cascade.add(row.id);
+          const ids = new Set<unknown>([id]);
+          const taken = new Set<LeftOut>();
+          for (let size = -1; size !== taken.size;) {
+            size = taken.size;
+            for (const row of listed)
+              if (row.id !== id && row.parent_id && ids.has(row.parent_id)) {
+                ids.add(row.id);
+                taken.add(row);
+              }
           }
-          cascade.delete(id);
-          return { id: `document:${id}`, takes: [...cascade] };
+          return {
+            id: `document:${id}`,
+            // `takes` counts once two left out with one ID.
+            count: 1 + taken.size,
+            takes: [...taken].map((row) => String(row.id)),
+          };
         }),
       };
     }
@@ -505,7 +523,8 @@ async function madeBy(
   const saved = held.baseline as { ids: string[]; existing: unknown };
   if (saved.existing !== null) return undefined;
   const before = new Set(saved.ids);
-  const matches = (await completeInventory(client, context)).filter(
+  const { documents } = await completeInventory(client, context);
+  const matches = documents.filter(
     (row) =>
       !before.has(row.id) &&
       !["highlight", "note"].includes(row.category) &&
@@ -657,15 +676,15 @@ async function performChange(
         };
         baseline = json(values(adopted, Object.keys(updates)));
       } else {
-        const inventory = await completeInventory(client, context);
-        const existing = inventory.filter(
+        const { documents } = await completeInventory(client, context);
+        const existing = documents.filter(
           (row) => row.source_url === request["url"],
         );
         if (existing.length > 1)
           throw new Refused("Reader URL matches multiple documents");
         const previous = existing[0];
         baseline = {
-          ids: inventory.map((row) => row.id),
+          ids: documents.map((row) => row.id),
           existing:
             previous === undefined
               ? null
@@ -766,7 +785,8 @@ async function performChange(
     )
       throw new Refused("Reader URL target is missing; it is never recreated");
     if (recovered) {
-      const matches = (await completeInventory(client, context)).filter(
+      const { documents } = await completeInventory(client, context);
+      const matches = documents.filter(
         (candidate) => candidate.source_url === operation.body["url"],
       );
       if (matches.length > 1)

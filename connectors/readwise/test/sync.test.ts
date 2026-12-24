@@ -37,6 +37,7 @@ function fixture() {
   const archived: { type: string; keys: readonly string[] }[] = [];
   const checkpoints: unknown[] = [];
   const conditions = new Map<string, string>();
+  const there = new Set<string>();
   const requests: Query[] = [];
   let onUpsert: (type: string, entries: readonly Entry[]) => void = () =>
     undefined;
@@ -127,6 +128,9 @@ function fixture() {
         : scope,
     written: () => ["text", "title"],
     unread: () => undefined,
+    stillThere: (_type, keys) => {
+      for (const key of keys) there.add(key);
+    },
     log: {
       info: () => undefined,
       warn: () => undefined,
@@ -140,6 +144,7 @@ function fixture() {
     scope,
     written,
     archived,
+    there,
     requests,
     checkpoints,
     conditions,
@@ -369,7 +374,9 @@ describe("Readwise export checkpoints", () => {
         ],
       }),
     );
+    f.there.clear();
     await f.run();
+    expect([...f.there]).toEqual(["primary:highlight:1"]);
     expect(f.archived).toEqual([
       { type: "readwise.source", keys: ["primary:source:1"] },
       { type: "readwise.highlight", keys: ["primary:highlight:2"] },

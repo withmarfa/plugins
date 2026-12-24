@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { permissionFlags } from "./permission-flags.js";
 import {
+  CheckFailed,
   planConnector,
   SandboxUnavailable,
   startFailure,
@@ -134,11 +135,11 @@ async function exercise(
     sandboxPeer.exitCode !== null ||
     sandboxPeer.signalCode !== null
   )
-    throw new Error(
+    throw new CheckFailed(
       "the probe's control could not do what the sandbox refused",
     );
   if (sandboxed.dns !== "ok" && sandboxed.dns !== control.dns)
-    throw new Error(
+    throw new CheckFailed(
       `a hostname lookup failed only inside the sandbox: ${String(sandboxed.dns)}`,
     );
   const lookups = lookupsFailed(sandboxed, control);
@@ -222,11 +223,11 @@ export function checkContained(
       result !== "open" &&
       (result === undefined || !expected.includes(result))
     )
-      throw new Error(
+      throw new CheckFailed(
         `the probe could not try ${what}: ${result ?? "no answer"}`,
       );
   if (platform === "darwin" && line.cwd !== "/private/var/empty")
-    throw new Error(
+    throw new CheckFailed(
       "the sandboxed process did not start in /private/var/empty",
     );
   const open = machine.find(([, result]) => result === "open");
@@ -422,7 +423,7 @@ async function signalPeer(
     /* A failed start has no PID. */
   });
   if (child.pid === undefined || !(await marked(mark, "ready")))
-    throw new Error("the signal peer did not start");
+    throw new CheckFailed("the signal peer did not start");
   return child;
 }
 

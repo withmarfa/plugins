@@ -53,7 +53,7 @@ To delete the batch, set the value the condition names:
 marfa plugins settings todoist --set todoist_confirm_deletes=<value>
 ```
 
-The batch is deleted at the next scheduled run, or at once with `marfa plugins run todoist`. The value confirms that batch once. A later batch needs the new value its own condition names, even if you leave the setting as it is. To keep the tasks instead, restore their rows from the bin in Marfa.
+The batch is deleted at the next scheduled run, or at once with `marfa plugins run todoist`. The value confirms that batch once. A later batch needs the new value its own condition names, even if you leave the setting as it is. To keep the tasks instead, restore all their rows from the bin in Marfa. If you restore only some, the rest still wait, however few, and the condition names a new value for them.
 
 ## When Todoist's answer to a create is lost
 

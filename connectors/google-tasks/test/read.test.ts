@@ -280,6 +280,25 @@ test("a list of 30 deleted in Google waits for a confirmation, at a later run to
   expect(w.harness.problems()).toEqual({});
 });
 
+test("lists that Google has again leave a held batch in a run that reads one changed task", async () => {
+  const task = w.tasks.add("Task");
+  const lists = Array.from({ length: 25 }, (_, at) =>
+    w.tasks.addList(`List ${String(at)}`),
+  );
+  await w.once();
+  for (const list of lists) w.tasks.dropList(list);
+  await w.once();
+  expect(w.confirmation("google_tasks_confirm_archives")).toMatch(/^25:/);
+  await w.running(async (wake) => {
+    expect(w.harness.kept()["gathered"]).toBeDefined();
+    for (const list of lists) w.tasks.lists.set(list.id, list);
+    w.marfa.edit(w.row(task).id, { title: "Edited" });
+    await wake(5_000);
+    expect(task.title).toBe("Edited");
+    expect(w.harness.kept()["gathered"]).toBeUndefined();
+  });
+});
+
 test("a task moved out of a list before the list went is moved, after a restart too", async () => {
   const gone = w.tasks.addList("Gone");
   const moved = w.tasks.add("Moved", { list: gone.id });

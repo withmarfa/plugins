@@ -91,6 +91,7 @@ export async function read(
 ): Promise<Reading | undefined> {
   const channel = await api.channel();
   if (channel === undefined) return undefined;
+  // The playlist YouTube keeps a person's likes in, the same for every account.
   const likes = channel.likes ?? "LL";
 
   const [counted] = await api.playlistsById([likes]);

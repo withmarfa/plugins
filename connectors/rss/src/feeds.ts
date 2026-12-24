@@ -86,7 +86,7 @@ export function privateHosts(value: string | undefined): PrivateHosts {
 }
 
 // Raise it when a change to how an entry is read, such as its `body` or `image_url`, should reach entries already stored: a feed is then read whole once, though its server says it has not changed.
-export const renderVersion = 3;
+export const renderVersion = 4;
 
 export interface Read {
   entries: Entry[];
@@ -95,6 +95,7 @@ export interface Read {
   unconverted: number;
   substituted: number;
   late: number;
+  repeated: number;
   declared: string | undefined;
 }
 
@@ -131,11 +132,15 @@ export function readFeed(
   let dropped = 0;
   const counts: Counts = { unconverted: 0, substituted: 0, late: 0 };
   const converting: Converting = { spent: 0, budget: budgetMs };
-  const entries: Entry[] = [];
+  // Atom, RSS and JSON Feed each take an ID to name one entry, so entries that
+  // share one are one item: the latest dated, else the last listed.
+  const byId = new Map<string, { entry: Entry; revised: string }>();
+  const versions = new Map<string, Set<string>>();
   const keep = (
     entryId: string | undefined,
     properties: Record<string, unknown>,
     occurredAt: string | undefined,
+    revisedAt: string | undefined = occurredAt,
   ): void => {
     const id = textOf(entryId);
     if (id === undefined || id.length > maxFieldLength) {
@@ -149,12 +154,30 @@ export function readFeed(
         return !long;
       }),
     );
-    entries.push({
+    const entry = {
       source_id: `${key}:${id}`,
       properties: { ...kept, entry_id: id, ...named },
       occurred_at: occurredAt,
-    });
+    };
+    const revised = revisedAt ?? "";
+    const other = byId.get(entry.source_id);
+    if (other !== undefined) {
+      const seen =
+        versions.get(entry.source_id) ??
+        new Set([hashed(JSON.stringify(other.entry))]);
+      versions.set(entry.source_id, seen.add(hashed(JSON.stringify(entry))));
+      if (other.revised > revised) return;
+    }
+    byId.set(entry.source_id, { entry, revised });
   };
+  const read = (declared?: string): Read => ({
+    entries: [...byId.values()].map(({ entry }) => entry),
+    unkeyed,
+    dropped,
+    ...counts,
+    repeated: [...versions.values()].reduce((n, seen) => n + seen.size - 1, 0),
+    declared,
+  });
 
   if (parsed.format === "atom") {
     const atom = parsed.feed;
@@ -206,18 +229,14 @@ export function readFeed(
           source_title: sourceTitle,
         },
         published ?? isoOf(entry.updated),
+        isoOf(entry.updated) ?? published,
       );
     }
-    return {
-      entries,
-      unkeyed,
-      dropped,
-      ...counts,
-      declared:
-        declared === undefined || declared === ""
-          ? undefined
-          : hashed(`feed-id:${declared}`),
-    };
+    return read(
+      declared === undefined || declared === ""
+        ? undefined
+        : hashed(`feed-id:${declared}`),
+    );
   }
   if (parsed.format === "rss") {
     const rss = parsed.feed;
@@ -263,7 +282,7 @@ export function readFeed(
         published ?? isoOf(item.dc?.dates?.[0]),
       );
     }
-    return { entries, unkeyed, dropped, ...counts, declared: undefined };
+    return read();
   }
   if (parsed.format === "rdf") {
     const rdf = parsed.feed;
@@ -303,7 +322,7 @@ export function readFeed(
         published,
       );
     }
-    return { entries, unkeyed, dropped, ...counts, declared: undefined };
+    return read();
   }
   const json = parsed.feed;
   const siteUrl = linkOf(json.home_page_url, documentBase);
@@ -342,7 +361,8 @@ export function readFeed(
         source_title: sourceTitle,
       },
       published ?? isoOf(item.date_modified),
+      isoOf(item.date_modified) ?? published,
     );
   }
-  return { entries, unkeyed, dropped, ...counts, declared: undefined };
+  return read();
 }

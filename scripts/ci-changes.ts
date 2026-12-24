@@ -8,11 +8,20 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-export const JOBS = ["code", "tests", "proof", "plugins", "bundles"] as const;
+export const JOBS = [
+  "code",
+  "tests",
+  "proof",
+  "plugins",
+  "bundles",
+  "macos",
+] as const;
 
 export type Job = (typeof JOBS)[number];
 
 const ALL: readonly Job[] = JOBS;
+
+const ALL_BUT_MACOS: readonly Job[] = JOBS.filter((job) => job !== "macos");
 
 type Connector = (match: RegExpExecArray) => string | undefined;
 
@@ -20,6 +29,7 @@ const connectorOf: Connector = (match) => match[1];
 
 export const proofFilesTestsReach = [
   "apple-bridge-stub",
+  "apple-music-stub",
   "apple-notes-stub",
   "check",
   "checkpoint",
@@ -53,11 +63,16 @@ export const RULES: readonly (readonly [RegExp, readonly Job[], Connector?])[] =
     [/^\.github\//, []],
 
     // The Node the host carries is read by the tests, which run on it too,
-    // by the bundles, which are built for it and run on it, and by the
-    // proof's connector-host group, which runs the host on it.
-    [/^host\/node\.json$/, ["tests", "proof", "bundles"]],
+    // by the bundles, which are built for it and run on it, by the proof's
+    // connector-host group, which runs the host on it, and by the tests that
+    // start it in the macOS sandbox.
+    [/^host\/node\.json$/, ["tests", "proof", "bundles", "macos"]],
 
     // A fixture is test input, and the proof reads the RSS connector's.
+    [
+      /^(connectors|kit|shared|template)\/(.*\/)?(fixtures|__fixtures__|testdata)\//,
+      ALL_BUT_MACOS,
+    ],
     [/(^|\/)(fixtures|__fixtures__|testdata)\//, ALL],
     // Everything under a plugin's folder is plugin code, Markdown included: a
     // type's guidance is a file of the plugin, and a change to only that file
@@ -79,7 +94,7 @@ export const RULES: readonly (readonly [RegExp, readonly Job[], Connector?])[] =
     // The script that fetches and keeps the pinned Node: the bundles are made
     // for its pin, the sandbox tests run the Node it keeps, and the proof's
     // connector-host group packs that Node into the host it runs.
-    [/^scripts\/node-pin\.ts$/, ["code", "tests", "proof", "bundles"]],
+    [/^scripts\/node-pin\.ts$/, ["code", "tests", "proof", "bundles", "macos"]],
     // The scripts that make a bundle and find it, and the one that runs each
     // bundle's `--help`. The unit tests import them, and so does the proof,
     // which starts a connector from its bundle only when asked to.
@@ -90,20 +105,32 @@ export const RULES: readonly (readonly [RegExp, readonly Job[], Connector?])[] =
     // The proof runs every connector from what `pnpm build` makes, and the
     // build leaves tests out. A test of one connector runs that connector's.
     [/^connectors\/([a-z0-9-]+)\/test\//, ["code", "tests"], connectorOf],
+    // The tests that start the macOS sandbox, the Node they start in it, and
+    // the settings that leave them out on another system.
+    [
+      /^(host\/test\/(macos-profile|sandbox-os)\.test|scripts\/test\/pinned-node|vitest\.config)\.ts$/,
+      ["code", "tests", "macos"],
+    ],
     [/^(kit|shared\/[^/]+|host)\/test\//, ["code", "tests"]],
     // The connector host: its own tests, and the proof's connector-host
     // group, which runs it from what `pnpm build` makes. No connector, image
     // or plugin reads it.
     // The flags every bundle runs under and the sandbox it starts in, with
-    // the launcher and the scripts that compile it, which the host, the proof
-    // and the `Bundles` job share. That job also runs the launcher's tests.
+    // the Linux launcher and the scripts that compile it, which the host, the
+    // proof and the `Bundles` job share. That job also runs the launcher's
+    // tests.
     [
-      /^host\/(src\/(permission-flags|launch|probe|sandbox-plan|sandbox-paths|macos-profile|this-machine)\.ts$|sandbox\/)/,
-      ["code", "tests", "proof", "bundles"],
+      /^host\/src\/(permission-flags|launch|probe|sandbox-plan|sandbox-paths|macos-profile|this-machine)\.ts$/,
+      ["code", "tests", "proof", "bundles", "macos"],
     ],
     [
-      /^scripts\/release\/(compile-native-launcher|rust-toolchain)\.sh$/,
+      /^(host\/sandbox\/|scripts\/release\/(compile-native-launcher|rust-toolchain)\.sh$)/,
       ["code", "tests", "proof", "bundles"],
+    ],
+    // What else the host starts a connector, or its own service, with.
+    [
+      /^host\/src\/(child|inputs|log|sandbox|service)\.ts$/,
+      ["code", "tests", "proof", "macos"],
     ],
     [/^host\//, ["code", "tests", "proof"]],
     [
@@ -127,14 +154,13 @@ export const RULES: readonly (readonly [RegExp, readonly Job[], Connector?])[] =
     ],
     [/^scripts\/proof\/(rss|main)\.ts$/, ["code", "proof", "bundles"]],
     [/^scripts\/proof\//, ["code", "proof"]],
-    [
-      /^(eslint\.config\.js|vitest\.config\.ts|tsconfig\.check\.json)$/,
-      ["code", "tests"],
-    ],
+    [/^(eslint\.config\.js|tsconfig\.check\.json)$/, ["code", "tests"]],
     // Anything else in one connector. A connector depends on the kit and on
     // `shared/`, and nothing depends on a connector, which
-    // `scripts/test/ci-changes.test.ts` checks.
-    [/^connectors\/([a-z0-9-]+)\//, ALL, connectorOf],
+    // `scripts/test/ci-changes.test.ts` checks. The tests that start the macOS
+    // sandbox start no connector of the repository.
+    [/^connectors\/([a-z0-9-]+)\//, ALL_BUT_MACOS, connectorOf],
+    [/^(kit|shared|template)\//, ALL_BUT_MACOS],
   ];
 
 export function affected(path: string): {
@@ -189,6 +215,7 @@ export function forDraft(answer: Answer): Answer {
     proof: false,
     plugins: false,
     bundles: false,
+    macos: false,
   };
 }
 

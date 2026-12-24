@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { start } from "../../../kit/dist/main.js";
 import { stubKey } from "../../../scripts/proof/apple-bridge-stub.js";
 import { connectorWith } from "../src/definition.js";
 import {
@@ -371,6 +372,44 @@ describe("the holds", () => {
     await ok(w, { apple_reminders_confirm_archives: value });
     expect(reminderRow(w, all[0]?.id ?? "").state).toBe("archived");
     expect(reminderRow(w, all[29]?.id ?? "").state).toBe("active");
+  });
+
+  it("lets go of reminders the phone has again in a run that hands over none of them", async () => {
+    const all = Array.from({ length: 30 }, (_, at) =>
+      w.bridge.reminder(`Reminder ${String(at)}`, w.inbox),
+    );
+    await ok(w);
+    for (const one of all.slice(0, 25)) w.bridge.deleteOnPhone(one.id);
+    await ok(w);
+    const value = confirmation(
+      w,
+      "archives-held",
+      "apple_reminders_confirm_archives",
+    );
+    for (const one of all.slice(0, 24)) w.bridge.restoreOnPhone(one.id);
+    const built = connectorWith(w.memory)();
+    const code = await start(
+      () => ({
+        ...built,
+        run: (context) => built.run({ ...context, hints: new Map() }),
+      }),
+      w.harness.runtime(["--once"], {
+        apple_bridge_key: stubKey,
+        apple_bridge_port: w.bridge.port,
+        apple_reminders_confirm_archives: value,
+      }),
+    );
+    expect(code).toBe(0);
+    expect(all.map((one) => reminderRow(w, one.id).state)).not.toContain(
+      "archived",
+    );
+    const last = confirmation(
+      w,
+      "archives-held",
+      "apple_reminders_confirm_archives",
+    );
+    expect(last).toMatch(/^1:/);
+    expect(last).not.toBe(value);
   });
 
   it("holds a large batch of deletes until the owner confirms it", async () => {

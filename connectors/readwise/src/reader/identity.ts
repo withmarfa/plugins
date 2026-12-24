@@ -589,7 +589,7 @@ export class ReaderIdentities {
     return this.bridge.walk;
   }
   private observe(source: Source, walk: string): void {
-    // Reader lists nothing under an ID that is not valid.
+    // The Reader listing brings in nothing under an ID that is not valid.
     if (
       source.source !== "reader" ||
       (source.external_id && !validId(source.external_id))

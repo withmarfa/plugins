@@ -385,6 +385,28 @@ it("does not download an existing UUID when its parent text changes", async () =
   expect(await f.once()).toBe(0);
   expect(f.h.server.rows.map((r) => r.version)).toEqual(before);
 });
+it("keeps a templated title when its parent text changes", async () => {
+  const f = await fixture();
+  f.h.server.kindTypes["file_image"] = "github.file.image";
+  f.h.server.mapping.version = 1;
+  f.h.server.mapping.kinds["file_image"] = {
+    enabled: true,
+    fields: {
+      title: { template: "{{ title }} (from {{ url }})" },
+      blob_ref: { from: "blob_ref" },
+      mime_type: { from: "mime_type" },
+      private: { from: "private" },
+      github_parents: { from: "github_parents" },
+    },
+  };
+  f.h.server.saveMapping();
+  expect(await f.once(), f.h.lines.join("\n")).toBe(0);
+  const { title } = f.h.server.row(id).properties;
+  expect(title).toMatch(/^.+ \(from https:.+\)$/);
+  f.text(body + "\nAn edit");
+  expect(await f.once()).toBe(0);
+  expect(f.h.server.row(id).properties["title"]).toBe(title);
+});
 it("does not mark attachment work complete without acknowledgement", async () => {
   const f = await fixture();
   f.acknowledge(false);

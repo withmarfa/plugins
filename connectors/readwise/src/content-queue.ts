@@ -297,15 +297,12 @@ async function preserve(
   const target = await context.inspect(job.type, { links: [job.canonical] });
   if (target.tombstones.length || target.items[0]?.state === "trashed")
     return { complete: true, progressed: false };
-  if (target.items.length !== 1)
-    throw new Error("Reader content waits for its unambiguous parent item");
-  const parent = target.items[0];
-  if (!parent) throw new Error("Reader content parent was not found");
   const row = await document(client, job.id);
-  if (!row)
-    throw new Error(
-      "Reader content lookup returned no document; retained content remains unchanged",
-    );
+  // Deleted in Reader. Asked before the parent, which may never have landed.
+  if (!row) return { complete: true, progressed: false };
+  const [parent, ...others] = target.items;
+  if (parent === undefined || others.length > 0)
+    throw new Error("Reader content waits for its unambiguous parent item");
   const mapper =
     row.category === "highlight" ? mapReaderHighlight : mapReaderSource;
   const notes: ReaderDocument[] = [];
@@ -570,18 +567,20 @@ export async function drainContent(
     now?: () => number;
     maxBytes?: number;
     pictures?: PictureListing;
+    // Jobs an earlier drain of the run reached, to which this adds its own.
+    reached?: Set<string>;
   } = {},
 ): Promise<void> {
   const now = options.now ?? Date.now;
   let queue = await writtenJobs(context, state);
   let attempted = 0;
-  const reached: string[] = [];
+  const { reached = new Set() } = options;
   for (const job of [...queue]) {
     if (attempted >= (options.maxJobs ?? 8)) break;
     if (job.due !== undefined && job.due > now()) continue;
     context.signal.throwIfAborted();
     attempted++;
-    reached.push(`readwise:content:${digest(job.canonical)}`);
+    reached.add(job.canonical);
     let result: Preservation = { complete: false, progressed: false };
     try {
       result = await preserve(context, client, job, options);
@@ -615,7 +614,8 @@ export async function drainContent(
       `Reader metadata and preservation are separate: ${String(queue.length)} documents still have pending content work`,
     );
   context.log.unreached({
-    prefixes: ["readwise:content:"],
-    exceptKeys: reached,
+    keys: queue
+      .filter(({ canonical }) => !reached.has(canonical))
+      .map(({ canonical }) => `readwise:content:${digest(canonical)}`),
   });
 }

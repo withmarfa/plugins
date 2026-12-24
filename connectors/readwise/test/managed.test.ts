@@ -84,6 +84,7 @@ function setup(
     written: (type: string) =>
       type === "readwise.highlight" ? highlightFields : sourceFields,
     unread: (() => undefined) as SharedContext["unread"],
+    stillThere: (() => undefined) as SharedContext["stillThere"],
     log: { condition: () => undefined },
   };
   const shared = new SharedRows("one", context, reader, preserve);
@@ -134,6 +135,10 @@ describe("export rows Reader manages", () => {
       return Promise.resolve();
     };
     const f = setup(items, preserve);
+    const there = new Set<string>();
+    f.context.stillThere = (_, keys) => {
+      for (const key of keys) there.add(key);
+    };
     const documents = items.map((item) => ({
       id: item.properties.reader_id,
       category: "article",
@@ -157,6 +162,8 @@ describe("export rows Reader manages", () => {
       },
     };
     expect(await f.shared.refresh(scope)).toBe(false);
+    // Reader listed these, though the full queue kept most of them from being written.
+    expect([...there].sort()).toEqual(items.slice(1).map(({ id }) => id));
     const interruptedCursor = kept.get("cursor");
     full = false;
     const restarted = new SharedRows("one", f.context, f.reader, preserve);
