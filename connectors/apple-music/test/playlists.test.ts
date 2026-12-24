@@ -154,6 +154,42 @@ describe("a playlist made or changed in Marfa", () => {
     expect(writes(w)).toHaveLength(sent);
   });
 
+  it.each([0, 1])(
+    "takes a song out of the one of two playlists that took it, where playlist %i couldn't",
+    async (failing) => {
+      const [song] = songs("Added");
+      if (song === undefined) throw new Error("no song");
+      const lists = ["One", "Two"].map((name) => w.bridge.playlist(name, []));
+      await ok(w);
+      const rows = lists.map(({ id }) => playlistRow(w, id));
+      for (const row of rows) join(song, row, 1);
+      w.bridge.refusals.push({
+        target: new RegExp(`${String(lists[failing]?.id)}/change$`),
+        status: 503,
+        body: {
+          error: "unavailable",
+          message: "The bridge can't reach Music.",
+          reason: "music_not_running",
+          retry: false,
+        },
+      });
+      await ok(w);
+      const took = lists.findIndex(
+        ({ id }) => w.bridge.playlists.get(id)?.entries.length === 1,
+      );
+      const row = rows[took];
+      if (row === undefined) throw new Error("neither playlist took it");
+      leave(song, row);
+      await ok(w);
+      const held = lists.map(
+        ({ id }) => w.bridge.playlists.get(id)?.entries.length,
+      );
+      expect(held[took]).toBe(0);
+      expect(held[failing]).toBe(1);
+      expect(rows.map((row) => members(w, row).length)).toEqual(held);
+    },
+  );
+
   it("never removes a song Music holds that Marfa doesn't show", async () => {
     const [a, b, c, d] = songs("A", "B", "C", "D");
     if (!a || !b || !c || !d) throw new Error("no songs");
@@ -715,27 +751,151 @@ describe("deleting many playlists", () => {
 });
 
 describe("removing many songs", () => {
-  it("holds removing most of a playlist until the owner confirms it", async () => {
+  const removals = "apple_music_confirm_removals";
+  const asked = (): string | undefined =>
+    /apple_music_confirm_removals=(\S+) for one run/.exec(
+      Object.values(problems(w)).join(),
+    )?.[1];
+
+  async function playlistOf(size: number) {
     const all = songs(
-      ...Array.from({ length: 30 }, (_, at) => `Song ${String(at)}`),
+      ...Array.from({ length: size }, (_, at) => `Song ${String(at)}`),
     );
     const list = w.bridge.playlist("Big", all);
     await ok(w);
     const row = playlistRow(w, list.id);
-    for (const one of all.slice(0, 25)) leave(one, row);
+    return {
+      row,
+      inMusic: () => w.bridge.playlists.get(list.id)?.entries.length,
+      leave: (from: number, to: number) => {
+        for (const one of all.slice(from, to)) leave(one, row);
+      },
+      putBack: (from: number, to: number) => {
+        for (const [at, one] of all.entries())
+          if (at >= from && at < to) join(one, row, at + 1);
+      },
+    };
+  }
+
+  it("holds removing most of a playlist until the owner confirms it", async () => {
+    const list = await playlistOf(30);
+    list.leave(0, 25);
     await ok(w);
     expect(writes(w)).toEqual([]);
-    expect(w.bridge.playlists.get(list.id)?.entries).toHaveLength(30);
-    const [key, held] =
-      Object.entries(problems(w)).find(([, message]) =>
-        message.includes("apple_music_confirm_removals="),
-      ) ?? [];
-    expect(key).toBeDefined();
-    const value = /apple_music_confirm_removals=(\S+) for one run/.exec(
-      held ?? "",
-    )?.[1];
-    await ok(w, { apple_music_confirm_removals: value });
-    expect(w.bridge.playlists.get(list.id)?.entries).toHaveLength(5);
+    expect(list.inMusic()).toBe(30);
+    await ok(w, { [removals]: asked() });
+    expect(list.inMusic()).toBe(5);
+  });
+
+  it("holds the last of them, however few are left, until a value names them", async () => {
+    const list = await playlistOf(40);
+    list.leave(0, 25);
+    await ok(w);
+    const first = asked();
+    list.putBack(0, 10);
+    await ok(w, { [removals]: first });
+    list.putBack(10, 24);
+    await ok(w, { [removals]: first });
+    expect(writes(w, /\/change$/)).toEqual([]);
+    expect(asked()).toMatch(/^1:/);
+    await ok(w, { [removals]: asked() });
+    expect(list.inMusic()).toBe(39);
+    list.leave(0, 2);
+    await ok(w);
+    expect(list.inMusic()).toBe(37);
+  });
+
+  it("ends the hold once every song is back, and spends a value set for it", async () => {
+    const list = await playlistOf(40);
+    list.leave(0, 25);
+    await ok(w);
+    const first = asked();
+    list.putBack(0, 25);
+    await ok(w, { [removals]: first });
+    list.leave(0, 25);
+    await ok(w, { [removals]: first });
+    expect(list.inMusic()).toBe(40);
+    expect(asked()).not.toBe(first);
+    list.putBack(0, 25);
+    await ok(w);
+    list.leave(0, 2);
+    await ok(w);
+    expect(list.inMusic()).toBe(38);
+  });
+
+  it("doesn't count the songs a run puts in among those it takes out", async () => {
+    const all = songs(
+      ...Array.from({ length: 70 }, (_, at) => `Song ${String(at)}`),
+    );
+    const list = w.bridge.playlist("Mixed", all.slice(0, 30));
+    w.bridge.playlist("Other", all.slice(30));
+    await ok(w);
+    const row = playlistRow(w, list.id);
+    for (const one of all.slice(0, 1)) leave(one, row);
+    for (const [at, one] of all.slice(30).entries()) join(one, row, 31 + at);
+    await ok(w);
+    expect(asked()).toBeUndefined();
+    expect(w.bridge.playlists.get(list.id)?.entries).toHaveLength(69);
+  });
+
+  // The same 25 of 30 songs taken out of two playlists.
+  async function sharedBy() {
+    const all = songs(
+      ...Array.from({ length: 30 }, (_, at) => `Song ${String(at)}`),
+    );
+    const lists = ["One", "Two"].map((name) => w.bridge.playlist(name, all));
+    await ok(w);
+    for (const { id } of lists)
+      for (const one of all.slice(0, 25)) leave(one, playlistRow(w, id));
+    await ok(w);
+    const sizes = () =>
+      lists.map(({ id }) => w.bridge.playlists.get(id)?.entries.length);
+    return { all, lists, sizes };
+  }
+
+  it("removes the same songs from two playlists, each once its own value is given", async () => {
+    const { sizes } = await sharedBy();
+    await ok(w, { [removals]: asked() });
+    expect(sizes().sort()).toEqual([30, 5]);
+    await ok(w, { [removals]: asked() });
+    expect(sizes()).toEqual([5, 5]);
+  });
+
+  it("puts a song back in one playlist while another holds its removal", async () => {
+    const { all, lists, sizes } = await sharedBy();
+    await ok(w, { [removals]: asked() });
+    const gone = lists[sizes().indexOf(5)];
+    if (gone === undefined) throw new Error("no playlist lost its songs");
+    const row = playlistRow(w, gone.id);
+    for (const [at, one] of all.slice(0, 2).entries()) join(one, row, at + 1);
+    await ok(w);
+    expect(members(w, row)).toHaveLength(7);
+    expect(sizes().sort()).toEqual([30, 7]);
+    await ok(w, { [removals]: asked() });
+    expect(sizes().sort()).toEqual([5, 7]);
+  });
+
+  it("keeps a value for its songs over a run in which Music takes none out", async () => {
+    const list = await playlistOf(30);
+    list.leave(0, 25);
+    await ok(w);
+    const first = asked();
+    w.bridge.refusals.push({
+      target: /\/change$/,
+      status: 503,
+      body: {
+        error: "unavailable",
+        message: "The bridge can't reach Music.",
+        reason: "music_not_running",
+        retry: false,
+      },
+    });
+    await ok(w, { [removals]: first });
+    expect(list.inMusic()).toBe(30);
+    await ok(w);
+    expect(asked()).toBe(first);
+    await ok(w, { [removals]: first });
+    expect(list.inMusic()).toBe(5);
   });
 });
 
