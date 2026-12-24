@@ -317,6 +317,7 @@ export interface RunContext<E extends SettingsDeclaration> {
   /**
    * Says that the vendor still has these, by the keys `archive` takes, for what a run finds there and doesn't upsert.
    * Each leaves the archives a kind with `holdArchives` holds, as an upsert of it would, unless `archive` names it later in the run.
+   * Name only what the vendor answered with in this run: a key taken out is archived only once `archive` names it again.
    * It writes nothing: a row already archived comes back only with an upsert.
    */
   readonly stillThere: (type: string, keys: Iterable<string>) => void;
