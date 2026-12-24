@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { packIdentities } from "../../src/reader/checkpoint.js";
 import { fixture, readerOn } from "../support.js";
 
 const old = "2026-10-01T00:00:00.000Z";
@@ -118,6 +119,43 @@ it("goes on following Reader once the export deletes a document's source and giv
       .filter(({ state }) => state === "active")
       .map(({ properties }) => [properties["note"], properties["readwise_id"]]),
   ).toEqual([["Noted", "12"]]);
+});
+
+it("follows Reader again where the claims saved for a document say one of its sources twice", async () => {
+  const run = await library("export first");
+  const { id } = run.rows("readwise.source")[0] ?? { id: "" };
+  run.vendor.sources.push({
+    ...run.source,
+    user_book_id: 3,
+    highlights: [highlight(12, now())],
+    updated_at: now(),
+  });
+  Object.assign(run.source, {
+    is_deleted: true,
+    updated_at: now(),
+    highlights: [highlight(11, now(), true)],
+  });
+  await run.once();
+  const claim = (key: number, source: number) => ({
+    natural: `primary:source:${String(key)}`,
+    readwiseId: String(source),
+  });
+  const { identities } = run.marfa.connectorState?.["state"] as {
+    identities: { aliases: unknown };
+  };
+  // The source's own claim, beside the one that a row still under its first key gave.
+  identities.aliases = packIdentities(
+    {
+      "primary:reader-document:doc-1": [claim(1, 1), claim(1, 3), claim(3, 3)],
+    },
+    "claims",
+  );
+  await run.edit(run.document, { title: "Retitled" });
+  expect(run.problems()).toEqual([]);
+  expect(run.marfa.byId(id).properties).toMatchObject({
+    title: "Retitled",
+    readwise_id: "3",
+  });
 });
 
 it("keeps one row of a highlight that came back with a second ID before Reader first listed it", async () => {

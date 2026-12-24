@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { packWithin, unpackIdentities } from "./checkpoint.js";
 import { claimLimit, claimsKey, pendingClaim, readClaims } from "./claims.js";
 import { Listed } from "./listed.js";
@@ -192,7 +193,11 @@ function unpackAliases(
   validateAliases(aliases, account);
   // A saved claim can hold the key of the row that said it, beside the export's own claim of the same ID.
   return Object.fromEntries(
-    Object.entries(aliases).map(([key, claims]) => {
+    Object.entries(aliases).map(([key, saved]) => {
+      const claims = saved.map((claim) => ({
+        ...claim,
+        natural: naturalOf(account, key, claim.readwiseId),
+      }));
       const observed = new Set(
         claims
           .filter((claim) => claim.observed !== undefined)
@@ -200,15 +205,12 @@ function unpackAliases(
       );
       return [
         key,
-        claims
-          .filter(
-            (claim) =>
-              claim.observed !== undefined || !observed.has(claim.readwiseId),
-          )
-          .map((claim) => ({
-            ...claim,
-            natural: naturalOf(account, key, claim.readwiseId),
-          })),
+        claims.filter(
+          (claim, at) =>
+            claim.observed !== undefined ||
+            (!observed.has(claim.readwiseId) &&
+              claims.findIndex((one) => isDeepStrictEqual(one, claim)) === at),
+        ),
       ];
     }),
   );
