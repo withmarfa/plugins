@@ -129,7 +129,7 @@ To make a book, add a `readwise.book` with an `isbn`, an `asin`, or a `title` an
 
 Readwise looks a new book up and can take a few minutes to fill in its details. Until then, the book keeps the details you gave it in Marfa. After that, it has Readwise's, and keeps yours only where Readwise has none. If Readwise then matches another edition, the book takes that edition's details, and one that the edition lacks is cleared, even if you typed it. A detail that Readwise only removes stays in Marfa until then. The `isbn` becomes that of the edition Readwise matched, which might not be the one you gave.
 
-If Readwise never answers whether it moved a book to the deleted shelf, the connector moves it again only if the book is still as it was just before the move. If you put it back on a shelf or changed it in Readwise by then, it stays, and its row comes out of the bin. A condition names a book whose row was purged.
+If Readwise never answers whether it moved a book to the deleted shelf, the connector moves it again only if the book hasn't changed shelf since just before the move. If you put it back on a shelf or moved it to another by then, it stays, and its row comes out of the bin. A condition names a book whose row was purged.
 
 **Some changes reach further than Readwise Books:**
 

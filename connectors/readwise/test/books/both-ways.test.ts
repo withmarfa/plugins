@@ -219,30 +219,14 @@ describe("a book both ways", () => {
     expect(run.problems()).toEqual({});
   });
 
-  it.each([
-    ["trash", false],
-    ["trash", true],
-    ["purge", false],
-  ] as const)(
-    "leaves a book put back on a shelf after its %s got no answer (made in Marfa: %s)",
-    async (act, made) => {
+  it.each(["trash", "purge"] as const)(
+    "leaves a book put back on a shelf after its %s got no answer",
+    async (act) => {
       const run = await shelves();
-      let { id } = run.books.book({ status: "finished" });
+      const book = run.books.book({ status: "finished" });
+      const { id } = book;
       await run.once();
-      let row = run.row(id).id;
-      if (made) {
-        row = run.marfa.insert(
-          undefined,
-          { title: "Mine", author: "Me" },
-          "readwise.book",
-          "person",
-        ).id;
-        run.vendor.fail("lost", /^POST .*books$/);
-        await run.once();
-        id = run.books.books.at(-1)?.id ?? 0;
-      }
-      const book = run.books.books.find((one) => one.id === id);
-      if (book === undefined) throw new Error("no book");
+      const row = run.row(id).id;
       run.marfa.trash(row);
       if (act === "purge") run.marfa.purgeById(row);
       run.vendor.fail("lost", /^DELETE .*books$/);
@@ -250,10 +234,10 @@ describe("a book both ways", () => {
       expect(book.status).toBe("deleted");
       run.books.shelve(book, "finished");
       // Books' times are to the second.
-      book.updated = "2030-01-01T00:00:00Z";
+      book.status_changed_at = book.updated = "2030-01-01T00:00:00Z";
       run.sent();
       await run.once();
-      if (act === "purge" || made)
+      if (act === "purge")
         expect(Object.values(run.problems()).join()).toContain(
           "put back on a shelf",
         );
@@ -264,20 +248,24 @@ describe("a book both ways", () => {
     },
   );
 
-  it("moves a book to the deleted shelf once more where the delete never reached Books", async () => {
-    const run = await shelves();
-    const book = run.books.book({ status: "finished" });
-    await run.once();
-    run.marfa.trash(run.row(book.id).id);
-    run.vendor.fail("down", /^DELETE .*books$/);
-    await run.once();
-    expect(book.status).toBe("finished");
-    await run.once();
-    expect(book.status).toBe("deleted");
-    await run.once();
-    expect(run.row(book.id).state).toBe("trashed");
-    expect(run.problems()).toEqual({});
-  });
+  it.each([false, true])(
+    "moves a book to the deleted shelf once more where the delete never reached Books (changed there since, on the same shelf: %s)",
+    async (changed) => {
+      const run = await shelves();
+      const book = run.books.book({ status: "finished" });
+      await run.once();
+      run.marfa.trash(run.row(book.id).id);
+      run.vendor.fail("down", /^DELETE .*books$/);
+      await run.once();
+      expect(book.status).toBe("finished");
+      if (changed) book.updated = "2030-01-01T00:00:00Z";
+      await run.once();
+      expect(book.status).toBe("deleted");
+      await run.once();
+      expect(run.row(book.id).state).toBe("trashed");
+      expect(run.problems()).toEqual({});
+    },
+  );
 
   // Lands books on a type of the owner's with a title and no shelf.
   async function unshelved(status: string, failed = false) {
