@@ -85,10 +85,10 @@ export async function proveKeys(
           type_permissions: { "proof.thing": "write" },
         });
         const said =
-          "does not write proof.thing, which the plugin brought and a new key writes";
+          "To let this connector write the type proof.thing, revoke its key, and its host makes a new one.";
         if (refused.code !== 3 || !refused.output.includes(said))
           throw new Error(`exited ${String(refused.code)}: ${refused.output}`);
-        return `exited 3: the key ${said}`;
+        return `exited 3: ${said}`;
       },
     );
 

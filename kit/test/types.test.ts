@@ -166,7 +166,7 @@ describe("a connector of several types", () => {
     const held: Held = { entries: [], notes: [], archived: [], changes: [] };
     expect(await once(held)).toBe(3);
     expect(harness.lastRun().error).toContain(
-      "does not write test.note, where the kind test.note lands, so the connector stops",
+      "does not write test.note, which the kind test.note lands on, so the connector stops",
     );
     expect(harness.server.requestsTo("POST", "/types/normalize")).toEqual([]);
   });

@@ -804,7 +804,7 @@ export async function proveTodoistMapping(
     );
 
     await check(
-      "todoist-mapping: the task kind's own type force-deleted, the kind goes on both ways on the type it is mapped onto, and mapped back onto the owner's type of that ID it stops alone with the way out Marfa gives",
+      "todoist-mapping: the task kind's own type force-deleted, the kind goes on both ways on the type it is mapped onto, and mapped back onto the owner's type of that ID it stops the connector with the way out Marfa gives",
       async () => {
         const { error: refused } = await marfa.DELETE("/types/{id}", {
           params: {
@@ -827,7 +827,6 @@ export async function proveTodoistMapping(
         await runOnce();
         assert.equal((await task("n")).properties["status"], "completed");
         assert.equal(todoist.tasks.get("p")?.content, "Task p, from Marfa");
-        assert.equal((await problems())["type-not-written:task"], undefined);
 
         // Marfa takes no mapping onto a type it doesn't hold.
         const { error } = await marfa.POST("/types", {
@@ -844,10 +843,12 @@ export async function proveTodoistMapping(
           target_type: "todoist.task",
           tier: "feed",
         });
-        await runOnce();
+        const { code, output } = await runner.once();
+        assert.equal(code, 3, output);
         assert.equal((await task("n")).state, "active");
-        const why = (await problems())["type-not-written:task"] ?? "";
+        const why = String((await lastRun(manager, key.id)).error);
         assert.match(why, /remove the plugin todoist, delete the type, then/);
+        assert.doesNotMatch(why, /revoke|mint/);
         return `"${why}"`;
       },
     );

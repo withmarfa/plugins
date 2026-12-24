@@ -343,10 +343,12 @@ function notWritten(
   said: ReadonlyMap<string, string>,
 ): string {
   const [each, them, land] =
-    kinds.length === 1 ? ["kind", "it", "lands"] : ["kinds", "them", "land"];
+    kinds.length === 1
+      ? ["kind", "it", "lands on"]
+      : ["kinds", "them", "land on"];
   const named = `${each} ${kinds.map(({ name, type }) => name ?? type.id).join(", ")}`;
   return [
-    `the key ${key.id} does not write ${kinds.map(({ type }) => type.id).join(", ")}, where the ${named} ${land}, so the connector stops.`,
+    `the key ${key.id} does not write ${kinds.map(({ type }) => type.id).join(", ")}, which the ${named} ${land}, so the connector stops.`,
     ...kinds.map(
       ({ type }) =>
         said.get(type.id) ??
@@ -357,7 +359,7 @@ function notWritten(
           `Or turn the ${named} off in the connector's mapping and run \`marfa plugins run ${plugin}\`, and the others go on without ${them}.`,
         ]
       : []),
-    "The connector goes on from where it stopped.",
+    "Once it runs again, the connector goes on from where it stopped.",
   ].join(" ");
 }
 

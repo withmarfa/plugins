@@ -269,7 +269,7 @@ describe("the pictures an entry points to", () => {
     marfa.mapping.version = 1;
     const narrow = await once();
     expect(narrow.code).toBe(3);
-    expect(narrow.output).toContain("where the kind picture lands");
+    expect(narrow.output).toContain("which the kind picture lands on");
   });
 
   // A listed private host, whose feed's address the type has no field for.

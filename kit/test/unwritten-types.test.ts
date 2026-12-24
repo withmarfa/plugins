@@ -101,7 +101,7 @@ describe("a type that a kind lands on and the key does not write", () => {
       expect(await harness.twoWay(held)).toBe(3);
       const error = String(harness.lastRun().error);
       expect(error).toContain(
-        "does not write test.note, where the kind note lands, so the connector stops. To let this connector write the type test.note, " +
+        "does not write test.note, which the kind note lands on, so the connector stops. To let this connector write the type test.note, " +
           way,
       );
       expect(error).toContain(
@@ -216,7 +216,7 @@ describe("a type that a kind lands on and the key does not write", () => {
     turn(true);
     await harness.clock.wake(15 * 60_000);
     expect(await exit).toBe(3);
-    expect(harness.lastRun().error).toContain("where the kind note lands");
+    expect(harness.lastRun().error).toContain("which the kind note lands on");
 
     turn(false);
     exit = running();
