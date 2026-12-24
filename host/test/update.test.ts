@@ -167,11 +167,6 @@ function archiveFor(
       mode: 0o755,
     },
     {
-      path: "marfa-connector-host/install.sh",
-      bytes: Buffer.from(starts),
-      mode: 0o644,
-    },
-    {
       path: "marfa-connector-host/lib/host.mjs",
       bytes: Buffer.from("export {}\n"),
       mode: 0o644,
@@ -463,7 +458,7 @@ describe("updating the connector host", () => {
     }
   });
 
-  it("asks once a day, and again after a day", async () => {
+  it("asks once a day, again after a day, and at once when the last time is still to come", async () => {
     const server = await listen();
     try {
       const prefix = `/${repo}`;
@@ -501,7 +496,10 @@ describe("updating the connector host", () => {
       expect(await dailyUpdate({ ...request, now: now + dayMs })).toEqual({
         kind: "stay",
       });
-      expect(server.paths.length).toBeGreaterThan(asked);
+      const again = server.paths.length;
+      expect(again).toBeGreaterThan(asked);
+      await dailyUpdate({ ...request, now });
+      expect(server.paths.length).toBeGreaterThan(again);
     } finally {
       await server.close();
     }
@@ -924,7 +922,7 @@ describe("a release that cannot start here", () => {
         updateRelease({ ...request, startSeconds: 1 }),
       );
       expect(refused.message).toContain(
-        `Release 0.0.4 cannot start here, so it was refused. ${why}`,
+        `Release 0.0.4 did not start here, so it was refused. ${why}`,
       );
       expect(readFileSync(new Home(root).updateError, "utf8")).toBe(
         `${refused.message}\n`,
@@ -936,7 +934,7 @@ describe("a release that cannot start here", () => {
     }
   });
 
-  it("is downloaded once by the daily check, which still installs the next one", async () => {
+  it("is tried again by the daily check a day later, and by the owner's own update at once", async () => {
     const server = await listen();
     try {
       serveRelease(server, "0.0.4", platform, { node: "#!/bin/sh\nexit 1\n" });
@@ -949,23 +947,19 @@ describe("a release that cannot start here", () => {
       expect(await dailyUpdate({ ...daily, now: now + 3_600_000 })).toEqual({
         kind: "stay",
       });
-      writeFileSync(new Home(root).updateError, "offline\n");
-      const again = await refusal(dailyUpdate({ ...daily, now: now + dayMs }));
-      expect(again.message).toBe(refused.message);
+      expect(downloads()).toBe(1);
       expect(readFileSync(new Home(root).updateError, "utf8")).toBe(
         `${refused.message}\n`,
       );
-      expect(downloads()).toBe(1);
-      // The owner's own `update` tries it again.
       await refusal(updateRelease(request));
       expect(downloads()).toBe(2);
-      serveRelease(server, "0.0.5", platform);
-      expect(await dailyUpdate({ ...daily, now: now + 2 * dayMs })).toEqual({
+      // The same release, once this machine can start it.
+      serveRelease(server, "0.0.4", platform);
+      expect(await dailyUpdate({ ...daily, now: now + dayMs })).toEqual({
         kind: "updated",
-        version: "0.0.5",
+        version: "0.0.4",
       });
       expect(existsSync(new Home(root).updateError)).toBe(false);
-      expect(existsSync(new Home(root).updateRefused)).toBe(false);
     } finally {
       await server.close();
     }
@@ -982,14 +976,13 @@ describe("a release that cannot start here", () => {
         readdirSync(join(root, "versions")).some(
           (name) =>
             name.startsWith(".stage-") &&
-            existsSync(join(root, "versions", name, "install.sh")),
+            existsSync(join(root, "versions", name, "lib", "host.mjs")),
         ),
       );
       stop.abort();
       expect((await refusal(update)).message).toContain(
         "The update was stopped.",
       );
-      expect(existsSync(new Home(root).updateRefused)).toBe(false);
       expect(readlinkSync(join(root, "current"))).toBe("versions/0.0.1");
     } finally {
       await server.close();
@@ -1003,7 +996,6 @@ function stageRelease(root: string, name: string, marker: string): string {
   mkdirSync(join(stage, "lib"));
   writeFileSync(join(stage, "bin", "marfa-connector-host"), "#!/bin/sh\n");
   writeFileSync(join(stage, "lib", "node"), "node\n");
-  writeFileSync(join(stage, "install.sh"), "#!/bin/sh\n");
   writeFileSync(join(stage, "lib", "host.mjs"), marker);
   writeFileSync(join(stage, "lib", "sandbox"), "#!/bin/sh\n");
   return stage;
