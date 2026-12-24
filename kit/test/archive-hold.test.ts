@@ -504,13 +504,13 @@ it("keeps the last of a held batch until a value names it, however few are left"
   f.vendor({ held: names(20, 28) });
   expect(await f.once()).toBe(0);
   expect(held()).toMatch(
-    /^Set test_confirm_archives=2:\S+ for one run to archive them\. test reports 2 of the 40 active Entry rows gone, which is what is left of a batch held earlier, so none is archived and the rest of the run is written\. If they are not gone, the hold ends once test sends them again\.$/,
+    /^Set test_confirm_archives=2:\S+ for one run to archive them\. The next scheduled run uses it, and `marfa plugins run test` starts one at once\. test reports 2 of the 40 active Entry rows gone, which is what is left of a batch held earlier, so none is archived and the rest of the run is written\. If they are not gone, the hold ends once test sends them again\.$/,
   );
 
   f.vendor({ held: ["e28"] });
   expect(await f.once()).toBe(0);
   expect(held()).toMatch(
-    /^Set test_confirm_archives=1:\S+ for one run to archive it\. test reports 1 of the 40 active Entry rows gone, which is what is left of a batch held earlier, so it is not archived and the rest of the run is written\. If it is not gone, the hold ends once test sends it again\.$/,
+    /^Set test_confirm_archives=1:\S+ for one run to archive it\. The next scheduled run uses it, and `marfa plugins run test` starts one at once\. test reports 1 of the 40 active Entry rows gone, which is what is left of a batch held earlier, so it is not archived and the rest of the run is written\. If it is not gone, the hold ends once test sends it again\.$/,
   );
   const last = value();
   f.vendor({});

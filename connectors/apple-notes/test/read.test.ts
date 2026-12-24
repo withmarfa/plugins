@@ -832,7 +832,7 @@ describe("a note that Notes locks under a new identifier", () => {
 
   it("purges past the kit's 1,000 a run over the runs after", async () => {
     const folder = w.bridge.folder("Private");
-    const all = Array.from({ length: 1_001 }, (_, at) =>
+    const all = Array.from({ length: 1_200 }, (_, at) =>
       w.bridge.note(folder, `Note ${String(at)}`, `Text ${String(at)}`),
     );
     await ok(w);
@@ -848,14 +848,16 @@ describe("a note that Notes locks under a new identifier", () => {
     );
     await ok(w, { apple_notes_confirm_archives: value });
     expect(w.harness.lastRun().summary).toContain("purged 1000");
-    expect(problems(w)["purges-waiting"]).toMatch(/^1 rows .* at most 1000$/u);
+    expect(problems(w)["purges-waiting"]).toMatch(
+      /^200 rows .* at most 1000$/u,
+    );
     await ok(w);
     expect(all.every((one) => gone(one.id))).toBe(true);
     expect(problems(w)["purges-waiting"]).toBeUndefined();
     await ok(w);
     expect(anew.every((one) => !gone(one.id))).toBe(true);
     expect(w.marfa.rows.filter((one) => one.type === noteType)).toHaveLength(
-      1_001,
+      1_200,
     );
   });
 
