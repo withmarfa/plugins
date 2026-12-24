@@ -9,8 +9,9 @@ import {
   type Agreement,
 } from "./agreement.js";
 import type { Item } from "./define.js";
-import type { OutboundRecord } from "./outbound.js";
-import { deleting, making, settles } from "./replay.js";
+import { agreedIn, type OutboundRecord } from "./outbound.js";
+import type { PurgeProof } from "./purge-proof.js";
+import { changing, deleting, making, settles } from "./replay.js";
 import {
   carriable,
   chosenTrash,
@@ -37,21 +38,29 @@ const quiet = new Set([
 
 // A link a person changed on a row purged before a run saw it would steer the
 // purge. The window's first frame vouches for the link it shows where it
-// changed no field or is the connector's own create; a later frame showing
-// another link, or a first that may have set it, vouches for none. Outside
-// the window a differing link was kept.
+// changed no field; a later frame showing another link, or a first that may
+// have set it, vouches for none. Outside the window a differing link was kept.
 function vouched(kind: Spec, seen: Seen): string | undefined {
   const [first, ...rest] = seen.frames;
-  if (first === undefined) return undefined;
-  const own =
-    first.event === "item.created" && first.item.source === kind.source;
-  if (!own && (first.event === undefined || !quiet.has(first.event))) {
-    return undefined;
-  }
+  if (first?.event === undefined || !quiet.has(first.event)) return undefined;
   const link = linkOf(kind, first.item.properties);
   return rest.every((frame) => linkOf(kind, frame.item.properties) === link)
     ? link
     : undefined;
+}
+
+// The link that a row without its agreement was agreed under, as far as the
+// state and the log's window show.
+export function provenLink(
+  kind: Spec,
+  seen: Seen,
+  { id, properties }: Item,
+  proof: PurgeProof,
+  overflowed: boolean,
+): string | undefined {
+  const own = linkOf(kind, properties);
+  if (own !== undefined && proof.agreedSince(id, own)) return own;
+  return overflowed || proof.isUnagreed(id) ? undefined : vouched(kind, seen);
 }
 
 // A purge with where the log holds it, for a state with no room for the row.
@@ -77,6 +86,8 @@ export interface PurgeRead {
   // The row is an owner's item, whose vendor copy is known by this link.
   readonly ownersLink?: string;
   readonly letsGo?: true;
+  // Nothing shows that the connector agreed the row under the link it holds.
+  readonly doubted?: true;
   readonly found?:
     | { readonly is: "overtaking" | "from before" | "unvouched" }
     | {
@@ -99,16 +110,17 @@ export function readPurge(
     // Kept for a row that held a link other than the agreed one.
     readonly relinked: { readonly link?: string } | undefined;
     readonly overflowed: boolean;
+    readonly proof: PurgeProof;
     readonly begun: CarriedKind | undefined;
     readonly preflights: boolean;
     readonly keepsProperties: boolean;
   },
 ): PurgeRead {
   const kind = forRow(spec, last);
-  const { pending, shared, relinked } = known;
+  const { pending, shared, relinked, proof } = known;
   const own = linkOf(kind, last.properties);
   if (own !== undefined && shared && !making(pending) && !deleting(pending))
-    return {};
+    return changing(pending) ? { letsGo: true } : {};
   const read: PurgeRead = {
     // Kept the newest, so the vendor's copy is known as the owner's
     // whatever was given up before.
@@ -121,27 +133,32 @@ export function readPurge(
     return { ...read, letsGo: true };
   if (pending !== undefined && settles(pending, last))
     return { ...read, found: { is: "overtaking" } };
+  const link =
+    relinked !== undefined
+      ? relinked.link
+      : (provenLink(kind, seen, last, proof, known.overflowed) ??
+        (changing(pending) ? agreedIn(pending)?.link : undefined));
   const rest: PurgeRead = {
     ...read,
-    ...(unchosenTrash(last) &&
-      pending?.change.kind === "trashed" &&
-      !pending.acknowledged &&
-      !making(pending) && { letsGo: true }),
+    ...((changing(pending) ||
+      (unchosenTrash(last) &&
+        pending?.change.kind === "trashed" &&
+        !pending.acknowledged &&
+        !making(pending))) && { letsGo: true }),
+    ...(link !== own && { doubted: true }),
   };
   if (
     last.state === "trashed" &&
     fromBefore(last.trashed_at ?? last.updated_at, known.begun)
   )
     return { ...rest, found: { is: "from before" } };
-  if (!kind.twoWay || kind.link === undefined || own === undefined) return rest;
-  const link =
-    relinked !== undefined
-      ? relinked.link
-      : known.overflowed
-        ? undefined
-        : vouched(kind, seen);
+  if (!kind.twoWay || kind.link === undefined) return rest;
+  if (own === undefined && link === undefined) return rest;
   if (unchosenTrash(last))
-    return known.preflights && link === own && seen.position !== undefined
+    return known.preflights &&
+      own !== undefined &&
+      link === own &&
+      seen.position !== undefined
       ? {
           ...rest,
           found: { is: "with another", link: own, position: seen.position },

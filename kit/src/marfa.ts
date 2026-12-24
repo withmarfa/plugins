@@ -945,6 +945,12 @@ export class Marfa {
     if (data === undefined) throw refusal(response, error);
   }
 
+  async instance(): Promise<string> {
+    const { data, error, response } = await this.client.GET("/");
+    if (data === undefined) throw refusal(response, error);
+    return data.instance_id;
+  }
+
   async currentKey(): Promise<Key> {
     const { data, error, response } = await this.client.GET("/keys/current");
     if (data === undefined) throw refusal(response, error);

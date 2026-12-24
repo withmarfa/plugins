@@ -464,9 +464,10 @@ it.each([
     };
     expect(await harness.once(held), harness.lines.join("\n")).toBe(1);
     expect(Buffer.byteLength(JSON.stringify(harness.kept()))).toBe(512 * 1024);
-    // The next run also keeps its cursor and the types it watched, 38 bytes.
+    // The next run also keeps its cursor, the types it watched and the instance,
+    // 69 bytes.
     const state = harness.kept()["state"] as Record<string, string>;
-    state["A"] = state["A"]?.slice(38) ?? "";
+    state["A"] = state["A"]?.slice(69) ?? "";
     Reflect.deleteProperty(held, "read");
     expect(await harness.once(held), harness.lines.join("\n")).toBe(0);
   },

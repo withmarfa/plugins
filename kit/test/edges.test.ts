@@ -107,6 +107,7 @@ describe("a row a person purged", () => {
     expect(Object.keys(kept).sort()).toEqual([
       "carried",
       "cursor",
+      "instance",
       "mapping",
       "ownKeys",
       "state",
