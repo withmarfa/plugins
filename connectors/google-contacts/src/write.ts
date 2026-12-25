@@ -82,9 +82,14 @@ export function carry(
       return deleting
         ? removeGroup(item, link, context, session)
         : renameGroup(change, link, context, session);
-    return deleting
-      ? removePerson(change, link, context, session)
-      : changePerson(change, link, context, session);
+    if (deleting) return removePerson(change, link, context, session);
+    try {
+      return await changePerson(change, link, context, session);
+    } catch (error) {
+      // Google may have taken it, and its feed can tell of that minutes later.
+      session.askAgain(link);
+      throw error;
+    }
   });
 }
 
@@ -141,7 +146,6 @@ async function edit(
     // refuses, so only the contact tells which.
     const now = await api.contact(contact.id);
     if (now?.etag === contact.etag) throw error;
-    session.askAgain(contact.id);
     throw now === undefined ? noLongerHeld(item) : changedSince(item);
   }
 }
