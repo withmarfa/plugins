@@ -555,7 +555,12 @@ async function removeList(
 ): Promise<void> {
   const id = listId(change.item, account);
   if (id !== undefined) {
-    await client.removeList(id);
+    await sendDelete(
+      change,
+      context,
+      { version: id },
+      { send: () => client.removeList(id), isRefused: () => false },
+    );
     return;
   }
   const making = pendingMaking(change, context);

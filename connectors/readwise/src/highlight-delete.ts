@@ -1,4 +1,10 @@
-import { Unreachable, type Change, type Deleting } from "@withmarfa/connector";
+import {
+  sendDelete,
+  settleDelete,
+  Unreachable,
+  type Change,
+  type Deleting,
+} from "@withmarfa/connector";
 import { plainPassage } from "./display.js";
 import type { OutboundContext, Vendor } from "./outbound-vendor.js";
 import { ownSourceType } from "./own-source.js";
@@ -9,6 +15,7 @@ import {
   type Identities,
 } from "./highlight-outbound.js";
 import { remember, remembered } from "./highlight-memory.js";
+import { WriteRefused } from "./write-http.js";
 import {
   stepOf,
   passageOf,
@@ -103,16 +110,28 @@ export async function deleteHighlight(
     // A highlight whose remake is unfinished holds less than its earlier trash kept.
     if (change.kind === "trashed" && step === undefined)
       await keepHeld(change, { reader, highlights }, context, vendor);
-    if (reader !== undefined) await vendor.reader.delete(reader);
-    else if (highlights !== undefined)
-      await vendor.highlights.remove(highlights);
+    const send = async () => {
+      if (reader !== undefined) await vendor.reader.delete(reader);
+      else if (highlights !== undefined)
+        await vendor.highlights.remove(highlights);
+    };
+    if (step === undefined) {
+      if (pending?.requestNotApplied === true)
+        await context.outbound.prepareRetry(change.item.id, pending.token);
+      // A deleted highlight never comes back, so its ID says all a version would.
+      await sendDelete(
+        change,
+        context,
+        { version: id },
+        { send, isRefused: (error) => error instanceof WriteRefused },
+      );
+    } else await send();
     remember("deleted", id, context);
     // A purge that follows says no more than the row does.
     if (named !== undefined && named !== id)
       remember("deleted", named, context);
   }
-  if (pending?.acknowledged === false)
-    await context.outbound.acknowledge(change.item.id, pending.token);
+  await settleDelete(change, context);
 }
 
 export function highlightDeletes(

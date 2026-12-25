@@ -103,6 +103,37 @@ describe("a highlight made in Marfa", () => {
 });
 
 it.each([
+  ["Reader", "lost", 1],
+  ["Reader", "down", 0],
+  ["Readwise", "lost", 1],
+  ["Readwise", "down", 0],
+] as const)(
+  "still has at %s a highlight restored after its delete was %s",
+  async (api, fault, creates) => {
+    const run = await fixture({ readwise_reader: true });
+    await run.once();
+    const inReader = api === "Reader";
+    const { id } = run.marfa.row(`primary:highlight:${inReader ? "11" : "21"}`);
+    run.marfa.trash(id);
+    run.vendor.fail(fault, /^DELETE/);
+    await run.once();
+    run.marfa.restore(id);
+    for (let runs = 0; runs < 3; runs++) await run.once();
+    const row = run.marfa.byId(id);
+    expect(row.state).toBe("active");
+    const standing = run.vendor.sources
+      .flatMap(({ highlights }) => highlights)
+      .filter((one) => one.is_deleted !== true);
+    const said = String(row.properties["text"]);
+    expect(standing.filter(({ text }) => text === said)).toHaveLength(1);
+    expect(standing).toHaveLength(2);
+    expect(Math.sign(posted(run))).toBe(creates);
+    expect(run.rows("readwise.highlight")).toHaveLength(2);
+    expect(problems(run)).toEqual([]);
+  },
+);
+
+it.each([
   ["a source of Marfa's own", false, false],
   ["a document, Reader off", true, false],
   ["a document, Reader on", true, true],
