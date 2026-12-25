@@ -952,6 +952,22 @@ it("does not take a create that got no answer for one not applied, though its st
   const [intent] = harness.kept()["outbound"] as object[];
   expect(intent).not.toHaveProperty("requestNotApplied");
 });
+it("keeps a trash with no answer past 30 days where the log no longer holds its row's purge", async () => {
+  const held = vendor([
+    { source_id: "one", properties: { title: "One", vendor_id: "v1" } },
+  ]);
+  held.journaled = true;
+  await harness.twoWay(held);
+  const { id } = harness.server.row("one");
+  harness.server.trash(id);
+  held.unreachable = new Set([id]);
+  await harness.twoWay(held);
+  harness.server.purgeById(id);
+  harness.server.tooOld = true;
+  harness.clock.advance(31 * 24 * 3_600_000);
+  await harness.twoWay(held);
+  expect(harness.kept()["outbound"]).toHaveLength(1);
+});
 it("retries the same request after durable known-no-apply evidence is consumed", async () => {
   const f = fixture();
   await f.once();

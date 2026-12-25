@@ -1579,6 +1579,25 @@ describe("what was sent of an edit that the service didn't take", () => {
     },
   );
 
+  it("isn't one made while an earlier edit of the item still waits in the journal", async () => {
+    const held = vendor([entry({ note: "off" })]);
+    held.journaled = true;
+    await run(held);
+    const { id } = row();
+    harness.server.edit(id, { note: "on" });
+    held.unreachable = new Set([id]);
+    await run(held);
+    harness.server.edit(id, { title: "Mine" });
+    const before = harness.server.requests.length;
+    await run(held);
+    const saved = harness.server.requests.slice(before).flatMap(({ body }) => {
+      const { set = [] } = (body ?? {}) as { set?: { record: Agreement }[] };
+      return set.map(({ record }) => Object.keys(record.sent ?? {}));
+    });
+    expect(saved).toContainEqual(["note"]);
+    expect(saved.flat()).not.toContain("title");
+  });
+
   it("isn't what a journaled edit had landed before its next step was limited", async () => {
     const held = vendor([entry({ note: "off" })]);
     held.journaled = true;

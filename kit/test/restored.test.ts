@@ -52,6 +52,7 @@ function fixture(names: Record<string, Page>, delta = false, bins = false) {
   const use: {
     fault?: Fault | undefined;
     refuses?: string;
+    declines?: string;
     unread?: boolean;
   } = {};
   const entry = (id: string, { title, under, changed_at }: Page): Entry => ({
@@ -140,6 +141,7 @@ function fixture(names: Record<string, Page>, delta = false, bins = false) {
     },
     async remake({ item, connections }, context) {
       const id = String(item.properties["vendor_id"]);
+      if (use.declines === `remake ${id}`) throw new Declined("not Marfa's");
       if (held.has(id)) return false;
       const binned = bin.get(id);
       if (binned !== undefined) {
@@ -288,6 +290,18 @@ describe("a restore that got no answer", () => {
     await f.once();
     expect([...f.held]).toEqual([]);
   });
+});
+
+it("an archive that got no answer and was undone asks for nothing out of the vendor's bin", async () => {
+  const f = fixture(one);
+  await f.once();
+  const { id } = harness.server.row("a");
+  harness.server.transition(id, "archived");
+  f.use.fault = "lost";
+  await f.once();
+  harness.server.transition(id, "active");
+  await f.once();
+  expect(f.sent()).toEqual(["archived a"]);
 });
 
 describe("the vendor's change to a row whose trash it didn't take", () => {
@@ -528,6 +542,8 @@ describe("a row that another row's trash took", () => {
       f.use.fault = fault;
       await f.once();
       if (edited) harness.server.edit(b, { note: "Not carried" });
+      // Nothing of it is left for the connector to ask the vendor about.
+      expect(harness.agreement(b)).not.toHaveProperty("waiting");
       f.use.fault = fault;
       await f.once();
       f.use.fault = undefined;
@@ -544,6 +560,24 @@ describe("a row that another row's trash took", () => {
       expect(harness.problems()).toEqual({});
     },
   );
+
+  it("isn't carried once its remake was declined, though the vendor changed it meanwhile", async () => {
+    const f = fixture(nested, true);
+    await f.once();
+    const { id } = harness.server.row("a");
+    harness.server.trash(id);
+    f.held.set("b", { title: "Theirs", under: "a" });
+    f.use.fault = "refused";
+    await f.once();
+    harness.server.restore(id);
+    f.use.declines = "remake b";
+    f.sent();
+    await f.once();
+    expect(f.sent()).toEqual([]);
+    const b = harness.server.row("b");
+    expect(b.state).toBe("active");
+    expect(harness.agreement(b.id)).toMatchObject({ state: "active" });
+  });
 
   it.each([
     ["its row changed", false],

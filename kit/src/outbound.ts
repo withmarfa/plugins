@@ -73,8 +73,8 @@ export const agreedIn = (
   record: OutboundRecord | undefined,
 ): Agreement | undefined => record?.agreement && agreementIn(record.agreement);
 
-export const tookNone = (record: OutboundRecord | undefined): boolean =>
-  record?.requestNotApplied === true && record.advanced !== true;
+export const tookNone = (record: OutboundRecord): boolean =>
+  record.requestNotApplied === true && record.advanced !== true;
 
 export interface PurgeMark {
   // The link the purge goes by where the record names another, `null` where it

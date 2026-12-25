@@ -7080,13 +7080,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     return store.keep(keeping, check);
   };
-  const saysNotTaken = (id: string, error: unknown): boolean =>
+  const saysNotTaken = (error: unknown): boolean =>
     error instanceof Refused ||
     error instanceof Declined ||
     error instanceof Moved ||
-    (error instanceof Unreachable &&
-      error.requestNotApplied === true &&
-      outbound.get(id)?.advanced !== true);
+    (error instanceof Unreachable && error.requestNotApplied === true);
   // The vendor took none of it, so a value of it there is the vendor's own.
   const unmarkSent = (id: string): void => {
     const agreement = store.get(id);
@@ -8036,7 +8034,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         trashUnsent("roomless");
         return;
       }
-      if (saysNotTaken(current.id, error)) {
+      if (saysNotTaken(error)) {
         unanswered.notTaken(current.id);
         unmarkSent(current.id);
       }
@@ -9541,7 +9539,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           return;
         }
         if (error instanceof Unreachable) {
-          if (tookNone(outbound.get(id))) unmarkSent(id);
+          if (outbound.get(id)?.requestNotApplied === true) unmarkSent(id);
           unreached(change, error);
           return;
         }
@@ -9670,7 +9668,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         try {
           remade = await invoke(change, "remake", () => callRemake(change));
         } catch (error) {
-          if (saysNotTaken(id, error)) unmarkSent(id);
+          if (saysNotTaken(error)) unmarkSent(id);
           if (error instanceof Declined) {
             await decline(kind, item, [...change.changed], change, error);
             // Back from another row's trash, a declined remake only returns it.
@@ -9762,7 +9760,6 @@ export async function runOnce<E extends SettingsDeclaration>(
           const waiting = { ...agreement.waiting };
           Reflect.deleteProperty(waiting, stateKey);
           Reflect.deleteProperty(back, "waiting");
-          Reflect.deleteProperty(back, "doubted");
           if (Object.keys(waiting).length > 0) back.waiting = waiting;
         }
         store.set(id, back);
