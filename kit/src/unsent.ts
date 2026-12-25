@@ -45,7 +45,7 @@ const holdsAlready = (
 ): boolean => mark(held(properties, field) ?? word) === at(vendor, field);
 
 // What the vendor's word is in the item's type, or null where it has no place.
-function vendorBase(
+export function vendorBase(
   kind: Spec,
   { paired }: Agreement,
 ): string | null | undefined {
@@ -73,9 +73,7 @@ export function ownWord(
   const word = literalOf(item.properties, status);
   // The vendor's last, kept as its next has no place in the item's type.
   const kept =
-    word === agreement.paired?.base &&
-    vendorBase(kind, agreement) === null &&
-    agreement.unsent?.[status]?.mark !== mark(word);
+    word === agreement.paired?.base && vendorBase(kind, agreement) === null;
   return kept ||
     hasPair(kind, word) ||
     holdsAlready(item, agreement, status, word)
@@ -112,14 +110,13 @@ export function isUnsent(
   return finer?.has(field) !== true;
 }
 
-// The agreement with the marks of the edits that no run sent, as the item now
-// stands. One that a person has since changed keeps its mark for as long as
-// what they agreed stands.
-export function markUnsent(
+// Those that no run sent, as the item now stands. One that a person has since
+// changed stays among them for as long as what they agreed stands.
+export function unsentEdits(
   kind: Spec,
   item: Pick<Item, "id" | "properties" | "updated_at">,
   agreement: Agreement,
-): Agreement {
+): Record<string, Unsent> {
   const unsent = Object.fromEntries(
     Object.entries(agreement.unsent ?? {}).filter(
       ([field, edit]) =>
@@ -129,24 +126,18 @@ export function markUnsent(
     ),
   );
   const status = statusOf(kind);
-  const { paired } = agreement;
-  if (status === undefined) return { ...agreement, unsent };
   const word = ownWord(kind, item, agreement);
-  if (word !== undefined && unsent[status]?.mark !== mark(word))
+  if (
+    status !== undefined &&
+    word !== undefined &&
+    unsent[status]?.mark !== mark(word)
+  )
     unsent[status] = {
       mark: mark(word),
       // One that reads as another word may not mean the same to the next mapping.
       ...(held(item.properties, status) === word && { at: item.updated_at }),
     };
-  const base = vendorBase(kind, agreement);
-  // Agreed by neither side once another stands in its place, so that a person
-  // who sets it again makes an edit.
-  return paired?.base !== undefined &&
-    base !== undefined &&
-    paired.base !== literalOf(item.properties, status) &&
-    agreement.unsent?.[status]?.mark === mark(paired.base)
-    ? { ...agreement, unsent, paired: { ...paired, base } }
-    : { ...agreement, unsent };
+  return unsent;
 }
 
 // A word set when the mapping had no exact pair for it is sent once it has one.

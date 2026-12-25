@@ -199,11 +199,15 @@ describe("the connections to the rows of a kind mapped elsewhere and turned off"
   it.each([
     [
       "the kind is off",
-      (off: boolean) => map("note", { enabled: !off, target_type: other }),
+      (off: boolean) => {
+        map("note", { enabled: !off, target_type: other });
+      },
     ],
     [
       "their item is in the bin",
-      (off: boolean) => harness.server[off ? "trash" : "restore"](id("one")),
+      (off: boolean) => {
+        harness.server[off ? "trash" : "restore"](id("one"));
+      },
     ],
   ])(
     "still wait for a target that isn't there yet while %s",

@@ -23,7 +23,7 @@ import {
 import { lastVendorWord, literalOf } from "./status.js";
 import type { CarriedKind } from "./store.js";
 import { apartTags, carriedTags, favoriteTag, fitTags } from "./tags.js";
-import { markUnsent, unsentMark } from "./unsent.js";
+import { unsentEdits, unsentMark, vendorBase } from "./unsent.js";
 
 // With no record and no key, the kind is taken as carried all along.
 export function begins(
@@ -76,10 +76,11 @@ export function settleRow(
   if (Object.keys(agreement.marfa).length > 0)
     for (const field of changed)
       edits[field] = { mark: unsentMark(kind, item, field) };
-  const marked = markUnsent(kind, item, { ...agreement, unsent: edits });
   // Without the time that would send a status.
   const unsent = Object.fromEntries(
-    Object.entries(marked.unsent ?? {}).map(([field, { mark, place }]) => [
+    Object.entries(
+      unsentEdits(kind, item, { ...agreement, unsent: edits }),
+    ).map(([field, { mark, place }]) => [
       field,
       { mark, ...(place !== undefined && { place }) },
     ]),
@@ -121,11 +122,14 @@ export function settleRow(
     const { type } = agreement.paired;
     const vendor = lastVendorWord(agreement.paired);
     const word = literalOf(item.properties, status);
+    // One never sent is no word the two sides agreed.
+    const agreed =
+      unsent[status] === undefined ? word : vendorBase(kind, agreement);
     next.paired = {
       ...(vendor !== undefined && { vendor }),
       type,
       row: word,
-      base: word,
+      base: agreed === undefined ? word : agreed,
     };
   }
   let differs = changed.length > 0 || state !== agreement.state;

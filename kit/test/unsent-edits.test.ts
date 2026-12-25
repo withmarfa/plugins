@@ -391,8 +391,8 @@ it.each([true, false])(
   async (on) => {
     const none = (): Entry => {
       const one = entry();
-      const { status: _, ...properties } = one.properties;
-      return { ...one, properties };
+      Reflect.deleteProperty(one.properties, "status");
+      return one;
     };
     map({ target_type: plan });
     await run([none()]);
@@ -440,6 +440,19 @@ it("tells of no status of an item that the vendor doesn't have", async () => {
       runs === 0 ? [`from-before:${own}`] : [],
     );
   }
+});
+
+it("sends nothing for the undo of a status set while its kind was off, where the vendor's reads as it", async () => {
+  map({ target_type: plan });
+  await run([entry({ status: "waiting" })]);
+  map({ target_type: plan, enabled: false });
+  await run();
+  harness.server.edit(row().id, { status: "finished" });
+  map({ target_type: plan });
+  await run();
+  harness.server.edit(row().id, { status: "open" });
+  expect(await run()).toEqual([]);
+  expect(problems()).toEqual({});
 });
 
 it("puts back the finer status the two sides agreed where the vendor declines another", async () => {

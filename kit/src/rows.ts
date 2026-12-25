@@ -2067,6 +2067,7 @@ export class Rows {
       const literal = typeof written === "string" ? written : null;
       const vendor = typeof observation === "string" ? observation : null;
       const pending = merged.agreement.waiting?.[field] !== undefined;
+      const apart = pending || agreement?.unsent?.[field] !== undefined;
       return {
         ...merged,
         agreement: {
@@ -2075,7 +2076,7 @@ export class Rows {
             vendor,
             row: literal,
             type: this.kind.type,
-            base: pending ? vendor : literal,
+            base: apart ? vendor : literal,
             ...(pending && { choice: literal }),
           },
         },

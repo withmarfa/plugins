@@ -238,12 +238,12 @@ import {
 } from "./tags.js";
 import {
   isUnsent,
-  markUnsent,
   ownWord,
   ownWordsText,
   permitsStatus,
   statusAgain,
   statusOf,
+  unsentEdits,
   unsentMark,
   unsentText,
 } from "./unsent.js";
@@ -6573,8 +6573,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       const row = inLane(id);
       if (row?.spec.twoWay !== true) continue;
       const { item, spec } = row;
-      const next = markUnsent(spec, item, agreement);
-      const { unsent = {} } = next;
+      const unsent = unsentEdits(spec, item, agreement);
+      const next = { ...agreement, unsent };
       if (!isDeepStrictEqual(unsent, agreement.unsent ?? {}))
         store.set(id, next);
       if (item.state === "trashed") continue;
