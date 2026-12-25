@@ -767,7 +767,9 @@ describe("a purge among a run's other changes", () => {
       ]);
       expect(harness.kept()["purges"]).toBeUndefined();
       // What was edited in the bin isn't settled by the trash.
-      expect(await run(held)).toEqual(["updated v-e0"]);
+      expect(await run(held)).toEqual([]);
+      server.restore(e0);
+      expect(await run(held)).toEqual(["restored v-e0"]);
     },
   );
 

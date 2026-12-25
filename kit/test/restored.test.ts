@@ -452,6 +452,67 @@ it.each([false, true])(
   },
 );
 
+describe.each([false, true])(
+  "an edit of a row that the vendor has in its bin (journaled: %s)",
+  (journaled) => {
+    it.each<[string, (id: string, run: () => Promise<number>) => unknown]>([
+      [
+        "made in the bin",
+        (id) => harness.server.edit(id, { title: "Mine" }),
+      ],
+      [
+        "made between a restore and another trash that no run saw apart",
+        (id) => {
+          harness.server.restore(id);
+          harness.server.edit(id, { title: "Mine" });
+          harness.server.trash(id);
+        },
+      ],
+      [
+        "made in the bin that the log no longer names",
+        (id) => {
+          harness.server.edit(id, { title: "Mine" });
+          harness.server.tooOld = true;
+        },
+      ],
+      [
+        "that its trash overtook, with another made in the bin",
+        async (id, run) => {
+          harness.server.restore(id);
+          await run();
+          harness.server.edit(id, { title: "Mine" });
+          harness.server.trash(id);
+          await run();
+          harness.server.edit(id, { note: "More" });
+        },
+      ],
+    ])("goes with the restore: one %s", async (_, edit) => {
+      const held = plain([
+        { source_id: "a", properties: { title: "One", vendor_id: "v1" } },
+      ]);
+      held.journaled = journaled;
+      const run = () => harness.twoWay(held);
+      await run();
+      const { id } = harness.server.row("a");
+      harness.server.trash(id);
+      await run();
+      await edit(id, run);
+      held.changes = [];
+      await run();
+      await run();
+      expect(held.changes.filter(({ kind }) => kind !== "trashed")).toEqual([]);
+      harness.server.tooOld = false;
+      harness.server.restore(id);
+      await run();
+      const last = held.changes.at(-1);
+      expect(last?.kind).toBe("restored");
+      expect([...(last?.changed ?? [])]).toContain("title");
+      expect(harness.server.byId(id).properties["title"]).toBe("Mine");
+      expect(harness.problems()).toEqual({});
+    });
+  },
+);
+
 describe("a row that another row's trash took", () => {
   it.each<[string, Fault | undefined, boolean]>([
     ["between two runs", undefined, false],

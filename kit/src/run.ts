@@ -12,7 +12,6 @@ import {
   createKey,
   held,
   mark,
-  laterThan,
   marksOf,
   noteEdited,
   noteWaiting,
@@ -7029,6 +7028,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     item: Item,
     agreed: Agreement,
   ): ReturnType<typeof changesOf> & { item: Item; behind: string[] } => {
+    // An edit of what the vendor has in its bin goes with the restore.
+    if (item.state === "trashed")
+      return { item, changed: [], agreement: agreed, behind: [] };
     const { changed, agreement } = changesOf(kind, item, agreed);
     const later = lane(item.type).rows.laterRefused.get(item.id)?.values;
     if (later === undefined) return { item, changed, agreement, behind: [] };
@@ -8544,13 +8546,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         const agreed = store.get(id);
         if (agreed === undefined)
           throw new Error("outbound settlement has no agreement");
-        // An edit that a trash overtook waits for the restore. One made in the bin
-        // since is sent.
-        const { state: stateNow, trashed_at, updated_at } = live;
-        const overtakenBy =
-          change.kind === "trashed" && stateNow === "trashed"
-            ? (trashed_at ?? undefined)
-            : undefined;
         const { waiting, edited } = noteWaiting(
           // The write's own row does not hold an edit made since.
           {
@@ -8558,9 +8553,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             waiting: { ...base.waiting, ...agreed.waiting },
             edited: { ...base.edited, ...agreed.edited },
           },
-          watchedFields(kind).filter((field) =>
-            laterThan(base.waiting?.[field] ?? updated_at, overtakenBy),
-          ),
+          watchedFields(kind),
           live.properties,
           live.updated_at,
         );
