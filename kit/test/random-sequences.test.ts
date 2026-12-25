@@ -4,6 +4,7 @@ import { Refused, Unreachable } from "../src/rows.js";
 import {
   Harness,
   linkedType,
+  noteType,
   testFields,
   testType,
   vendor,
@@ -25,6 +26,10 @@ const faults = [
   "a person's tag or favorite lost",
   "the service's tag or favorite lost",
   "tags or a favorite that never agree",
+  "a connection sent that nobody drew",
+  "a person's connection lost or brought back",
+  "the service's connection lost",
+  "connections that never agree",
   "a run with no fault that fails",
   "an edit not sent that nothing names",
   "an edit never sent that was replaced with no word",
@@ -45,6 +50,13 @@ const fields = ["title", "note", "link", "status"] as const;
 const words = ["open", "started", "done"] as const;
 const tagNames = ["a", "b", "c"] as const;
 const favorite = "favorite";
+// An item is in one list or none, and near any of the places.
+const inList = "test.in-list";
+const nearTo = "test.near";
+const list = "list";
+const lists = ["L1", "L2", "L3"];
+const none = "none";
+const places = ["P1", "P2"];
 type Side = "marfa" | "service";
 type Value = string | boolean;
 
@@ -76,6 +88,20 @@ function randomFrom(seed: number): () => number {
     return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
   };
 }
+
+const lostAs = (name: string, side: Side): Fault => {
+  if (isField(name))
+    return side === "marfa"
+      ? "a person's edit lost to an older value"
+      : "the service's change lost to an older value";
+  if (isConnection(name))
+    return side === "marfa"
+      ? "a person's connection lost or brought back"
+      : "the service's connection lost";
+  return side === "marfa"
+    ? "a person's tag or favorite lost"
+    : "the service's tag or favorite lost";
+};
 
 // A change that a person made on one side, over what that side then held.
 interface Made {
@@ -417,6 +443,8 @@ class Sequence {
   private readonly restores: "reopened" | "taken out" | "made again";
   // Takes the note from a few words, as a status does.
   private readonly repeats: boolean;
+  // Changes what an item is connected to more often than anything else.
+  private readonly connects: boolean;
   private since = 0;
   private read = 0;
   // Handed over with a field left out, so read again whatever changed.
@@ -478,6 +506,7 @@ class Sequence {
     this.delta = this.chance(0.5);
     this.repeats = this.chance(0.5);
     this.remaps = this.chance(0.5);
+    this.connects = this.chance(0.5);
     if (this.remaps) {
       this.held.kindType = kindType;
       this.held.kindFields = [...testFields, "status"];
@@ -505,6 +534,29 @@ class Sequence {
       this.held.journaled ? "made again" : "taken out",
     ]);
     this.held.tagKind = { tags: true, favorite: true };
+    this.held.notes = [];
+    this.held.connections = [
+      [inList, "many-to-one"] as const,
+      [nearTo, "many-to-many"] as const,
+    ].map(([id, cardinality]) => {
+      const ends = {
+        id,
+        cardinality,
+        from_type_constraints: [testType.id],
+        to_type_constraints: [noteType.id],
+      };
+      // Wider than the connector's, so an item mapped anew keeps them.
+      harness.server.installConnection({
+        ...ends,
+        from_type_constraints: ["*"],
+      });
+      return ends;
+    });
+    harness.server.types.set(noteType.id, { ...noteType });
+    harness.server.grants = {
+      type_permissions: { [testType.id]: "write", [noteType.id]: "write" },
+      edge_permissions: { [inList]: "write", [nearTo]: "write" },
+    };
     this.held.duringChange = () => {
       if (this.chance(0.15)) this.edit(this.pick(["marfa", "service"]));
     };
@@ -524,6 +576,13 @@ class Sequence {
       this.writes = JSON.stringify(context.written(testType.id));
       const whole = !this.delta || this.writes !== this.written;
       await context.upsert(
+        noteType.id,
+        [...lists, ...places].map((id) => ({
+          source_id: id,
+          properties: { title: id, vendor_id: id },
+        })),
+      );
+      await context.upsert(
         testType.id,
         [...this.things.values()]
           .filter(
@@ -535,7 +594,7 @@ class Sequence {
       );
     };
     this.steps.push(
-      `seed ${String(seed)}: ${this.timed ? "timed" : "untimed"}, answers ${this.answers}, ${this.held.journaled ? "journaled" : "direct"}${this.delta ? ", reads what changed" : ""}${this.repeats ? ", repeats words" : ""}${compares ? ", compared before each write" : ""}${this.remaps ? ", mapped anew" : ""}, ${this.restores} on a restore`,
+      `seed ${String(seed)}: ${this.timed ? "timed" : "untimed"}, answers ${this.answers}, ${this.held.journaled ? "journaled" : "direct"}${this.delta ? ", reads what changed" : ""}${this.repeats ? ", repeats words" : ""}${compares ? ", compared before each write" : ""}${this.remaps ? ", mapped anew" : ""}${this.connects ? ", mostly connections" : ""}, ${this.restores} on a restore`,
     );
   }
 
@@ -594,9 +653,34 @@ class Sequence {
         vendor_id: linkOf(one),
       },
       ...(kept.length > 0 && { keep: kept }),
+      connections: this.connected(one, value, compared !== undefined),
       tags: tagNames.filter((name) => value(name) === true),
       favorite: value(favorite) === true,
       ...(this.timed && { changed_at: new Date(one.changed).toISOString() }),
+    };
+  }
+
+  // Every connection of each type, but for a type that could not be read now.
+  private connected(
+    one: Thing,
+    value: (name: string) => Value | undefined,
+    compared: boolean,
+  ): Entry["connections"] {
+    const skipped =
+      !compared && this.faulty && !one.fresh && this.chance(0.1)
+        ? this.pick([inList, nearTo])
+        : undefined;
+    if (skipped !== undefined) this.left.add(one.id);
+    const to = (id: string) => ({ type: noteType.id, id });
+    return {
+      ...(skipped !== inList && {
+        [inList]: [value(list)].flatMap((at) =>
+          typeof at === "string" && at !== none ? [to(at)] : [],
+        ),
+      }),
+      ...(skipped !== nearTo && {
+        [nearTo]: places.filter((at) => value(at) === true).map(to),
+      }),
     };
   }
 
@@ -697,11 +781,13 @@ class Sequence {
         unit.remade(
           kept
             ? unit.value("service")
-            : isField(name)
-              ? String(given)
-              : name === favorite
-                ? change.favorite === true
-                : change.tags?.added.includes(name) === true,
+            : isConnection(name)
+              ? connectedIn(change, name)
+              : isField(name)
+                ? String(given)
+                : name === favorite
+                  ? change.favorite === true
+                  : change.tags?.added.includes(name) === true,
         );
       }
     }
@@ -734,10 +820,45 @@ class Sequence {
       for (const [name, unit] of one.units) {
         const value = isField(name)
           ? this.shown(row, name)
-          : tags.includes(name);
+          : isConnection(name)
+            ? this.drawn(row, name)
+            : tags.includes(name);
         if (value !== undefined) unit.carried("marfa", value);
       }
     }
+  }
+
+  private targets(row: Row, type: string): string[] {
+    const { server } = this.harness;
+    return server
+      .targetsOf(row.id, type)
+      .map((id) => String(server.byId(id).properties["vendor_id"]));
+  }
+
+  private drawn(row: Row, name: string): Value {
+    return name === list
+      ? (this.targets(row, inList)[0] ?? none)
+      : this.targets(row, nearTo).includes(name);
+  }
+
+  // As a person does: one connection moved, or each removed and drawn.
+  private draw(row: Row, name: string, value: Value): void {
+    const { server } = this.harness;
+    const [type, target] =
+      name === list ? [inList, String(value)] : [nearTo, name];
+    const held = server.edges.find(
+      (edge) =>
+        edge.from_id === row.id &&
+        edge.edge_type === type &&
+        (name === list || edge.to_id === server.row(name).id),
+    );
+    const draws = value !== none && value !== false;
+    if (held !== undefined && draws && this.chance(0.5)) {
+      server.updateEdge(held.id, { to_id: server.row(target).id });
+      return;
+    }
+    if (held !== undefined) server.removeEdge(held.id);
+    if (draws) server.drawEdge(row.id, server.row(target).id, type);
   }
 
   private edit(
@@ -755,7 +876,18 @@ class Sequence {
     this.look();
     const name =
       named?.name ??
-      this.pick([...this.fields, ...this.fields, ...tagNames, favorite]);
+      this.pick(
+        this.connects && this.chance(0.7)
+          ? [list, ...places]
+          : [
+              ...this.fields,
+              ...this.fields,
+              ...tagNames,
+              favorite,
+              list,
+              ...places,
+            ],
+      );
     if (side === "marfa" && name === "note" && this.noteAt !== this.notePlace)
       return;
     // Nor may a person give it one that keeps a rewrite waiting.
@@ -773,15 +905,19 @@ class Sequence {
     if (given === now) return;
     const value =
       given ??
-      (!isField(name)
-        ? now !== true
-        : undo
+      (name === list
+        ? undo
           ? before
-          : name === "link"
-            ? `https://${side}.example/${String(this.made)}`
-            : name === "status" || (name === "note" && this.repeats)
-              ? this.pick(words.filter((word) => word !== now))
-              : `${side} ${String(this.made)}`);
+          : this.pick([...lists, none].filter((at) => at !== now))
+        : !isField(name)
+          ? now !== true
+          : undo
+            ? before
+            : name === "link"
+              ? `https://${side}.example/${String(this.made)}`
+              : name === "status" || (name === "note" && this.repeats)
+                ? this.pick(words.filter((word) => word !== now))
+                : `${side} ${String(this.made)}`);
     unit.set(side, value, this.now());
     if (side === "marfa") {
       unit.aside = undefined;
@@ -796,6 +932,7 @@ class Sequence {
     }
     one.early ||= one.fresh && (side === "marfa" || !isField(name));
     if (side === "service") one.changed = this.now();
+    else if (isConnection(name)) this.draw(row, name, value);
     else if (isField(name))
       this.harness.server.edit(row.id, {
         [this.placeOn(row, name)]:
@@ -967,6 +1104,7 @@ class Sequence {
       ...(change.favorite === undefined
         ? []
         : [[favorite, change.favorite] as [string, Value]]),
+      ...sentConnections(change),
     ];
     this.steps.push(
       `  sent ${change.kind} ${one.id}: ${sent.map(([name, value]) => `${name}=${String(value)}`).join(", ")}${failing === undefined ? "" : `, fails ${failing}`}`,
@@ -1000,7 +1138,9 @@ class Sequence {
           one,
           isField(name)
             ? "a value sent that no one typed"
-            : "a tag or favorite sent that no one changed",
+            : isConnection(name)
+              ? "a connection sent that nobody drew"
+              : "a tag or favorite sent that no one changed",
           `${name}: ${String(value)}`,
         );
       unit.sent(value, failing === undefined || failing === "refused");
@@ -1270,13 +1410,7 @@ class Sequence {
         const lose = (side: Side): void => {
           this.find(
             one,
-            side === "marfa"
-              ? field
-                ? "a person's edit lost to an older value"
-                : "a person's tag or favorite lost"
-              : field
-                ? "the service's change lost to an older value"
-                : "the service's tag or favorite lost",
+            lostAs(name, side),
             `${name}: ${String(there)}, not ${String(unit.last(side)?.value)}`,
           );
         };
@@ -1303,11 +1437,13 @@ class Sequence {
         if (here !== there)
           this.find(
             one,
-            !field
-              ? "tags or a favorite that never agree"
-              : this.delta && this.words.has(key)
-                ? "two sides that differ since a conflict was undone before it was sent"
-                : "two sides that never agree",
+            isConnection(name)
+              ? "connections that never agree"
+              : !field
+                ? "tags or a favorite that never agree"
+                : this.delta && this.words.has(key)
+                  ? "two sides that differ since a conflict was undone before it was sent"
+                  : "two sides that never agree",
             `${name}: ${String(here)} here, ${String(there)} there`,
           );
         else if (!unit.raced) {
@@ -1365,6 +1501,9 @@ class Sequence {
           b: false,
           c: true,
           [favorite]: false,
+          [list]: "L1",
+          P1: true,
+          P2: false,
         }).map(([name, value]) => [name, new Unit(name, value)]),
       ),
       changed: this.now(),
@@ -1389,7 +1528,10 @@ class Sequence {
         // Undone or edited again, set by the service's user as well, or both.
         this.untaken = this.untaken.filter((named) => {
           const held = this.things.get(named.id)?.units.get(named.name);
-          const undone = this.chance(0.6) ? held?.value("service") : undefined;
+          const undone =
+            !isConnection(named.name) && this.chance(0.6)
+              ? held?.value("service")
+              : undefined;
           const next = this.random();
           if (next < 0.5) this.edit("marfa", named, undone);
           if (next > 0.3 && next < 0.6)
@@ -1414,6 +1556,28 @@ class Sequence {
 }
 
 const linkOf = ({ id, links }: Thing): string => links.at(-1) ?? id;
+
+const isConnection = (name: string): boolean =>
+  name === list || places.includes(name);
+
+// What the item is in or near once the service takes the change, where it says.
+function sentConnections({ connections }: Change): [string, Value][] {
+  const names = (rows: readonly { readonly properties: object }[] = []) =>
+    rows.map((row) => String(Reflect.get(row.properties, "vendor_id")));
+  const { added = [], removed = [] } = connections?.[inList] ?? {};
+  const near = connections?.[nearTo];
+  return [
+    ...(added.length + removed.length > 0
+      ? [[list, names(added)[0] ?? none] as [string, Value]]
+      : []),
+    ...names(near?.added).map((name): [string, Value] => [name, true]),
+    ...names(near?.removed).map((name): [string, Value] => [name, false]),
+  ];
+}
+
+const connectedIn = (change: Change, name: string): Value =>
+  sentConnections(change).find(([one]) => one === name)?.[1] ??
+  (name === list ? none : false);
 
 function isField(name: string): name is (typeof fields)[number] {
   return (fields as readonly string[]).includes(name);

@@ -28,7 +28,6 @@ import {
   holdsSent,
   withoutSent,
   withoutSentEdges,
-  withEdgeMarks,
   withSent,
   withSentAs,
   withSentEdges,
@@ -60,6 +59,7 @@ import type {
 import {
   Connections,
   connectionsKey,
+  differingIn,
   mayHaveLeft,
   positionOn,
   readEdges,
@@ -1155,7 +1155,13 @@ const movedAtOnce = 100;
 // Settles the rows a rewrite moved, and names what of a person's it left out.
 // Read again, since Marfa answers no agreement of a row on a former type.
 async function settleMoved(
-  { marfa, connectorId, process, logger }: RunSetup<SettingsDeclaration>,
+  {
+    connector,
+    marfa,
+    connectorId,
+    process,
+    logger,
+  }: RunSetup<SettingsDeclaration>,
   kept: Kept,
   carried: Readonly<Record<string, readonly Carrying[]>>,
   specs: ReadonlyMap<string, Spec>,
@@ -1174,7 +1180,13 @@ async function settleMoved(
     spec.tags === undefined || since === undefined
       ? spec
       : { ...spec, tags: { ...spec.tags, since } };
-  const { data } = await marfa.lookup(moving.to, { ids: moving.ids });
+  const read = await readEdges(
+    marfa,
+    moving.to,
+    moving.ids,
+    connector.connections ?? [],
+  );
+  const data = [...read.values()].map(({ item }) => item);
   await store.fetch(data.map(({ id }) => id));
   const leftOut = { ...kept.leftOut };
   if (
@@ -1263,9 +1275,14 @@ async function settleMoved(
       (key, message) => conditions.set(key, message),
       landed,
     );
+    const hasMoved = differingIn(next, read.get(id)?.edges ?? []).length > 0;
     store.set(id, {
       ...next,
-      // The log shows a tag changed before the move under the former type alone.
+      // The log shows a tag or connection changed before the move under the
+      // former type alone.
+      ...(hasMoved && {
+        waiting: { [connectionsKey]: row.updated_at, ...next.waiting },
+      }),
       ...(kind.tags !== undefined && {
         tags: { epoch: "", ...next.tags, due: true as const },
       }),
@@ -6236,6 +6253,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       }),
     );
     if (unwritten.size > 0) await rows.named([...unwritten.values()]);
+    const connected = new Map<string, string>();
     for (const { item, raw } of listed) {
       check();
       const kind = forRow(spec, item);
@@ -6295,18 +6313,32 @@ export async function runOnce<E extends SettingsDeclaration>(
         )
           unsent[field] = { mark: markOf(raw.properties, place), place };
       }
-      store.set(
-        item.id,
-        settleFields(
-          kind,
-          item,
-          raw.properties,
-          { ...agreement, unsent },
-          fresh,
-          last.id,
-          (key, message) => raised.set(key, message),
-        ),
+      const next = settleFields(
+        kind,
+        item,
+        raw.properties,
+        { ...agreement, unsent },
+        fresh,
+        last.id,
+        (key, message) => raised.set(key, message),
       );
+      store.set(item.id, next);
+      if (Object.keys(next.connections ?? {}).length > 0)
+        connected.set(item.id, item.updated_at);
+    }
+    // The log no longer shows a connection changed under the former type.
+    for (const [id, { edges }] of await connections.edgesOf([
+      ...connected.keys(),
+    ])) {
+      const agreement = store.get(id);
+      if (agreement !== undefined && differingIn(agreement, edges).length > 0)
+        store.set(id, {
+          ...agreement,
+          waiting: {
+            [connectionsKey]: connected.get(id) ?? "",
+            ...agreement.waiting,
+          },
+        });
     }
     await store.flush(
       listed.map(({ item }) => item.id),
@@ -9346,18 +9378,17 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (read.resync && read.incomplete === undefined) overflowed = overflowing;
     // Not the connector's to carry: a row nothing was agreed for, or one whose
     // connections are what was agreed, as the kit's own writes leave them.
+    // What a stopped run was about to write is settled by the edges, whatever
+    // the log shows.
+    for (const id of waitingIds) {
+      const item = inLane(id)?.item;
+      if (item === undefined || connected.has(id)) continue;
+      if (store.get(id)?.edges?.writing !== undefined)
+        connected.set(id, item.updated_at);
+    }
     const edges = await connections.edgesOf(
       [...connected.keys()].filter((id) => store.get(id) !== undefined),
     );
-    // The log shows nothing of what these were about to write.
-    if (read.incomplete === undefined)
-      for (const id of waitingIds) {
-        const agreement = store.get(id);
-        if (connected.has(id) || agreement?.edges?.writing === undefined)
-          continue;
-        const { writing: _, ...marks } = agreement.edges;
-        store.set(id, withEdgeMarks(agreement, marks));
-      }
     for (const [id, since] of connected) {
       let agreement = store.get(id);
       if (agreement === undefined) continue;

@@ -132,6 +132,28 @@ const sharedWithPeople: ReadonlySet<string> = new Set([
   "attached-to",
 ]);
 
+// The targets whose connection may not be as agreed. One another drew to a row
+// of theirs is told apart only once that row is read.
+export function differingIn(
+  agreement: Agreement,
+  edges: readonly Edge[],
+): string[] {
+  return Object.entries(agreement.connections ?? {}).flatMap(
+    ([type, agreed]) => {
+      const now = edges.filter((edge) => edge.edge_type === type);
+      const differs = (edge: Edge): boolean => {
+        if (!agreed.includes(edge.to_id)) return !sharedWithPeople.has(type);
+        const was = agreedPosition(agreement, type, edge.to_id);
+        return was !== undefined && was.marfa !== positionOn(edge);
+      };
+      return [
+        ...agreed.filter((id) => !now.some((edge) => edge.to_id === id)),
+        ...now.filter(differs).map((edge) => edge.to_id),
+      ];
+    },
+  );
+}
+
 const inboundReads = 8;
 
 // Of one connection type, beside the targets Marfa does not hold yet.
@@ -251,7 +273,8 @@ export async function readEdges(
 
 // An edge's other end can move only where the other holds one edge of the kind
 // (`one-to-one` or `one-to-many`); an edge the row it reached has already
-// agreed is a move a run has carried, or a change to the edge's properties. The
+// agreed is a move a run has carried, or a change to the edge's properties,
+// unless a change of the row still waits: the edge may be back where it was. The
 // kit moves an edge only to put back a declined change, and then only its other
 // end, to the row it had agreed.
 export function mayHaveLeft(
@@ -263,11 +286,13 @@ export function mayHaveLeft(
   const declared = [...kinds];
   for (const { edgeType, row, other, at } of updated) {
     for (const kind of declared) {
+      const { connections, waiting } = agreed(row) ?? {};
       if (
         wireOf(kind.id).edge !== edgeType ||
         (kind.cardinality !== "one-to-one" &&
           kind.cardinality !== "one-to-many") ||
-        agreed(row)?.connections?.[kind.id]?.includes(other) === true
+        (connections?.[kind.id]?.includes(other) === true &&
+          waiting?.[connectionsKey] === undefined)
       )
         continue;
       const others =
@@ -1552,21 +1577,7 @@ export class Connections {
   ): Promise<Map<string, Carried>> {
     const found = await this.edgesOf(rows.map(({ item }) => item.id));
     const differing = rows.flatMap(({ item, agreement }) =>
-      Object.entries(agreement.connections ?? {}).flatMap(([type, agreed]) => {
-        const now = (found.get(item.id)?.edges ?? []).filter(
-          (edge) => edge.edge_type === type,
-        );
-        const hasMoved = (edge: Edge): boolean => {
-          const was = agreedPosition(agreement, type, edge.to_id);
-          return was !== undefined && was.marfa !== positionOn(edge);
-        };
-        return [
-          ...agreed.filter((id) => !now.some((edge) => edge.to_id === id)),
-          ...now
-            .filter((edge) => !agreed.includes(edge.to_id) || hasMoved(edge))
-            .map((edge) => edge.to_id),
-        ];
-      }),
+      differingIn(agreement, found.get(item.id)?.edges ?? []),
     );
     const others = await this.rows([...new Set(differing)]);
     await this.told([...others.values()]);

@@ -76,16 +76,17 @@ beforeEach(async () => {
   held = vendor();
   held.connections = [...all, childOf];
   held.answer = take;
-  held.twoWayRead = async (context) => {
-    await context.upsert(
-      testType.id,
-      [...service.keys()]
-        .filter((id) => changed === undefined || changed.has(id))
-        .map(entry),
-    );
-  };
+  held.twoWayRead = reads;
 });
 afterEach(() => harness.close());
+
+const reads: NonNullable<Vendor["twoWayRead"]> = (context) =>
+  context.upsert(
+    testType.id,
+    [...service.keys()]
+      .filter((id) => changed === undefined || changed.has(id))
+      .map(entry),
+  );
 
 function entry(id: string): Entry {
   return {
@@ -383,7 +384,6 @@ describe("a change of connections that the service took without an answer", () =
 
   it("stands while a run can't show it, and is settled by the first that can", async () => {
     move("a", inList.id, "one");
-    const { twoWayRead } = held;
     held.twoWayRead = (context) => {
       context.unread(testType.id, ["a"]);
       return Promise.resolve();
@@ -394,21 +394,20 @@ describe("a change of connections that the service took without an answer", () =
       return Promise.resolve();
     };
     expect(await run()).toEqual([{ a: { [blocks.id]: ["+z", "-y"] } }]);
-    held.twoWayRead = twoWayRead;
+    held.twoWayRead = reads;
     expect(await run()).toEqual([{ a: { [inList.id]: ["+one", "-two"] } }]);
     inBoth(["one"], ["x", "z"]);
   });
 
   it("stands for a type that the entry leaves out", async () => {
     move("a", inList.id, "one");
-    const { twoWayRead } = held;
     held.twoWayRead = async (context) => {
       const { connections, ...rest } = entry("a");
       expect(connections).toBeDefined();
       await context.upsert(testType.id, [rest]);
     };
     await run();
-    held.twoWayRead = twoWayRead;
+    held.twoWayRead = reads;
     expect(await run()).toEqual([{ a: { [inList.id]: ["+one", "-two"] } }]);
     inBoth(["one"], ["x", "z"]);
   });
@@ -634,7 +633,6 @@ describe("connections of an item made at the service whose create then failed", 
     });
 
     it("are sent as changed before a read that showed the item", async () => {
-      const { twoWayRead } = held;
       held.twoWayRead = (context) => {
         context.unread(testType.id);
         return Promise.resolve();
@@ -642,7 +640,7 @@ describe("connections of an item made at the service whose create then failed", 
       await run();
       erase("a", blocks.id, "x");
       await run();
-      held.twoWayRead = twoWayRead;
+      held.twoWayRead = reads;
       changed = undefined;
       await run();
       await run();
@@ -771,17 +769,311 @@ describe("a delete of what a change with no answer takes an item out of", () => 
       await run();
       move("a", inList.id, "one");
       deletes("two");
-      const { twoWayRead } = held;
       held.twoWayRead = (context) => {
         context.unread(testType.id);
         return Promise.resolve();
       };
       expect(await run()).toEqual([]);
       expect(await run()).toEqual([]);
-      held.twoWayRead = twoWayRead;
+      held.twoWayRead = reads;
       expect(await run()).toHaveLength(2);
       expect(atService("a", inList.id)).toEqual(["one"]);
       expect(service.has("two")).toBe(false);
     });
+  });
+});
+
+describe("the position of a connection", () => {
+  const placeOf = (id: string) =>
+    edgeOf(id, inCollection.id).properties["position"];
+  const placeAtService = (id: string) =>
+    service.get(id)?.[inCollection.id]?.get("album");
+  const place = (id: string, position: number) =>
+    harness.server.updateEdge(edgeOf(id, inCollection.id).id, {
+      properties: { position },
+    });
+  beforeEach(() =>
+    agreed({
+      album: {},
+      a: { [inCollection.id]: [["album", 1]] },
+      b: { [inCollection.id]: [["album", 2]] },
+      c: { [inCollection.id]: [] },
+    }),
+  );
+
+  it("written by a run that then stopped is no move of the person's", async () => {
+    changed = new Set();
+    put("a", { [inCollection.id]: [["album", 5]] });
+    put("c", { [inCollection.id]: [["album", 6]] });
+    await cutOff(after(draws, 2));
+    expect([placeOf("a"), placeOf("c")]).toEqual([5, 6]);
+    changed.delete("a");
+    changed.delete("c");
+    expect(await run()).toEqual([]);
+    place("a", 7);
+    place("c", 8);
+    expect(await run()).toEqual([
+      { a: { [inCollection.id]: ["album@7"] } },
+      { c: { [inCollection.id]: ["album@8"] } },
+    ]);
+    expect(await run()).toEqual([]);
+  });
+
+  it("goes back at the service where a move got no answer and the person undid it", async () => {
+    place("a", 3);
+    draw("c", inCollection.id, "album", 4);
+    failing = "unanswered";
+    await run();
+    place("a", 1);
+    place("c", 9);
+    await run();
+    await run();
+    expect([placeAtService("a"), placeAtService("c")]).toEqual([1, 9]);
+    expect([placeOf("a"), placeOf("c")]).toEqual([1, 9]);
+    expect(await run()).toEqual([]);
+  });
+});
+
+describe("a connection that the other end can hold only one of", () => {
+  const childrenAt = () =>
+    ["one", "two"].map((id) => [
+      atService(id, holds.id),
+      targetsOf(id, holds.id),
+    ]);
+  const reparent = (from: string, to: string) =>
+    harness.server.updateEdge(edgeOf(from, holds.id, "a").id, {
+      from_id: row(to).id,
+    });
+  beforeEach(() =>
+    agreed({
+      a: {},
+      one: { [holds.id]: ["a"] },
+      two: { [holds.id]: [] },
+    }),
+  );
+
+  it.each([1, 2, 3])(
+    "is no change of the person's after a run that stopped at its write %i",
+    async (times) => {
+      changed = new Set();
+      put("one", { [holds.id]: [] });
+      put("two", { [holds.id]: ["a"] });
+      await (times === 3
+        ? cutOff(after(draws, 2))
+        : cutOff(after(times === 1 ? savesMarks : draws)));
+      expect(await run()).toEqual([]);
+      expect(childrenAt()).toEqual([
+        [[], []],
+        [["a"], ["a"]],
+      ]);
+      reparent("two", "one");
+      expect(await run()).toHaveLength(2);
+      expect(childrenAt()).toEqual([
+        [["a"], ["a"]],
+        [[], []],
+      ]);
+      expect(await run()).toEqual([]);
+    },
+  );
+
+  it.each(["one", "two"])(
+    "is moved back at both where the change of %s got no answer",
+    async (unanswered) => {
+      reparent("one", "two");
+      held.answer = (change) => {
+        if (linkOf(change.item) === unanswered) failing = "unanswered";
+        return take(change);
+      };
+      expect(await run()).toHaveLength(2);
+      held.answer = take;
+      reparent("two", "one");
+      await run();
+      expect(childrenAt()).toEqual([
+        [["a"], ["a"]],
+        [[], []],
+      ]);
+      expect(await run()).toEqual([]);
+    },
+  );
+});
+
+describe("a connection read from its other end", () => {
+  const parentOf = () =>
+    harness.server.edges
+      .filter(({ to_id: to }) => to === row("a").id)
+      .map(({ from_id: from }) => linkOf(harness.server.byId(from)));
+  const reparent = (to: string) => {
+    const edge = harness.server.edges.find(
+      ({ to_id: child }) => child === row("a").id,
+    );
+    harness.server.updateEdge(edge?.id ?? "", { from_id: row(to).id });
+  };
+  beforeEach(() =>
+    agreed({ a: { [childOf.id]: ["one"] }, one: {}, two: {}, three: {} }),
+  );
+
+  it("is sent as the person changed it after a run that stopped", async () => {
+    changed = new Set();
+    put("a", { [childOf.id]: ["two"] });
+    await cutOff(after(draws, 2));
+    expect(parentOf()).toEqual(["two"]);
+    reparent("one");
+    expect(await run()).toEqual([{ a: { [childOf.id]: ["+one", "-two"] } }]);
+    expect(await run()).toEqual([]);
+    expect(parentOf()).toEqual(["one"]);
+  });
+
+  it("is sent back where a change of it got no answer", async () => {
+    reparent("two");
+    failing = "unanswered";
+    await run();
+    reparent("one");
+    expect(await run()).toEqual([{ a: { [childOf.id]: ["+one", "-two"] } }]);
+    expect(await run()).toEqual([]);
+    expect(parentOf()).toEqual(["one"]);
+  });
+});
+
+describe("the marks of connections about to be written or sent", () => {
+  const many = (from: number, to: number) =>
+    Array.from({ length: to - from }, (_, at) => `m${String(from + at)}`);
+
+  it("hold several hundred of an item", async () => {
+    const all = many(0, 340);
+    await agreed({
+      ...Object.fromEntries(all.map((id) => [id, {}])),
+      a: { [blocks.id]: all.slice(0, 300) },
+    });
+    changed = new Set();
+    put("a", { [blocks.id]: all.slice(20, 340) });
+    await cutOff(after(draws, 21));
+    erase("a", blocks.id, "m339");
+    draw("a", blocks.id, "m0");
+    expect(await run()).toEqual([{ a: { [blocks.id]: ["+m0", "-m339"] } }]);
+    expect(await run()).toEqual([]);
+    expect(targetsOf("a", blocks.id)).toHaveLength(320);
+    expect(atService("a", blocks.id)).toEqual(targetsOf("a", blocks.id));
+  });
+
+  it("go where an agreement has no room for them, and the write lands all the same", async () => {
+    const all = many(0, 420);
+    await agreed({
+      ...Object.fromEntries(all.map((id) => [id, {}])),
+      a: { [blocks.id]: all.slice(0, 390) },
+    });
+    changed = new Set();
+    put("a", { [blocks.id]: all.slice(30) });
+    const before = harness.server.requests.length;
+    expect(await run()).toEqual([]);
+    expect(harness.server.requests.slice(before).filter(savesMarks)).toEqual(
+      [],
+    );
+    expect(targetsOf("a", blocks.id)).toHaveLength(390);
+    expect(await run()).toEqual([]);
+  });
+
+  it("cost one request for all that a run writes, and none where it writes nothing", async () => {
+    const all = many(0, 12);
+    await agreed({
+      one: {},
+      two: {},
+      ...Object.fromEntries(all.map((id) => [id, { [inList.id]: ["one"] }])),
+    });
+    for (const id of all) put(id, { [inList.id]: ["two"] });
+    const before = harness.server.requests.length;
+    await run();
+    expect(
+      harness.server.requests.slice(before).filter(savesMarks),
+    ).toHaveLength(1);
+    const quiet = harness.server.requests.length;
+    await run();
+    expect(harness.server.requests.slice(quiet).filter(savesMarks)).toEqual([]);
+  });
+});
+
+describe("a connection type first named for an item that a run stopped in", () => {
+  it("takes the service's, says so, and sends what a person drew since", async () => {
+    await agreed({ a: {}, one: {}, x: {}, y: {}, z: {} });
+    draw("a", blocks.id, "x");
+    put("a", { [blocks.id]: ["y"] });
+    await cutOff(after(draws));
+    expect(targetsOf("a", blocks.id)).toEqual([]);
+    draw("a", blocks.id, "z");
+    await run();
+    expect(conditions()).toEqual([
+      `connections-seeded:${row("a").id}:${blocks.id}`,
+    ]);
+    expect(targetsOf("a", blocks.id)).toEqual(["y", "z"]);
+    expect(atService("a", blocks.id)).toEqual(["y", "z"]);
+    expect(await run()).toEqual([]);
+  });
+});
+
+describe("a connection that Marfa mirrors, written by a run that stopped", () => {
+  it("is not said to be a person's change", async () => {
+    held.carries = [];
+    await agreed({ a: { [inList.id]: ["one"] }, one: {}, two: {} });
+    put("a", { [inList.id]: ["two"] });
+    await cutOff(after(draws, 2));
+    const before = harness.server.requests.length;
+    await run();
+    expect(harness.server.requests.slice(before).filter(draws)).toEqual([]);
+    expect(conditions()).toEqual([]);
+    expect(targetsOf("a", inList.id)).toEqual(["two"]);
+  });
+});
+
+describe("marks that stand as the owner changes the kind", () => {
+  beforeEach(async () => {
+    await agreed({
+      a: { [inList.id]: ["one"] },
+      one: {},
+      two: {},
+    });
+    move("a", inList.id, "two");
+    failing = "unanswered";
+    await run();
+    expect(agreement("a")?.edges).toBeDefined();
+  });
+  const mapped = (enabled: boolean, target: string = testType.id) => {
+    const { mapping } = harness.server;
+    mapping.version += 1;
+    mapping.kinds["entry"] = {
+      enabled,
+      target_type: target,
+      ...(target !== testType.id && { fields: { title: { from: "title" } } }),
+    };
+    harness.server.saveMapping();
+  };
+
+  it("go once the kind is turned off and on, and what stands in Marfa is agreed", async () => {
+    mapped(false);
+    await run();
+    mapped(true);
+    expect(await run()).toEqual([]);
+    expect(agreement("a")?.edges).toBeUndefined();
+    expect(targetsOf("a", inList.id)).toEqual(["two"]);
+    move("a", inList.id, "one");
+    expect(await run()).toEqual([{ a: { [inList.id]: ["+one", "-two"] } }]);
+  });
+});
+
+describe("a target that isn't in Marfa while a mark stands", () => {
+  beforeEach(async () => {
+    await agreed({ a: { [inList.id]: ["one"] }, one: {}, two: {}, x: {} });
+    move("a", inList.id, "two");
+    failing = "unanswered";
+    await run();
+    move("a", inList.id, "one");
+  });
+
+  it("is connected once it comes, as the service's own change", async () => {
+    put("a", { [inList.id]: ["later"] });
+    expect(await run()).toEqual([]);
+    expect(targetsOf("a", inList.id)).toEqual([]);
+    put("later");
+    expect(await run()).toEqual([]);
+    expect(targetsOf("a", inList.id)).toEqual(["later"]);
+    expect(await run()).toEqual([]);
   });
 });
