@@ -211,6 +211,21 @@ export function remake(
   return guarded(change.item, () => remade(change, context, session));
 }
 
+// Music has no archive, so only what changed beside such a move goes there.
+const isArchiveAlone = (change: Change): boolean =>
+  (change.kind === "archived" ||
+    (change.kind === "restored" && change.was === "archived")) &&
+  change.changed.size === 0 &&
+  change.connections === undefined &&
+  change.favorite === undefined;
+
+function noLongerHeld({ item, kind }: Change): Declined | Unreachable {
+  const gone = `Music no longer holds ${named(item)}`;
+  return item.state === "active" && kind !== "restored"
+    ? new Unreachable(`${gone}, so the next read archives it`)
+    : new Declined(`${gone}, so what changed stays in Marfa`, { leave: true });
+}
+
 async function carriedSong(
   change: Change,
   context: WriteContext,
@@ -225,20 +240,18 @@ async function carriedSong(
     throw new Declined(
       `Marfa never deletes ${named(item)} from the Music library, so it stays there. Delete it in Music to remove it.`,
     );
-  if (kind === "archived" || (kind === "restored" && change.was === "archived"))
-    return undefined;
+  if (isArchiveAlone(change)) return undefined;
   const link = linkOf(item);
   if (link === undefined) return undefined;
   await session.library();
   const song = session.song(link);
   if (song === undefined) {
-    if (kind === "restored")
-      throw new Declined(
+    if (kind === "restored" && change.was !== "archived")
+      context.log.condition(
+        `apple-music-declined:${item.id}`,
         `Music no longer holds ${named(item)}, so Marfa can't bring it back there`,
       );
-    throw new Unreachable(
-      `Music no longer holds ${named(item)}, so the next read archives it`,
-    );
+    throw noLongerHeld(change);
   }
   const refused: string[] = [];
   const plan = await membership(change, link, context, session, refused);
@@ -978,8 +991,7 @@ async function carriedPlaylist(
       ? overtaken(held, context, session)
       : (await settle(held, context, session)).entry;
   }
-  if (kind === "archived" || (kind === "restored" && change.was === "archived"))
-    return undefined;
+  if (isArchiveAlone(change)) return undefined;
   const link = linkOf(item);
   if (link === undefined) {
     // Every create is journaled first, so a trash with nothing held has nothing to delete.
@@ -1001,10 +1013,7 @@ async function carriedPlaylist(
     await deletePlaylist(item, playlist, session);
     return undefined;
   }
-  if (playlist === undefined)
-    throw new Unreachable(
-      `Music no longer holds the playlist ${named(item)}, so the next read archives it`,
-    );
+  if (playlist === undefined) throw noLongerHeld(change);
   checkWritable(item, playlist);
   const parts: Record<string, JsonValue> = {};
   if (change.changed.has("title")) {

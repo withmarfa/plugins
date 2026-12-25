@@ -1,4 +1,5 @@
 import {
+  Declined,
   Refused,
   Unreachable,
   type Change,
@@ -613,7 +614,8 @@ async function performChange(
   const props = change.item.properties;
   const managed = readerIdOf(change.item.type, props, config.account);
   // Reader's archive is Marfa's archived state; a restore from the bin is not an archive move.
-  if (change.kind === "restored" && change.was !== "archived") return;
+  const isOutOfBin = change.kind === "restored" && change.was !== "archived";
+  if (isOutOfBin && change.changed.size === 0) return;
   if (
     create
       ? props["reader_create"] !== true ||
@@ -648,12 +650,12 @@ async function performChange(
   const recovered = held !== undefined;
   if (held === undefined) {
     const updates = change.kind === "purged" ? {} : body(change);
-    if (change.kind === "archived") updates["location"] = "archive";
-    else if (
+    const leavesArchive =
       change.kind === "restored" &&
-      (updates["location"] === undefined || updates["location"] === "archive")
-    )
-      updates["location"] = "later";
+      !isOutOfBin &&
+      (updates["location"] === undefined || updates["location"] === "archive");
+    if (change.kind === "archived") updates["location"] = "archive";
+    else if (leavesArchive) updates["location"] = "later";
     let operation: Plan;
     let baseline: JsonValue;
     if (create) {
@@ -719,12 +721,8 @@ async function performChange(
         );
       if (before !== undefined) assertDocument(before);
       // A document already moved out of Reader's archive stays where it is.
-      if (
-        change.kind === "restored" &&
-        before !== undefined &&
-        before.location !== "archive"
-      )
-        return;
+      if (leavesArchive && before?.location !== "archive")
+        Reflect.deleteProperty(updates, "location");
       const tags =
         before !== undefined && change.kind === "updated"
           ? tagsAfter(before, change)
@@ -800,8 +798,13 @@ async function performChange(
     } else readerId = (await client.save(operation.body)).id;
   }
   let row = await client.document(readerId);
-  if (row === undefined)
-    throw new Refused("Reader write target is missing; it is never recreated");
+  if (row === undefined) {
+    const message = "Reader write target is missing; it is never recreated";
+    // Lets go of an edit an earlier run sent, so that a read can archive the row.
+    throw operation.kind === "update"
+      ? new Declined(message, { leave: true })
+      : new Refused(message);
+  }
   assertDocument(row);
   if (
     operation.kind === "source-create" &&

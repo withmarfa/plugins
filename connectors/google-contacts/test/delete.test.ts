@@ -50,6 +50,22 @@ test("a contact binned in Marfa goes to Google's Trash, and a restore makes the 
   expect(w.harness.problems()).toEqual({});
 });
 
+test("an edit that a trash overtook waits with nothing said, and goes with the restore", async () => {
+  const person = w.people.add(named("Ada"));
+  await w.once();
+  const { id } = w.row(person);
+  w.marfa.edit(id, { given_name: "Grace" });
+  await trashed(person);
+  await w.once();
+  expect(w.problems).toBe("{}");
+  w.marfa.restore(id);
+  w.soon();
+  await w.settled();
+  const again = w.linked(w.marfa.byId(id));
+  expect(again.fields["names"]?.[0]?.["givenName"]).toBe("Grace");
+  expect(w.problems).toBe("{}");
+});
+
 test("a contact recovered from Google's Trash brings its row back, and is left by a purge of it", async () => {
   const person = w.people.add(full);
   await w.once();

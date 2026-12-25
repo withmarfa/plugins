@@ -332,6 +332,25 @@ describe("a list", () => {
     expect(run.problems()).toEqual({});
   });
 
+  it("comes back with its books where the answer to its delete was lost", async () => {
+    const run = await shelves();
+    const list = run.books.list("Winter");
+    const book = run.books.book({ status: "finished", list_ids: [list.id] });
+    await run.once();
+    const { id } = run.listRow(list.id);
+    run.marfa.trash(id);
+    run.vendor.fail("lost", /^DELETE .*lists/);
+    await run.once();
+    expect(run.books.lists).toEqual([]);
+    run.marfa.restore(id);
+    await run.once();
+    await run.once();
+    expect(run.books.lists.map(({ name }) => name)).toEqual(["Winter"]);
+    expect(book.list_ids).toEqual([run.books.lists[0]?.id]);
+    expect(run.marfa.byId(id).state).toBe("active");
+    expect(run.problems()).toEqual({});
+  });
+
   it("deleted from Marfa comes back with its books, those restored with it or after it included", async () => {
     const run = await shelves();
     const list = run.books.list("Winter");

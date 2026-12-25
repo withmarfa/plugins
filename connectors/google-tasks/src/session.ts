@@ -340,9 +340,9 @@ export class Session {
   }
 }
 
-/** An edit to a row a read archived waits, raising nothing, for its restore. */
+/** An edit to a row in the bin, or one a read archived, waits for its restore and raises nothing. */
 export function noLongerHeld(item: Item): Declined | Unreachable {
-  return item.state === "archived"
+  return item.state !== "active"
     ? new Declined(
         `Google Tasks no longer holds ${named(item)}, so what changed stays in Marfa`,
         { leave: true },

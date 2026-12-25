@@ -103,6 +103,37 @@ describe("a highlight made in Marfa", () => {
 });
 
 it.each([
+  ["Reader", "lost", 1],
+  ["Reader", "down", 0],
+  ["Readwise", "lost", 1],
+  ["Readwise", "down", 0],
+] as const)(
+  "still has at %s a highlight restored after its delete was %s",
+  async (api, fault, creates) => {
+    const run = await fixture({ readwise_reader: true });
+    await run.once();
+    const inReader = api === "Reader";
+    const { id } = run.marfa.row(`primary:highlight:${inReader ? "11" : "21"}`);
+    run.marfa.trash(id);
+    run.vendor.fail(fault, /^DELETE/);
+    await run.once();
+    run.marfa.restore(id);
+    for (let runs = 0; runs < 3; runs++) await run.once();
+    const row = run.marfa.byId(id);
+    expect(row.state).toBe("active");
+    const standing = run.vendor.sources
+      .flatMap(({ highlights }) => highlights)
+      .filter((one) => one.is_deleted !== true);
+    const said = String(row.properties["text"]);
+    expect(standing.filter(({ text }) => text === said)).toHaveLength(1);
+    expect(standing).toHaveLength(2);
+    expect(Math.sign(posted(run))).toBe(creates);
+    expect(run.rows("readwise.highlight")).toHaveLength(2);
+    expect(problems(run)).toEqual([]);
+  },
+);
+
+it.each([
   ["a source of Marfa's own", false, false],
   ["a document, Reader off", true, false],
   ["a document, Reader on", true, true],
@@ -632,3 +663,62 @@ it.each([
     ]);
   },
 );
+
+describe("a document edited in Marfa", () => {
+  const documentOf = async () => {
+    const run = await fixture(readerOn);
+    await run.once();
+    const { id } = run.marfa.row("primary:source:1");
+    const inReader = () => run.vendor.documents.get("doc-1");
+    return { run, id, inReader };
+  };
+
+  it.each([
+    ["the bin", "trashed", "new"],
+    ["the archive", "archived", "later"],
+  ] as const)(
+    "just after it came back from %s has the edit in Reader too",
+    async (_, state, location) => {
+      const { run, id, inReader } = await documentOf();
+      run.marfa.transition(id, state);
+      await run.once();
+      run.marfa.transition(id, "active");
+      run.marfa.edit(id, { title: "Mine" });
+      for (let runs = 0; runs < 3; runs++) await run.once();
+      expect(inReader()).toMatchObject({ title: "Mine", location });
+      expect(run.marfa.byId(id).properties["title"]).toBe("Mine");
+      expect(problems(run)).toEqual([]);
+    },
+  );
+
+  it("just after it came back from the archive stays where Reader has moved it since", async () => {
+    const { run, id, inReader } = await documentOf();
+    run.marfa.transition(id, "archived");
+    await run.once();
+    Object.assign(inReader() ?? {}, { location: "shortlist" });
+    run.marfa.transition(id, "active");
+    run.marfa.edit(id, { title: "Mine" });
+    await run.once();
+    expect(inReader()).toMatchObject({ title: "Mine", location: "shortlist" });
+  });
+
+  it("is archived once Reader has deleted it, though Reader failed the edit before", async () => {
+    const { run, id } = await documentOf();
+    run.marfa.edit(id, { title: "Mine" });
+    run.vendor.fail("down", /^PATCH/);
+    await run.once();
+    run.vendor.documents.clear();
+    // One more, since a listing with nothing in it proves nothing gone.
+    run.vendor.documents.set("doc-2", { id: "doc-2", category: "article" });
+    const { state } = run.marfa.connectorState as {
+      state: Record<string, object>;
+    };
+    // Has the next run read the whole of Reader.
+    Reflect.deleteProperty(state["listing"] ?? {}, "fullAt");
+    await run.once();
+    expect(run.marfa.byId(id)).toMatchObject({
+      state: "archived",
+      properties: { title: "Mine" },
+    });
+  });
+});

@@ -2,6 +2,7 @@ import {
   isDeleteIntent,
   LinkTaken,
   Refused,
+  Unreachable,
   type Change,
   type Entry,
   type Item,
@@ -12,7 +13,7 @@ import type { Contact } from "./api.js";
 import { groupType, personType, type Settings } from "./config.js";
 import { editContact, madeMain, withHeldWork } from "./contact.js";
 import { answerOf } from "./entry.js";
-import { place, removeGroup, renameGroup } from "./groups.js";
+import { connectionsTo, place, removeGroup, renameGroup } from "./groups.js";
 import type { Json } from "./json.js";
 import { create, overtaken, settle } from "./outbound.js";
 import { holdDeletes, removePerson } from "./remove.js";
@@ -80,7 +81,7 @@ export function carry(
       return deleting ? undefined : create(change, context, session);
     if (item.type === groupType)
       return deleting
-        ? removeGroup(item, link, context, session)
+        ? removeGroup(change, link, context, session)
         : renameGroup(change, link, context, session);
     if (deleting) return removePerson(change, link, context, session);
     try {
@@ -121,7 +122,12 @@ async function changePerson(
     Object.keys(fields).length === 0
       ? contact
       : await edit(item, contact, fields, session);
-  const placed = await place(change, edited, context, session);
+  const held = new Set(edited.groups);
+  const placed = await place(change, edited, held, context, session).catch(
+    (error: unknown) => {
+      throw withLabels(answerFor(error, item), held);
+    },
+  );
   session.answeredMain(item.id);
   return {
     ...answerOf(session, item, placed.contact, changed),
@@ -129,6 +135,17 @@ async function changePerson(
       connections: placed.connections,
     }),
   };
+}
+
+// Labels go in several writes, so some can have landed before one failed.
+function withLabels(met: unknown, held: Iterable<string>): unknown {
+  if (!(met instanceof Unreachable)) return met;
+  const { message, retryAt, scope } = met;
+  return new Unreachable(message, {
+    ...(retryAt !== undefined && { retryAt }),
+    ...(scope !== undefined && { scope }),
+    connections: connectionsTo(held),
+  });
 }
 
 async function edit(
