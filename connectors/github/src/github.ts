@@ -547,6 +547,16 @@ export function asInstallation(
   return octokit;
 }
 
+// A create that got this for an answer may have landed all the same.
+export const mayHaveLanded = (error: unknown): boolean =>
+  error instanceof FetchTimedOut || (status(error) ?? 0) >= 500;
+
+// An answer from GitHub that is an error, or none in time.
+export const isUnanswered = (error: unknown): error is Error =>
+  error instanceof RequestError ||
+  error instanceof GraphqlResponseError ||
+  error instanceof FetchTimedOut;
+
 export function status(error: unknown): number | undefined {
   return error instanceof RequestError ? error.status : undefined;
 }
@@ -627,12 +637,21 @@ export async function pagesOf<T extends { number: number }>(
   return { changed, pages, fresh };
 }
 
+// A `Date` header holds GitHub's own clock, which this machine's may run ahead of.
+export function instantOf(date: string | undefined): string | undefined {
+  const at = date === undefined ? Number.NaN : Date.parse(date);
+  return Number.isNaN(at) ? undefined : new Date(at).toISOString();
+}
+
 export async function unlessUnchanged(
   octokit: Client,
   route: string,
   parameters: Record<string, string | number>,
   etag: string | undefined,
-): Promise<{ data: unknown; etag: string | undefined } | undefined> {
+): Promise<
+  | { data: unknown; etag: string | undefined; date: string | undefined }
+  | undefined
+> {
   try {
     const answer = await octokit.request(route, {
       ...parameters,
@@ -642,11 +661,25 @@ export async function unlessUnchanged(
     return {
       data: answer.data,
       etag: typeof next === "string" ? next : undefined,
+      date: instantOf(answer.headers.date),
     };
   } catch (error) {
     if (status(error) === 304 && etag !== undefined) return undefined;
     throw error;
   }
+}
+
+// How many a listing holds, from the address of its last page.
+export async function countOf(
+  octokit: Client,
+  route: string,
+  parameters: Record<string, string>,
+): Promise<number> {
+  const answer = await octokit.request(route, { ...parameters, per_page: 1 });
+  const last = /[?&]page=(\d+)[^>]*>; rel="last"/.exec(
+    answer.headers.link ?? "",
+  )?.[1];
+  return last === undefined ? (answer.data as unknown[]).length : Number(last);
 }
 
 // Where some nodes are gone, GraphQL answers the rest and nulls for those, not a failure.

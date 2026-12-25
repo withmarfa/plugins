@@ -2,6 +2,7 @@ import type { Delivery, Hint } from "@withmarfa/connector";
 import { describe, expect, it } from "vitest";
 import { connector, inboundDeclaration } from "../src/definition.js";
 import { everythingEvents, hints, readers } from "../src/hooks.js";
+import { events as subscribed } from "../src/setup.js";
 
 const node = (id: string) => ({ node_id: id });
 const repository = node("R_1");
@@ -114,6 +115,12 @@ describe("the inbound declaration and hints()", () => {
       secretSetting: "github_webhook_secret",
     });
     expect(declared.eventHeader).toBe("x-github-event");
+  });
+
+  it("reads the events setup subscribes an App to, and only `installation` and `installation_repositories` beside them, which GitHub sends every App and lets none subscribe to", () => {
+    expect(
+      [...subscribed, "installation", "installation_repositories"].sort(),
+    ).toEqual([...readEvents].sort());
   });
 
   it("is declared for an App and left out under a personal token, which makes no endpoint", () => {

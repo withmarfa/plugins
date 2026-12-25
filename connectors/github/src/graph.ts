@@ -63,7 +63,10 @@ const commentsQuery = `query Comments($ids: [ID!]!) {
 
 const repositoriesQuery = `query Repositories($ids: [ID!]!) {
   nodes(ids: $ids) {
-    __typename ... on Repository { id nameWithOwner hasIssuesEnabled hasDiscussionsEnabled }
+    __typename ... on Repository {
+      id nameWithOwner hasIssuesEnabled hasDiscussionsEnabled
+      issues(states: OPEN) { totalCount }
+    }
   }
 }`;
 
@@ -355,16 +358,18 @@ export async function homesByNode(
   return { homes, refused };
 }
 
+export interface SeenRepository {
+  readonly name: string;
+  readonly issues: boolean;
+  readonly discussions: boolean;
+  readonly openIssues: number;
+}
+
 export async function repositoriesByNode(
   octokit: Client,
   ids: readonly string[],
-): Promise<
-  Map<string, { name: string; issues: boolean; discussions: boolean }>
-> {
-  const found = new Map<
-    string,
-    { name: string; issues: boolean; discussions: boolean }
-  >();
+): Promise<Map<string, SeenRepository>> {
+  const found = new Map<string, SeenRepository>();
   for (const batch of batches([...new Set(ids)])) {
     const answer = (await query(octokit, repositoriesQuery, {
       ids: batch,
@@ -374,12 +379,14 @@ export async function repositoriesByNode(
       nameWithOwner: string;
       hasIssuesEnabled: boolean;
       hasDiscussionsEnabled: boolean;
+      issues: { totalCount: number };
     }>;
     for (const node of known(answer.nodes, "Repository")) {
       found.set(node.id, {
         name: node.nameWithOwner,
         issues: node.hasIssuesEnabled,
         discussions: node.hasDiscussionsEnabled,
+        openIssues: node.issues.totalCount,
       });
     }
   }

@@ -28,7 +28,10 @@ import {
 } from "./entries.js";
 import { carryDiscussions, remakeDiscussions } from "./discussion-write.js";
 import { apiAddress, defaultBase, spacingOf, type App } from "./github.js";
+import { holdUnasked } from "./counted.js";
+import { preflight } from "./hold.js";
 import { eventHeader, hints } from "./hooks.js";
+import { listFields } from "./lists.js";
 import { notificationType } from "./notifications.js";
 import { read } from "./read.js";
 import { fileKinds, filesConnection } from "./files.js";
@@ -102,6 +105,11 @@ const githubSettings = [
   { name: "github_app_name", label: "GitHub App name", kind: "text" },
   { name: "github_repositories", label: "Repositories", kind: "text" },
   { name: "github_files", label: "Files", kind: "text" },
+  {
+    name: "github_confirm_deletes",
+    label: "Confirm a large batch of closes and deletes",
+    kind: "text",
+  },
 ] as const satisfies SettingsDeclaration;
 
 function appOf(values: {
@@ -126,6 +134,20 @@ function appOf(values: {
 }
 
 type Settings = Readonly<Partial<SettingValues<typeof githubSettings>>>;
+
+function carriedTypes(
+  values: Pick<
+    SettingValues<typeof githubSettings>,
+    "github_personal_token" | "github_read_only"
+  >,
+): string[] {
+  return values.github_personal_token !== undefined
+    ? []
+    : [issueType, commentType, discussionType].filter(
+        (kind) =>
+          !readOnly(values.github_read_only, kind.slice("github.".length)),
+      );
+}
 
 type Kinds =
   | "repository"
@@ -292,6 +314,8 @@ export function connector(settings: Settings = {}) {
           githubClosedBy,
         ],
         derived: ["private", "github_files"],
+        agreedBase: true,
+        merges: listFields,
         revive: true,
         // A second issue on GitHub would notify other people of a duplicate nobody asked for.
         conflictedCopy: { create: false, condition: issueCopyCondition },
@@ -599,13 +623,7 @@ export function connector(settings: Settings = {}) {
       },
     ],
     settings: githubSettings,
-    carries: (values) =>
-      values.github_personal_token !== undefined
-        ? []
-        : [issueType, commentType, discussionType].filter(
-            (kind) =>
-              !readOnly(values.github_read_only, kind.slice("github.".length)),
-          ),
+    carries: carriedTypes,
     checkEnv(values) {
       apiAddress(values.github_api_url);
       scopeOf(values.github_repositories);
@@ -650,7 +668,14 @@ export function connector(settings: Settings = {}) {
         filesOf(context.env.github_files),
       );
     },
+    preflight: (inventory, context) =>
+      preflight(inventory, context, {
+        carried: new Set(carriedTypes(context.env)),
+        scope: scopeOf(context.env.github_repositories),
+        app: () => appOf(context.env),
+      }),
     async onChange(change, context) {
+      holdUnasked(context, change);
       const app = appOf(context.env);
       const handled = await carryDiscussions(change, context, app);
       return handled === undefined

@@ -20,7 +20,7 @@ quietRun({
   versions: { repository_file: "blob_sha" },
   undeleted: { pull_request: "GitHub deletes no pull request" },
   sizes: [20, 420],
-  async hold(size, mapped) {
+  async hold(size) {
     const marfa = await new ScriptedServer("github", {
       types: [
         "github.repository",
@@ -57,9 +57,13 @@ quietRun({
     const repository = github.addRepository("someone/tracker", {
       files: new Map([["docs/guide/start.md", "# Start\n"]]),
     });
-    const issues = Array.from({ length: size }, () =>
-      github.addIssue(repository),
-    );
+    const issues = Array.from({ length: size }, (_, at) => {
+      const issue = github.addIssue(repository);
+      // The stub's clock moves with every write, and a comment minutes after a
+      // new issue makes it one that may be mid-transfer, which waits.
+      if (at % 10 === 0) github.addComment(issue, "A comment");
+      return issue;
+    });
     for (const [at, issue] of issues.entries()) {
       if (at % 10 !== 1) continue;
       const other = issues[at - 1];
@@ -70,9 +74,6 @@ quietRun({
     }
     const [first] = issues;
     if (first === undefined) throw new Error("no issue");
-    // With a comment on an issue, a quiet run looks every issue up once more,
-    // which passes the limit on requests, so the count has no comment.
-    if (mapped === true) github.addComment(first, "A comment");
     github.addPullRequest(repository);
     const discussion = github.addDiscussion(repository, {
       created_at: "2026-01-05T09:00:00Z",
