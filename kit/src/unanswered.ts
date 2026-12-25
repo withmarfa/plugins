@@ -20,10 +20,19 @@ const typeBack = `Give an item that has left the connector's types its type back
 
 const ended = `${typeBack} ends ${String(keptDays)} days after`;
 
-export const outOfSight = (creates: boolean): string =>
-  creates
-    ? `the item is gone from Marfa or has left the connector's types, and the vendor may have made it, so nothing new of its type comes in. ${ended} the create was sent, and a copy that the vendor holds then comes in as another item`
-    : `the item is gone from Marfa or has left the connector's types. ${ended} the change was sent`;
+const copied = "and a copy that the vendor holds then comes in as another item";
+
+export function outOfSight(waiting: "create" | "remake" | "change"): string {
+  const gone = "the item is gone from Marfa or has left the connector's types";
+  switch (waiting) {
+    case "create":
+      return `${gone}, and the vendor may have made it, so nothing new of its type comes in. ${ended} the create was sent, ${copied}`;
+    case "remake":
+      return `${gone}, and the vendor may have made it again. ${ended} the change was sent, ${copied}`;
+    case "change":
+      return `${gone}. ${ended} the change was sent`;
+  }
+}
 
 const alone = "unanswered-create:";
 const together = "unanswered-creates";

@@ -250,8 +250,10 @@ it.each(["change", "remake"] as const)(
     expect(
       harness.server.rows.filter((row) => row.type === linkedType.id),
     ).toEqual([]);
-    expect(harness.problems()[`outbound-pending:${id}`]).toContain(
-      "this ends 30 days after",
+    const said = harness.problems()[`outbound-pending:${id}`] ?? "";
+    expect(said).toContain("this ends 30 days after");
+    expect(said.includes("comes in as another item")).toBe(
+      operation === "remake",
     );
     harness.server.tooOld = false;
     harness.clock.advance(30 * 24 * 3_600_000);

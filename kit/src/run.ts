@@ -3868,9 +3868,14 @@ export async function runOnce<E extends SettingsDeclaration>(
     ]);
     await store.fetch(tagged);
     const ids = new Set([
-      ...(await carriedNow()).filter(
-        (id) => store.get(id)?.waiting !== undefined || refusedOutbound.has(id),
-      ),
+      ...(await carriedNow()).filter((id) => {
+        const agreement = store.get(id);
+        const waits =
+          agreement?.state === "trashed" && inLane(id)?.item.state === "trashed"
+            ? agreement.waiting?.[stateKey]
+            : agreement?.waiting;
+        return waits !== undefined || refusedOutbound.has(id);
+      }),
       ...waitingIds.filter((id) => holdsSent(store.get(id))),
     ]);
     const reads = await setup.marfa.taggedMany(
@@ -7938,7 +7943,8 @@ export async function runOnce<E extends SettingsDeclaration>(
             key === connectKey ||
             mirrors(kind, key, current.properties) ||
             behind.includes(key) ||
-            (current.state === "trashed" && key === connectionsKey),
+            // When an edit in the bin was made settles it with the vendor's later.
+            (current.state === "trashed" && key !== stateKey),
         ),
       );
       const next = withoutWaiting(agreement);
@@ -9401,7 +9407,12 @@ export async function runOnce<E extends SettingsDeclaration>(
         const sentAt = record.agreement?.attempted ?? captured.item.updated_at;
         if (tookNone(record) || isForgotten(sentAt, clock.now()))
           await finishOutbound(id);
-        else suspend(outOfSight(captured.kind === "created"));
+        else
+          suspend(
+            outOfSight(
+              captured.kind === "created" ? "create" : record.operation,
+            ),
+          );
         return;
       }
       if (over === undefined) await madeAgain(record, live);

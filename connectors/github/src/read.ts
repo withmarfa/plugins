@@ -33,6 +33,7 @@ import {
   everyRow,
   type Row,
   writtenAs,
+  unmarked,
 } from "./entries.js";
 import {
   asApp,
@@ -2133,13 +2134,21 @@ async function checkComments(
       )
     ).flatMap((row) => linkOf(row) ?? []),
   );
-  const known = new Set(rows.map(linkOf));
+  const texts = new Map(
+    rows.map((row) => [linkOf(row), row.properties["body"]] as const),
+  );
+  // An edit read while the row was in the bin is behind what later reads ask
+  // for. A mapping can leave the text out of the row.
+  const missed = ({ node_id: node, body }: RestComment): boolean =>
+    !texts.has(node) ||
+    (typeof texts.get(node) === "string" &&
+      texts.get(node) !== unmarked(body ?? ""));
   await writeComments(
     context,
     octokit,
     where,
     // Rows this run wrote have no connection to the repository until it ends.
-    all.filter(({ node_id: node }) => !written.has(node) && !known.has(node)),
+    all.filter((comment) => !written.has(comment.node_id) && missed(comment)),
     new Map(),
   );
   const listed = new Set(all.map((comment) => comment.node_id));
