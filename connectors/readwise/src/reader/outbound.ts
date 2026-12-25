@@ -1,4 +1,5 @@
 import {
+  Declined,
   Refused,
   Unreachable,
   type Change,
@@ -797,8 +798,13 @@ async function performChange(
     } else readerId = (await client.save(operation.body)).id;
   }
   let row = await client.document(readerId);
-  if (row === undefined)
-    throw new Refused("Reader write target is missing; it is never recreated");
+  if (row === undefined) {
+    const message = "Reader write target is missing; it is never recreated";
+    // Lets go of an edit an earlier run sent, so that a read can archive the row.
+    throw operation.kind === "update"
+      ? new Declined(message, { leave: true })
+      : new Refused(message);
+  }
   assertDocument(row);
   if (
     operation.kind === "source-create" &&

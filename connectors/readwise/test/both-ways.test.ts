@@ -616,4 +616,24 @@ describe("a document edited in Marfa", () => {
     await run.once();
     expect(inReader()).toMatchObject({ title: "Mine", location: "shortlist" });
   });
+
+  it("is archived once Reader has deleted it, though Reader failed the edit before", async () => {
+    const { run, id } = await documentOf();
+    run.marfa.edit(id, { title: "Mine" });
+    run.vendor.fail("down", /^PATCH/);
+    await run.once();
+    run.vendor.documents.clear();
+    // One more, since a listing with nothing in it proves nothing gone.
+    run.vendor.documents.set("doc-2", { id: "doc-2", category: "article" });
+    const { state } = run.marfa.connectorState as {
+      state: Record<string, object>;
+    };
+    // Has the next run read the whole of Reader.
+    Reflect.deleteProperty(state["listing"] ?? {}, "fullAt");
+    await run.once();
+    expect(run.marfa.byId(id)).toMatchObject({
+      state: "archived",
+      properties: { title: "Mine" },
+    });
+  });
 });
