@@ -3,8 +3,10 @@ import {
   agreementIn,
   at,
   held,
+  holdsSent,
   stateKey,
   type Agreement,
+  type Conflicts,
   type StoredAgreement,
 } from "./agreement.js";
 import { readStatusReturn, type StatusReturn } from "./status-return.js";
@@ -579,11 +581,20 @@ export function capBytes(text: string, bytes: number): string {
   return kept;
 }
 
-// `Store.set` gives up `beside` where it has no room, so nothing else is given
-// up for it.
+// `Store.set` gives these up where it has no room, so nothing else is given up
+// for them.
 export function fits(agreement: Agreement, spare = 0): boolean {
-  const rest = JSON.stringify({ ...agreement, beside: undefined });
+  const rest = JSON.stringify({
+    ...agreement,
+    sent: undefined,
+    beside: undefined,
+  });
   return Buffer.byteLength(rest) <= recordBytes - spare;
+}
+
+// Whether it can be kept with nothing given up.
+export function fitsWhole(agreement: Agreement): boolean {
+  return Buffer.byteLength(JSON.stringify(agreement)) <= recordBytes;
 }
 
 // The reason goes first where both would pass the instance's cap, and nothing
@@ -622,6 +633,7 @@ export class AgreementBlocked extends Error {
 }
 
 export class Store {
+  private readonly conflicts = new Map<string, Conflicts>();
   private readonly read = new Map<string, Agreement | null>();
   private readonly pending = new Map<string, Agreement | null>();
   readonly oversized = new Set<string>();
@@ -685,17 +697,24 @@ export class Store {
     const wanted = [...new Set(ids)].filter((id) => !this.read.has(id));
     for (let at = 0; at < wanted.length; at += perRequest) {
       const page = wanted.slice(at, at + perRequest);
-      const found = await this.marfa.lookupAgreements(this.connectorId, page);
+      const found = (
+        await this.marfa.lookupAgreements(this.connectorId, page)
+      ).map((row) => ({ ...row, agreement: agreementOf(row.record) }));
       for (const id of page) this.read.set(id, null);
-      for (const row of found) {
-        const agreement = await this.recoverStatus(
-          row.item_id,
-          agreementOf(row.record),
-        );
-        this.read.set(row.item_id, agreement ?? null);
-        if (agreement?.link !== undefined)
-          this.hooks?.agreed(row.item_id, agreement.link, false);
-        savedAt?.set(row.item_id, row.updated_at);
+      const unsure = found.flatMap(({ item_id: id, agreement }) =>
+        agreement?.statusWrite === undefined ? [] : [id],
+      );
+      const live = new Map(
+        (await this.marfa.raw.withWriters(unsure, [])).map(
+          (item) => [item.id, item] as const,
+        ),
+      );
+      for (const { item_id: id, agreement, updated_at: at } of found) {
+        const agreed = await this.recoverStatus(id, agreement, live.get(id));
+        this.read.set(id, agreed ?? null);
+        if (agreed?.link !== undefined)
+          this.hooks?.agreed(id, agreed.link, false);
+        savedAt?.set(id, at);
       }
     }
   }
@@ -703,11 +722,13 @@ export class Store {
   private async recoverStatus(
     id: string,
     agreement: Agreement | undefined,
+    live?: Item,
   ): Promise<Agreement | undefined> {
     const intended = agreement?.statusWrite;
     if (!agreement || !intended) return agreement;
     const raw = this.marfa.raw;
-    const current = await raw.item(id, true);
+    // A bulk read leaves out the bin.
+    const current = live ?? (await raw.item(id, true));
     if (!current || current.version <= intended.version) return agreement;
     const successor =
       current.version === intended.version + 1
@@ -797,11 +818,38 @@ export class Store {
     return this.read.get(id) ?? undefined;
   }
 
+  // Kept with the row's agreement until the run is about to report, and answers
+  // all of that side which the run has settled of the row.
+  settled(
+    id: string,
+    side: keyof Conflicts,
+    fields: readonly string[],
+  ): readonly string[] {
+    const known = this.conflicts.get(id);
+    const all = [...new Set([...(known?.[side] ?? []), ...fields])];
+    const unsaid = { ...known, [side]: all };
+    this.conflicts.set(id, unsaid);
+    const agreement = this.get(id);
+    if (agreement !== undefined) this.set(id, { ...agreement, unsaid });
+    return all;
+  }
+
+  // The run says them now, so the last save leaves none to the next.
+  said(): void {
+    for (const id of this.conflicts.keys()) {
+      const agreement = this.get(id);
+      if (agreement === undefined) continue;
+      const left = { ...agreement };
+      Reflect.deleteProperty(left, "unsaid");
+      this.pending.set(id, left);
+    }
+  }
+
   set(id: string, agreement: Agreement): void {
     this.hooks?.changed(id);
     // An agreement rebuilt for its fields keeps the row's agreed tags, when it
-    // was settled, who wrote what, what the vendor held before its trash, and
-    // what the connector reads back.
+    // was settled, who wrote what, what the vendor held before its trash, what
+    // the connector reads back, and what is yet to be said.
     const was = this.get(id);
     const next: Agreement = { ...agreement };
     for (const key of [
@@ -812,6 +860,7 @@ export class Store {
       "wrote",
       "beforeTrash",
       "beside",
+      "unsaid",
     ] as const)
       if (next[key] === undefined && was?.[key] !== undefined)
         Object.assign(next, { [key]: was[key] });
@@ -838,8 +887,9 @@ export class Store {
     );
     Reflect.deleteProperty(next, "moved");
     if (moved.length > 0) next.moved = Object.fromEntries(moved);
-    if (Buffer.byteLength(JSON.stringify(next)) > recordBytes)
-      Reflect.deleteProperty(next, "beside");
+    for (const key of ["unsaid", "sent", "beside"] as const)
+      if (next[key] !== undefined && !fitsWhole(next))
+        Reflect.deleteProperty(next, key);
     for (const key of ["theirs", "edited", "moved"] as const)
       if (next[key] !== undefined && !fits(next))
         Reflect.deleteProperty(next, key);
@@ -859,6 +909,35 @@ export class Store {
     this.hooks?.changed(id);
     if (this.get(id)?.link !== undefined) this.hooks?.unagreed(id);
     this.pending.set(id, null);
+  }
+
+  // Keeps what these say before it is acted on, and answers the rows that Marfa
+  // kept nothing of, which must then not be acted on.
+  async keep(
+    ids: Iterable<string>,
+    check: () => void,
+  ): Promise<ReadonlySet<string>> {
+    const unkept = new Set<string>();
+    let left = [...ids];
+    // Those with nothing kept yet, such as of rows just made, go along: what a
+    // person then changes on one would be lost.
+    if (left.length > 0)
+      for (const [id, agreement] of this.pending)
+        if (agreement !== null && !this.read.get(id)) left.push(id);
+    while (left.length > 0)
+      try {
+        await this.flush(left, check);
+        break;
+      } catch (error) {
+        if (!(error instanceof AgreementBlocked)) throw error;
+        for (const id of error.ids) {
+          unkept.add(id);
+          if (error.reason === "agreement-skipped") this.forget(id);
+        }
+        // One that is too large stops the save of every other.
+        left = left.filter((id) => !unkept.has(id));
+      }
+    return unkept;
   }
 
   async flush(only?: readonly string[], check?: () => void): Promise<void> {
@@ -891,6 +970,8 @@ export class Store {
               waiting:
                 agreement.waiting !== undefined ||
                 agreement.tags?.due === true ||
+                agreement.unsaid !== undefined ||
+                holdsSent(agreement) ||
                 agreement.copy === true,
               record: agreement,
             },

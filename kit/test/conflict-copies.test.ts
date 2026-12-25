@@ -62,6 +62,23 @@ async function bothChanged(
 }
 
 describe("an edit the vendor's later change replaces", () => {
+  it("is kept once though the row changed again before the vendor's value was written", async () => {
+    const { held, row } = await bothChanged(60_000, {
+      conflictedCopy: { create: false },
+      policy: () => ({ owned: true }),
+    });
+    harness.server.beforeAnswer = ({ method, path }) => {
+      if (method !== "PATCH" || !path.endsWith(row.id)) return;
+      harness.server.beforeAnswer = undefined;
+      harness.server.edit(row.id, { note: "mine" });
+    };
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.byId(row.id).properties["title"]).toBe(
+      "One, by the vendor",
+    );
+    expect(copies()).toHaveLength(1);
+  });
+
   it("is kept as a conflicted copy where the kind keeps copies", async () => {
     const { held, row } = await bothChanged(60_000, {
       conflictedCopy: { create: false },

@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  asAgreedSince,
   carried,
   changedInMarfa,
   mark,
   merge,
   noteWaiting,
   sideOf,
+  withSent,
   type Agreement,
 } from "../src/agreement.js";
 
@@ -392,6 +394,110 @@ describe("carried", () => {
     });
     expect(next.moved).toEqual({ body: moved.body });
   });
+});
+
+it("agrees nothing on a field that the answer to a trash keeps", () => {
+  const agreement = agreed(base);
+  const next = carried({
+    fields,
+    agreement,
+    properties: base,
+    state: "trashed",
+    changed: [],
+    answered: {
+      source_id: "a:1",
+      properties: { title: "Closed", labels: ["a"] },
+      keep: ["body"],
+    },
+  });
+  expect(next.vendor).toEqual(sideOf(fields, { ...base, title: "Closed" }));
+  expect(next.beforeBin).toEqual({ title: mark("One") });
+});
+
+it("goes back after two answers in the bin to what was agreed before the first", () => {
+  const inBin = (agreement: Agreement, title: string) =>
+    carried({
+      fields,
+      agreement,
+      properties: base,
+      state: "trashed",
+      changed: [],
+      answered: { source_id: "a:1", properties: { ...base, title } },
+    });
+  const next = inBin(inBin(agreed(base), "Closed"), "Closed again");
+  expect(next.vendor["title"]).toBe(mark("Closed again"));
+  expect(next.beforeBin).toEqual({ title: mark("One") });
+});
+
+it("keeps what is sent of a field named like an object's own method", () => {
+  const agreement: Agreement = { ...agreed(base), sent: { title: ["a"] } };
+  expect(withSent(agreement, { toString: "b" }).sent).toEqual({
+    title: ["a"],
+    toString: ["b"],
+  });
+});
+
+describe("asAgreedSince", () => {
+  it("keeps of what was journaled only what the write carried", () => {
+    const journaled: Agreement = {
+      ...agreed(base),
+      sent: { title: ["a"], body: ["b"] },
+      beforeBin: { body: "b" },
+      unsaid: { kept: ["body"] },
+    };
+    const now: Agreement = {
+      ...agreed({ ...base, body: "Later" }),
+      sent: { title: ["c"], labels: ["d"] },
+    };
+    expect(
+      asAgreedSince(journaled, now, new Set(["title"]), {
+        status: false,
+        connections: false,
+      }),
+    ).toEqual({
+      ...now,
+      sent: { title: ["a"], labels: ["d"] },
+    });
+  });
+
+  it.each([false, true])(
+    "keeps the status and the connections since only where the write carries none, carrying %s",
+    (carries) => {
+      const sides = (at: string): Agreement => ({
+        ...agreed(base),
+        file: { key: at, ref: at, mime: at },
+        waiting: { title: at, body: at },
+        edited: { title: at, body: at },
+        moved: { title: at, body: at },
+        theirs: { title: at, body: at },
+      });
+      const parts = (at: string): Partial<Agreement> => ({
+        paired: { type: at, row: at, base: at },
+        connections: { [at]: [] },
+        apart: { [at]: [] },
+        pending: { [at]: [] },
+        refusals: { [at]: { targets: [], why: at } },
+        positions: { [at]: { [at]: 1 } },
+        pendingAt: { [at]: { [at]: 1 } },
+      });
+      const both = { title: "then", body: "now" };
+      expect(
+        asAgreedSince(
+          { ...sides("then"), ...parts("then") },
+          { ...sides("now"), ...parts("now") },
+          new Set(["title"]),
+          { status: carries, connections: carries },
+        ),
+      ).toEqual({
+        ...sides("now"),
+        ...parts(carries ? "then" : "now"),
+        waiting: both,
+        edited: both,
+        moved: both,
+        theirs: both,
+      });
+    },
+  );
 });
 
 describe("a field the vendor changed while an edit of it waited", () => {

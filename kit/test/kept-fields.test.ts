@@ -204,6 +204,7 @@ describe("a field the entry keeps", () => {
     const given = held();
     await ran(given);
     const { id } = harness.server.row("a:1");
+    harness.server.edit(id, { body: "Hello, by a person" });
     harness.server.agreements.delete(id);
     given.entries = [unread("One")];
     await ran(given);
@@ -244,13 +245,15 @@ describe("a field the entry keeps", () => {
       policy: () => ({ firstAgreement: "preserve" as const }),
     };
     await ran(given);
-    harness.server.agreements.delete(harness.server.row("a:1").id);
+    const { id } = harness.server.row("a:1");
+    harness.server.edit(id, { note: "Mine" });
+    harness.server.agreements.delete(id);
     given.entries = [unread("One")];
     await ran(given);
     given.entries = [
       { ...whole, properties: { ...whole.properties, note: "Later" } },
     ];
-    expect(await ran(given)).toMatchObject({ note: "Hello" });
+    expect(await ran(given)).toMatchObject({ note: "Mine" });
     expect(given.changes.at(-1)?.changed).toContain("note");
   });
 

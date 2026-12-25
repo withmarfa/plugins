@@ -343,6 +343,28 @@ describe("a value a person wrote before the mapping carried its field", () => {
     },
   );
 
+  it("is no longer there to name once a run that replaced it was cut off", async () => {
+    held.conflictedCopy = undefined;
+    carry(from("title"));
+    await ran(held.entries);
+    harness.server.edit(row().id, { summary: "a person's" });
+    carry(note);
+    held.entries = [entry({ note: "first" })];
+    harness.server.refuseWhere(
+      "POST /connectors/connector-1/agreements",
+      () => row().properties["summary"] === "first",
+      503,
+      "unavailable",
+    );
+    expect(await harness.twoWay(held)).not.toBe(0);
+    harness.server.stopRefusing();
+    expect(row().properties["summary"]).toBe("first");
+    await ran([entry({ note: "second" })]);
+    expect(row().properties["summary"]).toBe("second");
+    expect(sent()).toEqual([]);
+    expect(harness.problems()).toEqual({});
+  });
+
   it("stays unsent where the vendor holds none, until one side changes it", async () => {
     await theirs[0]?.[1]();
     carry(note);

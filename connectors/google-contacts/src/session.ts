@@ -211,7 +211,6 @@ export class Session {
           seen.handed.get(id) === contact.updated))
     )
       return contact;
-    this.askAgain(id);
     throw contact === undefined ? noLongerHeld(item) : changedSince(item);
   }
 

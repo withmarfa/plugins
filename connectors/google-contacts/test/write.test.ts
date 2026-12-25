@@ -76,6 +76,57 @@ test("an edit changes what it names and leaves everything else of the contact's"
   expect(w.harness.problems()).toEqual({});
 });
 
+test.each([
+  [
+    "an edit",
+    edit,
+    (id: string) => {
+      w.marfa.edit(id, { notes: "Mine" });
+    },
+    (id: string) => {
+      w.marfa.edit(id, { notes: null });
+    },
+  ],
+  [
+    "a star",
+    /members:modify$/,
+    (id: string) => {
+      w.marfa.setTags(id, ["favorite"]);
+    },
+    (id: string) => {
+      w.marfa.setTags(id, []);
+    },
+  ],
+])(
+  "%s that Google took without an answer, and that was undone, stays undone though the feed tells of it late",
+  async (_, call, change, undo) => {
+    const person = w.people.add(named("Ada"));
+    await w.once();
+    const { id } = w.row(person);
+    const starred = w.people.group("starred");
+    const now = (): unknown[] => [
+      person.fields["biographies"]?.[0]?.["value"],
+      person.groups.has(starred.id),
+      w.row(person).properties["notes"],
+      w.marfa.tags.get(id) ?? [],
+    ];
+    const before = now();
+    w.people.behindMs = 5 * minute;
+    w.later(minute);
+    change(id);
+    w.people.arm(call, { kind: "lost" });
+    await w.once();
+    expect(now()).not.toEqual(before);
+    w.later(minute);
+    undo(id);
+    await w.once();
+    w.later(6 * minute);
+    await w.once();
+    await w.once();
+    expect(now()).toEqual(before);
+  },
+);
+
 test("a new first email becomes the main one in Google", async () => {
   const person = w.people.add({
     ...named("Ada"),

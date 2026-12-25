@@ -60,7 +60,7 @@ describe("a create", () => {
 });
 
 describe("a vendor's answer", () => {
-  it("replaces what the vendor last held whole, so a field it dropped is agreed gone", async () => {
+  it("agrees only on what the edit carried, so a field the vendor dropped meanwhile is cleared by the next read", async () => {
     const held = vendor([
       { ...one, properties: { ...one.properties, note: "vendor's" } },
     ]);
@@ -77,7 +77,7 @@ describe("a vendor's answer", () => {
     ];
     held.changes.length = 0;
     expect(await harness.twoWay(held)).toBe(0);
-    expect(harness.server.row("a:1").properties["note"]).toBe("vendor's");
+    expect(harness.server.row("a:1").properties["note"]).toBeUndefined();
     expect(held.changes).toEqual([]);
   });
 });

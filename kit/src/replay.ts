@@ -1,4 +1,4 @@
-import { stateEdited, type Agreement } from "./agreement.js";
+import { at, marksOf, stateEdited, type Agreement } from "./agreement.js";
 import type { Change, Connector, Item, SettingsDeclaration } from "./define.js";
 import { checkedJson, digest } from "./inbound-retry.js";
 import {
@@ -118,9 +118,31 @@ const takenBack = (
   live: Item | undefined,
 ): live is Item => live?.type === item.type && live.state !== "trashed";
 
+// Nothing of the edit is on the row any more, and some of it is the vendor's
+// again: a later change there replaced it, which sending it again would undo, or
+// a person undid it.
+function isReplaced(
+  { kind, item, changed }: Change,
+  live: Item | undefined,
+  agreement: Agreement | undefined,
+): boolean {
+  if (kind !== "updated" || live === undefined) return false;
+  const now = marksOf(changed, live.properties);
+  const sent = marksOf(changed, item.properties);
+  return (
+    [...changed].every((field) => now[field] !== sent[field]) &&
+    [...changed].some(
+      (field) => now[field] === at(agreement?.vendor ?? {}, field),
+    )
+  );
+}
+
 export type ReplayOutcome =
   | { readonly does: "waits"; readonly reason: string }
-  | { readonly does: "carried" | "asked later" | "refused" | "sent" }
+  | {
+      readonly does:
+        "carried" | "replaced" | "asked later" | "refused" | "sent";
+    }
   | { readonly does: "restored"; readonly row: Item };
 
 // What becomes of a journaled write, by what its row says now.
@@ -137,6 +159,7 @@ export function replayOutcome(
     readonly refused: boolean;
     readonly purgeWaits: boolean;
     readonly refusedAsIs: boolean;
+    readonly agreement: Agreement | undefined;
   },
 ): ReplayOutcome {
   const open = !record.acknowledged;
@@ -149,6 +172,7 @@ export function replayOutcome(
   if (!open) return { does: "sent" };
   const reason = whyUnproven(change, live, known.declared);
   if (reason !== undefined) return { does: "waits", reason };
+  if (isReplaced(change, live, known.agreement)) return { does: "replaced" };
   return change.kind === "trashed" && takenBack(record, live)
     ? { does: "restored", row: live }
     : { does: "sent" };

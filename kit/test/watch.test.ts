@@ -661,7 +661,8 @@ describe("what was agreed", () => {
   it("seeds a row from the vendor after the connector's state is cleared, carrying nothing", async () => {
     const held = vendor([one]);
     await harness.twoWay(held);
-    const written = harness.server.row("a:1").updated_at;
+    const { id } = harness.server.row("a:1");
+    const written = harness.server.edit(id, { title: "Mine" }).updated_at;
     harness.server.states.clear();
     harness.server.agreements.clear();
     held.entries = [

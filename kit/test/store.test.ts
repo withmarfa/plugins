@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { agreedLink, type Agreement } from "../src/agreement.js";
 import type { Marfa } from "../src/marfa.js";
-import { Store, withRefusal } from "../src/store.js";
+import { fits, Store, withRefusal } from "../src/store.js";
 
 describe("the store", () => {
   it("retains an oversized prerequisite without clearing it or sending a batch", async () => {
@@ -40,6 +40,7 @@ describe("the store", () => {
 it.each<[string, Partial<Agreement>]>([
   ["what the vendor moved", { moved: { note: "2" } }],
   ["the marks of what waits", { edited: { note: "2" } }],
+  ["a conflict yet to be said", { unsaid: { kept: ["note"] } }],
 ])("leaves out %s where the agreement has no room for it", async (_, extra) => {
   const bare: Agreement = {
     vendor: { note: "1" },
@@ -195,6 +196,32 @@ describe("agreement acknowledgments", () => {
       set: [expect.objectContaining({ item_id: "skip" })],
       clear: [],
     });
+  });
+  it("gives up what was sent, and nothing a trash kept, where there is no room for both", () => {
+    const { store } = fixture([]);
+    const trashed: Agreement = {
+      ...agreement,
+      state: "trashed",
+      beforeTrash: "x".repeat(8_000),
+    };
+    const both = { ...trashed, sent: { note: ["y".repeat(9_000)] } };
+    expect(fits(both)).toBe(true);
+    store.set("one", both);
+    expect(store.get("one")).toEqual(trashed);
+  });
+  it("keeps the others where one is too large or its row is gone, and answers which it did not", async () => {
+    const { store, calls } = fixture([
+      { written: 1, cleared: 0, skipped: ["gone"] },
+    ]);
+    store.set("ok", agreement);
+    store.set("gone", agreement);
+    const large = { ...agreement, link: agreedLink("x".repeat(17_000)) };
+    store.set("large", large);
+    const unkept = await store.keep(["ok", "gone", "large"], () => undefined);
+    expect([...unkept].sort()).toEqual(["gone", "large"]);
+    expect(calls).toHaveLength(1);
+    expect(store.get("gone")).toBeUndefined();
+    expect(store.get("large")).toEqual(large);
   });
   it.each([
     undefined,

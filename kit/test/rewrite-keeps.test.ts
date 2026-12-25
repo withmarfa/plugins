@@ -214,6 +214,24 @@ it("names no text the connector left on a former type, and what the owner wrote 
   expect(left("note")).toContain(`what was in note on ${row("a:2").id}`);
 });
 
+it("names no text of the vendor's that a run cut off as it wrote it left there", async () => {
+  await ran();
+  held.entries = [
+    { ...one, properties: { ...one.properties, note: "second" } },
+  ];
+  harness.server.refuseWhere(
+    "POST /connectors/connector-1/agreements",
+    () => row().properties["note"] === "second",
+    503,
+    "unavailable",
+  );
+  expect(await harness.twoWay(held)).not.toBe(0);
+  harness.server.stopRefusing();
+  expect(row().properties["note"]).toBe("second");
+  await movedOnto(bare);
+  expect(left("note")).toBeUndefined();
+});
+
 it("gives a field of the owner's the mapping's value where the new mapping fills it, and names the owner's", async () => {
   await ran();
   await movedOnto(task);

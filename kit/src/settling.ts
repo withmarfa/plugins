@@ -80,6 +80,9 @@ export function settleRow(
     "moved",
     "copying",
     "statusWrite",
+    "writing",
+    "sent",
+    ...(state === "trashed" ? [] : (["beforeBin"] as const)),
   ] as const)
     Reflect.deleteProperty(next, key);
   const waiting = Object.entries(agreement.waiting ?? {}).filter(

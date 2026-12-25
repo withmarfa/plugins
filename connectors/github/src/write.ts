@@ -262,7 +262,7 @@ export function allKept(context: Context): Record<string, Kept> {
     : {};
 }
 
-// An answer names every field the vendor holds, or the next read takes the missing one for a vendor change.
+// An answer names every field the change carried, or the next read takes the missing one for a vendor change.
 function answerOf(context: Context, comment: Comment): Entry {
   return commentEntry(
     comment,

@@ -310,13 +310,14 @@ export interface RunContext<E extends SettingsDeclaration> {
    */
   readonly scheduled: boolean;
   /**
-   * The rows with a change to send, by type, named as `hints` names them, for a run that can't read everything.
+   * The rows with a change to send, or whose last change got no answer, by type, named as `hints` names them, for a run that can't read everything.
    * It leaves out each row this run already handed over and each whose change the vendor refused and that stands.
    */
   readonly unsent: () => Promise<ReadonlyMap<string, ReadonlySet<string>>>;
   /**
    * Says that this run, asked for everything, didn't read a type, or the rows `keys` names by the vendor's id.
    * The kit then sends no edit of such a row, its tags, favorite and connections included, unless the run hands the row over. The edit waits for a run that reads it.
+   * Where a run for everything says nothing of a row, and names it neither here nor in `stillThere`, a change to it that got no answer counts as one the vendor didn't take.
    */
   readonly unread: (type: string, keys?: Iterable<string>) => void;
   /**
@@ -1157,9 +1158,10 @@ export interface Connector<
    * Carries a Marfa change to the vendor, once per row: a `created` change
    * before `run` reads the vendor, the rest after.
    *
-   * It may answer the vendor's entry as the write left it, which the kit takes
-   * as the vendor's state, connections included (one the vendor refused is
-   * taken back in Marfa); otherwise the carried values are.
+   * It may answer the entry as the write left it: the vendor's state of what
+   * the change carried, connections included (one the vendor refused is taken
+   * back in Marfa), which is otherwise the carried values. Any other field it
+   * states differently is written onto the row unless Marfa changed it too.
    *
    * Resolving means the vendor took it or there was nothing to send, never a
    * refusal. Otherwise throw:

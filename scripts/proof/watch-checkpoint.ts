@@ -454,9 +454,11 @@ export async function proveWatchCheckpoint(
               if (event.stage === "checkpoint") {
                 assert.deepEqual(event.result, { committed: true });
                 assert.deepEqual((await test.state())["state"], { page });
+                // The read before it says that nothing sent had landed.
+                const { record } = required((await test.held([row.id]))[0]);
                 assert.deepEqual(
-                  required((await test.held([row.id]))[0]).record,
-                  pending.record,
+                  { ...record, sent: undefined },
+                  { ...pending.record, sent: undefined },
                 );
               }
             };

@@ -449,6 +449,8 @@ export function twoWayConnector(held: Vendor) {
               baseline: null,
             })))
           : undefined;
+      if (intent?.requestNotApplied === true)
+        await context.outbound.prepareRetry(change.item.id, intent.token);
       if (held.unreachable?.has(change.item.id) === true) {
         throw new Unreachable(`${change.item.id} cannot be reached`);
       }
