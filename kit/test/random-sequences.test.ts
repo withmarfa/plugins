@@ -112,6 +112,8 @@ class Unit {
   readonly asides = new Set<Value>();
   // As the service last stated it.
   private heard: Value;
+  // When a person last set it in Marfa, though it was undone since.
+  setAt = 0;
   // Sent with no answer, by when, until a run that ended well read the service.
   // Its user setting one of them can't be told from the answer.
   private readonly unanswered = new Map<Value, number>();
@@ -172,6 +174,7 @@ class Unit {
       value,
     );
     this.typed.add(`${side} ${String(value)}`);
+    if (side === "marfa") this.setAt = at;
     this.made.push(one);
     this.here[side] = { value, from: one };
   }
@@ -360,6 +363,9 @@ class Sequence {
   // field that keeps the note there.
   private readonly remaps: boolean;
   private on = true;
+  // Restored since the last run that ended well: a restore made as the kind is
+  // turned off isn't sent, so the service has nothing to state the item for.
+  private restored = false;
   // The run under way is the first with the kind on again: an edit that it finds
   // as it settles the rows stays unsent, and one made later is sent.
   private begins = false;
@@ -550,7 +556,7 @@ class Sequence {
       this.pick([...this.fields, ...this.fields, ...tagNames, favorite]);
     if (side === "marfa" && name === "note" && this.noteAt !== this.notePlace)
       return;
-    // A rewrite never erases a word that its type lacks, so it would wait.
+    // Nor may a person give it one that keeps a rewrite waiting.
     if (
       side === "marfa" &&
       name === "status" &&
@@ -612,18 +618,22 @@ class Sequence {
       (mapping.rewrites.length > 0 || this.noteAt !== this.notePlace)
     )
       return;
-    const live = [...this.things].every(
-      ([id, one]) =>
-        (this.row(id)?.state ?? "active") === "active" &&
-        unitOf(one, "status").aside === undefined,
+    const active = [...this.things.keys()].every(
+      (id) => (this.row(id)?.state ?? "active") === "active",
     );
+    // A rewrite never erases a word that its type lacks, so it would wait.
+    const movable =
+      active &&
+      [...this.things.values()].every(
+        (one) => unitOf(one, "status").aside === undefined,
+      );
     const way = !this.on
       ? "on"
       : this.pick([
-          "off",
+          ...(active && !this.restored ? ["off"] : []),
           ...(this.onto === other
-            ? ["to another field", ...(live ? ["back"] : [])]
-            : ["onto another type", ...(live ? ["with its rows"] : [])]),
+            ? ["to another field", ...(movable ? ["back"] : [])]
+            : ["onto another type", ...(movable ? ["with its rows"] : [])]),
         ]);
     this.look();
     for (const one of this.things.values()) {
@@ -687,6 +697,7 @@ class Sequence {
     if (!trash && this.held.journaled === true) return;
     if (trash) this.harness.server.trash(row.id);
     else this.harness.server.restore(row.id);
+    this.restored ||= !trash;
     this.steps.push(
       `marfa ${trash ? "trashes" : "restores"} ${String(row.source_id)}`,
     );
@@ -779,7 +790,7 @@ class Sequence {
     };
     this.begins &&= this.on;
     const code = await this.harness.twoWay(this.held);
-    if (code === 0) this.begins = false;
+    if (code === 0) this.begins = this.restored = false;
     server.beforeAnswer = undefined;
     server.stopRefusing();
     this.failing = undefined;
@@ -838,7 +849,7 @@ class Sequence {
             if (
               ended &&
               unit.value("marfa") === unit.value("service") &&
-              Math.max(one.changed, unit.last("marfa")?.at ?? 0) <= this.read &&
+              Math.max(one.changed, unit.setAt) <= this.read &&
               !this.strays.has(one)
             )
               this.find(

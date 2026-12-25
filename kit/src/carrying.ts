@@ -379,31 +379,24 @@ export function settleFields(
   );
 }
 
-// Marfa's side of a field settled since a write was sent stays as it was
-// settled, and the vendor's too where the write did not carry it.
+// Both sides of a field settled since a write was sent stay as they were
+// settled: what the write carried of it is in the place the mapping left.
 export function keepCarrying(
   before: Agreement | undefined,
   answered: Agreement,
-  sent: ReadonlySet<string>,
 ): Agreement {
   if (before?.carriedAs === undefined) return answered;
   const settled = before.carriedAs.fields;
-  const side = (
-    of: "marfa" | "vendor",
-    fields: readonly string[],
-  ): Record<string, string> => ({
-    ...without(answered[of], new Set(fields)),
+  const side = (of: "marfa" | "vendor"): Record<string, string> => ({
+    ...without(answered[of], new Set(settled)),
     ...Object.fromEntries(
-      Object.entries(before[of]).filter(([field]) => fields.includes(field)),
+      Object.entries(before[of]).filter(([field]) => settled.includes(field)),
     ),
   });
   return {
     ...answered,
-    marfa: side("marfa", settled),
-    vendor: side(
-      "vendor",
-      settled.filter((field) => !sent.has(field)),
-    ),
+    marfa: side("marfa"),
+    vendor: side("vendor"),
     byHand: before.byHand ?? [],
   };
 }

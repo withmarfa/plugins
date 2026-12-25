@@ -5333,13 +5333,21 @@ export async function runOnce<E extends SettingsDeclaration>(
     return true;
   };
   // The journal keeps what these hold, so they need no save of their own.
-  const markJournaled = ({ change }: OutboundRecord): void => {
+  const markJournaled = ({
+    change,
+    agreement: sentOn,
+  }: OutboundRecord): void => {
     const { id, properties } = change.item;
     const agreement = store.get(id);
     if (agreement === undefined) return;
     const { tags, favorite } = change;
+    const { carriedAs } = agreement;
+    // The item holds none of a field that the mapping has moved since.
+    const moved =
+      carriedAs?.id === sentOn?.carriedAs?.id ? [] : (carriedAs?.fields ?? []);
+    const sent = [...change.changed].filter((field) => !moved.includes(field));
     store.set(id, {
-      ...withSent(agreement, marksOf(change.changed, properties)),
+      ...withSent(agreement, marksOf(sent, properties)),
       ...((tags !== undefined || favorite !== undefined) && {
         tags: {
           epoch: "",
@@ -8535,7 +8543,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           answered !== undefined &&
           before?.carriedAs?.id !== record.agreement?.carriedAs?.id
         )
-          store.set(id, keepCarrying(before, answered, sent));
+          store.set(id, keepCarrying(before, answered));
         if (record.answer !== undefined && live.state !== "trashed") {
           await rows.adoptAnswer({
             id,
@@ -8843,7 +8851,11 @@ export async function runOnce<E extends SettingsDeclaration>(
           : [...begun.values()].map((row) => row.item)) {
           if (item.type !== type) continue;
           if (begun === undefined || !known(item.id))
-            read.rows.set(item.id, { frames: [{ item }], purged: false });
+            read.rows.set(item.id, {
+              ...read.rows.get(item.id),
+              frames: [...(read.rows.get(item.id)?.frames ?? []), { item }],
+              purged: false,
+            });
           if (
             !read.connected.has(item.id) &&
             connections.typesFrom(type).length > 0

@@ -129,6 +129,23 @@ describe("a purge made just before another kind", () => {
   });
 });
 
+it("takes no value that a run stopped after writing for the vendor's change, where a rewrite moved the item since", async () => {
+  await run();
+  held.notes = [entry("note", "Theirs")];
+  harness.server.refuseWhere(
+    "POST /connectors/connector-1/agreements",
+    () => harness.server.row("note").properties["title"] === "Theirs",
+    503,
+    "unavailable",
+  );
+  expect(await harness.twoWay(held)).not.toBe(0);
+  harness.server.stopRefusing();
+  harness.server.edit(id("note"), { title: "Mine" });
+  rewrite("note", other);
+  expect(await run()).toEqual(["updated title of v-note"]);
+  expect(harness.problems()).toEqual({});
+});
+
 describe("the connections to the rows of a kind mapped elsewhere and turned off", () => {
   const about: ConnectionDefinition = {
     id: "test.about",

@@ -271,17 +271,30 @@ describe("an edit not sent before the mapping moved its field", () => {
     await staysAndIsNamed("second");
   });
 
-  it("clears nothing at the vendor, which took it with no answer", async () => {
-    held.unreachable = new Set([row().id]);
-    await ran();
-    expect(sent()).toEqual([["note"]]);
-    held.unreachable = undefined;
-    carry({ ...from("title"), remark: { from: "note" } });
-    await ran([entry({ note: "by a person" })]);
-    expect(sent()).toEqual([]);
-    expect(row().properties["remark"]).toBe("by a person");
-    expect(harness.problems()).toEqual({});
-  });
+  it.each([
+    ["", false, false],
+    [" and is asked again", true, false],
+    [" and is compared before it is asked again", true, true],
+  ])(
+    "clears nothing at the vendor, which took it with no answer%s",
+    async (_how, journaled, compared) => {
+      const taken = entry({ note: "by a person" });
+      held.journaled = journaled;
+      held.unreachable = new Set([row().id]);
+      await ran();
+      expect(sent()).toEqual([["note"]]);
+      held.unreachable = undefined;
+      if (compared) held.now = () => taken;
+      carry({ ...from("title"), remark: { from: "note" } });
+      for (let runs = 0; runs < 2; runs += 1) {
+        await ran([taken]);
+        for (const { item } of held.changes)
+          expect(item.properties["note"]).toBe("by a person");
+      }
+      expect(row().properties["remark"]).toBe("by a person");
+      expect(harness.problems()).toEqual({});
+    },
+  );
 
   it("stays where the new field holds the owner's value", async () => {
     harness.server.edit(row().id, { remark: "the owner's" });
