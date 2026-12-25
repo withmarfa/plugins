@@ -2009,6 +2009,40 @@ describe("Todoist's answers", () => {
     expect([...todoist.tasks.keys()]).toEqual(["seed", "made-1"]);
   });
 
+  let limiting = false;
+  it.each<[string, () => void]>([
+    [
+      "limits requests",
+      () => {
+        limiting = true;
+        for (let at = 0; at < 20; at += 1)
+          todoist.refuseNext(429, {
+            headers: { "Retry-After": "1" },
+            when: ({ commands }) => limiting && commands !== undefined,
+          });
+      },
+    ],
+    ["says nothing of the command", () => todoist.answerNothing("item_close")],
+  ])(
+    "takes a completion there after one made in Marfa while Todoist %s, and undone",
+    async (_, fails) => {
+      const { id } = await synced("a");
+      marfa.edit(id, { status: "completed" });
+      fails();
+      await landed();
+      limiting = false;
+      expect(todoist.tasks.get("a")?.checked).toBe(false);
+      marfa.edit(id, { status: "not_started" });
+      await landed();
+      await landed();
+      todoist.complete("a");
+      await landed();
+      expect(marfa.byId(id).properties["status"]).toBe("completed");
+      expect(todoist.tasks.get("a")?.checked).toBe(true);
+      expect(todoist.commands("item_uncomplete")).toEqual([]);
+    },
+  );
+
   it("tries again after a server error", async () => {
     todoist.put(todoist.task("seed"));
     personsRow({ title: "Patient", status: "not_started" });
