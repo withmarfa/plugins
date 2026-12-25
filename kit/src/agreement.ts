@@ -578,8 +578,6 @@ export function agreeAnswered(
 ): Agreement {
   const taken = sentIn(agreement, fields, stated);
   if (taken.length === 0) return agreement;
-  const next = agreedOn(agreement, marksOf(taken, stated));
-  if (row.state === "trashed") return next;
   const { waiting, edited } = noteEdited(
     agreement,
     taken,
@@ -587,7 +585,7 @@ export function agreeAnswered(
     row.updated_at,
   );
   return {
-    ...next,
+    ...agreedOn(agreement, marksOf(taken, stated)),
     waiting: { ...agreement.waiting, ...waiting },
     edited: { ...agreement.edited, ...edited },
   };

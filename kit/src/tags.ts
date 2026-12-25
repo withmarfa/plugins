@@ -1215,7 +1215,7 @@ export class TagSync {
     }
     const agreedFavorite =
       settling.vendorFavorite === favoriteInMarfa ||
-      (vendorFavorite === favoriteInMarfa && favorite === favoriteInMarfa)
+      vendorFavorite === favoriteInMarfa
         ? favoriteInMarfa
         : agreed?.favorite;
 

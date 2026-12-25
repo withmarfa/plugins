@@ -1802,11 +1802,7 @@ export class Rows {
       : stated[status];
     return {
       ...next,
-      paired: pairedOn(
-        this.kind.fieldMap,
-        next.paired,
-        typeof word === "string" ? word : null,
-      ),
+      paired: pairedOn(next.paired, typeof word === "string" ? word : null),
     };
   }
 

@@ -534,6 +534,32 @@ describe("a tag or favorite a run was about to write when it was cut off", () =>
     expect(tagsOf(id())).toEqual(["a", "z"]);
   });
 
+  it("gives way to an undo however many agreed tags the row holds", async () => {
+    const long = Array.from(
+      { length: 90 },
+      (_, at) => `${String(at).padStart(3, "0")}${"é".repeat(120)}`,
+    );
+    const held = bookmarks({ one: long });
+    await ran(held);
+    expect(harness.agreement(id())?.["tags"]).toHaveProperty("marks");
+    const { answer } = held;
+    held.answer = (change) => {
+      answer?.(change);
+      throw new Unreachable("no answer");
+    };
+    harness.server.setTags(id(), [...long.slice(1), "y"]);
+    await ran(held);
+    held.answer = answer;
+    harness.server.setTags(id(), long);
+    const one = thing(held, "one");
+    one.tags = one.tags.filter((tag) => tag !== long[1]);
+    expect(await ran(held)).toEqual([{ added: [long[0]], removed: ["y"] }]);
+    await ran(held);
+    const left = long.filter((tag) => tag !== long[1]);
+    expect(tagsOf(id())).toEqual(left);
+    expect([...one.tags].sort()).toEqual(left);
+  });
+
   it("is saved in one request for all the rows, and nothing is written where that fails", async () => {
     const keys = Array.from({ length: 60 }, (_, at) => String(at + 1));
     const held = bookmarks(
@@ -712,6 +738,30 @@ describe("a tag or favorite that was sent and the service didn't take", () => {
     await setsTheSame(held, ["one", "two"]);
     expect(tagChanges(held)).toEqual([]);
     expect(tagsOf(harness.server.row("one").id)).toEqual([...mine].sort());
+  });
+
+  it("gives way to an undo that a run ended before it carried, and that no later read shows", async () => {
+    const held = bookmarks({ one: ["a"], two: ["a"] });
+    await harness.twoWay(held);
+    for (const key of ["one", "two"])
+      harness.server.setTags(harness.server.row(key).id, mine);
+    const { answer } = held;
+    held.answer = (change) => {
+      answer?.(change);
+      throw new Unreachable("no answer");
+    };
+    expect(await harness.twoWay(held)).toBe(0);
+    for (const key of ["one", "two"])
+      harness.server.setTags(harness.server.row(key).id, ["a"]);
+    held.answer = () => {
+      throw new Error("no such change");
+    };
+    expect(await harness.twoWay(held)).toBe(1);
+    held.answer = answer;
+    held.entries = [];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(tagsOf(harness.server.row("two").id)).toEqual(["a"]);
+    expect(thing(held, "two")).toMatchObject({ tags: ["a"], favorite: false });
   });
 
   it("can still have been taken after a read that didn't reach the item", async () => {

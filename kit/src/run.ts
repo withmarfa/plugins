@@ -7052,7 +7052,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     store.set(id, sent === undefined ? next : { ...next, sent });
     // A field settled before the rest is sent leaves other marks behind.
     sentBefore.delete(id);
-    vendorAsked.delete(id);
   };
   // A run that read only some of the rows says nothing of the others.
   const unseen = (type: string, id: string): boolean =>
@@ -7076,7 +7075,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         lane(type).rows.reached.has(id) ||
         unseen(type, id) ||
         foundRows.get(type)?.has(agreement.link ?? "") === true ||
-        outbound.has(id) ||
         !holdsSent(agreement)
       )
         continue;
@@ -7094,8 +7092,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         agreement === undefined ||
         found === undefined ||
         agreement.refused !== undefined ||
-        agreement.declined !== undefined ||
-        refusedOutbound.has(id) ||
         unseen(found.item.type, id)
       )
         return [];
@@ -8933,8 +8929,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         });
       }
     for (const record of outbound.values())
-      if (!record.acknowledged && record.rejected === undefined)
-        markJournaled(record);
+      if (record.rejected === undefined) markJournaled(record);
     for (const [id, seen] of read.rows) {
       if (ownPurges.has(id)) continue;
       const last = seen.frames.at(-1)?.item;
@@ -9945,14 +9940,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       const placeOf = (id: string): number =>
         read?.rows.get(id)?.changed ??
         (purged.has(id) ? 0 : Number.MAX_SAFE_INTEGER);
-      const due = [...new Set([...purged.keys(), ...order])];
-      await keepSent(
-        sendsOf(
-          due.filter(
-            (id) => !purged.has(id) && !done.has(id) && !awaitingCopy.has(id),
-          ),
-        ),
+      const due = [...new Set([...purged.keys(), ...order])].filter(
+        (id) => purged.has(id) || (!done.has(id) && !awaitingCopy.has(id)),
       );
+      await keepSent(sendsOf(due));
       for (const id of [
         ...due.filter(isMoved),
         ...due
@@ -9964,7 +9955,6 @@ export async function runOnce<E extends SettingsDeclaration>(
           await carryPurge(purge);
           continue;
         }
-        if (done.has(id) || awaitingCopy.has(id)) continue;
         const agreement = store.get(id);
         const found = await find(id);
         if (

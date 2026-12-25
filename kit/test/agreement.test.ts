@@ -414,6 +414,21 @@ it("agrees nothing on a field that the answer to a trash keeps", () => {
   expect(next.beforeBin).toEqual({ title: mark("One") });
 });
 
+it("goes back after two answers in the bin to what was agreed before the first", () => {
+  const inBin = (agreement: Agreement, title: string) =>
+    carried({
+      fields,
+      agreement,
+      properties: base,
+      state: "trashed",
+      changed: [],
+      answered: { source_id: "a:1", properties: { ...base, title } },
+    });
+  const next = inBin(inBin(agreed(base), "Closed"), "Closed again");
+  expect(next.vendor["title"]).toBe(mark("Closed again"));
+  expect(next.beforeBin).toEqual({ title: mark("One") });
+});
+
 it("keeps what is sent of a field named like an object's own method", () => {
   const agreement: Agreement = { ...agreed(base), sent: { title: ["a"] } };
   expect(withSent(agreement, { toString: "b" }).sent).toEqual({
