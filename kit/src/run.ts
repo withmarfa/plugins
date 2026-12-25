@@ -1149,6 +1149,19 @@ function ownFields(
   return view;
 }
 
+// Noted as waiting where the row's edges may not be as agreed, and the agreement
+// has room to say so.
+function waitsConnected(
+  agreement: Agreement,
+  edges: readonly Edge[],
+  since: string,
+): Agreement {
+  if (differingIn(agreement, edges).length === 0) return agreement;
+  const waiting = { [connectionsKey]: since, ...agreement.waiting };
+  const next = { ...agreement, waiting };
+  return fits(next) ? next : agreement;
+}
+
 // Few enough that the state holds what each row held.
 const movedAtOnce = 100;
 
@@ -1275,14 +1288,10 @@ async function settleMoved(
       (key, message) => conditions.set(key, message),
       landed,
     );
-    const hasMoved = differingIn(next, read.get(id)?.edges ?? []).length > 0;
     store.set(id, {
-      ...next,
       // The log shows a tag or connection changed before the move under the
       // former type alone.
-      ...(hasMoved && {
-        waiting: { [connectionsKey]: row.updated_at, ...next.waiting },
-      }),
+      ...waitsConnected(next, read.get(id)?.edges ?? [], row.updated_at),
       ...(kind.tags !== undefined && {
         tags: { epoch: "", ...next.tags, due: true as const },
       }),
@@ -6331,14 +6340,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...connected.keys(),
     ])) {
       const agreement = store.get(id);
-      if (agreement !== undefined && differingIn(agreement, edges).length > 0)
-        store.set(id, {
-          ...agreement,
-          waiting: {
-            [connectionsKey]: connected.get(id) ?? "",
-            ...agreement.waiting,
-          },
-        });
+      if (agreement !== undefined)
+        store.set(
+          id,
+          waitsConnected(agreement, edges, connected.get(id) ?? ""),
+        );
     }
     await store.flush(
       listed.map(({ item }) => item.id),

@@ -294,7 +294,13 @@ class Unit {
   ended(read: number | undefined, inBin: boolean, begins: boolean): void {
     // News since the kind was turned on is carried whatever was agreed before.
     const { heard = this.known } = this;
-    if (!isField(this.name) && !begins && heard !== this.known) {
+    // It leaves an item in the list that a person put it in before.
+    if (
+      !isField(this.name) &&
+      this.name !== list &&
+      !begins &&
+      heard !== this.known
+    ) {
       this.aside = undefined;
       this.asides.clear();
     }
@@ -356,11 +362,16 @@ class Unit {
     this.disputed ||= this.unwritten.size > 0;
   }
 
+  // Set by a person, and no run is known to have carried it.
+  waits(): boolean {
+    const last = this.made.findLast(({ side }) => side === "marfa");
+    return last?.value === this.here.marfa.value && !last.reached;
+  }
+
   // What a person set and no run has carried is agreed as it stands.
   setAside(): void {
-    const last = this.made.findLast(({ side }) => side === "marfa");
     const { value } = this.here.marfa;
-    if (last?.value !== value || last.reached) return;
+    if (!this.waits()) return;
     if (value === this.heard) {
       this.unmade = value;
       return;
@@ -995,7 +1006,10 @@ class Sequence {
       if (way === "off")
         for (const [name, unit] of one.units)
           if (isField(name)) unit.setAside();
-          else if (unit.value("marfa") !== unit.value("service"))
+          else if (
+            unit.value("marfa") !== unit.value("service") ||
+            unit.waits()
+          )
             unit.asides.add((unit.aside = unit.value("marfa")));
       if (way === "back" || way === "with its rows") this.strays.delete(one);
       if (way.endsWith("type") || way.endsWith("rows")) {
