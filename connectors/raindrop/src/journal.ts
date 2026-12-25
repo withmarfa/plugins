@@ -14,6 +14,8 @@ export type Making =
       kind: "bookmark";
       body: Record<string, JsonValue>;
       before: string[];
+      /** The collection it goes in, where Raindrop has none to make it in. */
+      into?: number;
     }
   | {
       op: "create";

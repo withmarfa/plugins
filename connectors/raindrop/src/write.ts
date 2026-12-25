@@ -340,7 +340,7 @@ async function make(
   session: Session,
 ): Promise<Entry | undefined> {
   const held = await context.outbound.save(change, {
-    request: making,
+    request: await placed(making, context, session),
     baseline: null,
   });
   return settle(held, change, context, session, true);
@@ -384,7 +384,11 @@ async function settle(
   } else if (held.requestNotApplied === true) {
     // Read first: a failed read leaves the journal saying the create was
     // never applied, so no later run looks for what it made.
-    sending = await readBefore(request, session);
+    sending = await placed(
+      await readBefore(request, session),
+      context,
+      session,
+    );
     await context.outbound.prepareRetry(item.id, token);
     await advance(sending);
   } else if (fresh) {
@@ -401,17 +405,23 @@ async function settle(
       }
     }
     sending = request;
-    if (found === undefined && request.kind === "collection") {
-      // The collection above it can have been made again since.
-      sending = await collectionMaking(change, context, session);
+    if (found === undefined && request.kind !== "highlight") {
+      // The collection it goes in can have been deleted or made again since.
+      sending =
+        request.kind === "collection"
+          ? await collectionMaking(change, context, session)
+          : await placed(request, context, session);
       await advance(sending);
     }
   }
   if (found === undefined) {
-    found = await sendPlaced(sending, context, session);
+    found = await send(sending, session);
     await context.setLink(item, found.id);
   }
-  const entry = found.entry;
+  const entry =
+    sending.kind === "bookmark" && sending.into !== undefined
+      ? await putInto(sending.into, found, context, session)
+      : found.entry;
   if (request.kind === "collection" && change.kind === "restored") {
     noteRemade(textOf(item, "collection_id"), found.id, context);
     if (request.op === "fill") noteRemade(request.made, found.id, context);
@@ -428,21 +438,42 @@ interface Made {
   readonly entry: Entry;
 }
 
-async function sendPlaced(
+/** The create of a bookmark, in its collection as Raindrop has it now. */
+async function placed(
   request: Making,
   context: WriteContext,
   session: Session,
-): Promise<Made> {
-  if (request.kind !== "bookmark") return send(request, session);
+): Promise<Making> {
+  if (request.kind !== "bookmark") return request;
+  const { into, ...rest } = request;
   const { $id } = request.body["collection"] as { $id: number };
-  // It can have been deleted or made again since the request was kept.
-  const wanted = madeAgain($id, context);
-  const place = await placeIn(wanted, undefined, context, session);
-  const body = { ...request.body, collection: { $id: place } };
-  const made = await send({ ...request, body }, session);
-  // Files it for the collection's restore, now that it has an ID.
-  if (place !== wanted) await placeIn(wanted, made.id, context, session);
-  return made;
+  const wanted = madeAgain(into ?? $id, context);
+  const now = await placeIn(wanted, undefined, context, session);
+  return {
+    ...rest,
+    body: { ...request.body, collection: { $id: now } },
+    ...(now !== wanted && { into: wanted }),
+  };
+}
+
+/** Moves a bookmark made in Unsorted to its collection, or keeps it for the collection's restore. */
+async function putInto(
+  into: number,
+  { id, entry }: Made,
+  context: WriteContext,
+  session: Session,
+): Promise<Entry> {
+  const { client } = session;
+  const wanted = madeAgain(into, context);
+  if ((await placeIn(wanted, id, context, session)) !== wanted) return entry;
+  const now = await client.bookmark(id);
+  if (now === undefined || spaceOf(now) !== unsorted) return entry;
+  const after = await client.updateBookmark(id, {
+    collection: { $id: wanted },
+  });
+  return after === undefined
+    ? entry
+    : bookmarkEntry(after, await session.account(), session);
 }
 
 async function send(request: Making, session: Session): Promise<Made> {
