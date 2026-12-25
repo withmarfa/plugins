@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   defineConnector,
+  type ChangeKind,
   type ConnectionDefinition,
   type Entry,
 } from "../src/define.js";
@@ -42,12 +43,18 @@ interface Page {
 
 type Fault = "lost" | "killed" | "refused" | "declined" | "limited" | "down";
 
-// A vendor that deletes for good, whose connector keeps nothing before a delete.
-function fixture(names: Record<string, Page>, delta = false) {
+// A vendor whose connector keeps nothing before a delete. It deletes for good,
+// unless it `bins`: `remake` then takes the page out of its bin and answers false.
+function fixture(names: Record<string, Page>, delta = false, bins = false) {
   const held = new Map(Object.entries(names));
+  const bin = new Map<string, Page>();
   const seen = new Set<string>();
   const sent: string[] = [];
-  const use: { fault?: Fault | undefined; unread?: boolean } = {};
+  const use: {
+    fault?: Fault | undefined;
+    refuses?: ChangeKind;
+    unread?: boolean;
+  } = {};
   const entry = (id: string, { title, under, changed_at }: Page): Entry => ({
     source_id: id,
     ...(changed_at !== undefined && { changed_at }),
@@ -114,12 +121,16 @@ function fixture(names: Record<string, Page>, delta = false) {
       const page = held.get(id);
       if (kind === "trashed") {
         send(`trash ${id}`, () => {
-          for (const [one, { under }] of [...held])
-            if (one === id || under === id) held.delete(one);
+          for (const [one, gone] of [...held])
+            if (one === id || gone.under === id) {
+              held.delete(one);
+              if (bins) bin.set(one, gone);
+            }
         });
         return Promise.resolve(undefined);
       }
       if (page === undefined) throw new Refused(`${id} is gone`);
+      if (kind === use.refuses) throw new Refused("not allowed");
       send(`${kind} ${id}`, () => {
         if (changed.has("title")) page.title = String(item.properties["title"]);
       });
@@ -128,6 +139,11 @@ function fixture(names: Record<string, Page>, delta = false) {
     async remake({ item, connections }, context) {
       const id = String(item.properties["vendor_id"]);
       if (held.has(id)) return false;
+      const binned = bin.get(id);
+      if (binned !== undefined) {
+        send(`take out ${id}`, () => held.set(id, binned));
+        return false;
+      }
       const under =
         connections?.[childOf.id]?.added[0]?.properties["vendor_id"];
       sent.push(`remake ${id}`);
@@ -231,6 +247,45 @@ describe("a restore that got no answer", () => {
       expect([...f.held]).toEqual([]);
     },
   );
+
+  it.each([
+    ["lost", ["take out a", "trash a"]],
+    ["killed", ["take out a", "trash a"]],
+    ["down", ["take out a", "trash a"]],
+    ["refused", ["take out a"]],
+    ["limited", ["take out a"]],
+  ] as const)(
+    "leaves its row to be deleted where `remake` took it out of the vendor's bin: %s",
+    async (fault, sent) => {
+      const f = fixture(one, false, true);
+      await f.once();
+      const { id } = harness.server.row("a");
+      harness.server.trash(id);
+      await f.once();
+      harness.server.restore(id);
+      f.sent();
+      f.use.fault = fault;
+      await f.once();
+      harness.server.trash(id);
+      await f.once();
+      expect(f.sent()).toEqual(sent);
+      expect([...f.held]).toEqual([]);
+    },
+  );
+
+  it("leaves its row to be deleted where `remake` landed and `onChange` was refused", async () => {
+    const f = fixture(one, false, true);
+    await f.once();
+    const { id } = harness.server.row("a");
+    harness.server.trash(id);
+    await f.once();
+    harness.server.restore(id);
+    f.use.refuses = "restored";
+    await f.once();
+    harness.server.trash(id);
+    await f.once();
+    expect([...f.held]).toEqual([]);
+  });
 });
 
 describe("the vendor's change to a row whose trash it didn't take", () => {

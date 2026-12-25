@@ -194,6 +194,23 @@ describe("a trash and a restore", () => {
     expect(problems(w)).toEqual({});
   });
 
+  it("deletes a reminder whose restore got no answer before its row went to the bin again", async () => {
+    const one = w.bridge.reminder("Task", w.inbox);
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    const { id } = reminderRow(w, one.id);
+    w.marfa.trash(id);
+    await ok(w);
+    w.marfa.restore(id);
+    w.bridge.loseNext = /\/restore$/;
+    await ok(w);
+    expect(w.bridge.reminders.has(one.id)).toBe(true);
+    w.marfa.trash(id);
+    await ok(w);
+    expect(w.bridge.reminders.has(one.id)).toBe(false);
+    expect(problems(w)).toEqual({});
+  });
+
   it("makes the reminder again only when Recently Deleted no longer has it", async () => {
     const one = w.bridge.reminder("Long gone", w.inbox);
     w.bridge.reminder("Other", w.inbox);

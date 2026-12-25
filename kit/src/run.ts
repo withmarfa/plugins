@@ -4451,7 +4451,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     ),
     waiting: waitingOf(type),
   });
-  // The rows `onChange` was handed since more was marked as sent of them.
+  // The rows the connector was handed since more was marked as sent of them.
   const vendorAsked = new Set<string>();
   const callChange = (change: Change) => {
     if (connector.onChange === undefined)
@@ -4461,6 +4461,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   const callRemake = (change: Change) => {
     if (connector.remake === undefined) throw new Error("no remake handler");
+    vendorAsked.add(change.item.id);
     return connector.remake(change, watchContext);
   };
   // Persistence can yield to a new choice or to a change of row policy.
@@ -7075,6 +7076,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     return store.keep(keeping, check);
   };
+  const saysNotTaken = (error: unknown): boolean =>
+    error instanceof Refused ||
+    error instanceof Declined ||
+    error instanceof Moved ||
+    (error instanceof Unreachable && error.requestNotApplied === true);
   // The vendor took none of it, so a value of it there is the vendor's own.
   const unmarkSent = (id: string): void => {
     const agreement = store.get(id);
@@ -8021,12 +8027,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         trashUnsent("roomless");
         return;
       }
-      if (
-        error instanceof Refused ||
-        error instanceof Declined ||
-        error instanceof Moved ||
-        (error instanceof Unreachable && error.requestNotApplied === true)
-      ) {
+      if (saysNotTaken(error)) {
         unanswered.notTaken(current.id);
         unmarkSent(current.id);
       }
@@ -9659,15 +9660,18 @@ export async function runOnce<E extends SettingsDeclaration>(
         }
         if (!(await releaseRefused(change))) return "waits";
         if (refusedBefore(id, agreement, change)) return "waits";
+        sentBefore.set(id, agreement);
         store.set(id, {
           ...agreement,
           attempted: agreement.attempted ?? clock.now().toISOString(),
+          ...(movesBin(item, agreement) && { doubted: true as const }),
         });
         await store.flush([id]);
         let remade: boolean;
         try {
           remade = await invoke(change, "remake", () => callRemake(change));
         } catch (error) {
+          if (saysNotTaken(error)) unmarkSent(id);
           if (error instanceof Declined) {
             await decline(kind, item, [...change.changed], change, error);
             // Back from another row's trash, a declined remake only returns it.
@@ -9682,6 +9686,8 @@ export async function runOnce<E extends SettingsDeclaration>(
           await completeIntent(pending);
           return "made";
         }
+        // It may have brought the item back, which a refused restore leaves so.
+        sentBefore.delete(id);
         if (!remade) {
           const kept = { ...(store.get(id) ?? agreement) };
           Reflect.deleteProperty(kept, "attempted");
