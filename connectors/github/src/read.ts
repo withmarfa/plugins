@@ -2,6 +2,7 @@ import type {
   SettingsDeclaration,
   RunContext,
   ScopedRunContext,
+  State,
 } from "@withmarfa/connector";
 import {
   blockedBy,
@@ -38,10 +39,12 @@ import {
   asInstallation,
   asPersonalToken,
   ClockSkew,
+  isUnanswered,
   RateLimitWaiting,
   PermissionRequired,
   namedAtMost,
   rateLimited,
+  instantOf,
   numbersIn,
   reads,
   pagesOf,
@@ -166,6 +169,8 @@ export interface Kept {
   leaving?: boolean;
   private?: boolean;
   waiting?: Record<string, string>;
+  // Issues the next run reads by node, since a listing may leave them out.
+  again?: string[];
   releases?: KeptReleases;
 }
 
@@ -243,12 +248,33 @@ function numbersOf(pages: readonly Page[] | undefined): number[] {
   return (pages ?? []).flatMap((page) => numbersIn(page.numbers));
 }
 
+export function readAgain(
+  state: State,
+  repository: string,
+  issue: string,
+): void {
+  const kept = keptOf(state.get("repositories"));
+  const one = kept[repository];
+  if (one !== undefined)
+    state.set("repositories", {
+      ...kept,
+      [repository]: {
+        ...one,
+        again: [...new Set([...(one.again ?? []), issue])],
+      },
+    });
+}
+
 type Privacy = ReadonlyMap<string, boolean>;
 
 // A repository the read did not list is taken as private, so a row never claims more openness than was seen.
 function privateIn(privacy: Privacy, node: string): boolean {
   return privacy.get(node) ?? true;
 }
+
+// A repository with its issues turned off is read for its pull requests alone.
+const unreadableOf = (repository: RestRepository): string =>
+  `${repository.has_issues === false ? "pull-requests-unreadable" : "repository-unreadable"}:${repository.node_id}`;
 
 // Asked a little early, so an issue GitHub shows late under an earlier time is still read.
 const overlap = 5 * 60 * 1000;
@@ -807,14 +833,30 @@ async function readAll(
   const next: Record<string, Kept> = {};
   for (const [node, { repository, installation }] of listed) {
     next[node] = {
-      ...kept[node],
+      // Taken out and put back, it is read as for the first time.
+      ...(kept[node]?.leaving !== true && kept[node]),
       installation,
       name: repository.full_name,
       id: repository.id,
     };
     Reflect.deleteProperty(next[node], "paused");
-    Reflect.deleteProperty(next[node], "leaving");
   }
+  let done = 0;
+  const failures: Error[] = [];
+  // One repository's failure costs it this run, and costs no other anything.
+  const failOne = (key: string, name: string, error: unknown): void => {
+    signal.throwIfAborted();
+    if (
+      !isUnanswered(error) ||
+      (personal !== undefined && status(error) === 401)
+    )
+      throw error;
+    failures.push(error);
+    log.condition(
+      key,
+      `${name} could not be read (${error.message}), so its rows are left as they are and the next run reads it`,
+    );
+  };
   const listing: Listing = new Map();
   const readUnlisted = async (
     node: string,
@@ -869,8 +911,11 @@ async function readAll(
     try {
       await readUnlisted(node, repository);
     } catch (error) {
-      if (!rateLimited(error)) throw error;
       next[node] = repository;
+      if (!rateLimited(error)) {
+        failOne(`repository-lost:${node}`, repository.name, error);
+        continue;
+      }
       waiting.push(repository.name);
     }
   }
@@ -959,7 +1004,7 @@ async function readAll(
     if (at === undefined || octokit === undefined || repository === undefined)
       return;
     const scoped = context.forScope(`repository:${node}`);
-    const unreadable = `${at.repository.has_issues === false ? "pull-requests-unreadable" : "repository-unreadable"}:${node}`;
+    const unreadable = unreadableOf(at.repository);
     await scoped.upsert(repositoryType, [repositoryEntry(at.repository, true)]);
     try {
       // GitHub answers each issue of such a repository 410, as if deleted.
@@ -1125,13 +1170,20 @@ async function readAll(
           next[node] = await readReleases(scoped, node, repository);
           await save(scoped, node, next[node]);
         }
+        done += 1;
       } catch (error) {
-        if (!rateLimited(error)) throw error;
-        waiting.push(at.repository.full_name);
+        if (rateLimited(error)) waiting.push(at.repository.full_name);
+        else
+          failOne(
+            `${releasesUnreadable}${node}`,
+            at.repository.full_name,
+            error,
+          );
       }
     }
     if (releaseRefusals.length > 0 && releaseRefusals.length === listed.size)
       throw new Error(releaseRefusals.join("; "));
+    if (done === 0 && failures[0] !== undefined) throw failures[0];
     if (waiting.length > 0) {
       log.condition(
         "rate-limit-reserve",
@@ -1158,13 +1210,18 @@ async function readAll(
         node,
         checked === undefined || now - Date.parse(checked) >= checkEvery,
       );
+      done += 1;
     } catch (error) {
-      if (!rateLimited(error)) throw error;
+      if (!rateLimited(error)) {
+        failOne(unreadableOf(at.repository), at.repository.full_name, error);
+        continue;
+      }
       waiting.push(at.repository.full_name);
     }
   }
   if (permissions.length > 0 && permissions.length === listed.size)
     throw new Error(permissions.join("; "));
+  if (done === 0 && failures[0] !== undefined) throw failures[0];
   await stars.settle(context, {
     listed: new Set(listed.keys()),
     kept: new Set([...Object.keys(next), ...retained]),
@@ -1376,9 +1433,14 @@ async function syncRepository(
     }
   }
   const waitedBefore = new Map(Object.entries(repository.waiting ?? {}));
+  const returningIssues = new Set(
+    await returning(context, issueType, at, repository),
+  );
   const around = [
     ...held,
+    ...returningIssues,
     ...waitedBefore.keys(),
+    ...(repository.again ?? []),
     ...prs.flatMap((pr) =>
       pr.closingIssues
         .filter((one) => options.synced.has(one.repository.id))
@@ -1439,7 +1501,10 @@ async function syncRepository(
   );
   for (const pr of await pullRequestsByNode(
     octokit,
-    closingPRs.map((pr) => pr.id),
+    [
+      ...closingPRs.map((pr) => pr.id),
+      ...(await returning(context, pullRequestType, at, repository)),
+    ],
     options.rollup,
   )) {
     if (options.synced.has(pr.repository.node)) allPRs.set(pr.node, pr);
@@ -1569,9 +1634,7 @@ async function syncRepository(
     )) {
       comments.set(comment.node_id, comment);
     }
-    // GitHub's own clock, which this machine's may run ahead of.
-    const at = began === undefined ? Number.NaN : Date.parse(began);
-    if (!Number.isNaN(at)) since = new Date(at).toISOString();
+    since = instantOf(began) ?? since;
   } else {
     const changed = await changedComments(octokit, { owner, repo: name }, last);
     if (changed !== undefined) {
@@ -1581,6 +1644,9 @@ async function syncRepository(
       }
       etag = changed.etag;
       full = changed.full;
+      // A full page has no ETag to go by, so every later run would read these again.
+      if (full && changed.at !== undefined && changed.at > since)
+        since = changed.at;
     }
     for (const number of scope) {
       if (before.has(number) || waitingNumbers.has(number)) continue;
@@ -1611,6 +1677,9 @@ async function syncRepository(
     scope: new Set([
       ...[...scope].filter((one) => !waitingNumbers.has(one)),
       ...released.map((one) => one.number),
+      ...written
+        .filter((one) => returningIssues.has(one.node))
+        .map((one) => one.number),
     ]),
     hidden,
   };
@@ -1672,6 +1741,19 @@ async function syncRepository(
   if (!options.check) return kept;
   await checkComments(context, octokit, where, options.homesOf, wrote);
   return { ...kept, checked: started.toISOString() };
+}
+
+// A first read may be of a repository that was taken out, which archived its rows. The listings leave out what is too old for the window, so its archived rows are read by node, and come back.
+async function returning(
+  context: Context,
+  type: string,
+  home: Home,
+  { open }: Kept,
+): Promise<string[]> {
+  if (open !== undefined) return [];
+  return (await rowsIn(context, type, home, { state: "any" })).flatMap((row) =>
+    row.state === "archived" ? (linkOf(row) ?? []) : [],
+  );
 }
 
 async function writeComments(
@@ -1814,7 +1896,12 @@ async function changedComments(
   where: { owner: string; repo: string },
   last: { since: string; etag?: string; full?: boolean },
 ): Promise<
-  | { comments: RestComment[]; etag: string | undefined; full: boolean }
+  | {
+      comments: RestComment[];
+      etag: string | undefined;
+      full: boolean;
+      at: string | undefined;
+    }
   | undefined
 > {
   const route = "GET /repos/{owner}/{repo}/issues/comments";
@@ -1838,7 +1925,7 @@ async function changedComments(
     const more = await octokit.request(route, { ...parameters, page });
     comments.push(...(more.data as RestComment[]));
   }
-  return { comments, etag: first.etag, full };
+  return { comments, etag: first.etag, full, at: first.date };
 }
 
 async function settledDuplicates(context: Context): Promise<string[]> {

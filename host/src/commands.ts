@@ -18,6 +18,7 @@ import { parseLink } from "./link.js";
 import { alive, holder, takeLock, type Lock } from "./lock.js";
 import { CappedLog, hostLog } from "./log.js";
 import { hostApi, redeem } from "./marfa.js";
+import { messageOf } from "./message.js";
 import {
   claimRefusal,
   ServiceRefused,
@@ -202,6 +203,7 @@ export async function install(
   try {
     const keepUpdatesOff = updatesOff(home.root);
     rmSync(home.connectors, { recursive: true, force: true });
+    rmSync(home.instanceId, { force: true });
     writeSecret(home.hostKey, redeemed.key);
     const record: HostFile & { updates?: false } = {
       origin,
@@ -290,9 +292,19 @@ export async function run(options: RunOptions): Promise<number> {
       options.env,
       AbortSignal.timeout(lookupMs),
     );
+  const instanceId = readIfThere(home.instanceId)?.trim();
   const sandbox = new ConnectorSandbox(options.execPath, log, ports);
   const supervisor = new Supervisor({
-    api: hostApi(host.origin, key, options.send),
+    api: hostApi(host.origin, key, options.send, {
+      id: instanceId === "" ? undefined : instanceId,
+      keep: (id) => {
+        try {
+          writeWhole(home.instanceId, `${id}\n`);
+        } catch (error) {
+          log(`could not keep the ID of its Marfa (${messageOf(error)})`);
+        }
+      },
+    }),
     code: new CodeStore(home, options.transport),
     home,
     sandbox,
@@ -443,7 +455,9 @@ export function setUpdates(home: Home, on: boolean, io: Io): void {
 
 function connectorLines(status: HostStatus): string[] {
   if (status.connectors.length === 0)
-    return ["No connector is assigned to this host."];
+    return status.polledAt === undefined
+      ? []
+      : ["No connector is assigned to this host."];
   return status.connectors.flatMap((one) => [
     `${one.plugin} ${one.version}: ${one.state === "running" ? `running${one.pid === undefined ? "" : ` as process ${String(one.pid)}`} since ${one.since ?? "now"}` : one.detail}`,
     ...(typeof one.everyMinutes === "number"

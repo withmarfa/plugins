@@ -15,6 +15,7 @@ import {
   type Target,
   type WatchContext,
 } from "@withmarfa/connector";
+import { FetchTimedOut } from "@withmarfa/connector/fetch";
 import {
   blockedBy,
   relatesTo,
@@ -41,6 +42,7 @@ import {
   asInstallation,
   rateLimited,
   ClockSkew,
+  mayHaveLanded,
   reads,
   skewAtMost,
   status,
@@ -57,9 +59,25 @@ import {
   repositoriesByNode,
   repositoryByNode,
   updateComment,
+  type SeenRepository,
 } from "./graph.js";
+import {
+  asSent,
+  changeOf,
+  isHeld,
+  isUnaddressable,
+  leftBy,
+  listFields,
+  missingFrom,
+  namesIn,
+  sendLists,
+  type ListChange,
+  type ListField,
+  type Lists,
+} from "./lists.js";
+import { holdUncounted } from "./counted.js";
 import { whereOf } from "./placed.js";
-import type { Kept } from "./read.js";
+import { readAgain, type Kept } from "./read.js";
 import { everywhere, unsettle } from "./unsettled.js";
 
 export type Context = WatchContext<SettingsDeclaration>;
@@ -88,22 +106,6 @@ export function text(item: Item, field: string): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-function list(item: Item, field: string): string[] {
-  const value = item.properties[field];
-  return Array.isArray(value)
-    ? value.filter((one): one is string => typeof one === "string")
-    : [];
-}
-
-function entries(value: unknown): Record<string, unknown>[] {
-  return Array.isArray(value)
-    ? value.filter(
-        (one): one is Record<string, unknown> =>
-          typeof one === "object" && one !== null && !Array.isArray(one),
-      )
-    : [];
-}
-
 export function assigneesReadable(value: unknown): boolean {
   if (value === undefined || value === null) return true;
   return (
@@ -114,24 +116,20 @@ export function assigneesReadable(value: unknown): boolean {
   );
 }
 
-// An update sends none of the list when any entry is unreadable: a list sent without that person would unassign them at GitHub.
+// An update sends none of the list when any entry is unreadable: whoever it names would read as taken out of it, and be unassigned.
 function logins(
   context: Context,
   item: Item,
-  value: unknown,
   creating = false,
 ): string[] | undefined {
-  const named: string[] = [];
-  let nameless =
-    Array.isArray(value) || value === undefined || value === null ? 0 : 1;
-  for (const one of Array.isArray(value) ? value : []) {
-    const name =
-      typeof one === "object" && one !== null
-        ? (one as Record<string, unknown>)["name"]
-        : undefined;
-    if (typeof name === "string" && name !== "") named.push(name);
-    else nameless += 1;
-  }
+  const value = item.properties["assignees"];
+  const named = namesIn("assignees", value);
+  const nameless =
+    value === undefined || value === null
+      ? 0
+      : Array.isArray(value)
+        ? value.length - named.length
+        : 1;
   if (nameless > 0) {
     const left = creating
       ? `${nameless === 1 ? "it is" : "they are"} not sent`
@@ -140,7 +138,7 @@ function logins(
       `assignee-unnamed:${item.id}`,
       `${String(nameless)} of the assignees of ${item.id} ${nameless === 1 ? "has" : "have"} no name that can be read, which GitHub needs, so ${left}`,
     );
-    if (!creating || named.length === 0) return undefined;
+    if (!creating) return undefined;
   }
   return named;
 }
@@ -169,6 +167,7 @@ export function refusedApp(error: unknown): boolean {
 
 export function unreachable(error: unknown): string | undefined {
   if (rateLimited(error)) return "GitHub's rate limit ran out";
+  if (error instanceof FetchTimedOut) return "GitHub did not answer in time";
   if (
     error instanceof GraphqlResponseError &&
     error.errors?.some((one) => !refusedTypes.has(one.type)) === true
@@ -509,15 +508,9 @@ export async function goneOrWaits(
       node,
     ]);
   }
-  const all = new Map<
-    string,
-    { name: string; issues: boolean; discussions: boolean }
-  >();
+  const all = new Map<string, SeenRepository>();
   for (const [installation, nodes] of byInstallation) {
-    let found: Map<
-      string,
-      { name: string; issues: boolean; discussions: boolean }
-    >;
+    let found: Map<string, SeenRepository>;
     try {
       found = await repositoriesByNode(
         looker(context, app, installation),
@@ -734,24 +727,72 @@ async function relations(
   return related;
 }
 
-// GitHub drops an assignee who cannot be assigned without a word.
-function dropped(
+// GitHub ignores an assignee who cannot be assigned without a word.
+function ignored(context: Context, item: Item, names: readonly string[]): void {
+  if (names.length === 0) return;
+  context.log.condition(
+    `assignees-dropped:${item.id}`,
+    `GitHub did not assign ${names.join(", ")} to ${item.id}, who may not be assigned there, so the next run takes them out in Marfa`,
+  );
+}
+
+function rowLists(
   context: Context,
   item: Item,
-  sent: readonly string[] | undefined,
-  answer: Entry | undefined,
-): void {
-  if (sent === undefined || answer === undefined) return;
-  const kept = new Set(
-    entries(answer.properties["assignees"]).map((one) => one["name"]),
-  );
-  const missing = sent.filter((login) => !kept.has(login));
-  if (missing.length > 0) {
-    context.log.condition(
-      `assignees-dropped:${item.id}`,
-      `GitHub did not assign ${missing.join(", ")} to ${item.id}, who may not be assigned there`,
-    );
+  fields: ReadonlySet<string>,
+  creating = false,
+): Partial<Lists> {
+  const assignees = fields.has("assignees")
+    ? logins(context, item, creating)
+    : undefined;
+  return {
+    ...(fields.has("labels") && {
+      labels: namesIn("labels", item.properties["labels"]),
+    }),
+    ...(assignees !== undefined && { assignees }),
+  };
+}
+
+async function listChanges(
+  { agreed, attempted, made }: Change,
+  { signal }: Context,
+  app: App,
+  where: Place,
+  issue: { readonly number: number } & Lists,
+  rows: Partial<Lists>,
+): Promise<ListChange[]> {
+  let left: Lists | undefined;
+  const before = async (field: ListField): Promise<readonly string[]> => {
+    const base = agreed?.[field];
+    if (base !== undefined) return namesIn(field, base);
+    // Nothing is agreed of a create that got no answer, but GitHub tells what it made.
+    if (attempted === undefined && made === undefined) return [];
+    left ??= await leftBy(where, issue.number, await botOf(app, signal));
+    return left[field];
+  };
+  const changes: ListChange[] = [];
+  for (const field of listFields) {
+    const row = rows[field];
+    if (row === undefined || isHeld(row, issue[field])) continue;
+    changes.push(changeOf(field, await before(field), row, issue[field]));
   }
+  return changes;
+}
+
+async function carryLists(
+  context: Context,
+  item: Item,
+  where: Place,
+  number: number,
+  changes: readonly ListChange[],
+): Promise<void> {
+  for (const { field, remove } of changes)
+    if (field === "labels" && remove.some(isUnaddressable))
+      context.log.condition(
+        `label-kept:${item.id}`,
+        `GitHub's API can't take a label named "." or ".." off an issue, so ${item.id} keeps it; take it off on GitHub`,
+      );
+  ignored(context, item, await sendLists(where, number, changes));
 }
 
 export async function carry(
@@ -978,14 +1019,10 @@ async function carryIssue(
       now && { ...now, properties: { github_id: node } },
     );
   }
+  if (closing) holdUncounted(context, item);
   const patch: Record<string, unknown> = {};
   for (const field of ["title", "body"] as const) {
     if (change.changed.has(field)) patch[field] = text(item, field) ?? "";
-  }
-  if (change.changed.has("labels")) patch["labels"] = list(item, "labels");
-  if (change.changed.has("assignees")) {
-    const named = logins(context, item, item.properties["assignees"]);
-    if (named !== undefined) patch["assignees"] = named;
   }
   // A restore is its own transition: it may reopen from the row's status even when that did not change in this run.
   const fromBin = change.kind === "restored" && change.was === "trashed";
@@ -1015,33 +1052,30 @@ async function carryIssue(
   if (patch["title"] === "") {
     throw new Refused(`${item.id} has no title, which GitHub requires`);
   }
-  context.holdIfMoved(
-    change,
-    entryNow(context, found),
-    [...change.changed].filter(
-      (field) => field !== "assignees" || field in patch,
-    ),
-  );
+  context.holdIfMoved(change, entryNow(context, found));
+  const rows = binned ? {} : rowLists(context, item, change.changed);
+  const lists = await listChanges(change, context, app, place, issue, rows);
   let unsent: unknown;
   let closedAt: string | null | undefined;
-  if (Object.keys(patch).length > 0) {
-    const send = () =>
-      octokit.request("PATCH /repos/{owner}/{repo}/issues/{issue_number}", {
-        // Never closed again blind: someone may have reopened it.
-        ...(closing && { request: { retries: 0 } }),
-        owner,
-        repo,
-        issue_number: number,
-        ...patch,
-      });
-    try {
+  try {
+    if (Object.keys(patch).length > 0) {
+      const send = () =>
+        octokit.request("PATCH /repos/{owner}/{repo}/issues/{issue_number}", {
+          // Never closed again blind: someone may have reopened it.
+          ...(closing && { request: { retries: 0 } }),
+          owner,
+          repo,
+          issue_number: number,
+          ...patch,
+        });
       const { data } = closing
         ? await sendDelete(change, context, { version }, { send, isRefused })
         : await send();
       closedAt = (data as RestIssue).closed_at;
-    } catch (error) {
-      unsent = error;
     }
+    await carryLists(context, item, place, number, lists);
+  } catch (error) {
+    unsent = error;
   }
   if (closing && change.kind === "trashed" && typeof closedAt === "string") {
     await context.keepBeforeTrash(item, { open: true, closed_at: closedAt });
@@ -1058,12 +1092,27 @@ async function carryIssue(
     );
   }
   const answer = await answerIssue(context, octokit, node, related);
-  dropped(context, item, patch["assignees"] as string[] | undefined, answer);
-  return binned ? settleDelete(change, context, answer) : answer;
+  return binned
+    ? settleDelete(change, context, answer)
+    : answerLists(context, answer, item, rows, place.repository.node);
+}
+
+function answerLists(
+  context: Context,
+  entry: Entry | undefined,
+  item: Item,
+  rows: Partial<Lists>,
+  repository: string,
+): Entry | undefined {
+  if (entry === undefined) return undefined;
+  const answer = asSent(entry, item, rows);
+  if (answer !== entry)
+    readAgain(context.state, repository, String(entry.properties["github_id"]));
+  return answer;
 }
 
 // GitHub says only that an issue was reopened once, so of one reopened before its trash, its last change tells whether it was again.
-const openingOf = ({ reason, updatedAt }: Issue): string =>
+export const openingOf = ({ reason, updatedAt }: Issue): string =>
   reason === "reopened" ? updatedAt : "first";
 
 const isRefused = (error: unknown): boolean => {
@@ -1120,13 +1169,12 @@ async function createIssue(
         repo,
         title,
         body: marked(item),
-        labels: list(item, "labels"),
-        assignees:
-          logins(context, item, item.properties["assignees"], true) ?? [],
+        labels: namesIn("labels", item.properties["labels"]),
+        assignees: logins(context, item, true) ?? [],
       })
     ).data as RestIssue;
   } catch (error) {
-    if ((status(error) ?? 0) >= 500) {
+    if (mayHaveLanded(error)) {
       const landed = await looking(context, item, node, async () =>
         linkMade(
           context,
@@ -1161,21 +1209,12 @@ async function placeIssue(
   const { item } = change;
   const { octokit, owner, repo } = where;
   const patch: Record<string, unknown> = {};
-  const assignees = logins(context, item, item.properties["assignees"]);
+  const held = issueOfRest(made, { node: "", name: "" }, null);
   if (found) {
-    const held = issueOfRest(made, { node: "", name: "" }, null);
-    const same = (a: readonly string[], b: readonly string[]): boolean =>
-      [...a].sort().join("\n") === [...b].sort().join("\n");
     const title = text(item, "title") ?? "";
     const body = text(item, "body") ?? "";
     if (title !== held.title) patch["title"] = title;
     if (body !== unmarked(held.body ?? "")) patch["body"] = body;
-    if (!same(list(item, "labels"), held.labels)) {
-      patch["labels"] = list(item, "labels");
-    }
-    if (assignees !== undefined && !same(assignees, held.assignees)) {
-      patch["assignees"] = assignees;
-    }
   }
   if (change.changed.has("status")) {
     const state = wanted(item.properties["status"]);
@@ -1183,21 +1222,31 @@ async function placeIssue(
       Object.assign(patch, state);
     }
   }
-  if (Object.keys(patch).length > 0) {
-    try {
+  const rows = rowLists(context, item, new Set(listFields), !found);
+  const lists = found
+    ? await listChanges(change, context, app, where, held, rows)
+    : [];
+  try {
+    if (Object.keys(patch).length > 0)
       await octokit.request(
         "PATCH /repos/{owner}/{repo}/issues/{issue_number}",
         { owner, repo, issue_number: made.number, ...patch },
       );
-    } catch (error) {
-      await refusedOrWaits(
-        error,
-        octokit,
-        where,
-        `the change to ${owner}/${repo}#${String(made.number)}`,
-      );
-    }
+    await carryLists(context, item, where, made.number, lists);
+  } catch (error) {
+    await refusedOrWaits(
+      error,
+      octokit,
+      where,
+      `the change to ${owner}/${repo}#${String(made.number)}`,
+    );
   }
+  if (!found)
+    ignored(
+      context,
+      item,
+      missingFrom(namesIn("assignees", item.properties["assignees"]), made),
+    );
   const related = await relations(
     context,
     app,
@@ -1207,8 +1256,7 @@ async function placeIssue(
     where,
   );
   const answer = await answerIssue(context, octokit, made.node_id, related);
-  dropped(context, item, assignees, answer);
-  return answer;
+  return answerLists(context, answer, item, rows, where.repository.node);
 }
 
 async function carryComment(
@@ -1238,6 +1286,7 @@ async function carryComment(
         : `${item.id} was written on GitHub by someone other than the App, so its edit in Marfa is not sent`,
     );
   }
+  if (binned) holdUncounted(context, item);
   if (change.kind === "trashed") {
     await keepComment(context, item, found.comment.body);
   }
@@ -1339,7 +1388,7 @@ async function createComment(
         )
       ).data as RestComment;
     } catch (error) {
-      if ((status(error) ?? 0) < 500) {
+      if (!mayHaveLanded(error)) {
         return refusedOrWaits(
           error,
           octokit,
