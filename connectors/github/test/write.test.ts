@@ -854,29 +854,38 @@ describe("a trash", () => {
     );
   });
 
-  it("leaves an issue closed that somebody closed on GitHub, whose row went to the bin and came back before its trash was sent", async () => {
-    const issue = github.addIssue(repository, { title: "Two" });
-    await ok();
-    const { id } = row(issue.node);
-    github.edit(issue, {
-      state: "closed",
-      state_reason: "completed",
-      closed_at: github.ago(-1),
-    });
-    marfa.beforeAnswer = ({ path }) => {
-      if (path !== "/items/lookup") return;
-      marfa.beforeAnswer = undefined;
-      marfa.trash(id);
-    };
-    await ok();
-    expect(marfa.byId(id).state).toBe("trashed");
-    // Longer ago than a run reads again.
-    issue.updated_at = github.ago(1);
-    marfa.restore(id);
-    await settled();
-    expect(issue).toMatchObject({ state: "closed", state_reason: "completed" });
-    expect(marfa.byId(id).properties["status"]).toBe("completed");
-  });
+  it.each([
+    ["completed", "completed", false],
+    ["not_planned", "canceled", true],
+  ])(
+    "leaves an issue closed that somebody closed on GitHub as %s, whose row went to the bin and came back before its trash was sent",
+    async (reason, status, said) => {
+      const issue = github.addIssue(repository, { title: "Two" });
+      await ok();
+      const { id } = row(issue.node);
+      github.edit(issue, {
+        state: "closed",
+        state_reason: reason,
+        closed_at: github.ago(-1),
+      });
+      marfa.beforeAnswer = ({ path }) => {
+        if (path !== "/items/lookup") return;
+        marfa.beforeAnswer = undefined;
+        marfa.trash(id);
+      };
+      await ok();
+      expect(marfa.byId(id).state).toBe("trashed");
+      // Longer ago than a run reads again.
+      issue.updated_at = github.ago(1);
+      marfa.restore(id);
+      const output = await settled();
+      expect(issue).toMatchObject({ state: "closed", state_reason: reason });
+      expect(marfa.byId(id).properties["status"]).toBe(status);
+      expect(output.includes("isn't known, so the restore leaves it")).toBe(
+        said,
+      );
+    },
+  );
 
   it("reopens an issue the bin closed in a run that stopped before it settled the trash", async () => {
     mapped("issue", withoutStatus);
@@ -904,21 +913,27 @@ describe("a trash", () => {
     expect(issue.state).toBe("open");
   });
 
-  it("says that an issue stays closed where nobody kept whether it was open", async () => {
-    mapped("issue", withoutStatus);
-    const issue = github.addIssue(repository, { title: "Two" });
-    await ok();
-    const { id } = row(issue.node);
-    marfa.trash(id);
-    await ok();
-    Reflect.deleteProperty(
-      marfa.agreements.get(id)?.record ?? {},
-      "beforeTrash",
-    );
-    marfa.restore(id);
-    expect(await ok()).toContain("isn't known, so the restore leaves it");
-    expect(issue.state).toBe("closed");
-  });
+  it.each([
+    ["the mapping leaves its status out", withoutStatus],
+    ["the row has its status", {}],
+  ])(
+    "says that an issue stays closed where nobody kept whether it was open and %s",
+    async (_, entry) => {
+      mapped("issue", entry);
+      const issue = github.addIssue(repository, { title: "Two" });
+      await ok();
+      const { id } = row(issue.node);
+      marfa.trash(id);
+      await ok();
+      Reflect.deleteProperty(
+        marfa.agreements.get(id)?.record ?? {},
+        "beforeTrash",
+      );
+      marfa.restore(id);
+      expect(await ok()).toContain("isn't known, so the restore leaves it");
+      expect(issue.state).toBe("closed");
+    },
+  );
 
   it("makes a comment again with the text its mapping leaves out", async () => {
     await ok();
