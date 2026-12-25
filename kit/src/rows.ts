@@ -1486,18 +1486,20 @@ export class Rows {
     return typeof plan === "boolean" ? undefined : { ...merging, plan };
   }
 
-  // Of an entry the vendor may say only once, for a row in the bin whose trash it
-  // hasn't taken: the tags wait for the restore, which asks for the rest again.
+  // Of an entry the vendor may say only once, for a row in the bin whose own trash
+  // it hasn't taken: the tags wait for the restore, which asks for the rest again.
   private keepUnwritten(row: Item, entry: Entry): void {
     const agreement = this.store.get(row.id);
-    if (agreement === undefined || agreement.state === "trashed") return;
+    const isCascaded = agreement?.stateBy === "cascade";
+    if (agreement === undefined) return;
+    if (agreement.state === "trashed" && !isCascaded) return;
     const tags = this.tagsNoted(agreement, agreement.tags, entry);
     const isTold =
       laterThan(entry.changed_at, agreement.changedAt) ||
       !this.unchangedSince(agreement, entry);
     if (tags === undefined && (agreement.doubted === true || !isTold)) return;
     this.store.set(row.id, {
-      ...stateEdited(agreement, row),
+      ...(isCascaded ? agreement : stateEdited(agreement, row)),
       ...(tags !== undefined && { tags }),
       doubted: true,
     });

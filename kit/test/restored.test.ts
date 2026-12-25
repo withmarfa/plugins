@@ -458,10 +458,7 @@ describe.each([false, true])(
   "an edit of a row that the vendor has in its bin (journaled: %s)",
   (journaled) => {
     it.each<[string, (id: string, run: () => Promise<number>) => unknown]>([
-      [
-        "made in the bin",
-        (id) => harness.server.edit(id, { title: "Mine" }),
-      ],
+      ["made in the bin", (id) => harness.server.edit(id, { title: "Mine" })],
       [
         "made between a restore and another trash that no run saw apart",
         (id) => {
@@ -516,6 +513,38 @@ describe.each([false, true])(
 );
 
 describe("a row that another row's trash took", () => {
+  it.each([
+    ["refused", false],
+    ["limited", false],
+    ["down", true],
+  ] as const)(
+    "has what the vendor changed of it meanwhile once it's back, where that trash was %s (edited in the bin: %s)",
+    async (fault, edited) => {
+      const f = fixture(nested, true);
+      await f.once();
+      const [a, b] = [harness.server.row("a").id, harness.server.row("b").id];
+      harness.server.trash(a);
+      f.held.set("b", { title: "Theirs", under: "a" });
+      f.use.fault = fault;
+      await f.once();
+      if (edited) harness.server.edit(b, { note: "Not carried" });
+      f.use.fault = fault;
+      await f.once();
+      f.use.fault = undefined;
+      harness.server.restore(a);
+      f.sent();
+      await f.once();
+      expect(harness.server.byId(b)).toMatchObject({
+        state: "active",
+        properties: { title: "Theirs" },
+      });
+      expect(f.sent()).toContain("restored b");
+      await f.once();
+      expect(f.sent()).toEqual([]);
+      expect(harness.problems()).toEqual({});
+    },
+  );
+
   it.each([
     ["its row changed", false],
     ["the log no longer reached back", true],

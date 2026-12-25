@@ -240,9 +240,7 @@ export function readOutbound(value: unknown): OutboundRecord[] {
       (rejected !== undefined &&
         (typeof rejected !== "string" || record.acknowledged)) ||
       (requestNotApplied !== undefined && requestNotApplied !== true) ||
-      ![undefined, true].includes(
-        Reflect.get(record, "advanced") as true | undefined,
-      ) ||
+      ![undefined, true].includes(record.advanced) ||
       !["change", "remake"].includes(record.operation) ||
       !isObject(record.change) ||
       !isObject(record.change.item) ||

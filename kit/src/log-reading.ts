@@ -401,7 +401,8 @@ export function observe(
   Reflect.deleteProperty(next, "waiting");
   Reflect.deleteProperty(next, "stateBy");
   Reflect.deleteProperty(next, "stateAt");
-  if (stateSince === undefined) Reflect.deleteProperty(next, "doubted");
+  if (stateSince === undefined && stateBy !== "cascade")
+    Reflect.deleteProperty(next, "doubted");
   else if (movedSince && stateBy === undefined) next.doubted = true;
   if (reverted || movedSince) Reflect.deleteProperty(next, "refused");
   if (stateBy !== undefined) next.stateBy = stateBy;

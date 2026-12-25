@@ -128,12 +128,6 @@ const stops: Record<string, () => void> = {
 };
 const problem = (key: string, link: string): string | undefined =>
   marfa.problems.get(marfa.keySource)?.[`${key}:${row(link).id}`];
-const makeDaily = (): void => {
-  const { repositories } = marfa.connectorState?.["state"] as {
-    repositories: Record<string, { checked?: string }>;
-  };
-  for (const kept of Object.values(repositories)) kept.checked = github.ago(2);
-};
 const mapOntoTasks = (): void => {
   marfa.store(coreTask);
   marfa.kindTypes = { issue: "github.issue" };
@@ -330,7 +324,7 @@ describe("an edit of what GitHub changed since it was last read", () => {
   });
 });
 
-it("reads a change made to a comment while its issue was in the bin with the daily check", async () => {
+it("brings a change made to a comment while its issue was in the bin once the issue is restored", async () => {
   const issue = github.addIssue(repository);
   const comment = ours(issue, "Said first");
   await ok();
@@ -339,8 +333,6 @@ it("reads a change made to a comment while its issue was in the bin with the dai
   github.editComment(comment, "Said on GitHub");
   await ok();
   marfa.transition(row(issue.node).id, "active");
-  await ok();
-  makeDaily();
   await ok();
   expect(row(comment.node).properties["body"]).toBe("Said on GitHub");
 });

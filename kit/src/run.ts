@@ -9664,7 +9664,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         store.set(id, {
           ...agreement,
           attempted: agreement.attempted ?? clock.now().toISOString(),
-          ...(movesBin(item, agreement) && { doubted: true as const }),
+          ...(!cascade &&
+            movesBin(item, agreement) && { doubted: true as const }),
         });
         await store.flush([id]);
         let remade: boolean;
@@ -9675,7 +9676,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           if (error instanceof Declined) {
             await decline(kind, item, [...change.changed], change, error);
             // Back from another row's trash, a declined remake only returns it.
-            if (cascade) returned(id);
+            if (cascade) returned(id, false);
           } else if (error instanceof Unreachable) unreached(change, error);
           else if (error instanceof Refused) refuse(id, change, error);
           else throw error;
@@ -9748,16 +9749,24 @@ export async function runOnce<E extends SettingsDeclaration>(
         await finishOutbound(id);
         return "made";
       };
-      const returned = (id: string): void => {
+      // One the vendor changed meanwhile is then carried as a restore of its own.
+      const returned = (id: string, carries = true): void => {
         const agreement = store.get(id);
         if (agreement === undefined) return;
-        const back: Agreement = { ...agreement, state: "active" };
+        const asks = carries && agreement.doubted === true;
+        const back: Agreement = {
+          ...agreement,
+          state: asks ? "trashed" : "active",
+        };
         Reflect.deleteProperty(back, "stateBy");
         Reflect.deleteProperty(back, "stateAt");
-        const waiting = { ...agreement.waiting };
-        Reflect.deleteProperty(waiting, stateKey);
-        Reflect.deleteProperty(back, "waiting");
-        if (Object.keys(waiting).length > 0) back.waiting = waiting;
+        if (!asks) {
+          const waiting = { ...agreement.waiting };
+          Reflect.deleteProperty(waiting, stateKey);
+          Reflect.deleteProperty(back, "waiting");
+          Reflect.deleteProperty(back, "doubted");
+          if (Object.keys(waiting).length > 0) back.waiting = waiting;
+        }
         store.set(id, back);
       };
       // Rows back from another row's trash, offered after the rows above
