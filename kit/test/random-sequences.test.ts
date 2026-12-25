@@ -110,10 +110,10 @@ class Unit {
   aside: Value | undefined;
   // Each of those, since setting one again over an unsent edit changes nothing.
   readonly asides = new Set<Value>();
-  // Each value ever sent with no answer.
+  // Each value ever sent with no answer, or by a run that was cut off.
   readonly lost = new Set<Value>();
-  // As the service last stated it.
-  private heard: Value;
+  // As the service last stated it, or none since it was sent with no answer.
+  private heard: Value | undefined;
   // When a person last set it in Marfa, though it was undone since.
   setAt = 0;
   // Sent with no answer, by when, until a run that ended well read the service.
@@ -215,6 +215,7 @@ class Unit {
 
   sent(value: Value, answered: boolean): void {
     this.answered = answered;
+    this.heard = answered ? value : undefined;
     const theirs = this.last("service");
     // One that the service's user set to the very value is taken for this.
     if (
@@ -224,6 +225,10 @@ class Unit {
       this.raced = true;
     if (theirs?.value !== value && this.last("marfa") === undefined)
       this.replaced = theirs;
+    const mine = this.made.findLast(
+      (one) => one.side === "marfa" && one.value === value,
+    );
+    if (mine !== undefined) mine.reached = true;
     this.carried("service", value);
   }
 
@@ -253,13 +258,23 @@ class Unit {
     for (const [value, at] of this.unanswered)
       if (read !== undefined && at < read) this.unanswered.delete(value);
     const { marfa, service } = this.here;
+    if (
+      isField(this.name) &&
+      marfa.value === this.aside &&
+      service.value === this.aside
+    )
+      this.aside = undefined;
     if (service.from?.side === "marfa" && this.answered)
       service.from.known = true;
     // Set alike on both sides, it is agreed, and what follows is over both.
     const alike = this.changes().findLast((one) =>
       [marfa.from, service.from].includes(one),
     );
-    if (marfa.value === service.value && alike !== undefined) {
+    if (
+      read !== undefined &&
+      marfa.value === service.value &&
+      alike !== undefined
+    ) {
       for (const { from } of [marfa, service])
         if (from !== undefined) from.reached = true;
       marfa.from = service.from = alike;
@@ -287,6 +302,18 @@ class Unit {
     if (follows(mine, theirs)) return [mine];
     if (follows(theirs, mine)) return [theirs];
     return [mine, theirs];
+  }
+
+  // No run may be known to have carried it, as no run is to say it did.
+  turnedOff(): void {
+    const { value } = this.here.marfa;
+    if (this.lost.has(value)) this.asides.add(value);
+  }
+
+  // Whether the last of it was written in Marfa can't be told once its rows are
+  // of a type that the log is no longer read of.
+  mapped(): void {
+    this.disputed ||= this.unwritten.size > 0;
   }
 
   // What a person set and no run has carried is agreed as it stands.
@@ -360,7 +387,9 @@ class Sequence {
   private untaken: { id: string; name: string; value: Value }[] = [];
   private words = new Set<string>();
   private saidLast: Readonly<Record<string, string>> = {};
-  private limited: { readonly unit: Unit; readonly value: Value }[] = [];
+  // What a run may have saved as sent, since it saves all that it is to send.
+  private saved: { readonly unit: Unit; readonly value: Value }[] = [];
+  private began = 0;
   // What the last run named as not sent, and what runs said was replaced.
   private naming = new Set<string>();
   private replaced = new Set<string>();
@@ -590,10 +619,12 @@ class Sequence {
       unit.aside = undefined;
       const inexact = name === "status" && value === "started";
       if (!this.on || (inexact && this.onto === other)) unit.setAside();
-      if (this.begins) {
-        unit.asides.add(value);
-        if (!isField(name)) unit.aside = value;
-      }
+      if (this.begins) unit.asides.add(value);
+      if ((this.begins || !this.on) && !isField(name))
+        unit.asides.add((unit.aside = value));
+      // Set where no run had filled the place, beside the service's own.
+      if (name === "note" && this.shown(row, name) === undefined)
+        unit.disputed = true;
     }
     one.early ||= side === "marfa" && one.fresh;
     if (side === "service") one.changed = this.now();
@@ -644,6 +675,10 @@ class Sequence {
     for (const one of this.things.values()) {
       const row = this.row(one.id);
       const note = unitOf(one, "note");
+      for (const unit of one.units.values()) {
+        unit.mapped();
+        if (way === "off") unit.turnedOff();
+      }
       if (way === "off")
         for (const [name, unit] of one.units)
           if (isField(name)) unit.setAside();
@@ -735,18 +770,19 @@ class Sequence {
     this.steps.push(
       `  sent ${change.kind} ${one.id}: ${sent.map(([name, value]) => `${name}=${String(value)}`).join(", ")}${failing === undefined ? "" : `, fails ${failing}`}`,
     );
-    if (failing === "limited") {
-      this.limited = sent.map(([name, value]) => ({
-        unit: unitOf(one, name),
-        value,
-      }));
+    for (const [name, value] of sent)
+      this.saved.push({ unit: unitOf(one, name), value });
+    for (const { units } of this.things.values())
+      for (const unit of units.values())
+        if (unit.value("marfa") !== unit.value("service"))
+          this.saved.push({ unit, value: unit.value("marfa") });
+    if (failing === "limited")
       throw new Unreachable("limited", {
         requestNotApplied: true,
         retryAt: new Date(
           this.harness.clock.now().getTime() + 1000,
         ).toISOString(),
       });
-    }
     if (failing !== undefined)
       for (const [name, value] of sent)
         unitOf(one, name).unheard(value, this.now());
@@ -789,6 +825,8 @@ class Sequence {
       `run${left === Infinity ? "" : `, cut off after ${String(left)} requests`}`,
     );
     this.down = false;
+    this.began = this.now();
+    this.saved = [];
     server.beforeAnswer = ({ method, path }) => {
       // A hold not let go keeps the next run from starting.
       if (path.endsWith("/hold")) return;
@@ -801,11 +839,8 @@ class Sequence {
     this.begins &&= this.on;
     const code = await this.harness.twoWay(this.held);
     if (code === 0) this.begins = this.restored = false;
-    // Stopped before it saved that the service took none of them.
     else
-      for (const { unit, value } of this.limited)
-        unit.unheard(value, this.now());
-    this.limited = [];
+      for (const { unit, value } of this.saved) unit.unheard(value, this.now());
     server.beforeAnswer = undefined;
     server.stopRefusing();
     this.failing = undefined;
@@ -865,7 +900,9 @@ class Sequence {
             if (
               ended &&
               unit.value("marfa") === unit.value("service") &&
-              Math.max(one.changed, unit.setAt) <= this.read &&
+              one.changed <= this.read &&
+              unit.setAt <= this.began &&
+              !this.left.has(one.id) &&
               !this.strays.has(one)
             )
               this.find(
@@ -897,7 +934,9 @@ class Sequence {
         if (
           unit?.aside !== undefined ||
           (!ended && this.saidLast[key] === message) ||
-          (name === "conflict-lost" && (unit?.asides.size ?? 0) > 0)
+          (name === "conflict-lost" && (unit?.asides.size ?? 0) > 0) ||
+          // Undone while the run went on, which had read it before.
+          (unit?.setAt ?? 0) > this.began
         )
           continue;
         if (unit?.disputed !== true && unit?.contested() !== true)
