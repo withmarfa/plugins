@@ -29,6 +29,7 @@ import {
   withSentAs,
   type Agreement,
 } from "./agreement.js";
+import { settingsRefused } from "./environment.js";
 import type {
   ArchiveOptions,
   CheckpointResult,
@@ -7051,6 +7052,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     // A field settled before the rest is sent leaves other marks behind.
     sentBefore.delete(id);
   };
+  const unmarkUnsent = (): void => {
+    for (const id of sentBefore.keys())
+      if (!vendorAsked.has(id)) unmarkSent(id);
+  };
   // A run that read only some of the rows says nothing of the others.
   const unseen = (type: string, id: string): boolean =>
     !lane(type).rows.reached.has(id) &&
@@ -7988,6 +7993,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         unanswered.notTaken(current.id);
         unmarkSent(current.id);
       }
+      if (settingsRefused(error)) unmarkSent(current.id);
       if (error instanceof Declined) {
         // The vendor holds none of a create's connections: they stay as
         // drawn, and are carried with the create once the row changes.
@@ -9977,6 +9983,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           `purges of ${type} wait in Marfa's log ${specs.has(type) ? `while ${specs.get(type)?.off ?? "its kind is not carried"}` : "and are not carried, since the connector no longer declares it"}`,
         );
     }
+    unmarkUnsent();
     await settleTags();
     // After every other change, since one of them may move a thing out of what
     // a confirmed delete takes with it.
@@ -10054,8 +10061,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     // Another process may hold what this run read; the next run reads it again.
     checkDurability();
     if (fenced) throw new Error("the hold was lost, so nothing more is kept");
-    for (const id of sentBefore.keys())
-      if (!vendorAsked.has(id)) unmarkSent(id);
+    unmarkUnsent();
     store.said();
     await store.flush();
     if (failure !== undefined && recorded) {

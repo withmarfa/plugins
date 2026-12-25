@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mark, type Agreement } from "../src/agreement.js";
 import type { Entry, TypeDefinition } from "../src/define.js";
+import { SettingsRefused } from "../src/environment.js";
 import { Declined, Refused, Unreachable } from "../src/rows.js";
 import {
   Harness,
@@ -817,6 +818,49 @@ it.each([false, true])(
   },
 );
 
+it("sends no status that nobody set once a kind is mapped back, where the service changed one that got no answer to another that reads alike", async () => {
+  const waiting = { value: "waiting", group: "in_progress" } as const;
+  const own: TypeDefinition = {
+    ...statusType,
+    fields: {
+      ...statusType.fields,
+      status: {
+        type: "status",
+        status_values: [
+          ...(statusType.fields["status"]?.status_values ?? []),
+          waiting,
+        ],
+      },
+    },
+  };
+  const held = Object.assign(vendor([entry({ status: "open" })]), {
+    ...withStatus(true),
+    kindType: own,
+  });
+  harness.server.types.set(own.id, own);
+  await run(held);
+  harness.server.edit(row().id, { status: "doing" });
+  held.answer = () => {
+    throw new Unreachable("no answer");
+  };
+  await run(held);
+  held.answer = undefined;
+  held.entries = [entry({ status: "waiting" })];
+  expect(await run(held)).toEqual([]);
+  const { mapping } = harness.server;
+  mapping.version += 1;
+  mapping.kinds["entry"] = { enabled: true, target_type: own.id };
+  mapping.rewrites = [
+    {
+      number: 1,
+      version: mapping.version,
+      kinds: ["entry"],
+      requested_at: "2026-11-22T00:00:00.000Z",
+    },
+  ];
+  expect(await run(held)).toEqual([]);
+});
+
 it("keeps what Marfa holds in a row of the connector's source that another made", async () => {
   const held = vendor();
   held.policy = () => ({ firstAgreement: "preserve" });
@@ -1603,6 +1647,21 @@ describe("what was sent of an edit that the service didn't take", () => {
     },
   );
 
+  it("is told from the service's own change once its kind was turned off and on", async () => {
+    const held = await unanswered();
+    const { mapping } = harness.server;
+    const turn = (enabled: boolean) => {
+      mapping.version += 1;
+      mapping.kinds["entry"] = { enabled, target_type: linkedType.id };
+    };
+    turn(false);
+    expect(await run(held)).toEqual([]);
+    turn(true);
+    held.entries = [entry({ note: "on" })];
+    expect(await run(held)).toEqual([]);
+    expect(note()).toBe("on");
+  });
+
   it("can still have been taken after a read that didn't reach the item", async () => {
     const held = await unanswered();
     leavesUnread(held);
@@ -1668,6 +1727,36 @@ describe("what was sent of an edit that the service didn't take", () => {
     held.entries = [entry({ note: "on" })];
     expect(await run(held)).toContainEqual({ note: "off" });
     expect(note()).toBe("off");
+  });
+
+  it("is told from the service's own change though a tag of the item went once a limit had passed", async () => {
+    const held = vendor(two("off").map((one) => ({ ...one, tags: [] })));
+    held.tagKind = { tags: true };
+    await run(held);
+    editBoth("on");
+    const { id } = row("a:2");
+    harness.server.setTags(id, ["mine"]);
+    held.answer = ({ changed }) => {
+      if (changed.size > 0) throw limited();
+      return undefined;
+    };
+    harness.server.beforeAnswer = ({ path }) => {
+      if (held.changes.length > 0 && path === "/items/bulk-get")
+        harness.clock.advance(1000);
+    };
+    expect(await run(held)).toEqual([{ note: "on" }, {}]);
+    expect(harness.agreement(id)?.["sent"]).toBeUndefined();
+  });
+
+  it("is told from the service's own change where the service refused the credential", async () => {
+    const held = vendor([entry({ note: "off" })]);
+    await run(held);
+    harness.server.edit(row().id, { note: "on" });
+    held.answer = () => {
+      throw new SettingsRefused("mend the token");
+    };
+    expect(await harness.twoWay(held)).toBe(4);
+    expect(marks()?.["sent"]).toBeUndefined();
   });
 
   it("is told from the service's own change though a create stands refused", async () => {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Change, Entry } from "../src/define.js";
-import { Unreachable } from "../src/rows.js";
+import { Declined, Unreachable } from "../src/rows.js";
 import {
   Harness,
   labelledType,
@@ -804,6 +804,75 @@ describe("a tag or favorite that was sent and the service didn't take", () => {
     ]);
     expect(tagsOf(harness.server.row("one").id)).toEqual(["a"]);
   });
+
+  it("is told from the service's own after a run that read the item and was limited before an edit of it", async () => {
+    const held = await tagged(() => new Unreachable("no answer"));
+    for (const key of ["one", "two"])
+      harness.server.edit(harness.server.row(key).id, { note: "mine" });
+    const { answer } = held;
+    held.answer = () => {
+      throw limited();
+    };
+    expect(await harness.twoWay(held)).toBe(0);
+    held.answer = answer;
+    harness.clock.advance(60_000);
+    expect([sentOf("one"), sentOf("two")]).toEqual([undefined, undefined]);
+    held.changes = [];
+    await setsTheSame(held, ["one", "two"]);
+    expect(tagChanges(held)).toEqual([]);
+    for (const key of ["one", "two"])
+      expect(tagsOf(harness.server.row(key).id)).toEqual([...mine].sort());
+  });
+
+  it("is told from the service's own where the connector left it for later", async () => {
+    const held = await tagged(() => new Declined("later", { leave: true }));
+    expect([sentOf("one"), sentOf("two")]).toEqual([undefined, undefined]);
+    await setsTheSame(held, ["one", "two"]);
+    expect(tagChanges(held)).toEqual([]);
+  });
+
+  it("is told from the service's own where Marfa failed to save it before it was sent", async () => {
+    const held = bookmarks({ one: ["a"] });
+    await harness.twoWay(held);
+    harness.server.setTags(harness.server.row("one").id, mine);
+    harness.server.beforeAnswer = ({ method, path, body }) => {
+      if (
+        !path.endsWith("/agreements") ||
+        !JSON.stringify(body ?? {}).includes('"sent"')
+      )
+        return;
+      harness.server.beforeAnswer = undefined;
+      harness.server.refuseNext(`${method} ${path}`, 500, "internal_error");
+    };
+    held.changes = [];
+    expect(await harness.twoWay(held)).toBe(1);
+    expect(held.changes).toEqual([]);
+    expect(sentOf("one")).toBeUndefined();
+  });
+
+  it.each([
+    ["without", ["a"], ["a", "y"]],
+    ["with", ["a", "y"], ["a"]],
+  ])(
+    "is let go or agreed by a read that finds the service %s it while the item is in the bin",
+    async (_, holds, next) => {
+      const held = await tagged(() => new Unreachable("no answer"));
+      for (const key of ["one", "two"])
+        harness.server.trash(harness.server.row(key).id);
+      for (const tags of [holds, next]) {
+        thing(held, "one").tags = tags;
+        expect(await harness.twoWay(held)).toBe(0);
+        expect(sentOf("one")).toBeUndefined();
+      }
+      const { id } = harness.server.row("one");
+      harness.server.restore(id);
+      if (holds.length < next.length) harness.server.setTags(id, ["a"]);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(tagsOf(id).filter((tag) => tag !== "favorite")).toEqual(next);
+      expect(thing(held, "one").tags).toEqual(next);
+    },
+  );
 });
 
 it("brings back a tag and a favorite that the service took off, and set again as it took another", async () => {

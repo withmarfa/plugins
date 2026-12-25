@@ -411,6 +411,18 @@ export function agreeWrittenTags(
   return next;
 }
 
+// Agrees on what was sent as far as the vendor states it, which settles it all.
+export function agreeAnsweredTags(
+  agreed: AgreedTags,
+  { tags, favorite }: VendorTags,
+): AgreedTags {
+  const { sent } = agreed;
+  if (sent === undefined) return agreed;
+  const next = agreeSeen(agreed, sent, { tags: tags?.landable, favorite });
+  delete next.sent;
+  return next;
+}
+
 export function withSentTags(
   sent: TagWrite | undefined,
   { added, removed, favorite }: TagWrite,
@@ -708,8 +720,8 @@ export class TagSync {
         const plan = row && this.plan(id, row, reads.get(id));
         if (plan !== undefined) plans.set(id, plan);
       }
-      const unkept = await this.keepWrites(plans);
       try {
+        const unkept = await this.keepWrites(plans);
         for (const [id, plan] of plans) {
           plans.delete(id);
           if (unkept.has(id)) this.put(id, plan.waiting);
@@ -909,13 +921,8 @@ export class TagSync {
     if (agreed !== undefined) {
       // Not where the log said already what the row held since.
       agreed = agreeWrittenTags(agreed, choice, [read]);
-      if (agreed.sent !== undefined && row.vendor !== undefined) {
-        agreed = agreeSeen(agreed, agreed.sent, {
-          tags: row.vendor.tags?.landable,
-          favorite: row.vendor.favorite,
-        });
-        delete agreed.sent;
-      }
+      if (row.vendor !== undefined)
+        agreed = agreeAnsweredTags(agreed, row.vendor);
     }
     const statedTags = row.vendor?.tags?.landable ?? before?.seen?.tags;
     const statedFavorite = row.vendor?.favorite ?? before?.seen?.favorite;
