@@ -317,12 +317,12 @@ export interface RunContext<E extends SettingsDeclaration> {
   /**
    * Says that this run, asked for everything, didn't read a type, or the rows `keys` names by the vendor's id.
    * The kit then sends no edit of such a row, its tags, favorite and connections included, unless the run hands the row over. The edit waits for a run that reads it.
+   * Where a run for everything says nothing of a row, and names it neither here nor in `stillThere`, a change to it that got no answer counts as one the vendor didn't take.
    */
   readonly unread: (type: string, keys?: Iterable<string>) => void;
   /**
    * Says that the vendor still has these, by the keys `archive` takes, for what a run finds there and doesn't upsert.
    * Each leaves the archives a kind with `holdArchives` holds, as an upsert of it would, unless `archive` names it later in the run.
-   * Such a run doesn't settle whether the vendor took a change to one of these that got no answer.
    * Name only what the vendor answered with in this run: a key taken out is archived only once `archive` names it again.
    * It writes nothing: a row already archived comes back only with an upsert.
    */
