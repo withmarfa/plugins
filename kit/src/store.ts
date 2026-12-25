@@ -3,6 +3,7 @@ import {
   agreementIn,
   at,
   held,
+  holdsSent,
   stateKey,
   type Agreement,
   type Conflicts,
@@ -970,8 +971,7 @@ export class Store {
                 agreement.waiting !== undefined ||
                 agreement.tags?.due === true ||
                 agreement.unsaid !== undefined ||
-                agreement.sent !== undefined ||
-                agreement.tags?.sent !== undefined ||
+                holdsSent(agreement) ||
                 agreement.copy === true,
               record: agreement,
             },

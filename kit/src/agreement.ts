@@ -522,14 +522,14 @@ export function withSent(
   return { ...agreement, sent: Object.fromEntries(sent) };
 }
 
-// Answers the same agreement where it holds none.
+export const holdsSent = (agreement: Agreement | undefined): boolean =>
+  agreement?.sent !== undefined || agreement?.tags?.sent !== undefined;
+
 export function withoutSent(agreement: Agreement): Agreement {
-  const { sent, tags } = agreement;
-  if (sent === undefined && tags?.sent === undefined) return agreement;
   const next = { ...agreement };
   Reflect.deleteProperty(next, "sent");
-  if (tags !== undefined) {
-    next.tags = { ...tags };
+  if (next.tags !== undefined) {
+    next.tags = { ...next.tags };
     Reflect.deleteProperty(next.tags, "sent");
   }
   return next;

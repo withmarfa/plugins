@@ -16,6 +16,8 @@ beforeEach(async () => {
 });
 afterEach(() => harness.close());
 
+type TwoWayContext = Parameters<NonNullable<Vendor["twoWayRead"]>>[0];
+
 const agreements = "POST /connectors/connector-1/agreements";
 const row = (key = "a:1") => harness.server.row(key);
 const note = () => row().properties["note"];
@@ -1436,6 +1438,61 @@ describe("what was sent of an edit that the service didn't take", () => {
     held.twoWayRead = undefined;
     held.entries = [entry({ note: "on" })];
     expect(await run(held)).toEqual([{ note: "off" }]);
+    expect(note()).toBe("off");
+  });
+
+  it.each<[string, (context: TwoWayContext) => unknown]>([
+    [
+      "found the item and held it back",
+      (context) => {
+        context.stillThere("test.entry", ["v1"]);
+      },
+    ],
+    [
+      "left unread what waits to be sent",
+      async (context) => {
+        const waits = await context.unsent();
+        context.unread("test.entry", waits.get("test.entry") ?? []);
+      },
+    ],
+  ])("can still have been taken after a read that %s", async (_, read) => {
+    const held = await unanswered();
+    held.twoWayRead = async (context) => {
+      await read(context);
+    };
+    expect(await run(held)).toEqual([]);
+    expect(await run(held)).toEqual([]);
+    held.twoWayRead = undefined;
+    held.entries = [entry({ note: "on" })];
+    expect(await run(held)).toEqual([{ note: "off" }]);
+    expect(note()).toBe("off");
+  });
+
+  // A connector can read nothing until it knows what the create made.
+  it("can still have been taken while a create got no answer", async () => {
+    const held = vendor([entry({ note: "off" })]);
+    await run(held);
+    const { id } = harness.server.insert(
+      undefined,
+      { title: "Two" },
+      linkedType.id,
+      "person",
+    );
+    held.unreachable = new Set([id]);
+    held.journaled = true;
+    await run(held);
+    held.journaled = false;
+    held.entries = [];
+    harness.server.edit(row().id, { note: "on" });
+    held.answer = () => {
+      throw new Unreachable("no answer");
+    };
+    await run(held);
+    harness.server.edit(row().id, { note: "off" });
+    await run(held);
+    held.answer = undefined;
+    held.entries = [entry({ note: "on" })];
+    expect(await run(held)).toContainEqual({ note: "off" });
     expect(note()).toBe("off");
   });
 });

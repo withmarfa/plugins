@@ -24,6 +24,7 @@ import {
   vendorConnections,
   withConnections,
   withPosition,
+  holdsSent,
   withoutSent,
   withSent,
   type Agreement,
@@ -3828,8 +3829,16 @@ export async function runOnce<E extends SettingsDeclaration>(
     unreadRows.set(spec.type, left);
     for (const key of keys) left.add(key);
   };
+  // What this run found at the vendor, whether or not it handed it over.
+  const foundRows = new Map<string, Set<string>>();
   const stillThere: RunContext<E>["stillThere"] = (type, keys) => {
-    holds.stillThere(lane(type).spec.type, keys);
+    const { spec } = lane(type);
+    const found = foundRows.get(spec.type) ?? new Set();
+    foundRows.set(spec.type, found);
+    for (const key of keys) {
+      found.add(key);
+      holds.stillThere(spec.type, [key]);
+    }
   };
   const archivesHeld: RunContext<E>["archivesHeld"] = (type, keys) => {
     const { spec } = lane(type);
@@ -3849,11 +3858,12 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...waitingIds.filter((id) => store.get(id)?.tags?.due === true),
     ]);
     await store.fetch(tagged);
-    const ids = new Set(
-      (await carriedNow()).filter(
+    const ids = new Set([
+      ...(await carriedNow()).filter(
         (id) => store.get(id)?.waiting !== undefined || refusedOutbound.has(id),
       ),
-    );
+      ...waitingIds.filter((id) => holdsSent(store.get(id))),
+    ]);
     const reads = await setup.marfa.taggedMany(
       [...tagged].filter((id) => !ids.has(id)),
     );
@@ -7027,7 +7037,14 @@ export async function runOnce<E extends SettingsDeclaration>(
     !lane(type).rows.reached.has(id) &&
     (hints !== undefined || leftUnread(type, id));
   // The vendor took nothing of what a read that could show it says nothing of.
+  // An unanswered create can keep a connector from reading anything.
   const letGoOfUntaken = (): void => {
+    if (
+      [...outbound.values()].some(
+        (one) => making(one) && one.rejected === undefined,
+      )
+    )
+      return;
     for (const id of waitingIds) {
       const agreement = store.get(id);
       const type = inLane(id)?.item.type;
@@ -7036,11 +7053,12 @@ export async function runOnce<E extends SettingsDeclaration>(
         type === undefined ||
         lane(type).rows.reached.has(id) ||
         unseen(type, id) ||
-        outbound.has(id)
+        foundRows.get(type)?.has(agreement.link ?? "") === true ||
+        outbound.has(id) ||
+        !holdsSent(agreement)
       )
         continue;
-      const next = withoutSent(agreement);
-      if (next !== agreement) store.set(id, next);
+      store.set(id, withoutSent(agreement));
     }
   };
   // What `carry` is to send of each row, but for one whose refusal may stand.
