@@ -118,7 +118,11 @@ export function markUnsent(
   if (status === undefined) return { ...agreement, unsent };
   const word = ownWord(kind, item, agreement);
   if (word !== undefined && unsent[status]?.mark !== mark(word))
-    unsent[status] = { mark: mark(word), at: item.updated_at };
+    unsent[status] = {
+      mark: mark(word),
+      // One that reads as another word may not mean the same to the next mapping.
+      ...(held(item.properties, status) === word && { at: item.updated_at }),
+    };
   const last = paired && lastVendorWord(paired);
   // Agreed by neither side once another stands in its place, so that a person
   // who sets it again makes an edit.

@@ -138,12 +138,22 @@ class Unit {
   }
 
   // An entry or an answer states it.
-  stated(at: number): Value {
+  stated(at: number, begins: boolean): Value {
     this.read = at;
     this.answered = true;
     this.disputed ||= this.contested();
     this.unwritten.add(this.here.service.value);
     const { value } = this.here.service;
+    // News since the kind was turned on is carried whatever was agreed before.
+    if (
+      !isField(this.name) &&
+      !begins &&
+      this.heard !== undefined &&
+      this.heard !== value
+    ) {
+      this.aside = undefined;
+      this.asides.clear();
+    }
     this.heard = value;
     if (isField(this.name) && this.aside === value) this.aside = undefined;
     return value;
@@ -521,7 +531,7 @@ class Sequence {
     const value = (name: string) => {
       const unit = one.units.get(name);
       return this.on && (compared === undefined || compared.has(name))
-        ? unit?.stated(at)
+        ? unit?.stated(at, this.begins)
         : unit?.value("service");
     };
     const note = this.on && value("note");
@@ -560,6 +570,10 @@ class Sequence {
       : typeof value === "string"
         ? value
         : undefined;
+  }
+
+  private sourceOf(id: string): string {
+    return this.harness.server.byId(id).source_id ?? "";
   }
 
   private row(id: string) {
@@ -903,12 +917,25 @@ class Sequence {
   // Of what stands unsent, only what a run names now counts.
   private saidUnsent(ended: boolean): void {
     this.naming = new Set();
+    for (const line of this.harness.lines) {
+      const [, id] =
+        /the vendor's change to status on (\S+) replaces/.exec(line) ?? [];
+      if (id === undefined) continue;
+      this.replaced.add(`${this.sourceOf(id)} status`);
+      this.steps.push(`  logs ${line}`);
+    }
     for (const [key, message] of Object.entries(this.harness.problems())) {
       this.steps.push(`  says ${key}: ${message}`);
+      // It names three and counts the rest.
+      if (key.startsWith("mapping-status-back:") && message.includes(" more)"))
+        for (const { id } of this.things.values())
+          this.naming.add(`${id} status`);
       for (const one of this.things.values()) {
         const id = this.row(one.id)?.id;
         if (id === undefined || !message.includes(id)) continue;
         if (key.startsWith("replaced:")) this.replaced.add(`${one.id} note`);
+        if (key.startsWith("mapping-status-back:"))
+          this.naming.add(`${one.id} status`);
         if (!/^edits?-left/.test(key)) continue;
         for (const [, named = ""] of message.matchAll(
           new RegExp(`([a-z]+(?:, [a-z]+)*) on ${id}`, "g"),
@@ -941,9 +968,7 @@ class Sequence {
     for (const [key, message] of Object.entries(this.harness.problems())) {
       const [name, id] = key.split(":");
       if (name === undefined || !/^(conflict-|put-back)/.test(name)) continue;
-      const one = this.things.get(
-        this.harness.server.byId(id ?? "").source_id ?? "",
-      );
+      const one = this.things.get(this.sourceOf(id ?? ""));
       if (one === undefined) continue;
       for (const field of fields) {
         if (!new RegExp(`\\b${field}\\b`).test(message.split(" on ")[0] ?? ""))
@@ -951,6 +976,18 @@ class Sequence {
         this.words.add(`${one.id} ${field}`);
         if (name === "conflict-lost") this.replaced.add(`${one.id} ${field}`);
         const unit = one.units.get(field);
+        if (
+          ended &&
+          name === "conflict-lost" &&
+          unit?.aside !== undefined &&
+          unit.value("marfa") === unit.aside &&
+          unit.setAt <= this.began
+        )
+          this.find(
+            one,
+            "a condition that names an edit no one made",
+            `${name} of ${field}, which still stands`,
+          );
         // Kept by a run that failed, or of an edit no run sent.
         if (
           unit?.aside !== undefined ||
