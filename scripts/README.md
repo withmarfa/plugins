@@ -36,11 +36,13 @@ The Node pin moves the same way. `.github/workflows/follow-node.yml` runs from `
 
 ## The random sequences of the kit
 
-`kit/test/random-sequences.test.ts` runs sequences of edits of fields, tags and favorites in Marfa and at a service, with sends that fail or get no answer, items compared with the service just before a write, trashes, restores, fields that an entry keeps and runs cut off at any request. It counts what a side lost, was sent or was told that it should not have been, prints the counts by fault, and fails on any but the last three, which a run that stops can still cause. It runs only where `RANDOM_SEQUENCES` says how many to run, so CI leaves it out. Run it after a change to how the kit agrees, writes or sends:
+`kit/test/random-sequences.test.ts` runs sequences of edits of fields, tags and favorites in Marfa and at a service, with sends that fail, are limited or get no answer, reads of everything or only of what changed, values that repeat, items compared with the service just before a write, trashes, restores, fields that an entry keeps and runs cut off at any request. It counts what a side lost, was sent or was told that it should not have been, prints the counts by fault, and fails on any but the last three, which a run that stops can still cause. It runs only where `RANDOM_SEQUENCES` says how many to run, so CI leaves it out. Run it after a change to how the kit agrees, writes or sends:
 
 ```sh
 RANDOM_SEQUENCES=500 pnpm exec vitest run kit/test/random-sequences.test.ts
 ```
+
+Run it once at a time, with a thousand sequences at most: each run of the connector opens connections, and too many at once use up the ports of macOS, which ends runs with `EADDRNOTAVAIL`.
 
 It prints the seed it began at. Set `RANDOM_SEED` to that number to run the same sequences again, and `RANDOM_SHOW` to how many examples of each fault to print, with their steps.
 

@@ -310,7 +310,7 @@ export interface RunContext<E extends SettingsDeclaration> {
    */
   readonly scheduled: boolean;
   /**
-   * The rows with a change to send, by type, named as `hints` names them, for a run that can't read everything.
+   * The rows with a change to send, or whose last change got no answer, by type, named as `hints` names them, for a run that can't read everything.
    * It leaves out each row this run already handed over and each whose change the vendor refused and that stands.
    */
   readonly unsent: () => Promise<ReadonlyMap<string, ReadonlySet<string>>>;
@@ -322,6 +322,7 @@ export interface RunContext<E extends SettingsDeclaration> {
   /**
    * Says that the vendor still has these, by the keys `archive` takes, for what a run finds there and doesn't upsert.
    * Each leaves the archives a kind with `holdArchives` holds, as an upsert of it would, unless `archive` names it later in the run.
+   * Such a run doesn't settle whether the vendor took a change to one of these that got no answer.
    * Name only what the vendor answered with in this run: a key taken out is archived only once `archive` names it again.
    * It writes nothing: a row already archived comes back only with an upsert.
    */
