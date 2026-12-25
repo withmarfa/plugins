@@ -53,8 +53,11 @@ interface Waits {
   readonly refusals: Refusals | undefined;
 }
 
+// Among what is pending, that it is all the vendor named.
+const allKey = "@all";
+
 const wishes = (agreement: Agreement, type: string): string[] => [
-  ...(agreement.pending?.[type] ?? []),
+  ...(agreement.pending?.[type] ?? []).filter((key) => key !== allKey),
   ...(agreement.refusals?.[type]?.targets ?? []),
 ];
 
@@ -620,7 +623,7 @@ export class Connections {
     found: { item: Item; spec: Spec },
     agreement: Agreement,
     type: string,
-    said: readonly Target[] | undefined,
+    stated: readonly Target[] | undefined,
     edges: readonly Edge[],
     entry: Entry | undefined,
     carried: ReadonlySet<string>,
@@ -628,6 +631,19 @@ export class Connections {
   ): Promise<Plan | undefined> {
     const { item, spec } = found;
     const kind = this.kinds.get(type);
+    const wished = wishes(agreement, type);
+    const waitedAt = agreement.pendingAt?.[type] ?? {};
+    const said =
+      stated ??
+      (agreement.pending?.[type]?.includes(allKey) === true
+        ? wished.map((key) => {
+            const position = waitedAt[key];
+            return {
+              ...targetOf(key),
+              ...(position !== undefined && { position }),
+            };
+          })
+        : undefined);
     const outside = (said ?? []).filter(
       (target) => kind?.to_type_constraints?.includes(target.type) !== true,
     );
@@ -642,10 +658,8 @@ export class Connections {
     const agreedList = vendorConnections(agreement, type);
     const agreed = new Set(agreedList ?? []);
     const seeding = said !== undefined && agreedList === undefined;
-    const wished = wishes(agreement, type);
     const before = agreement.refusals?.[type];
     const named = said ?? wished.map(targetOf);
-    const waitedAt = agreement.pendingAt?.[type] ?? {};
     // Held back from an earlier run while Marfa's change to the target was
     // carried: written once it is not, whether or not the vendor names it again.
     const owed =
@@ -689,7 +703,8 @@ export class Connections {
       .filter((key) => !resolved.has(key));
     // Which of the targets agreed the vendor still names can't be told while it
     // names one that the key can't read, nor whether a person removed one.
-    if (absent.some((key) => this.isOff(targetOf(key).type)))
+    const unread = absent.some((key) => this.isOff(targetOf(key).type));
+    if (unread)
       for (const target of await this.absent(
         [...agreed].filter(
           (target) => !wanted.has(target) && (current.has(target) || !mirror),
@@ -809,7 +824,10 @@ export class Connections {
       ),
       ...(settledApart && { vendor: new Set(wanted) }),
       keys: new Map([...resolved].map(([key, row]) => [row.id, key])),
-      unresolved: absent.filter((key) => !refused.has(key)),
+      unresolved:
+        unread && said !== undefined
+          ? [allKey, ...sought.map(keyOf).filter((key) => !refused.has(key))]
+          : absent.filter((key) => !refused.has(key)),
       refused,
       before,
       unkept: said === undefined ? (before?.more ?? 0) : 0,

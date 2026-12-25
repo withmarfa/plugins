@@ -969,6 +969,31 @@ it("sends again on a later run, with no new entry, a tag change the vendor could
   expect(thing(held, "one").tags.sort()).toEqual(["a", "m"]);
 });
 
+it("keeps what was agreed of the tags of a kind that is off", async () => {
+  const held = bookmarks({ one: ["a", "b", "c", "d"] });
+  const one = thing(held, "one");
+  const { mapping } = harness.server;
+  const turn = async (enabled: boolean) => {
+    mapping.version += 1;
+    mapping.kinds["entry"] = { enabled };
+    harness.server.saveMapping();
+    expect(await harness.twoWay(held)).toBe(0);
+  };
+  const tags = () => harness.server.tags.get(harness.server.row("one").id);
+  expect(await harness.twoWay(held)).toBe(0);
+  await turn(false);
+  harness.server.setTags(harness.server.row("one").id, ["b", "c", "d", "m"]);
+  one.tags = ["a", "b", "c"];
+  held.entries = [];
+  await turn(true);
+  one.tags = ["a", "b"];
+  held.entries = [one];
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tags()).toEqual(["b", "m"]);
+  expect(one.tags).toEqual(["a", "b"]);
+  expect(held.changes).toEqual([]);
+});
+
 it("sends on a later run a tag changed while a write of its item waited", async () => {
   const kindType: TypeDefinition = {
     ...linkedType,

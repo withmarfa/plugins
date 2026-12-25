@@ -409,6 +409,8 @@ class Sequence {
   // What the last run named as not sent, and what runs said was replaced.
   private naming = new Set<string>();
   private replaced = new Set<string>();
+  // How many lines the runs before logged.
+  private logged = 0;
   // Turns the kind off and on, maps it onto another type and back, and moves the
   // field that keeps the note there.
   private readonly remaps: boolean;
@@ -710,8 +712,8 @@ class Sequence {
       if (way === "off")
         for (const [name, unit] of one.units)
           if (isField(name)) unit.setAside();
-          // Agreed again from both sides once the kind is on.
-          else unit.asides.add((unit.aside = unit.value("marfa")));
+          else if (unit.value("marfa") !== unit.value("service"))
+            unit.asides.add((unit.aside = unit.value("marfa")));
       if (way === "back" || way === "with its rows") this.strays.delete(one);
       if (way.endsWith("type") || way.endsWith("rows")) {
         const status = unitOf(one, "status");
@@ -869,6 +871,7 @@ class Sequence {
       else if (faulty && this.chance(0.01)) this.edit("marfa");
     };
     this.begins &&= this.on;
+    this.logged = this.harness.lines.length;
     const code = await this.harness.twoWay(this.held);
     this.stopped ||= code !== 0;
     if (code === 0) this.begins = this.restored = false;
@@ -917,7 +920,7 @@ class Sequence {
   // Of what stands unsent, only what a run names now counts.
   private saidUnsent(ended: boolean): void {
     this.naming = new Set();
-    for (const line of this.harness.lines) {
+    for (const line of this.harness.lines.slice(this.logged)) {
       const [, id] =
         /the vendor's change to status on (\S+) replaces/.exec(line) ?? [];
       if (id === undefined) continue;

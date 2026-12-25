@@ -3066,11 +3066,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     const spec = specs.get(type);
     if (spec === undefined || (kind.tags !== true && kind.favorite !== true))
       continue;
-    const seen = choiceSeen(
-      spec.tags,
-      stored.tagChoices?.[type],
-      applied.plan?.version ?? 0,
-    );
+    const before = stored.tagChoices?.[type];
+    // A kind that is off chooses no tags, and what was agreed of them stands.
+    const seen =
+      spec.off !== undefined && before !== undefined
+        ? before
+        : choiceSeen(spec.tags, before, applied.plan?.version ?? 0);
     tagChoices[type] = seen;
     if (spec.tags !== undefined)
       specs.set(type, { ...spec, tags: { ...spec.tags, since: seen.since } });
