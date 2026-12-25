@@ -25,8 +25,8 @@ import {
   withConnections,
   withPosition,
   holdsSent,
-  withoutSent,
   withSent,
+  withSentOf,
   type Agreement,
 } from "./agreement.js";
 import type {
@@ -4443,7 +4443,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     ),
     waiting: waitingOf(type),
   });
-  // The rows the vendor was asked to change, whatever came of it.
+  // The rows `onChange` was handed, whatever came of it.
   const vendorAsked = new Set<string>();
   const callChange = (change: Change) => {
     if (connector.onChange === undefined)
@@ -4453,7 +4453,6 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   const callRemake = (change: Change) => {
     if (connector.remake === undefined) throw new Error("no remake handler");
-    vendorAsked.add(change.item.id);
     return connector.remake(change, watchContext);
   };
   // Persistence can yield to a new choice or to a change of row policy.
@@ -5316,7 +5315,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     const next = recaptured(outbound.get(id), sending);
     if (next === undefined) return false;
     outbound.set(id, next);
-    markJournaled(next);
     await saveOutbound();
     return true;
   };
@@ -5325,6 +5323,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const { id, properties } = change.item;
     const agreement = store.get(id);
     if (agreement === undefined) return;
+    if (!sentBefore.has(id)) sentBefore.set(id, agreement);
     const { tags, favorite } = change;
     store.set(id, {
       ...withSent(agreement, marksOf(change.changed, properties)),
@@ -7023,8 +7022,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       behind: changed.filter((field) => later.has(field)),
     };
   };
-  // What was kept as sent of each row before this run was to send more.
-  const sentBefore = new Map<string, Agreement["sent"]>();
+  // Each row's agreement from before this run marked more of it as sent.
+  const sentBefore = new Map<string, Agreement>();
   // Keeps what is about to be sent of these rows, in one request, so the next
   // run knows an answer that was lost. Answers the rows that must not be sent.
   const keepSent = async (
@@ -7036,20 +7035,18 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (agreement === undefined) continue;
       const next = withSent(agreement, marks);
       if (next === agreement) continue;
-      if (!sentBefore.has(id)) sentBefore.set(id, agreement.sent);
+      if (!sentBefore.has(id)) sentBefore.set(id, agreement);
       store.set(id, next);
       keeping.push(id);
     }
     return store.keep(keeping, check);
   };
   // The vendor took none of it, so a value of it there is the vendor's own.
-  const notSent = (id: string): void => {
+  const unmarkSent = (id: string): void => {
     const agreement = store.get(id);
-    if (agreement === undefined || !sentBefore.has(id)) return;
-    const next = { ...agreement };
-    Reflect.deleteProperty(next, "sent");
-    const sent = sentBefore.get(id);
-    store.set(id, sent === undefined ? next : { ...next, sent });
+    const before = sentBefore.get(id);
+    if (agreement === undefined || before === undefined) return;
+    store.set(id, withSentOf(agreement, before));
     // A field settled before the rest is sent leaves other marks behind.
     sentBefore.delete(id);
   };
@@ -7078,7 +7075,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         !holdsSent(agreement)
       )
         continue;
-      store.set(id, withoutSent(agreement));
+      store.set(id, withSentOf(agreement));
     }
   };
   // What `carry` is to send of each row, but for one whose refusal may stand.
@@ -7988,7 +7985,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         (error instanceof Unreachable && error.requestNotApplied === true)
       ) {
         unanswered.notTaken(current.id);
-        notSent(current.id);
+        unmarkSent(current.id);
       }
       if (error instanceof Declined) {
         // The vendor holds none of a create's connections: they stay as
@@ -8929,7 +8926,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         });
       }
     for (const record of outbound.values())
-      if (record.rejected === undefined) markJournaled(record);
+      if (record.rejected === undefined && record.requestNotApplied !== true)
+        markJournaled(record);
     for (const [id, seen] of read.rows) {
       if (ownPurges.has(id)) continue;
       const last = seen.frames.at(-1)?.item;
@@ -9451,6 +9449,7 @@ export async function runOnce<E extends SettingsDeclaration>(
               }
               if (suspendedOutbound.has(id)) return;
             }
+            markJournaled(outbound.get(id) ?? record);
             if (remake)
               await invoke(sending, "remake", () => callRemake(sending));
             else
@@ -9472,6 +9471,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           return;
         }
         if (error instanceof Unreachable) {
+          if (outbound.get(id)?.requestNotApplied === true) unmarkSent(id);
           unreached(change, error);
           return;
         }
@@ -10051,7 +10051,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     // Another process may hold what this run read; the next run reads it again.
     checkDurability();
     if (fenced) throw new Error("the hold was lost, so nothing more is kept");
-    for (const id of sentBefore.keys()) if (!vendorAsked.has(id)) notSent(id);
+    for (const id of sentBefore.keys())
+      if (!vendorAsked.has(id)) unmarkSent(id);
     store.said();
     await store.flush();
     if (failure !== undefined && recorded) {

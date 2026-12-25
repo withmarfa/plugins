@@ -514,6 +514,29 @@ describe("a tag or favorite a run was about to write when it was cut off", () =>
     expect(thing(held, "one")).toMatchObject({ tags: ["a"], favorite: false });
   });
 
+  it("gives way to an undo that went by as a field was refused", async () => {
+    const held = bookmarks({ one: ["a"] });
+    await ran(held);
+    const { answer, entries } = held;
+    held.answer = (change) => {
+      answer?.(change);
+      throw new Unreachable("no answer");
+    };
+    harness.server.setTags(id(), ["a", "y"]);
+    await ran(held);
+    held.answer = answer;
+    const { source_id, properties } = thing(held, "one");
+    held.entries = [{ source_id, properties }];
+    harness.server.setTags(id(), ["a"]);
+    harness.server.edit(id(), { note: "mine" });
+    held.refused = new Map([[id(), "no"]]);
+    await ran(held);
+    held.refused = undefined;
+    held.entries = entries;
+    expect(await ran(held)).toEqual([{ added: [], removed: ["y"] }]);
+    expect(tagsOf(id())).toEqual(["a"]);
+  });
+
   it("gives way to an undo that went by as another tag was sent", async () => {
     const held = bookmarks({ one: ["a"] });
     await ran(held);

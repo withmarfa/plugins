@@ -1482,6 +1482,32 @@ describe("what was sent of an edit that the service didn't take", () => {
     },
   );
 
+  it.each([
+    ["was limited", false],
+    ["was limited again when it was sent again", true],
+  ])(
+    "is told from the service's own change where a journaled edit %s",
+    async (_, twice) => {
+      const held = vendor([entry({ note: "off" })]);
+      held.journaled = true;
+      await run(held);
+      harness.server.edit(row().id, { note: "on" });
+      held.answer = () => {
+        throw limited();
+      };
+      await run(held);
+      harness.clock.advance(60_000);
+      // Nothing more is asked of the service, a read among it.
+      if (twice) expect(await harness.twoWay(held)).toBe(1);
+      harness.clock.advance(60_000);
+      held.answer = undefined;
+      harness.server.edit(row().id, { note: "off" });
+      held.entries = [entry({ note: "on" })];
+      expect(await run(held)).toEqual([]);
+      expect(note()).toBe("on");
+    },
+  );
+
   // The service took nothing, and a read of what changed there says so by
   // saying nothing.
   const unanswered = async () => {
@@ -1817,6 +1843,28 @@ describe("an item in the bin", () => {
     held.entries = [entry({ status: "done" })];
     expect(await run(held)).toEqual([]);
     expect(row().properties["status"]).toBe("done");
+  });
+
+  it("lands a read-only field of the answer to a remake sent again", async () => {
+    const held = Object.assign(vendor([entry({ note: "first" })]), {
+      journaled: true,
+      readOnly: ["link"],
+    });
+    await run(held);
+    const { id } = row();
+    harness.server.trash(id);
+    await run(held);
+    held.entries = [];
+    harness.server.restore(id);
+    held.unreachable = new Set([id]);
+    await run(held);
+    held.unreachable = undefined;
+    held.gone = new Map([[id, "v2"]]);
+    const link = "https://a.example/2";
+    held.remakeAnswer = entry({ note: "first", vendor_id: "v2", link });
+    await run(held);
+    expect(row().properties).toMatchObject({ vendor_id: "v2", link });
+    expect(conflicts()).toEqual([]);
   });
 
   it("ends no run where a status it took was not agreed", async () => {

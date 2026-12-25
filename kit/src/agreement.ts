@@ -535,12 +535,18 @@ export function withoutSentOf(
   return next;
 }
 
-export function withoutSent(agreement: Agreement): Agreement {
-  const next = { ...agreement };
+// With what `before` holds as sent in place of its own, or none.
+export function withSentOf(
+  agreement: Agreement,
+  before?: Agreement,
+): Agreement {
+  const next: Agreement = { ...agreement };
   Reflect.deleteProperty(next, "sent");
+  if (before?.sent !== undefined) next.sent = before.sent;
   if (next.tags !== undefined) {
     next.tags = { ...next.tags };
     Reflect.deleteProperty(next.tags, "sent");
+    if (before?.tags?.sent !== undefined) next.tags.sent = before.tags.sent;
   }
   return next;
 }
