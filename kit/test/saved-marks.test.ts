@@ -1579,6 +1579,25 @@ describe("what was sent of an edit that the service didn't take", () => {
     },
   );
 
+  it("isn't what a journaled edit had landed before its next step was limited", async () => {
+    const held = vendor([entry({ note: "off" })]);
+    held.journaled = true;
+    held.steps = true;
+    await run(held);
+    harness.server.edit(row().id, { note: "on" });
+    held.answer = () => {
+      throw limited();
+    };
+    await run(held);
+    harness.clock.advance(60_000);
+    held.answer = undefined;
+    harness.server.edit(row().id, { note: "off" });
+    held.entries = [entry({ note: "on" })];
+    expect(await run(held)).toEqual([{ note: "off" }]);
+    expect(note()).toBe("off");
+    expect(conflicts()).toEqual([]);
+  });
+
   it("is told from the service's own change where another of the item's was sent in the run", async () => {
     const held = vendor([entry({}), entry({}, undefined, "2")]);
     held.journaled = true;

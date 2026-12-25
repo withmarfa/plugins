@@ -18,7 +18,7 @@ export const isForgotten = (sentAt: string, now: Date): boolean =>
 
 const typeBack = `Give an item that has left the connector's types its type back, and the connector finishes it. For one that doesn't come back, this`;
 
-export const outOfSight = `the item is gone from Marfa or has left the connector's types, and the vendor never answered whether it made it, so nothing new of its type comes in. ${typeBack} ends ${String(keptDays)} days after the create was sent, and a copy that the vendor holds then comes in as another item`;
+export const outOfSight = `the item is gone from Marfa or has left the connector's types, and the vendor may have made it, so nothing new of its type comes in. ${typeBack} ends ${String(keptDays)} days after the create was sent, and a copy that the vendor holds then comes in as another item`;
 
 const alone = "unanswered-create:";
 const together = "unanswered-creates";

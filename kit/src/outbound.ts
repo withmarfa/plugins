@@ -54,7 +54,10 @@ export interface OutboundRecord {
   operation: "change" | "remake";
   acknowledged: boolean;
   rejected?: string;
+  // Of the step last sent alone.
   requestNotApplied?: true;
+  // An earlier step may have landed.
+  advanced?: true;
   answer?: Entry;
   confirmationAgreement?: StoredAgreement;
   superseding?: CapturedChange;
@@ -69,6 +72,9 @@ export interface OutboundRecord {
 export const agreedIn = (
   record: OutboundRecord | undefined,
 ): Agreement | undefined => record?.agreement && agreementIn(record.agreement);
+
+export const tookNone = (record: OutboundRecord | undefined): boolean =>
+  record?.requestNotApplied === true && record.advanced !== true;
 
 export interface PurgeMark {
   // The link the purge goes by where the record names another, `null` where it
@@ -163,6 +169,7 @@ export function outboundToken(
     | "confirmationAgreement"
     | "rejected"
     | "requestNotApplied"
+    | "advanced"
     | "superseding"
     | "original"
     | "purged"
@@ -233,6 +240,9 @@ export function readOutbound(value: unknown): OutboundRecord[] {
       (rejected !== undefined &&
         (typeof rejected !== "string" || record.acknowledged)) ||
       (requestNotApplied !== undefined && requestNotApplied !== true) ||
+      ![undefined, true].includes(
+        Reflect.get(record, "advanced") as true | undefined,
+      ) ||
       !["change", "remake"].includes(record.operation) ||
       !isObject(record.change) ||
       !isObject(record.change.item) ||
@@ -278,6 +288,7 @@ export function readOutbound(value: unknown): OutboundRecord[] {
       "confirmationAgreement",
       "rejected",
       "requestNotApplied",
+      "advanced",
       "superseding",
       "original",
       "purged",

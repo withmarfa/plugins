@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { pastTheLimit } from "./carrying.js";
 import { fixture, readerOn } from "./support.js";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 type Run = Awaited<ReturnType<typeof fixture>>;
 
@@ -100,6 +105,28 @@ describe("a highlight made in Marfa", () => {
     expect(posted(run)).toBe(1);
     expect(problems(run)).toEqual([]);
   });
+});
+
+it("a highlight made in Marfa comes in once where Readwise put off its note and its item left the type", async () => {
+  const run = await library({ ...book, highlights: [] });
+  await run.once();
+  const id = run.highlight(run.marfa.row("primary:source:2").id, "Mine");
+  run.marfa.edit(id, { note: "And a note" });
+  run.vendor.fail("throttled", /^PATCH/);
+  await expect(run.once()).rejects.toThrow("vendor requests wait");
+  expect(posted(run)).toBe(1);
+  run.marfa.retype(id, "test.other");
+  pastTheLimit();
+  await expect(run.once()).rejects.toThrow("not confirmed");
+  expect(run.rows("readwise.highlight")).toEqual([]);
+  expect(problems(run)).toContain(`outbound-pending:${id}`);
+  run.marfa.retype(id, "readwise.highlight");
+  await run.once();
+  expect(run.rows("readwise.highlight").map((row) => row.id)).toEqual([id]);
+  expect(run.vendor.sources.at(-1)?.highlights).toMatchObject([
+    { text: "Mine", note: "And a note" },
+  ]);
+  expect(problems(run)).toEqual([]);
 });
 
 it.each([

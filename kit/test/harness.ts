@@ -167,6 +167,8 @@ export interface Vendor {
   // onChange keeps each change in the outbound journal before the vendor takes
   // it, and acknowledges it after.
   journaled?: boolean;
+  // Journals the answer's step apart, once the change before it has landed.
+  steps?: boolean;
   duringRemake?: (() => void) | undefined;
   duringChange?: ((change: Change) => void) | undefined;
   // The vendor's item as `onChange` reads it before it writes, handed to
@@ -441,7 +443,7 @@ export function twoWayConnector(held: Vendor) {
             .sort(([one], [other]) => one.localeCompare(other)),
         );
       }
-      const intent =
+      let intent =
         held.journaled === true
           ? (context.outbound.get(change.item.id) ??
             (await context.outbound.save(change, {
@@ -478,6 +480,11 @@ export function twoWayConnector(held: Vendor) {
         held.failAfterLink = undefined;
         throw error;
       }
+      if (intent !== undefined && held.steps === true)
+        intent = await context.outbound.advance(change.item.id, intent.token, {
+          request: { id: change.item.id, step: 2 },
+          baseline: null,
+        });
       const answer = held.answer?.(change);
       if (intent !== undefined)
         await context.outbound.acknowledge(

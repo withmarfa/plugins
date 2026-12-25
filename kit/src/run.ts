@@ -265,6 +265,7 @@ import {
   withoutKept,
   restoreChange,
   publicIntent,
+  tookNone,
   outboundToken,
   readConnected,
   type JournaledCarried,
@@ -4659,6 +4660,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           ...content,
           token: outboundToken(content),
           acknowledged: false,
+          advanced: true,
           ...(original !== undefined && { original }),
         };
         keepRecord(record);
@@ -7076,11 +7078,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     return store.keep(keeping, check);
   };
-  const saysNotTaken = (error: unknown): boolean =>
+  const saysNotTaken = (id: string, error: unknown): boolean =>
     error instanceof Refused ||
     error instanceof Declined ||
     error instanceof Moved ||
-    (error instanceof Unreachable && error.requestNotApplied === true);
+    (error instanceof Unreachable &&
+      error.requestNotApplied === true &&
+      outbound.get(id)?.advanced !== true);
   // The vendor took none of it, so a value of it there is the vendor's own.
   const unmarkSent = (id: string): void => {
     const agreement = store.get(id);
@@ -8027,7 +8031,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         trashUnsent("roomless");
         return;
       }
-      if (saysNotTaken(error)) {
+      if (saysNotTaken(current.id, error)) {
         unanswered.notTaken(current.id);
         unmarkSent(current.id);
       }
@@ -8980,7 +8984,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         });
       }
     for (const record of outbound.values())
-      if (record.requestNotApplied === true) unmarkJournaled(record);
+      if (tookNone(record)) unmarkJournaled(record);
       else if (record.rejected === undefined) markJournaled(record);
     for (const [id, seen] of read.rows) {
       if (ownPurges.has(id)) continue;
@@ -9401,7 +9405,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       ) {
         const sentAt = record.agreement?.attempted;
         if (
-          record.requestNotApplied === true ||
+          tookNone(record) ||
           (sentAt !== undefined && isForgotten(sentAt, clock.now()))
         )
           await finishOutbound(id);
@@ -9543,7 +9547,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           return;
         }
         if (error instanceof Unreachable) {
-          if (outbound.get(id)?.requestNotApplied === true) unmarkSent(id);
+          if (tookNone(outbound.get(id))) unmarkSent(id);
           unreached(change, error);
           return;
         }
@@ -9671,7 +9675,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         try {
           remade = await invoke(change, "remake", () => callRemake(change));
         } catch (error) {
-          if (saysNotTaken(error)) unmarkSent(id);
+          if (saysNotTaken(id, error)) unmarkSent(id);
           if (error instanceof Declined) {
             await decline(kind, item, [...change.changed], change, error);
             // Back from another row's trash, a declined remake only returns it.

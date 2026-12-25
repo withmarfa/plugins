@@ -31,7 +31,7 @@ function fixture() {
   // How many creates lose their answer, and whether before the vendor.
   let losing = 1;
   let before = false;
-  let loseDelete: "before" | "after" | undefined;
+  let loseDelete: "before" | "after" | "limited" | undefined;
   let advancing = false;
   let loseAcknowledgment = false;
   let seen: Change[] = [];
@@ -104,6 +104,11 @@ function fixture() {
           });
         const losing = loseDelete;
         loseDelete = undefined;
+        if (losing === "limited")
+          throw new Unreachable("limited", {
+            requestNotApplied: true,
+            retryAt: harness.clock.now().toISOString(),
+          });
         if (losing === "before")
           throw new Unreachable(`the vendor did not answer for ${made}`);
         if (vendor.has(made)) {
@@ -146,8 +151,9 @@ function fixture() {
       losing = count;
       before = beforeSending;
     },
-    // Loses the vendor's answer to the delete, before or after it lands.
-    loseDelete: (when: "before" | "after" = "before") => {
+    // Loses the vendor's answer to the delete, before or after it lands, or has
+    // the vendor put it off.
+    loseDelete: (when: "before" | "after" | "limited" = "before") => {
       loseDelete = when;
     },
     // Journals the delete as the intent's next step before sending it.
@@ -625,6 +631,28 @@ it("lets go of a pending create 30 days after it was sent, where the log no long
   expect(harness.kept()["outbound"]).toBeUndefined();
   expect(harness.problems()).toEqual({});
   expect(f.seen()).toEqual([]);
+});
+
+it("keeps a create that landed where the vendor only put off the delete that overtook it, and the log no longer holds the purge", async () => {
+  const f = fixture();
+  f.advance();
+  const row = await uncertain(f);
+  harness.server.trash(row.id);
+  f.loseDelete("limited");
+  await f.once();
+  const made = `made-${row.id}`;
+  expect(f.vendor.has(made)).toBe(true);
+  harness.server.purgeById(row.id);
+  harness.server.tooOld = true;
+  f.sends([
+    { source_id: made, properties: { title: "Plan", vendor_id: made } },
+  ]);
+  expect(await f.once()).toBe(0);
+  expect(harness.server.rows).toEqual([]);
+  expect(harness.kept()["outbound"]).toHaveLength(1);
+  expect(Object.keys(harness.problems())).toContain(
+    `outbound-pending:${row.id}`,
+  );
 });
 
 it("hands a trash the pending remake it overtakes", async () => {
