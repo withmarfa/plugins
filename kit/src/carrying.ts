@@ -311,7 +311,7 @@ export function settleFields(
       ...quietly,
       ...marksOf(byHand),
     },
-    carriedAs: { id, fields: [...settled] },
+    carriedAs: { id, fields: [...settled], entered: false },
     byHand: [
       ...(agreement.byHand ?? []).filter(
         (field) => !settled.has(field) && kind.fields.includes(field),

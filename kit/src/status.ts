@@ -251,7 +251,7 @@ export function settleInbound(input: {
     literal === null ? undefined : onOwn ? literal : map.wordBack(literal);
   if (view === undefined) Reflect.deleteProperty(properties, field);
   else properties[field] = view;
-  if (landing === undefined && vendorWord === null)
+  if (landing === undefined && vendorWord === null && literal !== null)
     faults.set(
       `mapping-status:${map.label}:`,
       `the status word of ${input.entry.source_id} is not written, since ${map.target} holds no word in its group`,

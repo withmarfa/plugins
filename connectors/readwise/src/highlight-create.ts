@@ -24,13 +24,12 @@ import {
 import { ownSourceType, sentSource } from "./own-source.js";
 import { readerIdentity, readerIdOf } from "./reader.js";
 import { exportIdOf } from "./reader/identity.js";
-import type { ReturnedState } from "./returned.js";
 import { linkSource } from "./source-outbound.js";
 import { written } from "./replaced.js";
 import { WriteRefused } from "./write-http.js";
 import {
   sourceOf,
-  identitiesOf,
+  keptIdentities,
   gone,
   refuseLong,
   readwiseAnswer,
@@ -38,6 +37,7 @@ import {
   sendToReader,
   colorWaits,
   readerAnswer,
+  sentAgain,
 } from "./highlight-outbound.js";
 import { remember } from "./highlight-memory.js";
 
@@ -218,12 +218,12 @@ async function take(
   }
 }
 
-function exportedSource(
+async function exportedSource(
   change: Change,
-  { state }: OutboundContext,
-): number | undefined {
+  context: OutboundContext,
+): Promise<number | undefined> {
   const source = sourceOf(change);
-  return readwiseId(source) ?? (source && exportIdOf(source, state));
+  return readwiseId(source) ?? (source && (await exportIdOf(source, context)));
 }
 
 async function send(
@@ -242,7 +242,7 @@ async function send(
     if (!made) {
       note = (await readerHighlight(id, vendor))?.notes;
       // With Reader off, the row that holds it is linked by its Highlights ID.
-      const sourceId = exportedSource(change, context);
+      const sourceId = await exportedSource(change, context);
       const exported =
         sourceId === undefined
           ? undefined
@@ -361,7 +361,7 @@ async function fillInReader(
   const color = wantedColor(item);
   let colored = false;
   if (color !== undefined) {
-    const sourceId = exportedSource(change, context);
+    const sourceId = await exportedSource(change, context);
     const since = Date.parse(step.since);
     const found = await findHighlight(
       vendor,
@@ -464,26 +464,13 @@ export async function createHighlight(
   return answer;
 }
 
-/** The live highlight the source sent in place of the one a row names, where it has. */
-async function sentAgain(
-  id: number | undefined,
-  { state }: OutboundContext,
-  { highlights }: Vendor,
-): Promise<number | undefined> {
-  const { returned = [] } = (state.get("export") ?? {}) as ReturnedState;
-  for (const [sent, held] of [...returned].reverse())
-    if (held === id && (await highlights.highlight(sent)) !== undefined)
-      return sent;
-  return undefined;
-}
-
 /** False where the highlight still stands, or its source sent it again, so the restore has nothing to make. */
 export async function remakeHighlight(
   change: Change,
   context: OutboundContext,
   vendor: Vendor,
 ): Promise<boolean> {
-  const { reader, highlights } = identitiesOf(change);
+  const { reader, highlights } = await keptIdentities(change, context, vendor);
   if (context.outbound.get(change.item.id) === undefined) {
     const standing =
       reader !== undefined
@@ -494,7 +481,7 @@ export async function remakeHighlight(
     if (standing !== undefined) return false;
     const sent = await sentAgain(highlights, context, vendor);
     if (sent !== undefined) {
-      const link = identity(vendor.config.account, "highlight", sent);
+      const link = identity(vendor.config.account, "highlight", sent.id);
       await take(change.item, [link], undefined, context);
       return false;
     }

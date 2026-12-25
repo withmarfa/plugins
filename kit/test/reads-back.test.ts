@@ -1,9 +1,11 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   defineConnector,
   type ConnectionDefinition,
+  type Connector,
   type Entry,
   type Item,
+  type Kind,
   type RunContext,
   type TypeDefinition,
 } from "../src/define.js";
@@ -20,6 +22,11 @@ const own: TypeDefinition = {
     origin: { type: "string" },
     record: { type: "object" },
   },
+};
+const linked: TypeDefinition = {
+  ...own,
+  link_field: "key",
+  fields: { ...own.fields, key: { type: "string" } },
 };
 const hosts: ConnectionDefinition = {
   id: "in-collection",
@@ -59,6 +66,8 @@ const entry = (properties: Record<string, unknown>): Entry => ({
 async function ran(
   run: (context: RunContext<[]>) => Promise<void>,
   fields = readsBack,
+  onChange?: Connector<[]>["onChange"],
+  policy?: Kind["policy"],
 ): Promise<number> {
   const connector = defineConnector({
     name: "test",
@@ -67,16 +76,25 @@ async function ran(
     types: [
       {
         name: "entry",
-        type: own,
-        fields: ["title", "file_url", "origin", "record"],
+        type: onChange ? linked : own,
+        fields: [
+          "title",
+          "file_url",
+          "origin",
+          "record",
+          ...(onChange ? ["key"] : []),
+        ],
         readOnly: ["record"],
         derived: ["record"],
         readsBack: fields,
+        ...(onChange && { direction: "both" as const }),
+        ...(policy && { policy }),
       },
     ],
     connections: [hosts],
     settings: [],
     run,
+    ...(onChange && { onChange }),
   });
   return start(connector, harness.runtime(["--once"]));
 }
@@ -174,6 +192,91 @@ it("keeps what a derive sets, and answers it on a row a connection finds", async
     origin: "https://a.test",
     record: { refused: ["b"] },
   });
+});
+
+it.each([target, own.id])(
+  "keeps what an answer to an edit gives on %s, and nothing the answer repeats from the row",
+  async (type) => {
+    harness.server.types.set(own.id, { ...linked });
+    if (type === target) mapped();
+    const sent = sends({
+      key: "a:1",
+      origin: "https://a.test",
+      file_url: "https://a.test/1",
+    });
+    const answers: Connector<[]>["onChange"] = ({ item }) =>
+      Promise.resolve({
+        source_id: "a:1",
+        properties: { ...item.properties, record: { replaced: ["One"] } },
+      });
+    const twoWay = (run: typeof sent) => ran(run, readsBack, answers);
+    expect(await twoWay(sent), harness.lines.join("\n")).toBe(0);
+    harness.server.edit(harness.server.row("a:1").id, {
+      title: "Mine",
+      origin: "http://localhost",
+    });
+    expect(await twoWay(() => Promise.resolve())).toBe(0);
+    expect(harness.server.row("a:1").properties["title"]).toBe("Mine");
+    let found: Item[] = [];
+    await twoWay(async (context) => {
+      found = (await context.held(own.id)).rows;
+    });
+    expect(found.map(({ properties }) => properties)).toMatchObject([
+      {
+        origin: "https://a.test",
+        file_url: "https://a.test/1",
+        record: { replaced: ["One"] },
+      },
+    ]);
+  },
+);
+
+it("keeps what was kept of a field that an answer to an edit keeps", async () => {
+  harness.server.types.set(own.id, { ...linked });
+  const all = { key: "a:1", ...both };
+  const answers: Connector<[]>["onChange"] = ({ item }) =>
+    Promise.resolve({
+      source_id: "a:1",
+      properties: { ...item.properties, file_url: null },
+      keep: ["file_url"],
+    });
+  const twoWay = (run: ReturnType<typeof sends>) =>
+    ran(run, readsBack, answers);
+  expect(await twoWay(sends(all)), harness.lines.join("\n")).toBe(0);
+  harness.server.edit(harness.server.row("a:1").id, { title: "Mine" });
+  expect(await twoWay(() => Promise.resolve())).toBe(0);
+  expect(harness.server.row("a:1").properties["title"]).toBe("Mine");
+  let found: Item[] = [];
+  await twoWay(async (context) => {
+    found = (await context.held(own.id)).rows;
+  });
+  expect(found.map(({ properties }) => properties)).toMatchObject([both]);
+});
+
+it("shows a policy the values the row's type has no place for", async () => {
+  harness.server.types.set(own.id, { ...linked });
+  mapped();
+  const origins: unknown[] = [];
+  const seen: Kind["policy"] = (item, given) => {
+    origins.push((given ?? item)?.properties["origin"]);
+    return {};
+  };
+  const twoWay = async (run: ReturnType<typeof sends>) => {
+    origins.length = 0;
+    expect(
+      await ran(run, readsBack, () => Promise.resolve(undefined), seen),
+      harness.lines.join("\n"),
+    ).toBe(0);
+    expect(new Set(origins)).toEqual(new Set(["https://a.test"]));
+  };
+  await twoWay(sends({ key: "a:1", origin: "https://a.test" }));
+  await twoWay((context) =>
+    context.upsert(own.id, [
+      { ...entry({ key: "a:1", title: "Two" }), keep: ["origin"] },
+    ]),
+  );
+  harness.server.edit(harness.server.row("a:1").id, { title: "Mine" });
+  await twoWay(() => Promise.resolve());
 });
 
 it("leaves out only the value there is no room for", async () => {
@@ -332,6 +435,21 @@ it("answers no value written for another field, or by someone else, where the ag
   expect(await answered()).toEqual([{}, {}]);
 });
 
+it("answers no value written for another field once an entry comes that keeps the field", async () => {
+  withPlaces();
+  mapped({ title, home: { from: "file_url" } }, "my.link");
+  await succeeds(sends({ file_url: "http://localhost/1" }));
+  forget();
+  mapped({ title, home: places.home }, "my.link");
+  await succeeds((context) =>
+    context.upsert(own.id, [{ ...entry({}), keep: ["origin"] }]),
+  );
+  expect(harness.server.row("a:1").properties["home"]).toBe(
+    "http://localhost/1",
+  );
+  expect(await answered()).toEqual([{}, {}]);
+});
+
 it("answers no value of the field a place held before, however many mapping changes followed", async () => {
   withPlaces();
   mapped({ title, home: { from: "file_url" } }, "my.link");
@@ -341,6 +459,63 @@ it("answers no value of the field a place held before, however many mapping chan
   expect(await answered()).toEqual([{}, {}]);
   mapped({ title, home: places.home, link: { from: "title" } }, "my.link");
   expect(await answered()).toEqual([{}, {}]);
+});
+
+describe("a value there is no room to keep, on a row that another type held and gave back", () => {
+  const long = { ...both, file_url: "x".repeat(9_000) };
+  const moved = async () => {
+    await succeeds(sends(long));
+    for (const type of [target, own.id]) {
+      mapped(undefined, type);
+      const { mapping } = harness.server;
+      const { version } = mapping;
+      mapping.rewrites = [
+        {
+          number: version,
+          version,
+          kinds: ["entry"],
+          requested_at: "2026-09-25T09:00:00.000Z",
+        },
+      ];
+      await succeeds(() => Promise.resolve());
+    }
+    expect(harness.server.row("a:1").type).toBe(own.id);
+  };
+
+  it("is answered again once an entry has said it, and never a value typed there before that", async () => {
+    await moved();
+    const kept = { origin: both.origin };
+    harness.server.edit(harness.server.row("a:1").id, {
+      file_url: "http://localhost",
+    });
+    expect(await answered()).toEqual([kept, kept]);
+    await succeeds(sends(long));
+    expect(await answered()).toEqual([long, long]);
+  });
+
+  it("is answered where the agreement is from before it said whether an entry came since", async () => {
+    await moved();
+    await succeeds(sends(long));
+    forget();
+    const { record } = harness.server.agreements.get(
+      harness.server.row("a:1").id,
+    ) as unknown as { record: { carriedAs: Record<string, unknown> } };
+    expect(record.carriedAs).toHaveProperty("entered");
+    delete record.carriedAs["entered"];
+    expect(await answered()).toEqual([long, long]);
+  });
+});
+
+it("answers no value another field left in its place on the kind's own type, until an entry gives its own", async () => {
+  mapped({ title, origin: { from: "file_url" } }, own.id);
+  await succeeds(sends(both));
+  forget();
+  mapped(undefined, own.id);
+  expect(await answered()).toEqual([{}, {}]);
+  expect(harness.server.row("a:1").properties["origin"]).toBe(both.file_url);
+  await succeeds(sends(both));
+  forget();
+  expect(await answered()).toEqual([both, both]);
 });
 
 it("answers a value there is no room to keep where the row holds it", async () => {

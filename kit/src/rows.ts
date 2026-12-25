@@ -201,6 +201,8 @@ export interface Spec {
   readonly fields: readonly string[];
   readonly omitted: ReadonlySet<string>;
   readonly readsBack: readonly string[];
+  // What is kept beside a row whose agreement the run has read.
+  readonly besideOf?: (id: string) => Agreement["beside"];
   readonly readOnly: ReadonlySet<string>;
   readonly derived: ReadonlySet<string>;
   readonly retired: readonly string[];
@@ -290,6 +292,28 @@ export function forRow(
   };
 }
 
+// With the values its type has no place for, which are kept beside the row, and
+// the row's own value of each field the entry keeps.
+function whole(kind: Spec, entry: Entry, row: Item | undefined): Entry {
+  const beside = entry.properties[besideKey] as
+    Readonly<Record<string, unknown>> | undefined;
+  if (beside === undefined) return entry;
+  const values: Record<string, unknown> = { ...beside };
+  for (const field of kind.readsBack)
+    if (entry.keep?.includes(field)) values[field] = row?.properties[field];
+  return {
+    ...entry,
+    properties: { ...cleaned(values), ...entry.properties },
+  };
+}
+
+function wholeRow(kind: Spec, item: Item): Item {
+  const beside = kind.besideOf?.(item.id);
+  return beside === undefined
+    ? item
+    : { ...item, properties: cleaned({ ...item.properties, ...beside }) };
+}
+
 function forRowOf(
   kind: Spec,
   item: Item | undefined,
@@ -298,7 +322,12 @@ function forRowOf(
 ): Spec {
   if (suspended(kind, item, entry))
     return { ...kind, owned: false, twoWay: false };
-  const policy = kind.policy?.(item, entry, archiving);
+  const row = item && wholeRow(kind, item);
+  const policy = kind.policy?.(
+    row,
+    entry && whole(kind, entry, row),
+    archiving,
+  );
   const finerNow = finerOf(kind, item, entry);
   const base = finerNow === undefined ? kind : { ...kind, finerNow };
   if (policy === undefined) return base;
@@ -1010,6 +1039,20 @@ export class Rows {
     };
   }
 
+  // What was kept, with the fields these values name in place of their own.
+  private besideWith(
+    agreement: Agreement,
+    values: Readonly<Record<string, unknown>>,
+  ): Record<string, JsonValue> {
+    const read: Record<string, unknown> = { ...agreement.beside };
+    for (const field of this.kind.readsBack)
+      if (Object.hasOwn(values, field)) read[field] = values[field];
+    return besideOf(
+      this.kind.readsBack.filter((field) => Object.hasOwn(read, field)),
+      read,
+    );
+  }
+
   // Never what a write starts from: the row may hold none of what this adds.
   async answered(rows: readonly Item[]): Promise<Item[]> {
     if (this.kind.readsBack.length === 0) return [...rows];
@@ -1023,11 +1066,19 @@ export class Rows {
     const agreement = this.store.get(row.id);
     const beside = agreement?.beside ?? {};
     const properties = { ...row.properties };
+    const { carriedAs, byHand } = agreement ?? {};
+    // A changed mapping can have put another field's value in a field's place,
+    // until an entry gives its own.
+    const inPlace =
+      carriedAs === undefined ||
+      (carriedAs.entered ??
+        (this.kind.fieldMap === undefined &&
+          this.kind.ownerItems === undefined));
     for (const field of fields) {
       const found = held(properties, field);
-      // A changed mapping can have put another field's value here.
       const wrote =
-        agreement?.carriedAs === undefined &&
+        inPlace &&
+        byHand?.includes(field) !== true &&
         at(agreement?.marfa ?? {}, field) === mark(found);
       const value = Object.hasOwn(beside, field)
         ? beside[field]
@@ -2081,6 +2132,14 @@ export class Rows {
     }
     this.vendorSaid.set(id, entry);
     const theirs = this.theirsOf(agreement, entry, was);
+    // Kept with nothing beside the row, so what stands in its place there can
+    // be another field's still.
+    const unsaid = this.kind.readsBack.some(
+      (field) =>
+        entry.keep?.includes(field) === true &&
+        !Object.hasOwn(was?.beside ?? {}, field) &&
+        at(agreement.marfa, field) !== "",
+    );
     this.store.set(id, {
       ...agreement,
       ...(theirs !== undefined && { theirs }),
@@ -2106,6 +2165,9 @@ export class Rows {
           copying: was.copying,
         }),
       ...(was?.copy !== undefined && { copy: was.copy }),
+      ...(was?.carriedAs !== undefined && {
+        carriedAs: { ...was.carriedAs, ...(!unsaid && { entered: true }) },
+      }),
       ...(this.kind.readsBack.length > 0 && {
         beside: {
           ...Object.fromEntries(
@@ -2488,20 +2550,13 @@ export class Rows {
       if (!landed || (written === undefined && kept.length === 0)) continue;
       const agreement = this.store.get(first.id);
       if (agreement !== undefined) {
-        const read: Record<string, unknown> = {
-          ...agreement.beside,
-          ...Object.fromEntries(kept.map((field) => [field, given[field]])),
-        };
         this.raiseReplaced(
           first.id,
           changed.filter((field) => agreement.byHand?.includes(field)),
         );
         this.store.set(first.id, {
           ...agreedOn(withoutWriting(agreement), marksOf(changed, values)),
-          beside: besideOf(
-            this.kind.readsBack.filter((field) => Object.hasOwn(read, field)),
-            read,
-          ),
+          beside: this.besideWith(agreement, given),
         });
       }
       if (written !== undefined)
@@ -3249,6 +3304,7 @@ export class Rows {
 
   async adoptAnswer(answer: Answer): Promise<void> {
     const { id } = answer;
+    this.keepReadBack(answer);
     for (let attempt = 0; ; attempt += 1) {
       const adoption = this.adopting(
         answer,
@@ -3284,6 +3340,28 @@ export class Rows {
         return;
       }
     }
+  }
+
+  // An answer can repeat what the row holds, which a person may have changed.
+  private keepReadBack({ id, answered, captured }: Answer): void {
+    const agreement = this.store.get(id);
+    const given = this.kind.readsBack.filter(
+      (field) =>
+        answered.keep?.includes(field) !== true &&
+        Object.hasOwn(answered.properties, field) &&
+        mark(held(answered.properties, field)) !==
+          mark(held(captured.properties, field)),
+    );
+    if (agreement === undefined || given.length === 0) return;
+    this.store.set(id, {
+      ...agreement,
+      beside: this.besideWith(
+        agreement,
+        Object.fromEntries(
+          given.map((field) => [field, answered.properties[field]]),
+        ),
+      ),
+    });
   }
 
   // Agrees on what the row holds already, and answers what is left to write.

@@ -893,8 +893,10 @@ export interface Kind<K extends string = string> {
   /**
    * Synchronous row ownership and field rules, re-evaluated on each concurrency
    * retry. `entry` is set for inbound writes, creates included; `item` is absent
-   * for a new row; `archiving` only when about to archive, a retry included. Unspecified rules keep
-   * the type defaults; the link stays mirrored.
+   * for a new row; `archiving` only when about to archive, a retry included.
+   * Both hold the fields of `readsBack` whatever type the row lands on.
+   *
+   * Unspecified rules keep the type defaults; the link stays mirrored.
    */
   readonly policy?:
     | ((
@@ -972,8 +974,8 @@ export interface Kind<K extends string = string> {
   /**
    * Fields the connector reads off its own rows in a later run, such as a
    * file's address, the most needed first. `held`, `linked`, `linkedEach` and
-   * `inspect` answer the value the last entry or `derive` gave, whatever type
-   * the row is on and whoever changed it since.
+   * `inspect` answer the value the last entry, answer of `onChange` or `derive`
+   * gave, whatever type the row is on and whoever changed it since.
    *
    * Together the values take at most 8 KiB a row, or none where its agreement
    * is nearly full. One with no room is answered only where the row still holds
