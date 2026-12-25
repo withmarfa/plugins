@@ -28,6 +28,7 @@ type Fault = (typeof faults)[number];
 const allowed: readonly Fault[] = faults.slice(-3);
 
 const fields = ["title", "note", "link"] as const;
+const words = ["open", "started", "done"] as const;
 const tagNames = ["a", "b", "c"] as const;
 const favorite = "favorite";
 type Side = "marfa" | "service";
@@ -71,6 +72,12 @@ class Unit {
   private answered = true;
   // Set on both sides as a run read it, though one was undone since.
   disputed = false;
+  // Sent with no answer, by when, until a run that ended well read the service.
+  // Its user setting one of them can't be told from the answer.
+  private readonly unanswered = new Map<Value, number>();
+  // Read, and not known to be written in Marfa, since the run stopped. A person
+  // setting one of them can't be told from that write.
+  private readonly unwritten = new Set<Value>();
 
   constructor(
     readonly name: string,
@@ -87,6 +94,7 @@ class Unit {
     this.read = at;
     this.answered = true;
     this.disputed ||= this.contested();
+    this.unwritten.add(this.here.service.value);
     return this.here.service.value;
   }
 
@@ -118,6 +126,9 @@ class Unit {
       reached: false,
       known: false,
     };
+    this.raced ||= (side === "service" ? this.unanswered : this.unwritten).has(
+      value,
+    );
     this.typed.add(`${side} ${String(value)}`);
     this.made.push(one);
     this.here[side] = { value, from: one };
@@ -150,6 +161,10 @@ class Unit {
     });
   }
 
+  unheard(value: Value, at: number): void {
+    this.unanswered.set(value, at);
+  }
+
   sent(value: Value, answered: boolean): void {
     this.answered = answered;
     const theirs = this.last("service");
@@ -165,8 +180,12 @@ class Unit {
     this.here[side] = { value, from };
   }
 
-  // The run ended well, so what it carried here is agreed.
-  ended(): void {
+  // The run ended well, so what it carried here is agreed. It read the service
+  // then, unless a change to the item still waits in the journal.
+  ended(read: number | undefined): void {
+    this.unwritten.clear();
+    for (const [value, at] of this.unanswered)
+      if (read !== undefined && at < read) this.unanswered.delete(value);
     const { from } = this.here.service;
     if (from?.side === "marfa" && this.answered) from.known = true;
   }
@@ -237,8 +256,17 @@ class Sequence {
   private readonly held: Vendor = vendor();
   private readonly timed: boolean;
   private readonly answers: "whole" | "none";
+  // Hands over only what changed since the last run that ended well.
+  private readonly delta: boolean;
+  // Takes the note from a few words, as a status does.
+  private readonly repeats: boolean;
+  private since = 0;
+  private read = 0;
+  // Handed over with a field left out, so read again whatever changed.
+  private again = new Set<string>();
+  private left = new Set<string>();
   private made = 0;
-  private failing: "before" | "after" | "killed" | undefined;
+  private failing: "before" | "after" | "killed" | "limited" | undefined;
   private down = false;
   private faulty = false;
   // The fields and tags of a send that got no answer.
@@ -252,6 +280,8 @@ class Sequence {
     this.random = randomFrom(seed);
     this.timed = this.chance(0.6);
     this.answers = this.chance(0.7) ? "whole" : "none";
+    this.delta = this.chance(0.5);
+    this.repeats = this.chance(0.5);
     this.held.journaled = this.chance(0.5);
     this.held.tagKind = { tags: true, favorite: true };
     this.held.duringChange = () => {
@@ -265,13 +295,20 @@ class Sequence {
       };
     this.held.answer = (change) => this.take(change);
     this.held.twoWayRead = async (context) => {
+      this.read = this.now();
+      this.left = new Set();
       await context.upsert(
         testType.id,
-        [...this.things.values()].map((one) => this.entry(one)),
+        [...this.things.values()]
+          .filter(
+            ({ id, changed }) =>
+              !this.delta || changed > this.since || this.again.has(id),
+          )
+          .map((one) => this.entry(one)),
       );
     };
     this.steps.push(
-      `seed ${String(seed)}: ${this.timed ? "timed" : "untimed"}, answers ${this.answers}, ${this.held.journaled ? "journaled" : "direct"}${compares ? ", compared before each write" : ""}`,
+      `seed ${String(seed)}: ${this.timed ? "timed" : "untimed"}, answers ${this.answers}, ${this.held.journaled ? "journaled" : "direct"}${this.delta ? ", reads what changed" : ""}${this.repeats ? ", repeats words" : ""}${compares ? ", compared before each write" : ""}`,
     );
   }
 
@@ -309,6 +346,7 @@ class Sequence {
     const keeps =
       compared === undefined && this.chance(0.15) && this.faulty && !one.fresh;
     const kept = keeps ? [this.pick(fields)] : [];
+    if (keeps) this.left.add(one.id);
     const value = (name: string) => {
       const unit = one.units.get(name);
       return compared === undefined || compared.has(name)
@@ -372,7 +410,9 @@ class Sequence {
         ? before
         : name === "link"
           ? `https://${side}.example/${String(this.made)}`
-          : `${side} ${String(this.made)}`;
+          : name === "note" && this.repeats
+            ? this.pick(words.filter((word) => word !== now))
+            : `${side} ${String(this.made)}`;
     unit.set(side, value, this.now());
     one.early ||= side === "marfa" && one.fresh;
     if (side === "service") one.changed = this.now();
@@ -428,6 +468,16 @@ class Sequence {
     this.steps.push(
       `  sent ${change.kind} ${one.id}: ${sent.map(([name, value]) => `${name}=${String(value)}`).join(", ")}${failing === undefined ? "" : `, fails ${failing}`}`,
     );
+    if (failing === "limited")
+      throw new Unreachable("limited", {
+        requestNotApplied: true,
+        retryAt: new Date(
+          this.harness.clock.now().getTime() + 1000,
+        ).toISOString(),
+      });
+    if (failing !== undefined)
+      for (const [name, value] of sent)
+        unitOf(one, name).unheard(value, this.now());
     if (failing === "before") throw new Unreachable("not sent");
     for (const [name, value] of sent) {
       const unit = unitOf(one, name);
@@ -445,7 +495,8 @@ class Sequence {
         );
       unit.sent(value, failing === undefined);
     }
-    if (sent.length > 0) one.changed = this.now();
+    // It closes or opens one as well.
+    if (sent.length > 0 || change.kind !== "updated") one.changed = this.now();
     if (failing !== undefined)
       this.unanswered.push(...sent.map(([name]) => ({ id: one.id, name })));
     if (failing === "killed") this.down = true;
@@ -459,7 +510,7 @@ class Sequence {
     let left = Infinity;
     if (faulty && this.chance(0.5)) left = Math.floor(this.random() * 24);
     if (faulty && this.chance(0.4))
-      this.failing = this.pick(["before", "after", "killed"]);
+      this.failing = this.pick(["before", "after", "killed", "limited"]);
     this.steps.push(
       `run${left === Infinity ? "" : `, cut off after ${String(left)} requests`}`,
     );
@@ -478,11 +529,18 @@ class Sequence {
     server.stopRefusing();
     this.failing = undefined;
     this.look();
-    if (code === 0)
+    this.harness.clock.advance(60_000);
+    if (code === 0) {
+      const waiting = JSON.stringify(this.harness.kept()["outbound"] ?? []);
       for (const one of this.things.values()) {
         one.fresh = false;
-        for (const unit of one.units.values()) unit.ended();
+        const waits = waiting.includes(JSON.stringify(one.id));
+        for (const unit of one.units.values())
+          unit.ended(waits ? undefined : this.read);
       }
+      this.since = this.read;
+      this.again = this.left;
+    } else for (const id of this.left) this.again.add(id);
     if (!faulty && code !== 0)
       this.found.push([
         "a run with no fault that fails",
