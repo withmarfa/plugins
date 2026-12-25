@@ -875,6 +875,38 @@ describe("a tag or favorite that was sent and the service didn't take", () => {
   );
 });
 
+it.each([
+  ["with the time", { changed_at: "2027-01-01T00:00:00.000Z" }],
+  ["with nothing else", {}],
+])(
+  "brings a tag and a favorite that the service set while it refused the item's trash, once it is restored: %s",
+  async (_, more) => {
+    const held = bookmarks({ one: ["a"] });
+    await harness.twoWay(held);
+    const { id } = harness.server.row("one");
+    harness.server.trash(id);
+    held.refused = new Map([[id, "not allowed"]]);
+    Object.assign(thing(held, "one"), {
+      tags: ["a", "theirs"],
+      favorite: true,
+      ...more,
+    });
+    await harness.twoWay(held);
+    held.refused = undefined;
+    held.entries = [];
+    const { answer } = held;
+    held.answer = (change) => {
+      answer?.(change);
+      return structuredClone(thing(held, "one"));
+    };
+    harness.server.restore(id);
+    await harness.twoWay(held);
+    await harness.twoWay(held);
+    expect(tagsOf(id)).toEqual(["a", "favorite", "theirs"]);
+    expect(thing(held, "one").tags).toEqual(["a", "theirs"]);
+  },
+);
+
 it("brings back a tag and a favorite that the service took off, and set again as it took another", async () => {
   const held = bookmarks({ one: ["a", "x"] });
   const one = thing(held, "one");

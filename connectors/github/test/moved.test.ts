@@ -66,7 +66,7 @@ afterEach(async () => {
   await github.stop();
 });
 
-async function ok(): Promise<string> {
+async function ok(settings: Record<string, string> = {}): Promise<string> {
   const { stderr } = await run("node", [built, "--once"], {
     env: marfa.processEnv({
       PATH: process.env["PATH"],
@@ -76,6 +76,7 @@ async function ok(): Promise<string> {
       github_private_key: key,
       github_webhook_secret: "github-test-webhook-secret",
       ...github.settings,
+      ...settings,
     }),
   });
   return stderr;
@@ -330,7 +331,23 @@ describe("an edit of what GitHub changed since it was last read", () => {
   });
 });
 
-it("reads a change made to a comment while its issue was in the bin with the daily check", async () => {
+it("reads a change made to a comment while its issue was in the bin with the daily check, where nothing is sent to GitHub", async () => {
+  const readOnly = { github_read_only: "true" };
+  const issue = github.addIssue(repository);
+  const comment = github.addComment(issue, "Said first");
+  await ok(readOnly);
+  marfa.trash(row(issue.node).id);
+  await ok(readOnly);
+  github.editComment(comment, "Said on GitHub");
+  await ok(readOnly);
+  marfa.restore(row(issue.node).id);
+  await ok(readOnly);
+  makeDaily();
+  await ok(readOnly);
+  expect(row(comment.node).properties["body"]).toBe("Said on GitHub");
+});
+
+it("brings a change made to a comment while its issue was in the bin once the issue is restored", async () => {
   const issue = github.addIssue(repository);
   const comment = ours(issue, "Said first");
   await ok();
@@ -339,8 +356,6 @@ it("reads a change made to a comment while its issue was in the bin with the dai
   github.editComment(comment, "Said on GitHub");
   await ok();
   marfa.transition(row(issue.node).id, "active");
-  await ok();
-  makeDaily();
   await ok();
   expect(row(comment.node).properties["body"]).toBe("Said on GitHub");
 });

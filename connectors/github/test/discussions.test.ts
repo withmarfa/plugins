@@ -781,3 +781,27 @@ describe("a comment on a discussion", () => {
     expect(written()).toEqual([]);
   });
 });
+
+it.each(["discussion", "comment"])(
+  "a %s changed on GitHub while its row was in the bin has that change once the row is restored",
+  async (what) => {
+    const discussion = github.addDiscussion(repository, { title: "First" });
+    const comment = github.addDiscussionComment(discussion, "First");
+    await ok();
+    const { id } = row((what === "comment" ? comment : discussion).node);
+    marfa.trash(id);
+    await ok();
+    if (what === "comment") github.editDiscussionComment(comment, "Theirs");
+    else github.editDiscussion(discussion, { title: "Theirs" });
+    await ok();
+    // Longer ago than a run reads again.
+    discussion.updated_at = github.ago(1);
+    await ok();
+    marfa.restore(id);
+    await ok();
+    expect(
+      marfa.byId(id).properties[what === "comment" ? "body" : "title"],
+    ).toBe("Theirs");
+    expect(written()).toEqual([]);
+  },
+);

@@ -1255,7 +1255,8 @@ async function carriedBookmark(
       (await carryTags(item, link, placed, change.tags, session)) ?? after;
   }
   if (after === undefined) {
-    return change.connections?.[inCollection] === undefined
+    return kind !== "restored" &&
+      change.connections?.[inCollection] === undefined
       ? undefined
       : bookmarkEntry(current, account, session, wasIn);
   }
@@ -1820,7 +1821,10 @@ async function carriedHighlight(
   if (change.changed.has("note")) body["note"] = textOf(item, "note") ?? "";
   const color = colorOf(item, change.changed);
   if (color !== undefined) body["color"] = color;
-  if (Object.keys(body).length === 0) return undefined;
+  if (Object.keys(body).length === 0)
+    return kind === "restored"
+      ? highlightOf(held, bookmark, await session.account())
+      : undefined;
   await viewOnly(item, spaceOf(found), session);
   const after = await client.updateBookmark(bookmark, {
     highlights: [{ _id: link, ...body }],

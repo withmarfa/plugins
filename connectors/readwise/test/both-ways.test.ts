@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { pastTheLimit } from "./carrying.js";
 import { fixture, readerOn } from "./support.js";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 type Run = Awaited<ReturnType<typeof fixture>>;
 
@@ -102,6 +107,28 @@ describe("a highlight made in Marfa", () => {
   });
 });
 
+it("a highlight made in Marfa comes in once where Readwise put off its note and its item left the type", async () => {
+  const run = await library({ ...book, highlights: [] });
+  await run.once();
+  const id = run.highlight(run.marfa.row("primary:source:2").id, "Mine");
+  run.marfa.edit(id, { note: "And a note" });
+  run.vendor.fail("throttled", /^PATCH/);
+  await expect(run.once()).rejects.toThrow("vendor requests wait");
+  expect(posted(run)).toBe(1);
+  run.marfa.retype(id, "test.other");
+  pastTheLimit();
+  await expect(run.once()).rejects.toThrow("not confirmed");
+  expect(run.rows("readwise.highlight")).toEqual([]);
+  expect(problems(run)).toContain(`outbound-pending:${id}`);
+  run.marfa.retype(id, "readwise.highlight");
+  await run.once();
+  expect(run.rows("readwise.highlight").map((row) => row.id)).toEqual([id]);
+  expect(run.vendor.sources.at(-1)?.highlights).toMatchObject([
+    { text: "Mine", note: "And a note" },
+  ]);
+  expect(problems(run)).toEqual([]);
+});
+
 it.each([
   ["Reader", "lost", 1],
   ["Reader", "down", 0],
@@ -132,6 +159,53 @@ it.each([
     expect(problems(run)).toEqual([]);
   },
 );
+
+describe("what Readwise changed while a row was in the bin comes with its restore", () => {
+  const old = "2026-01-01T00:00:00Z";
+  it.each([
+    ["a highlight whose delete failed", "primary:highlight:21", "note"],
+    ["a Reader highlight whose delete failed", "primary:highlight:11", "note"],
+    ["a source", "primary:source:2", "title"],
+    ["a Reader document", "primary:source:1", "title"],
+  ])("of %s", async (_, link, field) => {
+    const run = await fixture(readerOn, true);
+    const { sources, documents } = run.vendor;
+    const [article, book] = sources;
+    const [passage] = article?.highlights ?? [];
+    const [highlight] = book?.highlights ?? [];
+    // Longer ago than a run reads again.
+    const age = () => {
+      for (const one of [...documents.values(), article, book])
+        Object.assign(one ?? {}, { updated_at: old });
+      for (const one of [passage, highlight])
+        Object.assign(one ?? {}, { updated_at: old });
+    };
+    age();
+    await run.once();
+    const { id } = run.marfa.row(link);
+    run.marfa.trash(id);
+    run.vendor.fail("down", /^DELETE/);
+    await run.once();
+    const theirs = { updated_at: new Date().toISOString() };
+    if (field === "note") {
+      Object.assign(highlight ?? {}, theirs, { note: "Theirs" });
+      Object.assign(passage ?? {}, theirs, { note: "Theirs" });
+      Object.assign(documents.get("hi-1") ?? {}, theirs, { notes: "Theirs" });
+    } else {
+      Object.assign(book ?? {}, theirs, { title: "Theirs" });
+      Object.assign(documents.get("doc-1") ?? {}, theirs, { title: "Theirs" });
+    }
+    run.vendor.fail("down", /^DELETE/);
+    await run.once();
+    age();
+    run.marfa.restore(id);
+    await run.once();
+    const row = run.marfa.byId(id);
+    expect([row.state, row.properties[field]]).toEqual(["active", "Theirs"]);
+    expect(run.vendor.writes).toEqual([]);
+    expect(problems(run)).toEqual([]);
+  });
+});
 
 it.each([
   ["a source of Marfa's own", false, false],

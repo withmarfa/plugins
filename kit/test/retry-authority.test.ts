@@ -223,24 +223,46 @@ it("retains a pending write after its row is adopted, then rechecks current owne
   expect(harness.kept()["outbound"]).toBeUndefined();
 });
 
-it("keeps a pending write whose row's purge the log no longer holds, without recreating the row", async () => {
-  const f = fixture("change");
-  await f.once();
-  harness.server.edit(harness.server.row("one").id, { title: "Captured" });
-  await f.once();
-  const intents = structuredClone(harness.kept()["outbound"]);
-  harness.server.purge("one");
-  harness.server.tooOld = true;
-  harness.server.edit(harness.server.row("two").id, { title: "Healthy edit" });
-  f.recover();
-  expect(await f.once()).toBe(0);
-  expect(f.attempts).toHaveLength(1);
-  expect(f.healthy).toEqual(["Healthy edit"]);
-  expect(harness.kept()["outbound"]).toEqual(intents);
-  expect(
-    harness.server.rows.filter((row) => row.type === linkedType.id),
-  ).toEqual([]);
-});
+it.each(["change", "remake"] as const)(
+  "keeps a pending %s whose row's purge the log no longer holds for 30 days, without recreating the row",
+  async (operation) => {
+    const f = fixture(operation);
+    await f.once();
+    const { id } = harness.server.row("one");
+    if (operation === "remake") {
+      harness.server.trash(id);
+      await f.once();
+      harness.server.restore(id);
+    }
+    harness.server.edit(id, { title: "Captured" });
+    await f.once();
+    const intents = structuredClone(harness.kept()["outbound"]);
+    harness.server.purge("one");
+    harness.server.tooOld = true;
+    harness.server.edit(harness.server.row("two").id, {
+      title: "Healthy edit",
+    });
+    f.recover();
+    expect(await f.once()).toBe(0);
+    expect(f.attempts).toHaveLength(1);
+    expect(f.healthy).toEqual(["Healthy edit"]);
+    expect(harness.kept()["outbound"]).toEqual(intents);
+    expect(
+      harness.server.rows.filter((row) => row.type === linkedType.id),
+    ).toEqual([]);
+    const said = harness.problems()[`outbound-pending:${id}`] ?? "";
+    expect(said).toContain("this ends 30 days after");
+    expect(said.includes("comes in as another item")).toBe(
+      operation === "remake",
+    );
+    harness.server.tooOld = false;
+    harness.clock.advance(30 * 24 * 3_600_000);
+    expect(await f.once()).toBe(0);
+    expect(f.attempts).toHaveLength(1);
+    expect(harness.kept()["outbound"]).toBeUndefined();
+    expect(harness.problems()).not.toHaveProperty(`outbound-pending:${id}`);
+  },
+);
 
 it("withholds a kind's inbound rows when an uncertain create has no vendor identity", async () => {
   const f = fixture("change");

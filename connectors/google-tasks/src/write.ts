@@ -26,6 +26,7 @@ import {
 } from "./session.js";
 import {
   bodyFor,
+  connectionsOf,
   dateFields,
   listEntry,
   longestTitle,
@@ -99,7 +100,13 @@ async function renameList(
   session: Session,
 ): Promise<Entry | undefined> {
   const { item } = change;
-  if (!change.changed.has("title")) return undefined;
+  if (!change.changed.has("title")) {
+    if (change.kind !== "restored") return undefined;
+    const held = await session.api.list(link);
+    return (
+      held && listEntry(session.account, held, await session.defaultList())
+    );
+  }
   const title = textOf(item, "title");
   if (title === undefined)
     throw new Refused(
@@ -129,7 +136,9 @@ async function changeTask(
   session: Session,
 ): Promise<Entry | undefined> {
   const { item, changed } = change;
-  if (changed.size === 0 && change.connections === undefined) return undefined;
+  const restored = change.kind === "restored";
+  if (changed.size === 0 && change.connections === undefined && !restored)
+    return undefined;
   let held = await session.toChange(item, link);
   const body = bodyFor(item.properties, changed, held.task);
   if (body["status"] === "completed") session.undecided(link, context);
@@ -155,16 +164,37 @@ async function changeTask(
   }
   if (change.connections !== undefined)
     held = await place(change, held, context, session);
-  if (dateFields.some((field) => changed.has(field))) {
-    session.seen.times.agreed(link, held.task.due, item.properties);
+  const { task, list } = held;
+  const { times } = session.seen;
+  const dated = dateFields.some((field) => changed.has(field));
+  if (dated) {
+    times.agreed(link, task.due, item.properties);
     session.saveTimes();
   }
   if (refusal !== undefined) throw refusal;
+  if (!restored)
+    return {
+      ...taskEntry(session.account, task, list),
+      ...(change.connections !== undefined && {
+        connections: placeOf(held, session),
+      }),
+    };
+  // A done task outlives the deleted one it was under, and still names it.
+  const above =
+    task.parent === undefined
+      ? undefined
+      : await session.find(task.parent, list);
   return {
-    ...taskEntry(session.account, held.task, held.list),
-    ...(change.connections !== undefined && {
-      connections: placeOf(held, session),
-    }),
+    ...taskEntry(
+      session.account,
+      task,
+      list,
+      dated ? undefined : times.state(link, task.due, item.properties, false),
+    ),
+    connections:
+      above?.task.deleted === false
+        ? placeOf(held, session)
+        : connectionsOf(list, undefined),
   };
 }
 

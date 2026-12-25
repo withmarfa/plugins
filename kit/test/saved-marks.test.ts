@@ -1542,19 +1542,31 @@ describe("what was sent of an edit that the service didn't take", () => {
   );
 
   it.each([
-    ["was limited", false],
-    ["was limited again when it was sent again", true],
+    ["was limited", false, false],
+    ["was limited again when it was sent again", true, false],
+    ["was limited in a run that stopped before its last save", false, true],
   ])(
     "is told from the service's own change where a journaled edit %s",
-    async (_, twice) => {
+    async (_, twice, stopped) => {
       const held = vendor([entry({ note: "off" })]);
       held.journaled = true;
       await run(held);
       harness.server.edit(row().id, { note: "on" });
       held.answer = () => {
+        if (stopped)
+          harness.server.beforeAnswer = ({ method, path }) => {
+            if (path.endsWith("/agreements"))
+              harness.server.refuseNext(
+                `${method} ${path}`,
+                503,
+                "unavailable",
+              );
+          };
         throw limited();
       };
-      await run(held);
+      expect(await harness.twoWay(held)).toBe(stopped ? 1 : 0);
+      harness.server.beforeAnswer = undefined;
+      harness.server.stopRefusing();
       harness.clock.advance(60_000);
       // Nothing more is asked of the service, a read among it.
       if (twice) expect(await harness.twoWay(held)).toBe(1);
@@ -1566,6 +1578,44 @@ describe("what was sent of an edit that the service didn't take", () => {
       expect(note()).toBe("on");
     },
   );
+
+  it("isn't one made while an earlier edit of the item still waits in the journal", async () => {
+    const held = vendor([entry({ note: "off" })]);
+    held.journaled = true;
+    await run(held);
+    const { id } = row();
+    harness.server.edit(id, { note: "on" });
+    held.unreachable = new Set([id]);
+    await run(held);
+    harness.server.edit(id, { title: "Mine" });
+    const before = harness.server.requests.length;
+    await run(held);
+    const saved = harness.server.requests.slice(before).flatMap(({ body }) => {
+      const { set = [] } = (body ?? {}) as { set?: { record: Agreement }[] };
+      return set.map(({ record }) => Object.keys(record.sent ?? {}));
+    });
+    expect(saved).toContainEqual(["note"]);
+    expect(saved.flat()).not.toContain("title");
+  });
+
+  it("isn't what a journaled edit had landed before its next step was limited", async () => {
+    const held = vendor([entry({ note: "off" })]);
+    held.journaled = true;
+    held.steps = true;
+    await run(held);
+    harness.server.edit(row().id, { note: "on" });
+    held.answer = () => {
+      throw limited();
+    };
+    await run(held);
+    harness.clock.advance(60_000);
+    held.answer = undefined;
+    harness.server.edit(row().id, { note: "off" });
+    held.entries = [entry({ note: "on" })];
+    expect(await run(held)).toEqual([{ note: "off" }]);
+    expect(note()).toBe("off");
+    expect(conflicts()).toEqual([]);
+  });
 
   it("is told from the service's own change where another of the item's was sent in the run", async () => {
     const held = vendor([entry({}), entry({}, undefined, "2")]);

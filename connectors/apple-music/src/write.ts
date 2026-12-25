@@ -1126,35 +1126,36 @@ async function remade(
   const { item } = change;
   if (item.type !== playlistType.id) return false;
   await session.library();
-  const held = context.outbound.get(item.id);
-  if (held !== undefined) {
-    if (held.acknowledged) return true;
-    return (await settle(held, context, session)).held;
+  let held = context.outbound.get(item.id);
+  if (held?.acknowledged === true) return true;
+  if (held === undefined) {
+    const link = linkOf(item);
+    if (link === undefined) return false;
+    if (session.playlist(link) !== undefined || isUnlisted(link, context))
+      return false;
+    const again = change.attempted === undefined ? [] : [change.attempted];
+    held = await context.outbound.save(change, {
+      request: {
+        op: "restore",
+        from: link,
+        body: { request: uuidFor(item.id, "restore", link, ...again) },
+      },
+      baseline: null,
+    });
   }
-  const link = linkOf(item);
-  if (link === undefined) return false;
-  if (session.playlist(link) !== undefined || isUnlisted(link, context))
-    return false;
-  const again = change.attempted === undefined ? [] : [change.attempted];
-  const restoring = await context.outbound.save(change, {
-    request: {
-      op: "restore",
-      from: link,
-      body: { request: uuidFor(item.id, "restore", link, ...again) },
-    },
-    baseline: null,
-  });
-  try {
-    return (await settle(restoring, context, session)).held;
-  } catch (error) {
-    if (!(error instanceof BridgeNotFound)) throw error;
-  }
-  // The 404 says the restore made nothing, so the same write goes on as a create.
-  const creating = await context.outbound.advance(item.id, restoring.token, {
-    request: createRequest(change, session, link),
-    baseline: null,
-  });
-  const made = await settle(creating, context, session);
+  const kept = keptOf(held.request);
+  if (kept?.op === "restore")
+    try {
+      return (await settle(held, context, session)).held;
+    } catch (error) {
+      if (!(error instanceof BridgeNotFound)) throw error;
+      // The 404 says the restore made nothing, so the same write goes on as a create.
+      held = await context.outbound.advance(item.id, held.token, {
+        request: createRequest(change, session, kept.from),
+        baseline: null,
+      });
+    }
+  const made = await settle(held, context, session);
   if (!made.held) return false;
   context.log.condition(
     `apple-music-remade:${item.id}`,

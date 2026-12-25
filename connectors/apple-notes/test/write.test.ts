@@ -859,10 +859,10 @@ describe("a change Notes can't take", () => {
   });
 
   it("gives its reasons as clauses the run's report can join", async () => {
-    const locked = w.bridge.note(home, "Locked", "", { locked: true });
+    const shared = w.bridge.note(home, "Shared", "Text", { shared: true });
     const { row } = await held("Body");
     w.marfa.edit(row.id, { title: "Renamed" });
-    w.marfa.edit(noteRow(w, locked.id).id, { body: "Text" });
+    w.marfa.edit(noteRow(w, shared.id).id, { body: "Mine" });
     await ok(w);
     const reasons = Object.entries(problems(w))
       .filter(([key]) => key.startsWith("declined:"))
@@ -1285,6 +1285,20 @@ describe("a note put in the bin in Marfa", () => {
     expect(w.bridge.notes.get(note.id)?.body).toBe("Keep me");
     expect(w.marfa.byId(row.id).state).toBe("active");
     expect(w.bridge.notes.size).toBe(1);
+  });
+
+  it("comes back where its delete got no answer before its row was restored", async () => {
+    const { note, row } = await held("Keep me");
+    w.marfa.trash(row.id);
+    w.bridge.loseNext = /\/delete$/;
+    await ok(w);
+    expect(w.bridge.notes.has(note.id)).toBe(false);
+    w.marfa.restore(row.id);
+    await ok(w);
+    await ok(w);
+    expect(w.marfa.byId(row.id).state).toBe("active");
+    expect(w.bridge.notes.get(note.id)?.body).toBe("Keep me");
+    expect(problems(w)).toEqual({});
   });
 
   it("is never made again when Notes no longer holds it", async () => {

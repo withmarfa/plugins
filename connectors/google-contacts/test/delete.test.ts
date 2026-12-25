@@ -472,6 +472,26 @@ test("one 404 is no proof that a restored contact is gone", async () => {
   expect(w.row(person).state).toBe("active");
 });
 
+test("what Google changed while it refused a contact's delete comes with the restore", async () => {
+  const person = w.people.add(named("Ada"));
+  await w.once();
+  const { id } = w.row(person);
+  w.soon();
+  w.marfa.trash(id);
+  w.people.arm(remove, { kind: "invalid" });
+  await w.once();
+  expect(w.problems).toContain("was refused");
+  w.soon();
+  w.people.edit(person, named("Grace"));
+  await w.once();
+  w.soon();
+  w.marfa.restore(id);
+  await w.settled();
+  expect(w.marfa.byId(id).properties["given_name"]).toBe("Grace");
+  expect(w.people.live).toEqual([person]);
+  expect(w.harness.problems()).toEqual({});
+});
+
 test("a large batch of deletes waits to be confirmed", async () => {
   const people = Array.from({ length: 30 }, (_, at) =>
     w.people.add(named(`Person ${String(at)}`)),

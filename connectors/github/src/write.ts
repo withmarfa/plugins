@@ -986,22 +986,20 @@ function beforeTrashOf(
 
 // Whether the restore reopens the issue: only where the bin closed it, and nobody has touched that on GitHub since.
 function reopens(change: Change, issue: Issue, context: Context): boolean {
-  if (issue.open) return false;
+  // The bin closes as not planned, and nothing else.
+  if (issue.open || issue.reason !== "not_planned") return false;
   const { item } = change;
   const kept = beforeTrashOf(change);
-  const status = text(item, "status");
   if (kept !== undefined) {
     const closedAt = kept["closed_at"];
     return (
       // The bin doesn't write its own close reason to the row, so the person who set it closed the issue too.
-      status !== "canceled" &&
+      text(item, "status") !== "canceled" &&
       kept["open"] === true &&
-      issue.reason === "not_planned" &&
       (typeof closedAt !== "string" ||
         Date.parse(closedAt) === Date.parse(issue.closedAt ?? ""))
     );
   }
-  if (status !== undefined) return wanted(status).state === "open";
   context.log.condition(
     `restored-closed:${item.id}`,
     `whether ${item.id} was open on GitHub before it went to the bin isn't known, so the restore leaves it closed there`,
@@ -1349,12 +1347,14 @@ async function carryComment(
     return undefined;
   }
   const binned = change.kind === "trashed" || change.kind === "purged";
-  if (!binned && !change.changed.has("body")) return undefined;
+  const sends = binned || change.changed.has("body");
+  if (!sends && change.kind !== "restored") return undefined;
   const found = await commentAt(context, app, node);
   if (found === undefined) {
     await goneOrWaits(context, app, change);
     return undefined;
   }
+  if (!sends) return answerOf(context, found.comment);
   const { octokit, owner, repo } = found.place;
   if (found.comment.author !== (await botOf(app, context.signal))) {
     throw new Declined(

@@ -167,7 +167,11 @@ export interface Vendor {
   // onChange keeps each change in the outbound journal before the vendor takes
   // it, and acknowledges it after.
   journaled?: boolean;
+  // Journals the answer's step apart, once the change before it has landed.
+  steps?: boolean;
   duringRemake?: (() => void) | undefined;
+  // Runs once a remake is journaled, before what it makes again is linked.
+  remaking?: (change: Change) => void;
   duringChange?: ((change: Change) => void) | undefined;
   // The vendor's item as `onChange` reads it before it writes, handed to
   // `holdIfMoved` with the fields the write sends.
@@ -441,7 +445,7 @@ export function twoWayConnector(held: Vendor) {
             .sort(([one], [other]) => one.localeCompare(other)),
         );
       }
-      const intent =
+      let intent =
         held.journaled === true
           ? (context.outbound.get(change.item.id) ??
             (await context.outbound.save(change, {
@@ -478,6 +482,11 @@ export function twoWayConnector(held: Vendor) {
         held.failAfterLink = undefined;
         throw error;
       }
+      if (intent !== undefined && held.steps === true)
+        intent = await context.outbound.advance(change.item.id, intent.token, {
+          request: { id: change.item.id, step: 2 },
+          baseline: null,
+        });
       const answer = held.answer?.(change);
       if (intent !== undefined)
         await context.outbound.acknowledge(
@@ -501,14 +510,15 @@ export function twoWayConnector(held: Vendor) {
             .sort(),
         );
       }
+      const pending = context.outbound.get(change.item.id);
       const intent =
-        held.journaled === true
-          ? (context.outbound.get(change.item.id) ??
+        held.journaled === true && held.gone?.has(change.item.id) === true
+          ? (pending ??
             (await context.outbound.save(change, {
               request: { id: change.item.id },
               baseline: null,
             })))
-          : undefined;
+          : pending;
       if (held.unreachable?.has(change.item.id) === true) {
         throw new Unreachable(`${change.item.id} cannot be reached`);
       }
@@ -524,6 +534,7 @@ export function twoWayConnector(held: Vendor) {
         held.remakeFail = undefined;
         throw error;
       }
+      held.remaking?.(change);
       const id = held.gone?.get(change.item.id);
       if (id === undefined) {
         if (intent !== undefined)
