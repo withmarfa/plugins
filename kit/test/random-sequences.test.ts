@@ -355,7 +355,7 @@ interface Thing {
   changed: number;
   // No run that read it has ended well.
   fresh: boolean;
-  // Changed in Marfa while it was.
+  // Changed in Marfa while it was, or tagged on either side.
   early: boolean;
 }
 
@@ -635,7 +635,7 @@ class Sequence {
       if (name === "note" && this.shown(row, name) === undefined)
         unit.disputed = true;
     }
-    one.early ||= side === "marfa" && one.fresh;
+    one.early ||= one.fresh && (side === "marfa" || !isField(name));
     if (side === "service") one.changed = this.now();
     else if (isField(name))
       this.harness.server.edit(row.id, {
