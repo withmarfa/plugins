@@ -1189,9 +1189,11 @@ async function update(
   let calendar = await calendarIn(session, parts.calendarId, item);
   const found = await session.api.event(parts.calendarId, parts.eventId);
   if (found === "gone" || found["status"] === "cancelled") {
-    throw new Refused(
-      `Google Calendar no longer has ${named(item)}, so the change is not carried`,
-    );
+    const message = `Google Calendar no longer has ${named(item)}, so the change is not carried`;
+    // An edit that the row's own trash overtook goes with its restore.
+    throw item.state === "trashed"
+      ? new Declined(message, { leave: true })
+      : new Refused(message);
   }
   const event = answered(item, found);
   const reason = uneditable(event, calendar);
@@ -1732,7 +1734,11 @@ async function remade(
     );
   }
   const found = await session.api.event(parts.calendarId, parts.eventId);
-  if (found !== "gone" && found["status"] !== "cancelled") return false;
+  if (found !== "gone" && found["status"] !== "cancelled") {
+    // The row took nothing that Google listed while it was in the bin.
+    lookAgain(context.state, parts.calendarId, parts.eventId);
+    return false;
+  }
   if (
     textOf(item, "recurring_event_id") !== undefined &&
     (await context.isRevived(item))

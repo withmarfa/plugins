@@ -37,6 +37,17 @@ test("a task binned in Marfa is deleted in Google with its subtasks, and restore
   expect(w.harness.problems()).toEqual({});
 });
 
+test("an edit that a trash overtook waits with nothing said", async () => {
+  const task = w.tasks.add("Task");
+  await w.once();
+  w.marfa.edit(w.row(task).id, { title: "Mine" });
+  w.marfa.trash(w.row(task).id);
+  await w.settled();
+  await w.once();
+  expect([task.title, task.deleted]).toEqual(["Task", true]);
+  expect(w.harness.problems()).toEqual({});
+});
+
 test("a subtask not in the bin is taken out from under a task that is deleted", async () => {
   const parent = w.tasks.add("Parent");
   await w.once();
