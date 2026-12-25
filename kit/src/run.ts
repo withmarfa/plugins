@@ -8329,7 +8329,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         // answer, which after a trash holds the word the trash gave, one the
         // row never took: the row's own is the one from before it.
         const { vendor } = item.state === "trashed" ? base : outOfBin(base);
-        const known = vendor[field];
+        const known = (changed.includes(field) ? next.marfa : vendor)[field];
         if (known === undefined) Reflect.deleteProperty(next.vendor, field);
         else next.vendor[field] = known;
       }
