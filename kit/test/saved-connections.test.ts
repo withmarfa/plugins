@@ -4,7 +4,6 @@ import type {
   Change,
   ConnectionDefinition,
   Entry,
-  Item,
   Target,
 } from "../src/define.js";
 import { Declined, Refused, Unreachable } from "../src/rows.js";
@@ -71,10 +70,9 @@ async function begin(): Promise<void> {
   const all = [inList, blocks, holds, pairs, inCollection, attachedTo];
   harness.server.grants = {
     type_permissions: { [testType.id]: "write" },
-    edge_permissions: Object.fromEntries([
-      ...all.map(({ id }) => [id, "write"]),
-      ["parent-of", "write"],
-    ]),
+    edge_permissions: Object.fromEntries(
+      [...all.map(({ id }) => id), "parent-of"].map((id) => [id, "write"]),
+    ),
   };
   // The test's type holds no container role, which the instance's own
   // constraint asks of the target.
@@ -235,7 +233,7 @@ async function agreed(named: Record<string, Named>): Promise<void> {
 }
 
 const conditions = () =>
-  Object.keys(harness.problems()).filter((key) => /^connection/.test(key));
+  Object.keys(harness.problems()).filter((key) => key.startsWith("connection"));
 
 const cutOff = async (from: (request: Request) => boolean): Promise<void> => {
   held.changes = [];
@@ -560,8 +558,8 @@ describe("a change of connections that the service didn't take", () => {
     draw("a", blocks.id, "y");
   });
 
-  it.each([
-    ["sent before a timeout", "unsent" as const, true],
+  it.each<[string, Failing, boolean]>([
+    ["sent before a timeout", "unsent", true],
     ["refused", new Refused("not allowed"), false],
     [
       "limited",
@@ -1484,19 +1482,10 @@ describe("connections of an item made again at the service", () => {
     harness.server.restore(id);
     held.gone = new Map([[id, "again"]]);
     held.remaking = ({ connections = {}, placement = {} }) => {
-      const at = Object.entries(connections).map(([type, { added }]) => [
-        type,
-        added,
-      ]);
-      put(
-        "again",
-        Object.fromEntries(
-          [...at, ...Object.entries(placement)].map(([type, rows]) => [
-            type,
-            (rows as Item[]).map(linkOf),
-          ]),
-        ),
-      );
+      for (const [type, { added }] of Object.entries(connections))
+        put("again", { [type]: added.map(linkOf) });
+      for (const [type, rows] of Object.entries(placement))
+        put("again", { [type]: rows.map(linkOf) });
     };
     held.twoWayRead = (context) => {
       context.unread(testType.id);

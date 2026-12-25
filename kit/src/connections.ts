@@ -5,7 +5,6 @@ import {
   vendorConnections,
   withConnections,
   withEdgeMarks,
-  withoutSentEdges,
   withPosition,
   type Agreement,
   type EdgeWrite,
@@ -331,19 +330,14 @@ export const sentOf = (
 ): Record<string, EdgeWrite> =>
   Object.fromEntries(
     Object.entries(connections).map(
-      ([type, { added, removed, moved = [] }]) => [
-        type,
-        {
-          added: added.map((row) => row.id),
-          removed: removed.map((row) => row.id),
-          at: Object.fromEntries([
-            ...added.flatMap(({ id, position = null }) =>
-              position === null ? [] : [[id, position]],
-            ),
-            ...moved.map(({ item, position }) => [item.id, position]),
-          ]),
-        },
-      ],
+      ([type, { added, removed, moved = [] }]) => {
+        const at: Record<string, number | null> = {};
+        for (const { id, position = null } of added)
+          if (position !== null) at[id] = position;
+        for (const { item, position } of moved) at[item.id] = position;
+        const ids = (rows: readonly Item[]) => rows.map(({ id }) => id);
+        return [type, { added: ids(added), removed: ids(removed), at }];
+      },
     ),
   );
 
@@ -366,7 +360,8 @@ const holdsOne = ({ cardinality }: ConnectionDefinition): boolean =>
 function withoutWritten(agreement: Agreement, type: string): Agreement {
   const { writing, ...edges } = agreement.edges ?? {};
   if (writing === undefined) return agreement;
-  const { [type]: _, ...types } = writing.types;
+  const types = { ...writing.types };
+  Reflect.deleteProperty(types, type);
   return withEdgeMarks(agreement, {
     ...edges,
     writing: { ...writing, types },

@@ -7332,7 +7332,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const moved =
       moving.length === 0 ? undefined : await connections.changesOf(moving);
     const edges = new Map(
-      moving.map(({ item: { id }, spec }) => [id, sentOf(moved?.get(id))]),
+      moving.map(({ item: { id } }) => [id, sentOf(moved?.get(id))]),
     );
     return sends.map((one) => ({ ...one, edges: edges.get(one.id) ?? {} }));
   };
