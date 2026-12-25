@@ -110,8 +110,8 @@ export interface Agreement {
     lost?: readonly string[];
   };
   // What a run was about to send of each field, kept before it is sent and
-  // until the row is next read: a vendor that then states it took it, though
-  // its answer was lost.
+  // until a read could show it: a vendor that then states it took it, though
+  // its answer was lost, and one that says nothing of the row did not.
   sent?: Record<string, string[]>;
   // The conflicts that a run had settled and was yet to say.
   unsaid?: Conflicts;
@@ -520,6 +520,19 @@ export function withSent(
   for (const [field, value] of unkept)
     sent.set(field, [...(sent.get(field) ?? []), value]);
   return { ...agreement, sent: Object.fromEntries(sent) };
+}
+
+// Answers the same agreement where it holds none.
+export function withoutSent(agreement: Agreement): Agreement {
+  const { sent, tags } = agreement;
+  if (sent === undefined && tags?.sent === undefined) return agreement;
+  const next = { ...agreement };
+  Reflect.deleteProperty(next, "sent");
+  if (tags !== undefined) {
+    next.tags = { ...tags };
+    Reflect.deleteProperty(next.tags, "sent");
+  }
+  return next;
 }
 
 export function withoutWriting(agreement: Agreement): Agreement {

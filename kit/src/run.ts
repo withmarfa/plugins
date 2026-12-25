@@ -24,6 +24,7 @@ import {
   vendorConnections,
   withConnections,
   withPosition,
+  withoutSent,
   withSent,
   type Agreement,
 } from "./agreement.js";
@@ -4431,13 +4432,17 @@ export async function runOnce<E extends SettingsDeclaration>(
     ),
     waiting: waitingOf(type),
   });
+  // The rows the vendor was asked to change, whatever came of it.
+  const vendorAsked = new Set<string>();
   const callChange = (change: Change) => {
     if (connector.onChange === undefined)
       throw new Error("no outbound handler");
+    vendorAsked.add(change.item.id);
     return connector.onChange(change, watchContext);
   };
   const callRemake = (change: Change) => {
     if (connector.remake === undefined) throw new Error("no remake handler");
+    vendorAsked.add(change.item.id);
     return connector.remake(change, watchContext);
   };
   // Persistence can yield to a new choice or to a change of row policy.
@@ -7015,11 +7020,29 @@ export async function runOnce<E extends SettingsDeclaration>(
     store.set(id, sent === undefined ? next : { ...next, sent });
     // A field settled before the rest is sent leaves other marks behind.
     sentBefore.delete(id);
+    vendorAsked.delete(id);
   };
   // A run that read only some of the rows says nothing of the others.
   const unseen = (type: string, id: string): boolean =>
     !lane(type).rows.reached.has(id) &&
     (hints !== undefined || leftUnread(type, id));
+  // The vendor took nothing of what a read that could show it says nothing of.
+  const letGoOfUntaken = (): void => {
+    for (const id of waitingIds) {
+      const agreement = store.get(id);
+      const type = inLane(id)?.item.type;
+      if (
+        agreement === undefined ||
+        type === undefined ||
+        lane(type).rows.reached.has(id) ||
+        unseen(type, id) ||
+        outbound.has(id)
+      )
+        continue;
+      const next = withoutSent(agreement);
+      if (next !== agreement) store.set(id, next);
+    }
+  };
   // What `carry` is to send of each row, but for one whose refusal may stand.
   const sendsOf = (
     ids: Iterable<string>,
@@ -7675,20 +7698,28 @@ export async function runOnce<E extends SettingsDeclaration>(
             ? "later"
             : "yes",
       send: async (change) => {
+        let asked = false;
         try {
-          const answer = await invoke(change, "change", () =>
-            callChange(change),
-          );
+          const answer = await invoke(change, "change", () => {
+            asked = true;
+            return callChange(change);
+          });
           if (answer !== undefined) await tagAnswer(change.item, answer);
           await finishOutbound(change.item.id);
           return { taken: true, answer: answer ?? undefined };
         } catch (error) {
           if (error instanceof Unreachable) {
             unreached(change, error);
-            return { taken: false, why: "unreachable" };
+            return {
+              taken: false,
+              why:
+                asked && error.requestNotApplied !== true
+                  ? "unanswered"
+                  : "unsent",
+            };
           }
           if (error instanceof Declined && error.leave)
-            return { taken: false, why: "left" };
+            return { taken: false, why: "unsent" };
           if (error instanceof Declined)
             return {
               taken: false,
@@ -9796,6 +9827,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       await carriedNow(),
     );
     if (twoWay) {
+      letGoOfUntaken();
       await checkPurges();
       const awaitingCopy = new Set<string>();
       for (const { rows } of lanes.values()) {
@@ -9992,6 +10024,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     // Another process may hold what this run read; the next run reads it again.
     checkDurability();
     if (fenced) throw new Error("the hold was lost, so nothing more is kept");
+    for (const id of sentBefore.keys()) if (!vendorAsked.has(id)) notSent(id);
     store.said();
     await store.flush();
     if (failure !== undefined && recorded) {

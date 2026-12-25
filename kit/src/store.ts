@@ -970,6 +970,8 @@ export class Store {
                 agreement.waiting !== undefined ||
                 agreement.tags?.due === true ||
                 agreement.unsaid !== undefined ||
+                agreement.sent !== undefined ||
+                agreement.tags?.sent !== undefined ||
                 agreement.copy === true,
               record: agreement,
             },

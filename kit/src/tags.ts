@@ -621,8 +621,8 @@ export interface TagHost {
 
 export type Sent =
   | { readonly taken: true; readonly answer: Entry | undefined }
-  // Not taken yet, and sent again next run: "left" raises nothing.
-  | { readonly taken: false; readonly why: "unreachable" | "left" }
+  // Sent again next run. Only one with no answer may have been taken.
+  | { readonly taken: false; readonly why: "unanswered" | "unsent" }
   | {
       readonly taken: false;
       readonly why: "refused";
@@ -709,9 +709,16 @@ export class TagSync {
         if (plan !== undefined) plans.set(id, plan);
       }
       const unkept = await this.keepWrites(plans);
-      for (const [id, plan] of plans)
-        if (unkept.has(id)) this.put(id, plan.waiting);
-        else await this.settle(id, plan);
+      try {
+        for (const [id, plan] of plans) {
+          plans.delete(id);
+          if (unkept.has(id)) this.put(id, plan.waiting);
+          else await this.settle(id, plan);
+        }
+      } finally {
+        // Nothing was written or sent of those a throw left out.
+        for (const [id, { waiting }] of plans) this.put(id, waiting);
+      }
     }
   }
 
@@ -1117,7 +1124,7 @@ export class TagSync {
         }
       };
       if (!outcome.taken) {
-        if (outcome.why === "unreachable") sent = withSentTags(sent, sending);
+        if (outcome.why === "unanswered") sent = withSentTags(sent, sending);
         if (outcome.why === "refused") refuse(outcome.message);
         if (outcome.why === "declined") {
           const back = await this.putBack(id, settling, {
