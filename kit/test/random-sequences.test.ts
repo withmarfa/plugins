@@ -110,9 +110,9 @@ class Unit {
   aside: Value | undefined;
   // Each of those, since setting one again over an unsent edit changes nothing.
   readonly asides = new Set<Value>();
-  // Set during the first run with the kind on again, which may have agreed the row
-  // as it stood then.
-  begun: Value | undefined;
+  // Set back to what the service last said while the kind was off, so no change, or
+  // set during its first run on again, which may have agreed the row as it stood.
+  unmade: Value | undefined;
   // Each value ever sent with no answer, or by a run that was cut off.
   readonly lost = new Set<Value>();
   // As the service last stated it, or none since it was sent with no answer.
@@ -319,7 +319,11 @@ class Unit {
   setAside(): void {
     const last = this.made.findLast(({ side }) => side === "marfa");
     const { value } = this.here.marfa;
-    if (last?.value !== value || last.reached || value === this.heard) return;
+    if (last?.value !== value || last.reached) return;
+    if (value === this.heard) {
+      this.unmade = value;
+      return;
+    }
     this.aside = value;
     this.asides.add(value);
   }
@@ -329,7 +333,7 @@ class Unit {
     this.replaced = undefined;
     this.raced = false;
     this.disputed = false;
-    this.begun = undefined;
+    this.unmade = undefined;
     this.here.marfa.from = undefined;
     this.here.service.from = undefined;
   }
@@ -624,7 +628,7 @@ class Sequence {
       unit.aside = undefined;
       const inexact = name === "status" && value === "started";
       if (!this.on || (inexact && this.onto === other)) unit.setAside();
-      if (this.begins) unit.asides.add((unit.begun = value));
+      if (this.begins) unit.asides.add((unit.unmade = value));
       if ((this.begins || !this.on) && !isField(name))
         unit.asides.add((unit.aside = value));
       // Set where no run had filled the place, beside the service's own.
@@ -1053,7 +1057,7 @@ class Sequence {
           );
         else if (!unit.raced) {
           const lost = wanted.filter(
-            ({ value }) => value !== there && !(field && value === unit.begun),
+            ({ value }) => value !== there && !(field && value === unit.unmade),
           );
           if (unit.lostToNothing()) lose("service");
           else if (wanted.length > 0 && lost.length === wanted.length)
