@@ -1,6 +1,7 @@
 import { Client } from "./export-client.js";
 import { ReadFailed } from "./http.js";
 import {
+  journaled,
   sendWrite,
   unreadable,
   WriteRefused,
@@ -60,9 +61,10 @@ export class HighlightsClient extends Client {
   async create(
     highlight: NewHighlight,
   ): Promise<{ sourceId: number; made: number | undefined }> {
-    const { body } = await this.write("POST", "highlights/", {
-      highlights: [highlight],
-    });
+    const { body } = await journaled(
+      "Readwise",
+      this.write("POST", "highlights/", { highlights: [highlight] }),
+    );
     const source: unknown = Array.isArray(body) ? body[0] : undefined;
     if (!record(source) || !positive(source["id"]))
       throw unreadable("Readwise");

@@ -640,11 +640,13 @@ export async function proveTracker(
     );
 
     await check(
-      "tracker: a type of its own force-deleted while it runs stops the connector, naming the plugin to install, and an install again lets the next run succeed",
+      "tracker: a type of its own force-deleted while it runs stops the connector with exit 3 and the way out Marfa gives, and an install again lets the next run succeed and send what changed meanwhile",
       async () => {
         const kept = (await rowsOf(marfa, "proof.attachment", source)).get(
           attachment.id,
         );
+        const doomed = tracker.add("Purged while the connector is stopped");
+        await runOnce();
         const said: string[] = [];
         const launched = await launchProof({
           entry,
@@ -660,7 +662,7 @@ export async function proveTracker(
         launched.stderr?.on("data", (chunk: Buffer) => {
           said.push(String(chunk));
         });
-        const exited = launched.exited.then(() => undefined);
+        const exited = launched.exited.then(({ code }) => code);
         try {
           const before = (await lastRun(manager, key.id)).reported_at;
           await until(
@@ -684,7 +686,7 @@ export async function proveTracker(
           await edit(marfa, await row(parent.id), {
             body: "edited after the type went",
           });
-          await Promise.race([
+          const code = await Promise.race([
             exited,
             new Promise<never>((_, fail) =>
               setTimeout(() => {
@@ -696,15 +698,20 @@ export async function proveTracker(
           const failed = output
             .split("\n")
             .find((line) =>
-              line.includes("may not write type proof.attachment"),
+              line.includes("does not write proof.attachment, which the kind"),
             );
           if (
-            failed === undefined ||
-            !output.includes("marfa plugins install") ||
+            code !== 3 ||
+            failed?.includes(
+              "remove the plugin proof-tracker, then install it",
+            ) !== true ||
             (await typeHeld(marfa, "proof.attachment"))
           ) {
-            throw new Error(`the connector said: ${output}`);
+            throw new Error(`exited ${String(code)}: ${output}`);
           }
+          const { id } = await row(doomed.id);
+          await trash(marfa, id);
+          await purge(marfa, id);
           // Removing the plugin revoked the connector's key, so its host
           // mints another.
           await runner.reinstall();
@@ -717,13 +724,14 @@ export async function proveTracker(
           if (
             again === undefined ||
             again.id !== kept?.id ||
-            parent.body !== "edited after the type went"
+            parent.body !== "edited after the type went" ||
+            doomed.state !== "closed"
           ) {
             throw new Error(
-              `the attachment row was ${String(kept?.id)} and is ${String(again?.id)}; the parent reads ${parent.body}`,
+              `the attachment row was ${String(kept?.id)} and is ${String(again?.id)}; the parent reads ${parent.body}; the purged issue is ${doomed.state}`,
             );
           }
-          return `${failed.slice(failed.indexOf("the key"))}; the connector stopped naming the plugin to install, registered nothing, and once it was installed again the run found the attachment row kept as ${again.id} and carried the edit to the tracker`;
+          return `exited 3: ${failed.slice(failed.indexOf("the key"))} Once the plugin was installed again, the run found the attachment row kept as ${again.id} and carried the edit and a purge made meanwhile to the tracker`;
         } finally {
           launched.kill("SIGTERM");
           await exited;

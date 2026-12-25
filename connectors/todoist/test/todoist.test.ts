@@ -802,21 +802,21 @@ describe("the connector, run as a process", () => {
     expect(marfa.runs.at(-1)?.error).toContain("no account");
   });
 
-  it("fails the run when Todoist refuses the token, and never prints it", async () => {
-    const { code, output } = await once({
-      todoist_api_token: "a-wrong-token-value",
-    });
-    expect(code).toBe(1);
-    expect(marfa.runs.at(-1)?.error).toContain("refused the token");
-    expect(output).toContain("refused the token");
-    expect(output).not.toContain("a-wrong-token-value");
-  });
-
-  it("fails the run on a 403 as on a 401", async () => {
-    answer = () => 403;
-    expect((await once()).code).toBe(1);
-    expect(marfa.runs.at(-1)?.error).toContain("refused the token: 403");
-  });
+  it.each([401, 403])(
+    "stops for the owner when Todoist refuses the token with %i, naming the setting and never its value",
+    async (status) => {
+      const token = "a-wrong-token-value";
+      if (status === 403) answer = () => 403;
+      const { code, output } = await once(
+        status === 401 ? { todoist_api_token: token } : {},
+      );
+      expect(code).toBe(4);
+      expect(marfa.runs.at(-1)?.error).toContain(
+        `Todoist refused todoist_api_token (HTTP ${String(status)})`,
+      );
+      expect(output).not.toContain(token);
+    },
+  );
 
   it("reads every due date anew when the account's timezone moves", async () => {
     const floating = task("a", { due: { date: "2026-10-01T09:00:00" } });

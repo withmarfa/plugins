@@ -23,7 +23,7 @@ export const GROUPS = [
   { name: "readwise", instance: "shared", statements: 8, seconds: 2 },
   { name: "todoist", instance: "shared", statements: 36, seconds: 11 },
   { name: "inbound", instance: "shared", statements: 13, seconds: 12 },
-  { name: "keys", instance: "shared", statements: 7, seconds: 1 },
+  { name: "keys", instance: "shared", statements: 8, seconds: 1 },
   { name: "tracker", instance: "shared", statements: 19, seconds: 15 },
   { name: "github", instance: "shared", statements: 19, seconds: 486 },
   { name: "github-coverage", instance: "shared", statements: 5, seconds: 62 },
@@ -51,7 +51,7 @@ export const GROUPS = [
   { name: "google-tasks", instance: "hooks", statements: 18 },
   { name: "youtube", instance: "hooks", statements: 7 },
   { name: "control", instance: "hooks", statements: 4, seconds: 3 },
-  { name: "todoist-mapping", instance: "own", statements: 17, seconds: 40 },
+  { name: "todoist-mapping", instance: "own", statements: 18, seconds: 40 },
   { name: "owner-items", instance: "own", statements: 11 },
   { name: "connector-host", instance: "own", statements: 10, seconds: 420 },
   {

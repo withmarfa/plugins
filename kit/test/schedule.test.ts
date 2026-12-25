@@ -166,7 +166,7 @@ describe("--every", () => {
     expect(await exit).toBe(0);
     expect(await harness.once(held, { MARFA_API_URL: closed })).toBe(1);
     expect(harness.lines.at(-1)).toContain(
-      `could not start: the server at MARFA_API_URL (${closed}) did not answer`,
+      `could not start: Marfa did not answer at MARFA_API_URL (${closed})`,
     );
   });
 

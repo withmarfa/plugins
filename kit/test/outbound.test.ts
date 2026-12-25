@@ -884,6 +884,36 @@ it("durably consumes known-no-apply evidence before retrying, including a lost r
   await f.once();
   expect(calls).toBe(1);
 });
+it("does not take a request that got no answer for one not applied, though the next try is told so", async () => {
+  const f = fixture();
+  await f.once();
+  harness.server.edit(harness.server.row("one").id, { title: "Sent" });
+  let calls = 0;
+  f.send(async (change, context) => {
+    calls += 1;
+    if (context.outbound.get(change.item.id) === undefined)
+      await context.outbound.save(change, {
+        request: { create: "Sent" },
+        baseline: null,
+      });
+    throw calls === 1
+      ? new Unreachable("the answer was lost")
+      : new Unreachable("rate limited", {
+          retryAt: harness.clock.now().toISOString(),
+          requestNotApplied: true,
+        });
+  });
+  await f.once();
+  await f.once();
+  expect(calls).toBe(2);
+  expect(harness.kept()["outbound"]).toMatchObject([
+    { request: { create: "Sent" } },
+  ]);
+  expect(
+    (harness.kept()["outbound"] as { requestNotApplied?: true }[])[0]
+      ?.requestNotApplied,
+  ).toBeUndefined();
+});
 it("retries the same request after durable known-no-apply evidence is consumed", async () => {
   const f = fixture();
   await f.once();

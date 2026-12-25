@@ -56,6 +56,7 @@ import {
 import { collect, type Collected } from "./inbound.js";
 import { cap, keepSecret, reportCap, type Logger } from "./log.js";
 import {
+  KeyNarrowed,
   Refusal,
   causeOf,
   limited,
@@ -147,10 +148,12 @@ import type { Narrowed } from "./own-types.js";
 import {
   defaultMapping,
   kindEnabled,
+  landsOnOwn,
   namedField,
   narrowedBy,
   planKinds,
   readOnlyTargets,
+  type Closed,
   type FieldMap,
   type KindMapping,
   type KindPlan,
@@ -267,6 +270,7 @@ export interface RunSetup<E extends SettingsDeclaration> {
   fenced?: () => boolean;
   stopping?: () => boolean;
   narrowed?: Narrowed | undefined;
+  closed: Closed;
   plugin?: string;
   mapped?: Mapped;
   requested?: string | undefined;
@@ -1020,7 +1024,7 @@ function carryingBy(
 // Where the state holds no record of a kind, the mapping it holds says what the
 // kind carried. Only a kind mapped another way since has its types read.
 async function carriedBefore<E extends SettingsDeclaration>(
-  { connector, marfa, values, narrowed }: RunSetup<E>,
+  { connector, marfa, values, narrowed, closed }: RunSetup<E>,
   { carrying, carried, mapping }: Kept,
   specs: ReadonlyMap<string, Spec>,
   plan: Plan,
@@ -1057,7 +1061,7 @@ async function carriedBefore<E extends SettingsDeclaration>(
   const former = await planKinds(
     connector,
     { version, kinds: others, rewrites: [] },
-    (type) => marfa.resolvedType(type),
+    (type) => marfa.resolvedType(closed.get(type) ?? type),
     () => marfa.edgeTypes(),
   );
   const formerly = specsOf(
@@ -1285,7 +1289,7 @@ async function formerReading<E extends SettingsDeclaration>(
   const { kinds } = await planKinds(
     setup.connector,
     { version: 0, kinds: { [name]: entry }, rewrites: [] },
-    (type) => setup.marfa.resolvedType(type),
+    (type) => setup.marfa.resolvedType(setup.closed.get(type) ?? type),
     () => setup.marfa.edgeTypes(),
   );
   const planned = kinds.get(kind.type.id);
@@ -1719,6 +1723,12 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
       }
       for (const former of rewrite.from[name] ?? []) {
         if (former === planned.target) continue;
+        if (setup.closed.has(former)) {
+          unfinished.push(
+            `the kind ${name}'s rows on ${former} are not moved, since the connector's key does not reach that type`,
+          );
+          continue;
+        }
         let listed: Item[] | undefined;
         try {
           listed = await marfa.ownRows(former, "any");
@@ -2553,13 +2563,22 @@ async function applyMapping<E extends SettingsDeclaration>(
       );
     }
   }
+  const landing = connector.types.find(
+    (kind) => setup.closed.has(kind.type.id) && landsOnOwn(kind, mapping),
+  );
+  if (landing !== undefined)
+    return failed(
+      new KeyNarrowed(
+        `the key does not write ${landing.type.id}, and the mapping has just put a kind there, so the run stops`,
+      ),
+    );
   let plan: Plan;
   let rewritten: Rewritten | undefined;
   try {
     plan = await planKinds(
       connector,
       mapping,
-      (type) => marfa.resolvedType(type),
+      (type) => marfa.resolvedType(setup.closed.get(type) ?? type),
       () => marfa.edgeTypes(),
       async (target, own) => {
         const others = connector.types.filter(({ type }) => type.id !== own);
@@ -2577,6 +2596,7 @@ async function applyMapping<E extends SettingsDeclaration>(
           command: rewriteCommand(plugin, kind, (count?.binned ?? 0) > 0),
         };
       },
+      setup.closed,
     );
     for (const [key, message] of plan.conditions) conditions.set(key, message);
     const shared = setup.mapped;
@@ -3262,7 +3282,11 @@ export async function runOnce<E extends SettingsDeclaration>(
   const hooks = {
     narrowed: () =>
       (narrowed ??= setup.marfa.narrower(
-        new Set(connector.types.map((kind) => kind.type.id)),
+        new Set(
+          connector.types
+            .map((kind) => kind.type.id)
+            .filter((type) => !setup.closed.has(type)),
+        ),
         edgeTypesOf(connector.connections ?? []),
       )),
     refused: (sourceId: string, reason: string) =>
@@ -5102,6 +5126,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     outbound.set(id, record);
   };
+  // An earlier run sent each and got no answer, so it may have landed, whatever
+  // a later try is told.
+  const uncertain = new Set(
+    [...outbound.values()]
+      .filter((one) => !one.acknowledged && one.requestNotApplied !== true)
+      .map(({ token }) => token),
+  );
   const rememberVendorRetry = (error: Unreachable, itemId?: string): void => {
     if (error.retryAt === undefined) return;
     if (
@@ -5111,7 +5142,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       outboundRetryAt = error.retryAt;
     if (error.requestNotApplied === true && itemId !== undefined) {
       const held = outbound.get(itemId);
-      if (held !== undefined && !held.acknowledged)
+      if (
+        held !== undefined &&
+        !held.acknowledged &&
+        !uncertain.has(held.token)
+      )
         outbound.set(itemId, { ...held, requestNotApplied: true });
     }
   };
@@ -5663,6 +5698,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     );
     if (stored.cursor === undefined) return;
     for (const type of types) {
+      if (setup.closed.has(type)) continue;
       let logged: LogRead;
       try {
         logged = await new Watch(

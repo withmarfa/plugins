@@ -8,6 +8,7 @@ import type {
   Item,
   Kind,
   SettingsDeclaration,
+  TypeDefinition,
 } from "./define.js";
 import type { EdgeType } from "./marfa.js";
 import type { Narrowed } from "./own-types.js";
@@ -519,9 +520,16 @@ export class TypeMap {
   // Finds the copies no tag tells among rows of a target.
   sift: ((rows: readonly Item[]) => Promise<void>) | undefined;
 
-  constructor(kinds: Iterable<KindPlan>) {
+  // A type the key reaches, to look rows up under by their IDs.
+  private reached: string | undefined;
+
+  constructor(
+    kinds: Iterable<KindPlan>,
+    private readonly closed: Pick<Closed, "has"> = new Map(),
+  ) {
     for (const kind of kinds) {
       if (kind.off !== undefined) continue;
+      this.reached ??= kind.target;
       if (kind.fields !== undefined) {
         this.onTarget.set(kind.target, kind.fields);
         if (kind.target !== kind.own) this.onOwn.set(kind.own, kind.fields);
@@ -542,7 +550,15 @@ export class TypeMap {
   // rows written before the mapping until a rewrite moves them.
   reads(type: string): string[] {
     const target = this.toTarget.get(type);
-    return target === undefined ? [type] : [target, type];
+    return [
+      ...(target === undefined ? [] : [target]),
+      ...(this.closed.has(type) ? [] : [type]),
+    ];
+  }
+
+  // Marfa finds an item by its ID under any type the key reaches.
+  readable(type: string): string {
+    return this.reads(type)[0] ?? this.reached ?? type;
   }
 
   out(type: string): string {
@@ -837,6 +853,17 @@ export function kindEnabled(kind: Kind, mapping: Mapping): boolean {
   return entry?.enabled ?? kind.enabled ?? true;
 }
 
+export function landsOnOwn(kind: Kind, mapping: Mapping): boolean {
+  const target = mapping.kinds[kind.name ?? ""]?.target_type;
+  return (
+    kindEnabled(kind, mapping) && (target ?? kind.type.id) === kind.type.id
+  );
+}
+
+// The connector's own types that the key does not write and no kind lands on,
+// as this build declares them.
+export type Closed = ReadonlyMap<string, TypeDefinition>;
+
 // A kind is stopped alone, with a condition, where its target is gone, cannot
 // hold its file, or is another kind's type or still holds another kind's rows,
 // since the kit could not tell their rows apart.
@@ -846,6 +873,7 @@ export async function planKinds<E extends SettingsDeclaration>(
   resolve: (type: string) => Promise<ResolvedType | undefined>,
   edgeTypes: () => Promise<readonly EdgeType[]>,
   heldBy?: (target: string, own: string) => Promise<Holder | undefined>,
+  closed: Closed = new Map(),
 ): Promise<Plan> {
   const conditions = new Map<string, string>();
   const notes = new Map<string, string>();
@@ -1044,7 +1072,7 @@ export async function planKinds<E extends SettingsDeclaration>(
   return {
     version: mapping.version,
     kinds: plans,
-    map: new TypeMap(plans.values()),
+    map: new TypeMap(plans.values(), closed),
     conditions,
     notes,
   };

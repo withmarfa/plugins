@@ -580,7 +580,7 @@ describe("--once", () => {
       1,
     );
     expect(harness.lines.at(-1)).toContain(
-      `could not start: the server at MARFA_API_URL (${closed}) did not answer`,
+      `could not start: Marfa did not answer at MARFA_API_URL (${closed})`,
     );
     expect(harness.server.requests).toEqual([]);
 

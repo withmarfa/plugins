@@ -326,6 +326,63 @@ describe("a key the server refuses", () => {
   });
 });
 
+describe("another server answering at Marfa's address", () => {
+  it("does not end a connector running under --every with a 401: it says what answered, and runs again once Marfa does", async () => {
+    const held = vendor([one]);
+    const exit = every(held, "15m");
+    await harness.clock.sleeping(15 * minute);
+    harness.server.proxied = { status: 401 };
+    await harness.clock.wake(minute);
+    await until(() => said().includes("the heartbeat failed"));
+    expect(said()).toContain(
+      `${harness.server.url} answered 401, but not as Marfa: the answer has no X-Marfa-Contract header`,
+    );
+    await harness.clock.wake(15 * minute);
+    await until(() => said().includes("so it starts no run until Marfa says"));
+    harness.server.proxied = undefined;
+    await harness.clock.wake(15_000);
+    await until(() => held.runs === 2);
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
+  it.each([
+    [401, "GET /keys/current"],
+    [403, "POST /connectors"],
+    [403, "GET /connectors/connector-1/settings"],
+    [404, "GET /connectors/connector-1/settings"],
+    [403, "GET /types/common.ticket.task"],
+  ])("fails the start or the run for its %i to %s", async (status, route) => {
+    harness.server.mapOntoTickets("entry");
+    harness.server.proxied = {
+      status,
+      from: ({ method, path }) => `${method} ${path}` === route,
+    };
+    expect(await harness.once(vendor([one]))).toBe(1);
+    expect(said()).toContain(`answered ${String(status)}, but not as Marfa`);
+    expect(harness.server.rows).toEqual([]);
+  });
+
+  it.each([
+    ["GET /connectors/connector-1/settings", 502],
+    ["POST /items/bulk", 502],
+    ["POST /items/bulk", 413],
+  ])(
+    "says of the answer to %s only where the %i comes from",
+    async (route, status) => {
+      harness.server.proxied = {
+        status,
+        from: ({ method, path }) => `${method} ${path}` === route,
+      };
+      await harness.once(vendor([one]));
+      expect(said()).toContain(
+        `${harness.server.url} answered ${String(status)}, but not as Marfa: the answer has no X-Marfa-Contract header, so it came from a proxy in front of Marfa or from another server at this address`,
+      );
+      expect(said()).not.toMatch(/sign-in|directly/);
+    },
+  );
+});
+
 describe("a registration the server lost", () => {
   it("is registered again, and the connector goes on running", async () => {
     const held = vendor([one]);

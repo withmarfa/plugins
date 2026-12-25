@@ -2020,18 +2020,22 @@ describe("Todoist's answers", () => {
     expect([...todoist.tasks.keys()]).toEqual(["seed", "made-1"]);
   });
 
-  it("fails the run when the token is refused on a push, and never prints it", async () => {
+  it("stops for the owner when the token is refused on a push, never prints it, and sends the change once a token works", async () => {
     todoist.put(todoist.task("seed"));
     personsRow({ title: "Refused", status: "not_started" });
     todoist.refuseNext(401, {
       when: (request) => request.commands !== undefined,
     });
     const { code, output } = await once();
-    expect(code).not.toBe(0);
-    expect(output).toContain("Todoist refused the token: 401");
+    expect(code).toBe(4);
+    expect(output).toContain("Todoist refused todoist_api_token (HTTP 401)");
     expect(output).not.toContain(token);
-    expect(marfa.runs.at(-1)?.outcome).toBe("failed");
     expect(JSON.stringify(marfa.runs)).not.toContain(token);
+    await landed();
+    expect([...todoist.tasks.values()].map(({ content }) => content)).toEqual([
+      todoist.tasks.get("seed")?.content,
+      "Refused",
+    ]);
   });
 
   it("keeps an edit Todoist refused, unsent and not taken back by the next read, until the row changes", async () => {

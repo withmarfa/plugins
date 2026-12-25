@@ -240,16 +240,36 @@ describe("the pictures an entry points to", () => {
     expect(filesOf("e1")).toHaveLength(1);
   });
 
-  it("takes the key its host mints, which writes the picture type whether or not the kind is on, and refuses one that cannot", async () => {
-    documents["/one.json"] = [{ id: "e1", title: "One" }];
+  it("leaves the saved pictures as they are while the entry kind is off", async () => {
+    pictures["/a.png"] = { body: png(1) };
+    documents["/one.json"] = [
+      { id: "e1", title: "One", content_html: img(at("/a.png")) },
+    ];
     expect((await once()).code).toBe(0);
+    marfa.mapping.kinds["entry"] = { enabled: false };
+    marfa.mapping.version = 2;
+    expect((await once()).code).toBe(0);
+    expect((await once()).code).toBe(0);
+    expect(
+      marfa.rows
+        .filter((row) => row.type === "rss.picture")
+        .map((row) => row.state),
+    ).toEqual(["active"]);
+  });
 
+  it("takes a key that can't write the picture type while the kind is off, as it ships, and refuses it while the kind is on", async () => {
+    documents["/one.json"] = [{ id: "e1", title: "One" }];
     await marfa.stop();
-    marfa = await new ScriptedServer("rss", { types: ["rss.entry"] }).start();
+    marfa = await new ScriptedServer("rss", {
+      types: ["rss.entry"],
+      edges: ["attached-to"],
+    }).start();
+    expect((await once()).code).toBe(0);
+    marfa.mapping.kinds["picture"] = { enabled: true };
+    marfa.mapping.version = 1;
     const narrow = await once();
     expect(narrow.code).toBe(3);
-    expect(narrow.output).toContain("rss.picture");
-    expect(marfa.rows).toEqual([]);
+    expect(narrow.output).toContain("which the kind picture lands on");
   });
 
   // A listed private host, whose feed's address the type has no field for.

@@ -7,8 +7,7 @@ export const exitCode = {
   /** The connector's own definition or command line is wrong: restarting
    *  mends nothing until the code changes. */
   definition: 2,
-  /** Marfa refused the key, or the kit refused it as not the connector's:
-   *  mint it once, then stop. */
+  /** Marfa or the kit refused the key: mint it once, then stop. */
   key: 3,
   /** A required setting is missing, a value is invalid, or a run threw
    *  SettingsRefused: wait for the settings to change. */

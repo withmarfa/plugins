@@ -373,6 +373,21 @@ describe("a file's upload", () => {
   );
 });
 
+it("sends a file again where something else answered its upload with a 403", async () => {
+  harness.server.proxied = {
+    status: 403,
+    from: ({ path }) => path === "/blobs",
+  };
+  const held: Held = { entries: [issue], files: [], loads: 0 };
+  held.files = [file(held, "etag-1", "hello")];
+  expect(await once(held)).toBe(1);
+  harness.server.proxied = undefined;
+  expect(await once(held)).toBe(0);
+  expect(harness.server.row("f:1").properties["blob_ref"]).toBe(
+    hashOf("hello"),
+  );
+});
+
 describe("a file's upload that meets Marfa's limit", () => {
   const limitUploads = (): void => {
     harness.server.refuseNext(
