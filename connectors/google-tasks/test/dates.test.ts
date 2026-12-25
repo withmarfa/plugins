@@ -66,6 +66,22 @@ describe.each([
     expect(task.due).toBeUndefined();
   });
 
+  test("keeps its clock time where Google moves the day while its row is in the bin", async () => {
+    const { id } = w.row(task);
+    w.marfa.trash(id);
+    w.tasks.arm(/^DELETE /, { kind: "invalid" });
+    w.tasks.edit(task, { due: google("2026-12-27") });
+    await w.once();
+    w.later();
+    w.tasks.add("Later");
+    await w.once();
+    w.marfa.restore(id);
+    await w.once();
+    expect(dated(task)).toEqual({ ...set, due_at: after });
+    await w.settled();
+    expect(task.due).toBe(google("2026-12-27"));
+  });
+
   test("moved in Marfa while Google changed something else, goes to Google", async () => {
     w.marfa.edit(w.row(task).id, { due_at: after });
     w.later();

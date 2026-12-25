@@ -48,6 +48,51 @@ test("an edit that a trash overtook waits with nothing said", async () => {
   expect(w.harness.problems()).toEqual({});
 });
 
+test("a task changed in Google while its trash was refused has that change once its row is restored", async () => {
+  const task = w.tasks.add("Task");
+  const other = w.tasks.addList("Other");
+  await w.once();
+  const { id } = w.row(task);
+  w.later(60_000);
+  w.marfa.trash(id);
+  w.tasks.arm(/^DELETE /, { kind: "invalid" });
+  await w.once();
+  expect(w.problems).toContain("change-refused");
+  w.later(60_000);
+  w.tasks.edit(task, { title: "Theirs" });
+  w.tasks.move(task, { list: other });
+  await w.once();
+  // Longer ago than a run reads again.
+  w.later(3_600_000);
+  w.tasks.add("Later");
+  await w.once();
+  w.marfa.restore(id);
+  await w.once();
+  const row = w.marfa.byId(id);
+  expect([row.state, row.properties["title"]]).toEqual(["active", "Theirs"]);
+  expect(w.placeOf(row).lists).toEqual(["Other"]);
+  expect([task.title, task.deleted]).toEqual(["Theirs", false]);
+  expect(w.harness.problems()).toEqual({});
+});
+
+test("a done subtask whose trash was refused comes back under no task that Google deleted meanwhile", async () => {
+  const parent = w.tasks.add("Parent");
+  const child = w.tasks.add("Child", { parent: parent.id });
+  w.tasks.tick(child);
+  await w.once();
+  const { id } = w.row(child);
+  w.marfa.trash(id);
+  w.tasks.arm(/^DELETE /, { kind: "invalid" });
+  await w.once();
+  w.tasks.remove(parent);
+  w.tasks.edit(child, { title: "Theirs" });
+  await w.once();
+  expect([child.parent, child.deleted]).toEqual([parent.id, false]);
+  w.marfa.restore(id);
+  await w.once();
+  expect(w.placeOf(w.marfa.byId(id)).parents).toEqual([]);
+});
+
 test("a subtask not in the bin is taken out from under a task that is deleted", async () => {
   const parent = w.tasks.add("Parent");
   await w.once();
@@ -570,6 +615,18 @@ describe("a list in the bin", () => {
     expect(there()).toBe(true);
     expect(w.tasks.lists.size).toBe(2);
     expect(w.harness.problems()).toEqual({});
+  });
+
+  test("renamed in Google before it was confirmed, has that name once restored", async () => {
+    bin();
+    await w.once();
+    w.later(60_000);
+    w.tasks.renameList(work, "Theirs");
+    await w.once();
+    w.later(60_000);
+    w.marfa.restore(w.row(work).id);
+    await w.once();
+    expect(w.row(work).properties["title"]).toBe("Theirs");
   });
 
   test("purged before it was confirmed, stays in Google", async () => {
