@@ -1559,7 +1559,8 @@ export class Rows {
         ...(lost.length > 0 && { lost }),
       },
     };
-    if (Object.keys(marks).length > 0 && fitsWhole(whole)) return whole;
+    if (Object.keys(marks).length + lost.length > 0 && fitsWhole(whole))
+      return whole;
     return writesStatus ? kept : undefined;
   }
 

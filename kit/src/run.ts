@@ -217,6 +217,7 @@ import { Tables } from "./tables.js";
 import { Watch, type LogRead, type Seen } from "./watch.js";
 import {
   agreeWrittenTags,
+  withSentTags,
   choiceSeen,
   type ChoiceSeen,
   tagChoiceOf,
@@ -8879,10 +8880,11 @@ export async function runOnce<E extends SettingsDeclaration>(
         agreement,
         frames.map(({ item }) => item),
       );
-      const said = lost.filter(
-        (field) =>
-          Object.hasOwn(marks, field) &&
-          !Object.hasOwn(seen.writing?.marks ?? {}, field),
+      // A status has its own record of the write, gone once that landed.
+      const said = lost.filter((field) =>
+        Object.hasOwn(marks, field)
+          ? !Object.hasOwn(seen.writing?.marks ?? {}, field)
+          : agreement.statusWrite === undefined,
       );
       if (said.length > 0) lane(type).rows.sayLost(id, said);
       Reflect.deleteProperty(seen, "writing");
@@ -8914,7 +8916,20 @@ export async function runOnce<E extends SettingsDeclaration>(
       const agreement = store.get(id);
       if (acknowledged || rejected !== undefined || agreement === undefined)
         continue;
-      store.set(id, withSent(agreement, marksOf(change.changed, properties)));
+      const { tags, favorite } = change;
+      store.set(id, {
+        ...withSent(agreement, marksOf(change.changed, properties)),
+        ...((tags !== undefined || favorite !== undefined) && {
+          tags: {
+            epoch: "",
+            ...agreement.tags,
+            sent: withSentTags(agreement.tags?.sent, {
+              ...(tags ?? { added: [], removed: [] }),
+              ...(favorite !== undefined && { favorite }),
+            }),
+          },
+        }),
+      });
     }
     for (const [id, seen] of read.rows) {
       if (ownPurges.has(id)) continue;

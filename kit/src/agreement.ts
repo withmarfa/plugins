@@ -268,8 +268,8 @@ export function withPosition(
 export type TagPart = "tags" | "favorite";
 
 export interface TagWrite {
-  added: string[];
-  removed: string[];
+  added: readonly string[];
+  removed: readonly string[];
   favorite?: boolean;
 }
 

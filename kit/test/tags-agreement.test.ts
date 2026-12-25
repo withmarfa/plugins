@@ -486,6 +486,34 @@ describe("a tag or favorite a run was about to write when it was cut off", () =>
     expect(harness.agreement(id())?.["tags"]).not.toHaveProperty("sent");
   });
 
+  it("gives way to an undo where a retry of it landed after a read that did not show it", async () => {
+    const held = bookmarks({ one: ["a"] });
+    held.journaled = true;
+    await ran(held);
+    harness.server.setTags(id(), ["a", "y", "favorite"]);
+    held.unreachable = new Set([id()]);
+    await ran(held);
+    await ran(held);
+    expect(thing(held, "one")).toMatchObject({ tags: ["a"], favorite: false });
+    harness.server.setTags(id(), ["a"]);
+    held.unreachable = undefined;
+    const { answer } = held;
+    held.answer = (change) => {
+      answer?.(change);
+      throw new Unreachable("no answer");
+    };
+    await ran(held);
+    expect(thing(held, "one")).toMatchObject({
+      tags: ["a", "y"],
+      favorite: true,
+    });
+    held.answer = answer;
+    await ran(held);
+    await ran(held);
+    expect(tagsOf(id())).toEqual(["a"]);
+    expect(thing(held, "one")).toMatchObject({ tags: ["a"], favorite: false });
+  });
+
   it("gives way to an undo that went by as another tag was sent", async () => {
     const held = bookmarks({ one: ["a"] });
     await ran(held);

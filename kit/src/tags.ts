@@ -411,7 +411,7 @@ export function agreeWrittenTags(
   return next;
 }
 
-function withSentTags(
+export function withSentTags(
   sent: TagWrite | undefined,
   { added, removed, favorite }: TagWrite,
 ): TagWrite {

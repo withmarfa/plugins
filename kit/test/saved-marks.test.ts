@@ -380,19 +380,33 @@ describe("a run cut off between saving what it is about to write and the write",
     },
   );
 
-  it("says no status replaced that the run was to write", async () => {
-    harness.server.types.set(statusType.id, { ...statusType });
-    const held = vendor([entry({ status: "open" })]);
-    held.kindType = statusType;
-    held.kindFields = [...testFields, "status"];
-    await run(held);
-    harness.server.edit(row().id, { status: "doing" });
-    held.entries = [entry({ title: "Two", status: "done" }, later())];
-    await cutOff(held, patches);
-    held.entries = [];
-    await run(held);
-    expect(conflicts()).toEqual([]);
-  });
+  it.each([
+    [
+      "wrote it",
+      {},
+      (one: Parameters<typeof saves>[0]) =>
+        saves(one) && row().properties["status"] === "done",
+      ["conflict-lost"],
+    ],
+    ["was to write it", { title: "Two" }, patches, []],
+  ])(
+    "says what status the service's change replaced where the run %s",
+    async (_, beside, from, says) => {
+      harness.server.types.set(statusType.id, { ...statusType });
+      const held = vendor([entry({ status: "open" })]);
+      held.kindType = statusType;
+      held.kindFields = [...testFields, "status"];
+      await run(held);
+      harness.server.edit(row().id, { status: "doing" });
+      held.entries = [entry({ ...beside, status: "done" }, later())];
+      await cutOff(held, from);
+      held.entries = [];
+      await run(held);
+      expect(conflicts()).toEqual(says.map((one) => `${one}:${row().id}`));
+      await run(held);
+      expect(conflicts()).toEqual([]);
+    },
+  );
 
   it("leaves nothing to go by once a run has read the log", async () => {
     const held = vendor([entry({ note: "first" })]);
