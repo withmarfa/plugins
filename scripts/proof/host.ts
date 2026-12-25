@@ -20,6 +20,8 @@ export function rememberManager(
   key: string,
   makeHost: (name: string) => Promise<MadeHost>,
 ): void {
+  // A server that stopped can leave its port to this one.
+  hosts.delete(url);
   hostMakers.set(url, makeHost);
   managers.set(url, createClient({ baseUrl: url, credential: key }));
   managerKeys.set(url, key);
