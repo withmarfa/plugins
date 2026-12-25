@@ -40,7 +40,7 @@ If GitHub takes only part of an edit, such as the title but not the labels, or a
 - **A discussion or pull request you put in the bin** stays as it is on GitHub.
 - **Large batches.** The connector counts what the trashes and purges of one run would close and delete in each repository. Where that is more than 20 issues and more than a quarter of the open ones, more than 20 comments and more than a quarter of those there, the same for the two together, or more than 100, it sends nothing and stops. The condition `deletes-held` gives the value to store in `github_confirm_deletes`, which lets that one batch through. A batch that grows or shrinks needs a new value, and so does what is left of a held batch, however little.
   - **What counts.** The connector asks GitHub for each item at that moment, and counts it in the repository that GitHub shows it in, whatever your mapping keeps. An issue that is already closed, a discussion, a comment that the App didn't write and an item in a repository that `github_repositories` leaves out don't count.
-  - **When GitHub can't count some of them,** such as during an outage, those wait for a run that can, a condition says why, and everything else goes on. If GitHub can count none of them while `github_confirm_deletes` is set, the run fails instead, so that the value isn't used up. A count that GitHub refuses, such as for a missing permission, never fails the run.
+  - **When GitHub can't count some of them,** such as during an outage, those wait for a run that can, a condition says why, and everything else goes on. The value in `github_confirm_deletes` isn't used up meanwhile.
 
 ## Add it
 

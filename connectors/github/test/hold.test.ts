@@ -228,7 +228,7 @@ describe("a large batch of closes and comment deletes", () => {
       trash(comments);
       const env = { github_confirm_deletes: (await held()).value };
       failOnce(query);
-      await expect(ok(env)).rejects.toThrow("Try again later");
+      expect(await ok(env)).toContain("25 changes wait: GitHub could not");
       expect(left(comments)).toBe(25);
       await ok(env);
       expect(left(comments)).toBe(0);
@@ -250,6 +250,17 @@ describe("a large batch of closes and comment deletes", () => {
     const { value } = await held();
     await ok({ github_confirm_deletes: value });
     expect(left(comments)).toBe(0);
+  });
+
+  it("waits whole where GitHub answers for the closes and not for the comments", async () => {
+    const issues = issuesIn(repository, 15);
+    const comments = ours(github.addIssue(repository), 15);
+    await ok();
+    trash([...issues, ...comments]);
+    failOnce("Comments");
+    expect(await ok()).toContain("30 changes wait: GitHub could not say");
+    expect([open(issues), left(comments)]).toEqual([15, 15]);
+    await held();
   });
 
   it("says what a held batch leaves out, and takes the value for all of it later", async () => {
@@ -277,7 +288,7 @@ describe("a large batch of closes and comment deletes", () => {
     trash(issues.slice(0, 25));
     const env = { github_confirm_deletes: (await held()).value };
     github.exhaust("core", 0);
-    await expect(ok(env)).rejects.toThrow("rate limit");
+    expect(await ok(env)).toContain("25 changes wait: GitHub could not");
     github.refill("core", 0);
     await ok(env);
     expect(open(issues)).toBe(5);

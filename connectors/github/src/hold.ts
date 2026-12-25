@@ -82,7 +82,6 @@ export async function preflight(
   );
   if (going.length === 0) return;
   const failed = new Map<string, Unreachable>();
-  let passing: Error | undefined;
   const fail: Fail = (error, items, scope, what) => {
     context.signal.throwIfAborted();
     if (
@@ -91,7 +90,6 @@ export async function preflight(
       !(error instanceof ClockSkew)
     )
       throw error;
-    if (passes(error)) passing ??= error as Error;
     const why = unreachable(error) ?? (error as Error).message;
     const waits = new Unreachable(`GitHub could not ${what} (${why})`, {
       scope,
@@ -104,13 +102,6 @@ export async function preflight(
     doomed.flatMap(({ item }) => (failed.has(item) ? [] : [item])),
   );
   keepCount(context, { rows, failed });
-  // The kit takes a value that no batch used as spent.
-  if (
-    rows.size === 0 &&
-    passing !== undefined &&
-    context.env["github_confirm_deletes"] !== undefined
-  )
-    throw passing;
   try {
     context.holdDeletes({ vendor: "GitHub", things: "items", from });
   } catch (error) {
@@ -153,6 +144,7 @@ async function doomedOn(
   for (const installation of new Set(
     Object.values(kept).map((one) => one.installation),
   )) {
+    const before = new Set(found.keys());
     try {
       const octokit = looker(context, app, installation);
       for (const { issue } of await issuesByNode(octokit, left(issueType)))
@@ -189,8 +181,12 @@ async function doomedOn(
       if (
         passes(error) ||
         (!refusedApp(error) && discussionsRefusal(error) === undefined)
-      )
+      ) {
         errors.push(error);
+        // Counted alone, what it did answer could be under the limit that the whole batch is over.
+        for (const node of found.keys())
+          if (!before.has(node)) found.delete(node);
+      }
     }
   }
   for (const error of errors)
