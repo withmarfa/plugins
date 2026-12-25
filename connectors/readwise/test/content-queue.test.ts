@@ -30,6 +30,7 @@ function fixture() {
       },
       unreached: vi.fn(),
     },
+    written: () => ["title"],
     known: (_type, keys) =>
       Promise.resolve(new Set(keys.filter((key) => rows.has(key)))),
     inspect: (_type, by) =>

@@ -8,6 +8,7 @@ import { Recognition, type Exported } from "./recognition.js";
 import { putBack } from "./replaced.js";
 import {
   countReturned,
+  noteUnknown,
   noteWaiting,
   reportReturned,
   type CountedState,
@@ -44,6 +45,9 @@ export class Returns {
   private recognition: Promise<Recognition | undefined> | undefined;
   private fates = new Map<number, Fate>();
   private linked = new Map<string, Item>();
+  // The deleted highlights that nothing says the look of.
+  private readonly unknown = new Set<number>();
+  private untold = false;
   constructor(
     private readonly account: string,
     private readonly context: ReturnsContext,
@@ -92,25 +96,35 @@ export class Returns {
         unknown.push({ source, highlight });
     }
     const waiting: number[] = [];
+    let fresh = false;
     if (unknown.some(({ highlight }) => this.older(highlight, saved)))
       this.recognition ??= this.readLibrary(pairs, saved);
     const recognition = await this.recognition;
     for (const { source, highlight } of unknown) {
       const match = recognition?.find(source, highlight) ?? "new";
-      if (match === "new") continue;
+      if (match === "new") {
+        fresh ||= this.older(highlight, saved);
+        continue;
+      }
       if (match === "held back") waiting.push(highlight.id);
       if (typeof match === "number") {
         pairs.set(highlight.id, match);
         countReturned(saved, this.now());
       } else this.fates.set(highlight.id, "aside");
     }
+    if (fresh && this.unknown.size > 0)
+      this.untold =
+        noteUnknown(saved, this.unknown.size, this.now()) || this.untold;
     if (recognizes)
       noteWaiting(
         saved,
         new Set(all.map(({ highlight }) => highlight.id)),
         waiting,
       );
-    else if (!this.keepMine) delete saved.waiting;
+    else if (!this.keepMine) {
+      delete saved.waiting;
+      delete saved.unknown;
+    }
     saved.returned = [...pairs].slice(-pairsLimit);
     await this.settle(all, pairs);
   }
@@ -144,6 +158,11 @@ export class Returns {
 
   row(id: number): Item | undefined {
     return this.linked.get(this.link(id));
+  }
+
+  /** Whether its archive waits for a run after the one that first says its copies can't be known. */
+  waits(id: number): boolean {
+    return this.untold && this.unknown.has(id);
   }
 
   needs(source: Source): boolean {
@@ -230,7 +249,9 @@ export class Returns {
       const id = this.currentId(row);
       if (id === undefined) continue;
       held.add(id);
-      recognition.addRow(id, row);
+      const known = recognition.addRow(id, row);
+      const noted = row.properties["readwise_id"] !== undefined;
+      if (!known && !noted && !(live(id) && holds(row))) this.unknown.add(id);
     }
     const others = [...exported].filter(([id]) => !held.has(id));
     const purged = await this.purged(others.map(([id]) => this.link(id)));

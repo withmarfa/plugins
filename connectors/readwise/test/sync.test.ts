@@ -553,6 +553,7 @@ describe("Readwise export checkpoints", () => {
               id: at + 1,
               external_id: id,
               text: "Passage",
+              color: "blue",
             })),
           },
         ],

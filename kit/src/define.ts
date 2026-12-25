@@ -741,9 +741,10 @@ export interface PreflightContext<
    * cascades counted, unless `<connector>_confirm_deletes` names exactly that
    * batch: every delete of every whole and what each cascade takes.
    *
-   * A confirmation passes one batch; the kit spends it before anything is sent.
-   * What is left of a held batch stays held, however few, so call this on every
-   * run with a trash or purge to send. Only from `preflight`.
+   * A confirmation passes one batch, and is spent once the vendor takes the
+   * first delete of it. What is left of a held batch stays held, however few,
+   * until its value is given, so call this on every run with a trash or purge
+   * to send. Only from `preflight`.
    */
   readonly holdDeletes: (batch: DeleteBatch) => void;
   /**
@@ -892,8 +893,10 @@ export interface Kind<K extends string = string> {
   /**
    * Synchronous row ownership and field rules, re-evaluated on each concurrency
    * retry. `entry` is set for inbound writes, creates included; `item` is absent
-   * for a new row; `archiving` only when about to archive, a retry included. Unspecified rules keep
-   * the type defaults; the link stays mirrored.
+   * for a new row; `archiving` only when about to archive, a retry included.
+   * Both hold the fields of `readsBack` whatever type the row lands on.
+   *
+   * Unspecified rules keep the type defaults; the link stays mirrored.
    */
   readonly policy?:
     | ((
@@ -971,8 +974,8 @@ export interface Kind<K extends string = string> {
   /**
    * Fields the connector reads off its own rows in a later run, such as a
    * file's address, the most needed first. `held`, `linked`, `linkedEach` and
-   * `inspect` answer the value the last entry or `derive` gave, whatever type
-   * the row is on and whoever changed it since.
+   * `inspect` answer the value the last entry, answer of `onChange` or `derive`
+   * gave, whatever type the row is on and whoever changed it since.
    *
    * Together the values take at most 8 KiB a row, or none where its agreement
    * is nearly full. One with no room is answered only where the row still holds
@@ -1128,9 +1131,9 @@ export interface Connector<
   changed?(context: ChangedContext<E>): Promise<boolean>;
   /**
    * Runs before any outbound callback with two lists, each change as `onChange`
-   * sees it: every pending purge whose link the kit can vouch for (not-due
-   * retries, cascade observations, journaled and overtaking purges) and every
-   * trash the run would send (carried, replayed or overtaking).
+   * sees it: every pending purge whose link the kit can vouch for (cascaded,
+   * journaled and overtaking ones too), less a refused one until it is due, and
+   * every trash the run would send (carried, replayed or overtaking).
    *
    * Not among the trashes: a cascade's, a refused one still standing, a
    * journaled one answered or awaiting replay. A row trashed then purged is
@@ -1161,8 +1164,9 @@ export interface Connector<
    * Resolving means the vendor took it or there was nothing to send, never a
    * refusal. Otherwise throw:
    * - `Unreachable` for a failure that may pass (rate limit, server error, no
-   *   answer): nothing is agreed and it is sent again next run; changes sharing
-   *   a `scope` raise one condition between them, saying how many wait.
+   *   answer): nothing is agreed, connections it names apart, and it is sent
+   *   again next run; changes sharing a `scope` raise one condition between
+   *   them, saying how many wait.
    * - `Refused` for one that will not (a value the vendor rejects): a condition
    *   names the row and reason; the same change is not resent, a different one
    *   is. A refused trash waits for the row's restore, a refused purge is asked

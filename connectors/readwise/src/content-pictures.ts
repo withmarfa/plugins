@@ -435,6 +435,9 @@ async function picturesOf(
         .filter((field) => row.properties[field] !== undefined)
         .map((field) => [field, row.properties[field]]),
     );
+    repair.keep = readerPictureFields.filter(
+      (field) => row.properties[field] === undefined,
+    );
     await commit(context, repair, row.type);
     next.saved = true;
   }

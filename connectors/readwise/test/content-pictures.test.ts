@@ -106,6 +106,7 @@ function marfa(documents: ReaderDocument[], tier: "feed" | "library" = "feed") {
       condition: vi.fn((key: string) => conditions.push(key)),
       unreached: vi.fn(),
     },
+    written: () => ["title"],
     known: (_type: string, keys: readonly string[]) =>
       Promise.resolve(new Set(keys.filter((one) => agreed[who].has(one)))),
     inspect: (_type: string, by: { links: readonly string[] }) =>

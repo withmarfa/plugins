@@ -24,7 +24,10 @@ function holds(
       vendor: "Test Vendor",
       settings,
       env,
-      archiving: new Map([["t", "Entry"]]),
+      archiving: new Map([
+        ["t", "Entry"],
+        ["u", "Note"],
+      ]),
       stored,
       info: () => undefined,
       condition: (key, message) => conditions.set(key, message),
@@ -375,6 +378,44 @@ describe("what a hold keeps", () => {
     expect(next.holds.kept()).toEqual({});
   });
 
+  it("keeps what is left of a released batch while its kind is off and another kind archives", async () => {
+    const { gathered } = (() => {
+      const { holds: one } = holds();
+      one.gather("t", keys(0, 3));
+      return one.kept();
+    })();
+    const { holds: run } = holds({}, { releasing: { hashes: gathered ?? {} } });
+    run.gather("u", [key(40)]);
+    const rows = marfa(keys(40, 80));
+    const settling: Settling = {
+      ...rows.settling,
+      active: (type, most) =>
+        type === "t"
+          ? Promise.resolve(undefined)
+          : rows.settling.active(type, most),
+    };
+    await run.finish(settling);
+    await run.settle(settling);
+    expect(rows.written).toEqual([key(40)]);
+    expect(run.kept()).toEqual({ releasing: { hashes: gathered } });
+  });
+
+  it("asks for one value for every kind held, on a scheduled run only", async () => {
+    const first = holds();
+    first.holds.gather("t", keys(0, 30));
+    const rows = marfa(keys(0, 40));
+    await first.holds.settle(rows.settling);
+    const between = holds({}, first.holds.kept());
+    between.holds.gather("u", keys(0, 30));
+    await between.holds.settle({ ...rows.settling, whole: false });
+    expect(between.conditions.size).toBe(0);
+    const next = holds({}, between.holds.kept());
+    await next.holds.settle(rows.settling);
+    const value = valueIn(next.conditions.get("archives-held"), "archives");
+    expect(value).toMatch(/^60:/);
+    expect(rows.written).toEqual([]);
+  });
+
   it("drops a kept key once the vendor sends its row again", async () => {
     const first = holds();
     first.holds.gather("t", keys(0, 3));
@@ -416,7 +457,38 @@ describe("a held batch of purges, which no state keeps", () => {
     );
     const released = await settled(keys(0, 30), part.kept, { value });
     expect(released.purged).toHaveLength(30);
-    expect(released.kept).toEqual({ confirmed: { archives: value } });
+    expect(released.kept.confirmed).toEqual({ archives: value });
+    expect(released.kept.unconfirmed).toBeUndefined();
+  });
+
+  it("goes on over the runs after its value, as many as each purges, and holds what the vendor withdraws since", async () => {
+    const rows = marfa(keys(0, 3_000));
+    let stored: KeptHolds = {};
+    const run = async (named: readonly string[], value = "", whole = true) => {
+      const one = holds({ test_confirm_archives: value }, stored);
+      one.holds.purge("t", named);
+      rows.purged.length = 0;
+      await one.holds.settle({ ...rows.settling, whole });
+      const purged = rows.purged
+        .filter((row) => rows.rows.has(row))
+        .slice(0, 1_000);
+      for (const row of purged) rows.rows.delete(row);
+      stored = JSON.parse(JSON.stringify(one.holds.kept())) as KeptHolds;
+      return { purged, held: one.conditions.get("archives-held") };
+    };
+    const batch = keys(0, 2_500);
+    const value = valueIn((await run(batch)).held, "archives");
+    expect(value).toMatch(/^2500:/);
+    expect((await run(batch, value)).purged).toEqual(keys(0, 1_000));
+    await run([], "", false);
+    // The vendor gives 200 of the rest back, and withdraws 300 others.
+    const now = [...keys(1_000, 2_300), ...keys(2_500, 2_800)];
+    const second = await run(now);
+    expect(second.purged).toEqual(keys(1_000, 2_000));
+    expect(second.held).toContain("300 of the 2000 active Entry rows");
+    const third = await run([...now, ...keys(2_300, 2_500)]);
+    expect(third.purged).toEqual(keys(2_000, 2_300));
+    expect(third.held).toContain("500 of the 1000 active Entry rows");
   });
 
   it("ends once a run that reads everything names none", async () => {

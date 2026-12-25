@@ -37,7 +37,7 @@ import { stageContent } from "./content-staging.js";
 
 export type Context = Pick<
   RunContext<SettingsDeclaration>,
-  "known" | "signal" | "log"
+  "known" | "signal" | "log" | "written"
 > & {
   // Without it, no picture is proven attached to its document, so none is listed as kept.
   linked?: RunContext<SettingsDeclaration>["linked"];
@@ -363,6 +363,7 @@ async function preserve(
     notes,
     sourceId: parent.source_id ?? job.canonical,
     properties: enrichment,
+    written: context.written(job.type),
   });
   // Each picture address is looked for whatever the setting, so a manifest either connector writes lists a picture Marfa holds as kept.
   const whole = contentPlan(job.canonical, row, mapped.textFiles, {
@@ -546,6 +547,16 @@ async function preserve(
   await commit(context, value);
   return { complete, progressed: progressed && !failed };
 }
+// What waits for a kind that was then turned off has no row to go with.
+async function writtenJobs(
+  { written }: Pick<Context, "written">,
+  state: CheckpointState,
+): Promise<ContentJob[]> {
+  const saved = contentQueue(state);
+  const jobs = saved.filter(({ type }) => written(type).length > 0);
+  if (jobs.length < saved.length) await saveContentQueue(state, jobs);
+  return jobs;
+}
 export async function drainContent(
   context: Context,
   client: ReaderReader,
@@ -562,7 +573,7 @@ export async function drainContent(
   } = {},
 ): Promise<void> {
   const now = options.now ?? Date.now;
-  let queue = contentQueue(state);
+  let queue = await writtenJobs(context, state);
   let attempted = 0;
   const { reached = new Set() } = options;
   for (const job of [...queue]) {
