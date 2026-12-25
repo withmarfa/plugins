@@ -6580,7 +6580,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       const word = ownWord(spec, item, next);
       if (word !== undefined && status !== undefined) {
         const kind = lane(spec.type).spec;
-        own.set(kind, (own.get(kind) ?? new Map()).set(id, word));
+        own.set(kind, new Map(own.get(kind)).set(id, word));
         if (unsent[status]?.mark !== agreement.unsent?.[status]?.mark)
           logger.info(
             `the vendor is not told of the status ${word ?? "none"} on ${id}`,

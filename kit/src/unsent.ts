@@ -45,8 +45,19 @@ const holdsAlready = (
   word: string | null,
 ): boolean => mark(held(properties, field) ?? word) === at(vendor, field);
 
-// A word that a person set and the mapping has no exact pair for: a detail of
-// the item's own type, which the vendor isn't told of and never conflicts with.
+// What the vendor's word is in the item's type, or null where it has no place.
+function vendorBase(
+  kind: Spec,
+  { paired }: Agreement,
+): string | null | undefined {
+  const last = paired && lastVendorWord(paired);
+  return paired === undefined || last === undefined
+    ? undefined
+    : pairedOn(kind.fieldMap, paired, last).base;
+}
+
+// A word that the mapping has no exact pair for, where the vendor holds another:
+// a detail of the item's own type, which is neither sent nor in conflict.
 export function ownWord(
   kind: Spec,
   item: Held,
@@ -55,14 +66,16 @@ export function ownWord(
   const status = kind.fieldMap?.statusField();
   if (status === undefined || !carries(kind, item, status)) return undefined;
   const word = literalOf(item.properties, status);
-  const persons =
-    word !== agreement.paired?.base ||
-    agreement.unsent?.[status]?.mark === mark(word);
-  return persons &&
-    !hasPair(kind, word) &&
-    !holdsAlready(item, agreement, status, word)
-    ? word
-    : undefined;
+  // The vendor's last, kept as its next has no place in the item's type.
+  const kept =
+    word === agreement.paired?.base &&
+    vendorBase(kind, agreement) === null &&
+    agreement.unsent?.[status]?.mark !== mark(word);
+  return kept ||
+    hasPair(kind, word) ||
+    holdsAlready(item, agreement, status, word)
+    ? undefined
+    : word;
 }
 
 // Whether the item still holds the edit, and the vendor another value.
@@ -123,22 +136,15 @@ export function markUnsent(
       // One that reads as another word may not mean the same to the next mapping.
       ...(held(item.properties, status) === word && { at: item.updated_at }),
     };
-  const last = paired && lastVendorWord(paired);
+  const base = vendorBase(kind, agreement);
   // Agreed by neither side once another stands in its place, so that a person
   // who sets it again makes an edit.
-  const base =
-    paired?.base !== undefined &&
-    last !== undefined &&
+  return paired?.base !== undefined &&
+    base !== undefined &&
     paired.base !== literalOf(item.properties, status) &&
     agreement.unsent?.[status]?.mark === mark(paired.base)
-      ? pairedOn(kind.fieldMap, paired, last).base
-      : undefined;
-  return {
-    ...agreement,
-    unsent,
-    ...(paired !== undefined &&
-      base !== undefined && { paired: { ...paired, base } }),
-  };
+    ? { ...agreement, unsent, paired: { ...paired, base } }
+    : { ...agreement, unsent };
 }
 
 // A word set when the mapping had no exact pair for it is sent once it has one.
@@ -150,9 +156,11 @@ export function statusAgain(
   const status = statusOf(kind);
   const { paired, unsent } = agreement;
   const edit = status === undefined ? undefined : unsent?.[status];
+  const base = vendorBase(kind, agreement);
   if (
     status === undefined ||
-    paired?.base === undefined ||
+    paired === undefined ||
+    base === undefined ||
     edit?.at === undefined ||
     item.state === "trashed" ||
     edit.mark !== unsentMark(kind, item, status) ||
@@ -162,9 +170,9 @@ export function statusAgain(
   const row = literalOf(item.properties, status);
   return {
     ...agreement,
-    marfa: { ...agreement.marfa, [status]: mark(paired.base) },
+    marfa: { ...agreement.marfa, [status]: mark(base) },
     waiting: { ...agreement.waiting, [status]: edit.at },
-    paired: { ...paired, row, choice: row },
+    paired: { ...paired, row, base, choice: row },
   };
 }
 

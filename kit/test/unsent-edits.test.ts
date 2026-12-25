@@ -158,6 +158,33 @@ describe("a status that the type its kind is mapped onto has no word for", () =>
   });
 });
 
+it("tells of the status an item was made with, and sends it once the kind is on a type that has it", async () => {
+  map({ target_type: plan });
+  await run();
+  const { id } = harness.server.insert(
+    undefined,
+    { title: "One", status: "waiting" },
+    own,
+    "person",
+  );
+  held.vendorIdFor = () => "a:1";
+  held.answer = () => entry();
+  await run();
+  held.answer = held.vendorIdFor = undefined;
+  expect(held.changes.map(({ kind }) => kind)).toEqual(["created"]);
+  for (let runs = 0; runs < 2; runs += 1) {
+    expect(await run([entry()])).toEqual([]);
+    expect(problems()).toEqual({
+      "mapping-status-back:entry": expect.stringContaining(
+        `the status waiting on ${id}, since`,
+      ) as string,
+    });
+  }
+  map({ target_type: own });
+  expect(await run()).toEqual([{ status: "waiting" }]);
+  expect(problems()).toEqual({});
+});
+
 describe.each([
   ["finished", "has a word for in its group"],
   ["dropped", "has no word for"],
