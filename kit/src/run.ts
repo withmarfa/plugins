@@ -26,7 +26,7 @@ import {
   withPosition,
   holdsSent,
   withSent,
-  withSentOf,
+  withSentAs,
   type Agreement,
 } from "./agreement.js";
 import type {
@@ -4443,7 +4443,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     ),
     waiting: waitingOf(type),
   });
-  // The rows `onChange` was handed, whatever came of it.
+  // The rows `onChange` was handed since more was marked as sent of them.
   const vendorAsked = new Set<string>();
   const callChange = (change: Change) => {
     if (connector.onChange === undefined)
@@ -7035,7 +7035,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (agreement === undefined) continue;
       const next = withSent(agreement, marks);
       if (next === agreement) continue;
-      if (!sentBefore.has(id)) sentBefore.set(id, agreement);
+      // What came of a change sent before in this run stands.
+      if (vendorAsked.delete(id) || !sentBefore.has(id))
+        sentBefore.set(id, agreement);
       store.set(id, next);
       keeping.push(id);
     }
@@ -7046,7 +7048,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const agreement = store.get(id);
     const before = sentBefore.get(id);
     if (agreement === undefined || before === undefined) return;
-    store.set(id, withSentOf(agreement, before));
+    store.set(id, withSentAs(agreement, before));
     // A field settled before the rest is sent leaves other marks behind.
     sentBefore.delete(id);
   };
@@ -7075,7 +7077,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         !holdsSent(agreement)
       )
         continue;
-      store.set(id, withSentOf(agreement));
+      store.set(id, withSentAs(agreement));
     }
   };
   // What `carry` is to send of each row, but for one whose refusal may stand.

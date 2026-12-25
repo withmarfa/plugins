@@ -1508,6 +1508,25 @@ describe("what was sent of an edit that the service didn't take", () => {
     },
   );
 
+  it("is told from the service's own change where another of the item's was sent in the run", async () => {
+    const held = vendor([entry({}), entry({}, undefined, "2")]);
+    held.journaled = true;
+    await run(held);
+    const { id } = row("a:2");
+    harness.server.edit(id, { note: "on" });
+    held.unreachable = new Set([id]);
+    await run(held);
+    held.unreachable = undefined;
+    held.answer = ({ item }) => {
+      if (item.id !== id) throw limited();
+      return undefined;
+    };
+    harness.server.edit(row().id, { note: "on" });
+    harness.server.edit(id, { title: "Mine" });
+    expect(await run(held)).toEqual([{ note: "on" }, { note: "on" }]);
+    expect(harness.agreement(id)?.["sent"]).toBeUndefined();
+  });
+
   // The service took nothing, and a read of what changed there says so by
   // saying nothing.
   const unanswered = async () => {

@@ -525,7 +525,7 @@ export function withSent(
 export const holdsSent = (agreement: Agreement | undefined): boolean =>
   agreement?.sent !== undefined || agreement?.tags?.sent !== undefined;
 
-export function withoutSentOf(
+export function withoutSent(
   agreement: Agreement,
   fields: ReadonlySet<string>,
 ): Agreement {
@@ -535,8 +535,8 @@ export function withoutSentOf(
   return next;
 }
 
-// With what `before` holds as sent in place of its own, or none.
-export function withSentOf(
+// With what `before` holds as sent in place of its own, none where it is left out.
+export function withSentAs(
   agreement: Agreement,
   before?: Agreement,
 ): Agreement {
