@@ -283,8 +283,8 @@ the plugin, or a run you ask for, ends the connector's wait once.
   none. `status` says that another Marfa answers. The host asks again after
   10 seconds, doubling to 5 minutes. Start your Marfa on its own data again,
   and the connectors go on with the keys they had. If the new Marfa is meant to
-  be there, as after a restore from a backup, which carries no key, install
-  again with a new link.
+  be there, as after you restore a backup into a new Marfa, which brings no
+  host and no key, add the host there and install again with its link.
 
   The host tells the two apart by the `instance_id` that Marfa gives at `GET /`,
   which it keeps the first time Marfa accepts its key. If its key is refused
@@ -294,10 +294,15 @@ the plugin, or a run you ask for, ends the connector's wait once.
 
 - **Your Marfa refuses the host's key:** the host was removed from your Marfa,
   or linked again on another machine. It stops its connectors, deletes their
-  keys and code, and exits. Install again with a new link. The same happens when
-  your Marfa refuses the key for another reason: you put back a copy of its data
-  directory from before the host was linked, or started it with another
-  `MARFA_KEY_SALT`.
+  keys and code, and exits. Install again with a new link.
+
+  The same happens when your Marfa starts on a copy of its data directory from
+  before the host was linked, or with another `MARFA_KEY_SALT`. If that was a
+  mistake, make no new link: a key given then is refused once the data or the
+  salt is right again. Put that right, then log in to the host's machine again,
+  or run `marfa-connector-host run` for a host with no service. The host kept its
+  own key, so its connectors start again on new keys.
+
 - **A connector's folder can't be written to or read,** for example because
   the host was once run with `sudo`: that connector doesn't start, and the
   others do. The host checks the folder before it asks Marfa for a key, and
