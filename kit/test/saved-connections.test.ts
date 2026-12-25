@@ -1469,7 +1469,7 @@ it("sends a connection that a person changed just before the owner mapped its ki
 });
 
 describe("connections of an item made again at the service", () => {
-  const remade = async (): Promise<void> => {
+  const remade = async (stops = false): Promise<void> => {
     await agreed({
       a: { [inList.id]: ["one"], [blocks.id]: ["x", "y"] },
       one: {},
@@ -1502,34 +1502,38 @@ describe("connections of an item made again at the service", () => {
       context.unread(testType.id);
       return Promise.resolve();
     };
+    if (stops) await cutOff(after(({ method }) => method === "PATCH"));
     await run();
     held.twoWayRead = reads;
     expect(atService("again", blocks.id)).toEqual(["x", "y"]);
   };
 
-  it("are sent as the person has changed them since", async () => {
-    await remade();
-    move("again", inList.id, "two");
-    erase("again", blocks.id, "x");
-    await run();
-    expect(atService("again", inList.id)).toEqual(["two"]);
-    expect(targetsOf("again", inList.id)).toEqual(["two"]);
-    expect(atService("again", blocks.id)).toEqual(["y"]);
-    expect(targetsOf("again", blocks.id)).toEqual(["y"]);
-    expect(await run()).toEqual([]);
-  });
+  it.each([false, true])(
+    "are sent as the person has changed them since, after a run that stopped: %s",
+    async (stops) => {
+      await remade(stops);
+      move("again", inList.id, "two");
+      erase("again", blocks.id, "x");
+      await run();
+      expect(atService("again", inList.id)).toEqual(["two"]);
+      expect(targetsOf("again", inList.id)).toEqual(["two"]);
+      expect(atService("again", blocks.id)).toEqual(["y"]);
+      expect(targetsOf("again", blocks.id)).toEqual(["y"]);
+      expect(await run()).toEqual([]);
+    },
+  );
 
-  it("are put back, and said to be, where Marfa mirrors them", async () => {
-    held.readOnly = [inList.id];
-    await remade();
-    expect(atService("again", inList.id)).toEqual(["one"]);
-    erase("again", inList.id);
-    expect(await run()).toEqual([]);
-    expect(targetsOf("again", inList.id)).toEqual(["one"]);
-    expect(conditions()).toEqual([
-      `connections-put-back:${row("again").id}:${inList.id}`,
-    ]);
-  });
+  it.each([false, true])(
+    "aren't said to be put back where Marfa mirrors them, after a run that stopped: %s",
+    async (stops) => {
+      held.readOnly = [inList.id];
+      await remade(stops);
+      expect(await run()).toEqual([]);
+      expect(atService("again", inList.id)).toEqual(["one"]);
+      expect(targetsOf("again", inList.id)).toEqual(["one"]);
+      expect(conditions()).toEqual([]);
+    },
+  );
 });
 
 it("sends an item back out of the bin with the connection a person put back since", async () => {
