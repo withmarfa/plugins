@@ -1,7 +1,7 @@
 import { at, held, mark, type Agreement, type Unsent } from "./agreement.js";
 import type { Item } from "./define.js";
 import { targetPrefix } from "./mapping.js";
-import { finerOf, mirrors, sayRows, watchedFields, type Spec } from "./rows.js";
+import { finerOf, mirrors, watchedFields, type Spec } from "./rows.js";
 import { lastVendorWord, literalOf, pairedOn } from "./status.js";
 
 type Held = Pick<Item, "id" | "properties">;
