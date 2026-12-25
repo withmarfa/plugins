@@ -18,18 +18,29 @@ Brings the repositories a token can reach into Marfa: their issues, discussions,
 | `release`         | `github.release`         | No                   |
 | `directory`       | `github.directory`       | No                   |
 
+When GitHub fails to answer for one repository, the run reads the others, leaves that one's rows as they are and names it in a condition. The next run reads it again. A run that can read no repository fails.
+
 ## A change made in both places
 
 When you change an issue in Marfa and GitHub changes the same field before the next run, the later change wins. Where GitHub's is later, the issue takes GitHub's value and your change is kept as a conflicted copy: a row tagged `conflicted-copy` beside the issue, holding the issue as you left it, with a condition that names it. Copy what you need into the issue on GitHub, then put the copy in the bin. The connector never makes a conflicted copy on GitHub, even if you remove its tag. A comment or discussion takes the later change and keeps no copy.
 
 Before the connector sends a change, it looks the item up on GitHub. If somebody changed the same field there and no run has read that yet, such as while GitHub's hourly limit is low, the later change wins in the same way. If GitHub changes the field once more in that moment, your change waits for the next run, and a condition names the item.
 
-## Issues and comments in the bin
+Labels and assignees are merged instead, whichever change is later. The connector sends GitHub only the labels and assignees that you added or removed in Marfa, so those that other people add on GitHub stay, and those that they remove don't come back. The next run then writes GitHub's list to the issue in Marfa. When the connector doesn't know the list that both sides last had, it adds the ones that GitHub lacks and removes nothing, so one that somebody removed on GitHub can come back. GitHub ignores an assignee who may not be assigned: a condition names them, and the next run takes them out in Marfa.
 
-- **An issue you put in the bin** is closed on GitHub as not planned if it was open. When you restore it, the connector reopens it, whatever your mapping carries. An issue that was closed before stays closed, with its reason. So does one whose status you set to a closed one in Marfa, before the bin or in it, and one that somebody has closed again on GitHub since. When you restore an issue that was closed on GitHub, before the bin or in it, it takes that status in Marfa. If the connector doesn't know whether the issue was open, it leaves the issue closed and raises a condition.
+If GitHub takes only part of an edit, such as the title but not the labels, or a run stops before Marfa records that GitHub took it, the next run sends all of it again. If somebody undid part of it on GitHub in between, that part is done again: a label that they removed comes back, one that they put back is removed, and an issue that they reopened is closed.
+
+## What a new row, the bin and a restore do on GitHub
+
+- **An issue, discussion or comment you make in Marfa** is posted on GitHub under the App's name: an issue or a discussion in the repository that you connect it to with `github.in-repository`, and a comment in the thread that you connect it to with `comments-on`. Until you connect it, it isn't sent, and a condition says so.
+- **An issue you put in the bin** is closed on GitHub as not planned if it was open, whoever opened it. When you restore it, the connector reopens it, whatever your mapping carries. An issue that was closed before stays closed, with its reason. So does one whose status you set to a closed one in Marfa, before the bin or in it, and one that somebody has closed again on GitHub since. When you restore an issue that was closed on GitHub, before the bin or in it, it takes that status in Marfa. If the connector doesn't know whether the issue was open, it leaves the issue closed and raises a condition.
 - **An issue that somebody reopened** on GitHub before the connector knew whether its own close arrived stays open, and its row comes out of the bin. So does one that was already reopened once before the bin, if anything on it changed since the close was sent, because GitHub doesn't say when an issue was reopened. A condition names an issue whose row was purged.
 - **A comment that somebody changed on GitHub** while it was in the bin with its issue shows the change within a day of the restore.
 - **A comment you put in the bin** is deleted on GitHub if the App wrote it, and posted again when you restore it. If your mapping leaves out its text and the text is too long to keep, the comment stays on GitHub, with a condition. A comment that somebody else wrote stays on GitHub.
+- **A discussion or pull request you put in the bin** stays as it is on GitHub.
+- **Large batches.** The connector counts what the trashes and purges of one run would close and delete in each repository. Where that is more than 20 issues and more than a quarter of the open ones, more than 20 comments and more than a quarter of those there, the same for the two together, or more than 100, it sends nothing and stops. The condition `deletes-held` gives the value to store in `github_confirm_deletes`, which lets that one batch through. A batch that grows or shrinks needs a new value, and so does what is left of a held batch, however little.
+  - **What counts.** The connector asks GitHub for each item at that moment, and counts it in the repository that GitHub shows it in, whatever your mapping keeps. An issue that is already closed, a discussion, a comment that the App didn't write and an item in a repository that `github_repositories` leaves out don't count.
+  - **When GitHub can't count some of them,** such as during an outage, those wait for a run that can, a condition says why, and everything else goes on. The value in `github_confirm_deletes` isn't used up meanwhile.
 
 ## Add it
 
@@ -48,6 +59,13 @@ Releases are news, so the connector writes only releases published from when it 
 A run reads at most 20 pages, or 2,000 releases, of a repository's release listing. A repository with more releases gets the condition `releases-incomplete:<repository node ID>`, and none of its releases is archived while its listing is incomplete.
 
 With only `release` on, the connector asks GitHub for releases and nothing else. A GitHub App needs read access to Contents, and the `release` webhook event makes a new release arrive within moments.
+
+Setup subscribes the App that it creates to the `release` event. An App that you made another way, or that isn't subscribed yet, gets new releases on the connector's schedule. To add the event, change the App on GitHub:
+
+1. Open the settings of the account or organization that owns the App, then **Developer settings** > **GitHub Apps**, and click **Edit** beside the App.
+2. Check that **Active** is selected under **Webhook**, and open **Permissions & events**.
+3. Under **Repository permissions**, set **Contents** to **Read-only** if it has no access. Each account that the App is installed on then approves the new permission.
+4. Under **Subscribe to events**, select **Release**, and click **Save changes**.
 
 The App may subscribe to more events than the kinds you have on read. A delivery that only kinds that are off read, such as `check_run` or `status` while only `release` is on, is declined when it arrives: the instance checks its signature, answers `202` and stores and counts nothing. A delivery whose event no kind reads, such as `workflow_run`, `push` or `deployment_status`, is declined the same way, whatever kinds are on. A delivery of an event the connector does not name, such as `ping`, is stored and then marked processed without starting a run, so no run is recorded in Marfa for it. `installation`, `installation_repositories` and `repository` deliveries still start a run while any kind is on, since they change what the connector reads.
 

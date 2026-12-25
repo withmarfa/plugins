@@ -150,6 +150,12 @@
         "label": "Files",
         "kind": "text",
         "required": false
+      },
+      {
+        "name": "github_confirm_deletes",
+        "label": "Confirm a large batch of closes and deletes",
+        "kind": "text",
+        "required": false
       }
     ],
     "inbound": {

@@ -146,7 +146,10 @@ describe("a first sync", () => {
     github.addIssue(second);
     github.readFailure = second.name;
     const failed = await once();
-    expect(failed.code, failed.output).toBe(1);
+    expect(failed.code, failed.output).toBe(0);
+    expect(conditions()[`repository-unreadable:${second.node}`]).toContain(
+      "someone/second could not be read (Repository listing failed",
+    );
     expect(kept()[first.node]?.["comments"]).toBeDefined();
     expect(kept()[second.node]?.["comments"]).toBeUndefined();
     github.readFailure = undefined;
@@ -158,6 +161,16 @@ describe("a first sync", () => {
         .map((one) => one.status),
     ).toEqual([304, 304]);
     expect(kept()[second.node]?.["comments"]).toBeDefined();
+    expect(conditions()).toEqual({});
+  });
+
+  it("fails where every repository does", async () => {
+    const only = github.addRepository("someone/only");
+    github.addIssue(only);
+    github.readFailure = only.name;
+    const failed = await once();
+    expect(failed.code).toBe(1);
+    expect(failed.output).toContain("Repository listing failed");
   });
 
   it("keeps only acknowledged repository progress after a refused issue", async () => {
@@ -187,7 +200,11 @@ describe("a first sync", () => {
     const second = github.addRepository("someone/second");
     github.addIssue(first);
     github.addIssue(second);
-    marfa.stateAnswer = { value: {} };
+    // The kit saves its state before the read too.
+    github.onAsked = ({ path }) => {
+      if (path === "/repos/someone/first/issues")
+        marfa.stateAnswer = { value: {} };
+    };
     const result = await once();
     expect(result.code, result.output).toBe(1);
     expect(kept()[first.node]?.["comments"]).toBeDefined();
@@ -195,6 +212,7 @@ describe("a first sync", () => {
     expect(
       github.asked.some((one) => one.path === "/repos/someone/second/issues"),
     ).toBe(false);
+    github.onAsked = undefined;
     marfa.stateAnswer = undefined;
     await ok();
     expect(kept()[second.node]?.["comments"]).toBeDefined();
@@ -1097,16 +1115,40 @@ describe("a repository", () => {
     const repository = github.addRepository("someone/tracker");
     const issue = github.addIssue(repository);
     const comment = github.addComment(issue, "Hello");
+    const past = {
+      state: "closed" as const,
+      state_reason: "completed",
+      closed_at: github.ago(5),
+    };
+    const merged = github.addPullRequest(repository, {
+      ...past,
+      pr_state: "merged",
+      merged_at: github.ago(100),
+      updated_at: github.ago(100),
+    });
+    const closed = github.addIssue(repository, {
+      ...past,
+      closed_by: merged.node,
+    });
+    const said = github.addComment(closed, "Done");
     await ok();
+    const old = [closed, said, merged].map(({ node }) => node);
+    // Too old for any listing from here on.
+    closed.unlisted = Infinity;
+    closed.closed_by = null;
     repository.installation = 2;
     const output = await ok();
     expect(output).toContain("was taken out of the App's installation");
     expect(row(repository.node).state).toBe("archived");
     expect(row(issue.node).state).toBe("archived");
     expect(row(comment.node).state).toBe("archived");
+    expect(old.map((node) => row(node).state)).toEqual(
+      old.map(() => "archived"),
+    );
     expect(kept()[repository.node]).toBeUndefined();
     repository.installation = 1;
     await ok();
+    expect(old.map((node) => row(node).state)).toEqual(old.map(() => "active"));
     expect(row(repository.node).state).toBe("active");
     expect(row(issue.node).state).toBe("active");
     expect(row(comment.node).state).toBe("active");
@@ -1354,6 +1396,30 @@ describe("what the adversarial review found", () => {
     await ok();
     await ok();
     expect(row(after.node).properties["body"]).toBe("After");
+  });
+
+  it("asks Marfa for no more on a quiet run after a burst of comments than before it", async () => {
+    const issue = github.addIssue(github.addRepository("someone/tracker"));
+    github.addComment(issue, "Hello");
+    const cost = async (): Promise<number> => {
+      const before = marfa.requests.length;
+      await ok();
+      return marfa.requests.length - before;
+    };
+    const tenMinutes = (): void => {
+      for (let second = 0; second < 600; second += 1) github.now();
+    };
+    await ok();
+    await ok();
+    tenMinutes();
+    await ok();
+    const quiet = await cost();
+    for (let at = 0; at < 150; at += 1)
+      github.addComment(issue, `Burst ${String(at)}`);
+    await ok();
+    tenMinutes();
+    await ok();
+    expect(await cost()).toBe(quiet);
   });
 
   it("takes a child detached on GitHub, on a page that did not change", async () => {

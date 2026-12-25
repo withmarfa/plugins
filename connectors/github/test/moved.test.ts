@@ -121,6 +121,10 @@ const stops: Record<string, () => void> = {
   refused: () => {
     github.pullListsRefused.add(repository.node);
   },
+  "read in another repository alone": () => {
+    github.addIssue(github.addRepository("someone/other"));
+    github.readFailure = repository.name;
+  },
 };
 const problem = (key: string, link: string): string | undefined =>
   marfa.problems.get(marfa.keySource)?.[`${key}:${row(link).id}`];
@@ -197,6 +201,38 @@ describe("an edit of what GitHub changed since it was last read", () => {
       ).toEqual(["From Marfa"]);
     },
   );
+
+  it("gives way to a later title and close reason in a repository that fails to list, while another reads", async () => {
+    const other = github.addIssue(github.addRepository("someone/other"));
+    const issue = github.addIssue(repository, { title: "First" });
+    await ok();
+    marfa.edit(row(issue.node).id, {
+      title: "From Marfa",
+      status: "canceled",
+      labels: ["mine"],
+    });
+    github.edit(issue, {
+      title: "From GitHub, later",
+      state: "closed",
+      state_reason: "completed",
+      closed_at: github.now(),
+    });
+    github.edit(other, { title: "Read" });
+    github.readFailure = repository.name;
+    const said = await ok();
+    expect(said).toContain("someone/tracker could not be read");
+    expect(row(other.node).properties["title"]).toBe("Read");
+    expect(issue).toMatchObject({
+      title: "From GitHub, later",
+      state_reason: "completed",
+      labels: ["mine"],
+    });
+    expect(row(issue.node).properties).toMatchObject({
+      title: "From GitHub, later",
+      status: "completed",
+    });
+    expect(problem("conflict-lost", issue.node)).toMatch(/title.*status/);
+  });
 
   it("gives way where GitHub changed it after the run read it", async () => {
     const issue = github.addIssue(repository, { title: "First" });
