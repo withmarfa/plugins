@@ -1490,8 +1490,8 @@ export class Rows {
   // it hasn't taken: the tags wait for the restore, which asks for the rest again.
   private keepUnwritten(row: Item, entry: Entry): void {
     const agreement = this.store.get(row.id);
-    const isCascaded = agreement?.stateBy === "cascade";
     if (agreement === undefined) return;
+    const isCascaded = agreement.stateBy === "cascade";
     if (agreement.state === "trashed" && !isCascaded) return;
     const tags = this.tagsNoted(agreement, agreement.tags, entry);
     const isTold =
