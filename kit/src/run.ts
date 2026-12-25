@@ -8261,8 +8261,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     for (const [type, journaled] of Object.entries(moved.connections)) {
       const carried = readConnected(journaled);
-      if (carried.added.length > 0 || carried.removed.length > 0)
-        next = connections.replaced(next, type);
+      if (
+        carried.added.length > 0 ||
+        carried.removed.length > 0 ||
+        carried.moved.length > 0
+      )
+        next = connections.replaced(next, type, carried);
       const place = (target: string, position: number | null): void => {
         const marfa = keep
           ? (agreedPosition(agreement, type, target)?.marfa ?? null)

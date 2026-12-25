@@ -296,7 +296,15 @@ export function statusAsSeen(
   const was = at(agreement.marfa, field);
   let seen = was;
   if (literal === paired.row) {
-    if (agreement.waiting?.[field] === undefined) seen = now;
+    // One that waited as its row went to the bin is sent with the restore.
+    const waits =
+      agreement.waiting?.[field] !== undefined ||
+      (agreement.state === "trashed" &&
+        agreement.unsent?.[field]?.mark !== mark(literal) &&
+        literal !== null &&
+        literal === paired.choice &&
+        map.exactLiteral(literal));
+    if (!waits) seen = now;
   } else if (
     now === was &&
     literal !== null &&

@@ -1503,10 +1503,35 @@ export class Connections {
 
   // A person's change to the one connection of a type that a row may hold
   // takes the place of the one that waits.
-  replaced(agreement: Agreement, type: string): Agreement {
+  replaced(
+    agreement: Agreement,
+    type: string,
+    { added, removed, moved }: Connected,
+  ): Agreement {
     const cardinality = this.kinds.get(type)?.cardinality;
-    if (cardinality !== "many-to-one" && cardinality !== "one-to-one")
-      return agreement;
+    if (cardinality !== "many-to-one" && cardinality !== "one-to-one") {
+      const pending = agreement.pending?.[type];
+      if (pending?.includes(allKey) !== true) return agreement;
+      // What the vendor last named, with what it has since taken.
+      const names = new Set(pending);
+      const at = { ...agreement.pendingAt?.[type] };
+      const key = ({ id }: Item): string => this.keyOfRow(id) ?? "";
+      for (const item of removed) {
+        names.delete(key(item));
+        Reflect.deleteProperty(at, key(item));
+      }
+      for (const item of added) names.add(key(item));
+      for (const { item, position } of [
+        ...added.map((item) => ({ item, position: item.position })),
+        ...moved,
+      ])
+        if (position !== null) at[key(item)] = position;
+      return withWaits(agreement, type, {
+        pending: [...names].filter((one) => one !== ""),
+        at,
+        refusals: agreement.refusals?.[type],
+      });
+    }
     const gone = wishes(agreement, type);
     return withWaits(agreement, type, {
       pending: [],

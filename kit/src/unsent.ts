@@ -121,7 +121,8 @@ export function unsentEdits(
     Object.entries(agreement.unsent ?? {}).filter(
       ([field, edit]) =>
         isUnsent(kind, item, agreement, field, edit) ||
-        (edit.mark === at(agreement.marfa, field) &&
+        (edit.mark !== unsentMark(kind, item, field) &&
+          edit.mark === at(agreement.marfa, field) &&
           edit.mark !== at(agreement.vendor, field)),
     ),
   );

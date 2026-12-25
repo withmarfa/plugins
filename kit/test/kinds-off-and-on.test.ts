@@ -229,6 +229,30 @@ describe("the connections to the rows of a kind mapped elsewhere and turned off"
     },
   );
 
+  it.each(["removed", "drew"])(
+    "take nothing from one that a person %s to a row of a kind that is on, once it was sent",
+    async (what) => {
+      const removes = what === "removed";
+      await start("many-to-many", "a", ...(removes ? ["two"] : []));
+      held.entries = naming("b", ...(removes ? ["two"] : []));
+      await run();
+      held.entries = [];
+      const { server } = harness;
+      if (removes)
+        server.removeEdge(
+          server.edges.find(({ to_id }) => to_id === id("two"))?.id ?? "",
+        );
+      else server.drawEdge(id("one"), id("two"), "test.about");
+      expect(await run()).toEqual(["updated of v-one"]);
+      expect(await run()).toEqual([]);
+      expect(drawn()).toEqual(removes ? ["a"] : ["a", "two"]);
+      map("note", { enabled: true, target_type: other });
+      expect(await run()).toEqual([]);
+      expect(drawn().sort()).toEqual(removes ? ["b"] : ["b", "two"]);
+      expect(harness.problems()).toEqual({});
+    },
+  );
+
   describe("of which an item can hold many", () => {
     beforeEach(() => start("many-to-many", "a", "b"));
 

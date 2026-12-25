@@ -1174,6 +1174,19 @@ class Sequence {
             "a condition that names an edit no one made",
             `${name} of ${field}, which still stands`,
           );
+        // The other type's own word, which no service is told of.
+        if (
+          ended &&
+          name !== "put-back" &&
+          field === "status" &&
+          this.onto === other &&
+          unit?.aside === "started"
+        )
+          this.find(
+            one,
+            "a condition that names an edit no one made",
+            `${name} of ${field}, a word with no exact pair`,
+          );
         // Kept by a run that failed, or of an edit no run sent.
         if (
           unit?.aside !== undefined ||
@@ -1244,7 +1257,12 @@ class Sequence {
             : "an item open at the service though its row is in the bin or purged",
           row?.state ?? "purged",
         );
-      if (!wantsOpen || !one.open) continue;
+      if (!wantsOpen || !one.open) {
+        // Said in this round, which the next no longer knows.
+        for (const [name, unit] of one.units)
+          if (this.replaced.has(`${one.id} ${name}`)) unit.aside = undefined;
+        continue;
+      }
       for (const [name, unit] of one.units) {
         const key = `${one.id} ${name}`;
         const [here, there] = [unit.value("marfa"), unit.value("service")];

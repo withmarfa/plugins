@@ -138,6 +138,26 @@ describe("a status that the type its kind is mapped onto has no word for", () =>
     expect(problems()).toEqual({});
   });
 
+  it.each([
+    ["reads back as", { readBack: { waiting: "open" } }],
+    ["holds more coarsely as", { finer: () => ["status"] }],
+  ])(
+    "is sent once, with no conflict later, where the vendor %s the word it holds",
+    async (_, holds) => {
+      Object.assign(held, holds, { conflictedCopy: "keep" });
+      held.answer = () => entry();
+      await run();
+      map({ target_type: own });
+      expect(await run()).toEqual([{ status: "waiting" }]);
+      for (const entries of [[], [entry()]])
+        expect(await run(entries)).toEqual([]);
+      await run([entry({ status: "done" })]);
+      expect(row().properties["status"]).toBe("done");
+      expect(harness.server.rows).toHaveLength(1);
+      expect(problems()).toEqual({});
+    },
+  );
+
   it("waits for the restore of an item in the bin", async () => {
     await run();
     harness.server.trash(row().id);
@@ -679,6 +699,32 @@ it("sends a status set again once another that could not be sent replaced it", a
   expect(await run([entry()])).toEqual([{ status: "done" }]);
   expect(problems()).toEqual({});
 });
+
+it.each(["with", "with no"])(
+  "sends a status that waited as its item went to the bin with the restore, %s other never sent before it",
+  async (other) => {
+    map({ target_type: chore.id });
+    await run([entry()]);
+    if (other === "with") {
+      map({ target_type: chore.id, enabled: false });
+      await run();
+      harness.server.edit(row().id, { status: "waiting" });
+      map({ target_type: chore.id });
+      await run();
+    }
+    harness.server.edit(row().id, { status: "done" });
+    held.unreachable = new Set([row().id]);
+    await run();
+    held.unreachable = undefined;
+    harness.server.trash(row().id);
+    await run();
+    harness.server.restore(row().id);
+    expect([...(await run()), ...(await run())]).toContainEqual({
+      status: "done",
+    });
+    expect(problems()).toEqual({});
+  },
+);
 
 it("sends a status set before a trash with the restore, where the vendor had changed it as it took the trash", async () => {
   map({ target_type: chore.id });
