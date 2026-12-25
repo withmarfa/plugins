@@ -28,6 +28,7 @@ import {
   withSent,
   withSentAs,
   type Agreement,
+  type Unsent,
 } from "./agreement.js";
 import { settingsRefused } from "./environment.js";
 import type {
@@ -241,6 +242,7 @@ import {
   unagreedStatus,
   statusOf,
   unsentEdits,
+  unsentMark,
   unsentText,
 } from "./unsent.js";
 import { saysUnanswered, Unanswered } from "./unanswered.js";
@@ -6569,6 +6571,14 @@ export async function runOnce<E extends SettingsDeclaration>(
   // From what is known as the run ends, since the vendor may have replaced one.
   const sayUnsent = (): void => {
     const said: { id: string; text: string; fields: string[] }[] = [];
+    const sendsAgain = (id: string, field: string, { mark }: Unsent) => {
+      const change = outbound.get(id)?.change;
+      return (
+        change?.changed.includes(field) === true &&
+        !suspendedOutbound.has(id) &&
+        unsentMark(lane(change.item.type).spec, change.item, field) === mark
+      );
+    };
     for (const [id, agreement] of store.agreements()) {
       const row = inLane(id);
       if (row?.spec.twoWay !== true || agreement.copy === true) continue;
@@ -6577,8 +6587,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (!isDeepStrictEqual(unsent, agreement.unsent ?? {}))
         store.set(id, { ...unagreedStatus(spec, agreement, unsent), unsent });
       const standing = Object.fromEntries(
-        Object.entries(unsent).filter(([field]) =>
-          holdsUnsent(spec, item, { ...agreement, unsent }, field),
+        Object.entries(unsent).filter(
+          ([field, edit]) =>
+            !sendsAgain(id, field, edit) &&
+            holdsUnsent(spec, item, { ...agreement, unsent }, field),
         ),
       );
       const fields = Object.keys(standing);

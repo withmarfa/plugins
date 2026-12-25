@@ -298,6 +298,23 @@ describe("an edit made while its kind was off", () => {
   });
 });
 
+it("is not named while a journaled write that got no answer is to send it again", async () => {
+  await run([entry()]);
+  held.journaled = true;
+  held.unreachable = new Set([row().id]);
+  harness.server.edit(row().id, { note: "mine", link: "https://a.example/1" });
+  await run();
+  map({ enabled: false });
+  await run();
+  harness.server.edit(row().id, { note: "later" });
+  map({ enabled: true });
+  await run();
+  expect(left()).toContain(`to note on ${row().id} is`);
+  held.unreachable = undefined;
+  expect(await run()).toEqual([{ note: "mine", link: "https://a.example/1" }]);
+  expect(left()).toContain(`to note on ${row().id} is`);
+});
+
 it("sends a status set again once another that could not be sent replaced it", async () => {
   const other = "common.errand";
   harness.server.installType({
