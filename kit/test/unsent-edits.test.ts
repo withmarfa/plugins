@@ -226,32 +226,35 @@ describe("a status that the type its kind is mapped onto has no word for", () =>
   });
 });
 
-it("tells of the status an item was made with, and sends it once the kind is on a type that has it", async () => {
-  map({ target_type: plan });
-  await run();
-  const { id } = harness.server.insert(
-    undefined,
-    { title: "One", status: "waiting" },
-    own,
-    "person",
-  );
-  held.vendorIdFor = () => "a:1";
-  held.answer = () => entry();
-  await run();
-  held.answer = held.vendorIdFor = undefined;
-  expect(held.changes.map(({ kind }) => kind)).toEqual(["created"]);
-  for (let runs = 0; runs < 2; runs += 1) {
-    expect(await run([entry()])).toEqual([]);
-    expect(problems()).toEqual({
-      "mapping-status-back:entry": expect.stringContaining(
-        `the status waiting on ${id}, since`,
-      ) as string,
-    });
-  }
-  map({ target_type: own });
-  expect(await run()).toEqual([{ status: "waiting" }]);
-  expect(problems()).toEqual({});
-});
+it.each([own, chore.id])(
+  "tells of the status an item was made with, and sends it once the kind is on %s, which has it",
+  async (to) => {
+    map({ target_type: plan });
+    await run();
+    const { id } = harness.server.insert(
+      undefined,
+      { title: "One", status: "waiting" },
+      own,
+      "person",
+    );
+    held.vendorIdFor = () => "a:1";
+    held.answer = () => entry();
+    await run();
+    held.answer = held.vendorIdFor = undefined;
+    expect(held.changes.map(({ kind }) => kind)).toEqual(["created"]);
+    for (let runs = 0; runs < 2; runs += 1) {
+      expect(await run([entry()])).toEqual([]);
+      expect(problems()).toEqual({
+        "mapping-status-back:entry": expect.stringContaining(
+          `the status waiting on ${id}, since`,
+        ) as string,
+      });
+    }
+    map({ target_type: to });
+    expect(await run()).toEqual([{ status: "waiting" }]);
+    expect(problems()).toEqual({});
+  },
+);
 
 describe.each([
   ["finished", "has a word for in its group"],
@@ -441,6 +444,7 @@ it("tells of no status of an item that the vendor doesn't have", async () => {
 
 it("puts back the finer status the two sides agreed where the vendor declines another", async () => {
   held.finer = (item) => (item["status"] === "waiting" ? ["status"] : []);
+  map({ target_type: chore.id });
   await run([entry()]);
   harness.server.edit(row().id, { status: "waiting" });
   expect(await run([entry()])).toEqual([{ status: "waiting" }]);
@@ -511,6 +515,15 @@ describe("an edit made while its kind was off", () => {
       await run();
       expect(left()).toContain(`to title on ${row().id} is`);
     }
+  });
+
+  it("is not named where nothing says what the two sides had agreed", async () => {
+    map({ enabled: false });
+    await run();
+    harness.server.agreements.clear();
+    map({ enabled: true });
+    for (let runs = 0; runs < 2; runs += 1) await run();
+    expect(left()).toBeUndefined();
   });
 
   it("is not named once the kind is no longer carried back", async () => {
@@ -716,6 +729,21 @@ it.each([
     expect(problems()).toEqual({});
   },
 );
+
+it("says nothing of an edit that a person changed as the run went on", async () => {
+  await whileOff({ note: "mine" });
+  held.answer = ({ item }) =>
+    entry({ link: item.properties["link"], title: "Theirs" });
+  held.duringChange = () => {
+    harness.server.edit(row().id, { note: "later" });
+  };
+  harness.server.edit(row().id, { link: "https://a.example/" });
+  await run();
+  held.duringChange = held.answer = undefined;
+  expect(row().properties).toMatchObject({ title: "Theirs", note: "later" });
+  expect(problems()).toEqual({});
+  expect(await run()).toEqual([{ note: "later" }]);
+});
 
 it("says nothing of an edit that waits to be sent again", async () => {
   await whileOff({ note: "mine" });

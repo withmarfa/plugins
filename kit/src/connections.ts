@@ -824,10 +824,10 @@ export class Connections {
       ),
       ...(settledApart && { vendor: new Set(wanted) }),
       keys: new Map([...resolved].map(([key, row]) => [row.id, key])),
-      unresolved:
-        unread && said !== undefined
-          ? [allKey, ...sought.map(keyOf).filter((key) => !refused.has(key))]
-          : absent.filter((key) => !refused.has(key)),
+      unresolved: (unread && said !== undefined
+        ? [allKey, ...sought.map(keyOf)]
+        : absent
+      ).filter((key) => !refused.has(key)),
       refused,
       before,
       unkept: said === undefined ? (before?.more ?? 0) : 0,

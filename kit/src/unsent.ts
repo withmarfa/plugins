@@ -103,15 +103,13 @@ export function isUnsent(
   if (field !== statusOf(kind)) return edit !== at(agreement.vendor, field);
   const word = literalOf(properties, field);
   if (holdsAlready(item, agreement, field, word)) return false;
-  // The vendor can hold an exact word more coarsely.
+  // The vendor can hold it more coarsely.
   const last = agreement.paired && lastVendorWord(agreement.paired);
-  return !(
-    hasPair(kind, word) &&
-    finerOf(kind, item, {
-      source_id: item.id,
-      properties: { [field]: last },
-    })?.has(field)
-  );
+  const finer = finerOf(kind, item, {
+    source_id: item.id,
+    properties: { [field]: last },
+  });
+  return finer?.has(field) !== true;
 }
 
 // The agreement with the marks of the edits that no run sent, as the item now
