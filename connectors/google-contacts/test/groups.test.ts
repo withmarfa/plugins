@@ -355,6 +355,24 @@ test.each([
   },
 );
 
+test.each(["lost", "down"] as const)(
+  "a label restored after its delete was %s is in Google with its people",
+  async (kind) => {
+    const { club, people } = await clubbed();
+    const { id } = w.row(club);
+    w.marfa.trash(id);
+    w.soon();
+    w.people.arm(deleteGroup, { kind });
+    await w.once();
+    w.marfa.restore(id);
+    w.soon();
+    await w.settled();
+    expect(people.map(inGoogle)).toEqual([["Club"], ["Club"]]);
+    expect(w.marfa.byId(id).state).toBe("active");
+    expect(w.problems).toBe("{}");
+  },
+);
+
 test("a label made again and deleted in Google before its people were back holds nothing up", async () => {
   const { club } = await clubbed();
   const id = await trashed(club);

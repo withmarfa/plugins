@@ -1,13 +1,15 @@
 import {
   Declined,
   Refused,
+  sendDelete,
+  settleDelete,
   unansweredDeletes,
   Unreachable,
   type Change,
   type Entry,
   type Item,
 } from "@withmarfa/connector";
-import { GoogleError } from "@withmarfa/google";
+import { didNothing, GoogleError } from "@withmarfa/google";
 import {
   isLabel,
   myContacts,
@@ -278,14 +280,23 @@ export async function deleteGroup(
 }
 
 export async function removeGroup(
-  item: Item,
+  change: Change,
   link: string,
   context: WriteContext,
   session: Session,
 ): Promise<undefined> {
   const group = (await session.groups()).get(link);
   if (group?.builtIn === true)
-    throw new Declined(`Marfa doesn't delete ${named(item)}: ${builtInStays}`);
-  await deleteGroup(link, context, session);
+    throw new Declined(
+      `Marfa doesn't delete ${named(change.item)}: ${builtInStays}`,
+    );
+  // A deleted label never comes back, so its ID says all a version would.
+  await sendDelete(
+    change,
+    context,
+    { version: link },
+    { send: () => deleteGroup(link, context, session), isRefused: didNothing },
+  );
+  await settleDelete(change, context);
   return undefined;
 }
