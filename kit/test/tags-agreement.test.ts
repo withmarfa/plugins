@@ -1001,7 +1001,7 @@ it("sends again on a later run, with no new entry, a tag change the vendor could
   expect(thing(held, "one").tags.sort()).toEqual(["a", "m"]);
 });
 
-it("sends a tag changed after a restore no sooner than the restore, where the trash before it was cut off", async () => {
+it("still sends a restore once a tag changed after it is sent again alone, where the trash before it was cut off", async () => {
   const held = Object.assign(bookmarks({ one: ["a"] }), { journaled: true });
   expect(await harness.twoWay(held)).toBe(0);
   held.entries = [];
