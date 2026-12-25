@@ -1336,6 +1336,39 @@ describe("an edit whose answer was lost", () => {
     },
   );
 
+  it("gives way to a status set as a retry of another went out", async () => {
+    harness.server.types.set(statusType.id, { ...statusType });
+    const { held, item, lose, find } = service({
+      kindType: statusType,
+      kindFields: [...testFields, "status"],
+      journaled: true,
+      policy: () => ({ owned: true }),
+    });
+    item["status"] = "open";
+    await run(held);
+    const { id } = row();
+    harness.server.edit(id, { status: "doing" });
+    held.unreachable = new Set([id]);
+    await run(held);
+    harness.server.edit(id, { status: "done" });
+    held.unreachable = undefined;
+    lose();
+    held.duringChange = () => {
+      held.duringChange = undefined;
+      harness.server.edit(id, { status: "open" });
+      // Its write meets the edit, so the item is read again.
+      item["title"] = "Theirs";
+    };
+    expect(await run(held)).toEqual([{ status: "done" }]);
+    find();
+    await run(held);
+    await run(held);
+    expect([item["status"], row().properties["status"]]).toEqual([
+      "open",
+      "open",
+    ]);
+  });
+
   it("gives way to an undo that went by as another field was sent", async () => {
     const { held, item, lose, find } = service();
     const { twoWayRead: read } = held;

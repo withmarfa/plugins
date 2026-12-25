@@ -5316,8 +5316,29 @@ export async function runOnce<E extends SettingsDeclaration>(
     const next = recaptured(outbound.get(id), sending);
     if (next === undefined) return false;
     outbound.set(id, next);
+    markJournaled(next);
     await saveOutbound();
     return true;
+  };
+  // The journal keeps what these hold, so they need no save of their own.
+  const markJournaled = ({ change }: OutboundRecord): void => {
+    const { id, properties } = change.item;
+    const agreement = store.get(id);
+    if (agreement === undefined) return;
+    const { tags, favorite } = change;
+    store.set(id, {
+      ...withSent(agreement, marksOf(change.changed, properties)),
+      ...((tags !== undefined || favorite !== undefined) && {
+        tags: {
+          epoch: "",
+          ...agreement.tags,
+          sent: withSentTags(agreement.tags?.sent, {
+            ...(tags ?? { added: [], removed: [] }),
+            ...(favorite !== undefined && { favorite }),
+          }),
+        },
+      }),
+    });
   };
   const journaled = ({ change }: OutboundRecord): Change =>
     restoreChange(change, store.get(change.item.id)?.beforeTrash);
@@ -8911,26 +8932,9 @@ export async function runOnce<E extends SettingsDeclaration>(
           tags: agreeWrittenTags(agreement.tags, choice, shown),
         });
       }
-    for (const { change, acknowledged, rejected } of outbound.values()) {
-      const { id, properties } = change.item;
-      const agreement = store.get(id);
-      if (acknowledged || rejected !== undefined || agreement === undefined)
-        continue;
-      const { tags, favorite } = change;
-      store.set(id, {
-        ...withSent(agreement, marksOf(change.changed, properties)),
-        ...((tags !== undefined || favorite !== undefined) && {
-          tags: {
-            epoch: "",
-            ...agreement.tags,
-            sent: withSentTags(agreement.tags?.sent, {
-              ...(tags ?? { added: [], removed: [] }),
-              ...(favorite !== undefined && { favorite }),
-            }),
-          },
-        }),
-      });
-    }
+    for (const record of outbound.values())
+      if (!record.acknowledged && record.rejected === undefined)
+        markJournaled(record);
     for (const [id, seen] of read.rows) {
       if (ownPurges.has(id)) continue;
       const last = seen.frames.at(-1)?.item;
