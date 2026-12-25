@@ -98,6 +98,24 @@ test("a label is joined, left and renamed both ways", async () => {
   expect(w.harness.problems()).toEqual({});
 });
 
+test("a label whose change got no answer is as the person left it since", async () => {
+  const { club, listed } = await clubbed();
+  const other = w.group("Other");
+  const row = w.row(listed);
+  w.into(row, w.row(other));
+  w.apart(row, w.row(club));
+  w.people.arm(modify, { kind: "lost" }, 3);
+  await w.once();
+  w.people.disarm();
+  w.soon();
+  w.apart(row, w.row(other));
+  w.into(row, w.row(club));
+  await w.settled();
+  await w.settled();
+  expect(inGoogle(listed)).toEqual(["Club"]);
+  expect(w.groupsOf(row)).toEqual(["Club"]);
+});
+
 test("a contact taken out of its last label stays in Google", async () => {
   const { alone, club } = await clubbed();
   w.apart(w.row(alone), w.row(club));

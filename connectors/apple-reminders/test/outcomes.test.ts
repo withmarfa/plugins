@@ -82,6 +82,28 @@ describe("a part of a change", () => {
     ]);
   });
 
+  it("to a move goes back where the person moved the reminder back since", async () => {
+    const work = w.bridge.list("Work");
+    const one = w.bridge.reminder("Plan", w.inbox);
+    await ok(w);
+    const row = reminderRow(w, one.id);
+    const move = (to: string): void => {
+      w.marfa.removeEdge(edgeOf(w, row.id, "in-collection"));
+      w.marfa.drawEdge(row.id, listRow(w, to).id, "in-collection");
+    };
+    move(work.id);
+    w.bridge.loseNext = /\/change$/;
+    await ok(w);
+    expect(w.bridge.reminders.get(one.id)?.list).toBe(work.id);
+    move(w.inbox.id);
+    await ok(w);
+    await ok(w);
+    expect(w.bridge.reminders.get(one.id)?.list).toBe(w.inbox.id);
+    expect(targets(w, row.id, "in-collection")).toEqual([
+      listRow(w, w.inbox.id).id,
+    ]);
+  });
+
   it("that lands after the answer is not sent again", async () => {
     const one = w.bridge.reminder("Plan", w.inbox);
     await ok(w);

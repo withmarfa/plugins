@@ -578,6 +578,25 @@ describe("a playlist made in Marfa that Music's library doesn't list yet", () =>
 });
 
 describe("a write whose answer is lost", () => {
+  it("leaves a playlist's songs as the person has changed them since", async () => {
+    const [a, b, c] = songs("Alpha", "Bravo", "Charlie");
+    if (!a || !b || !c) throw new Error("no songs");
+    const list = w.bridge.playlist("Trip", [a, b]);
+    await ok(w);
+    const row = playlistRow(w, list.id);
+    leave(a, row);
+    join(c, row, 3);
+    w.bridge.lostAnswers.push(/\/change$/);
+    await ok(w);
+    expect(w.bridge.titles(list)).toEqual(["Bravo", "Charlie"]);
+    leave(c, row);
+    join(a, row, 1);
+    await ok(w);
+    await ok(w);
+    expect(w.bridge.titles(list)).toEqual(["Alpha", "Bravo"]);
+    expect(members(w, row).map(({ song }) => song)).toEqual([a.id, b.id]);
+  });
+
   it("asks again with the same request, and links what the first one made", async () => {
     await ok(w);
     const row = made("Lost answer");

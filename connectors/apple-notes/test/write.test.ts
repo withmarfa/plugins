@@ -524,6 +524,30 @@ describe("text added in Marfa", () => {
 });
 
 describe("a write whose answer was lost", () => {
+  it("to another folder goes back where the person moved the note back since", async () => {
+    const work = w.bridge.folder("Work");
+    const { note, row } = await held("First");
+    const { folder: home } = note;
+    const move = (to: string) => {
+      const edge = w.marfa.edges.find(
+        (one) => one.from_id === row.id && one.edge_type === "in-collection",
+      );
+      w.marfa.removeEdge(edge?.id ?? "");
+      w.marfa.drawEdge(row.id, folderRow(w, to).id, "in-collection");
+    };
+    move(work.id);
+    w.bridge.loseNext = /\/move$/;
+    await ok(w);
+    expect(w.bridge.notes.get(note.id)?.folder).toBe(work.id);
+    move(home);
+    await ok(w);
+    await ok(w);
+    expect(w.bridge.notes.get(note.id)?.folder).toBe(home);
+    expect(w.marfa.targetsOf(row.id, "in-collection")).toEqual([
+      folderRow(w, home).id,
+    ]);
+  });
+
   for (const [what, added] of [
     ["a table", "| a | b |\n| --- | --- |\n| 1 | 2 |"],
     ["an emoji line", "\u{1F469}‍\u{1F469}‍\u{1F467}"],

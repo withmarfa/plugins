@@ -402,6 +402,69 @@ describe("a change of which GitHub took some relations", () => {
     expect(links(issue.node, "github.blocked-by")).toEqual([]);
   });
 
+  describe("on an issue made in Marfa", () => {
+    let id: string;
+    beforeEach(async () => {
+      await once();
+      id = marfa.insert(
+        undefined,
+        { title: "New" },
+        "github.issue",
+        "person",
+      ).id;
+      const [repo] = marfa.targetsOf(
+        row(first.node).id,
+        "github.in-repository",
+      );
+      marfa.drawEdge(id, repo ?? "", "github.in-repository");
+      for (const { node } of [first, second])
+        marfa.drawEdge(id, row(node).id, "github.blocked-by");
+    });
+    const made = () => {
+      const node = marfa.byId(id).properties["github_id"];
+      const found = [...github.issues.values()].find(
+        (one) => one.node === node,
+      );
+      if (found === undefined) throw new Error("not made");
+      return found;
+    };
+    const blockers = () =>
+      marfa
+        .targetsOf(id, "github.blocked-by")
+        .map((to) => marfa.byId(to).properties["github_id"]);
+
+    it.each(failures)(
+      "keeps the blocker GitHub %s, and makes it on the next run",
+      async (_, fail) => {
+        failSecond(fail);
+        expect(await once()).toContain("waits");
+        expect(made().blocked_by).toEqual([first.node]);
+        expect(blockers()).toEqual([first.node, second.node]);
+        mended();
+        await once();
+        expect(made().blocked_by).toEqual([first.node, second.node]);
+        expect(blockers()).toEqual([first.node, second.node]);
+      },
+    );
+
+    it.each(failures)(
+      "removes the one it made, removed in Marfa while the one GitHub %s waits",
+      async (_, fail) => {
+        failSecond(fail);
+        await once();
+        mended();
+        const edge = marfa.edges.find(
+          (one) => one.from_id === id && one.to_id === row(first.node).id,
+        );
+        marfa.removeEdge(edge?.id ?? "");
+        await once();
+        await once();
+        expect(made().blocked_by).toEqual([second.node]);
+        expect(blockers()).toEqual([second.node]);
+      },
+    );
+  });
+
   it("removes a parent it made while GitHub's answer to what it holds is lost", async () => {
     await once();
     draw(first, "github.sub-issue-of");

@@ -331,6 +331,29 @@ test("a task moves between lists and under another task, with what is under it",
   expect(w.harness.problems()).toEqual({});
 });
 
+test("a task whose move got no answer goes back where the person moved it back since", async () => {
+  const { tasks } = w;
+  const other = tasks.addList("Other");
+  const parent = tasks.add("Parent");
+  const moved = tasks.add("Moved");
+  const nested = tasks.add("Nested");
+  await w.once();
+  w.apart(w.row(moved), w.row(tasks.home));
+  w.into(w.row(moved), w.row(other));
+  w.under(w.row(nested), w.row(parent));
+  tasks.arm(/\/move$/, { kind: "lost" }, 2);
+  await w.once();
+  expect([moved.list, nested.parent]).toEqual([other.id, parent.id]);
+
+  w.apart(w.row(moved), w.row(other));
+  w.into(w.row(moved), w.row(tasks.home));
+  w.apart(w.row(parent), w.row(nested));
+  await w.settled();
+  await w.settled();
+  expect([moved.list, nested.parent]).toEqual([tasks.home.id, undefined]);
+  expect(w.placeOf(w.row(nested)).parents).toEqual([]);
+});
+
 test("lists mapped onto a collection keep their tasks, made and moved on either side", async () => {
   w.marfa.mapping.version = 1;
   w.marfa.mapping.kinds["list"] = {

@@ -1186,6 +1186,25 @@ describe("an edit made in Marfa", () => {
     expect(placesOf(one.id)).toEqual([team]);
   });
 
+  it("moves the event back where a move got no answer and the person undid it", async () => {
+    const one = await read();
+    const place = (to: string): void => {
+      const edge = server.edges.find(
+        (e) => e.from_id === one.id && e.edge_type === inCalendar,
+      );
+      server.updateEdge(edge?.id ?? "", { to_id: calendarRow(to).id });
+    };
+    place(team);
+    calendar.loseAnswer(({ path }) => path.endsWith("/move"));
+    await landed();
+    expect(calendar.event(team, "e1")?.["status"]).toBe("confirmed");
+    place(me);
+    await landed();
+    await landed();
+    expect(calendar.event(me, "e1")?.["status"]).toBe("confirmed");
+    expect(placesOf(one.id)).toEqual([me]);
+  });
+
   it("does not move an event that Google changed after the connector checked it", async () => {
     const one = await read();
     const etag = one.properties["etag"];
