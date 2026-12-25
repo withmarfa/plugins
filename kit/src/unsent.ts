@@ -56,22 +56,29 @@ export function holdsUnsent(
   return read !== vendor || (read === "" && edit.mark !== "");
 }
 
-// Those that stand as a run ends. A status with no exact pair is agreed as the
-// item holds it, so what the two sides last agreed is only in `paired`.
+// Those to keep as a run ends, one a person has since changed among them, for
+// as long as what they agreed stands. A status with no exact pair is agreed as
+// the item holds it, so what the two sides last agreed is only in `paired`.
 export function unsentEdits(
   kind: Spec,
   item: Item,
   agreement: Agreement,
 ): Record<string, Unsent> {
+  const status = statusOf(kind);
+  const { marfa, paired, vendor } = agreement;
+  const agreedOver = (field: string, { mark: edit, place }: Unsent) =>
+    place === undefined &&
+    edit !== at(vendor, field) &&
+    edit === (field === status ? mark(paired?.base) : at(marfa, field));
   const standing = (unsent: Readonly<Record<string, Unsent>>) =>
     Object.fromEntries(
-      Object.entries(unsent).filter(([field]) =>
-        holdsUnsent(kind, item, { ...agreement, unsent }, field),
+      Object.entries(unsent).filter(
+        ([field, edit]) =>
+          holdsUnsent(kind, item, { ...agreement, unsent }, field) ||
+          agreedOver(field, edit),
       ),
     );
   const unsent = standing(agreement.unsent ?? {});
-  const status = statusOf(kind);
-  const { paired } = agreement;
   if (
     status === undefined ||
     paired?.base === undefined ||

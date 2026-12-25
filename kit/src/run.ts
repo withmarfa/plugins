@@ -234,7 +234,13 @@ import {
   tagsChanged,
   withHeldTags,
 } from "./tags.js";
-import { statusAgain, statusOf, unsentEdits, unsentText } from "./unsent.js";
+import {
+  holdsUnsent,
+  statusAgain,
+  statusOf,
+  unsentEdits,
+  unsentText,
+} from "./unsent.js";
 import { saysUnanswered, Unanswered } from "./unanswered.js";
 import { accessTokenOf } from "./access-token.js";
 import { PurgeProof } from "./purge-proof.js";
@@ -6561,9 +6567,14 @@ export async function runOnce<E extends SettingsDeclaration>(
       const unsent = unsentEdits(spec, item, agreement);
       if (!isDeepStrictEqual(unsent, agreement.unsent ?? {}))
         store.set(id, { ...agreement, unsent });
-      const fields = Object.keys(unsent);
+      const standing = Object.fromEntries(
+        Object.entries(unsent).filter(([field]) =>
+          holdsUnsent(spec, item, { ...agreement, unsent }, field),
+        ),
+      );
+      const fields = Object.keys(standing);
       if (item.state !== "trashed" && fields.length > 0)
-        said.push({ id, text: unsentText(spec, item, unsent), fields });
+        said.push({ id, text: unsentText(spec, item, standing), fields });
     }
     if (said.length <= givenUpNamed)
       for (const { id, text } of said) raised.set(`edit-left:${id}`, text);

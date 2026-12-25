@@ -271,6 +271,18 @@ describe("an edit not sent before the mapping moved its field", () => {
     await staysAndIsNamed("second");
   });
 
+  it("clears nothing at the vendor, which took it with no answer", async () => {
+    held.unreachable = new Set([row().id]);
+    await ran();
+    expect(sent()).toEqual([["note"]]);
+    held.unreachable = undefined;
+    carry({ ...from("title"), remark: { from: "note" } });
+    await ran([entry({ note: "by a person" })]);
+    expect(sent()).toEqual([]);
+    expect(row().properties["remark"]).toBe("by a person");
+    expect(harness.problems()).toEqual({});
+  });
+
   it("stays where the new field holds the owner's value", async () => {
     harness.server.edit(row().id, { remark: "the owner's" });
     await staysAndIsNamed("the owner's");
@@ -658,6 +670,21 @@ it.each<[string, Fields, Fields]>([
     expect(sent()).toEqual([]);
   },
 );
+
+it("fills a field moved while its item was in the bin, where the vendor's answer to the trash had changed it", async () => {
+  const kept = { ...from("title"), summary: { from: "note" } };
+  carry(kept);
+  await ran(held.entries);
+  held.answer = ({ kind }) =>
+    kind === "trashed" ? entry({ note: "closed" }) : undefined;
+  harness.server.trash(row().id);
+  await ran();
+  carry({ ...from("title"), remark: { from: "note" } });
+  await ran();
+  harness.server.restore(row().id);
+  await ran([entry({ note: "first" })]);
+  expect(row().properties["remark"]).toBe("first");
+});
 
 it("keeps a person's text in a row that the vendor brings back from the bin", async () => {
   held.revive = true;

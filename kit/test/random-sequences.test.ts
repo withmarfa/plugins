@@ -1,7 +1,15 @@
 import { expect, it } from "vitest";
-import type { Change, Entry } from "../src/define.js";
+import type { Change, Entry, TypeDefinition } from "../src/define.js";
 import { Unreachable } from "../src/rows.js";
-import { Harness, testType, vendor, type Vendor } from "./harness.js";
+import {
+  Harness,
+  linkedType,
+  testFields,
+  testType,
+  vendor,
+  type Vendor,
+} from "./harness.js";
+import type { Row } from "./scripted-server.js";
 
 // `RANDOM_SEQUENCES` is how many to run, and `RANDOM_SEED` where to begin.
 const count = Number(process.env["RANDOM_SEQUENCES"] ?? 0);
@@ -18,6 +26,8 @@ const faults = [
   "the service's tag or favorite lost",
   "tags or a favorite that never agree",
   "a run with no fault that fails",
+  "an edit not sent that nothing names",
+  "an edit never sent that was replaced with no word",
   // The service told of its value once, as an edit in Marfa was the later one.
   "two sides that differ since a conflict was undone before it was sent",
   // The two sides agreed nothing yet, so the service's values stand.
@@ -29,12 +39,31 @@ const faults = [
 type Fault = (typeof faults)[number];
 const allowed: readonly Fault[] = faults.slice(-4);
 
-const fields = ["title", "note", "link"] as const;
+const fields = ["title", "note", "link", "status"] as const;
 const words = ["open", "started", "done"] as const;
 const tagNames = ["a", "b", "c"] as const;
 const favorite = "favorite";
 type Side = "marfa" | "service";
 type Value = string | boolean;
+
+const other = "my.entry";
+const statusOf = (...values: [string, string][]) => ({
+  type: "status" as const,
+  status_values: values.map(([value, group]) => ({ value, group })),
+});
+const kindType: TypeDefinition = {
+  ...linkedType,
+  fields: {
+    ...linkedType.fields,
+    status: statusOf(
+      ["open", "not_started"],
+      ["started", "in_progress"],
+      ["done", "completed"],
+    ) as never,
+  },
+};
+// The other type's word where the kind says "started".
+const doing = "doing";
 
 function randomFrom(seed: number): () => number {
   let state = seed;
@@ -77,6 +106,12 @@ class Unit {
   private replaced: Made | undefined;
   // Set on both sides as a run read it, though one was undone since.
   disputed = false;
+  // What a person set that no run is to send, until one side changes it.
+  aside: Value | undefined;
+  // The last of those, which no run sends if it is set again over an unsent one.
+  asideOnce: Value | undefined;
+  // As the service last stated it.
+  private heard: Value;
   // Sent with no answer, by when, until a run that ended well read the service.
   // Its user setting one of them can't be told from the answer.
   private readonly unanswered = new Map<Value, number>();
@@ -88,6 +123,7 @@ class Unit {
     readonly name: string,
     value: Value,
   ) {
+    this.heard = value;
     this.here = {
       marfa: { value, from: undefined },
       service: { value, from: undefined },
@@ -100,6 +136,7 @@ class Unit {
     this.answered = true;
     this.disputed ||= this.contested();
     this.unwritten.add(this.here.service.value);
+    this.heard = this.here.service.value;
     return this.here.service.value;
   }
 
@@ -246,6 +283,14 @@ class Unit {
     return [mine, theirs];
   }
 
+  // What a person set and no run has carried is agreed as it stands.
+  setAside(): void {
+    const last = this.last("marfa");
+    const { value } = this.here.marfa;
+    if (last?.value !== value || last.reached || value === this.heard) return;
+    this.aside = this.asideOnce = value;
+  }
+
   settle(): void {
     this.made = [];
     this.replaced = undefined;
@@ -307,6 +352,28 @@ class Sequence {
   // What a run sent and got no answer to, or had yet to send as it was limited.
   private untaken: { id: string; name: string; value: Value }[] = [];
   private words = new Set<string>();
+  // What the last run named as not sent, and what runs said was replaced.
+  private naming = new Set<string>();
+  private replaced = new Set<string>();
+  // Turns the kind off and on, maps it onto another type and back, and moves the
+  // field that keeps the note there.
+  private readonly remaps: boolean;
+  private on = true;
+  // The run under way is the first with the kind on again: an edit that it finds
+  // as it settles the rows stays unsent, and one made later is sent.
+  private begins = false;
+  private onto: string = testType.id;
+  private notePlace = "note";
+  // Where the last run that ended well keeps the note of a row on that type.
+  private noteAt = "note";
+  // Edits of the note that the mapping left where they were made.
+  private readonly strays = new Map<
+    Thing,
+    { readonly place: string; readonly value: Value }
+  >();
+  // What the kit wrote of the kind in the last run that ended well, and in this.
+  private written = "";
+  private writes = "";
 
   private constructor(
     private readonly harness: Harness,
@@ -317,6 +384,26 @@ class Sequence {
     this.answers = this.chance(0.7) ? "whole" : "none";
     this.delta = this.chance(0.5);
     this.repeats = this.chance(0.5);
+    this.remaps = this.chance(0.5);
+    if (this.remaps) {
+      this.held.kindType = kindType;
+      this.held.kindFields = [...testFields, "status"];
+      harness.server.types.set(testType.id, { ...kindType });
+      harness.server.installType({
+        id: other,
+        fields: {
+          title: { type: "string" },
+          note: { type: "string" },
+          summary: { type: "string" },
+          link: { type: "url" },
+          status: statusOf(
+            ["open", "not_started"],
+            [doing, "in_progress"],
+            ["done", "completed"],
+          ),
+        },
+      });
+    }
     this.held.journaled = this.chance(0.5);
     this.held.tagKind = { tags: true, favorite: true };
     this.held.duringChange = () => {
@@ -332,18 +419,20 @@ class Sequence {
     this.held.twoWayRead = async (context) => {
       this.read = this.now();
       this.left = new Set();
+      this.writes = JSON.stringify(context.written(testType.id));
+      const whole = !this.delta || this.writes !== this.written;
       await context.upsert(
         testType.id,
         [...this.things.values()]
           .filter(
             ({ id, changed }) =>
-              !this.delta || changed > this.since || this.again.has(id),
+              whole || changed > this.since || this.again.has(id),
           )
           .map((one) => this.entry(one)),
       );
     };
     this.steps.push(
-      `seed ${String(seed)}: ${this.timed ? "timed" : "untimed"}, answers ${this.answers}, ${this.held.journaled ? "journaled" : "direct"}${this.delta ? ", reads what changed" : ""}${this.repeats ? ", repeats words" : ""}${compares ? ", compared before each write" : ""}`,
+      `seed ${String(seed)}: ${this.timed ? "timed" : "untimed"}, answers ${this.answers}, ${this.held.journaled ? "journaled" : "direct"}${this.delta ? ", reads what changed" : ""}${this.repeats ? ", repeats words" : ""}${compares ? ", compared before each write" : ""}${this.remaps ? ", mapped anew" : ""}`,
     );
   }
 
@@ -380,7 +469,7 @@ class Sequence {
     const at = this.now();
     const keeps =
       compared === undefined && this.chance(0.15) && this.faulty && !one.fresh;
-    const kept = keeps ? [this.pick(fields)] : [];
+    const kept = keeps ? [this.pick(this.fields)] : [];
     if (keeps) this.left.add(one.id);
     const value = (name: string) => {
       const unit = one.units.get(name);
@@ -392,7 +481,7 @@ class Sequence {
       source_id: one.id,
       properties: {
         ...Object.fromEntries(
-          fields
+          this.fields
             .filter((name) => !kept.includes(name))
             .map((name) => [name, value(name)]),
         ),
@@ -405,6 +494,24 @@ class Sequence {
     };
   }
 
+  private get fields(): (typeof fields)[number][] {
+    return fields.filter((name) => this.remaps || name !== "status");
+  }
+
+  private placeOn(row: Row, name: string): string {
+    return name === "note" && row.type === other ? this.noteAt : name;
+  }
+
+  // As the kind reads it, or none until a run fills its new place.
+  private shown(row: Row, name: string): Value | undefined {
+    const value = row.properties[this.placeOn(row, name)];
+    return value === doing
+      ? "started"
+      : typeof value === "string"
+        ? value
+        : undefined;
+  }
+
   private row(id: string) {
     return this.harness.server.rows.find(({ source_id }) => source_id === id);
   }
@@ -415,11 +522,12 @@ class Sequence {
       const row = this.row(one.id);
       if (row === undefined) continue;
       const tags = this.harness.server.tags.get(row.id) ?? [];
-      for (const [name, unit] of one.units)
-        unit.carried(
-          "marfa",
-          isField(name) ? String(row.properties[name]) : tags.includes(name),
-        );
+      for (const [name, unit] of one.units) {
+        const value = isField(name)
+          ? this.shown(row, name)
+          : tags.includes(name);
+        if (value !== undefined) unit.carried("marfa", value);
+      }
     }
   }
 
@@ -437,7 +545,17 @@ class Sequence {
     if (side === "marfa" && row.state !== "active") return;
     this.look();
     const name =
-      named?.name ?? this.pick([...fields, ...fields, ...tagNames, favorite]);
+      named?.name ??
+      this.pick([...this.fields, ...this.fields, ...tagNames, favorite]);
+    if (side === "marfa" && name === "note" && this.noteAt !== this.notePlace)
+      return;
+    // A rewrite never erases a word that its type lacks, so it would wait.
+    if (
+      side === "marfa" &&
+      name === "status" &&
+      this.harness.server.mapping.rewrites.length > 0
+    )
+      return;
     const unit = unitOf(one, name);
     const now = unit.value(side);
     const before = unit.before(side);
@@ -452,13 +570,25 @@ class Sequence {
           ? before
           : name === "link"
             ? `https://${side}.example/${String(this.made)}`
-            : name === "note" && this.repeats
+            : name === "status" || (name === "note" && this.repeats)
               ? this.pick(words.filter((word) => word !== now))
               : `${side} ${String(this.made)}`);
     unit.set(side, value, this.now());
+    if (side === "marfa") {
+      unit.aside = undefined;
+      const inexact = name === "status" && value === "started";
+      if (!this.on || (inexact && this.onto === other)) unit.setAside();
+      if (this.begins) unit.asideOnce = value;
+    }
     one.early ||= side === "marfa" && one.fresh;
     if (side === "service") one.changed = this.now();
-    else if (isField(name)) this.harness.server.edit(row.id, { [name]: value });
+    else if (isField(name))
+      this.harness.server.edit(row.id, {
+        [this.placeOn(row, name)]:
+          name === "status" && value === "started" && row.type === other
+            ? doing
+            : value,
+      });
     else {
       const tags = this.harness.server.tags.get(row.id) ?? [];
       this.harness.server.setTags(
@@ -469,12 +599,86 @@ class Sequence {
     this.steps.push(`${side} sets ${name} of ${one.id} to ${String(value)}`);
   }
 
+  // Turns the kind off or on, or maps it anew, but for a mapping that leaves rows
+  // on a type it no longer names, where nothing of theirs is carried.
+  private remap(): void {
+    const { mapping } = this.harness.server;
+    if (
+      this.on &&
+      (mapping.rewrites.length > 0 || this.noteAt !== this.notePlace)
+    )
+      return;
+    const live = [...this.things].every(
+      ([id, one]) =>
+        (this.row(id)?.state ?? "active") === "active" &&
+        unitOf(one, "status").aside === undefined,
+    );
+    const way = !this.on
+      ? "on"
+      : this.pick([
+          "off",
+          ...(this.onto === other
+            ? ["to another field", ...(live ? ["back"] : [])]
+            : ["onto another type", ...(live ? ["with its rows"] : [])]),
+        ]);
+    this.look();
+    for (const one of this.things.values()) {
+      const row = this.row(one.id);
+      const note = unitOf(one, "note");
+      if (way === "off")
+        for (const [name, unit] of one.units)
+          if (isField(name)) unit.setAside();
+          // Agreed again from both sides once the kind is on.
+          else unit.aside = unit.value("marfa");
+      if (way === "back" || way === "with its rows") this.strays.delete(one);
+      if (way.endsWith("type") || way.endsWith("rows")) {
+        const status = unitOf(one, "status");
+        if (status.value("marfa") === "started") status.setAside();
+      }
+      if (way !== "to another field" || row?.type !== other) continue;
+      note.setAside();
+      if (note.aside !== undefined)
+        this.strays.set(one, { place: this.noteAt, value: note.aside });
+      note.aside = undefined;
+      note.settle();
+    }
+    if (way === "on" || way === "off") this.on = this.begins = way === "on";
+    else if (way === "to another field")
+      this.notePlace = this.notePlace === "note" ? "summary" : "note";
+    else this.onto = way === "back" ? testType.id : other;
+    if (this.onto !== other) this.notePlace = this.noteAt = "note";
+    mapping.version += 1;
+    mapping.kinds["entry"] = {
+      enabled: this.on,
+      target_type: this.onto,
+      ...(this.onto === other && {
+        fields: {
+          title: { from: "title" },
+          [this.notePlace]: { from: "note" },
+          link: { from: "link" },
+          status: { from: "status" },
+        },
+      }),
+    };
+    if (way === "back" || way === "with its rows")
+      mapping.rewrites = [
+        {
+          number: mapping.version,
+          version: mapping.version,
+          kinds: ["entry"],
+          requested_at: new Date(this.now()).toISOString(),
+        },
+      ];
+    this.harness.server.saveMapping();
+    this.steps.push(`the owner maps the kind ${way}`);
+  }
+
   // Trashes an item in Marfa, or restores one, which the service only closes. The
   // journaling stand-in answers a remake of what the service still holds as made,
   // so it is given none.
   private move(): void {
     const row = this.row(this.pick([...this.things.keys()]));
-    if (row === undefined) return;
+    if (row === undefined || !this.on) return;
     const trash = row.state === "active";
     if (!trash && this.held.journaled === true) return;
     if (trash) this.harness.server.trash(row.id);
@@ -569,10 +773,13 @@ class Sequence {
         server.refuseWhere(`${method} ${path}`, () => true, 503, "unavailable");
       else if (faulty && this.chance(0.01)) this.edit("marfa");
     };
+    this.begins &&= this.on;
     const code = await this.harness.twoWay(this.held);
+    if (code === 0) this.begins = false;
     server.beforeAnswer = undefined;
     server.stopRefusing();
     this.failing = undefined;
+    if (code === 0 && this.on) this.noteAt = this.notePlace;
     this.look();
     if (this.missed)
       for (const { id, units } of this.things.values())
@@ -584,20 +791,21 @@ class Sequence {
     if (code === 0) {
       const waiting = JSON.stringify(this.harness.kept()["outbound"] ?? []);
       for (const one of this.things.values()) {
-        one.fresh = false;
+        one.fresh &&= !this.on;
         const waits = waiting.includes(JSON.stringify(one.id));
         for (const unit of one.units.values())
           unit.ended(waits ? undefined : this.read);
       }
       this.since = this.read;
       this.again = this.left;
+      this.written = this.writes;
     } else for (const id of this.left) this.again.add(id);
     if (!faulty && code !== 0)
       this.found.push([
         "a run with no fault that fails",
         this.harness.lines.slice(-3).join("; "),
       ]);
-    this.said();
+    this.said(code === 0);
   }
 
   private find(one: Thing, fault: Fault, what: string): void {
@@ -607,7 +815,40 @@ class Sequence {
     ]);
   }
 
-  private said(): void {
+  // Of what stands unsent, only what a run names now counts.
+  private saidUnsent(ended: boolean): void {
+    this.naming = new Set();
+    for (const [key, message] of Object.entries(this.harness.problems())) {
+      this.steps.push(`  says ${key}: ${message}`);
+      for (const one of this.things.values()) {
+        const id = this.row(one.id)?.id;
+        if (id === undefined || !message.includes(id)) continue;
+        if (key.startsWith("replaced:")) this.replaced.add(`${one.id} note`);
+        if (!/^edits?-left/.test(key)) continue;
+        for (const [, named = ""] of message.matchAll(
+          new RegExp(`([a-z]+(?:, [a-z]+)*) on ${id}`, "g"),
+        ))
+          for (const field of named.split(", ")) {
+            this.naming.add(`${one.id} ${field}`);
+            const unit = unitOf(one, field);
+            if (
+              ended &&
+              unit.value("marfa") === unit.value("service") &&
+              Math.max(one.changed, unit.last("marfa")?.at ?? 0) <= this.read &&
+              !this.strays.has(one)
+            )
+              this.find(
+                one,
+                "a condition that names an edit no one made",
+                `${key} of ${field}`,
+              );
+          }
+      }
+    }
+  }
+
+  private said(ended: boolean): void {
+    this.saidUnsent(ended);
     for (const [key, message] of Object.entries(this.harness.problems())) {
       const [name, id] = key.split(":");
       if (name === undefined || !/^(conflict-|put-back)/.test(name)) continue;
@@ -615,12 +856,13 @@ class Sequence {
         this.harness.server.byId(id ?? "").source_id ?? "",
       );
       if (one === undefined) continue;
-      this.steps.push(`  says ${name} of ${one.id}: ${message}`);
       for (const field of fields) {
         if (!new RegExp(`\\b${field}\\b`).test(message.split(" on ")[0] ?? ""))
           continue;
         this.words.add(`${one.id} ${field}`);
+        if (name === "conflict-lost") this.replaced.add(`${one.id} ${field}`);
         const unit = one.units.get(field);
+        if (unit?.aside !== undefined) continue;
         if (unit?.disputed !== true && unit?.contested() !== true)
           this.find(
             one,
@@ -631,8 +873,33 @@ class Sequence {
     }
   }
 
+  // An edit that no run sends is named while it stands, and said to be replaced.
+  private unsent(one: Thing, name: string, aside: Value, held: unknown): void {
+    const key = `${one.id} ${name}`;
+    const there = unitOf(one, name).value("service");
+    if (held === aside) {
+      if (held !== there && !this.naming.has(key))
+        this.find(
+          one,
+          "an edit not sent that nothing names",
+          `${name}: ${String(held)} here, ${String(there)} there`,
+        );
+    } else if (aside !== there && !this.replaced.has(key))
+      this.find(
+        one,
+        "an edit never sent that was replaced with no word",
+        `${name}: ${String(aside)}, now ${String(held)}`,
+      );
+  }
+
   // What each side holds once three runs met no fault.
   private settled(): void {
+    for (const [one, { place, value }] of this.strays) {
+      const row = this.row(one.id);
+      if (row?.state !== "active") continue;
+      this.unsent(one, "note", value, row.properties[place]);
+      if (row.properties[place] !== value) this.strays.delete(one);
+    }
     for (const one of this.things.values()) {
       const row = this.row(one.id);
       if (row?.state !== "active") continue;
@@ -654,6 +921,13 @@ class Sequence {
           );
         };
         const wanted = unit.wanted();
+        if (this.naming.has(key) && here === unit.asideOnce) unit.aside = here;
+        if (unit.aside !== undefined) {
+          if (field) this.unsent(one, name, unit.aside, here);
+          if (here === there || here !== unit.aside) unit.aside = undefined;
+          unit.settle();
+          continue;
+        }
         if (here !== there)
           this.find(
             one,
@@ -687,9 +961,12 @@ class Sequence {
         }
         unit.settle();
       }
-      one.early = false;
+      one.early &&= [...one.units.values()].some(
+        (unit) => unit.value("marfa") !== unit.value("service"),
+      );
     }
     this.words = new Set();
+    this.replaced = new Set();
   }
 
   private add(): void {
@@ -701,6 +978,7 @@ class Sequence {
           title: `${id} title`,
           note: `${id} note`,
           link: `https://a.example/${id}`,
+          ...(this.remaps && { status: "open" }),
           a: true,
           b: false,
           c: true,
@@ -737,8 +1015,10 @@ class Sequence {
         for (let at = 0; at < edits; at += 1)
           this.edit(this.pick(["marfa", "service"]));
         if (this.chance(0.1)) this.move();
+        if (this.remaps && this.chance(0.3)) this.remap();
         await this.sync(this.chance(0.7));
       }
+      if (!this.on) this.remap();
       const during = this.held.duringChange;
       this.held.duringChange = undefined;
       for (let runs = 0; runs < 3; runs += 1) await this.sync(false);

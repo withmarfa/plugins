@@ -318,7 +318,13 @@ export function settleFields(
     ],
     wrote: { ...wrote },
   };
-  for (const key of ["waiting", "moved", "theirs"] as const) {
+  for (const key of [
+    "waiting",
+    "moved",
+    "theirs",
+    "sent",
+    "beforeBin",
+  ] as const) {
     Reflect.deleteProperty(next, key);
     const left = without<unknown>(agreement[key], settled);
     if (left !== undefined) Object.assign(next, { [key]: left });

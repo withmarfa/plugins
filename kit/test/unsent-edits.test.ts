@@ -196,6 +196,17 @@ describe("an edit made while its kind was off", () => {
     expect(problems()).toEqual({});
   });
 
+  it("is named again where another edit of the field was undone before it was sent", async () => {
+    held.unreachable = new Set([row().id]);
+    harness.server.edit(row().id, { note: "later" });
+    await run();
+    expect(left()).toContain(`to title on ${row().id}`);
+    held.unreachable = undefined;
+    harness.server.edit(row().id, { note: "mine" });
+    expect(await run()).toEqual([]);
+    expect(left()).toContain(`to title, note on ${row().id}`);
+  });
+
   it("is said to be replaced by the vendor's later change", async () => {
     await run([entry({ note: "second" })]);
     expect(row().properties).toMatchObject({ title: "Mine", note: "second" });
