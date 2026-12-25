@@ -155,7 +155,6 @@ export function statusAgain(
     paired === undefined ||
     base === undefined ||
     edit?.at === undefined ||
-    item.state === "trashed" ||
     edit.mark !== unsentMark(kind, item, status) ||
     !permitsStatus(kind, item, status)
   )

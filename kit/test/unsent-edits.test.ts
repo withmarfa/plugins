@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Entry, TypeDefinition } from "../src/define.js";
+import { mark, type Agreement } from "../src/agreement.js";
+import type { Entry, Item, TypeDefinition } from "../src/define.js";
+import type { Spec } from "../src/rows.js";
+import { statusAgain } from "../src/unsent.js";
 import {
   Harness,
   linkedType,
@@ -774,6 +777,30 @@ it("says nothing of an edit that a person changed as the run went on", async () 
   expect(row().properties).toMatchObject({ title: "Theirs", note: "later" });
   expect(problems()).toEqual({});
   expect(await run()).toEqual([{ note: "later" }]);
+});
+
+it("sends no status in place of the one that a person has set since", () => {
+  const agreement: Agreement = {
+    vendor: { status: mark("open") },
+    marfa: { status: mark("waiting") },
+    state: "active",
+    paired: { vendor: "open", row: "waiting", type: own, base: "open" },
+    unsent: { status: { mark: mark("waiting"), at: later } },
+  };
+  const again = (status: string) =>
+    statusAgain(
+      {
+        type: own,
+        fields: ["status"],
+        statusField: "status",
+        twoWay: true,
+        readOnly: new Set<string>(),
+      } as unknown as Spec,
+      { state: "active", properties: { status } } as unknown as Item,
+      agreement,
+    );
+  expect(again("waiting").waiting).toEqual({ status: later });
+  expect(again("done")).toBe(agreement);
 });
 
 it("says nothing of an edit that waits to be sent again", async () => {
