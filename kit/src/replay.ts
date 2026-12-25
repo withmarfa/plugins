@@ -118,8 +118,9 @@ const takenBack = (
   live: Item | undefined,
 ): live is Item => live?.type === item.type && live.state !== "trashed";
 
-// Nothing of the edit is on the row any more, and the vendor's later change has
-// replaced some of it, which sending it again would undo.
+// Nothing of the edit is on the row any more, and some of it is the vendor's
+// again: a later change there replaced it, which sending it again would undo, or
+// a person undid it.
 function isReplaced(
   { kind, item, changed }: Change,
   live: Item | undefined,
