@@ -326,6 +326,7 @@ export function observe(
       continue;
     }
     reverted ||=
+      agreement.stateBy !== "cascade" &&
       item.state === agreement.state &&
       agreement.waiting?.[stateKey] !== undefined;
     const after = laterThan(item.updated_at, stateAt);
@@ -402,7 +403,7 @@ export function observe(
   Reflect.deleteProperty(next, "stateAt");
   if (stateSince === undefined) Reflect.deleteProperty(next, "doubted");
   else if (movedSince && stateBy === undefined) next.doubted = true;
-  if (reverted) Reflect.deleteProperty(next, "refused");
+  if (reverted || movedSince) Reflect.deleteProperty(next, "refused");
   if (stateBy !== undefined) next.stateBy = stateBy;
   if (stateBy !== undefined && stateAt !== undefined) next.stateAt = stateAt;
   if (Object.keys(waiting).length > 0) next.waiting = waiting;

@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   defineConnector,
-  type ChangeKind,
   type ConnectionDefinition,
   type Entry,
 } from "../src/define.js";
@@ -52,7 +51,7 @@ function fixture(names: Record<string, Page>, delta = false, bins = false) {
   const sent: string[] = [];
   const use: {
     fault?: Fault | undefined;
-    refuses?: ChangeKind;
+    refuses?: string;
     unread?: boolean;
   } = {};
   const entry = (id: string, { title, under, changed_at }: Page): Entry => ({
@@ -64,10 +63,14 @@ function fixture(names: Record<string, Page>, delta = false, bins = false) {
         under === undefined ? [] : [{ type: linkedType.id, id: under }],
     },
   });
+  const ask = (what: string): void => {
+    sent.push(what);
+    if (what === use.refuses) throw new Refused("not allowed");
+  };
   const send = (what: string, land: () => void): void => {
     const { fault } = use;
     use.fault = undefined;
-    sent.push(what);
+    ask(what);
     if (fault === "refused") throw new Refused("not allowed");
     if (fault === "declined") throw new Declined("not Marfa's to delete");
     if (fault === "down") throw new Unreachable("the vendor is down");
@@ -130,7 +133,6 @@ function fixture(names: Record<string, Page>, delta = false, bins = false) {
         return Promise.resolve(undefined);
       }
       if (page === undefined) throw new Refused(`${id} is gone`);
-      if (kind === use.refuses) throw new Refused("not allowed");
       send(`${kind} ${id}`, () => {
         if (changed.has("title")) page.title = String(item.properties["title"]);
       });
@@ -146,7 +148,7 @@ function fixture(names: Record<string, Page>, delta = false, bins = false) {
       }
       const under =
         connections?.[childOf.id]?.added[0]?.properties["vendor_id"];
-      sent.push(`remake ${id}`);
+      ask(`remake ${id}`);
       held.set(`${id}+`, {
         title: String(item.properties["title"]),
         ...(typeof under === "string" && { under }),
@@ -280,7 +282,7 @@ describe("a restore that got no answer", () => {
     harness.server.trash(id);
     await f.once();
     harness.server.restore(id);
-    f.use.refuses = "restored";
+    f.use.refuses = "restored a";
     await f.once();
     harness.server.trash(id);
     await f.once();
@@ -514,6 +516,34 @@ describe.each([false, true])(
 );
 
 describe("a row that another row's trash took", () => {
+  it.each([
+    ["its row changed", false],
+    ["the log no longer reached back", true],
+  ])(
+    "whose remake was refused isn't offered again though %s, until a person moves it",
+    async (_, lost) => {
+      const f = fixture(nested);
+      await f.once();
+      const [a, b] = [harness.server.row("a").id, harness.server.row("b").id];
+      harness.server.trash(a);
+      await f.once();
+      harness.server.restore(a);
+      f.use.refuses = "remake b";
+      await f.once();
+      expect(f.sent()).toEqual(["trash a", "remake a", "remake b"]);
+      if (lost) harness.server.tooOld = true;
+      else harness.server.edit(b, { note: "Not carried" });
+      await f.once();
+      expect(f.sent()).toEqual([]);
+      expect(Object.keys(harness.problems())).toContain(`change-refused:${b}`);
+      harness.server.tooOld = false;
+      harness.server.trash(b);
+      harness.server.restore(b);
+      await f.once();
+      expect(f.sent()).toEqual(["remake b"]);
+    },
+  );
+
   it.each<[string, Fault | undefined, boolean]>([
     ["between two runs", undefined, false],
     ["with a run that didn't reach the vendor", "down", false],
