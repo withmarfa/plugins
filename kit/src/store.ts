@@ -163,6 +163,9 @@ export interface Kept extends KeptHolds, KeptProof {
   ownTombstones?: Record<string, string>;
   // As `Unanswered` keeps them.
   unanswered?: KeptUnanswered;
+  // By a kind's own type, where in the log to begin reading for the purges of
+  // rows with an unanswered write, since Marfa kept the kind's rows from the key.
+  purgesFrom?: Record<string, string>;
 }
 
 // The state document as the instance keeps it, without the conditions.
@@ -212,6 +215,7 @@ export function stateOf(kept: Kept): Record<string, unknown> {
         ownTombstones: kept.ownTombstones,
       }),
     ...(kept.unanswered !== undefined && { unanswered: kept.unanswered }),
+    ...(kept.purgesFrom !== undefined && { purgesFrom: kept.purgesFrom }),
     ...(kept.instance !== undefined && { instance: kept.instance }),
     ...(kept.unagreed !== undefined && { unagreed: kept.unagreed }),
     ...(kept.agreedSince !== undefined && { agreedSince: kept.agreedSince }),
@@ -552,6 +556,10 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...((Object.keys(relinked.rows).length > 0 ||
       relinked.overflowed === true) && { relinked }),
     ...(unanswered !== undefined && { unanswered }),
+    ...(isRecord(kept["purgesFrom"]) &&
+      isTexts(Object.values(kept["purgesFrom"])) && {
+        purgesFrom: kept["purgesFrom"] as Record<string, string>,
+      }),
     ...Object.fromEntries(
       (["instance", "unagreed", "agreedSince"] as const).flatMap((key) =>
         typeof kept[key] === "string" ? [[key, kept[key]]] : [],

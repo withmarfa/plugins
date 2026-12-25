@@ -2684,16 +2684,17 @@ export class ScriptedServer {
     }
     if (method === "GET" && url.pathname === "/events") {
       const named = url.searchParams.get("type")?.split(",") ?? [];
-      const closed = named.find((type) => this.closed(type));
-      if (closed !== undefined) {
-        refuse(403, "type_not_permitted", `Missing type.${closed}:read`);
-        return;
-      }
-      const unknown = named.find((type) => !this.types.has(type));
-      if (unknown !== undefined) {
-        refuse(400, "unknown_type", `Unknown type: ${unknown}`, {
-          type: unknown,
-        });
+      // `events/type-unreadable`, `events/type-unknown`, `events/type-entry-order`
+      const refused = named.find(
+        (type) => !this.types.has(type) || this.permission(type) === "none",
+      );
+      if (refused !== undefined) {
+        if (this.types.has(refused))
+          refuse(403, "type_not_permitted", `Missing type.${refused}:read`);
+        else
+          refuse(400, "unknown_type", `Unknown type: ${refused}`, {
+            type: refused,
+          });
         return;
       }
       this.stream(url.searchParams, headers["last-event-id"], res);

@@ -554,7 +554,7 @@ describe("a purge over a pending create while its kind is off", () => {
       expect(await f.once()).toBe(0);
       expect(await f.once()).toBe(0);
       expect(f.seen()).toEqual([]);
-      expect(harness.kept()["outbound"]).toMatchObject([{ purged: {} }]);
+      expect(harness.kept()["outbound"]).toHaveLength(1);
 
       put(f, true);
       f.sends([
