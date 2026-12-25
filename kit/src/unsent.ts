@@ -105,6 +105,28 @@ export function unsentEdits(
     : { ...unsent, [status]: edit };
 }
 
+// A status that was never sent is agreed by neither side once another that can't
+// be sent replaces it, so it is an edit where a person sets it again.
+export function unagreedStatus(
+  kind: Spec,
+  agreement: Agreement,
+  unsent: Readonly<Record<string, Unsent>>,
+): Agreement {
+  const status = statusOf(kind);
+  const { paired } = agreement;
+  const vendor = paired && lastVendorWord(paired);
+  if (
+    status === undefined ||
+    vendor === undefined ||
+    paired?.base === undefined ||
+    unsent[status] === undefined ||
+    unsent[status].mark === mark(paired.base) ||
+    agreement.unsent?.[status]?.mark !== mark(paired.base)
+  )
+    return agreement;
+  return { ...agreement, paired: { ...paired, base: vendor } };
+}
+
 // The edit of a status that its type now has a word for, as one yet to be sent.
 export function statusAgain(
   kind: Spec,

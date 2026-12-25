@@ -238,6 +238,7 @@ import {
 import {
   holdsUnsent,
   statusAgain,
+  unagreedStatus,
   statusOf,
   unsentEdits,
   unsentText,
@@ -6574,7 +6575,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       const { item, spec } = row;
       const unsent = unsentEdits(spec, item, agreement);
       if (!isDeepStrictEqual(unsent, agreement.unsent ?? {}))
-        store.set(id, { ...agreement, unsent });
+        store.set(id, { ...unagreedStatus(spec, agreement, unsent), unsent });
       const standing = Object.fromEntries(
         Object.entries(unsent).filter(([field]) =>
           holdsUnsent(spec, item, { ...agreement, unsent }, field),

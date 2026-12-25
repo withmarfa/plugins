@@ -29,7 +29,6 @@ import {
 } from "./agreement.js";
 import { namedField, stampStatus, type FieldMap } from "./mapping.js";
 import {
-  atWord,
   literalOf,
   lastVendorWord,
   pairedOn,
@@ -2065,19 +2064,18 @@ export class Rows {
       const literal = typeof written === "string" ? written : null;
       const vendor = typeof observation === "string" ? observation : null;
       const pending = merged.agreement.waiting?.[field] !== undefined;
-      const base =
-        agreement?.unsent?.[field]?.mark === mark(literal)
-          ? agreement.paired?.base
-          : literal;
-      const paired = {
-        vendor,
-        row: literal,
-        type: this.kind.type,
-        base: pending ? vendor : base,
-      };
       return {
         ...merged,
-        agreement: { ...merged.agreement, paired: atWord(paired, literal) },
+        agreement: {
+          ...merged.agreement,
+          paired: {
+            vendor,
+            row: literal,
+            type: this.kind.type,
+            base: pending ? vendor : literal,
+            ...(pending && { choice: literal }),
+          },
+        },
       };
     }
     const last = agreement?.paired && lastVendorWord(agreement.paired);

@@ -20,10 +20,10 @@ import {
   watchedFields,
   type Spec,
 } from "./rows.js";
-import { atWord, lastVendorWord, literalOf } from "./status.js";
+import { lastVendorWord, literalOf } from "./status.js";
 import type { CarriedKind } from "./store.js";
 import { apartTags, carriedTags, favoriteTag, fitTags } from "./tags.js";
-import { unsentMark } from "./unsent.js";
+import { unsentEdits, unsentMark } from "./unsent.js";
 
 // With no record and no key, the kind is taken as carried all along.
 export function begins(
@@ -73,10 +73,12 @@ export function settleRow(
   const state = agreedState(item.state);
   // Never sent, so a status loses the time that would send it.
   const unsent = Object.fromEntries(
-    Object.entries(agreement.unsent ?? {}).map(([field, { mark, place }]) => [
-      field,
-      { mark, ...(place !== undefined && { place }) },
-    ]),
+    Object.entries(unsentEdits(kind, item, agreement)).map(
+      ([field, { mark, place }]) => [
+        field,
+        { mark, ...(place !== undefined && { place }) },
+      ],
+    ),
   );
   // A row with nothing agreed holds no edit of a person's to tell apart.
   if (Object.keys(agreement.marfa).length > 0)
@@ -116,19 +118,15 @@ export function settleRow(
   }
   const status = kind.fieldMap?.statusField() ?? kind.statusField;
   if (agreement.paired !== undefined && status !== undefined) {
-    const { type, base } = agreement.paired;
+    const { type } = agreement.paired;
     const vendor = lastVendorWord(agreement.paired);
     const word = literalOf(item.properties, status);
-    // An edit keeps the word from before it, which a later one is told by.
-    next.paired = atWord(
-      {
-        ...(vendor !== undefined && { vendor }),
-        type,
-        row: word,
-        base: base === undefined ? word : base,
-      },
-      word,
-    );
+    next.paired = {
+      ...(vendor !== undefined && { vendor }),
+      type,
+      row: word,
+      base: word,
+    };
   }
   let differs = changed.length > 0 || state !== agreement.state;
   for (const [type, standing] of Object.entries(connections)) {

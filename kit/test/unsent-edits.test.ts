@@ -128,6 +128,36 @@ describe("a status that the type its kind is mapped onto has no word for", () =>
     expect(row().properties["status"]).toBe("done");
     expect(Object.keys(problems())).toEqual([`conflict-lost:${row().id}`]);
   });
+
+  it("is named once the kind is off and on, though the run that found it was cut off", async () => {
+    await run([entry()]);
+    map({ target_type: plan });
+    await run();
+    harness.server.edit(row().id, { status: "waiting", note: "mine" });
+    held.entries = [entry()];
+    held.answer = () => {
+      harness.server.beforeAnswer = ({ method, path }) => {
+        if (!path.endsWith("/hold"))
+          harness.server.refuseWhere(
+            `${method} ${path}`,
+            () => true,
+            503,
+            "unavailable",
+          );
+      };
+      return undefined;
+    };
+    expect(await harness.twoWay(held)).not.toBe(0);
+    harness.server.beforeAnswer = undefined;
+    harness.server.stopRefusing();
+    held.answer = undefined;
+    for (const enabled of [false, true]) {
+      map({ target_type: plan, enabled });
+      await run([entry({ note: "mine" })]);
+    }
+    expect(left()).toContain("to status on");
+    expect(left()).not.toContain("note");
+  });
 });
 
 describe.each([

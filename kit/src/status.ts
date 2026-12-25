@@ -125,7 +125,7 @@ export function pairedOn(
   return pairedOf(word, row, type, row);
 }
 
-export function atWord(paired: PairedStatus, row: string | null): PairedStatus {
+function atWord(paired: PairedStatus, row: string | null): PairedStatus {
   const next = { ...paired, row, choice: row };
   if (row === paired.base) Reflect.deleteProperty(next, "choice");
   return next;
