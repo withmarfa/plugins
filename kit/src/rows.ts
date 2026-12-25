@@ -71,6 +71,7 @@ import {
   withOriginalTags,
   type TagChoice,
 } from "./tags.js";
+import { holdsUnsent } from "./unsent.js";
 import { cleaned, copied, instant, uuidV7 } from "./values.js";
 
 export interface Counts {
@@ -1864,8 +1865,26 @@ export class Rows {
       },
       entry,
     });
-    const merged = this.byOwnWord(entry, agreement, plain, kind);
-    return this.withStatus(entry, row.properties, agreement, merged, kind);
+    const merged = this.withStatus(
+      entry,
+      row.properties,
+      agreement,
+      this.byOwnWord(entry, agreement, plain, kind),
+      kind,
+    );
+    const replaced = Object.entries(agreement?.unsent ?? {}).flatMap(
+      ([field, { place }]) =>
+        agreement !== undefined &&
+        place === undefined &&
+        holdsUnsent(kind, row, agreement, field) &&
+        !holdsUnsent(kind, merged, agreement, field) &&
+        ![...merged.lost, ...merged.replaced].includes(field)
+          ? [field]
+          : [],
+    );
+    return replaced.length === 0
+      ? merged
+      : { ...merged, lost: [...merged.lost, ...replaced] };
   }
 
   // Two of the vendor's words can read as one of the row's, so the marks miss a
@@ -3398,6 +3417,7 @@ export class Rows {
     const shaped =
       status !== undefined &&
       !sent.has(status) &&
+      known.unsent?.[status] === undefined &&
       Object.hasOwn(answered.properties, status) &&
       !unknown
         ? (map?.entry(answered) ?? { entry: answered, faults: [] })
@@ -3409,6 +3429,7 @@ export class Rows {
     const taken = kind.fields.filter(
       (field) =>
         known.byHand?.includes(field) !== true &&
+        known.unsent?.[field] === undefined &&
         field !== this.kind.link &&
         field !== status &&
         !sent.has(field) &&

@@ -15,6 +15,7 @@ import { carriable, sayRows, type RowTally, type Spec } from "./rows.js";
 import { literalOf, statusTypeKey } from "./status.js";
 import { fits } from "./store.js";
 import { apartTags, epochOf, fieldOf, fitTags } from "./tags.js";
+import { statusOf } from "./unsent.js";
 
 export const markOf = (
   properties: Readonly<Record<string, unknown>>,
@@ -204,9 +205,6 @@ export function placesBefore(
     ),
   );
 }
-
-const statusOf = (kind: Spec): string | undefined =>
-  kind.fieldMap?.statusField() ?? kind.statusField;
 
 function tagsAgreed(tags: AgreedTags | undefined, value: unknown): boolean {
   if (!Array.isArray(value)) return false;

@@ -239,6 +239,10 @@ describe("an edit not sent before the mapping moved its field", () => {
     );
     await ran();
     expect(sent()).toEqual([]);
+    expect(Object.keys(harness.problems())).toEqual([`edit-left:${row().id}`]);
+    harness.server.edit(row().id, { summary: "tidied" });
+    await ran();
+    expect(sent()).toEqual([]);
     expect(harness.problems()).toEqual({});
   };
 

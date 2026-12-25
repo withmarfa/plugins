@@ -865,6 +865,7 @@ export class Store {
       "settled",
       "carriedAs",
       "byHand",
+      "unsent",
       "wrote",
       "beforeTrash",
       "beside",
@@ -872,7 +873,7 @@ export class Store {
     ] as const)
       if (next[key] === undefined && was?.[key] !== undefined)
         Object.assign(next, { [key]: was[key] });
-    for (const key of ["byHand", "wrote", "beside"] as const)
+    for (const key of ["byHand", "unsent", "wrote", "beside"] as const)
       if (Object.keys(next[key] ?? {}).length === 0)
         Reflect.deleteProperty(next, key);
     if (
@@ -898,7 +899,7 @@ export class Store {
     for (const key of ["unsaid", "sent", "beside"] as const)
       if (next[key] !== undefined && !fitsWhole(next))
         Reflect.deleteProperty(next, key);
-    for (const key of ["theirs", "edited", "moved"] as const)
+    for (const key of ["unsent", "theirs", "edited", "moved"] as const)
       if (next[key] !== undefined && !fits(next))
         Reflect.deleteProperty(next, key);
     this.pending.set(id, next);
@@ -979,6 +980,7 @@ export class Store {
                 agreement.waiting !== undefined ||
                 agreement.tags?.due === true ||
                 agreement.unsaid !== undefined ||
+                agreement.unsent !== undefined ||
                 holdsSent(agreement) ||
                 agreement.copy === true,
               record: agreement,

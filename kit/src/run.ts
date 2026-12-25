@@ -234,6 +234,7 @@ import {
   tagsChanged,
   withHeldTags,
 } from "./tags.js";
+import { statusAgain, statusOf, unsentEdits, unsentText } from "./unsent.js";
 import { saysUnanswered, Unanswered } from "./unanswered.js";
 import { accessTokenOf } from "./access-token.js";
 import { PurgeProof } from "./purge-proof.js";
@@ -6192,7 +6193,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         before,
         placesOn(last, raw.type),
       );
-      const unsent = new Map<string, string>();
+      const unsent = { ...agreement.unsent };
       for (const field of [...fresh.quiet, ...fresh.byHand]) {
         const place = placeIn(before, field);
         if (
@@ -6201,22 +6202,18 @@ export async function runOnce<E extends SettingsDeclaration>(
           kind.twoWay &&
           !mirrors(kind, field, item.properties) &&
           agreement.byHand?.includes(field) !== true &&
-          markOf(raw.properties, place) !== written(place)
+          (unsent[field] !== undefined ||
+            markOf(raw.properties, place) !== written(place))
         )
-          unsent.set(field, place);
+          unsent[field] = { mark: markOf(raw.properties, place), place };
       }
-      if (unsent.size > 0)
-        raised.set(
-          `edit-left:${item.id}`,
-          `the change made in Marfa to ${[...unsent.keys()].join(", ")} on ${item.id} was not sent before the mapping moved it, so it is not sent now; it is still in ${[...unsent.values()].join(", ")}`,
-        );
       store.set(
         item.id,
         settleFields(
           kind,
           item,
           raw.properties,
-          agreement,
+          { ...agreement, unsent },
           fresh,
           last.id,
           (key, message) => raised.set(key, message),
@@ -6553,6 +6550,28 @@ export async function runOnce<E extends SettingsDeclaration>(
       "unagreed",
       `${String(waits.length)} ${one ? "row has" : "rows have"} nothing agreed with the vendor yet, so nothing is carried for ${one ? "it" : "them"} until the vendor next sends ${one ? "it" : "them"}, and for one in the bin, until it is restored first: ${someOf(waits)}`,
     );
+  };
+  // From what is known as the run ends, since the vendor may have replaced one.
+  const sayUnsent = (): void => {
+    const said: { id: string; text: string; fields: string[] }[] = [];
+    for (const [id, agreement] of store.agreements()) {
+      const row = inLane(id);
+      if (row?.spec.twoWay !== true || agreement.copy === true) continue;
+      const { item, spec } = row;
+      const unsent = unsentEdits(spec, item, agreement);
+      if (!isDeepStrictEqual(unsent, agreement.unsent ?? {}))
+        store.set(id, { ...agreement, unsent });
+      const fields = Object.keys(unsent);
+      if (item.state !== "trashed" && fields.length > 0)
+        said.push({ id, text: unsentText(spec, item, unsent), fields });
+    }
+    if (said.length <= givenUpNamed)
+      for (const { id, text } of said) raised.set(`edit-left:${id}`, text);
+    else
+      raised.set(
+        "edits-left",
+        `${String(said.length)} rows each hold a change made in Marfa that is not sent: ${someOf(said.map(({ id, fields }) => `${fields.join(", ")} on ${id}`))}; to send one, change it again in Marfa`,
+      );
   };
   const linkedAs = (kind: Spec, item: Item, link: string | undefined): Item => {
     if (
@@ -8878,6 +8897,19 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...[...read.rows].filter(([, seen]) => !seen.purged).map(([id]) => id),
       ...waitingIds,
     ]);
+    for (const id of waitingIds) {
+      const agreement = store.get(id);
+      const row = inLane(id);
+      const status = row && statusOf(row.spec);
+      if (
+        agreement?.unsent !== undefined &&
+        row !== undefined &&
+        row.item.state !== "trashed" &&
+        status !== undefined &&
+        permitsStatus(row.spec, row.item, status)
+      )
+        store.set(id, statusAgain(row.spec, row.item, agreement));
+    }
     await store.fetch(unanswered.ids);
     await fetchRows(unanswered.ids);
     unansweredRead = true;
@@ -10105,6 +10137,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     for (const id of sentBefore.keys())
       if (!vendorAsked.has(id)) unmarkSent(id);
     store.said();
+    if (recorded) sayUnsent();
     await store.flush();
     if (failure !== undefined && recorded) {
       await keepTagsDue();

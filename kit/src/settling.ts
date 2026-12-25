@@ -23,6 +23,7 @@ import {
 import { lastVendorWord, literalOf } from "./status.js";
 import type { CarriedKind } from "./store.js";
 import { apartTags, carriedTags, favoriteTag, fitTags } from "./tags.js";
+import { unsentMark } from "./unsent.js";
 
 // With no record and no key, the kind is taken as carried all along.
 export function begins(
@@ -70,7 +71,18 @@ export function settleRow(
     else marfa[field] = value;
   }
   const state = agreedState(item.state);
-  let next: Agreement = { ...agreement, marfa, state };
+  // Never sent, so a status loses the time that would send it.
+  const unsent = Object.fromEntries(
+    Object.entries(agreement.unsent ?? {}).map(([field, { mark, place }]) => [
+      field,
+      { mark, ...(place !== undefined && { place }) },
+    ]),
+  );
+  // A row with nothing agreed holds no edit of a person's to tell apart.
+  if (Object.keys(agreement.marfa).length > 0)
+    for (const field of changed)
+      unsent[field] = { mark: unsentMark(kind, item, field) };
+  let next: Agreement = { ...agreement, marfa, state, unsent };
   for (const key of [
     "waiting",
     "refused",
