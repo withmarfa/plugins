@@ -960,7 +960,7 @@ export class GitHubStub {
       return undecodable;
     }
     let header: { alg?: unknown };
-    let claims: { iss?: unknown; iat?: unknown; exp?: unknown };
+    let claims: { iss?: string | number; iat?: unknown; exp?: unknown };
     try {
       header = JSON.parse(
         Buffer.from(head, "base64url").toString("utf8"),
