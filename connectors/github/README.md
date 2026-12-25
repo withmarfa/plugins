@@ -28,7 +28,7 @@ Before the connector sends a change, it looks the item up on GitHub. If somebody
 
 Labels and assignees are merged instead, whichever change is later. The connector sends GitHub only the labels and assignees that you added or removed in Marfa, so those that other people add on GitHub stay, and those that they remove don't come back. The next run then writes GitHub's list to the issue in Marfa. When the connector doesn't know the list that both sides last had, it adds the ones that GitHub lacks and removes nothing, so one that somebody removed on GitHub can come back. GitHub ignores an assignee who may not be assigned: a condition names them, and the next run takes them out in Marfa.
 
-If GitHub takes only part of such a change, such as the labels but not the assignees, the next run sends all of it again. A label that somebody removed on GitHub in between then comes back, and one that somebody put back is removed again.
+If GitHub takes only part of an edit, such as the title but not the labels, or a run stops before Marfa records that GitHub took it, the next run sends all of it again. If somebody undid part of it on GitHub in between, that part is done again: a label that they removed comes back, one that they put back is removed, and an issue that they reopened is closed.
 
 ## What a new row, the bin and a restore do on GitHub
 
