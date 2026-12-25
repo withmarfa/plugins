@@ -7774,6 +7774,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     for (const id of waitingIds)
       if (!due.has(id) && store.get(id)?.tags?.due === true)
         due.set(id, { quiet: false });
+    // The log names a change to tags once, so a row whose write waits stays due.
+    for (const id of suspendedOutbound) due.delete(id);
     if (due.size === 0) return;
     await store.fetch([...due.keys()]);
     const sync = new TagSync({

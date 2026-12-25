@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Change, Entry } from "../src/define.js";
+import type { Change, Entry, TypeDefinition } from "../src/define.js";
 import { Declined, Unreachable } from "../src/rows.js";
 import {
   Harness,
@@ -967,6 +967,54 @@ it("sends again on a later run, with no new entry, a tag change the vendor could
   held.entries = [];
   expect(await harness.twoWay(held)).toBe(0);
   expect(thing(held, "one").tags.sort()).toEqual(["a", "m"]);
+});
+
+it("sends on a later run a tag changed while a write of its item waited", async () => {
+  const kindType: TypeDefinition = {
+    ...linkedType,
+    fields: {
+      ...linkedType.fields,
+      status: {
+        type: "status",
+        status_values: [
+          { value: "open", group: "not_started" },
+          { value: "doing", group: "in_progress" },
+          { value: "done", group: "completed" },
+        ],
+      },
+    },
+  };
+  harness.server.types.set(kindType.id, { ...kindType });
+  const held = Object.assign(bookmarks({ one: ["a"] }), {
+    kindType,
+    kindFields: [...testFields, "status"],
+    journaled: true,
+  });
+  thing(held, "one").properties["status"] = "open";
+  expect(await harness.twoWay(held)).toBe(0);
+  held.entries = [];
+  const row = harness.server.row("one");
+  const turn = (status: string) => harness.server.edit(row.id, { status });
+  turn("done");
+  held.unreachable = new Set([row.id]);
+  expect(await harness.twoWay(held)).toBe(0);
+  held.unreachable = undefined;
+
+  turn("doing");
+  harness.server.setTags(row.id, ["a", "m"]);
+  // A person changes it again each time the write is saved to be sent again.
+  harness.server.beforeAnswer = ({ method, body }) => {
+    if (method === "PUT" && JSON.stringify(body).includes('"outbound"'))
+      turn(row.properties["status"] === "doing" ? "done" : "doing");
+  };
+  expect(await harness.twoWay(held)).toBe(0);
+  harness.server.beforeAnswer = undefined;
+  expect(raised("outbound-pending:")).toHaveLength(1);
+  expect(thing(held, "one").tags).toEqual(["a"]);
+
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(thing(held, "one").tags).toEqual(["a", "m"]);
+  expect(harness.problems()).toEqual({});
 });
 
 it("carries a Marfa-only edit however many agreed tags the row holds", async () => {
