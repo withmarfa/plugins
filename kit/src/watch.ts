@@ -24,9 +24,17 @@ export interface Updated {
   readonly at: string;
 }
 
+// An edge of a row as a frame of the log at this position shows it.
+export interface EdgeSeen {
+  readonly edge: Edge;
+  readonly gone: boolean;
+  readonly at: string;
+}
+
 export interface LogRead {
   readonly rows: Map<string, Seen>;
   readonly connected: Map<string, string>;
+  readonly edges: Map<string, EdgeSeen[]>;
   readonly updated: Updated[];
   readonly tagged: Map<string, string>;
   // Each row as every frame of it shows its tags.
@@ -85,6 +93,11 @@ function above(position: string, bound: string): boolean {
   return BigInt(position) > BigInt(bound);
 }
 
+export const isAfter = (
+  position: string,
+  cursor: string | undefined,
+): boolean => cursor === undefined || above(position, cursor);
+
 function order(a: string, b: string): number {
   return BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0;
 }
@@ -131,6 +144,7 @@ export class Watch {
       return {
         rows: new Map(),
         connected: new Map(),
+        edges: new Map(),
         updated: [],
         tagged: new Map(),
         tags: new Map(),
@@ -141,6 +155,7 @@ export class Watch {
     }
     const rows = new Map<string, Seen>();
     const connected = new Map<string, string>();
+    const edges: LogRead["edges"] = new Map();
     const updated: Updated[] = [];
     const tagged = new Map<string, string>();
     const tags: LogRead["tags"] = new Map();
@@ -182,7 +197,7 @@ export class Watch {
       }
       merged.sort((a, b) => order(a.at, b.at));
       for (const frame of merged)
-        this.take(frame, { rows, connected, updated, tagged, tags });
+        this.take(frame, { rows, connected, edges, updated, tagged, tags });
     }
 
     if (resync) {
@@ -201,6 +216,7 @@ export class Watch {
       return {
         rows: listed,
         connected: every,
+        edges: new Map(),
         updated: [],
         tagged: new Map(),
         tags: new Map(),
@@ -218,6 +234,7 @@ export class Watch {
     return {
       rows,
       connected,
+      edges,
       updated,
       tagged,
       tags,
@@ -348,9 +365,12 @@ export class Watch {
 
   private take(
     frame: Read,
-    into: Pick<LogRead, "rows" | "connected" | "updated" | "tagged" | "tags">,
+    into: Pick<
+      LogRead,
+      "rows" | "connected" | "edges" | "updated" | "tagged" | "tags"
+    >,
   ): void {
-    const { rows, connected, updated, tagged, tags } = into;
+    const { rows, connected, edges, updated, tagged, tags } = into;
     if (edgeEvents.has(frame.event)) {
       const data = parse(frame.data);
       const edge = data["edge"] as Edge | undefined;
@@ -365,6 +385,9 @@ export class Watch {
       const [row, other] =
         end === "to" ? [edge.to_id, edge.from_id] : [edge.from_id, edge.to_id];
       if (!connected.has(row)) connected.set(row, edge.updated_at);
+      const shown = edges.get(row) ?? [];
+      shown.push({ edge, gone: frame.event === "edge.deleted", at: frame.at });
+      edges.set(row, shown);
       if (frame.event === "edge.updated") {
         updated.push({
           edgeType: edge.edge_type,

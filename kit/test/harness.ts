@@ -18,7 +18,7 @@ import { start } from "./installed.js";
 import { Declined, Refused, Unreachable } from "../src/rows.js";
 import { verifyHmac } from "../src/verify.js";
 import type { Clock, Runtime } from "../src/runtime.js";
-import { ScriptedServer } from "./scripted-server.js";
+import { ScriptedServer, type Request } from "./scripted-server.js";
 
 export async function closedUrl(): Promise<string> {
   const server = createServer();
@@ -762,6 +762,31 @@ export class Harness {
     env?: Record<string, string | undefined>,
   ): Promise<number> {
     return start(twoWayConnector(held), this.runtime(["--once"], env));
+  }
+
+  // Refuses every request from the first that `from` answers for, as when the
+  // connector is ended there, and answers the run's exit code.
+  async cutOff(
+    held: Vendor,
+    from: (request: Request) => boolean,
+  ): Promise<number> {
+    let down = false;
+    this.server.beforeAnswer = (request) => {
+      // A hold not let go keeps the next run from starting.
+      if (request.path.endsWith("/hold")) return;
+      down ||= from(request);
+      if (down)
+        this.server.refuseWhere(
+          `${request.method} ${request.path}`,
+          () => true,
+          503,
+          "unavailable",
+        );
+    };
+    const code = await this.twoWay(held);
+    this.server.beforeAnswer = undefined;
+    this.server.stopRefusing();
+    return code;
   }
 
   kept(): Record<string, unknown> {

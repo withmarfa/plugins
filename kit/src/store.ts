@@ -594,6 +594,7 @@ export function capBytes(text: string, bytes: number): string {
 export function fits(agreement: Agreement, spare = 0): boolean {
   const rest = JSON.stringify({
     ...agreement,
+    edges: undefined,
     sent: undefined,
     beside: undefined,
   });
@@ -896,7 +897,7 @@ export class Store {
     );
     Reflect.deleteProperty(next, "moved");
     if (moved.length > 0) next.moved = Object.fromEntries(moved);
-    for (const key of ["unsaid", "sent", "beside"] as const)
+    for (const key of ["unsaid", "edges", "sent", "beside"] as const)
       if (next[key] !== undefined && !fitsWhole(next))
         Reflect.deleteProperty(next, key);
     for (const key of ["unsent", "theirs", "edited", "moved"] as const)
@@ -982,6 +983,7 @@ export class Store {
                 agreement.unsaid !== undefined ||
                 agreement.unsent !== undefined ||
                 holdsSent(agreement) ||
+                agreement.edges?.writing !== undefined ||
                 agreement.copy === true,
               record: agreement,
             },

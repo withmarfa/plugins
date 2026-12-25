@@ -88,27 +88,8 @@ async function run(held: Vendor): Promise<Record<string, unknown>[]> {
   return sent(held);
 }
 
-// Refuses every request from the first that this answers for, as when the
-// connector is ended there.
-async function cutOff(
-  held: Vendor,
-  from: (request: { method: string; path: string; body: unknown }) => boolean,
-): Promise<void> {
-  let down = false;
-  harness.server.beforeAnswer = (request) => {
-    if (request.path.endsWith("/hold")) return;
-    down ||= from(request);
-    if (down)
-      harness.server.refuseWhere(
-        `${request.method} ${request.path}`,
-        () => true,
-        503,
-        "unavailable",
-      );
-  };
-  expect(await harness.twoWay(held)).not.toBe(0);
-  harness.server.beforeAnswer = undefined;
-  harness.server.stopRefusing();
+async function cutOff(...given: Parameters<Harness["cutOff"]>): Promise<void> {
+  expect(await harness.cutOff(...given)).not.toBe(0);
 }
 
 const saves = ({ method, path }: { method: string; path: string }) =>

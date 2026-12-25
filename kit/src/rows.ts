@@ -6,6 +6,7 @@ import {
   at,
   besideKey,
   changedInMarfa,
+  connectionsIn,
   createKey,
   held,
   laterThan,
@@ -1401,6 +1402,7 @@ export class Rows {
           ...held,
           tags: agreeAnsweredTags(held.tags, vendor),
         });
+      if (held?.edges?.sent !== undefined) this.connects(found.id, entry);
       if (twoWay) this.keepUnwritten(found, entry);
       this.counts.skipped += 1;
       this.hooks.dealtWith?.(this.kind.type, entry);
@@ -2238,12 +2240,7 @@ export class Rows {
       ...(theirs !== undefined && { theirs }),
       ...(tags !== undefined && { tags }),
       ...(value !== undefined && { link: agreedLink(value) }),
-      ...(was?.connections !== undefined && { connections: was.connections }),
-      ...(was?.apart !== undefined && { apart: was.apart }),
-      ...(was?.pending !== undefined && { pending: was.pending }),
-      ...(was?.refusals !== undefined && { refusals: was.refusals }),
-      ...(was?.positions !== undefined && { positions: was.positions }),
-      ...(was?.pendingAt !== undefined && { pendingAt: was.pendingAt }),
+      ...connectionsIn(was),
       ...(file !== undefined && { file }),
       ...(was?.refused !== undefined &&
         carriable(agreement.waiting) && { refused: was.refused }),
@@ -2274,14 +2271,17 @@ export class Rows {
     });
     if (value !== undefined) this.byLink.set(value, id);
     if (carriable(agreement.waiting)) this.marked.add(id);
-    if (entry.connections !== undefined) {
-      const { file, ...content } = entry;
-      this.connecting.set(id, {
-        ...structuredClone(content),
-        connections: structuredClone(entry.connections),
-        ...(file !== undefined && { file: { ...file } }),
-      });
-    }
+    this.connects(id, entry);
+  }
+
+  private connects(id: string, entry: Entry): void {
+    if (entry.connections === undefined) return;
+    const { file, ...content } = entry;
+    this.connecting.set(id, {
+      ...structuredClone(content),
+      connections: structuredClone(entry.connections),
+      ...(file !== undefined && { file: { ...file } }),
+    });
   }
 
   // What the create put on the row beside its content is agreed at once. The

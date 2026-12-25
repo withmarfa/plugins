@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { Entry, JsonValue } from "./define.js";
 import { cleaned, fingerprint, instant } from "./values.js";
 
@@ -139,6 +140,7 @@ export interface Agreement {
   // The vendor's position not yet written, by type and target key: a pending
   // target's, or one held back while a change from Marfa to it is carried.
   pendingAt?: Record<string, Record<string, number>>;
+  edges?: EdgeMarks;
   file?: { key: string; ref: string; mime: string };
   refused?: { change: string; reason?: string };
   // A change nothing of which was agreed, which the vendor declined: it is
@@ -180,6 +182,27 @@ export interface Agreement {
   // What the connector last wrote of the fields of `readsBack`, `null` for a
   // cleared one. One with no room is not named.
   beside?: Record<string, JsonValue>;
+}
+
+export interface EdgeWrite {
+  readonly added: readonly string[];
+  readonly removed: readonly string[];
+  // The position of each added that has one, and of each moved.
+  readonly at?: Readonly<Record<string, number | null>>;
+}
+
+type EdgeWrites = Readonly<Record<string, EdgeWrite>>;
+
+export interface EdgeMarks {
+  // As the fields' `writing`, after this position of the log. `seeds` names the
+  // types that had nothing agreed, where the write removes what a person drew.
+  readonly writing?: {
+    readonly after?: string;
+    readonly types: EdgeWrites;
+    readonly seeds?: readonly string[];
+  };
+  // As the fields' `sent`.
+  readonly sent?: EdgeWrites;
 }
 
 export interface Unsent {
@@ -278,6 +301,167 @@ export function withPosition(
   if (Object.keys(positions).length === 0)
     Reflect.deleteProperty(next, "positions");
   return next;
+}
+
+const connectionParts = [
+  "connections",
+  "apart",
+  "pending",
+  "refusals",
+  "positions",
+  "pendingAt",
+  "edges",
+] as const;
+
+// All that an agreement holds of the row's connections.
+export const connectionsIn = (
+  agreement: Agreement | undefined,
+): Pick<Agreement, (typeof connectionParts)[number]> =>
+  Object.fromEntries(
+    connectionParts.flatMap((key) =>
+      agreement?.[key] === undefined ? [] : [[key, agreement[key]]],
+    ),
+  );
+
+// Both sides held a type's connections so, whatever became of them since.
+export function agreedOnEdges(
+  agreement: Agreement,
+  type: string,
+  { added, removed, at = {} }: EdgeWrite,
+): Agreement {
+  const settled = (side: readonly string[] = []): string[] =>
+    [...new Set([...side, ...added])].filter(
+      (target) => !removed.includes(target),
+    );
+  let next = agreement;
+  if (added.length + removed.length > 0)
+    next = withConnections(
+      agreement,
+      type,
+      settled(agreement.connections?.[type]),
+      settled(vendorConnections(agreement, type)),
+    );
+  for (const target of removed)
+    next = withPosition(next, type, target, null, null);
+  for (const [target, position] of Object.entries(at))
+    next = withPosition(next, type, target, position, position);
+  return next;
+}
+
+export function withEdgeMarks(
+  agreement: Agreement,
+  { writing, sent }: EdgeMarks,
+): Agreement {
+  const edges: EdgeMarks = {
+    ...(Object.keys(writing?.types ?? {}).length > 0 && { writing }),
+    ...(Object.keys(sent ?? {}).length > 0 && { sent }),
+  };
+  const next: Agreement = { ...agreement, edges };
+  if (Object.keys(edges).length === 0) Reflect.deleteProperty(next, "edges");
+  return next;
+}
+
+const edgeWrite = (
+  added: Iterable<string>,
+  removed: Iterable<string>,
+  at: Readonly<Record<string, number | null>>,
+): EdgeWrite | undefined => {
+  const write = {
+    added: [...added],
+    removed: [...removed],
+    ...(Object.keys(at).length > 0 && { at }),
+  };
+  return write.added.length + write.removed.length + Object.keys(at).length ===
+    0
+    ? undefined
+    : write;
+};
+
+// Answers the same agreement where it holds them already.
+export function withSentEdges(
+  agreement: Agreement,
+  writes: EdgeWrites,
+): Agreement {
+  const sent = { ...agreement.edges?.sent };
+  for (const [type, { added, removed, at }] of Object.entries(writes)) {
+    const before = sent[type];
+    const one = edgeWrite(
+      new Set([
+        ...(before?.added ?? []).filter((target) => !removed.includes(target)),
+        ...added,
+      ]),
+      new Set([
+        ...(before?.removed ?? []).filter((target) => !added.includes(target)),
+        ...removed,
+      ]),
+      { ...without(before?.at, new Set(removed)), ...at },
+    );
+    if (one !== undefined) sent[type] = one;
+  }
+  return isDeepStrictEqual(sent, agreement.edges?.sent ?? {})
+    ? agreement
+    : withEdgeMarks(agreement, { ...agreement.edges, sent });
+}
+
+// Without what was sent of these targets of a type, or of all of it.
+export function withoutSentEdges(
+  agreement: Agreement,
+  type: string,
+  targets?: ReadonlySet<string>,
+): Agreement {
+  const sent = { ...agreement.edges?.sent };
+  const write = sent[type];
+  if (write === undefined) return agreement;
+  Reflect.deleteProperty(sent, type);
+  if (targets !== undefined) {
+    const stays = (target: string): boolean => !targets.has(target);
+    const left = edgeWrite(
+      write.added.filter(stays),
+      write.removed.filter(stays),
+      without(write.at, targets) ?? {},
+    );
+    if (left !== undefined) sent[type] = left;
+  }
+  return withEdgeMarks(agreement, { ...agreement.edges, sent });
+}
+
+// Agrees on what was sent of a type's connections as far as the vendor, which
+// names these with their positions, is seen to have taken it. Where a row holds
+// one connection of the type, it took the whole change or none. What it names
+// that can't be read says nothing of the rest, which stays as sent.
+export function agreeSentEdges(
+  agreement: Agreement,
+  type: string,
+  named: ReadonlyMap<string, number | undefined>,
+  {
+    holdsOne,
+    unread,
+  }: { readonly holdsOne: boolean; readonly unread: boolean },
+): Agreement {
+  const write = agreement.edges?.sent?.[type];
+  if (write === undefined) return agreement;
+  const { added, removed, at = {} } = write;
+  const taken = added.filter((target) => named.has(target));
+  const tookOne = holdsOne && taken.length > 0;
+  const isGone = (target: string): boolean =>
+    tookOne ||
+    (!unread &&
+      !named.has(target) &&
+      (!holdsOne || (added.length === 0 && named.size === 0)));
+  const placed = Object.entries(at).filter(([target, position]) =>
+    added.includes(target)
+      ? taken.includes(target)
+      : named.has(target) && (named.get(target) ?? null) === position,
+  );
+  return withoutSentEdges(
+    agreedOnEdges(agreement, type, {
+      added: taken,
+      removed: removed.filter(isGone),
+      at: Object.fromEntries(placed),
+    }),
+    type,
+    unread && !tookOne ? new Set(named.keys()) : undefined,
+  );
 }
 
 export type TagPart = "tags" | "favorite";
@@ -538,7 +722,9 @@ export function withSent(
 }
 
 export const holdsSent = (agreement: Agreement | undefined): boolean =>
-  agreement?.sent !== undefined || agreement?.tags?.sent !== undefined;
+  agreement?.sent !== undefined ||
+  agreement?.tags?.sent !== undefined ||
+  agreement?.edges?.sent !== undefined;
 
 export function withoutSent(
   agreement: Agreement,
@@ -563,7 +749,12 @@ export function withSentAs(
     Reflect.deleteProperty(next.tags, "sent");
     if (before?.tags?.sent !== undefined) next.tags.sent = before.tags.sent;
   }
-  return next;
+  const { writing } = next.edges ?? {};
+  const sent = before?.edges?.sent;
+  return withEdgeMarks(next, {
+    ...(writing !== undefined && { writing }),
+    ...(sent !== undefined && { sent }),
+  });
 }
 
 export function withoutWriting(agreement: Agreement): Agreement {
@@ -999,16 +1190,7 @@ export function asAgreedSince(
     "file",
     "unsaid",
     ...(carries.status ? [] : (["paired"] as const)),
-    ...(carries.connections
-      ? []
-      : ([
-          "connections",
-          "apart",
-          "pending",
-          "refusals",
-          "positions",
-          "pendingAt",
-        ] as const)),
+    ...(carries.connections ? [] : connectionParts),
   ] as const) {
     Reflect.deleteProperty(next, key);
     if (now[key] !== undefined) Object.assign(next, { [key]: now[key] });

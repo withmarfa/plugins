@@ -112,7 +112,8 @@ export function readPurge(
     readonly overflowed: boolean;
     readonly proof: PurgeProof;
     readonly begun: CarriedKind | undefined;
-    readonly preflights: boolean;
+    // Whether the run asks which rows were purged with another.
+    readonly notesTaken: boolean;
     readonly keepsProperties: boolean;
   },
 ): PurgeRead {
@@ -155,7 +156,7 @@ export function readPurge(
   if (!kind.twoWay || kind.link === undefined) return rest;
   if (own === undefined && link === undefined) return rest;
   if (unchosenTrash(last))
-    return known.preflights &&
+    return known.notesTaken &&
       own !== undefined &&
       link === own &&
       seen.position !== undefined
