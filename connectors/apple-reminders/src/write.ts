@@ -1072,6 +1072,12 @@ async function changeReminder(
   if (missed.length > 0)
     throw new Unreachable(
       `Reminders doesn't show the ${missed.map((one) => one.part).join(", ")} of ${named(item)} as changed, so the next run reads it again and sends what is missing`,
+      answer.reminder === null
+        ? {}
+        : {
+            connections: reminderEntry(answer.reminder, await session.library())
+              .connections,
+          },
     );
   // A repeating reminder's completion is answered by the next read, which
   // brings the series back open on its next date.
