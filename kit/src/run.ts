@@ -9395,17 +9395,15 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (
         over === undefined &&
         live?.type !== captured.item.type &&
-        captured.kind === "created" &&
+        captured.kind !== "trashed" &&
+        captured.kind !== "purged" &&
         !record.acknowledged &&
         record.rejected === undefined
       ) {
-        const sentAt = record.agreement?.attempted;
-        if (
-          tookNone(record) ||
-          (sentAt !== undefined && isForgotten(sentAt, clock.now()))
-        )
+        const sentAt = record.agreement?.attempted ?? captured.item.updated_at;
+        if (tookNone(record) || isForgotten(sentAt, clock.now()))
           await finishOutbound(id);
-        else suspend(outOfSight);
+        else suspend(outOfSight(captured.kind === "created"));
         return;
       }
       if (over === undefined) await madeAgain(record, live);
