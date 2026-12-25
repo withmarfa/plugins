@@ -689,16 +689,21 @@ class Sequence {
     one.changed = this.now();
     if (this.restores === "made again") {
       one.links.push(this.held.gone?.get(change.item.id) ?? one.id);
-      for (const [name, unit] of one.units)
+      for (const [name, unit] of one.units) {
+        const given = change.item.properties[name];
+        // A status with no exact pair isn't among them, so the service gives what
+        // it kept of the item before its trash.
+        const kept = isField(name) && typeof given !== "string";
         unit.remade(
-          isField(name)
-            ? // A status with no exact pair isn't among them, so the service gives
-              // what it kept of the item before its trash.
-              String(change.item.properties[name] ?? unit.value("service"))
-            : name === favorite
-              ? change.favorite === true
-              : change.tags?.added.includes(name) === true,
+          kept
+            ? unit.value("service")
+            : isField(name)
+              ? String(given)
+              : name === favorite
+                ? change.favorite === true
+                : change.tags?.added.includes(name) === true,
         );
+      }
     }
     if (failing === "killed") this.down = true;
     if (failing === "after") throw new Unreachable("no answer");
