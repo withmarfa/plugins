@@ -268,6 +268,27 @@ describe("an edit made while its kind was off", () => {
   });
 });
 
+it("sends a status set again once another that could not be sent replaced it", async () => {
+  const other = "common.errand";
+  harness.server.installType({
+    ...typed(other, [
+      ["open", "not_started"],
+      ["done", "completed"],
+    ]),
+    link_field: undefined,
+  });
+  await whileOff({ status: "done" });
+  await run([entry()]);
+  map({ target_type: other });
+  await run([entry()]);
+  harness.server.edit(row().id, { status: "waiting" });
+  expect(await run([entry()])).toEqual([]);
+  expect(left()).toContain("no exact pair for the word waiting");
+  harness.server.edit(row().id, { status: "done" });
+  expect(await run([entry()])).toEqual([{ status: "done" }]);
+  expect(problems()).toEqual({});
+});
+
 it("keeps a conflicted copy of an edit made while its kind was off, where the kind asks for one", async () => {
   held.conflictedCopy = "keep" as never;
   await whileOff({ note: "mine" });
