@@ -481,7 +481,7 @@ export class Supervisor {
   private async unlink(): Promise<void> {
     this.unlinked = true;
     this.log(
-      "Marfa refused this host's key: the host was removed, or linked again on another machine, or this Marfa was put back to a copy from before the host was linked. Its connectors stop, and their keys and code are deleted. To run connectors here again, install with a new link: marfa-connector-host install '<link>'",
+      "Marfa refused this host's key: the host was removed, or linked again on another machine, or this Marfa was put back to a copy from before the host was linked. Its connectors stop, and their keys and code are deleted. To run connectors here again, install with a new link: marfa-connector-host install '<link>'. If Marfa was started on an older copy of its data or with another MARFA_KEY_SALT by mistake, put that right and start this host again instead: it kept its own key",
     );
     await this.stop();
     for (const name of await this.kept())
@@ -1482,23 +1482,23 @@ export class Supervisor {
             "it stopped itself for a pause; it starts again once Marfa says it is not paused",
           );
         if (every === undefined) return stopped(intervalRefusedDetail);
-        if (this.stranger)
-          return stopped(
-            "it starts again once the Marfa this host is linked to answers",
-          );
         const hold = slot.hold;
         if (hold?.kind === "definition")
           return stopped(
             "its code or command line is wrong; it waits for another version",
           );
-        if (hold?.kind === "key")
-          return stopped(
-            "Marfa refused its key twice; it waits for another version or key",
-          );
         if (hold?.kind === "settings")
           return stopped(
             "a setting is missing or wrong; it waits for the owner to change its settings and run it",
-            hold.until,
+            this.stranger ? undefined : hold.until,
+          );
+        if (this.stranger)
+          return stopped(
+            "it starts again once the Marfa this host is linked to answers",
+          );
+        if (hold?.kind === "key")
+          return stopped(
+            "Marfa refused its key twice; it waits for another version or key",
           );
         if (slot.codeError !== undefined)
           return stopped(slot.codeError, slot.codeRetryAt);

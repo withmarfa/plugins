@@ -656,6 +656,40 @@ describe("running the connector host", () => {
       "install with a new link: marfa-connector-host install '<link>'",
     );
   });
+
+  it("goes on with its own key when it is started again once a Marfa that refused it by mistake accepts it", async () => {
+    const home = await linked();
+    writeFileSync(home.instanceId, `${ours}\n`);
+    const now = { instance: ours, accepts: false };
+    const start = (stopped: Promise<void>) =>
+      run({
+        home,
+        env: {},
+        execPath: process.execPath,
+        stopped,
+        send: answering(now),
+        tickMs: 10,
+      });
+    expect(await start(new Promise(() => undefined))).toBe(0);
+    expect(readFileSync(home.hostLog, "utf8")).toContain(
+      "put that right and start this host again instead: it kept its own key",
+    );
+
+    now.accepts = true;
+    let stop = (): void => undefined;
+    const again = start(
+      new Promise((done) => {
+        stop = done;
+      }),
+    );
+    await until(() => {
+      const io = printed();
+      status(home, io, { kind: "unrecorded" });
+      return io.lines.join("\n").includes("rss 0.0.1");
+    });
+    stop();
+    expect(await again).toBe(0);
+  });
 });
 
 describe("a host whose folder another run takes over", () => {

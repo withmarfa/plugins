@@ -1364,6 +1364,29 @@ describe("the connector host's supervisor", () => {
       expect(api.keys).toHaveLength(3);
       expect(spawned("rss")).toBe(3);
     });
+
+    it("still says what holds a connector that its own Marfa's answer doesn't start", async () => {
+      const { api, server, poll, step, supervisor } = supervised();
+      api.connectors = [
+        assigned("rss", "0.0.1", server.serve("2", connectorCode({ exit: 2 }))),
+        assigned(
+          "news",
+          "0.0.1",
+          server.serve("4", connectorCode({ exit: 4 })),
+        ),
+      ];
+      await step();
+      const held = () => supervisor.status().connectors;
+      await until(() => held().every((one) => one.lastExit !== undefined));
+      expect(held()[1]?.nextStart).toBeDefined();
+      api.answer = { kind: "stranger", reason: "another Marfa answers" };
+      await poll();
+      expect(held().map((one) => one.detail)).toEqual([
+        "its code or command line is wrong; it waits for another version",
+        "a setting is missing or wrong; it waits for the owner to change its settings and run it",
+      ]);
+      expect(held()[1]?.nextStart).toBeUndefined();
+    });
   });
 
   it("keeps the connectors running when Marfa cannot be reached, asking again after growing waits", async () => {
