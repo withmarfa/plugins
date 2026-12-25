@@ -560,7 +560,7 @@ describe("a purge over a pending create while its kind is off", () => {
       expect(await f.once()).toBe(0);
       expect(await f.once()).toBe(0);
       expect(f.seen()).toEqual([]);
-      expect(harness.kept()["outbound"]).toMatchObject([{ purged: {} }]);
+      expect(harness.kept()["outbound"]).toHaveLength(1);
 
       put(f, true);
       f.sends([
@@ -573,6 +573,37 @@ describe("a purge over a pending create while its kind is off", () => {
       expect(await f.once()).toBe(0);
       expect(harness.server.row("new").state).toBe("active");
       expect(harness.problems()).toEqual({});
+    },
+  );
+
+  it.each([
+    ["is no longer in Marfa", 400, "unknown_type", 0],
+    ["can't be read for now", 503, "unavailable", 1],
+  ])(
+    "lets the run go on where the type it was mapped onto %s: %i %s",
+    async (_, status, code, exit) => {
+      harness.server.installType({
+        id: task,
+        fields: { title: { type: "string" } },
+      });
+      turn(true);
+      const f = fixture();
+      const row = await uncertain(f);
+      turn(false);
+      harness.server.trash(row.id);
+      harness.server.purgeById(row.id);
+      harness.server.refuseWhere(
+        "GET /events",
+        ({ query }) => query.get("type") === task,
+        status,
+        code,
+      );
+      expect(await f.once()).toBe(exit);
+      harness.server.stopRefusing();
+      turn(true);
+      expect(await f.once()).toBe(0);
+      expect(f.seen().map(({ kind }) => kind)).toEqual(["purged"]);
+      expect(harness.kept()).not.toHaveProperty("purgesFrom");
     },
   );
 

@@ -163,6 +163,9 @@ export interface Kept extends KeptHolds, KeptProof {
   ownTombstones?: Record<string, string>;
   // As `Unanswered` keeps them.
   unanswered?: KeptUnanswered;
+  // By a kind's own type, where in the log to begin reading for the purges of
+  // rows with an unanswered write, since Marfa kept the kind's rows from the key.
+  purgesFrom?: Record<string, string>;
 }
 
 // The state document as the instance keeps it, without the conditions.
@@ -212,6 +215,7 @@ export function stateOf(kept: Kept): Record<string, unknown> {
         ownTombstones: kept.ownTombstones,
       }),
     ...(kept.unanswered !== undefined && { unanswered: kept.unanswered }),
+    ...(kept.purgesFrom !== undefined && { purgesFrom: kept.purgesFrom }),
     ...(kept.instance !== undefined && { instance: kept.instance }),
     ...(kept.unagreed !== undefined && { unagreed: kept.unagreed }),
     ...(kept.agreedSince !== undefined && { agreedSince: kept.agreedSince }),
@@ -552,6 +556,10 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...((Object.keys(relinked.rows).length > 0 ||
       relinked.overflowed === true) && { relinked }),
     ...(unanswered !== undefined && { unanswered }),
+    ...(isRecord(kept["purgesFrom"]) &&
+      isTexts(Object.values(kept["purgesFrom"])) && {
+        purgesFrom: kept["purgesFrom"] as Record<string, string>,
+      }),
     ...Object.fromEntries(
       (["instance", "unagreed", "agreedSince"] as const).flatMap((key) =>
         typeof kept[key] === "string" ? [[key, kept[key]]] : [],
@@ -857,6 +865,7 @@ export class Store {
       "settled",
       "carriedAs",
       "byHand",
+      "unsent",
       "wrote",
       "beforeTrash",
       "beside",
@@ -864,7 +873,7 @@ export class Store {
     ] as const)
       if (next[key] === undefined && was?.[key] !== undefined)
         Object.assign(next, { [key]: was[key] });
-    for (const key of ["byHand", "wrote", "beside"] as const)
+    for (const key of ["byHand", "unsent", "wrote", "beside"] as const)
       if (Object.keys(next[key] ?? {}).length === 0)
         Reflect.deleteProperty(next, key);
     if (
@@ -890,7 +899,7 @@ export class Store {
     for (const key of ["unsaid", "sent", "beside"] as const)
       if (next[key] !== undefined && !fitsWhole(next))
         Reflect.deleteProperty(next, key);
-    for (const key of ["theirs", "edited", "moved"] as const)
+    for (const key of ["unsent", "theirs", "edited", "moved"] as const)
       if (next[key] !== undefined && !fits(next))
         Reflect.deleteProperty(next, key);
     this.pending.set(id, next);
@@ -971,6 +980,7 @@ export class Store {
                 agreement.waiting !== undefined ||
                 agreement.tags?.due === true ||
                 agreement.unsaid !== undefined ||
+                agreement.unsent !== undefined ||
                 holdsSent(agreement) ||
                 agreement.copy === true,
               record: agreement,

@@ -72,6 +72,7 @@ import {
   withOriginalTags,
   type TagChoice,
 } from "./tags.js";
+import { ownWord, unsentMark } from "./unsent.js";
 import { cleaned, copied, instant, uuidV7 } from "./values.js";
 
 export interface Counts {
@@ -375,7 +376,7 @@ function adoptOf(kind: Spec, adopt: true | readonly string[]): Adopt {
   return new Set(adopt.filter((name) => name !== kind.link));
 }
 
-function finerOf(
+export function finerOf(
   kind: Spec,
   item: Pick<Item, "properties"> | undefined,
   entry: Entry | undefined,
@@ -409,6 +410,17 @@ function readBackIn(
     ? field
     : undefined;
 }
+
+// Whether the vendor still says what its answer to the row's trash said, as the
+// row's restore is yet to be sent.
+const saidByTrash = (
+  agreement: Agreement | undefined,
+  merged: Merged,
+  field: string,
+): boolean =>
+  agreement?.state === "trashed" &&
+  agreement.waiting?.[stateKey] !== undefined &&
+  agreement.vendor[field] === merged.agreement.vendor[field];
 
 export function unreadableIn(
   kind: Spec,
@@ -713,6 +725,7 @@ export interface Hooks {
   // The ids a new row's create connects it to, by edge type.
   connectionsOfNew?(entry: Entry): Record<string, string[]>;
   condition(key: string, message: string): void;
+  note(message: string): void;
   fenced(): boolean;
   withdrawn?: Withdrawn;
   ownTombstones?: OwnTombstones;
@@ -1914,8 +1927,37 @@ export class Rows {
       },
       entry,
     });
-    const merged = this.byOwnWord(entry, agreement, plain, kind);
-    return this.withStatus(entry, row.properties, agreement, merged, kind);
+    const merged = this.withStatus(
+      entry,
+      row.properties,
+      agreement,
+      this.byOwnWord(entry, agreement, plain, kind),
+      kind,
+    );
+    if (agreement === undefined) return merged;
+    const replaces = (field: string): boolean =>
+      unsentMark(kind, row, field) !== unsentMark(kind, merged, field);
+    const lost = [
+      ...merged.lost,
+      ...Object.entries(agreement.unsent ?? {}).flatMap(
+        ([field, { mark: edit }]) =>
+          edit === unsentMark(kind, row, field) &&
+          replaces(field) &&
+          ![...merged.lost, ...merged.replaced].includes(field)
+            ? [field]
+            : [],
+      ),
+    ];
+    const word = ownWord(kind, row, agreement);
+    const status = this.statusField();
+    if (word === undefined || status === undefined) return { ...merged, lost };
+    if (replaces(status))
+      this.hooks.note(
+        `the vendor's change to ${status} on ${row.id} replaces ${word ?? "none"}, which the vendor was not told of`,
+      );
+    const others = (fields: readonly string[]): string[] =>
+      fields.filter((field) => field !== status);
+    return { ...merged, lost: others(lost), kept: others(merged.kept) };
   }
 
   // Two of the vendor's words can read as one of the row's, so the marks miss a
@@ -1934,6 +1976,7 @@ export class Rows {
       typeof word !== "string" ||
       last === undefined ||
       last === word ||
+      saidByTrash(agreement, merged, status) ||
       entry.keep?.includes(status) === true ||
       kind.observed?.has(status) === true ||
       kind.merges?.includes(status) === true ||
@@ -1992,8 +2035,8 @@ export class Rows {
     )
       return [];
     const entry = this.partOf(given, item, fields);
-    const { kept, taken } = this.merged(entry, item, agreement);
-    const moved = new Set([...kept, ...taken]);
+    const merged = this.merged(entry, item, agreement);
+    const moved = new Set([...merged.kept, ...merged.taken]);
     // Two of the vendor's words can read as one of the row's.
     const status = this.kind.fieldMap?.statusField();
     const word = entry.properties[statusVendorKey];
@@ -2002,7 +2045,8 @@ export class Rows {
       status !== undefined &&
       typeof word === "string" &&
       last !== undefined &&
-      ![last, item.properties[status]].includes(word)
+      ![last, item.properties[status]].includes(word) &&
+      !saidByTrash(agreement, merged, status)
     )
       moved.add(status);
     return fields.filter((field) => moved.has(field));
@@ -2073,6 +2117,7 @@ export class Rows {
       const literal = typeof written === "string" ? written : null;
       const vendor = typeof observation === "string" ? observation : null;
       const pending = merged.agreement.waiting?.[field] !== undefined;
+      const apart = pending || agreement?.unsent?.[field] !== undefined;
       return {
         ...merged,
         agreement: {
@@ -2081,7 +2126,7 @@ export class Rows {
             vendor,
             row: literal,
             type: this.kind.type,
-            base: pending ? vendor : literal,
+            base: apart ? vendor : literal,
             ...(pending && { choice: literal }),
           },
         },
@@ -2108,10 +2153,7 @@ export class Rows {
           { properties: { ...rowProperties, [field]: last } },
           entry,
         )?.has(field) === true,
-      fromTrash:
-        agreement?.state === "trashed" &&
-        agreement.waiting?.[stateKey] !== undefined &&
-        agreement.vendor[field] === merged.agreement.vendor[field],
+      fromTrash: saidByTrash(agreement, merged, field),
     });
     for (const [key, message] of settled.faults)
       this.hooks.condition(key, message);
@@ -2139,7 +2181,7 @@ export class Rows {
             : "",
       );
     }
-    if (keeping.copy === undefined) this.raiseReplaced(id, merged.replaced);
+    if (keeping.copy === undefined) this.sayReplaced(id, merged.replaced);
     if (merged.kept.length > 0) {
       this.sayKept(id, merged.kept);
     }
@@ -2148,7 +2190,8 @@ export class Rows {
     }
   }
 
-  private raiseReplaced(id: string, fields: readonly string[]): void {
+  sayReplaced(id: string, fields: readonly string[]): void {
+    if (fields.length > 0) this.store.settled(id, "replaced", fields);
     for (const field of fields) {
       const place = this.kind.fieldMap?.placeOf(field) ?? field;
       const tally = tallied(this.replacing.get(place), id);
@@ -2600,7 +2643,7 @@ export class Rows {
       if (!landed || (written === undefined && kept.length === 0)) continue;
       const agreement = this.store.get(first.id);
       if (agreement !== undefined) {
-        this.raiseReplaced(
+        this.sayReplaced(
           first.id,
           changed.filter((field) => agreement.byHand?.includes(field)),
         );
@@ -3185,7 +3228,7 @@ export class Rows {
     });
     this.raiseLost(
       row.id,
-      `the vendor's change to ${losing.map(namedField).join(", ")} on ${row.id} is the later one, but the change made in Marfa could not be kept as a conflicted copy (${keeping.refused ?? "the row's agreement is unknown"}), so neither side is written yet`,
+      `the vendor's change to ${losing.map(namedField).join(", ")} on ${row.id} is to replace the change made in Marfa, which could not be kept as a conflicted copy (${keeping.refused ?? "the row's agreement is unknown"}), so neither side is written yet`,
     );
   }
 
@@ -3199,9 +3242,21 @@ export class Rows {
 
   sayLost(id: string, fields: readonly string[], more = ""): void {
     this.store.settled(id, "lost", fields);
-    this.raiseLost(
-      id,
-      `the vendor's change to ${fields.join(", ")} on ${id} is the later one, so the change made in Marfa is not carried back${more}`,
+    const unsent = Object.keys(this.store.get(id)?.unsent ?? {});
+    const say = (lost: readonly string[], why: string): void => {
+      if (lost.length > 0)
+        this.raiseLost(
+          id,
+          `the vendor's change to ${lost.join(", ")} on ${id} ${why}${more}`,
+        );
+    };
+    say(
+      fields.filter((field) => !unsent.includes(field)),
+      "is the later one, so the change made in Marfa is not carried back",
+    );
+    say(
+      fields.filter((field) => unsent.includes(field)),
+      "replaced the change made in Marfa, which is not known to have been sent",
     );
   }
 
@@ -3427,6 +3482,8 @@ export class Rows {
     const known = withoutWriting(kept);
     const kind = forRow(this.kind, row);
     if (kind.owned === false) return undefined;
+    // The next read settles one that the vendor has changed.
+    const unsent = known.unsent ?? {};
     const map = this.kind.fieldMap;
     const status = map === undefined ? kind.statusField : map.statusField();
     const raw = status === undefined ? undefined : answered.properties[status];
@@ -3442,6 +3499,7 @@ export class Rows {
     const shaped =
       status !== undefined &&
       !sent.has(status) &&
+      unsent[status] === undefined &&
       Object.hasOwn(answered.properties, status) &&
       !unknown
         ? (map?.entry(answered) ?? { entry: answered, faults: [] })
@@ -3453,6 +3511,7 @@ export class Rows {
     const taken = kind.fields.filter(
       (field) =>
         known.byHand?.includes(field) !== true &&
+        unsent[field] === undefined &&
         field !== this.kind.link &&
         field !== status &&
         !sent.has(field) &&

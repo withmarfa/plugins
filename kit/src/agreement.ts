@@ -56,6 +56,7 @@ export const agreedLink = (link: string): AgreedLink => link as AgreedLink;
 export interface Conflicts {
   readonly kept?: readonly string[];
   readonly lost?: readonly string[];
+  readonly replaced?: readonly string[];
 }
 
 export interface Agreement {
@@ -170,12 +171,25 @@ export interface Agreement {
   // The carried fields whose agreed value a person wrote before the mapping
   // carried them, until one side changes it.
   byHand?: string[];
+  // By field, each edit that Marfa's side was agreed over though it was never
+  // sent, until one side changes the field.
+  unsent?: Record<string, Unsent>;
   // The marks of what the connector last wrote where the mapping has since
   // stopped writing and the row still holds a value, by the row's own fields.
   wrote?: Record<string, string>;
   // What the connector last wrote of the fields of `readsBack`, `null` for a
   // cleared one. One with no room is not named.
   beside?: Record<string, JsonValue>;
+}
+
+export interface Unsent {
+  // Of a status, its literal's.
+  mark: string;
+  // The item's field that still holds it, where the mapping moved this one on.
+  place?: string;
+  // When a status was set that the mapping had no exact pair for, where it is
+  // sent once the mapping has one.
+  at?: string;
 }
 
 export type StoredAgreement = Omit<Agreement, "link"> & {

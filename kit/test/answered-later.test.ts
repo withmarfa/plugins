@@ -333,6 +333,37 @@ it.each([
   },
 );
 
+it.each([
+  ["leaves out", false, false],
+  ["leaves out", true, true],
+  ["keeps", false, true],
+  ["keeps", true, false],
+])(
+  "sends the undo of a status that the answer to it %s (journaled: %s, mapped: %s)",
+  async (how, journaled, mapped) => {
+    const { held, row, run, item, change } = await service(journaled, mapped);
+    held.answer = ({ changed, item: { properties } }) => {
+      for (const field of changed) item.properties[field] = properties[field];
+      const { status, ...others } = item.properties;
+      expect(status).toBe(row().properties["status"]);
+      return {
+        source_id: "a:1",
+        properties: others,
+        ...(how === "keeps" && { keep: ["status"] }),
+      };
+    };
+    harness.server.edit(row().id, { status: "done" });
+    expect(await run()).toEqual([["status"]]);
+    harness.server.edit(row().id, { status: "open" });
+    change("title", "Theirs");
+    expect(await run()).toEqual([["status"]]);
+    expect(harness.problems()).toEqual({});
+    expect(await run()).toEqual([]);
+    expect(row().properties).toMatchObject({ title: "Theirs", status: "open" });
+    expect(item.properties["status"]).toBe("open");
+  },
+);
+
 describe("the answer to a change of tags alone", () => {
   const tagged = async () => {
     const one = await service(false);

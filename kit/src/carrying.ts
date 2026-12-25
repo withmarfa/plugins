@@ -15,6 +15,7 @@ import { carriable, sayRows, type RowTally, type Spec } from "./rows.js";
 import { literalOf, statusTypeKey } from "./status.js";
 import { fits } from "./store.js";
 import { apartTags, epochOf, fieldOf, fitTags } from "./tags.js";
+import { statusOf } from "./unsent.js";
 
 export const markOf = (
   properties: Readonly<Record<string, unknown>>,
@@ -205,9 +206,6 @@ export function placesBefore(
   );
 }
 
-const statusOf = (kind: Spec): string | undefined =>
-  kind.fieldMap?.statusField() ?? kind.statusField;
-
 function tagsAgreed(tags: AgreedTags | undefined, value: unknown): boolean {
   if (!Array.isArray(value)) return false;
   return (
@@ -232,7 +230,12 @@ export function writtenIn(
     const field = fields.get(place);
     if (field === undefined) return at(agreement.wrote ?? {}, place);
     if (field === kind.link) return mark(agreement.link);
-    if (agreement.byHand?.includes(field) === true) return "";
+    const unsent = agreement.unsent?.[field];
+    if (
+      agreement.byHand?.includes(field) === true ||
+      (unsent !== undefined && unsent.place === undefined)
+    )
+      return "";
     if (field === tagsKey)
       return tagsAgreed(agreement.tags, value) ? mark(value) : "";
     const base = field === statusOf(kind) ? agreement.paired?.base : undefined;
@@ -320,7 +323,13 @@ export function settleFields(
     ],
     wrote: { ...wrote },
   };
-  for (const key of ["waiting", "moved", "theirs"] as const) {
+  for (const key of [
+    "waiting",
+    "moved",
+    "theirs",
+    "sent",
+    "beforeBin",
+  ] as const) {
     Reflect.deleteProperty(next, key);
     const left = without<unknown>(agreement[key], settled);
     if (left !== undefined) Object.assign(next, { [key]: left });
@@ -370,31 +379,24 @@ export function settleFields(
   );
 }
 
-// Marfa's side of a field settled since a write was sent stays as it was
-// settled, and the vendor's too where the write did not carry it.
+// Both sides of a field settled since a write was sent stay as they were
+// settled: what the write carried of it is in the place the mapping left.
 export function keepCarrying(
   before: Agreement | undefined,
   answered: Agreement,
-  sent: ReadonlySet<string>,
 ): Agreement {
   if (before?.carriedAs === undefined) return answered;
   const settled = before.carriedAs.fields;
-  const side = (
-    of: "marfa" | "vendor",
-    fields: readonly string[],
-  ): Record<string, string> => ({
-    ...without(answered[of], new Set(fields)),
+  const side = (of: "marfa" | "vendor"): Record<string, string> => ({
+    ...without(answered[of], new Set(settled)),
     ...Object.fromEntries(
-      Object.entries(before[of]).filter(([field]) => fields.includes(field)),
+      Object.entries(before[of]).filter(([field]) => settled.includes(field)),
     ),
   });
   return {
     ...answered,
-    marfa: side("marfa", settled),
-    vendor: side(
-      "vendor",
-      settled.filter((field) => !sent.has(field)),
-    ),
+    marfa: side("marfa"),
+    vendor: side("vendor"),
     byHand: before.byHand ?? [],
   };
 }

@@ -364,11 +364,7 @@ export class FieldMap {
     return { entry: { ...entry, properties }, faults };
   }
 
-  read(
-    properties: Readonly<Record<string, unknown>>,
-    raise?: (key: string, message: string) => void,
-    id?: string,
-  ): Record<string, unknown> {
+  read(properties: Readonly<Record<string, unknown>>): Record<string, unknown> {
     const view: Record<string, unknown> = {};
     const unread: string[] = [];
     const used = new Set<string>();
@@ -392,13 +388,8 @@ export class FieldMap {
       if (typeof value === "string") {
         view[statusLiteralKey] = value;
         const word = this.wordBack(value);
-        if (word === undefined) {
-          unread.push(ownStatus);
-          raise?.(
-            `mapping-status-back:${this.label}:${value}`,
-            `the status word ${value}${id === undefined ? "" : ` of ${id}`} is not carried back, since ${this.label}'s own type holds no word in its group`,
-          );
-        } else view[ownStatus] = word;
+        if (word === undefined) unread.push(ownStatus);
+        else view[ownStatus] = word;
       } else view[ownStatus] = value;
     }
     if (
@@ -509,7 +500,6 @@ export class TypeMap {
   // The type each row was last answered as, so a write by id names its fields
   // as that type holds them.
   private readonly served = new Map<string, string>();
-  raise: ((key: string, message: string) => void) | undefined;
   // The conflicted copies on a target that holds the link as a plain property,
   // each with the link the kit wrote on it. Any other link one holds is its
   // original's, so no view of the copy shows it.
@@ -579,7 +569,7 @@ export class TypeMap {
       return item;
     let properties =
       onTarget !== undefined
-        ? onTarget.read(item.properties, this.raise, item.id)
+        ? onTarget.read(item.properties)
         : onOwn !== undefined
           ? onOwn.readUnmoved(item.properties)
           : item.properties;
@@ -1176,13 +1166,7 @@ export async function previewOf(input: {
     const { item } = input.from;
     sourceItem = item.id;
     conditions = new Map();
-    properties = map.write(
-      map.read(
-        item.properties,
-        (key, message) => conditions.set(key, message),
-        item.id,
-      ),
-    );
+    properties = map.write(map.read(item.properties));
   } else {
     if (map.templated) await loadTemplates();
     let entry: Entry;

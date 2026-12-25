@@ -327,6 +327,25 @@ it.each(["a", "b"])(
   },
 );
 
+it("sends an edit of a row that another's trash took once it is restored", async () => {
+  const f = await seeded({
+    a: { title: "One", color: "red" },
+    b: { title: "Two", color: "blue", under: "a" },
+  });
+  harness.server.edit(row("b").id, { title: "Mine" });
+  harness.server.trash(row("a").id);
+  f.changes();
+  await f.once();
+  await f.once();
+  expect(f.changes().map(({ kind }) => kind)).toEqual(["trashed"]);
+  harness.server.restore(row("a").id);
+  await f.once();
+  expect([...f.held.values()].map(({ title }) => title)).toEqual([
+    "One",
+    "Mine",
+  ]);
+});
+
 it("gives a function what the row has kept, and lets it change or leave it", async () => {
   const f = await seeded({
     a: { title: "One", color: "red" },

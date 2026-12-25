@@ -53,8 +53,11 @@ interface Waits {
   readonly refusals: Refusals | undefined;
 }
 
+// Among what is pending, that it is all the vendor named.
+const allKey = "@all";
+
 const wishes = (agreement: Agreement, type: string): string[] => [
-  ...(agreement.pending?.[type] ?? []),
+  ...(agreement.pending?.[type] ?? []).filter((key) => key !== allKey),
   ...(agreement.refusals?.[type]?.targets ?? []),
 ];
 
@@ -620,7 +623,7 @@ export class Connections {
     found: { item: Item; spec: Spec },
     agreement: Agreement,
     type: string,
-    said: readonly Target[] | undefined,
+    stated: readonly Target[] | undefined,
     edges: readonly Edge[],
     entry: Entry | undefined,
     carried: ReadonlySet<string>,
@@ -628,6 +631,19 @@ export class Connections {
   ): Promise<Plan | undefined> {
     const { item, spec } = found;
     const kind = this.kinds.get(type);
+    const wished = wishes(agreement, type);
+    const waitedAt = agreement.pendingAt?.[type] ?? {};
+    const said =
+      stated ??
+      (agreement.pending?.[type]?.includes(allKey) === true
+        ? wished.map((key) => {
+            const position = waitedAt[key];
+            return {
+              ...targetOf(key),
+              ...(position !== undefined && { position }),
+            };
+          })
+        : undefined);
     const outside = (said ?? []).filter(
       (target) => kind?.to_type_constraints?.includes(target.type) !== true,
     );
@@ -642,10 +658,8 @@ export class Connections {
     const agreedList = vendorConnections(agreement, type);
     const agreed = new Set(agreedList ?? []);
     const seeding = said !== undefined && agreedList === undefined;
-    const wished = wishes(agreement, type);
     const before = agreement.refusals?.[type];
     const named = said ?? wished.map(targetOf);
-    const waitedAt = agreement.pendingAt?.[type] ?? {};
     // Held back from an earlier run while Marfa's change to the target was
     // carried: written once it is not, whether or not the vendor names it again.
     const owed =
@@ -687,6 +701,16 @@ export class Connections {
     const absent = sought
       .map((target) => keyOf(target))
       .filter((key) => !resolved.has(key));
+    // Which of the targets agreed the vendor still names can't be told while it
+    // names one that the key can't read, nor whether a person removed one.
+    const unread = absent.some((key) => this.isOff(targetOf(key).type));
+    if (unread)
+      for (const target of await this.absent(
+        [...agreed].filter(
+          (target) => !wanted.has(target) && (current.has(target) || !mirror),
+        ),
+      ))
+        wanted.add(target);
     const refused = new Map<string, number | undefined>(
       before?.targets
         .filter((key) => absent.includes(key))
@@ -800,7 +824,10 @@ export class Connections {
       ),
       ...(settledApart && { vendor: new Set(wanted) }),
       keys: new Map([...resolved].map(([key, row]) => [row.id, key])),
-      unresolved: absent.filter((key) => !refused.has(key)),
+      unresolved: (unread && said !== undefined
+        ? [allKey, ...sought.map(keyOf)]
+        : absent
+      ).filter((key) => !refused.has(key)),
       refused,
       before,
       unkept: said === undefined ? (before?.more ?? 0) : 0,
@@ -1403,11 +1430,16 @@ export class Connections {
       // Added to a target not yet at the vendor: carried once it is, and
       // a create a mirrored one places waits for it.
       const untold = added.some((target) => told(target) === undefined);
-      deferred ||= untold;
+      // A target of a kind that is off is carried as removed once it is on.
+      const unread = kind.to_type_constraints?.some((to) => this.isOff(to))
+        ? removed.filter((target) => !rows.has(target))
+        : [];
+      deferred ||= untold || unread.length > 0;
       unplaced ||= untold && this.mirrored(spec, type);
       const next = new Set(was);
       for (const row of carried.added) next.add(row.id);
-      for (const target of removed) next.delete(target);
+      for (const target of removed)
+        if (!unread.includes(target)) next.delete(target);
       agreed[type] = [...next].sort();
       if (
         carried.added.length > 0 ||
@@ -1471,10 +1503,35 @@ export class Connections {
 
   // A person's change to the one connection of a type that a row may hold
   // takes the place of the one that waits.
-  replaced(agreement: Agreement, type: string): Agreement {
+  replaced(
+    agreement: Agreement,
+    type: string,
+    { added, removed, moved }: Connected,
+  ): Agreement {
     const cardinality = this.kinds.get(type)?.cardinality;
-    if (cardinality !== "many-to-one" && cardinality !== "one-to-one")
-      return agreement;
+    if (cardinality !== "many-to-one" && cardinality !== "one-to-one") {
+      const pending = agreement.pending?.[type];
+      if (pending?.includes(allKey) !== true) return agreement;
+      // What the vendor last named, with what it has since taken.
+      const names = new Set(pending);
+      const at = { ...agreement.pendingAt?.[type] };
+      const key = ({ id }: Item): string => this.keyOfRow(id) ?? "";
+      for (const item of removed) {
+        names.delete(key(item));
+        Reflect.deleteProperty(at, key(item));
+      }
+      for (const item of added) names.add(key(item));
+      for (const { item, position } of [
+        ...added.map((item) => ({ item, position: item.position })),
+        ...moved,
+      ])
+        if (position !== null) at[key(item)] = position;
+      return withWaits(agreement, type, {
+        pending: [...names].filter((one) => one !== ""),
+        at,
+        refusals: agreement.refusals?.[type],
+      });
+    }
     const gone = wishes(agreement, type);
     return withWaits(agreement, type, {
       pending: [],
@@ -1641,6 +1698,10 @@ export class Connections {
       for (const id of await lane.told(rows)) told.add(id);
     }
     return told;
+  }
+
+  private isOff(type: string): boolean {
+    return this.lanes.get(type)?.spec.off !== undefined;
   }
 
   private rowOf(id: string): { item: Item; spec: Spec } | undefined {

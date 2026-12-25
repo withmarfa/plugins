@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Change, Entry } from "../src/define.js";
+import type { Change, Entry, TypeDefinition } from "../src/define.js";
 import { Declined, Unreachable } from "../src/rows.js";
 import {
   Harness,
@@ -999,6 +999,134 @@ it("sends again on a later run, with no new entry, a tag change the vendor could
   held.entries = [];
   expect(await harness.twoWay(held)).toBe(0);
   expect(thing(held, "one").tags.sort()).toEqual(["a", "m"]);
+});
+
+it("sends a restore before a tag changed after it, where the trash before it was cut off", async () => {
+  const held = Object.assign(bookmarks({ one: ["a"] }), { journaled: true });
+  expect(await harness.twoWay(held)).toBe(0);
+  held.entries = [];
+  const { id } = harness.server.row("one");
+  harness.server.trash(id);
+  const { answer } = held;
+  held.answer = (change) => {
+    harness.server.beforeAnswer = ({ method, path, body }) => {
+      if (path.endsWith("/hold")) return;
+      if (method === "PUT" && JSON.stringify(body).includes("acknowledged"))
+        return;
+      harness.server.refuseWhere(
+        `${method} ${path}`,
+        () => true,
+        503,
+        "unavailable",
+      );
+    };
+    return answer?.(change);
+  };
+  expect(await harness.twoWay(held)).not.toBe(0);
+  harness.server.beforeAnswer = undefined;
+  harness.server.stopRefusing();
+  held.answer = answer;
+  harness.server.restore(id);
+  harness.server.setTags(id, ["a", "m"]);
+  held.changes.length = 0;
+  for (let runs = 0; runs < 3; runs += 1)
+    expect(await harness.twoWay(held)).toBe(0);
+  expect(held.changes[0]?.kind).toBe("restored");
+  expect(thing(held, "one").tags).toEqual(["a", "m"]);
+  expect(harness.problems()).toEqual({});
+});
+
+it("leaves a refused restore as it stands where a tag changed since is sent", async () => {
+  const held = bookmarks({ one: ["a"] });
+  expect(await harness.twoWay(held)).toBe(0);
+  held.entries = [];
+  const { id } = harness.server.row("one");
+  harness.server.trash(id);
+  expect(await harness.twoWay(held)).toBe(0);
+  harness.server.restore(id);
+  held.refused = new Map([[id, "not allowed"]]);
+  expect(await harness.twoWay(held)).toBe(0);
+  held.refused = undefined;
+  harness.server.setTags(id, ["a", "m"]);
+  for (let runs = 0; runs < 2; runs += 1) {
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(raised("change-refused:")).toHaveLength(1);
+  }
+  expect(thing(held, "one").tags).toEqual(["a", "m"]);
+});
+
+it("keeps what was agreed of the tags of a kind that is off", async () => {
+  const held = bookmarks({ one: ["a", "b", "c", "d"] });
+  const one = thing(held, "one");
+  const { mapping } = harness.server;
+  const turn = async (enabled: boolean) => {
+    mapping.version += 1;
+    mapping.kinds["entry"] = { enabled };
+    harness.server.saveMapping();
+    expect(await harness.twoWay(held)).toBe(0);
+  };
+  const tags = () => harness.server.tags.get(harness.server.row("one").id);
+  expect(await harness.twoWay(held)).toBe(0);
+  await turn(false);
+  harness.server.setTags(harness.server.row("one").id, ["b", "c", "d", "m"]);
+  one.tags = ["a", "b", "c"];
+  held.entries = [];
+  await turn(true);
+  one.tags = ["a", "b"];
+  held.entries = [one];
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tags()).toEqual(["b", "m"]);
+  expect(one.tags).toEqual(["a", "b"]);
+  expect(held.changes).toEqual([]);
+});
+
+it("sends on a later run a tag changed while a write of its item waited", async () => {
+  const kindType: TypeDefinition = {
+    ...linkedType,
+    fields: {
+      ...linkedType.fields,
+      status: {
+        type: "status",
+        status_values: [
+          { value: "open", group: "not_started" },
+          { value: "doing", group: "in_progress" },
+          { value: "done", group: "completed" },
+        ],
+      },
+    },
+  };
+  harness.server.types.set(kindType.id, { ...kindType });
+  const held = Object.assign(bookmarks({ one: ["a"] }), {
+    kindType,
+    kindFields: [...testFields, "status"],
+    journaled: true,
+  });
+  const one = thing(held, "one");
+  Object.assign(one, { properties: { ...one.properties, status: "open" } });
+  expect(await harness.twoWay(held)).toBe(0);
+  held.entries = [];
+  const row = harness.server.row("one");
+  const turn = (status: string) => harness.server.edit(row.id, { status });
+  turn("done");
+  held.unreachable = new Set([row.id]);
+  expect(await harness.twoWay(held)).toBe(0);
+  held.unreachable = undefined;
+
+  turn("doing");
+  harness.server.setTags(row.id, ["a", "m"]);
+  // A person changes it again each time the write is saved to be sent again.
+  harness.server.beforeAnswer = ({ method, body }) => {
+    if (method === "PUT" && JSON.stringify(body).includes('"outbound"'))
+      turn(row.properties["status"] === "doing" ? "done" : "doing");
+  };
+  expect(await harness.twoWay(held)).toBe(0);
+  harness.server.beforeAnswer = undefined;
+  expect(raised("outbound-pending:")).toHaveLength(1);
+  expect(thing(held, "one").tags).toEqual(["a"]);
+
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(thing(held, "one").tags).toEqual(["a", "m"]);
+  expect(harness.problems()).toEqual({});
 });
 
 it("carries a Marfa-only edit however many agreed tags the row holds", async () => {

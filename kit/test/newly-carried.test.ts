@@ -41,6 +41,7 @@ beforeEach(async () => {
       title: { type: "string" },
       summary: { type: "string" },
       remark: { type: "string" },
+      body: { type: "string" },
       state: words("not_started", "completed"),
       labels: { type: "array", items_type: "string" },
     },
@@ -239,11 +240,64 @@ describe("an edit not sent before the mapping moved its field", () => {
     );
     await ran();
     expect(sent()).toEqual([]);
+    expect(Object.keys(harness.problems())).toEqual([`edit-left:${row().id}`]);
+    await ran([entry({ note: "third" })]);
+    expect(row().properties["remark"]).toBe("third");
+    for (const enabled of [false, true]) {
+      carry({ ...from("title"), remark: { from: "note" } }, target, {
+        enabled,
+      });
+      await ran();
+    }
+    await ran();
+    carry({ ...from("title"), body: { from: "note" } });
+    for (let runs = 0; runs < 2; runs += 1) {
+      await ran([entry({ note: "third" })]);
+      expect(harness.problems()).toEqual({
+        [`edit-left:${row().id}`]: expect.stringMatching(
+          /still in summary$/,
+        ) as string,
+      });
+    }
+    harness.server.edit(row().id, { summary: "tidied" });
+    await ran();
+    expect(sent()).toEqual([]);
     expect(harness.problems()).toEqual({});
   };
 
   it("stays where it is and is named", async () => {
     await staysAndIsNamed();
+  });
+
+  it("is said once to be replaced where the mapping moved the field back", async () => {
+    held.conflictedCopy = undefined;
+    carry({ ...from("title"), remark: { from: "note" } });
+    await ran();
+    carry({ ...from("title"), summary: { from: "note" } });
+    await ran([entry({ note: "second" })]);
+    expect(row().properties["summary"]).toBe("second");
+    expect(Object.keys(harness.problems())).toEqual([
+      `replaced:${own}:summary`,
+    ]);
+  });
+
+  it("stays and is named on the kind's own type", async () => {
+    const extra = { ...from("title", "link"), extra: { from: "note" } };
+    harness.server.types.set(own, {
+      ...linkedType,
+      fields: { ...linkedType.fields, extra: { type: "string" } },
+    });
+    rewriteOnto(own, extra);
+    await ran([entry({ note: "second" })]);
+    harness.server.edit(row().id, { extra: "mine" });
+    carry(undefined, own);
+    for (let runs = 0; runs < 2; runs += 1) {
+      await ran();
+      expect(sent()).toEqual([]);
+      expect(harness.problems()[`edit-left:${row().id}`]).toContain(
+        "still in extra",
+      );
+    }
   });
 
   it("stays where the vendor set a value while it waited", async () => {
@@ -266,6 +320,31 @@ describe("an edit not sent before the mapping moved its field", () => {
     harness.server.edit(row().id, { summary: "by a person" });
     await staysAndIsNamed("second");
   });
+
+  it.each([
+    ["", false, false],
+    [" and is asked again", true, false],
+    [" and is compared before it is asked again", true, true],
+  ])(
+    "clears nothing at the vendor, which took it with no answer%s",
+    async (_how, journaled, compared) => {
+      const taken = entry({ note: "by a person" });
+      held.journaled = journaled;
+      held.unreachable = new Set([row().id]);
+      await ran();
+      expect(sent()).toEqual([["note"]]);
+      held.unreachable = undefined;
+      if (compared) held.now = () => taken;
+      carry({ ...from("title"), remark: { from: "note" } });
+      for (let runs = 0; runs < 2; runs += 1) {
+        await ran([taken]);
+        for (const { item } of held.changes)
+          expect(item.properties["note"]).toBe("by a person");
+      }
+      expect(row().properties["remark"]).toBe("by a person");
+      expect(harness.problems()).toEqual({});
+    },
+  );
 
   it("stays where the new field holds the owner's value", async () => {
     harness.server.edit(row().id, { remark: "the owner's" });
@@ -362,6 +441,37 @@ describe("a value a person wrote before the mapping carried its field", () => {
     await ran([entry({ note: "second" })]);
     expect(row().properties["summary"]).toBe("second");
     expect(sent()).toEqual([]);
+    expect(harness.problems()).toEqual({});
+  });
+
+  it("is named by the next run where the one that replaced it stopped before its report", async () => {
+    held.conflictedCopy = undefined;
+    carry(from("title"));
+    await ran(held.entries);
+    harness.server.edit(row().id, { summary: "a person's", title: "Two" });
+    carry(note);
+    held.entries = [entry({ note: "first" })];
+    held.answer = () => {
+      harness.server.beforeAnswer = ({ method, path }) => {
+        if (!path.endsWith("/hold"))
+          harness.server.refuseWhere(
+            `${method} ${path}`,
+            () => true,
+            503,
+            "unavailable",
+          );
+      };
+      return undefined;
+    };
+    expect(await harness.twoWay(held)).not.toBe(0);
+    harness.server.beforeAnswer = undefined;
+    harness.server.stopRefusing();
+    expect(harness.problems()).toEqual({});
+    expect(row().properties["summary"]).toBe("first");
+    held.answer = undefined;
+    await ran([]);
+    expect(harness.problems()[`replaced:${own}:summary`]).toContain(row().id);
+    await ran([]);
     expect(harness.problems()).toEqual({});
   });
 
@@ -654,6 +764,21 @@ it.each<[string, Fields, Fields]>([
     expect(sent()).toEqual([]);
   },
 );
+
+it("fills a field moved while its item was in the bin, where the vendor's answer to the trash had changed it", async () => {
+  const kept = { ...from("title"), summary: { from: "note" } };
+  carry(kept);
+  await ran(held.entries);
+  held.answer = ({ kind }) =>
+    kind === "trashed" ? entry({ note: "closed" }) : undefined;
+  harness.server.trash(row().id);
+  await ran();
+  carry({ ...from("title"), remark: { from: "note" } });
+  await ran();
+  harness.server.restore(row().id);
+  await ran([entry({ note: "first" })]);
+  expect(row().properties["remark"]).toBe("first");
+});
 
 it("keeps a person's text in a row that the vendor brings back from the bin", async () => {
   held.revive = true;
