@@ -220,19 +220,15 @@ export function hostApi(
     const own = listed.data.data.find((one) => one.key_id === key.data.id);
     return { ok: true as const, own };
   };
-  const askSelf = () =>
-    call(origin, () =>
-      host.GET("/connector-hosts/self", { signal: timeout() }),
-    );
+  const askSelf = (signal: AbortSignal) =>
+    call(origin, () => host.GET("/connector-hosts/self", { signal }));
   const anyone = createClient({
     baseUrl: origin,
     credential: "none",
     fetch: uncredentialed(send),
   });
-  const servedInstance = async (): Promise<Served> => {
-    const answer = await call(origin, () =>
-      anyone.GET("/", { signal: timeout() }),
-    );
+  const servedInstance = async (signal: AbortSignal): Promise<Served> => {
+    const answer = await call(origin, () => anyone.GET("/", { signal }));
     if (!answer.ok) return { unread: answer.reason };
     const id: unknown = answer.data.instance_id;
     return typeof id === "string" && id !== ""
@@ -249,11 +245,12 @@ export function hostApi(
   return {
     // One Marfa can take another's place between two requests, so an ID counts only between two answers that agree on the key.
     async self() {
-      const answer = await askSelf();
+      const deadline = timeout();
+      const answer = await askSelf(deadline);
       if (answer.ok) {
         if (linked.id === undefined) {
-          const served = await servedInstance();
-          if ("id" in served && (await askSelf()).ok) {
+          const served = await servedInstance(deadline);
+          if ("id" in served && (await askSelf(deadline)).ok) {
             linked.id = served.id;
             linked.keep(served.id);
           }
@@ -261,8 +258,8 @@ export function hostApi(
         return { kind: "ok", self: answer.data };
       }
       if (!refusedKey(answer)) return { kind: "failed", reason: answer.reason };
-      const served = await servedInstance();
-      const again = await askSelf();
+      const served = await servedInstance(deadline);
+      const again = await askSelf(deadline);
       if (again.ok) return { kind: "ok", self: again.data };
       if (!refusedKey(again)) return { kind: "failed", reason: again.reason };
       return "id" in served && served.id === linked.id

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { hostApi, redeem, RedeemRefused } from "../src/marfa.js";
 import { assigned, marfaAnswer } from "./helpers.js";
 
@@ -205,6 +205,44 @@ describe("the connector host's calls to Marfa", () => {
         kind: "failed",
         reason: "no answer scripted",
       });
+    });
+
+    it("gives all the requests of one poll a single deadline", async () => {
+      const deadlines: AbortController[] = [];
+      const timeout = vi
+        .spyOn(AbortSignal, "timeout")
+        .mockImplementation(() => {
+          const deadline = new AbortController();
+          deadlines.push(deadline);
+          return deadline.signal;
+        });
+      try {
+        let asked = 0;
+        const api = hostApi(
+          origin,
+          "marfa_k1_host",
+          (input) => {
+            asked += 1;
+            if (asked === 1) return Promise.resolve(refused());
+            const { signal } = input as Request;
+            return new Promise((_, reject) => {
+              const end = (): void => {
+                reject(new Error("the deadline passed"));
+              };
+              if (signal.aborted) end();
+              signal.addEventListener("abort", end);
+              deadlines[0]?.abort();
+            });
+          },
+          { id: ours, keep: () => undefined },
+        );
+        await expect(api.self()).resolves.toEqual({
+          kind: "failed",
+          reason: "the deadline passed",
+        });
+      } finally {
+        timeout.mockRestore();
+      }
     });
   });
 
