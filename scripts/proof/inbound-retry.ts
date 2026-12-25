@@ -493,12 +493,7 @@ export async function proveInboundRetry(
           rejected.push((request.input["items"] as unknown[]).length);
           return {
             status: 413,
-            value: {
-              error: {
-                code: "request_too_large",
-                message: "owned gateway request-body limit",
-              },
-            },
+            value: "Request Entity Too Large",
           };
         };
         const first = await fixture.run();

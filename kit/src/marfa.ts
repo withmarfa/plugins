@@ -394,7 +394,8 @@ function refusal(response: Response, error: unknown): Refusal {
   if (!fromMarfa(response))
     return new Refusal(
       response.status,
-      "unknown",
+      // A proxy's own limit refuses a row for its size as surely as Marfa's.
+      response.status === 413 ? "request_too_large" : "unknown",
       notMarfa(response.url, response.status),
       {},
       retryAfter(response),
