@@ -108,6 +108,23 @@ const capabilityOf: Readonly<Record<string, string>> = {
   section: "sections",
 };
 
+function vanished(item: Item): Unreachable {
+  return new Unreachable(
+    `Reminders no longer holds ${named(item)}, so the next read archives it`,
+  );
+}
+
+// What changed on a row that no read will archive waits, raising nothing, in
+// case Reminders holds it again.
+function noLongerHeld({ item, kind }: Change): Declined | Unreachable {
+  return item.state === "active" && kind !== "restored"
+    ? vanished(item)
+    : new Declined(
+        `Reminders no longer holds ${named(item)}, so what changed stays in Marfa`,
+        { leave: true },
+      );
+}
+
 async function answerFor(
   error: unknown,
   item: Item,
@@ -135,10 +152,7 @@ async function answerFor(
     return new Unreachable(
       `The Apple bridge didn't say whether it changed ${named(item)}, so the next run reads Reminders and sends what is missing`,
     );
-  if (error instanceof BridgeNotFound)
-    return new Unreachable(
-      `Reminders no longer holds ${named(item)}, so the next read archives it`,
-    );
+  if (error instanceof BridgeNotFound) return vanished(item);
   if (error instanceof BridgeUnavailable)
     return new Unreachable(error.message, {
       scope: `apple-bridge-${error.reason}`,
@@ -960,10 +974,7 @@ async function changeReminder(
   const { item, kind } = change;
   const library = await session.library();
   const current = session.reminder(link);
-  if (current === undefined)
-    throw new Unreachable(
-      `Reminders no longer holds ${named(item)}, so the next read archives it`,
-    );
+  if (current === undefined) throw noLongerHeld(change);
   if (
     kind === "archived" &&
     change.changed.size === 0 &&
@@ -1129,10 +1140,7 @@ async function changeList(
   const { item } = change;
   const library = await session.library();
   const current = session.list(link);
-  if (current === undefined)
-    throw new Unreachable(
-      `Reminders no longer holds the list ${named(item)}, so the next read archives it`,
-    );
+  if (current === undefined) throw noLongerHeld(change);
   if (!change.changed.has("title")) return listEntry(current, library);
   checkRow(item, current, writing);
   const name = textOf(item, "title") ?? "";

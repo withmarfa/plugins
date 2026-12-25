@@ -131,10 +131,21 @@ function decline(item: Item, reason: string, keepCopy = true): Declined {
   );
 }
 
-function noLongerHeld(item: Item): Unreachable {
+function vanished(item: Item): Unreachable {
   return new Unreachable(
     `Notes no longer holds ${named(item)}, so the next read archives it`,
   );
+}
+
+// What changed on a row that no read will archive waits, raising nothing, in
+// case Notes holds the note again.
+function noLongerHeld({ item, kind }: Change): Declined | Unreachable {
+  return item.state === "active" && kind !== "restored"
+    ? vanished(item)
+    : new Declined(
+        `Notes no longer holds ${named(item)}, so what changed stays in Marfa`,
+        { leave: true },
+      );
 }
 
 function answerFor(error: unknown, item: Item, creating: boolean): unknown {
@@ -157,7 +168,7 @@ function answerFor(error: unknown, item: Item, creating: boolean): unknown {
     return new Unreachable(
       `The Apple bridge didn't say whether it changed ${named(item)}, so the next run reads Notes and sends what is missing`,
     );
-  if (error instanceof BridgeNotFound) return noLongerHeld(item);
+  if (error instanceof BridgeNotFound) return vanished(item);
   if (error instanceof BridgeUnavailable)
     return new Unreachable(error.message, {
       scope: `apple-bridge-${error.reason}`,
@@ -800,13 +811,7 @@ async function changeNote(
   const { item, kind } = change;
   await session.library();
   const found = session.note(link);
-  // An edit to a row the read archived waits, raising nothing, in case Notes holds the note again.
-  if (found === undefined && item.state === "archived" && kind === "updated")
-    throw new Declined(
-      `Notes no longer holds ${named(item)}, so what changed stays in Marfa`,
-      { leave: true },
-    );
-  if (found === undefined) throw noLongerHeld(item);
+  if (found === undefined) throw noLongerHeld(change);
   if (
     kind === "archived" &&
     change.changed.size === 0 &&
@@ -1001,10 +1006,7 @@ async function retried(
   }
   await session.reread();
   const fresh = session.note(note.id);
-  if (fresh === undefined)
-    throw new Unreachable(
-      `Notes no longer holds ${named(item)}, so the next read archives it`,
-    );
+  if (fresh === undefined) throw vanished(item);
   if (body && fresh.body !== note.body)
     throw decline(
       item,
