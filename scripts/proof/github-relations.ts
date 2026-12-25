@@ -124,6 +124,44 @@ export async function proveGitHubRelations(url: string): Promise<void> {
         return "one canonical edge, read-only duplicate restoration, redundant reverse cleanup, two-way related links and exact no-op versions held on the real server";
       },
     );
+    await check(
+      "github: a blocker GitHub took before the next one failed is removed there once a person removes it, and the next one is sent",
+      async () => {
+        const from = await row(a.node);
+        const blockers = [await row(b.node), await row(c.node)];
+        for (const one of blockers)
+          await connect(from, one, "github.blocked-by");
+        let sent = 0;
+        github.onAsked = ({ body }) => {
+          const { query } = (body ?? {}) as { query?: string };
+          if (query?.startsWith("mutation AddBlockedBy") !== true) return;
+          sent += 1;
+          if (sent === 2) github.mutationsFailing = 1;
+        };
+        await run();
+        github.onAsked = undefined;
+        const isTaken = (one: Item) =>
+          a.blocked_by.includes(String(one.properties["github_id"]));
+        const taken = blockers.find(isTaken);
+        const next = blockers.find((one) => !isTaken(one));
+        const edge = (await edges(from, "github.blocked-by")).find(
+          (one) => one.to_id === taken?.id,
+        );
+        if (next === undefined || edge === undefined)
+          throw new Error("GitHub did not take exactly one blocker");
+        await remove(edge.id);
+        await run();
+        const left = await edges(from, "github.blocked-by");
+        if (
+          a.blocked_by.join() !== next.properties["github_id"] ||
+          left.map((one) => one.to_id).join() !== next.id
+        )
+          throw new Error(
+            `GitHub holds the blockers ${a.blocked_by.join(", ")} and Marfa ${left.map((one) => one.to_id).join(", ")}`,
+          );
+        return "the removed blocker left GitHub, and both sides hold the next one alone";
+      },
+    );
   } finally {
     await github.stop();
   }

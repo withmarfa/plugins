@@ -3,7 +3,11 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
-import { appKey, GitHubStub } from "../../../scripts/proof/github-stub.js";
+import {
+  appKey,
+  GitHubStub,
+  type Issue,
+} from "../../../scripts/proof/github-stub.js";
 import { issueEntry } from "../src/entries.js";
 const run = promisify(execFile);
 let marfa: ScriptedServer;
@@ -298,6 +302,138 @@ describe("related and duplicate issues", () => {
             /^\/(items|edges)\//.test(one.path),
         ),
     ).toEqual([]);
+  });
+});
+
+describe("a change of which GitHub took some relations", () => {
+  let issue: Issue;
+  let first: Issue;
+  let second: Issue;
+  beforeEach(() => {
+    const repo = github.addRepository("someone/tracker");
+    issue = github.addIssue(repo);
+    first = github.addIssue(repo);
+    second = github.addIssue(repo);
+  });
+
+  const draw = (other: Issue, type = "github.blocked-by"): void => {
+    marfa.drawEdge(row(issue.node).id, row(other.node).id, type);
+  };
+  const undraw = (other: Issue): void => {
+    const [from, to] = [row(issue.node).id, row(other.node).id];
+    const edge = marfa.edges.find(
+      (one) => one.from_id === from && one.to_id === to,
+    );
+    marfa.removeEdge(edge?.id ?? "");
+  };
+  // Fails GitHub's answer to the second relation change it is sent.
+  const failSecond = (fail: () => void): void => {
+    let sent = 0;
+    github.onAsked = ({ body }) => {
+      const { query } = (body ?? {}) as { query?: string };
+      if (!/^mutation (Add|Remove)/.test(query ?? "")) return;
+      sent += 1;
+      if (sent === 2) fail();
+    };
+  };
+  const mended = (): void => {
+    github.onAsked = undefined;
+    github.mutationsLimited = 0;
+  };
+  const failures: [string, () => void][] = [
+    [
+      "did not answer",
+      () => {
+        github.mutationsFailing = 1;
+      },
+    ],
+    [
+      "limited",
+      () => {
+        github.mutationsLimited = 100;
+      },
+    ],
+  ];
+
+  it.each(failures)(
+    "removes a blocker it made, removed in Marfa while the next one GitHub %s waits",
+    async (_, fail) => {
+      await once();
+      draw(first);
+      draw(second);
+      failSecond(fail);
+      expect(await once()).toContain("waits");
+      expect(issue.blocked_by).toEqual([first.node]);
+      mended();
+      undraw(first);
+      await once();
+      expect(issue.blocked_by).toEqual([second.node]);
+      expect(links(issue.node, "github.blocked-by")).toEqual([second.node]);
+    },
+  );
+
+  it.each(failures)(
+    "makes a blocker it removed, drawn again in Marfa while the next removal GitHub %s waits",
+    async (_, fail) => {
+      issue.blocked_by = [first.node, second.node];
+      await once();
+      undraw(first);
+      undraw(second);
+      failSecond(fail);
+      expect(await once()).toContain("waits");
+      expect(issue.blocked_by).toEqual([second.node]);
+      mended();
+      draw(first);
+      await once();
+      expect(issue.blocked_by).toEqual([first.node]);
+      expect(links(issue.node, "github.blocked-by")).toEqual([first.node]);
+    },
+  );
+
+  it("removes a blocker whose answer was lost, removed in Marfa since", async () => {
+    await once();
+    draw(first);
+    github.losesRelations = 1;
+    expect(await once()).toContain("waits");
+    expect(issue.blocked_by).toEqual([first.node]);
+    undraw(first);
+    await once();
+    expect(issue.blocked_by).toEqual([]);
+    expect(links(issue.node, "github.blocked-by")).toEqual([]);
+  });
+
+  it("removes a parent it made while GitHub's answer to what it holds is lost", async () => {
+    await once();
+    draw(first, "github.sub-issue-of");
+    let made = false;
+    github.onAsked = ({ body }) => {
+      const { query } = (body ?? {}) as { query?: string };
+      if (made && query?.startsWith("query Issues")) github.queriesFailing = 1;
+      if (query?.startsWith("mutation AddSubIssue")) made = true;
+    };
+    expect(await once()).toContain("waits");
+    expect(issue.parent).toBe(first.node);
+    mended();
+    undraw(first);
+    await once();
+    expect(issue.parent).toBeNull();
+    expect(links(issue.node, "github.sub-issue-of")).toEqual([]);
+  });
+
+  it("removes a blocker it made beside a field GitHub refused, and still says what was refused", async () => {
+    await once();
+    marfa.edit(row(issue.node).id, { labels: ["x".repeat(60)] });
+    draw(first);
+    expect(await once()).toContain("GitHub refused the change");
+    expect(issue.blocked_by).toEqual([first.node]);
+    undraw(first);
+    expect(await once()).toContain("GitHub refused the change");
+    expect(issue.blocked_by).toEqual([]);
+    expect(links(issue.node, "github.blocked-by")).toEqual([]);
+    expect(await once()).toContain("GitHub refused the change");
+    const { length } = github.writes();
+    expect(await once()).toContain("GitHub refused the change");
+    expect(github.writes()).toHaveLength(length);
   });
 });
 

@@ -58,6 +58,30 @@ describe("a part of a change", () => {
     });
   }
 
+  it("that isn't shown leaves a move beside it agreed, so moving back is sent", async () => {
+    const work = w.bridge.list("Work");
+    const one = w.bridge.reminder("Plan", w.inbox);
+    await ok(w);
+    const row = reminderRow(w, one.id);
+    const move = (to: string): void => {
+      w.marfa.removeEdge(edgeOf(w, row.id, "in-collection"));
+      w.marfa.drawEdge(row.id, listRow(w, to).id, "in-collection");
+    };
+    w.bridge.unshown.add("priority");
+    w.marfa.edit(row.id, { priority: "high" });
+    move(work.id);
+    await ok(w);
+    expect(problem(w, "")).toContain("priority");
+    expect(w.bridge.reminders.get(one.id)?.list).toBe(work.id);
+    w.bridge.unshown.clear();
+    move(w.inbox.id);
+    await ok(w);
+    expect(w.bridge.reminders.get(one.id)?.list).toBe(w.inbox.id);
+    expect(targets(w, row.id, "in-collection")).toEqual([
+      listRow(w, w.inbox.id).id,
+    ]);
+  });
+
   it("that lands after the answer is not sent again", async () => {
     const one = w.bridge.reminder("Plan", w.inbox);
     await ok(w);

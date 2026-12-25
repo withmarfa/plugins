@@ -1225,6 +1225,27 @@ describe("a row restored for a note deleted on the phone", () => {
     expect(problems(w)).toEqual({});
   });
 
+  it.each([
+    ["alone", {}],
+    ["with an edit", { body: "Money text\n\nKept" }],
+  ])(
+    "raises nothing for a row archived in Marfa before the run, %s",
+    async (_, edit) => {
+      w.bridge.note(home, "Other", "Text");
+      const { note, row } = await held("Money text", { title: "Ledger" });
+      if (Object.keys(edit).length > 0) w.marfa.edit(row.id, edit);
+      w.marfa.transition(row.id, "archived");
+      w.bridge.deleteOnPhone(note.id);
+      await ok(w);
+      await ok(w);
+      expect(problems(w)).toEqual({});
+      expect(w.marfa.byId(row.id)).toMatchObject({
+        state: "archived",
+        properties: { body: "Money text", ...edit },
+      });
+    },
+  );
+
   it("keeps an edit made to its archived row in Marfa, raising nothing, and sends it once the row is restored", async () => {
     // Another note stays, since a read that would archive every note is held.
     w.bridge.note(home, "Other", "Text");
