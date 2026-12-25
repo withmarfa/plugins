@@ -211,6 +211,14 @@ export function remake(
   return guarded(change.item, () => remade(change, context, session));
 }
 
+// Music has no archive, so only what changed beside such a move goes there.
+const isArchiveAlone = (change: Change): boolean =>
+  (change.kind === "archived" ||
+    (change.kind === "restored" && change.was === "archived")) &&
+  change.changed.size === 0 &&
+  change.connections === undefined &&
+  change.favorite === undefined;
+
 async function carriedSong(
   change: Change,
   context: WriteContext,
@@ -225,8 +233,7 @@ async function carriedSong(
     throw new Declined(
       `Marfa never deletes ${named(item)} from the Music library, so it stays there. Delete it in Music to remove it.`,
     );
-  if (kind === "archived" || (kind === "restored" && change.was === "archived"))
-    return undefined;
+  if (isArchiveAlone(change)) return undefined;
   const link = linkOf(item);
   if (link === undefined) return undefined;
   await session.library();
@@ -978,8 +985,7 @@ async function carriedPlaylist(
       ? overtaken(held, context, session)
       : (await settle(held, context, session)).entry;
   }
-  if (kind === "archived" || (kind === "restored" && change.was === "archived"))
-    return undefined;
+  if (isArchiveAlone(change)) return undefined;
   const link = linkOf(item);
   if (link === undefined) {
     // Every create is journaled first, so a trash with nothing held has nothing to delete.

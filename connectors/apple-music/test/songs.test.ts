@@ -55,6 +55,24 @@ describe("a song's love, dislike and rating", () => {
     expect(writes(w, /\/songs\//)).toHaveLength(3);
   });
 
+  it("carries a rating given just before an archive, and one given just after its restore", async () => {
+    const song = w.bridge.song("Shelved", null);
+    await ok(w);
+    const { id } = songRow(w, song.id);
+    const rated = async (rating: number, state: "archived" | "active") => {
+      w.marfa.edit(id, { rating });
+      w.marfa.transition(id, state);
+      await ok(w);
+      await ok(w);
+      expect(song.rating).toBe(rating * 20);
+      expect(w.marfa.byId(id)).toMatchObject({ state, properties: { rating } });
+    };
+    await rated(3, "archived");
+    await rated(5, "active");
+    expect(writes(w, /\/songs\//)).toHaveLength(2);
+    expect(problems(w)).toEqual({});
+  });
+
   it("takes back the dislike Music clears when Marfa loves the song", async () => {
     const song = w.bridge.song("Forgiven", null, { disliked: true });
     await ok(w);

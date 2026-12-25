@@ -100,6 +100,23 @@ describe("a playlist made or changed in Marfa", () => {
     expect(writes(w, /\/change$/)).toHaveLength(1);
   });
 
+  it("renames one just before an archive, and one just after its restore", async () => {
+    const playlist = w.bridge.playlist("Mix");
+    await ok(w);
+    const { id } = playlistRow(w, playlist.id);
+    const renamed = async (title: string, state: "archived" | "active") => {
+      w.marfa.edit(id, { title });
+      w.marfa.transition(id, state);
+      await ok(w);
+      await ok(w);
+      expect(w.bridge.playlists.get(playlist.id)?.name).toBe(title);
+      expect(w.marfa.byId(id)).toMatchObject({ state, properties: { title } });
+    };
+    await renamed("Before", "archived");
+    await renamed("After", "active");
+    expect(problems(w)).toEqual({});
+  });
+
   it("declines moving it out of a folder and still takes a rename", async () => {
     const folder = w.bridge.folder("Box");
     const list = w.bridge.playlist("Before", [], { folder: folder.id });
