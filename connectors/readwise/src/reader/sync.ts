@@ -15,11 +15,13 @@ import {
   ReadwiseAuthorizationError,
   parseReaderPage,
   invalidId,
+  fromFeed,
   isReaderManaged,
   mapReaderSource,
   mapReaderHighlight,
   readerContentRevision,
   readerIdentity,
+  readerIdOf,
   type ReaderReader,
   type ExportClient,
   type ReaderDocument,
@@ -37,12 +39,14 @@ import {
   writableHighlightFields,
   type ContentJob,
 } from "../readwise.js";
-import { parseConfig } from "./config.js";
+import { missingLimit, parseConfig } from "./config.js";
 import type { settings } from "../settings.js";
 import { ReaderIdentities } from "./identity.js";
-import { packIdentities, unpackIdentities } from "./checkpoint.js";
+import { packIdentities, savedIds } from "./checkpoint.js";
+import { Listed } from "./listed.js";
 import { heldRows, ProgressNotSaved } from "../held.js";
 import { untilNextRun, upsertPage, waitingText } from "../page.js";
+import { highlightReadsBack, sourceReadsBack } from "../read-back.js";
 import { refuseMoved } from "../saved-account.js";
 import { namedRows, type Asking } from "../unsent.js";
 export const readerArchived = (
@@ -88,12 +92,12 @@ interface Walk {
   lower: string | null;
   cursor: string | null;
   seen: string[];
-  total: number | null;
-  identities: string[];
-  // Documents listed that have no ID to keep in `identities`.
+  // How many documents its pages held so far, and in a full walk, which.
+  listed: number;
+  keys?: string;
+  // How many of `listed` had no ID to bring them in by.
   invalid?: number;
   full: boolean;
-  missing: string[];
 }
 interface Reconcile {
   remaining: string[];
@@ -132,22 +136,12 @@ function progress(
   if (typeof value !== "object" || value === null)
     throw new Error("Reader listing progress is invalid");
   const saved = structuredClone(value) as Progress;
-  const restore = (ids: unknown): string[] => {
-    const values = Array.isArray(ids)
-      ? ids
-      : unpackIdentities(ids, "listing identities");
-    if (!strings(values))
-      throw new Error("Reader saved listing identities are invalid");
-    return values;
-  };
-  saved.pending = restore(saved.pending);
-  if (saved.walk !== undefined) {
-    saved.walk.missing = restore(saved.walk.missing);
-    saved.walk.identities = restore(saved.walk.identities);
-  }
+  saved.pending = savedIds(saved.pending);
+  // The walk starts again for another fingerprint, whatever it held.
+  if (saved.fingerprint !== fingerprint) delete saved.walk;
   if (saved.reconcile !== undefined) {
-    saved.reconcile.remaining = restore(saved.reconcile.remaining);
-    saved.reconcile.confirmed = restore(saved.reconcile.confirmed);
+    saved.reconcile.remaining = savedIds(saved.reconcile.remaining);
+    saved.reconcile.confirmed = savedIds(saved.reconcile.confirmed);
   }
   refuseMoved("listing", saved, account, endpoint);
   if (
@@ -167,13 +161,9 @@ function progress(
       (walk.lower !== null && !timestamp(walk.lower)) ||
       (walk.cursor !== null && typeof walk.cursor !== "string") ||
       !strings(walk.seen) ||
-      !strings(walk.missing) ||
-      !strings(walk.identities) ||
-      new Set(walk.identities).size !== walk.identities.length ||
-      (walk.total !== null &&
-        (!Number.isSafeInteger(walk.total) ||
-          walk.total < walk.identities.length)) ||
-      (walk.total === null && walk.identities.length !== 0) ||
+      !Number.isSafeInteger(walk.listed) ||
+      walk.listed < 0 ||
+      (walk.keys !== undefined && typeof walk.keys !== "string") ||
       !tally(walk.invalid) ||
       typeof walk.full !== "boolean"
     )
@@ -194,13 +184,6 @@ async function checkpoint(scope: ReaderScope, saved: Progress): Promise<void> {
   const stored = {
     ...saved,
     pending: compact(saved.pending),
-    ...(saved.walk !== undefined && {
-      walk: {
-        ...saved.walk,
-        missing: compact(saved.walk.missing),
-        identities: compact(saved.walk.identities),
-      },
-    }),
     ...(saved.reconcile !== undefined && {
       reconcile: {
         remaining: compact(saved.reconcile.remaining),
@@ -259,7 +242,7 @@ async function held(
   }
   return found;
 }
-// Whether the row, or a document it is under, is in Reader's feed.
+// Whether the row, or a document it is under, came in from Reader's feed.
 function inFeed(
   account: string,
   inventory: ReadonlyMap<string, HeldRow>,
@@ -270,7 +253,7 @@ function inFeed(
     if (seen.has(at))
       throw new Error("Reader stored parent graph contains a cycle");
     seen.add(at);
-    if (row.properties["reader_location"] === "feed") return true;
+    if (fromFeed(row.properties)) return true;
     const parent: unknown = row.properties["reader_parent_id"];
     if (typeof parent !== "string") return false;
     at = readerIdentity(account, "document", parent);
@@ -307,6 +290,8 @@ export async function sync(
     [...context.written("readwise.source")].sort(),
     [...context.written("readwise.highlight")].sort(),
     [...context.written("readwise.file")].sort(),
+    sourceReadsBack,
+    highlightReadsBack,
   ]);
   const scope = context.forScope("reader-list");
   const queueScope = context.forScope("reader-content");
@@ -393,6 +378,7 @@ export async function sync(
     config.exportBase,
     context,
     context.forScope("reader-identities").state,
+    config.keepMine,
   );
   const inScope = async (document: ReaderDocument): Promise<boolean> => {
     if (config.includeFeed) return true;
@@ -412,28 +398,52 @@ export async function sync(
     }
     return true;
   };
+  /** By link, the row that the connector read of each of these and of the documents they are under. */
+  const rowsFor = async (
+    documents: readonly ReaderDocument[],
+  ): Promise<ReadonlyMap<string, Item>> => {
+    const links = new Set(
+      documents.flatMap((document) => [
+        linkOf(document),
+        ...(document.parent_id
+          ? [readerIdentity(config.account, "document", document.parent_id)]
+          : []),
+      ]),
+    );
+    const rows = new Map<string, Item>();
+    for (const type of [sourceType.id, highlightType.id]) {
+      const fields = context.written(type);
+      if (fields.length === 0) continue;
+      const { items } = await context.inspect(type, { links: [...links] });
+      // A link can be typed onto any item, so it doesn't say that the connector read the document.
+      const read = fields.includes("reader_id")
+        ? ({ properties }: Item) =>
+            properties["reader_id"] === readerIdOf(type, properties)
+        : ({ source, source_id }: Item) =>
+            source === "readwise" && source_id != null;
+      for (const row of items)
+        if (read(row)) rows.set(String(row.properties["canonical_key"]), row);
+    }
+    return rows;
+  };
+  const followsReader = (row: Item | undefined): boolean =>
+    row !== undefined &&
+    (row.state === "active" || readerArchived(row.properties));
   // A row archived while Reader had no such document comes back with it, though
-  // the feed is left out. It keeps the place it had, since a row in the feed is
-  // never found gone.
-  const returned = (document: ReaderDocument): ReaderDocument | undefined => {
-    const row = identities.rowOf(linkOf(document));
+  // the feed is left out.
+  const cameBack = (
+    document: ReaderDocument,
+    rows: ReadonlyMap<string, Item>,
+  ): boolean => {
+    const row = rows.get(linkOf(document));
     const parent = document.parent_id
-      ? identities.rowOf(
-          readerIdentity(config.account, "document", document.parent_id),
-        )
+      ? rows.get(readerIdentity(config.account, "document", document.parent_id))
       : undefined;
-    const place = (one: Item | undefined) => one?.properties["reader_location"];
-    if (
-      row?.state !== "archived" ||
-      readerArchived(row.properties) ||
-      [row, parent].some((one) => place(one) === "feed")
-    )
-      return undefined;
-    const location = place(row);
-    return {
-      ...document,
-      location: typeof location === "string" ? location : null,
-    };
+    return (
+      row?.state === "archived" &&
+      !readerArchived(row.properties) &&
+      ![row, parent].some((one) => one && fromFeed(one.properties))
+    );
   };
   const importDocuments = async (
     documents: readonly ReaderDocument[],
@@ -487,11 +497,19 @@ export async function sync(
       (a, b) =>
         Number(a.category === "highlight") - Number(b.category === "highlight"),
     );
+    // Asked for once for the whole page, and only where one of it is in the feed.
+    let pageRows: ReturnType<typeof rowsFor> | undefined;
     for (const document of sorted) {
       context.signal.throwIfAborted();
       try {
-        const shown = (await inScope(document)) ? document : returned(document);
-        if (shown === undefined) {
+        const rows = (await inScope(document))
+          ? undefined
+          : await (pageRows ??= rowsFor(sorted));
+        if (
+          rows !== undefined &&
+          !followsReader(rows.get(linkOf(document))) &&
+          !cameBack(document, rows)
+        ) {
           settled(document);
           continue;
         }
@@ -516,8 +534,8 @@ export async function sync(
           );
         const mapped =
           document.category === "highlight"
-            ? mapReaderHighlight(config.account, shown, enrichment)
-            : mapReaderSource(config.account, shown, enrichment);
+            ? mapReaderHighlight(config.account, document, enrichment)
+            : mapReaderSource(config.account, document, enrichment);
         if (
           waiting.entry(mapped.entry) ||
           (document.category === "highlight" &&
@@ -557,7 +575,10 @@ export async function sync(
             if (parentIdentity.purged) {
               mapped.entry.connections = { "excerpt-of": [], references: [] };
               mapped.conditions.push("purged-parent");
-            } else if (shown === document && !combined.has(parent.id)) {
+            } else if (
+              !combined.has(parent.id) &&
+              (rows === undefined || followsReader(rows.get(linkOf(parent))))
+            ) {
               combined.set(parent.id, parent);
               const parentMapped = mapReaderSource(
                 config.account,
@@ -670,14 +691,16 @@ export async function sync(
         throw new Error(
           "Reader pending metadata queue is full; page progress is retained",
         );
-      if (!(await content.enqueue(queueScope.state, jobs))) {
+      // The files of a row that is never written have nothing to go with.
+      const kept = jobs.filter(({ type }) => context.written(type).length > 0);
+      if (!(await content.enqueue(queueScope.state, kept))) {
         context.log.condition(
           "readwise:reader-content-backlog",
           "Reader listing is paused until bounded content work has room",
         );
         return false;
       }
-      if (pictures) await admitPictures(pictureScope.state, jobs, context.log);
+      if (pictures) await admitPictures(pictureScope.state, kept, context.log);
     }
     const entriesOf = (type: string) =>
       entries.filter((one) => one.type === type).map(({ entry }) => entry);
@@ -723,22 +746,29 @@ export async function sync(
       ),
     );
   };
-  const reconcile = async (): Promise<void> => {
-    if (saved.reconcile === undefined) return;
-    const inventory = await held(context, config.account);
-    const current = saved.reconcile;
+  // Of these, the active rows to ask Reader about by ID.
+  const toConfirm = (
+    inventory: ReadonlyMap<string, HeldRow>,
+    keys: readonly string[],
+  ): string[] => {
     // Confirmed gone by an earlier read, and not found since.
     const batch = new Set(
       [sourceType.id, highlightType.id].flatMap((type) => [
-        ...context.archivesHeld(type, current.remaining),
+        ...context.archivesHeld(type, keys),
       ]),
     );
-    current.remaining = current.remaining.filter(
+    return keys.filter(
       (key) =>
         inventory.get(key)?.state === "active" &&
         !batch.has(key) &&
         (config.includeFeed || !inFeed(config.account, inventory, key)),
     );
+  };
+  const reconcile = async (): Promise<void> => {
+    if (saved.reconcile === undefined) return;
+    const inventory = await held(context, config.account);
+    const current = saved.reconcile;
+    current.remaining = toConfirm(inventory, current.remaining);
     for (const key of [...current.remaining]) {
       try {
         const answer = await get(idFromKey(config.account, key));
@@ -816,9 +846,6 @@ export async function sync(
         saved.completed === undefined ||
         saved.fullAt === undefined ||
         now() - Date.parse(saved.fullAt) >= fullEvery;
-      const inventory = full
-        ? await held(context, config.account)
-        : new Map<string, HeldRow>();
       saved.walk = {
         start: new Date(now()).toISOString(),
         lower: full
@@ -826,14 +853,16 @@ export async function sync(
           : new Date(Date.parse(saved.completed ?? "") - 300_000).toISOString(),
         cursor: null,
         seen: [],
-        total: null,
-        identities: [],
+        listed: 0,
         full,
-        missing: [...inventory.keys()],
       };
       await checkpoint(scope, saved);
     }
     let restarted = false;
+    let total: number | undefined;
+    // A walk of several runs goes on while someone uses Reader, which moves its count. A row that no page then listed is asked for by ID, and the next walk reads what changed since this one began.
+    let moves = resumed;
+    const here = new Set<string>();
     for (let at = 0; at < maxPages; at++) {
       context.signal.throwIfAborted();
       const walk: Walk | undefined = saved.walk;
@@ -853,14 +882,16 @@ export async function sync(
         )
           throw error;
         saved.walk = {
-          ...walk,
+          start: walk.start,
+          lower: walk.lower,
+          full: walk.full,
           cursor: null,
           seen: [],
-          total: null,
-          identities: [],
-          invalid: 0,
-          missing: [...(await held(context, config.account)).keys()],
+          listed: 0,
         };
+        total = undefined;
+        moves = false;
+        here.clear();
         await checkpoint(scope, saved);
         restarted = true;
         at--;
@@ -872,31 +903,27 @@ export async function sync(
         await checkpoint(scope, saved);
         throw new Error(message);
       };
-      const total = walk.total ?? page.count;
-      const before = walk.invalid ?? 0;
-      const here = page.leftOut?.length ?? 0;
-      const listed = page.results.length + here;
-      if (page.count !== total - walk.identities.length - before)
+      const left = page.leftOut?.length ?? 0;
+      const count = page.results.length + left;
+      if (total === undefined || moves) total = walk.listed + page.count;
+      if (page.count !== total - walk.listed)
         await incomplete(
           "Reader remaining count does not match the listing progress",
         );
-      const observedIds = new Set([
-        ...walk.identities,
-        ...page.results.map((row) => row.id),
-      ]);
+      const unique = page.results.every(({ id }) => !here.has(id));
+      for (const { id } of page.results) here.add(id);
       if (
-        observedIds.size !== walk.identities.length + page.results.length ||
-        listed > page.count ||
-        (page.nextPageCursor === null &&
-          (page.count !== listed || observedIds.size + before + here !== total))
+        (!unique && !moves) ||
+        count > page.count ||
+        (page.nextPageCursor === null && page.count !== count)
       )
         await incomplete(
           "Reader listing count does not match its unique documents",
         );
-      if (listed === 0 && page.nextPageCursor !== null)
+      if (count === 0 && page.nextPageCursor !== null)
         await incomplete("Reader returned an empty intermediate listing page");
       if (page.nextPageCursor !== null) {
-        const digest = hash(page.nextPageCursor);
+        const digest = hash(page.nextPageCursor).slice(0, 16);
         if (walk.seen.includes(digest))
           throw new Error("Reader repeated a listing cursor");
         if (walk.seen.length >= 4096)
@@ -904,22 +931,32 @@ export async function sync(
         walk.seen.push(digest);
       }
       if (!(await importDocuments(page.results))) return false;
-      walk.total = total;
-      walk.identities = [...observedIds];
-      walk.invalid = before + here;
-      const observed = new Set(
-        page.results.filter((row) => row.category !== "note").map(linkOf),
-      );
-      walk.missing = walk.missing.filter((key) => !observed.has(key));
+      const listed = !walk.full
+        ? undefined
+        : walk.keys === undefined
+          ? Listed.of(total, walk.start)
+          : Listed.read(walk.keys, walk.start);
+      for (const document of page.results)
+        if (document.category !== "note") listed?.add(linkOf(document));
+      walk.listed += count;
+      walk.invalid = (walk.invalid ?? 0) + left;
+      if (listed !== undefined) walk.keys = listed.toString();
       if (page.nextPageCursor === null) {
         saved.completed = walk.start;
         // Only a read of everything shows that Reader lists fewer.
         saved.invalid = walk.full
           ? walk.invalid
           : Math.max(saved.invalid ?? 0, walk.invalid);
-        if (walk.full) {
+        if (listed !== undefined) {
           saved.fullAt = walk.start;
-          saved.reconcile = { remaining: walk.missing, confirmed: [] };
+          const inventory = await held(context, config.account);
+          const missing = [...inventory.keys()].filter(
+            (key) => !listed.has(key),
+          );
+          saved.reconcile = {
+            remaining: toConfirm(inventory, missing).slice(0, missingLimit),
+            confirmed: [],
+          };
         }
         delete saved.walk;
         await checkpoint(scope, saved);

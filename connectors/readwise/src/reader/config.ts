@@ -14,6 +14,9 @@ export interface ReaderConfig {
   propagatePurge: boolean;
   contentMaxBytes: number;
 }
+/** How many rows that a full listing left out are asked for by ID. The next one finds the rest. */
+export const missingLimit = 3_000;
+
 export function parseConfig(
   values: SettingValues<typeof settings>,
 ): ReaderConfig {

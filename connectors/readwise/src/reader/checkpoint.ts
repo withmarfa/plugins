@@ -19,6 +19,37 @@ export function packIdentities(
     throw new Error(`Reader compressed ${label} exceed their bounded capacity`);
   return { encoding: "deflate-base64", data: compressed.toString("base64") };
 }
+/** Packs the first of these entries that fit in `limit` bytes, and says how many. */
+export function packWithin(
+  entries: readonly (readonly [string, unknown])[],
+  limit: number,
+): { packed: PackedIdentities; kept: number } {
+  for (let kept = entries.length; ;) {
+    const raw = JSON.stringify(Object.fromEntries(entries.slice(0, kept)));
+    const data = deflateSync(raw).toString("base64");
+    if (
+      kept === 0 ||
+      (data.length <= limit && raw.length <= maxDecodedBytes / 4)
+    )
+      return { packed: { encoding: "deflate-base64", data }, kept };
+    kept = Math.floor(
+      kept *
+        Math.min(0.9, limit / data.length, maxDecodedBytes / 4 / raw.length),
+    );
+  }
+}
+/** IDs saved as they are, or packed where they are many. */
+export function savedIds(ids: unknown): string[] {
+  const values = Array.isArray(ids)
+    ? ids
+    : unpackIdentities(ids, "listing identities");
+  if (
+    !Array.isArray(values) ||
+    values.some((value) => typeof value !== "string")
+  )
+    throw new Error("Reader saved listing identities are invalid");
+  return values as string[];
+}
 export function unpackIdentities(value: unknown, label: string): unknown {
   if (
     typeof value !== "object" ||

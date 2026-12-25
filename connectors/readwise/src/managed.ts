@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type {
   Entry,
   HeldRows,
@@ -6,6 +7,7 @@ import type {
   SettingsDeclaration,
 } from "@withmarfa/connector";
 import {
+  exportedFields,
   identity,
   isReaderManaged,
   mapSource,
@@ -74,6 +76,8 @@ export class SharedRows {
     private readonly reader: ReaderReader,
     private readonly preserve?: (job: ContentJob) => Promise<void>,
     private readonly held: Held = nothingHeld,
+    // Set where Reader's own listing keeps the rows it manages current, all but those with these Reader IDs, which it could not import.
+    private readonly unlisted?: ReadonlySet<string>,
   ) {}
   private check(row: Item): void {
     if (this.held.key(row.id))
@@ -274,6 +278,43 @@ export class SharedRows {
       )
     );
   }
+  /** Whether asking Reader for a row would bring nothing the row lacks, so that a daily read of a large library asks it for none. */
+  private saidAlready(kind: Kind, row: Item, entry: Entry): boolean {
+    const id = readerIdOf(row.type, row.properties);
+    if (
+      this.unlisted === undefined ||
+      id === undefined ||
+      this.unlisted.has(id)
+    )
+      return false;
+    const { properties: held } = row;
+    const written = new Set(this.context.written(kinds[kind]));
+    const same = (field: string, value: unknown, was = held[field]) =>
+      !written.has(field) || isDeepStrictEqual(was ?? null, value ?? null);
+    const { properties: said } = entry;
+    const refused = (from: Item["properties"]) =>
+      Object.fromEntries(
+        Object.entries(
+          (from["original_values"] ?? {}) as Record<string, unknown>,
+        ).filter(([field]) => !field.startsWith("reader_")),
+      );
+    return (
+      // On another type, Reader's daily listing brings what a row lacks.
+      exportedFields[kind].every(
+        (field) =>
+          (held[field] === undefined && !written.has(field)) ||
+          isDeepStrictEqual(held[field] ?? null, said[field] ?? null),
+      ) &&
+      same("original_values", refused(said), refused(held)) &&
+      (kind === "source" ||
+        ((written.has("readwise_color") || same("color", said["color"])) &&
+          same(
+            "text",
+            said["text"],
+            held["readwise_text"] ?? held["reader_passage"] ?? held["text"],
+          )))
+    );
+  }
   private async managed(
     type: string,
     held: Item,
@@ -323,6 +364,7 @@ export class SharedRows {
       notes,
       ...(current.source_id ? { sourceId: current.source_id } : {}),
       properties,
+      ...(exportEntry === undefined && { written: this.context.written(type) }),
     };
     // An export key and passage never replace Reader's established canonical fields.
     if (type === "readwise.highlight" && exportEntry !== undefined)
@@ -435,10 +477,14 @@ export class SharedRows {
     if (held !== undefined) this.check(held);
     if (held !== undefined && source.source === ownSourceType)
       entry.properties = ownSourceValues(source, held, entry.properties);
-    return held !== undefined &&
-      isReaderManaged(kinds.source, held.properties, this.account)
-      ? () => this.managed(kinds.source, held, entry)
-      : entry;
+    if (
+      held === undefined ||
+      !isReaderManaged(kinds.source, held.properties, this.account)
+    )
+      return entry;
+    return this.saidAlready("source", held, entry)
+      ? undefined
+      : () => this.managed(kinds.source, held, entry);
   }
   highlight(
     source: Source,
@@ -464,7 +510,9 @@ export class SharedRows {
       held !== undefined &&
       isReaderManaged(kinds.highlight, held.properties, this.account)
     )
-      return () => this.managed(kinds.highlight, held, entry);
+      return to.row === undefined && this.saidAlready("highlight", held, entry)
+        ? undefined
+        : () => this.managed(kinds.highlight, held, entry);
     const kept = held?.properties ?? {};
     if (held === undefined && this.held.passage(highlight.text))
       throw new HeldRow(

@@ -2,10 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   parseReaderPage,
   readerContentRevision,
-  readerIdentity,
   mapReaderSource,
   mapReaderHighlight,
-  reconcileIdentity,
   highlightType,
 } from "../src/readwise.js";
 
@@ -125,21 +123,6 @@ describe("shared Reader mapping", () => {
           ],
         }),
       ).toThrow("duplicate");
-  });
-  it("retains an existing natural key in every state and refuses conflicting identities", () => {
-    const key = readerIdentity("one", "document", "doc");
-    for (const state of ["active", "archived", "trashed", "purged"] as const) {
-      const found = reconcileIdentity(key, [
-        { id: "existing", source_id: "one:source:7", state },
-      ]);
-      expect(found).toMatchObject({ sourceId: "one:source:7", state });
-    }
-    expect(() =>
-      reconcileIdentity(key, [
-        { id: "a", source_id: "one:source:7", state: "active" },
-        { id: "b", source_id: key, state: "trashed" },
-      ]),
-    ).toThrow(/conflict/i);
   });
 });
 

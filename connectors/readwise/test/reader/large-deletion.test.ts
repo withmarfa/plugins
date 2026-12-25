@@ -165,6 +165,10 @@ it("brings an archived document back when it returns in the feed, and archives i
   await run.once();
   expect(run.state(0)).toBe("active");
   expect(run.state(1)).toBe("archived");
+  // Each read of it since tells of the feed again.
+  await run.once();
+  await run.daily();
+  expect(run.state(0)).toBe("active");
   run.vendor.documents.delete(id(0));
   await run.daily();
   expect(run.state(0)).toBe("archived");
