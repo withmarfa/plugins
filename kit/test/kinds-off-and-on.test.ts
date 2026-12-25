@@ -190,3 +190,53 @@ describe("the connections to the rows of a kind mapped elsewhere and turned off"
     expect(drawn()).toEqual(["b"]);
   });
 });
+
+describe("an edit made before a trash that the vendor took", () => {
+  beforeEach(async () => {
+    held.answer = () => undefined;
+    await run();
+    harness.server.edit(id("note"), { title: "Mine" });
+    harness.server.trash(id("note"));
+    expect(await run()).toEqual(["trashed of v-note"]);
+    held.notes = [
+      { ...entry("note", "Theirs"), changed_at: "2027-01-01T00:00:00.000Z" },
+    ];
+    expect(await run()).toEqual([]);
+  });
+
+  const stays = async (): Promise<void> => {
+    for (let runs = 0; runs < 2; runs += 1) {
+      expect(await run()).toEqual([]);
+      expect(harness.server.row("note")).toMatchObject({
+        state: "trashed",
+        properties: { title: "Mine" },
+      });
+    }
+    harness.server.restore(id("note"));
+    expect(await run()).toEqual([]);
+    expect(harness.server.row("note").properties["title"]).toBe("Theirs");
+  };
+
+  it("isn't sent with nothing else changed", async () => {
+    await stays();
+  });
+
+  it("isn't sent once the log no longer reaches back", async () => {
+    harness.server.tooOld = true;
+    await stays();
+  });
+
+  it("isn't sent once a rewrite moved its kind", async () => {
+    map("note", { enabled: true, target_type: other });
+    const { mapping } = harness.server;
+    mapping.rewrites = [
+      {
+        number: 9,
+        version: mapping.version,
+        kinds: ["note"],
+        requested_at: "2026-09-25T09:00:00.000Z",
+      },
+    ];
+    await stays();
+  });
+});

@@ -378,6 +378,15 @@ export function observe(
     state = "active";
     stateSince = last.updated_at;
   }
+  // The vendor took the trash, so an edit made before it waits for the restore.
+  if (
+    last?.state === "trashed" &&
+    state === "trashed" &&
+    stateBy === undefined &&
+    stateSince === undefined
+  )
+    for (const key of Object.keys(waiting))
+      if (!key.startsWith("@")) Reflect.deleteProperty(waiting, key);
   if (stateSince !== undefined) {
     waiting[stateKey] = stateSince;
     if (stateSeen !== undefined) edited = { ...edited, [stateKey]: stateSeen };
