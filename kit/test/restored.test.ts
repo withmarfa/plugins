@@ -468,6 +468,31 @@ it.each([false, true])(
   },
 );
 
+it("an edit made in the bin gives way to the vendor's later change, though a run came between", async () => {
+  const given = (title: string, at: string) => ({
+    source_id: "a",
+    properties: { title, vendor_id: "v1" },
+    changed_at: at,
+  });
+  const held = plain([given("One", "2026-01-01T00:00:00.000Z")]);
+  const run = () => harness.twoWay(held);
+  await run();
+  const { id } = harness.server.row("a");
+  harness.server.trash(id);
+  await run();
+  harness.server.edit(id, { title: "Mine" });
+  await run();
+  harness.server.advance(60_000);
+  held.entries = [given("Theirs", new Date(harness.server.time).toISOString())];
+  await run();
+  harness.server.advance(60_000);
+  harness.server.restore(id);
+  await run();
+  expect(harness.server.byId(id).properties["title"]).toBe("Theirs");
+  expect(held.changes.flatMap(({ changed }) => [...changed])).toEqual([]);
+  expect(Object.keys(harness.problems())).toEqual([`conflict-lost:${id}`]);
+});
+
 describe.each([false, true])(
   "an edit of a row that the vendor has in its bin (journaled: %s)",
   (journaled) => {
