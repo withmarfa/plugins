@@ -1,6 +1,6 @@
 import { Refused, Unreachable } from "@withmarfa/connector";
 import { guardedFetch, SandboxRefused } from "@withmarfa/connector/fetch";
-import type { Api, Reach } from "./http.js";
+import { ReadwiseAuthorizationError, type Api, type Reach } from "./http.js";
 import { pacerFor, type Budget } from "./pacing.js";
 
 export interface WriteVendor {
@@ -90,10 +90,12 @@ export async function sendWrite(
   }
   if (status === 401 || status === 403) {
     await response.body?.cancel();
-    throw new Unreachable(
-      `${name} does not let this access token write (HTTP ${String(status)})`,
-      { scope: name },
-    );
+    throw status === 401
+      ? new ReadwiseAuthorizationError(status, name)
+      : new Forbidden(
+          `${name} does not let this access token write (HTTP 403)`,
+          { scope: name },
+        );
   }
   if (status >= 500) {
     await response.body?.cancel();
@@ -115,6 +117,28 @@ export async function sendWrite(
     return { status, body: await read(response) };
   } catch {
     throw unreadable(name);
+  }
+}
+
+class Forbidden extends Unreachable {}
+
+/** What the outbound journal is told of a write that made nothing. The kit takes it only with a deadline, here one long past. */
+export const nothingMade = {
+  retryAt: new Date(0).toISOString(),
+  requestNotApplied: true,
+} as const;
+
+/** Awaits a create kept in the outbound journal. One refused for its token made nothing, so what is like it is never taken for its work; the next request of a refused token stops the run. */
+export async function journaled<T>(scope: Api, create: Promise<T>): Promise<T> {
+  try {
+    return await create;
+  } catch (error) {
+    if (
+      !(error instanceof ReadwiseAuthorizationError) &&
+      !(error instanceof Forbidden)
+    )
+      throw error;
+    throw new Unreachable(error.message, { scope, ...nothingMade });
   }
 }
 

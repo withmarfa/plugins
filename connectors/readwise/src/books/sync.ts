@@ -48,10 +48,8 @@ const editedKey = "unsent_books";
 const isoAt = (ms: number): string => new Date(ms).toISOString();
 
 function reasonOf(error: unknown): string {
-  if (error instanceof ReadwiseAuthorizationError)
-    return error.status === 403
-      ? "Readwise answered HTTP 403, as it does for an account that has no Readwise Books"
-      : "Readwise refused the access token (HTTP 401)";
+  if (error instanceof ReadwiseAuthorizationError && error.status === 403)
+    return "Readwise answered HTTP 403, as it does for an account that has no Readwise Books";
   return error instanceof Error ? error.message : String(error);
 }
 

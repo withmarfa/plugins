@@ -13,9 +13,14 @@ import {
   type Item,
 } from "@withmarfa/connector";
 import { remember, remembered } from "../highlight-memory.js";
-import { RateLimited, ReadFailed } from "../http.js";
+import {
+  RateLimited,
+  ReadFailed,
+  ReadwiseAuthorizationError,
+} from "../http.js";
 import { identity } from "../mapping.js";
 import { text, type OutboundContext } from "../outbound-vendor.js";
+import { nothingMade } from "../write-http.js";
 import { parseConfig } from "../reader/config.js";
 import { bookType, listType, writableBookFields } from "../types.js";
 import { BooksClient, BooksRefused, type Book, type List } from "./client.js";
@@ -33,7 +38,7 @@ import { moved, movedMessage, stateKey } from "./state.js";
 
 const scope = "Readwise Books";
 
-/** What holds back Books holds back nothing else: the kit would pause Highlights and Reader too for a deadline it was told of. */
+/** What holds back Books holds back nothing else: the kit would pause Highlights and Reader too for a deadline it was told of, and a token refused by Books alone may still work for them. */
 async function alone<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
@@ -41,11 +46,17 @@ async function alone<T>(work: () => Promise<T>): Promise<T> {
     if (
       error instanceof RateLimited ||
       error instanceof ReadFailed ||
+      error instanceof ReadwiseAuthorizationError ||
       (error instanceof Unreachable && error.retryAt !== undefined)
     )
       throw new Unreachable(
-        `Readwise Books did not answer, so this is tried again next run: ${error.message}`,
-        { scope },
+        `Readwise Books could not take this, so it is tried again next run: ${error.message}`,
+        {
+          scope,
+          ...(error instanceof Unreachable &&
+            error.requestNotApplied === true &&
+            nothingMade),
+        },
       );
     throw error;
   }
@@ -114,14 +125,30 @@ function sessionOf(context: OutboundContext): Session {
   return session;
 }
 
+/** The create sent before that may have made something, since its answer never came. */
 function pendingMaking(
   { item }: Change,
   { outbound }: OutboundContext,
 ): Making | undefined {
   const pending = outbound.get(item.id);
-  return pending?.acknowledged === false
+  return pending?.acknowledged === false && pending.requestNotApplied !== true
     ? makingOf(pending.request)
     : undefined;
+}
+
+/** Keeps a create before it is sent. One that made nothing is kept anew, since what it is told from may have changed. */
+async function keep(
+  change: Change,
+  { outbound }: OutboundContext,
+  making: Making,
+): Promise<void> {
+  const { id } = change.item;
+  const pending = outbound.get(id);
+  const intent = { request: { ...making }, baseline: null };
+  if (pending?.acknowledged === false && pending.requestNotApplied === true) {
+    await outbound.prepareRetry(id, pending.token);
+    await outbound.advance(id, pending.token, intent);
+  } else await outbound.save(change, intent);
 }
 
 /** Every way out of a journaled change that did what it asked. */
@@ -269,10 +296,7 @@ async function takeBook(
       "Readwise Books needs an `isbn`, an `asin`, or a `title` and an `author` to make a book",
     );
   if (pendingMaking(change, context) === undefined)
-    await context.outbound.save(change, {
-      request: { ...makingBook(product, library) },
-      baseline: null,
-    });
+    await keep(change, context, makingBook(product, library));
   const id = await client.create(product);
   try {
     await take(id);
@@ -508,15 +532,10 @@ async function createList(
     [list] = made;
     if (list === undefined) {
       if (pending === undefined)
-        await context.outbound.save(change, {
-          request: {
-            op: "create-list",
-            name,
-            before: lists
-              .filter((one) => one.name === name)
-              .map(({ id }) => id),
-          },
-          baseline: null,
+        await keep(change, context, {
+          op: "create-list",
+          name,
+          before: lists.filter((one) => one.name === name).map(({ id }) => id),
         });
       // The journal finds a list by the name it was sent under, so a row renamed since is renamed after.
       list = await client.createList({

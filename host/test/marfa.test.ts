@@ -296,6 +296,24 @@ describe("the connector host's calls to Marfa", () => {
       },
     );
 
+    it.each([200, 401, 403, 404])(
+      "says of its %i to let this host reach Marfa directly",
+      async (status) => {
+        await expect(redeem(origin, "code", html(status))).rejects.toThrow(
+          "removing the header. Let this host reach Marfa there directly. Install again with the same link once Marfa answers there.",
+        );
+      },
+    );
+
+    it.each([409, 413, 502])(
+      "says of its %i only where it comes from",
+      async (status) => {
+        await expect(redeem(origin, "code", html(status))).rejects.toThrow(
+          `${answered(status)}: the answer has no X-Marfa-Contract header, so it came from a proxy in front of Marfa or from another server at this address. Install again with the same link once Marfa answers there.`,
+        );
+      },
+    );
+
     it.each([
       ["another code", { error: { code: "setup_proof_invalid" } }],
       ["no code", undefined],

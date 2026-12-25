@@ -221,6 +221,8 @@ export interface Asked {
   by?: "personal" | "classic";
 }
 
+const noApp = "Integration not found";
+
 // A second at every write, so `updated_at` orders them.
 export class GitHubStub {
   url = "";
@@ -958,7 +960,7 @@ export class GitHubStub {
       return undecodable;
     }
     let header: { alg?: unknown };
-    let claims: { iss?: unknown; iat?: unknown; exp?: unknown };
+    let claims: { iss?: string | number; iat?: unknown; exp?: unknown };
     try {
       header = JSON.parse(
         Buffer.from(head, "base64url").toString("utf8"),
@@ -973,8 +975,9 @@ export class GitHubStub {
     } catch {
       return undecodable;
     }
+    if (claims.iss === undefined) return "Bad credentials";
     if (![String(this.appId), this.appClientId].includes(String(claims.iss))) {
-      return undecodable;
+      return noApp;
     }
     const now = Math.floor(Date.now() / 1000) + this.clockAhead;
     const exp = typeof claims.exp === "number" ? claims.exp : 0;
@@ -1276,7 +1279,7 @@ export class GitHubStub {
     if (asApp) {
       const refusal = this.jwtRefusal(req);
       if (refusal !== undefined) {
-        send(401, { message: refusal });
+        send(refusal === noApp ? 404 : 401, { message: refusal });
         return;
       }
     }

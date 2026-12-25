@@ -1,4 +1,4 @@
-import { Unreachable } from "@withmarfa/connector";
+import { SettingsRefused, Unreachable } from "@withmarfa/connector";
 import {
   BodyTooLarge,
   guardedFetch,
@@ -24,7 +24,7 @@ export type Reach = ProviderAddress["reach"];
 export function reachOf(base: string): Reach {
   return providerAddress(base, "readwise_api_url", apiOrigin).reach;
 }
-/** The API as messages name it, and the scope a rate limit or a refused token waits on. */
+/** The API as messages name it, and the scope a rate limit or a 403 waits on. */
 export type Api = "Reader" | "Readwise" | "Readwise Books";
 export class ReadwiseThrottleError extends Error {}
 export class RateLimited extends ReadwiseThrottleError {
@@ -35,12 +35,19 @@ export class RateLimited extends ReadwiseThrottleError {
     super(`Readwise rate limit: retry after ${until}`);
   }
 }
+/** A 401 refuses the token itself, which only the owner can mend. A 403 can be one API the account does not have, such as Readwise Books. */
 export class ReadwiseAuthorizationError extends Error {
   constructor(
     readonly status: 401 | 403,
     readonly api: Api = "Readwise",
   ) {
-    super(`Readwise request failed (HTTP ${String(status)})`);
+    super(
+      status === 401
+        ? `${api} refused readwise_access_token. Copy the token from Readwise again, and save it with \`marfa plugins secret readwise readwise_access_token\``
+        : `${api} does not let this access token read (HTTP 403)`,
+      // The run's error says it after the message.
+      status === 401 ? { cause: new SettingsRefused("HTTP 401") } : undefined,
+    );
   }
 }
 export class InvalidCursor extends Error {

@@ -702,7 +702,7 @@ it("reports remaining content when authorization aborts the first drain", async 
     query?.id === "0000"
       ? Promise.reject(new ReadwiseAuthorizationError(401))
       : page(query);
-  await expect(f.run()).rejects.toThrow("HTTP 401");
+  await expect(f.run()).rejects.toMatchObject({ status: 401 });
   expect(contentQueue(f.scope("reader-content").state)).toHaveLength(11);
   expect(f.conditions.get("readwise:content-pending")).toContain(
     "11 documents",

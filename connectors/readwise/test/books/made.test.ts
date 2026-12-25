@@ -487,6 +487,52 @@ describe("a list", () => {
   });
 });
 
+it.each(["book", "list"] as const)(
+  "leaves the person a %s like the one a refused token did not make",
+  async (type) => {
+    const run = await shelves();
+    await run.once();
+    const { id } = run.made(type, { ...work, title: "Winter" });
+    run.vendor.fail("unauthorized", /^POST .*(books|lists)$/);
+    await run.once();
+    if (type === "list") run.books.list("Winter");
+    else run.books.book({ ...work, title: "Winter", creation_origin: "api" });
+    run.marfa.trash(id);
+    await run.once();
+    await run.once();
+    expect(run.books.lists).toHaveLength(type === "list" ? 1 : 0);
+    expect(run.books.books.map(({ status }) => status)).toEqual(
+      type === "book" ? ["want_to_read"] : [],
+    );
+    expect(
+      run
+        .rows(`readwise.${type}`)
+        .map(({ state }) => state)
+        .sort(),
+    ).toEqual(["active", "trashed"]);
+    expect(run.problems()).toEqual({});
+  },
+);
+
+it("makes a list of its own once a token works, beside one of its name the person made meanwhile", async () => {
+  const run = await shelves();
+  await run.once();
+  const { id } = run.made("list", { title: "Winter" });
+  run.vendor.fail("unauthorized", /^POST .*lists$/);
+  await run.once();
+  run.books.list("Winter");
+  run.vendor.fail("lost", /^POST .*lists$/);
+  await run.once();
+  await run.once();
+  await run.once();
+  expect(run.books.lists).toHaveLength(2);
+  expect(run.marfa.byId(id).properties["canonical_key"]).toBe(
+    `primary:list:${run.books.lists[1]?.id ?? ""}`,
+  );
+  expect(run.rows("readwise.list")).toHaveLength(2);
+  expect(run.problems()).toEqual({});
+});
+
 it.each(["books", "lists"])(
   "makes one of %s where the run is killed as its create lands",
   async (path) => {

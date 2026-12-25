@@ -215,6 +215,21 @@ describe("a row Marfa refuses for its values", () => {
     ]);
   });
 
+  it("waits by its key alone where a proxy in front of Marfa takes no request so large", async () => {
+    harness.server.proxied = {
+      status: 413,
+      from: ({ method, path, body }) =>
+        `${method} ${path}` === "POST /items/bulk" &&
+        JSON.stringify(body).length > 50_000,
+    };
+    const large = { ...bad, properties: { title: "x".repeat(60_000) } };
+    await run(sends([large, good], 1));
+    expect(state()).toEqual({ page: 1 });
+    expect(waiting()).toEqual([
+      expect.objectContaining({ sourceId: "bad", code: "request_too_large" }),
+    ]);
+  });
+
   it("is still there after a run that fails", async () => {
     refuse();
     await run(sends([bad]));

@@ -630,7 +630,13 @@ export class Supervisor {
     this.endWait(slot, entry.version, code, asked ? request : undefined);
     if (slot.hold !== undefined) {
       if (!this.lifted(slot.hold, entry, code, now, asked)) return;
-      if (slot.hold.kind === "key") slot.mintedFor3 = false;
+      // Each mint leaves the last key's failed registration in Marfa's
+      // attention list, so a run asked for tries a key that still stands.
+      if (
+        slot.hold.kind === "key" &&
+        (!entry.key_minted || this.lifted(slot.hold, entry, code, now, false))
+      )
+        slot.mintedFor3 = false;
       this.log(`${plugin}: what held it back changed, so it starts again`);
       slot.hold = undefined;
       slot.restartAt = undefined;
@@ -948,6 +954,7 @@ export class Supervisor {
         );
       case "key":
         return (
+          asked ||
           entry.version !== hold.version ||
           entry.fingerprint !== hold.fingerprint ||
           entry.key_minted !== hold.keyMinted
@@ -1301,7 +1308,7 @@ export class Supervisor {
       // Another Marfa may have refused the key, which only a poll tells.
       this.nextPollAt = now;
       this.log(
-        `${said} again, on a key minted for it just now; it starts again once Marfa holds another version or key for it`,
+        `${said} again, on a key minted since the first refusal; it starts again once Marfa holds another version or key for it, or when the owner asks it to run`,
       );
     } else if (exit.code === 4) {
       slot.hold = {
@@ -1498,7 +1505,7 @@ export class Supervisor {
           );
         if (hold?.kind === "key")
           return stopped(
-            "Marfa refused its key twice; it waits for another version or key",
+            "its key was refused twice; it waits for another version or key, or for the owner to run it",
           );
         if (slot.codeError !== undefined)
           return stopped(slot.codeError, slot.codeRetryAt);

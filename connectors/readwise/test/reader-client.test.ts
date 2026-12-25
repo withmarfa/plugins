@@ -107,7 +107,9 @@ describe("Reader GET transport", () => {
     );
     await expect(client().document("missing")).resolves.toBeUndefined();
     respond(new Response("", { status: 401 }));
-    await expect(client().document("missing")).rejects.toThrow("HTTP 401");
+    await expect(client().document("missing")).rejects.toMatchObject({
+      status: 401,
+    });
     const mock = respond(
       new Response("", { status: 429, headers: { "Retry-After": "60" } }),
     );
