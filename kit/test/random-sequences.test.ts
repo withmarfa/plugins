@@ -140,8 +140,10 @@ class Unit {
     this.answered = true;
     this.disputed ||= this.contested();
     this.unwritten.add(this.here.service.value);
-    this.heard = this.here.service.value;
-    return this.here.service.value;
+    const { value } = this.here.service;
+    this.heard = value;
+    if (isField(this.name) && this.aside === value) this.aside = undefined;
+    return value;
   }
 
   value(side: Side): Value {
@@ -258,12 +260,6 @@ class Unit {
     for (const [value, at] of this.unanswered)
       if (read !== undefined && at < read) this.unanswered.delete(value);
     const { marfa, service } = this.here;
-    if (
-      isField(this.name) &&
-      marfa.value === this.aside &&
-      service.value === this.aside
-    )
-      this.aside = undefined;
     if (service.from?.side === "marfa" && this.answered)
       service.from.known = true;
     // Set alike on both sides, it is agreed, and what follows is over both.
@@ -660,9 +656,14 @@ class Sequence {
     // A rewrite never erases a word that its type lacks, so it would wait.
     const movable =
       active &&
-      [...this.things.values()].every(
-        (one) => unitOf(one, "status").aside === undefined,
-      );
+      [...this.things.values()].every((one) => {
+        const status = unitOf(one, "status");
+        return (
+          status.aside === undefined &&
+          (status.value("marfa") !== "started" ||
+            !status.wasSet("marfa", "started"))
+        );
+      });
     const way = !this.on
       ? "on"
       : this.pick([
@@ -934,7 +935,7 @@ class Sequence {
         if (
           unit?.aside !== undefined ||
           (!ended && this.saidLast[key] === message) ||
-          (name === "conflict-lost" && (unit?.asides.size ?? 0) > 0) ||
+          (name !== "put-back" && (unit?.asides.size ?? 0) > 0) ||
           // Undone while the run went on, which had read it before.
           (unit?.setAt ?? 0) > this.began
         )
