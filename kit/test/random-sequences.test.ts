@@ -930,7 +930,7 @@ class Sequence {
     for (const [key, message] of Object.entries(this.harness.problems())) {
       this.steps.push(`  says ${key}: ${message}`);
       // It names three and counts the rest.
-      if (key.startsWith("mapping-status-back:") && message.includes(" more)"))
+      if (key.startsWith("mapping-status-back:") && message.endsWith(" more"))
         for (const { id } of this.things.values())
           this.naming.add(`${id} status`);
       for (const one of this.things.values()) {

@@ -75,6 +75,8 @@ const row = () => harness.server.row("a:1");
 const problems = () => harness.problems();
 const left = () => problems()[`edit-left:${row().id}`];
 const untold = () => problems()["mapping-status-back:entry"];
+const told = (word: string, id: string) =>
+  new RegExp(`the status ${word}, since .*: 1 row holds one.* Held by ${id}$`);
 
 function map(to: Record<string, unknown>): void {
   const { mapping } = harness.server;
@@ -117,7 +119,7 @@ describe("a status that the type its kind is mapped onto has no word for", () =>
     for (let runs = 0; runs < 2; runs += 1) {
       expect(await run([entry()])).toEqual([]);
       expect(Object.keys(problems())).toEqual(["mapping-status-back:entry"]);
-      expect(untold()).toContain(`the status waiting on ${row().id}, since`);
+      expect(untold()).toMatch(told("waiting", row().id));
     }
     map({ target_type: own });
     expect(await run([entry()])).toEqual([{ status: "waiting" }]);
@@ -154,7 +156,7 @@ describe("a status that the type its kind is mapped onto has no word for", () =>
       harness.server.edit(row().id, { status: "waiting" });
       map({ target_type: plan });
       await run();
-      expect(untold()).toContain("the status waiting on");
+      expect(untold()).toContain("the status waiting, since");
       map({ target_type: own });
       for (let runs = 0; runs < 2; runs += 1) {
         expect(await run([entry()])).toEqual([]);
@@ -221,7 +223,7 @@ describe("a status that the type its kind is mapped onto has no word for", () =>
       map({ target_type: plan, enabled });
       await run([entry({ note: "mine" })]);
     }
-    expect(untold()).toContain("the status waiting on");
+    expect(untold()).toContain("the status waiting, since");
     expect(left()).toBeUndefined();
   });
 });
@@ -245,8 +247,8 @@ it.each([own, chore.id])(
     for (let runs = 0; runs < 2; runs += 1) {
       expect(await run([entry()])).toEqual([]);
       expect(problems()).toEqual({
-        "mapping-status-back:entry": expect.stringContaining(
-          `the status waiting on ${id}, since`,
+        "mapping-status-back:entry": expect.stringMatching(
+          told("waiting", id),
         ) as string,
       });
     }
@@ -266,11 +268,11 @@ describe.each([
     await run([entry()]);
     harness.server.edit(row().id, { status: word });
   });
-  const told = async (): Promise<void> => {
+  const isTold = async (): Promise<void> => {
     for (let runs = 0; runs < 2; runs += 1) {
       expect(await run()).toEqual([]);
       expect(Object.keys(problems())).toEqual(["mapping-status-back:entry"]);
-      expect(untold()).toContain(`the status ${word} on ${row().id}, since`);
+      expect(untold()).toMatch(told(word, row().id));
     }
   };
   const gaveWay = (): void => {
@@ -283,14 +285,14 @@ describe.each([
   };
 
   it("is told until a person undoes it", async () => {
-    await told();
+    await isTold();
     harness.server.edit(row().id, { status: "open" });
     expect(await run()).toEqual([]);
     expect(problems()).toEqual({});
   });
 
   it("gives way to the vendor's later change with no conflict", async () => {
-    await told();
+    await isTold();
     expect(await run([entry({ status: "waiting" })])).toEqual([]);
     gaveWay();
   });
@@ -326,7 +328,7 @@ describe.each([
     harness.server.edit(row().id, { status: word });
     map({ target_type: plan });
     await run();
-    await told();
+    await isTold();
     await run([entry({ status: "waiting" })]);
     gaveWay();
   });
@@ -347,7 +349,7 @@ it("tells of the statuses the vendor has no word for in one condition, whatever 
     expect(logged).toMatch(new RegExp(`status .* on ${id}`));
   await run(all());
   expect(problems()).toEqual({
-    "mapping-status-back:entry": `the vendor is not told of the status dropped or finished on 10 rows (${rows.slice(0, 3).join(", ")} and 7 more), since the mapping has no exact pair for it; to have a status sent, use the words of ${own} in ${plan}, in the same groups: open, waiting, and done`,
+    "mapping-status-back:entry": `the vendor is not told of the status dropped or finished, since the mapping has no exact pair for it: 10 rows hold one. To have a status sent, use the words of ${own} in ${plan}, in the same groups: open, waiting, and done. Held by ${rows.slice(0, 3).join(", ")} and 7 more`,
   });
   await run(all({ status: "done" }));
   expect(problems()).toEqual({});
@@ -366,7 +368,7 @@ it("tells of a status that the vendor could hold more coarsely, and logs it once
   map({ target_type: plan });
   for (let runs = 0; runs < 3; runs += 1) {
     await run([entry()]);
-    expect(untold()).toContain("the status finished on");
+    expect(untold()).toContain("the status finished, since");
   }
   expect(
     harness.lines.filter((line) =>
@@ -380,7 +382,7 @@ it("tells of a status that a person cleared, until the vendor's next replaces it
   await run([entry()]);
   harness.server.edit(row().id, { status: null });
   expect(await run()).toEqual([]);
-  expect(untold()).toContain(`the status none on ${row().id}, since`);
+  expect(untold()).toMatch(told("none", row().id));
   await run([entry({ status: "done" })]);
   expect(row().properties["status"]).toBe("finished");
   expect(problems()).toEqual({});
@@ -402,7 +404,7 @@ it.each([true, false])(
     if (!on) map({ target_type: plan });
     for (let runs = 0; runs < 2; runs += 1) {
       expect(await run([none()])).toEqual([]);
-      expect(untold()).toContain(`the status dropped on ${row().id}, since`);
+      expect(untold()).toMatch(told("dropped", row().id));
     }
   },
 );
@@ -669,7 +671,7 @@ it("sends a status set again once another that could not be sent replaced it", a
   await run([entry()]);
   harness.server.edit(row().id, { status: "waiting" });
   expect(await run([entry()])).toEqual([]);
-  expect(untold()).toContain("the status waiting on");
+  expect(untold()).toContain("the status waiting, since");
   harness.server.edit(row().id, { status: "done" });
   expect(await run([entry()])).toEqual([{ status: "done" }]);
   expect(problems()).toEqual({});

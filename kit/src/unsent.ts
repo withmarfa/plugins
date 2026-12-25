@@ -194,7 +194,8 @@ export function unsentText(
   ].join("; ");
 }
 
-// `rows` holds the word of each.
+// `rows` holds the word of each. They come last, since a list of conditions can
+// cut each short.
 export function ownWordsText(
   { fieldMap, statusWords, type }: Spec,
   rows: ReadonlyMap<string, string | null>,
@@ -202,9 +203,7 @@ export function ownWordsText(
   const words = new Set([...rows.values()].map((word) => word ?? "none"));
   const list = (type: "conjunction" | "disjunction", all: Iterable<string>) =>
     new Intl.ListFormat("en", { type }).format(all);
-  const said = sayRows({
-    rows: rows.size,
-    first: [...rows.keys()].slice(0, 3),
-  });
-  return `the vendor is not told of the status ${list("disjunction", words)} on ${said}, since the mapping has no exact pair for it; to have a status sent, use the words of ${type} in ${fieldMap?.target ?? type}, in the same groups: ${list("conjunction", statusWords ?? [])}`;
+  const named = [...rows.keys()].slice(0, 3);
+  const more = rows.size - named.length;
+  return `the vendor is not told of the status ${list("disjunction", words)}, since the mapping has no exact pair for it: ${rows.size === 1 ? "1 row holds" : `${String(rows.size)} rows hold`} one. To have a status sent, use the words of ${type} in ${fieldMap?.target ?? type}, in the same groups: ${list("conjunction", statusWords ?? [])}. Held by ${named.join(", ")}${more > 0 ? ` and ${String(more)} more` : ""}`;
 }
