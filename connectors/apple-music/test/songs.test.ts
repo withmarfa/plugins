@@ -73,6 +73,63 @@ describe("a song's love, dislike and rating", () => {
     expect(problems(w)).toEqual({});
   });
 
+  it.each(["the archive", "the bin"])(
+    "keeps a rating given beside a restore from %s of one that left Music, and archives it again",
+    async (from) => {
+      const album = w.bridge.album("Held");
+      w.bridge.song("Stays", album);
+      const song = w.bridge.song("Gone", album, { rating: 20 });
+      await ok(w);
+      const { id } = songRow(w, song.id);
+      if (from === "the bin") w.marfa.trash(id);
+      w.bridge.songs.delete(song.id);
+      await ok(w);
+      if (from === "the bin") w.marfa.restore(id);
+      else w.marfa.transition(id, "active");
+      w.marfa.edit(id, { rating: 4 });
+      await ok(w);
+      expect(problems(w)).toEqual(
+        from === "the bin"
+          ? { [`apple-music-declined:${id}`]: expect.any(String) as string }
+          : {},
+      );
+      await ok(w);
+      expect(w.marfa.byId(id)).toMatchObject({
+        state: "archived",
+        properties: { rating: 4 },
+      });
+      expect(problems(w)).toEqual({});
+    },
+  );
+
+  it.each(["just before its archive", "once it is archived"])(
+    "says nothing of a rating given %s where the song has left Music",
+    async (when) => {
+      const album = w.bridge.album("Held");
+      w.bridge.song("Stays", album);
+      const song = w.bridge.song("Gone", album);
+      await ok(w);
+      const { id } = songRow(w, song.id);
+      if (when === "once it is archived") {
+        w.marfa.transition(id, "archived");
+        await ok(w);
+        w.marfa.edit(id, { rating: 4 });
+      } else {
+        w.marfa.edit(id, { rating: 4 });
+        w.marfa.transition(id, "archived");
+      }
+      w.bridge.songs.delete(song.id);
+      for (let run = 0; run < 2; run += 1) {
+        await ok(w);
+        expect(problems(w)).toEqual({});
+      }
+      expect(w.marfa.byId(id)).toMatchObject({
+        state: "archived",
+        properties: { rating: 4 },
+      });
+    },
+  );
+
   it("takes back the dislike Music clears when Marfa loves the song", async () => {
     const song = w.bridge.song("Forgiven", null, { disliked: true });
     await ok(w);

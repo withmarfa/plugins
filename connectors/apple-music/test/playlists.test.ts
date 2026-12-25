@@ -117,6 +117,33 @@ describe("a playlist made or changed in Marfa", () => {
     expect(problems(w)).toEqual({});
   });
 
+  it.each(["just before its archive", "once it is archived"])(
+    "says nothing of a rename made %s of one deleted in Music",
+    async (when) => {
+      const playlist = w.bridge.playlist("Before");
+      w.bridge.playlist("Stays");
+      await ok(w);
+      const { id } = playlistRow(w, playlist.id);
+      if (when === "once it is archived") {
+        w.marfa.transition(id, "archived");
+        await ok(w);
+        w.marfa.edit(id, { title: "After" });
+      } else {
+        w.marfa.edit(id, { title: "After" });
+        w.marfa.transition(id, "archived");
+      }
+      w.bridge.playlists.delete(playlist.id);
+      for (let run = 0; run < 2; run += 1) {
+        await ok(w);
+        expect(problems(w)).toEqual({});
+      }
+      expect(w.marfa.byId(id)).toMatchObject({
+        state: "archived",
+        properties: { title: "After" },
+      });
+    },
+  );
+
   it("declines moving it out of a folder and still takes a rename", async () => {
     const folder = w.bridge.folder("Box");
     const list = w.bridge.playlist("Before", [], { folder: folder.id });
