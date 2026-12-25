@@ -4053,7 +4053,9 @@ export class ScriptedServer {
   // target (`plugins/reach-owner-read`, `plugins/reach-former-read`).
   private hidden(row: { type: string; source: string }): boolean {
     if (this.closed(row.type)) return true;
-    if (row.source === this.keySource) return false;
+    // `plugins/reach-read-own` holds only while a kind maps onto the type.
+    if (row.source === this.keySource)
+      return this.permission(row.type) === "none";
     if (this.reachedByGrant(row.type)) return false;
     // A key that may read the type is answered every source on it.
     if (

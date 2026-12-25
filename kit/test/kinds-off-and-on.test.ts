@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Entry } from "../src/define.js";
+import type { ConnectionDefinition, Entry } from "../src/define.js";
 import {
   Harness,
   linkedType,
@@ -113,5 +113,80 @@ describe("a purge made just before another kind", () => {
     purge("two");
     map("note", { enabled: true, target_type: other });
     expect(await run()).toEqual(["purged of v-two", "updated title of v-note"]);
+  });
+});
+
+describe("the connections to the rows of a kind mapped elsewhere and turned off", () => {
+  const about: ConnectionDefinition = {
+    id: "test.about",
+    cardinality: "many-to-many",
+    from_type_constraints: [linkedType.id],
+    to_type_constraints: [noteType.id],
+  };
+  const naming = (...notes: string[]): Entry[] => [
+    {
+      ...entry("one"),
+      connections: {
+        "test.about": notes.map((name) => ({
+          type: noteType.id,
+          id: `v-${name}`,
+        })),
+      },
+    },
+  ];
+  const drawn = (): string[] =>
+    harness.server.edges.map(({ to_id }) =>
+      String(harness.server.byId(to_id).source_id),
+    );
+  beforeEach(async () => {
+    harness.server.installConnection({
+      ...about,
+      from_type_constraints: [linkedType.id],
+      to_type_constraints: [],
+    });
+    harness.server.grants.edge_permissions = { [about.id]: "write" };
+    held.connections = [about];
+    held.entries = naming("a", "b");
+    held.notes = [entry("a"), entry("b"), entry("c")];
+    map("note", { enabled: true, target_type: other });
+    await run();
+    expect(drawn()).toEqual(["a", "b"]);
+    map("note", { enabled: false, target_type: other });
+  });
+
+  it("stay as they are, and follow the vendor once it is on again", async () => {
+    for (const notes of [["a", "b"], ["b"], ["b", "c"]]) {
+      held.entries = naming(...notes);
+      expect(await run()).toEqual([]);
+      expect(drawn()).toEqual(["a", "b"]);
+    }
+    map("note", { enabled: true, target_type: other });
+    expect(await run()).toEqual([]);
+    expect(drawn()).toEqual(["b", "c"]);
+    expect(harness.problems()).toEqual({});
+  });
+
+  it("go where the vendor names none", async () => {
+    held.entries = naming();
+    expect(await run()).toEqual([]);
+    expect(drawn()).toEqual([]);
+  });
+
+  it("are sent as removed once it is on again, where a person removed one", async () => {
+    const { edges } = harness.server;
+    harness.server.removeEdge(
+      edges.find((edge) => edge.to_id === id("a"))?.id ?? "",
+    );
+    await run();
+    expect(drawn()).toEqual(["b"]);
+    map("note", { enabled: true, target_type: other });
+    held.entries = [];
+    await run();
+    expect(
+      held.changes.map(({ connections }) =>
+        connections?.["test.about"]?.removed.map((row) => row.source_id),
+      ),
+    ).toEqual([["a"]]);
+    expect(drawn()).toEqual(["b"]);
   });
 });

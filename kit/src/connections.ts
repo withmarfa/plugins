@@ -687,6 +687,15 @@ export class Connections {
     const absent = sought
       .map((target) => keyOf(target))
       .filter((key) => !resolved.has(key));
+    // Which of the targets agreed the vendor still names can't be told while it
+    // names one that the key can't read, nor whether a person removed one.
+    if (absent.some((key) => this.isOff(targetOf(key).type)))
+      for (const target of await this.absent(
+        [...agreed].filter(
+          (target) => !wanted.has(target) && (current.has(target) || !mirror),
+        ),
+      ))
+        wanted.add(target);
     const refused = new Map<string, number | undefined>(
       before?.targets
         .filter((key) => absent.includes(key))
@@ -1403,11 +1412,16 @@ export class Connections {
       // Added to a target not yet at the vendor: carried once it is, and
       // a create a mirrored one places waits for it.
       const untold = added.some((target) => told(target) === undefined);
-      deferred ||= untold;
+      // A target of a kind that is off is carried as removed once it is on.
+      const unread = kind.to_type_constraints?.some((to) => this.isOff(to))
+        ? removed.filter((target) => !rows.has(target))
+        : [];
+      deferred ||= untold || unread.length > 0;
       unplaced ||= untold && this.mirrored(spec, type);
       const next = new Set(was);
       for (const row of carried.added) next.add(row.id);
-      for (const target of removed) next.delete(target);
+      for (const target of removed)
+        if (!unread.includes(target)) next.delete(target);
       agreed[type] = [...next].sort();
       if (
         carried.added.length > 0 ||
@@ -1641,6 +1655,10 @@ export class Connections {
       for (const id of await lane.told(rows)) told.add(id);
     }
     return told;
+  }
+
+  private isOff(type: string): boolean {
+    return this.lanes.get(type)?.spec.off !== undefined;
   }
 
   private rowOf(id: string): { item: Item; spec: Spec } | undefined {
