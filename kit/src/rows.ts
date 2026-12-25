@@ -2130,7 +2130,7 @@ export class Rows {
             : "",
       );
     }
-    if (keeping.copy === undefined) this.raiseReplaced(id, merged.replaced);
+    if (keeping.copy === undefined) this.sayReplaced(id, merged.replaced);
     if (merged.kept.length > 0) {
       this.sayKept(id, merged.kept);
     }
@@ -2139,7 +2139,8 @@ export class Rows {
     }
   }
 
-  private raiseReplaced(id: string, fields: readonly string[]): void {
+  sayReplaced(id: string, fields: readonly string[]): void {
+    if (fields.length > 0) this.store.settled(id, "replaced", fields);
     for (const field of fields) {
       const place = this.kind.fieldMap?.placeOf(field) ?? field;
       const tally = tallied(this.replacing.get(place), id);
@@ -2597,7 +2598,7 @@ export class Rows {
       if (!landed || (written === undefined && kept.length === 0)) continue;
       const agreement = this.store.get(first.id);
       if (agreement !== undefined) {
-        this.raiseReplaced(
+        this.sayReplaced(
           first.id,
           changed.filter((field) => agreement.byHand?.includes(field)),
         );

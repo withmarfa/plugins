@@ -56,6 +56,7 @@ export const agreedLink = (link: string): AgreedLink => link as AgreedLink;
 export interface Conflicts {
   readonly kept?: readonly string[];
   readonly lost?: readonly string[];
+  readonly replaced?: readonly string[];
 }
 
 export interface Agreement {

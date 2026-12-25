@@ -9019,9 +9019,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       const agreement = store.get(id);
       const type = inLane(id)?.item.type;
       if (agreement?.unsaid === undefined || type === undefined) continue;
-      const { kept, lost } = agreement.unsaid;
+      const { kept, lost, replaced } = agreement.unsaid;
       if (kept !== undefined) lane(type).rows.sayKept(id, kept);
       if (lost !== undefined) lane(type).rows.sayLost(id, lost);
+      if (replaced !== undefined) lane(type).rows.sayReplaced(id, replaced);
     }
     // A log that no longer says leaves it to what the row holds now.
     if (!read.resync)

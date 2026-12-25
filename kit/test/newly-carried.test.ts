@@ -394,6 +394,37 @@ describe("a value a person wrote before the mapping carried its field", () => {
     expect(harness.problems()).toEqual({});
   });
 
+  it("is named by the next run where the one that replaced it stopped before its report", async () => {
+    held.conflictedCopy = undefined;
+    carry(from("title"));
+    await ran(held.entries);
+    harness.server.edit(row().id, { summary: "a person's", title: "Two" });
+    carry(note);
+    held.entries = [entry({ note: "first" })];
+    held.answer = () => {
+      harness.server.beforeAnswer = ({ method, path }) => {
+        if (!path.endsWith("/hold"))
+          harness.server.refuseWhere(
+            `${method} ${path}`,
+            () => true,
+            503,
+            "unavailable",
+          );
+      };
+      return undefined;
+    };
+    expect(await harness.twoWay(held)).not.toBe(0);
+    harness.server.beforeAnswer = undefined;
+    harness.server.stopRefusing();
+    expect(harness.problems()).toEqual({});
+    expect(row().properties["summary"]).toBe("first");
+    held.answer = undefined;
+    await ran([]);
+    expect(harness.problems()[`replaced:${own}:summary`]).toContain(row().id);
+    await ran([]);
+    expect(harness.problems()).toEqual({});
+  });
+
   it("stays unsent where the vendor holds none, until one side changes it", async () => {
     await theirs[0]?.[1]();
     carry(note);

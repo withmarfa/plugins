@@ -990,7 +990,8 @@ it("sends on a later run a tag changed while a write of its item waited", async 
     kindFields: [...testFields, "status"],
     journaled: true,
   });
-  thing(held, "one").properties["status"] = "open";
+  const one = thing(held, "one");
+  Object.assign(one, { properties: { ...one.properties, status: "open" } });
   expect(await harness.twoWay(held)).toBe(0);
   held.entries = [];
   const row = harness.server.row("one");
