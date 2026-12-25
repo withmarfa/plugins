@@ -328,19 +328,40 @@ class JumpingClock implements Clock {
   private time = Date.parse("2026-09-25T09:00:00.000Z");
   private readonly sleepers = new Set<{ at: number; wake: () => void }>();
   private slept = 0;
-  private answering = 0;
+  private inFlight = 0;
 
   constructor(
     private readonly server: ScriptedServer,
     requestMs: number,
   ) {
     server.beforeAnswer = () => {
-      this.answering += 1;
       this.advance(requestMs);
-      setImmediate(() => {
-        this.answering -= 1;
-      });
     };
+    const send = globalThis.fetch;
+    vi.stubGlobal("fetch", (...call: Parameters<typeof fetch>) =>
+      this.tracked(send(...call)),
+    );
+  }
+
+  // In flight until its answer's body is read or dropped, however long a busy
+  // machine takes.
+  private async tracked(sent: Promise<Response>): Promise<Response> {
+    this.inFlight += 1;
+    const end = (): void => {
+      this.inFlight -= 1;
+    };
+    const answer = await sent.catch((error: unknown) => {
+      end();
+      throw error;
+    });
+    if (answer.body === null) {
+      end();
+      return answer;
+    }
+    return new Response(
+      answer.body.pipeThrough(new TransformStream({ flush: end, cancel: end })),
+      answer,
+    );
   }
 
   now(): Date {
@@ -385,8 +406,8 @@ class JumpingClock implements Clock {
     let last = "";
     for (let idle = 0; code === undefined; idle += 1) {
       await new Promise((resolve) => setTimeout(resolve, 1));
-      const seen = `${String(this.server.requests.length)} ${String(this.slept)} ${String(this.answering)}`;
-      if (seen !== last) idle = 0;
+      const seen = `${String(this.server.requests.length)} ${String(this.slept)}`;
+      if (seen !== last || this.inFlight > 0) idle = 0;
       last = seen;
       if (idle < 5 || this.sleepers.size === 0) continue;
       idle = 0;
@@ -403,6 +424,7 @@ describe("a run that meets the limit", () => {
     harness = await Harness.create();
   });
   afterEach(async () => {
+    vi.unstubAllGlobals();
     await harness.close();
   });
 
