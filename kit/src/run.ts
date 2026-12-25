@@ -6208,8 +6208,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           kind.twoWay &&
           !mirrors(kind, field, item.properties) &&
           agreement.byHand?.includes(field) !== true &&
-          (unsent[field] !== undefined ||
-            markOf(raw.properties, place) !== written(place))
+          markOf(raw.properties, place) !== written(place)
         )
           unsent[field] = { mark: markOf(raw.properties, place), place };
       }

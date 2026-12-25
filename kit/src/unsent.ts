@@ -56,33 +56,32 @@ export function holdsUnsent(
   return read !== vendor || (read === "" && edit.mark !== "");
 }
 
-// Those to keep as a run ends, one a person has since changed among them, for
-// as long as what they agreed stands. A status with no exact pair is agreed as
-// the item holds it, so what the two sides last agreed is only in `paired`.
+// Those that no run sent, one a person has since changed among them for as long
+// as what they agreed stands. A status with no exact pair is agreed as the item
+// holds it, so what the two sides last agreed is only in `paired`.
 export function unsentEdits(
   kind: Spec,
-  item: Item,
+  item: Pick<Item, "properties" | "state" | "updated_at">,
   agreement: Agreement,
 ): Record<string, Unsent> {
-  const status = statusOf(kind);
   const { marfa, paired, vendor } = agreement;
-  const agreedOver = (field: string, { mark: edit, place }: Unsent) =>
-    place === undefined &&
-    edit !== at(vendor, field) &&
-    edit === (field === status ? mark(paired?.base) : at(marfa, field));
-  const standing = (unsent: Readonly<Record<string, Unsent>>) =>
-    Object.fromEntries(
-      Object.entries(unsent).filter(
-        ([field, edit]) =>
-          holdsUnsent(kind, item, { ...agreement, unsent }, field) ||
-          agreedOver(field, edit),
-      ),
-    );
-  const unsent = standing(agreement.unsent ?? {});
+  const holds = (field: string, edit: Unsent): boolean =>
+    holdsUnsent(kind, item, { ...agreement, unsent: { [field]: edit } }, field);
+  const unsent = Object.fromEntries(
+    Object.entries(agreement.unsent ?? {}).filter(
+      ([field, edit]) =>
+        holds(field, edit) ||
+        (edit.place === undefined &&
+          edit.mark === at(marfa, field) &&
+          edit.mark !== at(vendor, field)),
+    ),
+  );
+  const status = statusOf(kind);
+  const known = status === undefined ? undefined : unsent[status];
   if (
     status === undefined ||
     paired?.base === undefined ||
-    unsent[status] !== undefined ||
+    (known !== undefined && holds(status, known)) ||
     agreement.waiting?.[status] !== undefined ||
     item.state === "trashed" ||
     !watchedFields(kind).includes(status) ||
@@ -93,17 +92,17 @@ export function unsentEdits(
   const read = held(item.properties, status);
   // One that the kind has no word for never counts as changed.
   const unread = word !== null && read === undefined;
-  if (word === paired.base || !(unread || paired.choice === word))
-    return unsent;
-  return standing({
-    ...unsent,
-    [status]: {
-      mark: mark(word),
-      // One that the mapping reads as another word may not mean the same under
-      // the next mapping.
-      ...(read === word && { at: item.updated_at }),
-    },
-  });
+  const edit: Unsent = {
+    mark: mark(word),
+    // One that the mapping reads as another word may not mean the same under the
+    // next mapping.
+    ...(read === word && { at: item.updated_at }),
+  };
+  return word === paired.base ||
+    !(unread || paired.choice === word) ||
+    !holds(status, edit)
+    ? unsent
+    : { ...unsent, [status]: edit };
 }
 
 // The edit of a status that its type now has a word for, as one yet to be sent.

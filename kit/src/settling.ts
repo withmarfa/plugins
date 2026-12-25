@@ -20,7 +20,7 @@ import {
   watchedFields,
   type Spec,
 } from "./rows.js";
-import { lastVendorWord, literalOf } from "./status.js";
+import { atWord, lastVendorWord, literalOf } from "./status.js";
 import type { CarriedKind } from "./store.js";
 import { apartTags, carriedTags, favoriteTag, fitTags } from "./tags.js";
 import { unsentMark } from "./unsent.js";
@@ -115,15 +115,19 @@ export function settleRow(
   }
   const status = kind.fieldMap?.statusField() ?? kind.statusField;
   if (agreement.paired !== undefined && status !== undefined) {
-    const { type } = agreement.paired;
+    const { type, base } = agreement.paired;
     const vendor = lastVendorWord(agreement.paired);
     const word = literalOf(item.properties, status);
-    next.paired = {
-      ...(vendor !== undefined && { vendor }),
-      type,
-      row: word,
-      base: word,
-    };
+    // An edit keeps the word from before it, which a later one is told by.
+    next.paired = atWord(
+      {
+        ...(vendor !== undefined && { vendor }),
+        type,
+        row: word,
+        base: base === undefined ? word : base,
+      },
+      word,
+    );
   }
   let differs = changed.length > 0 || state !== agreement.state;
   for (const [type, standing] of Object.entries(connections)) {

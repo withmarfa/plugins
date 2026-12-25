@@ -108,8 +108,8 @@ class Unit {
   disputed = false;
   // What a person set that no run is to send, until one side changes it.
   aside: Value | undefined;
-  // The last of those, which no run sends if it is set again over an unsent one.
-  asideOnce: Value | undefined;
+  // Each of those, since setting one again over an unsent edit changes nothing.
+  readonly asides = new Set<Value>();
   // As the service last stated it.
   private heard: Value;
   // Sent with no answer, by when, until a run that ended well read the service.
@@ -288,7 +288,8 @@ class Unit {
     const last = this.last("marfa");
     const { value } = this.here.marfa;
     if (last?.value !== value || last.reached || value === this.heard) return;
-    this.aside = this.asideOnce = value;
+    this.aside = value;
+    this.asides.add(value);
   }
 
   settle(): void {
@@ -578,7 +579,10 @@ class Sequence {
       unit.aside = undefined;
       const inexact = name === "status" && value === "started";
       if (!this.on || (inexact && this.onto === other)) unit.setAside();
-      if (this.begins) unit.asideOnce = value;
+      if (this.begins) {
+        unit.asides.add(value);
+        if (!isField(name)) unit.aside = value;
+      }
     }
     one.early ||= side === "marfa" && one.fresh;
     if (side === "service") one.changed = this.now();
@@ -629,7 +633,7 @@ class Sequence {
         for (const [name, unit] of one.units)
           if (isField(name)) unit.setAside();
           // Agreed again from both sides once the kind is on.
-          else unit.aside = unit.value("marfa");
+          else unit.asides.add((unit.aside = unit.value("marfa")));
       if (way === "back" || way === "with its rows") this.strays.delete(one);
       if (way.endsWith("type") || way.endsWith("rows")) {
         const status = unitOf(one, "status");
@@ -921,7 +925,8 @@ class Sequence {
           );
         };
         const wanted = unit.wanted();
-        if (this.naming.has(key) && here === unit.asideOnce) unit.aside = here;
+        if ((!field || this.naming.has(key)) && unit.asides.has(here))
+          unit.aside ??= here;
         if (unit.aside !== undefined) {
           if (field) this.unsent(one, name, unit.aside, here);
           if (here === there || here !== unit.aside) unit.aside = undefined;

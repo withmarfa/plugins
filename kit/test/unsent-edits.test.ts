@@ -150,6 +150,17 @@ describe.each([
     expect(problems()).toEqual({});
   });
 
+  it("is said to be replaced by a vendor's change of unknown time", async () => {
+    harness.server.edit(row().id, { status: "planned" });
+    await run();
+    harness.server.edit(row().id, { status: word });
+    const { source_id, properties } = entry({ status: "waiting" });
+    await run([{ source_id, properties }]);
+    expect(row().properties["status"]).toBe("open");
+    expect(Object.keys(problems())).toContain(`conflict-lost:${row().id}`);
+    expect(problems()).not.toHaveProperty(`conflict-kept:${row().id}`);
+  });
+
   it("is said to be replaced by the vendor's later change", async () => {
     harness.server.edit(row().id, { title: "Two" });
     expect(await run()).toEqual([{ title: "Two" }]);

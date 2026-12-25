@@ -71,7 +71,7 @@ import {
   withOriginalTags,
   type TagChoice,
 } from "./tags.js";
-import { holdsUnsent } from "./unsent.js";
+import { unsentEdits, unsentMark } from "./unsent.js";
 import { cleaned, copied, instant, uuidV7 } from "./values.js";
 
 export interface Counts {
@@ -1872,19 +1872,28 @@ export class Rows {
       this.byOwnWord(entry, agreement, plain, kind),
       kind,
     );
-    const replaced = Object.entries(agreement?.unsent ?? {}).flatMap(
-      ([field, { place }]) =>
-        agreement !== undefined &&
-        place === undefined &&
-        holdsUnsent(kind, row, agreement, field) &&
-        !holdsUnsent(kind, merged, agreement, field) &&
-        ![...merged.lost, ...merged.replaced].includes(field)
+    const replaced = [
+      ...Object.entries(
+        agreement === undefined ? {} : unsentEdits(kind, row, agreement),
+      ).flatMap(([field, { place, mark: edit }]) =>
+        place === undefined && edit === unsentMark(kind, row, field)
           ? [field]
           : [],
+      ),
+      // One with no exact pair gives way, though it is the later.
+      ...merged.kept.filter((field) => field === this.statusField()),
+    ].filter(
+      (field) =>
+        unsentMark(kind, row, field) !== unsentMark(kind, merged, field) &&
+        ![...merged.lost, ...merged.replaced].includes(field),
     );
     return replaced.length === 0
       ? merged
-      : { ...merged, lost: [...merged.lost, ...replaced] };
+      : {
+          ...merged,
+          lost: [...merged.lost, ...replaced],
+          kept: merged.kept.filter((field) => !replaced.includes(field)),
+        };
   }
 
   // Two of the vendor's words can read as one of the row's, so the marks miss a
@@ -3402,6 +3411,8 @@ export class Rows {
     const known = withoutWriting(kept);
     const kind = forRow(this.kind, row);
     if (kind.owned === false) return undefined;
+    // The next read settles one that the vendor has changed.
+    const unsent = unsentEdits(kind, row, known);
     const map = this.kind.fieldMap;
     const status = map === undefined ? kind.statusField : map.statusField();
     const raw = status === undefined ? undefined : answered.properties[status];
@@ -3417,7 +3428,7 @@ export class Rows {
     const shaped =
       status !== undefined &&
       !sent.has(status) &&
-      known.unsent?.[status] === undefined &&
+      unsent[status] === undefined &&
       Object.hasOwn(answered.properties, status) &&
       !unknown
         ? (map?.entry(answered) ?? { entry: answered, faults: [] })
@@ -3429,7 +3440,7 @@ export class Rows {
     const taken = kind.fields.filter(
       (field) =>
         known.byHand?.includes(field) !== true &&
-        known.unsent?.[field] === undefined &&
+        unsent[field] === undefined &&
         field !== this.kind.link &&
         field !== status &&
         !sent.has(field) &&

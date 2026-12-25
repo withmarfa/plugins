@@ -230,7 +230,12 @@ export function writtenIn(
     const field = fields.get(place);
     if (field === undefined) return at(agreement.wrote ?? {}, place);
     if (field === kind.link) return mark(agreement.link);
-    if (agreement.byHand?.includes(field) === true) return "";
+    const unsent = agreement.unsent?.[field];
+    if (
+      agreement.byHand?.includes(field) === true ||
+      (unsent !== undefined && unsent.place === undefined)
+    )
+      return "";
     if (field === tagsKey)
       return tagsAgreed(agreement.tags, value) ? mark(value) : "";
     const base = field === statusOf(kind) ? agreement.paired?.base : undefined;
