@@ -680,20 +680,13 @@ async function namingRelations(
     ([found]) => found ?? before,
     () => before,
   );
-  for (const { type, side, id } of carried) {
+  for (const { type, id } of carried) {
     if (
       related.added.get(type)?.has(id) === true ||
       related.removed.get(type)?.has(id) === true
     )
       continue;
-    const isRedundant =
-      side === "added" && isReverse(type, node, id) && holds(before, type, id);
-    took(
-      related,
-      holds(now, type, id) && !isRedundant ? "added" : "removed",
-      type,
-      id,
-    );
+    took(related, holds(now, type, id) ? "added" : "removed", type, id);
   }
   const { connections } = entryWith(context, now, related);
   if (failed instanceof Unreachable)
