@@ -171,7 +171,12 @@ class Unit {
   sent(value: Value, answered: boolean): void {
     this.answered = answered;
     const theirs = this.last("service");
-    if (theirs !== undefined && theirs.at > this.read) this.raced = true;
+    // One that the service's user set to the very value is taken for this.
+    if (
+      theirs !== undefined &&
+      (theirs.at > this.read || theirs.value === value)
+    )
+      this.raced = true;
     if (theirs?.value !== value && this.last("marfa") === undefined)
       this.replaced = theirs;
     this.carried("service", value);
@@ -205,10 +210,15 @@ class Unit {
     const { marfa, service } = this.here;
     if (service.from?.side === "marfa" && this.answered)
       service.from.known = true;
-    // Set alike on both sides, it is agreed.
-    if (marfa.value === service.value)
+    // Set alike on both sides, it is agreed, and what follows is over both.
+    const alike = this.changes().findLast((one) =>
+      [marfa.from, service.from].includes(one),
+    );
+    if (marfa.value === service.value && alike !== undefined) {
       for (const { from } of [marfa, service])
         if (from !== undefined) from.reached = true;
+      marfa.from = service.from = alike;
+    }
   }
 
   contested(): boolean {
