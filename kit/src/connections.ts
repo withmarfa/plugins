@@ -894,6 +894,9 @@ export class Connections {
         ),
       ))
         wanted.add(target);
+    // Nor which of them it is that the vendor names, once a purge left only its key.
+    if (!mirror && named.some((target) => purged.has(keyOf(target))))
+      for (const target of agreed) if (!current.has(target)) wanted.add(target);
     const refused = new Map<string, number | undefined>(
       before?.targets
         .filter((key) => absent.includes(key))
