@@ -461,6 +461,30 @@ async function linked(): Promise<Home> {
   return home;
 }
 
+const ours = "019f0000-0000-7000-8000-000000000001";
+const another = "019f0000-0000-7000-8000-000000000002";
+
+function answering(now: { instance: string; accepts: boolean }): typeof fetch {
+  return (input) => {
+    const { pathname } = new URL((input as Request).url);
+    if (pathname === "/connector-hosts/redeem")
+      return Promise.resolve(redeemed());
+    if (pathname === "/")
+      return Promise.resolve(
+        marfaAnswer(200, { name: "Marfa", instance_id: now.instance }),
+      );
+    return Promise.resolve(
+      now.accepts
+        ? marfaAnswer(200, {
+            id: "host-1",
+            name: "Studio Mac",
+            connectors: [assigned("rss", "0.0.1", undefined)],
+          })
+        : marfaAnswer(401, { error: { code: "unauthorized" } }),
+    );
+  };
+}
+
 describe("running the connector host", () => {
   it("refuses to run before it is linked", async () => {
     await expect(
@@ -617,13 +641,13 @@ describe("running the connector host", () => {
   it("exits 0 and deletes every connector's key once Marfa refuses the host's key", async () => {
     const home = await linked();
     writeSecret(home.key("rss"), "marfa_k1_rss");
+    writeFileSync(home.instanceId, `${ours}\n`);
     const exit = await run({
       home,
       env: {},
       execPath: process.execPath,
       stopped: new Promise(() => undefined),
-      send: () =>
-        Promise.resolve(marfaAnswer(401, { error: { code: "unauthorized" } })),
+      send: answering({ instance: ours, accepts: false }),
       tickMs: 10,
     });
     expect(exit).toBe(0);
@@ -631,6 +655,40 @@ describe("running the connector host", () => {
     expect(readFileSync(home.hostLog, "utf8")).toContain(
       "install with a new link: marfa-connector-host install '<link>'",
     );
+  });
+
+  it("goes on with its own key when it is started again once a Marfa that refused it by mistake accepts it", async () => {
+    const home = await linked();
+    writeFileSync(home.instanceId, `${ours}\n`);
+    const now = { instance: ours, accepts: false };
+    const start = (stopped: Promise<void>) =>
+      run({
+        home,
+        env: {},
+        execPath: process.execPath,
+        stopped,
+        send: answering(now),
+        tickMs: 10,
+      });
+    expect(await start(new Promise(() => undefined))).toBe(0);
+    expect(readFileSync(home.hostLog, "utf8")).toContain(
+      "put that right and start this host again instead: it kept its own key",
+    );
+
+    now.accepts = true;
+    let stop = (): void => undefined;
+    const again = start(
+      new Promise((done) => {
+        stop = done;
+      }),
+    );
+    await until(() => {
+      const io = printed();
+      status(home, io, { kind: "unrecorded" });
+      return io.lines.join("\n").includes("rss 0.0.1");
+    });
+    stop();
+    expect(await again).toBe(0);
   });
 });
 
@@ -678,6 +736,93 @@ describe("a host whose Marfa another server answers for", () => {
       "Could not reach Marfa: https://marfa.example.com answered 401, but not as Marfa",
     );
     expect(readFileSync(home.key("rss"), "utf8")).toBe("marfa_k1_rss");
+  });
+});
+
+describe("a host whose address another Marfa answers at", () => {
+  function running(home: Home, now: Parameters<typeof answering>[0]) {
+    let stop = (): void => undefined;
+    const exit = run({
+      home,
+      env: {},
+      execPath: process.execPath,
+      stopped: new Promise((done) => {
+        stop = done;
+      }),
+      send: answering(now),
+      tickMs: 10,
+    });
+    const says = async (words: string): Promise<string> => {
+      let said = "";
+      await until(() => {
+        const io = printed();
+        status(home, io, { kind: "unrecorded" });
+        said = io.lines.join("\n");
+        return said.includes(words);
+      }, `status never said ${words}`);
+      return said;
+    };
+    return {
+      says,
+      stop: () => {
+        stop();
+        return exit;
+      },
+    };
+  }
+
+  it("stays, keeps every key and says so, and goes on once its own Marfa answers", async () => {
+    const home = await linked();
+    const own = running(home, { instance: ours, accepts: true });
+    await own.says("rss 0.0.1");
+    await own.stop();
+    expect(readFileSync(home.instanceId, "utf8")).toBe(`${ours}\n`);
+    writeSecret(home.key("rss"), "marfa_k1_rss");
+
+    const wrong = running(home, { instance: another, accepts: false });
+    const said = await wrong.says(
+      "Could not reach Marfa: another Marfa answers at https://marfa.example.com",
+    );
+    expect(said).toContain(
+      "Start the one it is linked to on its own data again",
+    );
+    expect(said).not.toContain("No connector is assigned");
+    expect(await wrong.stop()).toBe(0);
+    expect(readFileSync(home.hostKey, "utf8")).toBe("marfa_k1_host_secret");
+    expect(readFileSync(home.key("rss"), "utf8")).toBe("marfa_k1_rss");
+
+    const back = running(home, { instance: ours, accepts: true });
+    await back.says("rss 0.0.1");
+    await back.stop();
+    expect(readFileSync(home.key("rss"), "utf8")).toBe("marfa_k1_rss");
+  });
+
+  it("stays when it is refused before it has learned which Marfa it is linked to", async () => {
+    const home = await linked();
+    writeSecret(home.key("rss"), "marfa_k1_rss");
+    const host = running(home, { instance: ours, accepts: false });
+    await host.says("does not know which Marfa it is linked to");
+    expect(await host.stop()).toBe(0);
+    expect(existsSync(home.instanceId)).toBe(false);
+    expect(readFileSync(home.key("rss"), "utf8")).toBe("marfa_k1_rss");
+  });
+
+  it("belongs to the new Marfa once it is installed with a link of that one's", async () => {
+    const home = await linked();
+    writeFileSync(home.instanceId, `${ours}\n`);
+    const now = { instance: another, accepts: true };
+    await install(
+      home,
+      "https://marfa.example.com/connect#new",
+      printed(),
+      bare,
+      answering(now),
+    );
+    expect(existsSync(home.instanceId)).toBe(false);
+    const host = running(home, now);
+    await host.says("rss 0.0.1");
+    await host.stop();
+    expect(readFileSync(home.instanceId, "utf8")).toBe(`${another}\n`);
   });
 });
 

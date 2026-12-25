@@ -200,9 +200,19 @@ function versionsOf(root: string): string[] {
     .sort();
 }
 
+const instance = "019f0000-0000-7000-8000-000000000001";
+
+const removed: typeof fetch = (input) =>
+  Promise.resolve(
+    new URL((input as Request).url).pathname === "/"
+      ? marfaAnswer(200, { name: "Marfa", instance_id: instance })
+      : marfaAnswer(401, { error: { code: "unauthorized" } }),
+  );
+
 function linked(): Home {
   const home = new Home(join(scratch(), "Connector Host"));
   writeSecret(home.hostKey, "marfa_k1_host_secret");
+  writeFileSync(home.instanceId, `${instance}\n`);
   writeFileSync(
     home.hostJson,
     `${JSON.stringify(
@@ -827,8 +837,7 @@ describe("run and a newer release", () => {
       version: "0.0.1",
       tickMs: 10,
       maintain: () => Promise.reject(new Error("offline")),
-      send: () =>
-        Promise.resolve(marfaAnswer(401, { error: { code: "unauthorized" } })),
+      send: removed,
     });
     expect(exit).toBe(0);
     expect(readFileSync(home.hostLog, "utf8")).toContain(
@@ -1403,8 +1412,7 @@ describe("what pruning keeps", () => {
         recorded = heldVersion(home.lock);
         return Promise.resolve({ kind: "stay" });
       },
-      send: () =>
-        Promise.resolve(marfaAnswer(401, { error: { code: "unauthorized" } })),
+      send: removed,
     });
     expect(exit).toBe(0);
     expect(recorded).toBe("0.0.1");
@@ -1453,8 +1461,7 @@ describe("the daily check in run", () => {
           });
         });
       },
-      send: () =>
-        Promise.resolve(marfaAnswer(401, { error: { code: "unauthorized" } })),
+      send: removed,
     });
     expect(exit).toBe(0);
     expect(signal?.aborted).toBe(true);
