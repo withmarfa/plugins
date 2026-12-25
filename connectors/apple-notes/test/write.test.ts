@@ -859,10 +859,10 @@ describe("a change Notes can't take", () => {
   });
 
   it("gives its reasons as clauses the run's report can join", async () => {
-    const locked = w.bridge.note(home, "Locked", "", { locked: true });
+    const shared = w.bridge.note(home, "Shared", "Text", { shared: true });
     const { row } = await held("Body");
     w.marfa.edit(row.id, { title: "Renamed" });
-    w.marfa.edit(noteRow(w, locked.id).id, { body: "Text" });
+    w.marfa.edit(noteRow(w, shared.id).id, { body: "Mine" });
     await ok(w);
     const reasons = Object.entries(problems(w))
       .filter(([key]) => key.startsWith("declined:"))
