@@ -384,11 +384,10 @@ async function settle(
   } else if (held.requestNotApplied === true) {
     // Read first: a failed read leaves the journal saying the create was
     // never applied, so no later run looks for what it made.
-    sending = await placed(
-      await readBefore(request, session),
-      context,
-      session,
-    );
+    sending =
+      request.kind === "collection"
+        ? await collectionMaking(change, context, session)
+        : await placed(await readBefore(request, session), context, session);
     await context.outbound.prepareRetry(item.id, token);
     await advance(sending);
   } else if (fresh) {
@@ -602,12 +601,15 @@ async function heldBefore(
   }
 }
 
-async function readBefore(request: Making, session: Session): Promise<Making> {
-  if (request.kind !== "highlight") {
+async function readBefore(
+  request: Exclude<Making, { kind: "collection" }>,
+  session: Session,
+): Promise<Making> {
+  if (request.kind === "bookmark") {
     session.forget();
     return {
       ...request,
-      before: await heldBefore(request.kind, request.body, session),
+      before: await heldBefore("bookmark", request.body, session),
     };
   }
   const bookmark = await session.client.bookmark(request.bookmark);

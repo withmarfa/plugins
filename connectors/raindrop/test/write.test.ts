@@ -1675,6 +1675,31 @@ describe("a collection", () => {
       },
     );
 
+    it.each([429, 503])(
+      "holds a nested one whose create Raindrop answered with %s before it went to the bin",
+      async (status) => {
+        const top = w.raindrop.collection("Top");
+        w.raindrop.collection("Stays");
+        await ok();
+        const { id } = collectionRow(top._id);
+        const child = person(collectionType, { title: "Child" });
+        w.marfa.drawEdge(id, child.id, "parent-of");
+        w.raindrop.refuse(/^POST collection$/, status);
+        await run();
+        w.harness.clock.advance(120_000);
+        w.marfa.trash(id);
+        await ok();
+        w.marfa.restore(id);
+        await ok();
+        await ok();
+        const made = [...w.raindrop.collections.values()].find(
+          ({ title }) => title === "Child",
+        );
+        expect(made?.parent?.$id).toBe(called("Top"));
+        expect(problems()).toEqual({});
+      },
+    );
+
     it.each([
       [
         "its create lost its answer",
