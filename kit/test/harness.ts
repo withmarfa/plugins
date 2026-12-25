@@ -170,6 +170,8 @@ export interface Vendor {
   // Journals the answer's step apart, once the change before it has landed.
   steps?: boolean;
   duringRemake?: (() => void) | undefined;
+  // Runs once a remake is journaled, before what it makes again is linked.
+  remaking?: (change: Change) => void;
   duringChange?: ((change: Change) => void) | undefined;
   // The vendor's item as `onChange` reads it before it writes, handed to
   // `holdIfMoved` with the fields the write sends.
@@ -532,6 +534,7 @@ export function twoWayConnector(held: Vendor) {
         held.remakeFail = undefined;
         throw error;
       }
+      held.remaking?.(change);
       const id = held.gone?.get(change.item.id);
       if (id === undefined) {
         if (intent !== undefined)
