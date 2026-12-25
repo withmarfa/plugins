@@ -1592,7 +1592,7 @@ describe("what was sent of an edit that the service didn't take", () => {
         leavesUnread(held);
         await run(held);
         await run(held);
-        held.twoWayRead = undefined;
+        delete held.twoWayRead;
       }
       expect(await run(held)).toEqual([]);
       expect(marks()?.["sent"]).toBeUndefined();
@@ -1609,7 +1609,7 @@ describe("what was sent of an edit that the service didn't take", () => {
     expect(await run(held)).toEqual([]);
     expect(await run(held)).toEqual([]);
     expect(marks()?.["sent"]).toEqual({ note: [mark("on")] });
-    held.twoWayRead = undefined;
+    delete held.twoWayRead;
     held.entries = [entry({ note: "on" })];
     expect(await run(held)).toEqual([{ note: "off" }]);
     expect(note()).toBe("off");
@@ -1636,7 +1636,7 @@ describe("what was sent of an edit that the service didn't take", () => {
     };
     expect(await run(held)).toEqual([]);
     expect(await run(held)).toEqual([]);
-    held.twoWayRead = undefined;
+    delete held.twoWayRead;
     held.entries = [entry({ note: "on" })];
     expect(await run(held)).toEqual([{ note: "off" }]);
     expect(note()).toBe("off");

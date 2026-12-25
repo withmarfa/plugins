@@ -797,7 +797,7 @@ describe("a tag or favorite that was sent and the service didn't take", () => {
     };
     expect(await harness.twoWay(held)).toBe(0);
     expect(await harness.twoWay(held)).toBe(0);
-    held.twoWayRead = undefined;
+    delete held.twoWayRead;
     await setsTheSame(held, ["one"]);
     expect(tagChanges(held)).toMatchObject([
       { tags: { added: [], removed: ["y"] }, favorite: false },
