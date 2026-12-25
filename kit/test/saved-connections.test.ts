@@ -4,6 +4,7 @@ import type {
   Change,
   ConnectionDefinition,
   Entry,
+  Item,
   Target,
 } from "../src/define.js";
 import { Declined, Refused, Unreachable } from "../src/rows.js";
@@ -22,7 +23,13 @@ const between = (
 const inList = between("test.in-list", "many-to-one");
 const blocks = between("test.blocks", "many-to-many");
 const holds = between("test.holds", "one-to-many");
+const pairs = between("test.pairs", "one-to-one");
 const inCollection = between("in-collection", "many-to-many");
+// A type that people draw between the same items themselves.
+const attachedTo: ConnectionDefinition = {
+  ...between("attached-to", "many-to-many"),
+  cascade_on_delete: "with-hosts",
+};
 const childOf: ConnectionDefinition = {
   ...between("child-of", "many-to-one"),
   cascade_on_delete: "cascade",
@@ -56,12 +63,12 @@ let failing: Failing | undefined;
 // Hands over only what changed since the last run that ended well.
 let changed: Set<string> | undefined;
 
-beforeEach(async () => {
+async function begin(): Promise<void> {
   harness = await Harness.create();
   service = new Map();
   failing = undefined;
   changed = undefined;
-  const all = [inList, blocks, holds, inCollection];
+  const all = [inList, blocks, holds, pairs, inCollection, attachedTo];
   harness.server.grants = {
     type_permissions: { [testType.id]: "write" },
     edge_permissions: Object.fromEntries([
@@ -77,7 +84,8 @@ beforeEach(async () => {
   held.connections = [...all, childOf];
   held.answer = take;
   held.twoWayRead = reads;
-});
+}
+beforeEach(begin);
 afterEach(() => harness.close());
 
 const reads: NonNullable<Vendor["twoWayRead"]> = (context) =>
@@ -138,7 +146,7 @@ function take(change: Change): Entry | undefined {
     for (const [type, { added, removed, moved }] of Object.entries(
       change.connections ?? {},
     )) {
-      const one = [inList.id, childOf.id].includes(type);
+      const one = [inList.id, pairs.id, childOf.id].includes(type);
       const targets = (held[type] ??= new Map());
       for (const row of removed) targets.delete(linkOf(row));
       if (one && added.length > 0) targets.clear();
@@ -282,6 +290,45 @@ describe("after a run that stopped as it wrote the service's connections", () =>
       expect(targetsOf("a", inList.id)).toEqual(["two"]);
       expect(targetsOf("a", blocks.id)).toEqual(["y"]);
     });
+  });
+
+  it("before it wrote any leaves what a person draws once the service went back on it", async () => {
+    await cutOff(after(savesMarks));
+    put("a", { [inList.id]: ["one"], [blocks.id]: ["x"] });
+    changed?.clear();
+    expect(await run()).toEqual([]);
+    expect(agreement("a")?.edges).toBeUndefined();
+    draw("a", blocks.id, "y");
+    expect(await run()).toEqual([{ a: { [blocks.id]: ["+y"] } }]);
+    expect(targetsOf("a", blocks.id)).toEqual(["x", "y"]);
+  });
+
+  it("before it wrote any takes none that a person drew and removed before for its own", async () => {
+    draw("a", blocks.id, "y");
+    erase("a", blocks.id, "y");
+    await cutOff(after(savesMarks));
+    expect(await run()).toEqual([]);
+    expect(targetsOf("a", blocks.id)).toEqual(["y"]);
+  });
+
+  it("writes none of an item that was purged as it saved", async () => {
+    put("b", { [blocks.id]: ["x"] });
+    await run();
+    put("a", { [inList.id]: ["three"] });
+    put("b", { [blocks.id]: ["y"] });
+    const { id } = row("a");
+    harness.server.beforeAnswer = (request) => {
+      if (!savesMarks(request)) return;
+      harness.server.beforeAnswer = undefined;
+      harness.server.trash(id);
+      harness.server.purgeById(id);
+    };
+    const before = harness.server.requests.length;
+    await run();
+    expect(targetsOf("b", blocks.id)).toEqual(["y"]);
+    expect(
+      JSON.stringify(harness.server.requests.slice(before).filter(draws)),
+    ).not.toContain(id);
   });
 
   describe("once it wrote all", () => {
@@ -456,6 +503,39 @@ describe("a change of connections that the service took without an answer", () =
     inBoth(["one"], ["x", "z"]);
   });
 
+  it("is sent back though the log no longer reaches back", async () => {
+    move("a", inList.id, "one");
+    erase("a", blocks.id, "z");
+    harness.server.tooOld = true;
+    expect(await run()).toEqual([
+      { a: { [inList.id]: ["+one", "-two"], [blocks.id]: ["-z"] } },
+    ]);
+    inBoth(["one"], ["x"]);
+  });
+
+  it("goes once the connector has no such connection", async () => {
+    held.connections = [inList];
+    harness.server.grants.edge_permissions = { [inList.id]: "write" };
+    delete service.get("a")?.[blocks.id];
+    move("a", inList.id, "one");
+    expect(await run()).toEqual([{ a: { [inList.id]: ["+one", "-two"] } }]);
+    expect(agreement("a")?.edges).toBeUndefined();
+  });
+
+  it("is sent back out of the bin where a read showed the item in it", async () => {
+    move("a", inList.id, "one");
+    held.answer = (change) =>
+      change.kind === "trashed" ? undefined : take(change);
+    harness.server.trash(row("a").id);
+    changed = new Set(["a"]);
+    await run();
+    harness.server.restore(row("a").id);
+    expect(await run()).toEqual([
+      { "restored a": { [inList.id]: ["+one", "-two"] } },
+    ]);
+    inBoth(["one"], ["x", "z"]);
+  });
+
   it("leaves nothing once the item is purged", async () => {
     move("a", inList.id, "one");
     const { id } = row("a");
@@ -569,6 +649,54 @@ describe("a run that stopped once the service took a change of connections", () 
   });
 });
 
+describe("a journaled change of a connection", () => {
+  beforeEach(async () => {
+    held.journaled = true;
+    await agreed({
+      a: { [inList.id]: ["one"], [blocks.id]: [] },
+      one: {},
+      two: {},
+      three: {},
+    });
+    move("a", inList.id, "two");
+  });
+
+  it("is sent back where the person undid it, and a retry of it landed after a read that did not show it", async () => {
+    draw("a", blocks.id, "three");
+    failing = "unsent";
+    await run();
+    erase("a", blocks.id, "three");
+    failing = "unsent";
+    await run();
+    failing = "unanswered";
+    await run();
+    expect(atService("a", blocks.id)).toEqual(["three"]);
+    await run();
+    await run();
+    expect(atService("a", blocks.id)).toEqual([]);
+    expect(targetsOf("a", blocks.id)).toEqual([]);
+    expect(await run()).toEqual([]);
+  });
+
+  it("is told from the service's own where a run stopped once it was limited", async () => {
+    const { id } = row("a");
+    harness.server.edit(id, { note: "on" });
+    failing = new Unreachable("limited", {
+      requestNotApplied: true,
+      retryAt: "2026-09-25T09:00:01.000Z",
+    });
+    await cutOff(
+      after(({ body }) => JSON.stringify(body ?? "").includes("NotApplied")),
+    );
+    move("a", inList.id, "one");
+    harness.server.edit(id, { note: null });
+    put("a", { [inList.id]: ["two"] });
+    harness.clock.advance(60_000);
+    expect(await run()).toEqual([]);
+    expect(targetsOf("a", inList.id)).toEqual(["two"]);
+  });
+});
+
 describe("connections of an item made at the service whose create then failed", () => {
   // Made in Marfa in one list, and blocked by two.
   beforeEach(async () => {
@@ -582,15 +710,20 @@ describe("connections of an item made at the service whose create then failed", 
   });
   // The service took the list and the first of the two.
   const fails = (
-    error: Unreachable,
+    error: Error,
     done: (change: Change) => void = () => undefined,
+    blocked = ["x"],
   ) => {
     held.answer = (change) => {
       held.answer = take;
-      put("a", { [inList.id]: ["one"], [blocks.id]: ["x"] });
+      put("a", { [inList.id]: ["one"], [blocks.id]: blocked });
       done(change);
       throw error;
     };
+  };
+  const unread: typeof reads = (context) => {
+    context.unread(testType.id);
+    return Promise.resolve();
   };
   const both = (list: string[], blocked: string[]) => {
     expect(atService("a", inList.id)).toEqual(list);
@@ -633,10 +766,7 @@ describe("connections of an item made at the service whose create then failed", 
     });
 
     it("are sent as changed before a read that showed the item", async () => {
-      held.twoWayRead = (context) => {
-        context.unread(testType.id);
-        return Promise.resolve();
-      };
+      held.twoWayRead = unread;
       await run();
       erase("a", blocks.id, "x");
       await run();
@@ -646,6 +776,50 @@ describe("connections of an item made at the service whose create then failed", 
       await run();
       both(["one"], ["y"]);
     });
+  });
+
+  it("stay where the service took none of a type", async () => {
+    fails(new Unreachable("no answer"), undefined, []);
+    await run();
+    expect(await run()).toEqual([{ a: { [blocks.id]: ["+x", "+y"] } }]);
+    both(["one"], ["x", "y"]);
+    expect(conditions()).toEqual([]);
+  });
+
+  it("stay where a run that stopped there had the service take none of a type", async () => {
+    let made = false;
+    fails(new Unreachable("no answer"), () => (made = true), []);
+    await cutOff(() => made);
+    held.vendorIdFor = undefined;
+    await run();
+    both(["one"], ["x", "y"]);
+    expect(conditions()).toEqual([]);
+  });
+
+  it("are gone where the service removed one that it told of", async () => {
+    fails(
+      new Unreachable("no answer", {
+        connections: { [blocks.id]: [{ type: testType.id, id: "x" }] },
+      }),
+    );
+    held.twoWayRead = unread;
+    await run();
+    held.twoWayRead = reads;
+    put("a", { [blocks.id]: [] });
+    await run();
+    both(["one"], ["y"]);
+  });
+
+  it("are sent as changed since the service refused the rest", async () => {
+    fails(new Refused("not allowed"));
+    held.twoWayRead = unread;
+    await run();
+    held.twoWayRead = reads;
+    changed?.add("a");
+    erase("a", blocks.id, "x");
+    await run();
+    await run();
+    both(["one"], ["y"]);
   });
 
   it("are sent as changed after a run that stopped there", async () => {
@@ -665,6 +839,8 @@ describe("connections of an item made at the service whose create then failed", 
     held.vendorIdFor = undefined;
     // A connector hands over no item that a create may have made.
     fails(new Unreachable("no answer"), () => changed?.clear());
+    await run();
+    failing = "unsent";
     await run();
     erase("a", blocks.id, "x");
     held.vendorIdFor = ({ kind }) => (kind === "created" ? "a" : undefined);
@@ -690,16 +866,73 @@ describe("connections of an item made at the service whose create then failed", 
 
 describe("a delete of what a change with no answer takes an item out of", () => {
   const trash = (id: string) => harness.server.trash(row(id).id);
-  const purge = (id: string) => {
-    const { id: gone } = row(id);
-    harness.server.trash(gone);
-    harness.server.purgeById(gone);
+  // As a person empties the bin.
+  const empty = () => {
+    for (const { id, state } of [...harness.server.rows])
+      if (state === "trashed") harness.server.purgeById(id);
   };
+  const purge = (id: string) => {
+    trash(id);
+    empty();
+  };
+
+  it("waits for the change once what waited in the bin is purged with what it held", async () => {
+    await agreed({
+      a: { [inList.id]: ["one"] },
+      one: { [childOf.id]: ["above"] },
+      two: {},
+      above: {},
+    });
+    move("a", inList.id, "two");
+    trash("above");
+    failing = "unsent";
+    await run();
+    empty();
+    failing = "unsent";
+    expect(await run()).toHaveLength(1);
+    expect(service.has("above")).toBe(true);
+    await run();
+    expect(service.has("above")).toBe(false);
+    expect(atService("a", inList.id)).toEqual(["two"]);
+  });
+
+  it("waits for a change that no run has sent, as none read the item", async () => {
+    await agreed({ a: { [inList.id]: ["one"] }, one: {}, two: {} });
+    move("a", inList.id, "two");
+    trash("one");
+    held.twoWayRead = (context) => {
+      context.unread(testType.id, ["a"]);
+      return Promise.resolve();
+    };
+    expect(await run()).toEqual([]);
+    expect(service.has("one")).toBe(true);
+    held.twoWayRead = reads;
+    expect(await run()).toHaveLength(2);
+    expect(service.has("one")).toBe(false);
+    expect(atService("a", inList.id)).toEqual(["two"]);
+  });
 
   describe.each([
     ["trash", trash, "trashed"],
     ["purge", purge, "purged"],
   ])("a %s", (_, deletes, kind) => {
+    it.each([false, true])(
+      "waits for a change that is journaled: %s",
+      async (journaled) => {
+        held.journaled = journaled;
+        await agreed({ a: { [inList.id]: ["one"] }, one: {}, two: {} });
+        move("a", inList.id, "two");
+        failing = "unsent";
+        await run();
+        deletes("one");
+        failing = "unsent";
+        expect(await run()).toHaveLength(1);
+        expect(service.has("one")).toBe(true);
+        await run();
+        expect(service.has("one")).toBe(false);
+      },
+    );
+
     it("waits for the change, run after run", async () => {
       await agreed({
         a: { [inList.id]: ["one"] },
@@ -819,6 +1052,15 @@ describe("the position of a connection", () => {
     expect(await run()).toEqual([]);
   });
 
+  it("is sent again where the service didn't take it", async () => {
+    place("a", 3);
+    failing = "unsent";
+    const [change] = await run();
+    expect(change).toEqual({ a: { [inCollection.id]: ["album@3"] } });
+    expect(await run()).toEqual([change]);
+    expect([placeOf("a"), placeAtService("a")]).toEqual([3, 3]);
+  });
+
   it("goes back at the service where a move got no answer and the person undid it", async () => {
     place("a", 3);
     draw("c", inCollection.id, "album", 4);
@@ -897,6 +1139,82 @@ describe("a connection that the other end can hold only one of", () => {
   );
 });
 
+describe("a connection of which both ends hold one", () => {
+  const both = (id: string, targets: string[]) => {
+    expect(atService(id, pairs.id)).toEqual(targets);
+    expect(targetsOf(id, pairs.id)).toEqual(targets);
+  };
+  beforeEach(() =>
+    agreed({
+      a: { [pairs.id]: ["one"] },
+      b: { [pairs.id]: [] },
+      one: {},
+      two: {},
+    }),
+  );
+
+  it.each([1, 2])(
+    "is sent as the person changed it after a run that stopped past its write %i",
+    async (times) => {
+      changed = new Set();
+      put("a", { [pairs.id]: ["two"] });
+      put("b", { [pairs.id]: ["one"] });
+      await cutOff(after(draws, times));
+      await run();
+      both("a", ["two"]);
+      both("b", ["one"]);
+      erase("a", pairs.id);
+      erase("b", pairs.id);
+      draw("a", pairs.id, "one");
+      expect(await run()).toHaveLength(2);
+      both("a", ["one"]);
+      both("b", []);
+      expect(await run()).toEqual([]);
+    },
+  );
+
+  it("is sent back where a change of it got no answer", async () => {
+    move("a", pairs.id, "two");
+    failing = "unanswered";
+    await run();
+    move("a", pairs.id, "one");
+    expect(await run()).toEqual([{ a: { [pairs.id]: ["+one", "-two"] } }]);
+    both("a", ["one"]);
+    expect(await run()).toEqual([]);
+  });
+});
+
+describe("a connection of a type that people draw themselves", () => {
+  beforeEach(() =>
+    agreed({ a: { [attachedTo.id]: ["one"] }, one: {}, two: {}, three: {} }),
+  );
+
+  it("is no change of the person's after a run that stopped, and one of theirs stays", async () => {
+    draw("a", attachedTo.id, "three");
+    changed = new Set();
+    put("a", { [attachedTo.id]: ["two"] });
+    await cutOff(after(draws, 2));
+    expect(targetsOf("a", attachedTo.id)).toEqual(["three", "two"]);
+    await run();
+    erase("a", attachedTo.id, "two");
+    await run();
+    expect(targetsOf("a", attachedTo.id)).toEqual(["three"]);
+    expect(atService("a", attachedTo.id)).not.toContain("two");
+    expect(await run()).toEqual([]);
+  });
+
+  it("stays as the person's own where they draw it again after a change with no answer", async () => {
+    erase("a", attachedTo.id, "one");
+    failing = "unanswered";
+    await run();
+    expect(atService("a", attachedTo.id)).toEqual([]);
+    draw("a", attachedTo.id, "one");
+    expect(await run()).toEqual([]);
+    expect(targetsOf("a", attachedTo.id)).toEqual(["one"]);
+    expect(await run()).toEqual([]);
+  });
+});
+
 describe("a connection read from its other end", () => {
   const parentOf = () =>
     harness.server.edges
@@ -965,10 +1283,17 @@ describe("the marks of connections about to be written or sent", () => {
     put("a", { [blocks.id]: all.slice(30) });
     const before = harness.server.requests.length;
     expect(await run()).toEqual([]);
-    expect(harness.server.requests.slice(before).filter(savesMarks)).toEqual(
-      [],
-    );
+    const asked = harness.server.requests.slice(before);
+    expect(asked.filter(savesMarks)).toEqual([]);
+    expect(asked.filter(saves)).toHaveLength(1);
     expect(targetsOf("a", blocks.id)).toHaveLength(390);
+    for (const id of all.slice(0, 30)) draw("a", blocks.id, id);
+    for (const id of all.slice(30, 60)) erase("a", blocks.id, id);
+    failing = "unsent";
+    expect(await run()).toHaveLength(1);
+    expect(agreement("a")?.edges).toBeUndefined();
+    expect(await run()).toHaveLength(1);
+    expect(atService("a", blocks.id)).toEqual(targetsOf("a", blocks.id));
     expect(await run()).toEqual([]);
   });
 
@@ -993,12 +1318,14 @@ describe("the marks of connections about to be written or sent", () => {
 
 describe("a connection type first named for an item that a run stopped in", () => {
   it("takes the service's, says so, and sends what a person drew since", async () => {
-    await agreed({ a: {}, one: {}, x: {}, y: {}, z: {} });
+    await agreed({ a: {}, one: {}, w: {}, x: {}, y: {}, z: {} });
+    draw("a", blocks.id, "w");
     draw("a", blocks.id, "x");
-    put("a", { [blocks.id]: ["y"] });
+    put("a", { [blocks.id]: ["w", "y"] });
     await cutOff(after(draws));
-    expect(targetsOf("a", blocks.id)).toEqual([]);
+    expect(targetsOf("a", blocks.id)).toEqual(["w"]);
     draw("a", blocks.id, "z");
+    erase("a", blocks.id, "w");
     await run();
     expect(conditions()).toEqual([
       `connections-seeded:${row("a").id}:${blocks.id}`,
@@ -1023,6 +1350,211 @@ describe("a connection that Marfa mirrors, written by a run that stopped", () =>
   });
 });
 
+const ownType = "my.entry";
+type Mapped = Harness["server"]["mapping"]["kinds"][string];
+function mapKind(to: Partial<Mapped>, rewrites = false): void {
+  const { mapping } = harness.server;
+  mapping.version += 1;
+  mapping.kinds["entry"] = {
+    enabled: true,
+    target_type: testType.id,
+    ...to,
+  };
+  if (rewrites)
+    mapping.rewrites = [
+      {
+        number: mapping.version,
+        version: mapping.version,
+        kinds: ["entry"],
+        requested_at: harness.clock.now().toISOString(),
+      },
+    ];
+  harness.server.saveMapping();
+}
+function mapOntoOwn(rewrites: boolean): void {
+  harness.server.installType({
+    id: ownType,
+    fields: { title: { type: "string" }, link: { type: "url" } },
+  });
+  for (const { id } of [inList, blocks]) {
+    const served = harness.server.edgeTypes.get(id);
+    if (served !== undefined)
+      Object.assign(served, {
+        from_type_constraints: ["*"],
+        to_type_constraints: ["*"],
+      });
+  }
+  mapKind(
+    {
+      target_type: ownType,
+      fields: { title: { from: "title" }, link: { from: "link" } },
+    },
+    rewrites,
+  );
+}
+
+describe.each([
+  ["with its items", true],
+  ["for new items alone", false],
+])("a kind mapped onto another type %s", (_, rewrites) => {
+  beforeEach(() =>
+    agreed({
+      a: { [inList.id]: ["one"], [blocks.id]: ["x"] },
+      one: {},
+      two: {},
+      x: {},
+      y: {},
+    }),
+  );
+
+  it("sends a connection that a person changed just before", async () => {
+    changed = new Set();
+    move("a", inList.id, "two");
+    erase("a", blocks.id, "x");
+    draw("a", blocks.id, "y");
+    mapOntoOwn(rewrites);
+    await run();
+    await run();
+    expect(atService("a", inList.id)).toEqual(["two"]);
+    expect(targetsOf("a", inList.id)).toEqual(["two"]);
+    expect(atService("a", blocks.id)).toEqual(["y"]);
+    expect(targetsOf("a", blocks.id)).toEqual(["y"]);
+    expect(await run()).toEqual([]);
+  });
+
+  it("sends back one whose change got no answer, undone before", async () => {
+    move("a", inList.id, "two");
+    failing = "unanswered";
+    await run();
+    move("a", inList.id, "one");
+    mapOntoOwn(rewrites);
+    await run();
+    await run();
+    expect(atService("a", inList.id)).toEqual(["one"]);
+    expect(targetsOf("a", inList.id)).toEqual(["one"]);
+    expect(await run()).toEqual([]);
+  });
+});
+
+it("asks no more of an item that people attached others to, as its kind is mapped anew", async () => {
+  const asked: number[] = [];
+  for (const attached of [false, true]) {
+    await agreed({ a: { [attachedTo.id]: ["one"] }, one: {}, two: {} });
+    if (attached) draw("a", attachedTo.id, "two");
+    await run();
+    mapOntoOwn(true);
+    const before = harness.server.requests.length;
+    await run();
+    asked.push(harness.server.requests.length - before);
+    await harness.close();
+    await begin();
+  }
+  expect(asked[1]).toBe(asked[0]);
+});
+
+it("sends a connection that a person changed just before the owner mapped its kind back", async () => {
+  await agreed({ a: { [inList.id]: ["one"] }, one: {}, two: {} });
+  mapOntoOwn(true);
+  await run();
+  await run();
+  changed = new Set();
+  move("a", inList.id, "two");
+  // The key no longer reads the type under which the log holds the change.
+  mapKind({ target_type: testType.id }, true);
+  await run();
+  await run();
+  expect(atService("a", inList.id)).toEqual(["two"]);
+  expect(targetsOf("a", inList.id)).toEqual(["two"]);
+  expect(await run()).toEqual([]);
+});
+
+describe("connections of an item made again at the service", () => {
+  const remade = async (): Promise<void> => {
+    await agreed({
+      a: { [inList.id]: ["one"], [blocks.id]: ["x", "y"] },
+      one: {},
+      two: {},
+      x: {},
+      y: {},
+    });
+    const { id } = row("a");
+    harness.server.trash(id);
+    await run();
+    expect(service.has("a")).toBe(false);
+    harness.server.restore(id);
+    held.gone = new Map([[id, "again"]]);
+    held.remaking = ({ connections = {}, placement = {} }) => {
+      const at = Object.entries(connections).map(([type, { added }]) => [
+        type,
+        added,
+      ]);
+      put(
+        "again",
+        Object.fromEntries(
+          [...at, ...Object.entries(placement)].map(([type, rows]) => [
+            type,
+            (rows as Item[]).map(linkOf),
+          ]),
+        ),
+      );
+    };
+    held.twoWayRead = (context) => {
+      context.unread(testType.id);
+      return Promise.resolve();
+    };
+    await run();
+    held.twoWayRead = reads;
+    expect(atService("again", blocks.id)).toEqual(["x", "y"]);
+  };
+
+  it("are sent as the person has changed them since", async () => {
+    await remade();
+    move("again", inList.id, "two");
+    erase("again", blocks.id, "x");
+    await run();
+    expect(atService("again", inList.id)).toEqual(["two"]);
+    expect(targetsOf("again", inList.id)).toEqual(["two"]);
+    expect(atService("again", blocks.id)).toEqual(["y"]);
+    expect(targetsOf("again", blocks.id)).toEqual(["y"]);
+    expect(await run()).toEqual([]);
+  });
+
+  it("are put back, and said to be, where Marfa mirrors them", async () => {
+    held.readOnly = [inList.id];
+    await remade();
+    expect(atService("again", inList.id)).toEqual(["one"]);
+    erase("again", inList.id);
+    expect(await run()).toEqual([]);
+    expect(targetsOf("again", inList.id)).toEqual(["one"]);
+    expect(conditions()).toEqual([
+      `connections-put-back:${row("again").id}:${inList.id}`,
+    ]);
+  });
+});
+
+it("sends an item back out of the bin with the connection a person put back since", async () => {
+  await agreed({ a: { [inList.id]: ["one"] }, one: {}, two: {} });
+  move("a", inList.id, "two");
+  failing = "unanswered";
+  await run();
+  held.answer = (change) =>
+    change.kind === "trashed" ? undefined : take(change);
+  harness.server.trash(row("a").id);
+  held.twoWayRead = (context) => {
+    context.unread(testType.id);
+    return Promise.resolve();
+  };
+  await run();
+  harness.server.restore(row("a").id);
+  move("a", inList.id, "one");
+  await run();
+  held.twoWayRead = reads;
+  await run();
+  await run();
+  expect(atService("a", inList.id)).toEqual(["one"]);
+  expect(targetsOf("a", inList.id)).toEqual(["one"]);
+});
+
 describe("marks that stand as the owner changes the kind", () => {
   beforeEach(async () => {
     await agreed({
@@ -1035,26 +1567,38 @@ describe("marks that stand as the owner changes the kind", () => {
     await run();
     expect(agreement("a")?.edges).toBeDefined();
   });
-  const mapped = (enabled: boolean, target: string = testType.id) => {
-    const { mapping } = harness.server;
-    mapping.version += 1;
-    mapping.kinds["entry"] = {
-      enabled,
-      target_type: target,
-      ...(target !== testType.id && { fields: { title: { from: "title" } } }),
-    };
-    harness.server.saveMapping();
-  };
-
   it("go once the kind is turned off and on, and what stands in Marfa is agreed", async () => {
-    mapped(false);
+    mapKind({ enabled: false });
     await run();
-    mapped(true);
+    mapKind({ enabled: true });
     expect(await run()).toEqual([]);
     expect(agreement("a")?.edges).toBeUndefined();
     expect(targetsOf("a", inList.id)).toEqual(["two"]);
     move("a", inList.id, "one");
     expect(await run()).toEqual([{ a: { [inList.id]: ["+one", "-two"] } }]);
+  });
+
+  it("make no change of what a person did while the kind was off", async () => {
+    mapKind({ enabled: false });
+    await run();
+    move("a", inList.id, "one");
+    mapKind({ enabled: true });
+    expect(await run()).toEqual([]);
+    expect(await run()).toEqual([]);
+    expect(targetsOf("a", inList.id)).toEqual(["two"]);
+  });
+
+  it("count nothing that a stopped run wrote as a change from before", async () => {
+    await run();
+    changed = new Set();
+    put("a", { [inList.id]: ["one"] });
+    await cutOff(after(draws, 2));
+    mapKind({ enabled: false });
+    await run();
+    mapKind({ enabled: true });
+    expect(await run()).toEqual([]);
+    expect(harness.problems()).not.toHaveProperty(`from-before:${testType.id}`);
+    expect(targetsOf("a", inList.id)).toEqual(["one"]);
   });
 });
 
@@ -1074,6 +1618,26 @@ describe("a target that isn't in Marfa while a mark stands", () => {
     put("later");
     expect(await run()).toEqual([]);
     expect(targetsOf("a", inList.id)).toEqual(["later"]);
+    expect(await run()).toEqual([]);
+  });
+
+  it("is connected once Marfa no longer refuses it", async () => {
+    put("a", { [inList.id]: ["x"] });
+    const served = harness.server.edgeTypes.get(inList.id) ?? {};
+    // Refused as it is drawn alone, since a start checks the type.
+    harness.server.beforeAnswer = (request) => {
+      served["to_type_constraints"] = [draws(request) ? "none" : testType.id];
+    };
+    expect(await run()).toEqual([]);
+    expect(conditions()).toEqual([
+      `connection-refused:${row("a").id}:${inList.id}:${testType.id} x`,
+    ]);
+    harness.server.beforeAnswer = undefined;
+    served["to_type_constraints"] = [testType.id];
+    expect(await run()).toEqual([]);
+    expect(targetsOf("a", inList.id)).toEqual(["x"]);
+    expect(atService("a", inList.id)).toEqual(["x"]);
+    expect(conditions()).toEqual([]);
     expect(await run()).toEqual([]);
   });
 });

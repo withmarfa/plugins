@@ -325,6 +325,28 @@ export type Undo = Readonly<
   >
 >;
 
+// What the vendor holds of a row's connections once it takes these.
+export const sentOf = (
+  { connections }: Pick<JournaledCarried, "connections"> = { connections: {} },
+): Record<string, EdgeWrite> =>
+  Object.fromEntries(
+    Object.entries(connections).map(
+      ([type, { added, removed, moved = [] }]) => [
+        type,
+        {
+          added: added.map((row) => row.id),
+          removed: removed.map((row) => row.id),
+          at: Object.fromEntries([
+            ...added.flatMap(({ id, position = null }) =>
+              position === null ? [] : [[id, position]],
+            ),
+            ...moved.map(({ item, position }) => [item.id, position]),
+          ]),
+        },
+      ],
+    ),
+  );
+
 export function undoOf(moved: JournaledCarried): Undo {
   return Object.fromEntries(
     Object.entries(moved.connections).map(([type, carried]) => [
@@ -354,8 +376,6 @@ function withoutWritten(agreement: Agreement, type: string): Agreement {
 export class Connections {
   // Where the log stood as this run read it.
   readTo: string | undefined;
-  // The rows with a change to carry that the vendor's word brought to light.
-  readonly marked = new Set<string>();
   // The vendor's positions first held back in this run, by row, type and target.
   private readonly heldThisRun = new Set<string>();
   private readonly triesLeft = new Map<string, number>();
@@ -530,7 +550,7 @@ export class Connections {
       }),
     );
     for (const id of given) await this.agreeSent(id, named.get(id) ?? {});
-    const carried = await this.carriedInto([...carrying, ...this.marked]);
+    const carried = await this.carriedInto(carrying);
     const planned: Plan[] = [];
     for (const id of ids) {
       const agreement = this.store.get(id);
@@ -834,7 +854,6 @@ export class Connections {
       ...next,
       waiting: { [connectionsKey]: new Date().toISOString(), ...next.waiting },
     });
-    this.marked.add(id);
   }
 
   private async plan(
@@ -1708,31 +1727,6 @@ export class Connections {
       deferred,
       unplaced,
     };
-  }
-
-  // What the vendor holds of the row's connections once it takes these. It says
-  // where a mirrored one is itself.
-  sentOf(
-    spec: Spec,
-    connections: JournaledCarried["connections"] = {},
-  ): Record<string, EdgeWrite> {
-    return Object.fromEntries(
-      Object.entries(connections)
-        .filter(([type]) => !this.mirrored(spec, type))
-        .map(([type, { added, removed, moved = [] }]) => [
-          type,
-          {
-            added: added.map((row) => row.id),
-            removed: removed.map((row) => row.id),
-            at: Object.fromEntries([
-              ...added.flatMap(({ id, position = null }) =>
-                position === null ? [] : [[id, position]],
-              ),
-              ...moved.map(({ item, position }) => [item.id, position]),
-            ]),
-          },
-        ]),
-    );
   }
 
   // Of a row just linked to what a create or remake made, whose connections

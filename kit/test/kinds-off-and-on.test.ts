@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ConnectionDefinition, Entry } from "../src/define.js";
+import { Unreachable } from "../src/rows.js";
 import {
   Harness,
   linkedType,
@@ -250,6 +251,41 @@ describe("the connections to the rows of a kind mapped elsewhere and turned off"
       expect(await run()).toEqual([]);
       expect(drawn().sort()).toEqual(removes ? ["b"] : ["b", "two"]);
       expect(harness.problems()).toEqual({});
+    },
+  );
+
+  it.each([true, false])(
+    "are told once it is on again from a change with no answer, taken: %s",
+    async (taken) => {
+      await start("many-to-many", "a", "b");
+      map("note", { enabled: true, target_type: other });
+      await run();
+      const { server } = harness;
+      const remove = (name: string): void => {
+        const edge = server.edges.find(({ to_id }) => to_id === id(name));
+        server.removeEdge(edge?.id ?? "");
+      };
+      remove("a");
+      server.drawEdge(id("one"), id("c"), "test.about");
+      held.answer = () => {
+        held.answer = undefined;
+        throw new Unreachable("no answer");
+      };
+      await run();
+      held.entries = taken ? naming("b", "c") : naming("a", "b");
+      map("note", { enabled: false, target_type: other });
+      if (taken) remove("c");
+      await run();
+      map("note", { enabled: true, target_type: other });
+      await run();
+      expect(
+        held.changes.map(({ connections }) =>
+          (["added", "removed"] as const).map((how) =>
+            connections?.["test.about"]?.[how].map((row) => row.source_id),
+          ),
+        ),
+      ).toEqual([taken ? [[], ["c"]] : [["c"], ["a"]]]);
+      expect(drawn()).toEqual(taken ? ["b"] : ["b", "c"]);
     },
   );
 
