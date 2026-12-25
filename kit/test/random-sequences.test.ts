@@ -70,6 +70,9 @@ class Unit {
   raced = false;
   private read = 0;
   private answered = true;
+  // The service's change that a run last sent something else over, with none in
+  // Marfa to send.
+  private replaced: Made | undefined;
   // Set on both sides as a run read it, though one was undone since.
   disputed = false;
   // Sent with no answer, by when, until a run that ended well read the service.
@@ -169,7 +172,20 @@ class Unit {
     this.answered = answered;
     const theirs = this.last("service");
     if (theirs !== undefined && theirs.at > this.read) this.raced = true;
+    if (theirs?.value !== value && this.last("marfa") === undefined)
+      this.replaced = theirs;
     this.carried("service", value);
+  }
+
+  // A change of the service's is gone though none in Marfa stood against it.
+  lostToNothing(): boolean {
+    const { replaced } = this;
+    return (
+      replaced !== undefined &&
+      replaced === this.last("service") &&
+      replaced.value !== this.here.service.value &&
+      !this.made.some(({ side, at }) => side === "marfa" && at > replaced.at)
+    );
   }
 
   // The connector wrote this on one side.
@@ -186,8 +202,13 @@ class Unit {
     this.unwritten.clear();
     for (const [value, at] of this.unanswered)
       if (read !== undefined && at < read) this.unanswered.delete(value);
-    const { from } = this.here.service;
-    if (from?.side === "marfa" && this.answered) from.known = true;
+    const { marfa, service } = this.here;
+    if (service.from?.side === "marfa" && this.answered)
+      service.from.known = true;
+    // Set alike on both sides, it is agreed.
+    if (marfa.value === service.value)
+      for (const { from } of [marfa, service])
+        if (from !== undefined) from.reached = true;
   }
 
   contested(): boolean {
@@ -215,6 +236,7 @@ class Unit {
 
   settle(): void {
     this.made = [];
+    this.replaced = undefined;
     this.raced = false;
     this.disputed = false;
     this.here.marfa.from = undefined;
@@ -267,10 +289,11 @@ class Sequence {
   private left = new Set<string>();
   private made = 0;
   private failing: "before" | "after" | "killed" | "limited" | undefined;
+  private missed = false;
   private down = false;
   private faulty = false;
-  // The fields and tags of a send that got no answer.
-  private unanswered: { id: string; name: string }[] = [];
+  // What a run sent and got no answer to, or had yet to send as it was limited.
+  private untaken: { id: string; name: string; value: Value }[] = [];
   private words = new Set<string>();
 
   private constructor(
@@ -388,7 +411,11 @@ class Sequence {
     }
   }
 
-  private edit(side: Side, named?: { id: string; name: string }): void {
+  private edit(
+    side: Side,
+    named?: { id: string; name: string },
+    given?: Value,
+  ): void {
     const one =
       named === undefined
         ? this.pick([...this.things.values()])
@@ -404,15 +431,18 @@ class Sequence {
     const before = unit.before(side);
     const undo = before !== undefined && before !== now && this.chance(0.3);
     this.made += 1;
-    const value = !isField(name)
-      ? now !== true
-      : undo
-        ? before
-        : name === "link"
-          ? `https://${side}.example/${String(this.made)}`
-          : name === "note" && this.repeats
-            ? this.pick(words.filter((word) => word !== now))
-            : `${side} ${String(this.made)}`;
+    if (given === now) return;
+    const value =
+      given ??
+      (!isField(name)
+        ? now !== true
+        : undo
+          ? before
+          : name === "link"
+            ? `https://${side}.example/${String(this.made)}`
+            : name === "note" && this.repeats
+              ? this.pick(words.filter((word) => word !== now))
+              : `${side} ${String(this.made)}`);
     unit.set(side, value, this.now());
     one.early ||= side === "marfa" && one.fresh;
     if (side === "service") one.changed = this.now();
@@ -448,6 +478,7 @@ class Sequence {
     this.look();
     const { failing } = this;
     this.failing = undefined;
+    this.missed = failing === "before" || failing === "limited";
     const sent: [string, Value][] = [
       ...[...change.changed].map((name): [string, Value] => [
         name,
@@ -498,7 +529,9 @@ class Sequence {
     // It closes or opens one as well.
     if (sent.length > 0 || change.kind !== "updated") one.changed = this.now();
     if (failing !== undefined)
-      this.unanswered.push(...sent.map(([name]) => ({ id: one.id, name })));
+      this.untaken.push(
+        ...sent.map(([name, value]) => ({ id: one.id, name, value })),
+      );
     if (failing === "killed") this.down = true;
     if (failing === "after") throw new Unreachable("no answer");
     return this.answers === "whole" ? this.entry(one) : undefined;
@@ -529,6 +562,12 @@ class Sequence {
     server.stopRefusing();
     this.failing = undefined;
     this.look();
+    if (this.missed)
+      for (const { id, units } of this.things.values())
+        for (const [name, unit] of units)
+          if (unit.value("marfa") !== unit.value("service"))
+            this.untaken.push({ id, name, value: unit.value("marfa") });
+    this.missed = false;
     this.harness.clock.advance(60_000);
     if (code === 0) {
       const waiting = JSON.stringify(this.harness.kept()["outbound"] ?? []);
@@ -613,7 +652,8 @@ class Sequence {
           );
         else if (!unit.raced) {
           const lost = wanted.filter(({ value }) => value !== there);
-          if (wanted.length > 0 && lost.length === wanted.length)
+          if (unit.lostToNothing()) lose("service");
+          else if (wanted.length > 0 && lost.length === wanted.length)
             for (const { side } of lost) lose(side);
           else if (
             field &&
@@ -669,13 +709,21 @@ class Sequence {
     for (let round = 0; round < 3; round += 1) {
       if (this.chance(0.3)) this.add();
       for (let step = 0; step < 3; step += 1) {
-        for (const named of this.unanswered.splice(0))
-          if (this.chance(0.5)) this.edit("marfa", named);
+        // Undone or edited again, set by the service's user as well, or both.
+        this.untaken = this.untaken.filter((named) => {
+          const held = this.things.get(named.id)?.units.get(named.name);
+          const undone = this.chance(0.6) ? held?.value("service") : undefined;
+          const next = this.random();
+          if (next < 0.5) this.edit("marfa", named, undone);
+          if (next > 0.3 && next < 0.6)
+            this.edit("service", named, named.value);
+          return next < 0.3 || next > 0.8;
+        });
         const edits = Math.floor(this.random() * 4);
         for (let at = 0; at < edits; at += 1)
           this.edit(this.pick(["marfa", "service"]));
         if (this.chance(0.1)) this.move();
-        await this.sync(true);
+        await this.sync(this.chance(0.7));
       }
       const during = this.held.duringChange;
       this.held.duringChange = undefined;
