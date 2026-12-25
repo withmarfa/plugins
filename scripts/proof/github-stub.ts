@@ -290,6 +290,8 @@ export class GitHubStub {
     { left: number; status: 403 | 429; title?: string } | undefined;
   mutationsLimited = 0;
   mutationsFailing = 0;
+  // Each relation change lands, and is answered as failed.
+  losesRelations = 0;
   queriesFailing = 0;
   listingsFailing = 0;
   // By path, the status every read of it is answered with.
@@ -2032,10 +2034,7 @@ export class GitHubStub {
     };
     if (this.mutationsFailing > 0) {
       this.mutationsFailing -= 1;
-      send(200, {
-        data: null,
-        errors: [{ type: "SERVICE_UNAVAILABLE", message: "Try again later" }],
-      });
+      send(200, unavailable);
       return true;
     }
     if (this.mutationsLimited > 0) {
@@ -2096,6 +2095,11 @@ export class GitHubStub {
         );
       } else {
         one.blocked_by = one.blocked_by.filter((node) => node !== other.node);
+      }
+      if (this.losesRelations > 0) {
+        this.losesRelations -= 1;
+        send(200, unavailable);
+        return true;
       }
       send(200, { data: { [operation]: { issue: { id: one.node } } } });
       return true;
@@ -2803,10 +2807,7 @@ export class GitHubStub {
     }
     if (this.queriesFailing > 0 && !isMutation(body)) {
       this.queriesFailing -= 1;
-      send(200, {
-        data: null,
-        errors: [{ type: "SERVICE_UNAVAILABLE", message: "Try again later" }],
-      });
+      send(200, unavailable);
       return;
     }
     const withCommits = body.query.includes("statusCheckRollup");
@@ -3284,6 +3285,11 @@ function refusal(message: string): {
 const notFound = {
   data: null,
   errors: [{ type: "NOT_FOUND", message: "Could not resolve to a node" }],
+};
+
+const unavailable = {
+  data: null,
+  errors: [{ type: "SERVICE_UNAVAILABLE", message: "Try again later" }],
 };
 
 function isMutation(body: unknown): boolean {

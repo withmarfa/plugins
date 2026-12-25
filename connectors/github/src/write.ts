@@ -584,6 +584,28 @@ function none(): Related {
   return { added: new Map(), removed: new Map() };
 }
 
+function took(
+  related: Related,
+  side: keyof Related,
+  type: string,
+  id: string,
+): void {
+  related[side].set(
+    type,
+    (related[side].get(type) ?? new Set<string>()).add(id),
+  );
+}
+
+const relationTypes = [subIssueOf, blockedBy, relatesTo] as const;
+
+function holds({ relations }: IssueNow, type: string, other: string): boolean {
+  return type === subIssueOf
+    ? relations.parent?.id === other
+    : (type === relatesTo ? relations.relatesTo : relations.blockedBy).some(
+        (one) => one.id === other,
+      );
+}
+
 function entryNow(context: Context, { issue, relations }: IssueNow): Entry {
   const kept = allKept(context);
   return issueEntry(
@@ -594,20 +616,18 @@ function entryNow(context: Context, { issue, relations }: IssueNow): Entry {
   );
 }
 
+// Existing symmetric links use the canonical direction; only a newly made
+// reverse link needs to survive until the next read.
+const isReverse = (type: string, node: string, other: string): boolean =>
+  type === relatesTo && other < node;
+
 // Includes the relations this carry made, whatever a lagging read says.
-async function answerIssue(
-  context: Context,
-  octokit: Client,
-  node: string,
-  related: Related,
-): Promise<Entry | undefined> {
-  const [found] = await issuesByNode(octokit, [node]);
-  if (found === undefined) return undefined;
-  const entry = entryNow(context, found);
+function entryWith(context: Context, now: IssueNow, related: Related): Entry {
+  const entry = entryNow(context, now);
   const connections: Record<string, readonly Target[]> = {
     ...entry.connections,
   };
-  for (const type of [subIssueOf, blockedBy, relatesTo]) {
+  for (const type of relationTypes) {
     const added = related.added.get(type) ?? new Set<string>();
     const removed = related.removed.get(type) ?? new Set<string>();
     if (added.size === 0 && removed.size === 0) continue;
@@ -621,6 +641,75 @@ async function answerIssue(
   return { ...entry, connections };
 }
 
+async function answerIssue(
+  context: Context,
+  octokit: Client,
+  node: string,
+  related: Related,
+): Promise<Entry | undefined> {
+  const [found] = await issuesByNode(octokit, [node]);
+  return found && entryWith(context, found, related);
+}
+
+// A failure that names the relations GitHub holds, so that one it took and a
+// person changes back meanwhile is sent.
+async function namingRelations(
+  error: unknown,
+  context: Context,
+  octokit: Client,
+  change: Change,
+  before: IssueNow,
+  related: Related,
+): Promise<unknown> {
+  const failed = waitsFor(error, change);
+  if (!(failed instanceof Unreachable || failed instanceof Refused))
+    return failed;
+  const { node } = before.issue;
+  const carried = relationTypes.flatMap((type) =>
+    (["added", "removed"] as const).flatMap((side) =>
+      (change.connections?.[type]?.[side] ?? []).flatMap((row) => {
+        const id = text(row, "github_id");
+        return id === undefined ? [] : [{ type, side, id }];
+      }),
+    ),
+  );
+  if (carried.length === 0) return failed;
+  // One GitHub did not answer may have landed. Where it answers nothing now
+  // either, only what it is known to hold is named, and the rest is sent again.
+  const now = await issuesByNode(octokit, [node]).then(
+    ([found]) => found ?? before,
+    () => before,
+  );
+  for (const { type, side, id } of carried) {
+    if (
+      related.added.get(type)?.has(id) === true ||
+      related.removed.get(type)?.has(id) === true
+    )
+      continue;
+    const isRedundant =
+      side === "added" && isReverse(type, node, id) && holds(before, type, id);
+    took(
+      related,
+      holds(now, type, id) && !isRedundant ? "added" : "removed",
+      type,
+      id,
+    );
+  }
+  const { connections } = entryWith(context, now, related);
+  if (failed instanceof Unreachable)
+    return new Unreachable(failed.message, {
+      ...(failed.scope !== undefined && { scope: failed.scope }),
+      connections,
+    });
+  // A `Refused` can name no connections, so it follows once these are agreed.
+  return carried.some(({ type, side, id }) => related[side].get(type)?.has(id))
+    ? new Unreachable(
+        `${failed.message}. GitHub took relations changed beside it, so the next run sends only the rest`,
+        { connections },
+      )
+    : failed;
+}
+
 async function relations(
   context: Context,
   app: App,
@@ -628,26 +717,12 @@ async function relations(
   node: string,
   change: Change,
   where: Place,
-): Promise<Related> {
-  const related = none();
+  related: Related,
+): Promise<void> {
   let reached: boolean | undefined;
-  // A change GitHub refused is sent again whole, relations made beside it
-  // included, so one already in place is taken as made.
+  // A change is sent again with the relations not known to have landed, so one
+  // already in place is taken as made.
   const [now] = await issuesByNode(where.octokit, [node]);
-  const holds = (type: string, other: string): boolean =>
-    type === subIssueOf
-      ? now?.relations.parent?.id === other
-      : (type === relatesTo
-          ? (now?.relations.relatesTo ?? [])
-          : (now?.relations.blockedBy ?? [])
-        ).some((one) => one.id === other);
-  const took = (
-    side: Map<string, Set<string>>,
-    type: string,
-    id: string,
-  ): void => {
-    side.set(type, (side.get(type) ?? new Set<string>()).add(id));
-  };
   const refused = (what: string, why: string): void => {
     context.log.condition(
       `relation-refused:${item.id}:${what}`,
@@ -696,12 +771,10 @@ async function relations(
         takenBack(what, `${kept.name} is left out by github_repositories`);
         continue;
       }
-      if (holds(type, other) === (side === "added")) {
-        // Existing symmetric links use the canonical direction; only a newly
-        // made reverse link needs to survive until the next read.
-        if (!(type === relatesTo && side === "added" && other < node)) {
-          took(related[side], type, other);
-        }
+      const held = now !== undefined && holds(now, type, other);
+      if (held === (side === "added")) {
+        if (side === "removed" || !isReverse(type, node, other))
+          took(related, side, type, other);
         continue;
       }
       const both = writer(context, app, [
@@ -712,7 +785,7 @@ async function relations(
         ? await relate(both, mutation, node, other)
         : await relate(both, mutation, other, node);
       if (why === undefined) {
-        took(related[side], type, other);
+        took(related, side, type, other);
         continue;
       }
       reached ??= await reads(where.octokit, where.owner, where.repo);
@@ -724,7 +797,6 @@ async function relations(
       refused(what, why);
     }
   }
-  return related;
 }
 
 // GitHub ignores an assignee who cannot be assigned without a word.
@@ -811,6 +883,16 @@ export async function carry(
   });
 }
 
+function waitsFor(error: unknown, { item }: Change): unknown {
+  if (error instanceof ClockSkew) {
+    return new Unreachable(error.message, { scope: "clock" });
+  }
+  const why = unreachable(error);
+  return why === undefined
+    ? error
+    : new Unreachable(`the change to ${item.id} waits: ${why}`);
+}
+
 export async function waiting<T>(
   change: Change,
   act: () => Promise<T>,
@@ -818,12 +900,7 @@ export async function waiting<T>(
   try {
     return await act();
   } catch (error) {
-    if (error instanceof ClockSkew) {
-      throw new Unreachable(error.message, { scope: "clock" });
-    }
-    const why = unreachable(error);
-    if (why === undefined) throw error;
-    throw new Unreachable(`the change to ${change.item.id} waits: ${why}`);
+    throw waitsFor(error, change);
   }
 }
 
@@ -1080,18 +1157,31 @@ async function carryIssue(
   if (closing && change.kind === "trashed" && typeof closedAt === "string") {
     await context.keepBeforeTrash(item, { open: true, closed_at: closedAt });
   }
-  const related = binned
-    ? none()
-    : await relations(context, app, item, node, change, place);
-  if (unsent !== undefined) {
-    await refusedOrWaits(
-      unsent,
+  const related = none();
+  let answer: Entry | undefined;
+  try {
+    if (!binned) {
+      await relations(context, app, item, node, change, place, related);
+    }
+    if (unsent !== undefined) {
+      await refusedOrWaits(
+        unsent,
+        octokit,
+        place,
+        `the change to ${owner}/${repo}#${String(number)}`,
+      );
+    }
+    answer = await answerIssue(context, octokit, node, related);
+  } catch (error) {
+    throw await namingRelations(
+      error,
+      context,
       octokit,
-      place,
-      `the change to ${owner}/${repo}#${String(number)}`,
+      change,
+      found,
+      related,
     );
   }
-  const answer = await answerIssue(context, octokit, node, related);
   return binned
     ? settleDelete(change, context, answer)
     : answerLists(context, answer, item, rows, place.repository.node);
@@ -1247,14 +1337,8 @@ async function placeIssue(
       item,
       missingFrom(namesIn("assignees", item.properties["assignees"]), made),
     );
-  const related = await relations(
-    context,
-    app,
-    item,
-    made.node_id,
-    change,
-    where,
-  );
+  const related = none();
+  await relations(context, app, item, made.node_id, change, where, related);
   const answer = await answerIssue(context, octokit, made.node_id, related);
   return answerLists(context, answer, item, rows, where.repository.node);
 }
