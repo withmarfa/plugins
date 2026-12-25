@@ -578,3 +578,42 @@ it.each([
     ]);
   },
 );
+
+describe("a document edited in Marfa", () => {
+  const documentOf = async () => {
+    const run = await fixture(readerOn);
+    await run.once();
+    const { id } = run.marfa.row("primary:source:1");
+    const inReader = () => run.vendor.documents.get("doc-1");
+    return { run, id, inReader };
+  };
+
+  it.each([
+    ["the bin", "trashed", "new"],
+    ["the archive", "archived", "later"],
+  ] as const)(
+    "just after it came back from %s has the edit in Reader too",
+    async (_, state, location) => {
+      const { run, id, inReader } = await documentOf();
+      run.marfa.transition(id, state);
+      await run.once();
+      run.marfa.transition(id, "active");
+      run.marfa.edit(id, { title: "Mine" });
+      for (let runs = 0; runs < 3; runs++) await run.once();
+      expect(inReader()).toMatchObject({ title: "Mine", location });
+      expect(run.marfa.byId(id).properties["title"]).toBe("Mine");
+      expect(problems(run)).toEqual([]);
+    },
+  );
+
+  it("just after it came back from the archive stays where Reader has moved it since", async () => {
+    const { run, id, inReader } = await documentOf();
+    run.marfa.transition(id, "archived");
+    await run.once();
+    Object.assign(inReader() ?? {}, { location: "shortlist" });
+    run.marfa.transition(id, "active");
+    run.marfa.edit(id, { title: "Mine" });
+    await run.once();
+    expect(inReader()).toMatchObject({ title: "Mine", location: "shortlist" });
+  });
+});
