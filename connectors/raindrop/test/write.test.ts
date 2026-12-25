@@ -1675,6 +1675,84 @@ describe("a collection", () => {
       },
     );
 
+    it.each<[string, (id: number) => void, Record<string, unknown>]>([
+      [
+        "renames it",
+        (id) => {
+          w.raindrop.edit(id, { title: "Renamed" });
+        },
+        { title: "Renamed" },
+      ],
+      [
+        "adds a note to it",
+        (id) => {
+          w.raindrop.edit(id, { note: "Theirs" });
+        },
+        { notes: "Theirs" },
+      ],
+      [
+        "saves its address again",
+        () => {
+          w.raindrop.bookmark("A page", { link: "https://example.org/a" });
+        },
+        {},
+      ],
+    ])(
+      "keeps one bookmark whose create lost its answer where the owner %s in Raindrop while it waits",
+      async (_, acts, properties) => {
+        const top = w.raindrop.collection("Top");
+        await ok();
+        const { id } = collectionRow(top._id);
+        const row = person(bookmarkType, {
+          url: "https://example.org/a",
+          title: "A page",
+          notes: "Mine",
+        });
+        w.marfa.drawEdge(row.id, id, "in-collection");
+        w.marfa.trash(id);
+        w.raindrop.lose(/^POST raindrop$/);
+        await run();
+        const [made] = [...w.raindrop.bookmarks.keys()];
+        w.marfa.restore(id);
+        await run();
+        acts(made ?? 0);
+        const held = w.raindrop.bookmarks.size;
+        await ok();
+        await ok();
+        expect(w.raindrop.bookmarks.size).toBe(held);
+        expect(w.marfa.byId(row.id).properties).toMatchObject({
+          raindrop_id: String(made),
+          ...properties,
+        });
+        expect(problems()).toEqual({});
+      },
+    );
+
+    it("leaves a bookmark where the owner filed it in Raindrop though the collection isn't made again", async () => {
+      const top = w.raindrop.collection("Top");
+      const other = w.raindrop.collection("Other");
+      await ok();
+      const { id } = collectionRow(top._id);
+      const row = person(bookmarkType, { url: "https://example.org/a" });
+      w.marfa.drawEdge(row.id, id, "in-collection");
+      w.marfa.trash(id);
+      w.raindrop.lose(/^POST raindrop$/);
+      await run();
+      const [made] = [...w.raindrop.bookmarks.keys()];
+      w.raindrop.move(made ?? 0, other._id);
+      w.marfa.restore(id);
+      w.raindrop.refuse(/^POST collection$/, 403, undefined, 100);
+      await run();
+      await run();
+      expect(w.raindrop.bookmarks.get(made ?? 0)?.collection.$id).toBe(
+        other._id,
+      );
+      expect(w.marfa.targetsOf(row.id, "in-collection")).toEqual([
+        collectionRow(other._id).id,
+      ]);
+      expect(problems()).not.toHaveProperty(`unreachable:${row.id}`);
+    });
+
     it.each([429, 503])(
       "holds a nested one whose create Raindrop answered with %s before it went to the bin",
       async (status) => {

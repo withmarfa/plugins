@@ -394,6 +394,15 @@ async function settle(
     sending = request;
   } else {
     found = await recovered(item, request, session);
+    if (
+      found === undefined &&
+      request.kind === "bookmark" &&
+      request.made !== undefined
+    ) {
+      // Deleted for good in Raindrop since, so the next read archives the row.
+      await context.outbound.acknowledge(item.id, token);
+      return undefined;
+    }
     if (found !== undefined) {
       try {
         await context.setLink(item, found.id);
@@ -413,14 +422,16 @@ async function settle(
       await advance(sending);
     }
   }
+  const isFound = found !== undefined;
   if (found === undefined) {
     found = await send(sending, session);
     await context.setLink(item, found.id);
   }
-  const entry =
-    sending.kind === "bookmark"
-      ? await inPlace(sending, found, context, session)
-      : found.entry;
+  let entry = found.entry;
+  if (sending.kind === "bookmark") {
+    entry = await inPlace(sending, found, advance, context, session);
+    if (isFound) entry = asSent(entry, sending);
+  }
   if (request.kind === "collection" && change.kind === "restored") {
     noteRemade(textOf(item, "collection_id"), found.id, context);
     if (request.op === "fill") noteRemade(request.made, found.id, context);
@@ -435,6 +446,23 @@ async function settle(
 interface Made {
   readonly id: string;
   readonly entry: Entry;
+}
+
+const sentAs = {
+  title: "title",
+  description: "excerpt",
+  notes: "note",
+} as const;
+
+/** What the create sent, not what it reads as now, so that the next read takes a change made in Raindrop since as one. */
+function asSent(
+  entry: Entry,
+  { body }: Extract<Making, { kind: "bookmark" }>,
+): Entry {
+  const properties = { ...entry.properties };
+  for (const [field, name] of Object.entries(sentAs))
+    if (body[name] !== undefined) properties[field] = body[name];
+  return { ...entry, properties };
 }
 
 /** The create of a bookmark, in its collection as Raindrop has it now. */
@@ -457,22 +485,26 @@ async function placed(
 
 /** Moves a bookmark that is in Unsorted since its collection was deleted to the collection made again, or keeps it for the collection's restore. */
 async function inPlace(
-  { body, into }: Extract<Making, { kind: "bookmark" }>,
+  sent: Extract<Making, { kind: "bookmark" }>,
   { id, entry }: Made,
+  advance: (next: Making) => Promise<void>,
   context: WriteContext,
   session: Session,
 ): Promise<Entry> {
   const { client } = session;
+  const { body, into } = sent;
   const { $id } = body["collection"] as { $id: number };
   if (
     into === undefined &&
     ($id <= 0 || (await session.collections()).some((one) => one._id === $id))
   )
     return entry;
-  const wanted = madeAgain(into ?? $id, context);
-  if ((await placeIn(wanted, id, context, session)) !== wanted) return entry;
+  // What follows can fail or wait, and the owner can rename it meanwhile.
+  await advance({ ...sent, made: id });
   const now = await client.bookmark(id);
   if (now === undefined || spaceOf(now) !== unsorted) return entry;
+  const wanted = madeAgain(into ?? $id, context);
+  if ((await placeIn(wanted, id, context, session)) !== wanted) return entry;
   const after = await client.updateBookmark(id, {
     collection: { $id: wanted },
   });
@@ -630,6 +662,15 @@ async function recovered(
   request: Making,
   session: Session,
 ): Promise<Made | undefined> {
+  if (request.kind === "bookmark" && request.made !== undefined) {
+    const one = await session.client.bookmark(request.made);
+    return (
+      one && {
+        id: request.made,
+        entry: await bookmarkEntry(one, await session.account(), session),
+      }
+    );
+  }
   const found = await candidates(request, session);
   const [one] = found;
   if (one === undefined) return undefined;
