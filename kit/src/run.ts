@@ -7809,6 +7809,14 @@ export async function runOnce<E extends SettingsDeclaration>(
   // Last, once every field write has landed: each row the vendor sent this
   // run, and each whose tags were written in Marfa since the last.
   const settleTags = async (): Promise<void> => {
+    // A vendor can take no tags of what it has yet to bring back.
+    const movesFirst = (id: string): boolean => {
+      const agreement = store.get(id);
+      return (
+        agreement?.waiting?.[stateKey] !== undefined &&
+        agreement.refused === undefined
+      );
+    };
     const due = new Map<string, DueTags>();
     // Whether the log may have missed a tag change in Marfa: a resync or a
     // part read, or tags kept in a property.
@@ -7856,6 +7864,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         connector.onChange === undefined || !forRow(spec, item, entry).twoWay
           ? "never"
           : outbound.has(item.id) ||
+              movesFirst(item.id) ||
               sharesLink(item.id) ||
               leftUnread(spec.type, item.id) ||
               !isTold(spec, item, store.get(item.id))
@@ -8346,19 +8355,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     const base = capturedBase ?? store.get(item.id);
     // A vendor makes a row live; a state beside the create is carried next.
     const later = changeKind === "created" && item.state !== "active";
-    // A change of tags alone goes while a move of its row waits, and settles none.
-    const moving =
-      changeKind === "updated" ? base?.waiting?.[stateKey] : undefined;
     const next = carried({
       fields: kind.fields,
       observe: (field) => kind.observed?.has(field) === true,
       agreement: base,
       properties: item.properties,
-      state: later
-        ? "active"
-        : moving !== undefined && base !== undefined
-          ? base.state
-          : agreedState(item.state),
+      state: later ? "active" : agreedState(item.state),
       changed,
       answered,
     });
@@ -8428,7 +8430,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     const edited: Record<string, string> = {};
     let leftOut = false;
     if (later) waiting[stateKey] = item.updated_at;
-    if (moving !== undefined) waiting[stateKey] = moving;
     const pending = base?.waiting?.[connectKey];
     if (pending !== undefined) waiting[connectKey] = pending;
     const connecting = base?.waiting?.[connectionsKey];

@@ -677,6 +677,22 @@ it("sends a status set again once another that could not be sent replaced it", a
   expect(problems()).toEqual({});
 });
 
+it("sends a status set before a trash with the restore, where the vendor had changed it as it took the trash", async () => {
+  map({ target_type: chore.id });
+  await run([entry()]);
+  const theirs = entry({ status: "waiting" });
+  Reflect.deleteProperty(theirs, "changed_at");
+  held.answer = ({ kind }) => (kind === "trashed" ? theirs : undefined);
+  harness.server.edit(row().id, { status: "done" });
+  harness.server.trash(row().id);
+  await run();
+  harness.server.restore(row().id);
+  held.now = () => theirs;
+  expect([...(await run()), ...(await run())]).toEqual([{ status: "done" }]);
+  expect(row().properties["status"]).toBe("done");
+  expect(problems()).toEqual({});
+});
+
 it("keeps a conflicted copy of an edit made while its kind was off, where the kind asks for one", async () => {
   held.conflictedCopy = "keep" as never;
   await whileOff({ note: "mine" });

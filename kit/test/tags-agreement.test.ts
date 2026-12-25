@@ -1001,7 +1001,7 @@ it("sends again on a later run, with no new entry, a tag change the vendor could
   expect(thing(held, "one").tags.sort()).toEqual(["a", "m"]);
 });
 
-it("still sends a restore once a tag changed after it is sent again alone, where the trash before it was cut off", async () => {
+it("sends a restore before a tag changed after it, where the trash before it was cut off", async () => {
   const held = Object.assign(bookmarks({ one: ["a"] }), { journaled: true });
   expect(await harness.twoWay(held)).toBe(0);
   held.entries = [];
@@ -1028,15 +1028,31 @@ it("still sends a restore once a tag changed after it is sent again alone, where
   held.answer = answer;
   harness.server.restore(id);
   harness.server.setTags(id, ["a", "m"]);
-  held.unreachable = new Set([id]);
   held.changes.length = 0;
-  expect(await harness.twoWay(held)).toBe(0);
-  held.unreachable = undefined;
-  for (let runs = 0; runs < 2; runs += 1)
+  for (let runs = 0; runs < 3; runs += 1)
     expect(await harness.twoWay(held)).toBe(0);
-  expect(held.changes.map(({ kind }) => kind)).toContain("restored");
+  expect(held.changes[0]?.kind).toBe("restored");
   expect(thing(held, "one").tags).toEqual(["a", "m"]);
   expect(harness.problems()).toEqual({});
+});
+
+it("leaves a refused restore as it stands where a tag changed since is sent", async () => {
+  const held = bookmarks({ one: ["a"] });
+  expect(await harness.twoWay(held)).toBe(0);
+  held.entries = [];
+  const { id } = harness.server.row("one");
+  harness.server.trash(id);
+  expect(await harness.twoWay(held)).toBe(0);
+  harness.server.restore(id);
+  held.refused = new Map([[id, "not allowed"]]);
+  expect(await harness.twoWay(held)).toBe(0);
+  held.refused = undefined;
+  harness.server.setTags(id, ["a", "m"]);
+  for (let runs = 0; runs < 2; runs += 1) {
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(raised("change-refused:")).toHaveLength(1);
+  }
+  expect(thing(held, "one").tags).toEqual(["a", "m"]);
 });
 
 it("keeps what was agreed of the tags of a kind that is off", async () => {

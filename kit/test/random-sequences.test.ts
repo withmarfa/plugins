@@ -121,6 +121,8 @@ class Unit {
   readonly lost = new Set<Value>();
   // As the service last stated it, or none since it was sent with no answer.
   private heard: Value | undefined;
+  // As it stood when the last run that ended well heard it.
+  private known: Value;
   // When a person last set it in Marfa, though it was undone since.
   setAt = 0;
   // Sent with no answer, by when, until a run that ended well read the service.
@@ -134,7 +136,7 @@ class Unit {
     readonly name: string,
     value: Value,
   ) {
-    this.heard = value;
+    this.heard = this.known = value;
     this.here = {
       marfa: { value, from: undefined },
       service: { value, from: undefined },
@@ -142,22 +144,12 @@ class Unit {
   }
 
   // An entry or an answer states it.
-  stated(at: number, begins: boolean): Value {
+  stated(at: number): Value {
     this.read = at;
     this.answered = true;
     this.disputed ||= this.contested();
     this.unwritten.add(this.here.service.value);
     const { value } = this.here.service;
-    // News since the kind was turned on is carried whatever was agreed before.
-    if (
-      !isField(this.name) &&
-      !begins &&
-      this.heard !== undefined &&
-      this.heard !== value
-    ) {
-      this.aside = undefined;
-      this.asides.clear();
-    }
     this.heard = value;
     if (isField(this.name) && this.aside === value) this.aside = undefined;
     return value;
@@ -273,7 +265,14 @@ class Unit {
   // The run ended well, so what it carried here is agreed. It read the service
   // then, unless a change to the item still waits in the journal. It settles
   // nothing of an item in the bin.
-  ended(read: number | undefined, inBin: boolean): void {
+  ended(read: number | undefined, inBin: boolean, begins: boolean): void {
+    // News since the kind was turned on is carried whatever was agreed before.
+    const { heard = this.known } = this;
+    if (!isField(this.name) && !begins && heard !== this.known) {
+      this.aside = undefined;
+      this.asides.clear();
+    }
+    this.known = heard;
     this.unwritten.clear();
     for (const [value, at] of this.unanswered)
       if (read !== undefined && at < read) this.unanswered.delete(value);
@@ -578,7 +577,7 @@ class Sequence {
     const value = (name: string) => {
       const unit = one.units.get(name);
       return this.on && (compared === undefined || compared.has(name))
-        ? unit?.stated(at, this.begins)
+        ? unit?.stated(at)
         : unit?.value("service");
     };
     const note = this.on && value("note");
@@ -661,8 +660,20 @@ class Sequence {
 
   private remake(change: Change): void {
     const one = this.named(change.item);
-    if (one === undefined || one.open || this.restores === "reopened") return;
+    if (one === undefined || this.restores === "reopened") return;
     this.look();
+    if (one.open) {
+      // Made by a try whose answer was lost. The kit hands it the status that a
+      // person has set since, and any other edit goes after it.
+      const { status } = change.item.properties;
+      if (
+        this.restores === "made again" &&
+        change.statusAsAgreed !== true &&
+        typeof status === "string"
+      )
+        unitOf(one, "status").sent(status, true);
+      return;
+    }
     const { failing } = this;
     this.failing = undefined;
     this.steps.push(
@@ -832,8 +843,9 @@ class Sequence {
     for (const one of this.things.values()) {
       const row = this.row(one);
       const note = unitOf(one, "note");
-      // A purge made before its kind was turned off isn't sent once it is on.
-      if (way === "off" && row === undefined) one.kept = one.row !== undefined;
+      // A move that waits as its kind is turned off isn't sent once it is on.
+      if (way === "off" && one.row !== undefined)
+        one.kept ||= one.open !== (row?.state === "active");
       for (const unit of one.units.values()) {
         unit.mapped();
         if (way === "off") unit.turnedOff();
@@ -853,7 +865,10 @@ class Sequence {
       if (note.aside !== undefined)
         this.strays.set(one, { place: this.noteAt, value: note.aside });
       note.aside = undefined;
+      // A run that stopped may leave it to the next to say so.
+      const disputed = note.disputed || note.contested();
       note.settle();
+      note.disputed = disputed;
     }
     if (way === "on" || way === "off") this.on = this.begins = way === "on";
     else if (way === "to another field")
@@ -1028,6 +1043,7 @@ class Sequence {
       else if (faulty && this.chance(0.01)) this.edit("marfa");
     };
     this.begins &&= this.on;
+    const { begins } = this;
     this.logged = this.harness.lines.length;
     const code = await this.harness.twoWay(this.held);
     this.stopped ||= code !== 0;
@@ -1057,7 +1073,7 @@ class Sequence {
         const waits = waiting.includes(JSON.stringify(one.id));
         const inBin = this.row(one)?.state === "trashed";
         for (const unit of one.units.values())
-          unit.ended(waits ? undefined : this.read, inBin);
+          unit.ended(waits ? undefined : this.read, inBin, begins);
       }
       this.since = this.read;
       this.again = this.left;

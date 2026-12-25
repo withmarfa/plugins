@@ -269,6 +269,18 @@ describe("an edit not sent before the mapping moved its field", () => {
     await staysAndIsNamed();
   });
 
+  it("is said once to be replaced where the mapping moved the field back", async () => {
+    held.conflictedCopy = undefined;
+    carry({ ...from("title"), remark: { from: "note" } });
+    await ran();
+    carry({ ...from("title"), summary: { from: "note" } });
+    await ran([entry({ note: "second" })]);
+    expect(row().properties["summary"]).toBe("second");
+    expect(Object.keys(harness.problems())).toEqual([
+      `replaced:${own}:summary`,
+    ]);
+  });
+
   it("stays and is named on the kind's own type", async () => {
     const extra = { ...from("title", "link"), extra: { from: "note" } };
     harness.server.types.set(own, {

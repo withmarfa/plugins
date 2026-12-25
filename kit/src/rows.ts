@@ -411,6 +411,17 @@ function readBackIn(
     : undefined;
 }
 
+// Whether the vendor still says what its answer to the row's trash said, as the
+// row's restore is yet to be sent.
+const saidByTrash = (
+  agreement: Agreement | undefined,
+  merged: Merged,
+  field: string,
+): boolean =>
+  agreement?.state === "trashed" &&
+  agreement.waiting?.[stateKey] !== undefined &&
+  agreement.vendor[field] === merged.agreement.vendor[field];
+
 export function unreadableIn(
   kind: Spec,
   field: string,
@@ -1932,7 +1943,7 @@ export class Rows {
         ([field, { mark: edit }]) =>
           edit === unsentMark(kind, row, field) &&
           replaces(field) &&
-          !merged.lost.includes(field)
+          ![...merged.lost, ...merged.replaced].includes(field)
             ? [field]
             : [],
       ),
@@ -1965,6 +1976,7 @@ export class Rows {
       typeof word !== "string" ||
       last === undefined ||
       last === word ||
+      saidByTrash(agreement, merged, status) ||
       entry.keep?.includes(status) === true ||
       kind.observed?.has(status) === true ||
       kind.merges?.includes(status) === true ||
@@ -2023,8 +2035,8 @@ export class Rows {
     )
       return [];
     const entry = this.partOf(given, item, fields);
-    const { kept, taken } = this.merged(entry, item, agreement);
-    const moved = new Set([...kept, ...taken]);
+    const merged = this.merged(entry, item, agreement);
+    const moved = new Set([...merged.kept, ...merged.taken]);
     // Two of the vendor's words can read as one of the row's.
     const status = this.kind.fieldMap?.statusField();
     const word = entry.properties[statusVendorKey];
@@ -2033,7 +2045,8 @@ export class Rows {
       status !== undefined &&
       typeof word === "string" &&
       last !== undefined &&
-      ![last, item.properties[status]].includes(word)
+      ![last, item.properties[status]].includes(word) &&
+      !saidByTrash(agreement, merged, status)
     )
       moved.add(status);
     return fields.filter((field) => moved.has(field));
@@ -2140,10 +2153,7 @@ export class Rows {
           { properties: { ...rowProperties, [field]: last } },
           entry,
         )?.has(field) === true,
-      fromTrash:
-        agreement?.state === "trashed" &&
-        agreement.waiting?.[stateKey] !== undefined &&
-        agreement.vendor[field] === merged.agreement.vendor[field],
+      fromTrash: saidByTrash(agreement, merged, field),
     });
     for (const [key, message] of settled.faults)
       this.hooks.condition(key, message);
