@@ -1246,19 +1246,23 @@ async function settleMoved(
         people.has(value);
       (theirs ? byHand : quiet).push(field);
     }
-    store.set(
-      id,
-      settleFields(
-        kind,
-        item,
-        properties,
-        agreement,
-        { quiet, byHand, wrote: fresh.wrote },
-        now.id,
-        (key, message) => conditions.set(key, message),
-        landed,
-      ),
+    const next = settleFields(
+      kind,
+      item,
+      properties,
+      agreement,
+      { quiet, byHand, wrote: fresh.wrote },
+      now.id,
+      (key, message) => conditions.set(key, message),
+      landed,
     );
+    store.set(id, {
+      ...next,
+      // The log shows a tag changed before the move under the former type alone.
+      ...(kind.tags !== undefined && {
+        tags: { epoch: "", ...next.tags, due: true as const },
+      }),
+    });
   }
   await store.flush();
   // One write, so a run that stops neither counts a row twice nor drops it.

@@ -43,6 +43,19 @@ function map(kind: "entry" | "note", to: Record<string, unknown>): void {
   harness.server.saveMapping();
 }
 
+function rewrite(kind: "entry" | "note", target_type: string): void {
+  map(kind, { enabled: true, target_type });
+  const { mapping } = harness.server;
+  mapping.rewrites = [
+    {
+      number: mapping.version,
+      version: mapping.version,
+      kinds: [kind],
+      requested_at: "2026-09-25T09:00:00.000Z",
+    },
+  ];
+}
+
 async function run(): Promise<string[]> {
   held.changes.length = 0;
   expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
@@ -227,16 +240,30 @@ describe("an edit made before a trash that the vendor took", () => {
   });
 
   it("isn't sent once a rewrite moved its kind", async () => {
-    map("note", { enabled: true, target_type: other });
-    const { mapping } = harness.server;
-    mapping.rewrites = [
-      {
-        number: 9,
-        version: mapping.version,
-        kinds: ["note"],
-        requested_at: "2026-09-25T09:00:00.000Z",
-      },
-    ];
+    rewrite("note", other);
     await stays();
   });
 });
+
+it.each([
+  [other, linkedType.id],
+  [linkedType.id, other],
+])(
+  "sends a tag and a favorite changed just before a rewrite from %s to %s",
+  async (from, to) => {
+    held.tagKind = { tags: true, favorite: true };
+    held.entries = [{ ...entry("one"), tags: ["a"], favorite: false }];
+    map("entry", { enabled: true, target_type: from });
+    await run();
+    harness.server.setTags(id("one"), ["mine", "favorite"]);
+    rewrite("entry", to);
+    held.entries = [];
+    await run();
+    expect(harness.server.row("one").type).toBe(to);
+    expect(
+      held.changes.map(({ tags, favorite }) => ({ tags, favorite })),
+    ).toEqual([{ tags: { added: ["mine"], removed: ["a"] }, favorite: true }]);
+    expect(await run()).toEqual([]);
+    expect(harness.problems()).toEqual({});
+  },
+);
