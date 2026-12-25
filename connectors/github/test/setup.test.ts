@@ -202,6 +202,7 @@ describe("setup", () => {
         "check_run",
         "check_suite",
         "status",
+        "release",
       ],
     });
     const hook = (seenPage.manifest?.["hook_attributes"] as { url: string })

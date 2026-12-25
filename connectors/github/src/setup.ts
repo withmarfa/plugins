@@ -46,6 +46,7 @@ export const events = [
   "check_run",
   "check_suite",
   "status",
+  "release",
 ];
 
 // The public address's own path, a prefix the instance sits behind, is kept before the endpoint's.

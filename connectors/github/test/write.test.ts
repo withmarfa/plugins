@@ -2,9 +2,12 @@ import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { FetchTimedOut } from "@withmarfa/connector/fetch";
 import { mark } from "../../../kit/src/agreement.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import { markedFor, markOf, unmarked } from "../src/entries.js";
+import { mayHaveLanded } from "../src/github.js";
+import { unreachable } from "../src/write.js";
 import {
   appKey,
   GitHubStub,
@@ -273,7 +276,12 @@ describe("an issue changed in Marfa", () => {
       labels: ["bug"],
       assignees: ["someone"],
     });
-    expect(written()).toEqual([`PATCH /issues/${String(issue.number)}`]);
+    const at = `/issues/${String(issue.number)}`;
+    expect(written()).toEqual([
+      `PATCH ${at}`,
+      `POST ${at}/labels`,
+      `POST ${at}/assignees`,
+    ]);
   });
 
   it("sends an assignee by name", async () => {
@@ -2131,6 +2139,12 @@ describe("a relation GitHub could not make for a passing fault", () => {
     await ok();
     expect(child.blocked_by).toEqual([blocker.node]);
   });
+});
+
+it("takes no answer in time as a write that waits, and as a create that may have landed", () => {
+  const late = new FetchTimedOut("first_byte");
+  expect(unreachable(late)).toBe("GitHub did not answer in time");
+  expect(mayHaveLanded(late)).toBe(true);
 });
 
 describe("the mark a create leaves", () => {
