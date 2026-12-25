@@ -1351,7 +1351,8 @@ export class Rows {
   // The row ready to take the entry, and what is to be written on it; none where
   // that is settled.
   private async ready(given: Entry, found: Item): Promise<Write | undefined> {
-    if (forRow(this.kind, found, given).owned === false) {
+    const { owned, twoWay } = forRow(this.kind, found, given);
+    if (owned === false) {
       this.hooks.omitted?.();
       this.hooks.dealtWith?.(this.kind.type, given);
       return undefined;
@@ -1387,6 +1388,7 @@ export class Rows {
           ...held,
           tags: agreeAnsweredTags(held.tags, vendor),
         });
+      if (twoWay) this.keepUnwritten(found, entry);
       this.counts.skipped += 1;
       this.hooks.dealtWith?.(this.kind.type, entry);
       return undefined;
@@ -1482,6 +1484,39 @@ export class Rows {
     const merging = { entry, row, agreement, moved };
     const plan = this.plan(merging);
     return typeof plan === "boolean" ? undefined : { ...merging, plan };
+  }
+
+  // Of an entry the vendor may say only once, for a row in the bin whose trash it
+  // hasn't taken: the tags wait for the restore, which asks for the rest again.
+  private keepUnwritten(row: Item, entry: Entry): void {
+    const agreement = this.store.get(row.id);
+    if (agreement === undefined || agreement.state === "trashed") return;
+    const tags = this.tagsNoted(agreement, agreement.tags, entry);
+    const isTold =
+      laterThan(entry.changed_at, agreement.changedAt) ||
+      !this.unchangedSince(agreement, entry);
+    if (tags === undefined && (agreement.doubted === true || !isTold)) return;
+    this.store.set(row.id, {
+      ...stateEdited(agreement, row),
+      ...(tags !== undefined && { tags }),
+      doubted: true,
+    });
+  }
+
+  // What the entry says of the tags is kept with the agreement until they are
+  // settled, so a run that stops first leaves it for the next.
+  private tagsNoted(
+    agreement: Agreement,
+    was: AgreedTags | undefined,
+    entry: Entry,
+    adopt?: Adopt,
+  ): AgreedTags | undefined {
+    if (this.kind.tags === undefined) return undefined;
+    const tags = notedTags(this.kind.tags, was, entry, adopt);
+    if (tags === undefined || fits({ ...agreement, tags })) return tags;
+    const left = { ...tags };
+    delete left.seen;
+    return left;
   }
 
   // What is to be written, or whether the entry is agreed with nothing to write.
@@ -2138,16 +2173,10 @@ export class Rows {
       part === undefined ? this.linkOf(cleaned(entry.properties)) : undefined;
     const was = this.store.get(id);
     const file = this.files.get(entry) ?? was?.file;
-    // What the entry says of the tags is kept with the agreement until they
-    // are settled, so a run that stops first leaves it for the next.
     let tags: AgreedTags | undefined;
     if (this.kind.tags !== undefined && part === undefined) {
       this.tagged.set(id, entry);
-      tags = notedTags(this.kind.tags, was?.tags, entry, adopt);
-      if (tags !== undefined && !fits({ ...agreement, tags })) {
-        tags = { ...tags };
-        delete tags.seen;
-      }
+      tags = this.tagsNoted(agreement, was?.tags, entry, adopt);
     }
     this.vendorSaid.set(id, entry);
     const theirs = this.theirsOf(agreement, entry, was);

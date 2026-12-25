@@ -788,6 +788,35 @@ describe("a trash, purge and restore made in Marfa", () => {
     expect(w.marfa.byId(row.id).state).toBe("active");
   });
 
+  it.each([
+    ["failed", 503],
+    ["Raindrop refused", 403],
+  ])(
+    "brings what Raindrop changed before a trash that %s once the row is restored",
+    async (_, status) => {
+      const one = w.raindrop.bookmark("One");
+      const lit = w.raindrop.highlight(one._id, "Lit");
+      await ok();
+      const ids = [bookmarkRow(one._id).id, rowOf(`highlight:${lit._id}`).id];
+      w.raindrop.edit(one._id, {
+        title: "Theirs",
+        tags: ["theirs"],
+        important: true,
+        highlights: [{ ...lit, note: "Theirs" }],
+      });
+      for (const id of ids) w.marfa.trash(id);
+      w.raindrop.refuse(/^PUT raindrop\//, status, undefined, 2);
+      await ok();
+      for (const id of ids) w.marfa.restore(id);
+      await ok();
+      const [title, note] = ids.map((id) => w.marfa.byId(id).properties);
+      expect([title?.["title"], note?.["note"]]).toEqual(["Theirs", "Theirs"]);
+      expect(w.marfa.tags.get(ids[0] ?? "")).toEqual(["theirs", "favorite"]);
+      expect(one.title).toBe("Theirs");
+      expect(problems()).toEqual({});
+    },
+  );
+
   function mapped(kind: "bookmark" | "highlight", target: string): void {
     w.marfa.mapping.version += 1;
     w.marfa.mapping.kinds[kind] = {

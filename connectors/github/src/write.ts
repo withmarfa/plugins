@@ -986,7 +986,8 @@ function beforeTrashOf(
 
 // Whether the restore reopens the issue: only where the bin closed it, and nobody has touched that on GitHub since.
 function reopens(change: Change, issue: Issue, context: Context): boolean {
-  if (issue.open) return false;
+  // The bin closes as not planned, and nothing else.
+  if (issue.open || issue.reason !== "not_planned") return false;
   const { item } = change;
   const kept = beforeTrashOf(change);
   const status = text(item, "status");
@@ -996,7 +997,6 @@ function reopens(change: Change, issue: Issue, context: Context): boolean {
       // The bin doesn't write its own close reason to the row, so the person who set it closed the issue too.
       status !== "canceled" &&
       kept["open"] === true &&
-      issue.reason === "not_planned" &&
       (typeof closedAt !== "string" ||
         Date.parse(closedAt) === Date.parse(issue.closedAt ?? ""))
     );

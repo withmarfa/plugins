@@ -854,6 +854,30 @@ describe("a trash", () => {
     );
   });
 
+  it("leaves an issue closed that somebody closed on GitHub, whose row went to the bin and came back before its trash was sent", async () => {
+    const issue = github.addIssue(repository, { title: "Two" });
+    await ok();
+    const { id } = row(issue.node);
+    github.edit(issue, {
+      state: "closed",
+      state_reason: "completed",
+      closed_at: github.ago(-1),
+    });
+    marfa.beforeAnswer = ({ path }) => {
+      if (path !== "/items/lookup") return;
+      marfa.beforeAnswer = undefined;
+      marfa.trash(id);
+    };
+    await ok();
+    expect(marfa.byId(id).state).toBe("trashed");
+    // Longer ago than a run reads again.
+    issue.updated_at = github.ago(1);
+    marfa.restore(id);
+    await settled();
+    expect(issue).toMatchObject({ state: "closed", state_reason: "completed" });
+    expect(marfa.byId(id).properties["status"]).toBe("completed");
+  });
+
   it("reopens an issue the bin closed in a run that stopped before it settled the trash", async () => {
     mapped("issue", withoutStatus);
     const issue = github.addIssue(repository, { title: "Two" });

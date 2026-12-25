@@ -1542,19 +1542,31 @@ describe("what was sent of an edit that the service didn't take", () => {
   );
 
   it.each([
-    ["was limited", false],
-    ["was limited again when it was sent again", true],
+    ["was limited", false, false],
+    ["was limited again when it was sent again", true, false],
+    ["was limited in a run that stopped before its last save", false, true],
   ])(
     "is told from the service's own change where a journaled edit %s",
-    async (_, twice) => {
+    async (_, twice, stopped) => {
       const held = vendor([entry({ note: "off" })]);
       held.journaled = true;
       await run(held);
       harness.server.edit(row().id, { note: "on" });
       held.answer = () => {
+        if (stopped)
+          harness.server.beforeAnswer = ({ method, path }) => {
+            if (path.endsWith("/agreements"))
+              harness.server.refuseNext(
+                `${method} ${path}`,
+                503,
+                "unavailable",
+              );
+          };
         throw limited();
       };
-      await run(held);
+      expect(await harness.twoWay(held)).toBe(stopped ? 1 : 0);
+      harness.server.beforeAnswer = undefined;
+      harness.server.stopRefusing();
       harness.clock.advance(60_000);
       // Nothing more is asked of the service, a read among it.
       if (twice) expect(await harness.twoWay(held)).toBe(1);

@@ -1814,22 +1814,28 @@ describe("a trash, restore and purge", () => {
     expect(conditions()).toEqual({});
   });
 
-  it("brings what Google changed just before a trash that failed once the row is restored", async () => {
-    const event = (summary: string) =>
-      timed("one", summary, "2026-10-05T10:00:00Z", "2026-10-05T11:00:00Z");
-    calendar.put(me, event("One"));
-    await landed();
-    const { id } = row(`${me}/one`);
-    calendar.put(me, event("Theirs"));
-    server.trash(id);
-    calendar.failNext(({ method }) => method === "DELETE", 503);
-    await landed();
-    server.restore(id);
-    await landed();
-    expect(row(`${me}/one`).properties["title"]).toBe("Theirs");
-    expect(calendar.event(me, "one")?.["summary"]).toBe("Theirs");
-    expect(conditions()).toEqual({});
-  });
+  it.each([
+    ["failed", 503],
+    ["Google refused", 403],
+  ])(
+    "brings what Google changed just before a trash that %s once the row is restored",
+    async (_, status) => {
+      const event = (summary: string) =>
+        timed("one", summary, "2026-10-05T10:00:00Z", "2026-10-05T11:00:00Z");
+      calendar.put(me, event("One"));
+      await landed();
+      const { id } = row(`${me}/one`);
+      calendar.put(me, event("Theirs"));
+      server.trash(id);
+      calendar.failNext(({ method }) => method === "DELETE", status);
+      await landed();
+      server.restore(id);
+      await landed();
+      expect(row(`${me}/one`).properties["title"]).toBe("Theirs");
+      expect(calendar.event(me, "one")?.["summary"]).toBe("Theirs");
+      expect(conditions()).toEqual({});
+    },
+  );
 
   it("brings an event back without sending its call", async () => {
     const call = {

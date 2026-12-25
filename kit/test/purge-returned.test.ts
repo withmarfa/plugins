@@ -469,15 +469,16 @@ describe("an item restored from a backup while its purge waits", () => {
       async (binned) => {
         const { held, id, restore } = await waiting(journaled, binned);
         restore();
-        expect(await run(held)).toEqual([]);
+        // Only a journaled delete may have landed.
+        const mayBeGone = journaled && !binned;
+        expect(await run(held)).toEqual(mayBeGone ? ["restored v-e0"] : []);
         expect(harness.server.byId(id).state).toBe(
           binned ? "trashed" : "active",
         );
         expect(harness.problems()[letGo]).toContain(id);
         expect(harness.kept()["purges"]).toBeUndefined();
         expect(harness.kept()["outbound"]).toBeUndefined();
-        // Only a journaled delete may have landed.
-        expect(held.remakes).toHaveLength(journaled && !binned ? 1 : 0);
+        expect(held.remakes).toHaveLength(mayBeGone ? 1 : 0);
         expect(await run(held)).toEqual([]);
       },
     );
@@ -495,7 +496,7 @@ describe("an item restored from a backup while its purge waits", () => {
       restore();
     };
     expect(await run(held)).toEqual([]);
-    expect(await run(held)).toEqual([]);
+    expect(await run(held)).toEqual(["restored v-e0"]);
     expect(harness.server.byId(id).state).toBe("active");
     expect(harness.problems()[letGo]).toContain(id);
   });

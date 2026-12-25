@@ -12,6 +12,7 @@ import {
   createKey,
   held,
   mark,
+  laterThan,
   marksOf,
   noteEdited,
   noteWaiting,
@@ -25,6 +26,7 @@ import {
   withConnections,
   withPosition,
   holdsSent,
+  withoutSent,
   withSent,
   withSentAs,
   type Agreement,
@@ -235,7 +237,12 @@ import {
   tagsChanged,
   withHeldTags,
 } from "./tags.js";
-import { saysUnanswered, Unanswered } from "./unanswered.js";
+import {
+  isForgotten,
+  outOfSight,
+  saysUnanswered,
+  Unanswered,
+} from "./unanswered.js";
 import { accessTokenOf } from "./access-token.js";
 import { PurgeProof } from "./purge-proof.js";
 import {
@@ -5313,8 +5320,10 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   const commitReplay = async (sending: Change): Promise<boolean> => {
     const { id } = sending.item;
-    const next = recaptured(outbound.get(id), sending);
-    if (next === undefined) return false;
+    const held = outbound.get(id);
+    const next = recaptured(held, sending);
+    if (held === undefined || next === undefined) return false;
+    if (uncertain.has(held.token)) uncertain.add(next.token);
     outbound.set(id, next);
     await saveOutbound();
     return true;
@@ -5338,6 +5347,15 @@ export async function runOnce<E extends SettingsDeclaration>(
         },
       }),
     });
+  };
+  // A run that stopped first can have left the marks of what the vendor never took.
+  const unmarkJournaled = ({ change }: OutboundRecord): void => {
+    const agreement = store.get(change.item.id);
+    if (agreement?.sent !== undefined)
+      store.set(
+        change.item.id,
+        withoutSent(agreement, new Set(change.changed)),
+      );
   };
   const journaled = ({ change }: OutboundRecord): Change =>
     restoreChange(change, store.get(change.item.id)?.beforeTrash);
@@ -7022,19 +7040,33 @@ export async function runOnce<E extends SettingsDeclaration>(
       behind: changed.filter((field) => later.has(field)),
     };
   };
+  interface Sending {
+    readonly id: string;
+    readonly marks: Readonly<Record<string, string>>;
+    // It takes the row's item into the vendor's bin, or out of it.
+    readonly bins: boolean;
+  }
+  const movesBin = (item: Item, { state }: Agreement): boolean =>
+    (item.state === "trashed") !== (state === "trashed");
   // Each row's agreement from before this run marked more of it as sent.
   const sentBefore = new Map<string, Agreement>();
   // Keeps what is about to be sent of these rows, in one request, so the next
   // run knows an answer that was lost. Answers the rows that must not be sent.
   const keepSent = async (
-    sends: Iterable<readonly [string, Readonly<Record<string, string>>]>,
+    sends: Iterable<Sending>,
   ): Promise<ReadonlySet<string>> => {
     const keeping: string[] = [];
-    for (const [id, marks] of sends) {
+    for (const { id, marks, bins } of sends) {
       const agreement = store.get(id);
       if (agreement === undefined) continue;
-      const next = withSent(agreement, marks);
-      if (next === agreement) continue;
+      const marked = withSent(agreement, marks);
+      const next: Agreement =
+        bins && marked.doubted !== true ? { ...marked, doubted: true } : marked;
+      if (next === agreement) {
+        // Doubted by this run's read, which nothing has saved.
+        if (bins) keeping.push(id);
+        continue;
+      }
       // What came of a change sent before in this run stands.
       if (vendorAsked.delete(id) || !sentBefore.has(id))
         sentBefore.set(id, agreement);
@@ -7048,7 +7080,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     const agreement = store.get(id);
     const before = sentBefore.get(id);
     if (agreement === undefined || before === undefined) return;
-    store.set(id, withSentAs(agreement, before));
+    const next = withSentAs(agreement, before);
+    if (before.doubted !== true) Reflect.deleteProperty(next, "doubted");
+    store.set(id, next);
     // A field settled before the rest is sent leaves other marks behind.
     sentBefore.delete(id);
   };
@@ -7085,29 +7119,24 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
   };
   // What `carry` is to send of each row, but for one whose refusal may stand.
-  const sendsOf = (
-    ids: Iterable<string>,
-  ): (readonly [string, Record<string, string>])[] =>
+  const sendsOf = (ids: Iterable<string>): Sending[] =>
     [...ids].flatMap((id) => {
       const agreement = store.get(id);
       const found = inLane(id);
       if (
         agreement === undefined ||
         found === undefined ||
-        agreement.refused !== undefined ||
-        unseen(found.item.type, id)
+        agreement.refused !== undefined
       )
         return [];
       const { type } = found.item;
       const plan = planOf(lane(type).spec, found.item, agreement);
-      if (
-        plan.skip !== undefined ||
-        plan.changeKind === "created" ||
-        plan.changeKind === "trashed"
-      )
-        return [];
+      if (plan.skip !== undefined || plan.changeKind === "created") return [];
+      const bins = movesBin(plan.current, agreement);
+      if (plan.changeKind === "trashed") return [{ id, marks: {}, bins }];
+      if (unseen(type, id)) return [];
       const { item, changed } = sendable(plan.kind, plan.current, agreement);
-      return [[id, marksOf(changed, item.properties)] as const];
+      return [{ id, marks: marksOf(changed, item.properties), bins }];
     });
   const saidBehind = (item: Item, fields: readonly string[]): void => {
     const named = fields.map(namedField).join(", ");
@@ -7923,11 +7952,19 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (refusedBefore(current.id, agreement, change)) return;
     if (declinedBefore(current.id, agreement, change)) return;
     if (waitsUnseen) return;
-    if (changeKind !== "created" && changed.length > 0) {
-      // The save for all of them holds these, but where the row changed since.
+    // The save for all of them holds these, but where the row changed since.
+    const keeps = async (): Promise<boolean> => {
       const marks = marksOf(changed, current.properties);
-      if ((await keepSent([[current.id, marks]])).has(current.id)) return;
-    }
+      const bins = movesBin(current, agreement);
+      const sends = [{ id: current.id, marks, bins }];
+      return !(await keepSent(sends)).has(current.id);
+    };
+    if (
+      changeKind !== "created" &&
+      changeKind !== "trashed" &&
+      !(await keeps())
+    )
+      return;
     if (changeKind === "created") {
       // Kept before the vendor is asked, so a run that dies between its
       // answer and the link says so to the next.
@@ -7948,7 +7985,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         trashUnsent("behind");
         return;
       }
-      if (!(await purgedWithStands(current.id))) return;
+      if (!(await purgedWithStands(current.id)) || !(await keeps())) return;
       const fresh = await currentItem(kind.type, current.id);
       if (fresh?.type !== kind.type) return;
       rows.adopt(fresh);
@@ -8502,6 +8539,13 @@ export async function runOnce<E extends SettingsDeclaration>(
         const agreed = store.get(id);
         if (agreed === undefined)
           throw new Error("outbound settlement has no agreement");
+        // An edit that a trash overtook waits for the restore. One made in the bin
+        // since is sent.
+        const { state: stateNow, trashed_at, updated_at } = live;
+        const overtakenBy =
+          change.kind === "trashed" && stateNow === "trashed"
+            ? (trashed_at ?? undefined)
+            : undefined;
         const { waiting, edited } = noteWaiting(
           // The write's own row does not hold an edit made since.
           {
@@ -8509,7 +8553,9 @@ export async function runOnce<E extends SettingsDeclaration>(
             waiting: { ...base.waiting, ...agreed.waiting },
             edited: { ...base.edited, ...agreed.edited },
           },
-          watchedFields(kind),
+          watchedFields(kind).filter((field) =>
+            laterThan(base.waiting?.[field] ?? updated_at, overtakenBy),
+          ),
           live.properties,
           live.updated_at,
         );
@@ -8933,8 +8979,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         });
       }
     for (const record of outbound.values())
-      if (record.rejected === undefined && record.requestNotApplied !== true)
-        markJournaled(record);
+      if (record.requestNotApplied === true) unmarkJournaled(record);
+      else if (record.rejected === undefined) markJournaled(record);
     for (const [id, seen] of read.rows) {
       if (ownPurges.has(id)) continue;
       const last = seen.frames.at(-1)?.item;
@@ -9343,6 +9389,22 @@ export async function runOnce<E extends SettingsDeclaration>(
         : await overtaken(record, live);
       if (typeof over === "string") {
         suspend(over);
+        return;
+      }
+      if (
+        over === undefined &&
+        live?.type !== captured.item.type &&
+        captured.kind === "created" &&
+        !record.acknowledged &&
+        record.rejected === undefined
+      ) {
+        const sentAt = record.agreement?.attempted;
+        if (
+          record.requestNotApplied === true ||
+          (sentAt !== undefined && isForgotten(sentAt, clock.now()))
+        )
+          await finishOutbound(id);
+        else suspend(outOfSight);
         return;
       }
       if (over === undefined) await madeAgain(record, live);
@@ -10026,8 +10088,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       ) {
         unsent.add(id);
         untaken = true;
-        if (pending === undefined && left !== undefined)
-          store.set(id, { ...left, doubted: true });
       }
     }
     if (confirmed.length > 0) {

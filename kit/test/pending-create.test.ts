@@ -601,6 +601,32 @@ it("sends nothing for a pending create whose row the feed window took, and lets 
   expect(f.vendor.has(`made-${row.id}`)).toBe(true);
 });
 
+it("lets go of a pending create 30 days after it was sent, where the log no longer holds its row's purge, and takes in the kind again", async () => {
+  const f = fixture();
+  const row = await uncertain(f);
+  harness.server.purgeById(row.id);
+  harness.server.tooOld = true;
+  f.sends([
+    { source_id: "new", properties: { title: "New", vendor_id: "new" } },
+  ]);
+  const isIn = () =>
+    harness.server.rows.some(({ source_id }) => source_id === "new");
+  harness.clock.advance(29 * 24 * 3_600_000);
+  expect(await f.once()).toBe(0);
+  expect(isIn()).toBe(false);
+  expect(harness.problems()[`outbound-pending:${row.id}`]).toContain(
+    "ends 30 days after the create was sent",
+  );
+
+  harness.server.tooOld = false;
+  harness.clock.advance(24 * 3_600_000);
+  expect(await f.once()).toBe(0);
+  expect(isIn()).toBe(true);
+  expect(harness.kept()["outbound"]).toBeUndefined();
+  expect(harness.problems()).toEqual({});
+  expect(f.seen()).toEqual([]);
+});
+
 it("hands a trash the pending remake it overtakes", async () => {
   const vendor = new Set(["vendor-one"]);
   const calls: string[] = [];

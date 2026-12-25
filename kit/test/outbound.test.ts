@@ -3,11 +3,12 @@ import {
   defineConnector,
   type Change,
   type Entry,
+  type TypeDefinition,
   type WatchContext,
 } from "../src/define.js";
 import { start } from "./installed.js";
 import { Refused, Unreachable } from "../src/rows.js";
-import { Harness, linkedType } from "./harness.js";
+import { Harness, linkedType, vendor } from "./harness.js";
 
 let harness: Harness;
 beforeEach(async () => {
@@ -913,6 +914,43 @@ it("does not take a request that got no answer for one not applied, though the n
     (harness.kept()["outbound"] as { requestNotApplied?: true }[])[0]
       ?.requestNotApplied,
   ).toBeUndefined();
+});
+it("does not take a create that got no answer for one not applied, though its status changed and the next try is told so", async () => {
+  const type: TypeDefinition = {
+    ...linkedType,
+    fields: {
+      ...linkedType.fields,
+      status: { type: "enum", enum_values: ["open", "done"] },
+    },
+  };
+  const held = vendor();
+  held.kindType = type;
+  held.kindFields = ["title", "status", "vendor_id"];
+  held.journaled = true;
+  await harness.twoWay(held);
+  const { id } = harness.server.insert(
+    undefined,
+    { title: "Mine", status: "open" },
+    type.id,
+    "person",
+  );
+  held.pushFail = { id, error: new Unreachable("the answer was lost") };
+  await harness.twoWay(held);
+  harness.server.edit(id, { status: "done" });
+  held.pushFail = {
+    id,
+    error: new Unreachable("rate limited", {
+      retryAt: harness.clock.now().toISOString(),
+      requestNotApplied: true,
+    }),
+  };
+  await harness.twoWay(held);
+  expect(held.changes.map(({ item }) => item.properties["status"])).toEqual([
+    "open",
+    "done",
+  ]);
+  const [intent] = harness.kept()["outbound"] as object[];
+  expect(intent).not.toHaveProperty("requestNotApplied");
 });
 it("retries the same request after durable known-no-apply evidence is consumed", async () => {
   const f = fixture();

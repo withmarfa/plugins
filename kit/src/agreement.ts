@@ -68,8 +68,9 @@ export interface Agreement {
   // The `trashed_at` of the trash the vendor took, for a kind that revives only
   // from that one.
   delivered?: string;
-  // A trash of the row may have landed at the vendor, unanswered, so a restore
-  // is offered to `remake`. Gone once no state change waits.
+  // The vendor may not stand where `state` says, or changed the row while it was
+  // in the bin: a trash or restore of it may have landed unanswered. Whichever way
+  // the row then moves is carried. Gone once no state change waits.
   doubted?: true;
   link?: AgreedLink;
   changedAt?: string;

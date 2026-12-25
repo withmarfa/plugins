@@ -501,14 +501,15 @@ export function twoWayConnector(held: Vendor) {
             .sort(),
         );
       }
+      const pending = context.outbound.get(change.item.id);
       const intent =
-        held.journaled === true
-          ? (context.outbound.get(change.item.id) ??
+        held.journaled === true && held.gone?.has(change.item.id) === true
+          ? (pending ??
             (await context.outbound.save(change, {
               request: { id: change.item.id },
               baseline: null,
             })))
-          : undefined;
+          : pending;
       if (held.unreachable?.has(change.item.id) === true) {
         throw new Unreachable(`${change.item.id} cannot be reached`);
       }

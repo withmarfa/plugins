@@ -177,6 +177,23 @@ describe("a trash and a restore", () => {
     expect(w.marfa.byId(row.id).properties["reminder_id"]).toBe(one.id);
   });
 
+  it("brings back a reminder whose delete got no answer before its row was restored", async () => {
+    const one = w.bridge.reminder("Keep me", w.inbox);
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    const { id } = reminderRow(w, one.id);
+    w.marfa.trash(id);
+    w.bridge.loseNext = /\/delete$/;
+    await ok(w);
+    expect(w.bridge.reminders.has(one.id)).toBe(false);
+    w.marfa.restore(id);
+    await ok(w);
+    await ok(w);
+    expect(w.marfa.byId(id).state).toBe("active");
+    expect(w.bridge.reminders.has(one.id)).toBe(true);
+    expect(problems(w)).toEqual({});
+  });
+
   it("makes the reminder again only when Recently Deleted no longer has it", async () => {
     const one = w.bridge.reminder("Long gone", w.inbox);
     w.bridge.reminder("Other", w.inbox);
