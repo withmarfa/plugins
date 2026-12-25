@@ -197,6 +197,13 @@ describe("agreement acknowledgments", () => {
       clear: [],
     });
   });
+  it("gives up what marks an unsent edit where there is no room for it", () => {
+    const { store } = fixture([]);
+    const full = { ...agreement, theirs: { note: "x".repeat(16_000) } };
+    const unsent = { note: { mark: "y".repeat(9_000) } };
+    store.set("one", { ...full, unsent });
+    expect(store.get("one")).toEqual(full);
+  });
   it("gives up what was sent, and nothing a trash kept, where there is no room for both", () => {
     const { store } = fixture([]);
     const trashed: Agreement = {

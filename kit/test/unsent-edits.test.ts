@@ -23,6 +23,11 @@ const typed = (id: string, words: [string, string][]): TypeDefinition => ({
     } as never,
   },
 });
+const chore = typed("common.chore", [
+  ["open", "not_started"],
+  ["waiting", "not_started"],
+  ["done", "completed"],
+]);
 const kindType = typed(own, [
   ["open", "not_started"],
   ["waiting", "not_started"],
@@ -43,6 +48,7 @@ beforeEach(async () => {
     ]),
     link_field: undefined,
   });
+  harness.server.installType({ ...chore, link_field: undefined });
   held = {
     ...vendor([entry()]),
     kindType,
@@ -118,6 +124,68 @@ describe("a status that the type its kind is mapped onto has no word for", () =>
     expect(problems()).toEqual({});
     expect(await run([entry({ status: "waiting" })])).toEqual([]);
     expect(row().properties["status"]).toBe("waiting");
+  });
+
+  it("is sent once the kind is on another type that has it", async () => {
+    await run();
+    map({ target_type: chore.id });
+    expect(await run()).toEqual([{ status: "waiting" }]);
+    expect(problems()).toEqual({});
+  });
+
+  it("waits for the restore of an item in the bin", async () => {
+    await run();
+    harness.server.trash(row().id);
+    await run();
+    map({ target_type: own });
+    expect(await run()).toEqual([]);
+    harness.server.restore(row().id);
+    const sent = [...(await run()), ...(await run())];
+    expect(sent).toContainEqual({ status: "waiting" });
+    expect(problems()).toEqual({});
+  });
+
+  it.each(["before", "after"])(
+    "isn't sent where it was set %s the kind was turned off, but named",
+    async (when) => {
+      if (when === "before") await run();
+      map({ target_type: plan, enabled: false });
+      await run();
+      harness.server.edit(row().id, { status: "waiting" });
+      map({ target_type: plan });
+      await run();
+      expect(untold()).toContain("the status waiting on");
+      map({ target_type: own });
+      for (let runs = 0; runs < 2; runs += 1) {
+        expect(await run([entry()])).toEqual([]);
+        expect(problems()).toEqual({
+          [`edit-left:${row().id}`]: expect.stringContaining(
+            `to status on ${row().id} is from before`,
+          ) as string,
+        });
+      }
+    },
+  );
+
+  it("doesn't age the status that a person set since", async () => {
+    await run();
+    map({ target_type: own });
+    const theirs = new Date(harness.server.time + 1).toISOString();
+    harness.server.edit(row().id, { status: "done" });
+    const { source_id, properties } = entry({ status: "waiting" });
+    await run([{ source_id, properties, changed_at: theirs }]);
+    expect(row().properties["status"]).toBe("done");
+  });
+
+  it("costs a run with nothing new no write", async () => {
+    await run([entry()]);
+    const writes = () =>
+      harness.server.requestsTo("POST", "/connectors/connector-1/agreements")
+        .length;
+    const before = writes();
+    await run();
+    expect(untold()).toBeDefined();
+    expect(writes()).toBe(before);
   });
 
   it("gives way to a later change of the vendor's as its type has it again, which is said", async () => {
@@ -285,6 +353,124 @@ it("tells of the statuses the vendor has no word for in one condition, whatever 
     expect(properties["status"]).toBe("finished");
 });
 
+it("tells of a status that the vendor could hold more coarsely, and logs it once", async () => {
+  held.finer = () => ["status"];
+  map({ target_type: plan });
+  await run([entry()]);
+  map({ target_type: plan, enabled: false });
+  await run();
+  harness.server.edit(row().id, { status: "finished" });
+  map({ target_type: plan });
+  for (let runs = 0; runs < 3; runs += 1) {
+    await run([entry()]);
+    expect(untold()).toContain("the status finished on");
+  }
+  expect(
+    harness.lines.filter((line) =>
+      line.includes("info the vendor is not told"),
+    ),
+  ).toHaveLength(1);
+});
+
+it("tells of a status that a person cleared, until the vendor's next replaces it", async () => {
+  map({ target_type: plan });
+  await run([entry()]);
+  harness.server.edit(row().id, { status: null });
+  expect(await run()).toEqual([]);
+  expect(untold()).toContain(`the status none on ${row().id}, since`);
+  await run([entry({ status: "done" })]);
+  expect(row().properties["status"]).toBe("finished");
+  expect(problems()).toEqual({});
+});
+
+it.each([true, false])(
+  "tells of a status where the vendor holds none (set while the kind was on: %s)",
+  async (on) => {
+    const none = (): Entry => {
+      const one = entry();
+      const { status: _, ...properties } = one.properties;
+      return { ...one, properties };
+    };
+    map({ target_type: plan });
+    await run([none()]);
+    if (!on) map({ target_type: plan, enabled: false });
+    if (!on) await run();
+    harness.server.edit(row().id, { status: "dropped" });
+    if (!on) map({ target_type: plan });
+    for (let runs = 0; runs < 2; runs += 1) {
+      expect(await run([none()])).toEqual([]);
+      expect(untold()).toContain(`the status dropped on ${row().id}, since`);
+    }
+  },
+);
+
+it("sends nothing for a status set back to what the vendor's reads as, after two that could not be sent", async () => {
+  map({ target_type: plan });
+  await run([entry({ status: "waiting" })]);
+  expect(row().properties["status"]).toBe("open");
+  map({ target_type: plan, enabled: false });
+  await run();
+  harness.server.edit(row().id, { status: "finished" });
+  map({ target_type: plan });
+  await run();
+  for (const status of ["dropped", "open"]) {
+    harness.server.edit(row().id, { status });
+    expect(await run()).toEqual([]);
+  }
+  expect(problems()).toEqual({});
+});
+
+it("tells of no status of an item that the vendor doesn't have", async () => {
+  held.carries = [];
+  map({ target_type: plan });
+  await run([entry()]);
+  harness.server.insert(
+    undefined,
+    { title: "By hand", note: "mine", status: "waiting" },
+    own,
+    "person",
+  );
+  held.carries = undefined;
+  for (let runs = 0; runs < 2; runs += 1) {
+    expect(await run([entry()])).toEqual([]);
+    expect(Object.keys(problems())).toEqual(
+      runs === 0 ? [`from-before:${own}`] : [],
+    );
+  }
+});
+
+it("puts back the finer status the two sides agreed where the vendor declines another", async () => {
+  held.finer = (item) => (item["status"] === "waiting" ? ["status"] : []);
+  await run([entry()]);
+  harness.server.edit(row().id, { status: "waiting" });
+  expect(await run([entry()])).toEqual([{ status: "waiting" }]);
+  await run([entry()]);
+  held.unreachable = new Set([row().id]);
+  harness.server.edit(row().id, { status: "done" });
+  await run();
+  held.unreachable = undefined;
+  held.declined = new Set([row().id]);
+  await run();
+  expect(row().properties["status"]).toBe("waiting");
+});
+
+it("tells of no conflicted copy's status", async () => {
+  held.conflictedCopy = { create: false };
+  map({ target_type: plan });
+  await run([entry()]);
+  map({ target_type: plan, enabled: false });
+  await run();
+  harness.server.edit(row().id, { note: "mine", status: "dropped" });
+  map({ target_type: plan });
+  await run([entry({ note: "second", status: "done" })]);
+  for (let runs = 0; runs < 2; runs += 1) {
+    const copy = harness.server.rows.find(({ id }) => id !== row().id);
+    expect(copy?.properties["status"]).toBe("dropped");
+    expect(untold()).toBeUndefined();
+    await run();
+  }
+});
+
 it("says nothing of a status that the vendor's word already reads as", async () => {
   map({ target_type: plan });
   await run([entry()]);
@@ -311,10 +497,46 @@ describe("an edit made while its kind was off", () => {
     harness.server.edit(row().id, { title: "Mine again" });
     expect(await run()).toEqual([{ title: "Mine again" }]);
     expect(left()).toContain(`to note on ${row().id}`);
-    expect(await run([entry({ title: "Mine again", note: "mine" })])).toEqual(
-      [],
-    );
+    for (const note of ["mine", "third"]) {
+      expect(await run([entry({ title: "Mine again", note })])).toEqual([]);
+      expect(problems()).toEqual({});
+    }
+    expect(harness.agreement(row().id)).not.toHaveProperty("unsent");
+  });
+
+  it("is not named for another that the vendor refused since", async () => {
+    harness.server.edit(row().id, { note: "later" });
+    held.refused = new Map([[row().id, "too long"]]);
+    for (let runs = 0; runs < 2; runs += 1) {
+      await run();
+      expect(left()).toContain(`to title on ${row().id} is`);
+    }
+  });
+
+  it("is not named once the kind is no longer carried back", async () => {
+    held.carries = [];
+    await run([entry()]);
     expect(problems()).toEqual({});
+  });
+
+  it("is a person's to a mapping that moves the kind onto a type without its field", async () => {
+    harness.server.installType({
+      id: "my.title",
+      fields: { title: { type: "string" } },
+    });
+    map({ target_type: "my.title" });
+    const { mapping } = harness.server;
+    mapping.rewrites = [
+      {
+        number: mapping.version,
+        version: mapping.version,
+        kinds: ["entry"],
+        requested_at: later,
+      },
+    ];
+    await run();
+    expect(row().properties["title"]).toBe("Mine");
+    expect(problems()[`rewrite-left:${own}:note`]).toContain(row().id);
   });
 
   it("is named again where another edit of the field was undone before it was sent", async () => {
@@ -364,6 +586,17 @@ describe("an edit made while its kind was off", () => {
     await run([entry({ link: "https://a.example/", note: "second" })]);
     expect(row().properties).toMatchObject({ title: "Mine", note: "second" });
     expect(problems()[`conflict-lost:${row().id}`]).toContain("to note on");
+  });
+
+  it("outlives the vendor's answer to another change where it is a status", async () => {
+    await whileOff({ status: "waiting" });
+    held.answer = () => entry({ title: "Two", status: "done" });
+    harness.server.edit(row().id, { title: "Two" });
+    expect(await run()).toEqual([{ title: "Two" }]);
+    expect(row().properties["status"]).toBe("waiting");
+    await run([entry({ title: "Two", status: "done" })]);
+    expect(row().properties["status"]).toBe("done");
+    expect(problems()[`conflict-lost:${row().id}`]).toContain("to status on");
   });
 
   it("is not named while its item is in the bin, and is once restored", async () => {

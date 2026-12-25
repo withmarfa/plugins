@@ -34,7 +34,6 @@ function hasPair(kind: Spec, word: string | null): boolean {
 
 export const permitsStatus = (kind: Spec, item: Held, field: string): boolean =>
   carries(kind, item, field) &&
-  (kind.fieldMap === undefined || kind.fieldMap.statusField() === field) &&
   hasPair(kind, literalOf(item.properties, field));
 
 // A word that the mapping doesn't read stands for itself.
@@ -64,7 +63,13 @@ export function ownWord(
   agreement: Agreement,
 ): string | null | undefined {
   const status = kind.fieldMap?.statusField();
-  if (status === undefined || !carries(kind, item, status)) return undefined;
+  // The vendor doesn't have an item that nothing was agreed of.
+  if (
+    status === undefined ||
+    Object.keys(agreement.vendor).length === 0 ||
+    !carries(kind, item, status)
+  )
+    return undefined;
   const word = literalOf(item.properties, status);
   // The vendor's last, kept as its next has no place in the item's type.
   const kept =
@@ -121,8 +126,7 @@ export function markUnsent(
     Object.entries(agreement.unsent ?? {}).filter(
       ([field, edit]) =>
         isUnsent(kind, item, agreement, field, edit) ||
-        (edit.place === undefined &&
-          edit.mark === at(agreement.marfa, field) &&
+        (edit.mark === at(agreement.marfa, field) &&
           edit.mark !== at(agreement.vendor, field)),
     ),
   );
@@ -167,12 +171,11 @@ export function statusAgain(
     !permitsStatus(kind, item, status)
   )
     return agreement;
-  const row = literalOf(item.properties, status);
   return {
     ...agreement,
     marfa: { ...agreement.marfa, [status]: mark(base) },
     waiting: { ...agreement.waiting, [status]: edit.at },
-    paired: { ...paired, row, base, choice: row },
+    paired: { ...paired, base },
   };
 }
 

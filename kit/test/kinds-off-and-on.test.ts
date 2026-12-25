@@ -196,6 +196,35 @@ describe("the connections to the rows of a kind mapped elsewhere and turned off"
     expect(harness.problems()).toEqual({});
   });
 
+  it.each([
+    [
+      "the kind is off",
+      (off: boolean) => map("note", { enabled: !off, target_type: other }),
+    ],
+    [
+      "their item is in the bin",
+      (off: boolean) => harness.server[off ? "trash" : "restore"](id("one")),
+    ],
+  ])(
+    "still wait for a target that isn't there yet while %s",
+    async (_, turn) => {
+      await start("many-to-many", "a");
+      map("note", { enabled: true, target_type: other });
+      held.entries = naming("a", "d");
+      held.notes = [];
+      await run();
+      held.entries = [];
+      for (const off of [true, false]) {
+        turn(off);
+        await run();
+        expect(drawn()).toEqual(["a"]);
+      }
+      held.notes = [entry("d")];
+      await run();
+      expect(drawn()).toEqual(["a", "d"]);
+    },
+  );
+
   describe("of which an item can hold many", () => {
     beforeEach(() => start("many-to-many", "a", "b"));
 

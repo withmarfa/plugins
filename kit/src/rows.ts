@@ -1892,11 +1892,10 @@ export class Rows {
     const lost = [
       ...merged.lost,
       ...Object.entries(agreement.unsent ?? {}).flatMap(
-        ([field, { place, mark: edit }]) =>
-          place === undefined &&
+        ([field, { mark: edit }]) =>
           edit === unsentMark(kind, row, field) &&
           replaces(field) &&
-          ![...merged.lost, ...merged.replaced].includes(field)
+          !merged.lost.includes(field)
             ? [field]
             : [],
       ),

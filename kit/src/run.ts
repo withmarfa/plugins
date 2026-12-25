@@ -5736,10 +5736,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       const target = applied.plan?.kinds.get(own)?.target ?? own;
       let withheld = false;
       for (const type of off ? new Set([target, own]) : [own]) {
-        if (off && setup.closed.has(type)) {
-          withheld = true;
-          continue;
-        }
         let logged: LogRead;
         try {
           logged = await new Watch(
@@ -6013,6 +6009,12 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   // Read before the log, so a change made meanwhile is a frame the settled
   // agreement differs from.
+  const noteOwnWord = (id: string, word: string | null | undefined): void => {
+    if (word !== undefined)
+      logger.info(
+        `the vendor is not told of the status ${word ?? "none"} on ${id}`,
+      );
+  };
   const settleKind = async (
     spec: Spec,
   ): Promise<ReadonlyMap<string, TaggedRow>> => {
@@ -6104,6 +6106,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         );
         if (settled.differs && held !== undefined) differing += 1;
         next = settled.next;
+        noteOwnWord(id, ownWord(kind, item, next));
         // Left out where it doesn't fit: an agreement too large to save stops
         // every run, and a row with no mark is at most settled twice.
         const marked =
@@ -6563,13 +6566,12 @@ export async function runOnce<E extends SettingsDeclaration>(
       const change = outbound.get(id)?.change;
       return (
         change?.changed.includes(field) === true &&
-        !suspendedOutbound.has(id) &&
         unsentMark(lane(change.item.type).spec, change.item, field) === mark
       );
     };
     for (const [id, agreement] of store.agreements()) {
       const row = inLane(id);
-      if (row?.spec.twoWay !== true || agreement.copy === true) continue;
+      if (row?.spec.twoWay !== true) continue;
       const { item, spec } = row;
       const next = markUnsent(spec, item, agreement);
       const { unsent = {} } = next;
@@ -6582,9 +6584,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         const kind = lane(spec.type).spec;
         own.set(kind, new Map(own.get(kind)).set(id, word));
         if (unsent[status]?.mark !== agreement.unsent?.[status]?.mark)
-          logger.info(
-            `the vendor is not told of the status ${word ?? "none"} on ${id}`,
-          );
+          noteOwnWord(id, word);
       }
       const standing = Object.fromEntries(
         Object.entries(unsent).filter(

@@ -41,6 +41,7 @@ beforeEach(async () => {
       title: { type: "string" },
       summary: { type: "string" },
       remark: { type: "string" },
+      body: { type: "string" },
       state: words("not_started", "completed"),
       labels: { type: "array", items_type: "string" },
     },
@@ -240,6 +241,24 @@ describe("an edit not sent before the mapping moved its field", () => {
     await ran();
     expect(sent()).toEqual([]);
     expect(Object.keys(harness.problems())).toEqual([`edit-left:${row().id}`]);
+    await ran([entry({ note: "third" })]);
+    expect(row().properties["remark"]).toBe("third");
+    for (const enabled of [false, true]) {
+      carry({ ...from("title"), remark: { from: "note" } }, target, {
+        enabled,
+      });
+      await ran();
+    }
+    await ran();
+    carry({ ...from("title"), body: { from: "note" } });
+    for (let runs = 0; runs < 2; runs += 1) {
+      await ran([entry({ note: "third" })]);
+      expect(harness.problems()).toEqual({
+        [`edit-left:${row().id}`]: expect.stringMatching(
+          /still in summary$/,
+        ) as string,
+      });
+    }
     harness.server.edit(row().id, { summary: "tidied" });
     await ran();
     expect(sent()).toEqual([]);
@@ -248,6 +267,25 @@ describe("an edit not sent before the mapping moved its field", () => {
 
   it("stays where it is and is named", async () => {
     await staysAndIsNamed();
+  });
+
+  it("stays and is named on the kind's own type", async () => {
+    const extra = { ...from("title", "link"), extra: { from: "note" } };
+    harness.server.types.set(own, {
+      ...linkedType,
+      fields: { ...linkedType.fields, extra: { type: "string" } },
+    });
+    rewriteOnto(own, extra);
+    await ran([entry({ note: "second" })]);
+    harness.server.edit(row().id, { extra: "mine" });
+    carry(undefined, own);
+    for (let runs = 0; runs < 2; runs += 1) {
+      await ran();
+      expect(sent()).toEqual([]);
+      expect(harness.problems()[`edit-left:${row().id}`]).toContain(
+        "still in extra",
+      );
+    }
   });
 
   it("stays where the vendor set a value while it waited", async () => {
