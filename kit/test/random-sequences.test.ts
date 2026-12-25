@@ -386,6 +386,8 @@ class Sequence {
   // What a run may have saved as sent, since it saves all that it is to send.
   private saved: { readonly unit: Unit; readonly value: Value }[] = [];
   private began = 0;
+  // A run did since what both sides hold was last checked.
+  private stopped = false;
   // What the last run named as not sent, and what runs said was replaced.
   private naming = new Set<string>();
   private replaced = new Set<string>();
@@ -514,6 +516,9 @@ class Sequence {
         ? unit?.stated(at)
         : unit?.value("service");
     };
+    const note = this.on && value("note");
+    if (note !== false && this.strays.get(one)?.value === note)
+      this.strays.delete(one);
     return {
       source_id: one.id,
       properties: {
@@ -734,11 +739,15 @@ class Sequence {
   private move(): void {
     const row = this.row(this.pick([...this.things.keys()]));
     if (row === undefined || !this.on) return;
+    // One in the bin is left on the type that the rewrite was to move it from.
+    if (this.harness.server.mapping.rewrites.length > 0) return;
     const trash = row.state === "active";
     if (!trash && this.held.journaled === true) return;
     if (trash) this.harness.server.trash(row.id);
     else this.harness.server.restore(row.id);
     this.restored ||= !trash;
+    const one = this.things.get(row.source_id ?? "");
+    if (one !== undefined) one.early ||= one.fresh;
     this.steps.push(
       `marfa ${trash ? "trashes" : "restores"} ${String(row.source_id)}`,
     );
@@ -839,6 +848,7 @@ class Sequence {
     };
     this.begins &&= this.on;
     const code = await this.harness.twoWay(this.held);
+    this.stopped ||= code !== 0;
     if (code === 0) this.begins = this.restored = false;
     else
       for (const { unit, value } of this.saved) unit.unheard(value, this.now());
@@ -972,7 +982,9 @@ class Sequence {
     )
       this.find(
         one,
-        "an edit never sent that was replaced with no word",
+        this.stopped
+          ? "a person's edit lost in a conflict with no word"
+          : "an edit never sent that was replaced with no word",
         `${name}: ${String(aside)}, now ${String(held)}`,
       );
   }
@@ -1011,6 +1023,11 @@ class Sequence {
         if (unit.aside !== undefined) {
           if (field) this.unsent(one, name, unit.aside, here);
           if (here === there || here !== unit.aside) unit.aside = undefined;
+          unit.settle();
+          continue;
+        }
+        // Either way it is named, where the service's user set what a run had sent.
+        if (unit.raced && this.naming.has(key)) {
           unit.settle();
           continue;
         }
@@ -1059,6 +1076,7 @@ class Sequence {
     }
     this.words = new Set();
     this.replaced = new Set();
+    this.stopped = false;
   }
 
   private add(): void {
