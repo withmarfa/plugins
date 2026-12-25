@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { start } from "../../../kit/dist/main.js";
-import { stubKey } from "../../../scripts/proof/apple-bridge-stub.js";
+import type { Row } from "../../../kit/test/scripted-server.js";
+import {
+  stubKey,
+  type StubReminder,
+} from "../../../scripts/proof/apple-bridge-stub.js";
 import { connectorWith } from "../src/definition.js";
 import {
   confirmation,
@@ -330,6 +334,64 @@ describe("a trash and a restore", () => {
     const [deleted] = writes(w, /\/delete$/);
     expect(deleted?.body).toMatchObject({ subtasks: [child.id] });
     expect(w.bridge.reminders.has(child.id)).toBe(false);
+  });
+});
+
+describe("an archived row whose reminder or list is deleted in Reminders", () => {
+  let gone: StubReminder;
+  let row: Row;
+  beforeEach(async () => {
+    // Another reminder stays, since a read that would archive every one is held.
+    w.bridge.reminder("Other", w.inbox);
+    gone = w.bridge.reminder("Plan", w.inbox);
+    await ok(w);
+    row = reminderRow(w, gone.id);
+  });
+
+  const raisesNothing = async (id: string): Promise<void> => {
+    await ok(w);
+    await ok(w);
+    expect(w.marfa.byId(id).state).toBe("archived");
+    expect(problems(w)).toEqual({});
+  };
+
+  it("raises nothing for a reminder archived in Marfa before the run", async () => {
+    w.marfa.transition(row.id, "archived");
+    w.bridge.deleteOnPhone(gone.id);
+    await raisesNothing(row.id);
+  });
+
+  it("keeps an edit made to the archived row, raises nothing, and sends it once the reminder is back", async () => {
+    w.bridge.deleteOnPhone(gone.id);
+    await ok(w);
+    w.marfa.edit(row.id, { title: "Plan, kept" });
+    await raisesNothing(row.id);
+    expect(w.marfa.byId(row.id).properties["title"]).toBe("Plan, kept");
+    w.bridge.restoreOnPhone(gone.id);
+    await ok(w);
+    await ok(w);
+    expect(w.bridge.reminders.get(gone.id)?.title).toBe("Plan, kept");
+    expect(problems(w)).toEqual({});
+  });
+
+  it("raises nothing for a list renamed and archived in Marfa before the run", async () => {
+    const list = w.bridge.list("Errands");
+    await ok(w);
+    const { id } = listRow(w, list.id);
+    w.marfa.edit(id, { title: "Chores" });
+    w.marfa.transition(id, "archived");
+    w.bridge.lists.delete(list.id);
+    await raisesNothing(id);
+    expect(w.marfa.byId(id).properties["title"]).toBe("Chores");
+  });
+
+  it("raises nothing once the archived row is made active again", async () => {
+    w.bridge.deleteOnPhone(gone.id);
+    await ok(w);
+    w.marfa.transition(row.id, "active");
+    await ok(w);
+    await ok(w);
+    expect(problems(w)).toEqual({});
   });
 });
 
