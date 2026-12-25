@@ -1347,12 +1347,14 @@ async function carryComment(
     return undefined;
   }
   const binned = change.kind === "trashed" || change.kind === "purged";
-  if (!binned && !change.changed.has("body")) return undefined;
+  const sends = binned || change.changed.has("body");
+  if (!sends && change.kind !== "restored") return undefined;
   const found = await commentAt(context, app, node);
   if (found === undefined) {
     await goneOrWaits(context, app, change);
     return undefined;
   }
+  if (!sends) return answerOf(context, found.comment);
   const { octokit, owner, repo } = found.place;
   if (found.comment.author !== (await botOf(app, context.signal))) {
     throw new Declined(

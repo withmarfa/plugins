@@ -1008,6 +1008,24 @@ describe("a comment someone else wrote on GitHub", () => {
     expect(github.comments.filter((one) => !one.deleted)).toHaveLength(1);
     expect(written()).toEqual([]);
   });
+
+  it("has what they changed while its row was in the bin once that is restored", async () => {
+    const issue = github.addIssue(repository);
+    const comment = github.addComment(issue, "First");
+    await ok();
+    const { id } = row(comment.node);
+    marfa.trash(id);
+    await ok();
+    github.editComment(comment, "Theirs");
+    await ok();
+    // Longer ago than a run reads again.
+    for (const one of [issue, comment]) one.updated_at = github.ago(1);
+    await ok();
+    marfa.restore(id);
+    await ok();
+    expect(marfa.byId(id).properties["body"]).toBe("Theirs");
+    expect(written()).toEqual([]);
+  });
 });
 
 describe("a row made in Marfa", () => {
