@@ -1542,6 +1542,22 @@ describe("what was sent of an edit that the service didn't take", () => {
     expect(harness.agreement(id)?.["sent"]).toBeUndefined();
   });
 
+  it("is told from the service's own change once a read settled a journaled edit that was undone", async () => {
+    const held = vendor([entry({ note: "off" })]);
+    held.journaled = true;
+    await run(held);
+    harness.server.edit(row().id, { note: "on" });
+    held.unreachable = new Set([row().id]);
+    await run(held);
+    held.unreachable = undefined;
+    harness.server.edit(row().id, { note: "off" });
+    expect(await run(held)).toEqual([]);
+    expect(marks()?.["sent"]).toBeUndefined();
+    held.entries = [entry({ note: "on" })];
+    expect(await run(held)).toEqual([]);
+    expect(note()).toBe("on");
+  });
+
   // The service took nothing, and a read of what changed there says so by
   // saying nothing.
   const unanswered = async () => {

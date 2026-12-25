@@ -18,6 +18,8 @@ const faults = [
   "the service's tag or favorite lost",
   "tags or a favorite that never agree",
   "a run with no fault that fails",
+  // The service told of its value once, as an edit in Marfa was the later one.
+  "two sides that differ since a conflict was undone before it was sent",
   // The two sides agreed nothing yet, so the service's values stand.
   "a change lost on an item whose create was cut off",
   // Said by a run that stopped before its report.
@@ -25,7 +27,7 @@ const faults = [
   "the service's change lost in a conflict with no word",
 ] as const;
 type Fault = (typeof faults)[number];
-const allowed: readonly Fault[] = faults.slice(-3);
+const allowed: readonly Fault[] = faults.slice(-4);
 
 const fields = ["title", "note", "link"] as const;
 const words = ["open", "started", "done"] as const;
@@ -655,9 +657,11 @@ class Sequence {
         if (here !== there)
           this.find(
             one,
-            field
-              ? "two sides that never agree"
-              : "tags or a favorite that never agree",
+            !field
+              ? "tags or a favorite that never agree"
+              : this.delta && this.words.has(key)
+                ? "two sides that differ since a conflict was undone before it was sent"
+                : "two sides that never agree",
             `${name}: ${String(here)} here, ${String(there)} there`,
           );
         else if (!unit.raced) {

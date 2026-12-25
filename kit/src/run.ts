@@ -5323,7 +5323,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     const { id, properties } = change.item;
     const agreement = store.get(id);
     if (agreement === undefined) return;
-    if (!sentBefore.has(id)) sentBefore.set(id, agreement);
     const { tags, favorite } = change;
     store.set(id, {
       ...withSent(agreement, marksOf(change.changed, properties)),
@@ -9451,6 +9450,8 @@ export async function runOnce<E extends SettingsDeclaration>(
               }
               if (suspendedOutbound.has(id)) return;
             }
+            const unsent = store.get(id);
+            if (unsent !== undefined) sentBefore.set(id, unsent);
             markJournaled(outbound.get(id) ?? record);
             if (remake)
               await invoke(sending, "remake", () => callRemake(sending));
