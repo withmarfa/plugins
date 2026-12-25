@@ -419,8 +419,8 @@ async function settle(
     await context.setLink(item, found.id);
   }
   const entry =
-    sending.kind === "bookmark" && sending.into !== undefined
-      ? await putInto(sending.into, found, context, session)
+    sending.kind === "bookmark"
+      ? await inPlace(sending, found, context, session)
       : found.entry;
   if (request.kind === "collection" && change.kind === "restored") {
     noteRemade(textOf(item, "collection_id"), found.id, context);
@@ -456,15 +456,21 @@ async function placed(
   };
 }
 
-/** Moves a bookmark made in Unsorted to its collection, or keeps it for the collection's restore. */
-async function putInto(
-  into: number,
+/** Moves a bookmark that is in Unsorted since its collection was deleted to the collection made again, or keeps it for the collection's restore. */
+async function inPlace(
+  { body, into }: Extract<Making, { kind: "bookmark" }>,
   { id, entry }: Made,
   context: WriteContext,
   session: Session,
 ): Promise<Entry> {
   const { client } = session;
-  const wanted = madeAgain(into, context);
+  const { $id } = body["collection"] as { $id: number };
+  if (
+    into === undefined &&
+    ($id <= 0 || (await session.collections()).some((one) => one._id === $id))
+  )
+    return entry;
+  const wanted = madeAgain(into ?? $id, context);
   if ((await placeIn(wanted, id, context, session)) !== wanted) return entry;
   const now = await client.bookmark(id);
   if (now === undefined || spaceOf(now) !== unsorted) return entry;

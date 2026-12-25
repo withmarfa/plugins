@@ -1643,19 +1643,23 @@ describe("a collection", () => {
     );
 
     it.each([
-      ["before the next run", 0],
-      ["after it", 1],
+      ["made in it", "before the next run", 0],
+      ["made in it", "after it", 1],
+      ["made in Unsorted meanwhile", "before the next run", 0],
+      ["made in Unsorted meanwhile", "after it", 1],
     ])(
-      "holds a bookmark made in Unsorted meanwhile whose create lost its answer, once restored %s",
-      async (_, runs) => {
+      "holds a bookmark %s whose create lost its answer, once restored %s",
+      async (where, _, runs) => {
         const top = w.raindrop.collection("Top");
         await ok();
         const { id } = collectionRow(top._id);
         const row = person(bookmarkType, { url: "https://example.org/a" });
         w.marfa.drawEdge(row.id, id, "in-collection");
         w.marfa.trash(id);
-        w.raindrop.refuse(/^POST raindrop$/, 503);
-        await run();
+        if (where !== "made in it") {
+          w.raindrop.refuse(/^POST raindrop$/, 503);
+          await run();
+        }
         w.raindrop.lose(/^POST raindrop$/);
         await run();
         expect(w.raindrop.bookmarks.size).toBe(1);
