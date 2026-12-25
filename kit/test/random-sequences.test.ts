@@ -110,6 +110,8 @@ class Unit {
   aside: Value | undefined;
   // Each of those, since setting one again over an unsent edit changes nothing.
   readonly asides = new Set<Value>();
+  // Each value ever sent with no answer.
+  readonly lost = new Set<Value>();
   // As the service last stated it.
   private heard: Value;
   // When a person last set it in Marfa, though it was undone since.
@@ -208,6 +210,7 @@ class Unit {
 
   unheard(value: Value, at: number): void {
     this.unanswered.set(value, at);
+    this.lost.add(value);
   }
 
   sent(value: Value, answered: boolean): void {
@@ -356,6 +359,8 @@ class Sequence {
   // What a run sent and got no answer to, or had yet to send as it was limited.
   private untaken: { id: string; name: string; value: Value }[] = [];
   private words = new Set<string>();
+  private saidLast: Readonly<Record<string, string>> = {};
+  private limited: { readonly unit: Unit; readonly value: Value }[] = [];
   // What the last run named as not sent, and what runs said was replaced.
   private naming = new Set<string>();
   private replaced = new Set<string>();
@@ -480,7 +485,7 @@ class Sequence {
     if (keeps) this.left.add(one.id);
     const value = (name: string) => {
       const unit = one.units.get(name);
-      return compared === undefined || compared.has(name)
+      return this.on && (compared === undefined || compared.has(name))
         ? unit?.stated(at)
         : unit?.value("service");
     };
@@ -660,7 +665,7 @@ class Sequence {
     else if (way === "to another field")
       this.notePlace = this.notePlace === "note" ? "summary" : "note";
     else this.onto = way === "back" ? testType.id : other;
-    if (this.onto !== other) this.notePlace = this.noteAt = "note";
+    if (this.onto !== other) this.notePlace = "note";
     mapping.version += 1;
     mapping.kinds["entry"] = {
       enabled: this.on,
@@ -730,13 +735,18 @@ class Sequence {
     this.steps.push(
       `  sent ${change.kind} ${one.id}: ${sent.map(([name, value]) => `${name}=${String(value)}`).join(", ")}${failing === undefined ? "" : `, fails ${failing}`}`,
     );
-    if (failing === "limited")
+    if (failing === "limited") {
+      this.limited = sent.map(([name, value]) => ({
+        unit: unitOf(one, name),
+        value,
+      }));
       throw new Unreachable("limited", {
         requestNotApplied: true,
         retryAt: new Date(
           this.harness.clock.now().getTime() + 1000,
         ).toISOString(),
       });
+    }
     if (failing !== undefined)
       for (const [name, value] of sent)
         unitOf(one, name).unheard(value, this.now());
@@ -791,10 +801,16 @@ class Sequence {
     this.begins &&= this.on;
     const code = await this.harness.twoWay(this.held);
     if (code === 0) this.begins = this.restored = false;
+    // Stopped before it saved that the service took none of them.
+    else
+      for (const { unit, value } of this.limited)
+        unit.unheard(value, this.now());
+    this.limited = [];
     server.beforeAnswer = undefined;
     server.stopRefusing();
     this.failing = undefined;
-    if (code === 0 && this.on) this.noteAt = this.notePlace;
+    if (code === 0 && this.on && server.mapping.rewrites.length === 0)
+      this.noteAt = this.notePlace;
     this.look();
     if (this.missed)
       for (const { id, units } of this.things.values())
@@ -877,7 +893,13 @@ class Sequence {
         this.words.add(`${one.id} ${field}`);
         if (name === "conflict-lost") this.replaced.add(`${one.id} ${field}`);
         const unit = one.units.get(field);
-        if (unit?.aside !== undefined) continue;
+        // Kept by a run that failed, or of an edit no run sent.
+        if (
+          unit?.aside !== undefined ||
+          (!ended && this.saidLast[key] === message) ||
+          (name === "conflict-lost" && (unit?.asides.size ?? 0) > 0)
+        )
+          continue;
         if (unit?.disputed !== true && unit?.contested() !== true)
           this.find(
             one,
@@ -886,6 +908,7 @@ class Sequence {
           );
       }
     }
+    this.saidLast = this.harness.problems();
   }
 
   // An edit that no run sends is named while it stands, and said to be replaced.
@@ -899,7 +922,12 @@ class Sequence {
           "an edit not sent that nothing names",
           `${name}: ${String(held)} here, ${String(there)} there`,
         );
-    } else if (aside !== there && !this.replaced.has(key))
+    } else if (
+      aside !== there &&
+      !this.replaced.has(key) &&
+      // One sent with no answer before it may be all that the service replaced.
+      unitOf(one, name).lost.size === 0
+    )
       this.find(
         one,
         "an edit never sent that was replaced with no word",
