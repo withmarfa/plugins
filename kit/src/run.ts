@@ -2430,17 +2430,18 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             }
           } catch (error) {
             if (receipt && kept?.statusReturns?.includes(receipt)) {
-              if (!(error instanceof Refusal && error.status === 409))
-                throw error;
-              await finishStatusReturn(
-                marfa,
-                setup.connectorId,
-                setup.process,
-                kept,
-                receipt,
-                plan,
-                conditions,
-              );
+              if (causeOf(error) !== "refused") throw error;
+              // The move may have landed before the row changed again.
+              if (error instanceof Refusal && error.status === 409)
+                await finishStatusReturn(
+                  marfa,
+                  setup.connectorId,
+                  setup.process,
+                  kept,
+                  receipt,
+                  plan,
+                  conditions,
+                );
             }
             leave(row, error);
           }

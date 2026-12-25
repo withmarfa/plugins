@@ -527,3 +527,59 @@ it.each([
     expect(left("labels") !== undefined).toBe(named);
   },
 );
+
+it("goes on past an item that Marfa refuses to move from one mapped type to another, and names it", async () => {
+  const status = {
+    type: "status" as const,
+    status_values: [
+      { value: "open", group: "not_started" },
+      { value: "done", group: "completed" },
+    ],
+  };
+  const kindType = {
+    ...linkedType,
+    fields: { ...linkedType.fields, status: status as never },
+  };
+  harness.server.types.set(own, { ...kindType });
+  const [loose, strict] = ["my.loose", "my.strict"] as const;
+  for (const id of [loose, strict])
+    harness.server.installType({
+      id,
+      fields: { title: { type: "string" }, note: { type: "string" }, status },
+    });
+  const open = (entry: Entry): Entry => ({
+    ...entry,
+    properties: { ...entry.properties, status: "open" },
+  });
+  held = {
+    ...vendor([open(one), open(two)]),
+    kindType,
+    kindFields: [...testFields, "status"],
+  };
+  await movedOnto(loose);
+  const { id } = row();
+  harness.server.refuseWhere(
+    `PATCH /items/${id}`,
+    ({ body }) => (body as { retype?: boolean }).retype === true,
+    400,
+    "invalid_properties",
+  );
+  held.entries.push({
+    source_id: "a:3",
+    properties: { title: "Three", vendor_id: "v3", status: "open" },
+  });
+  rewriteOnto(strict);
+  for (let runs = 0; runs < 2; runs += 1) {
+    await ran();
+    expect(row().type).toBe(loose);
+    for (const other of ["a:2", "a:3"]) expect(row(other).type).toBe(strict);
+    expect(Object.values(harness.problems()).join("\n")).toContain(
+      `${id} was not moved: 400 invalid_properties`,
+    );
+  }
+  harness.server.stopRefusing();
+  await ran();
+  expect(row().type).toBe(strict);
+  expect(row().properties["status"]).toBe("open");
+  expect(harness.problems()).toEqual({});
+});
