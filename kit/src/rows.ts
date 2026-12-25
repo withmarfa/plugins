@@ -63,6 +63,7 @@ import {
 } from "./store.js";
 import type { OwnerLinks } from "./owner-links.js";
 import {
+  agreeAnsweredTags,
   agreedOfNew,
   fitTags,
   notedTags,
@@ -1379,6 +1380,14 @@ export class Rows {
         const next = this.afterSent(agreement, found, properties, states);
         this.store.set(found.id, withoutSent(next, stated));
       }
+      const { tags: choice } = this.kind;
+      const vendor = choice && vendorTagsOf(entry, choice);
+      const held = this.store.get(found.id);
+      if (held?.tags?.sent !== undefined && vendor !== undefined)
+        this.store.set(found.id, {
+          ...held,
+          tags: agreeAnsweredTags(held.tags, vendor),
+        });
       this.counts.skipped += 1;
       this.hooks.dealtWith?.(this.kind.type, entry);
       return undefined;
@@ -1803,7 +1812,11 @@ export class Rows {
       : stated[status];
     return {
       ...next,
-      paired: pairedOn(next.paired, typeof word === "string" ? word : null),
+      paired: pairedOn(
+        this.kind.fieldMap,
+        next.paired,
+        typeof word === "string" ? word : null,
+      ),
     };
   }
 

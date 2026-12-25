@@ -114,10 +114,15 @@ export function lastVendorWord(
 
 // The pair as it stood once the vendor took this word from the row.
 export function pairedOn(
+  map: StatusMap | undefined,
   { type }: PairedStatus,
   word: string | null,
 ): PairedStatus {
-  return pairedOf(word, word, type, word);
+  const row =
+    word === null || map === undefined || type === map.own
+      ? word
+      : (map.word(word) ?? null);
+  return pairedOf(word, row, type, row);
 }
 
 export function atWord(paired: PairedStatus, row: string | null): PairedStatus {
