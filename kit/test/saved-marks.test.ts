@@ -1200,6 +1200,21 @@ describe("an edit whose answer was lost", () => {
     },
   );
 
+  it("can still have been taken after a read in the bin that says nothing of the field", async () => {
+    const { held, lose, find } = service();
+    await run(held);
+    const { id } = row();
+    harness.server.edit(id, { note: "sent" });
+    lose();
+    await run(held);
+    find();
+    harness.server.trash(id);
+    held.unreachable = new Set([id]);
+    keepsNote(held);
+    await run(held);
+    expect(marks()?.["sent"]).toEqual({ note: [mark("sent")] });
+  });
+
   it("is agreed once the answer to a trash states it", async () => {
     const { held, item, lose, find } = service();
     const { answer } = held;
