@@ -225,7 +225,7 @@ describe("an edit made while its kind was off", () => {
     for (const entries of [[], [entry()]]) {
       expect(await run(entries)).toEqual([]);
       expect(left()).toBe(
-        `the change made in Marfa to title, note on ${row().id} was made while it could not be sent, so it is not sent unless it is changed again`,
+        `the change made in Marfa to title, note on ${row().id} is from before the kind was last turned on or mapped, so it is not sent unless it is changed again`,
       );
     }
     harness.server.edit(row().id, { title: "Mine again" });

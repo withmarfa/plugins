@@ -418,7 +418,7 @@ What happens to that value depends on who wrote it. While the mapping doesn't fi
 
 ### Edits that aren't sent
 
-An edit of a field that the kit can't send stays in Marfa. These are a status with no [exact pair](#mapping), an edit made before [its kind was carried](#when-a-kind-starts-to-be-carried), and one made before [the mapping moved its field](#when-a-field-starts-to-be-carried). The row's agreement keeps a mark of each.
+An edit of a field that the kit can't send stays in Marfa. These are a status with no [exact pair](#mapping), an edit made before [its kind was carried](#when-a-kind-starts-to-be-carried), and one made before [the mapping moved its field](#when-a-field-starts-to-be-carried). The row's agreement keeps a mark of each. One that was sent just before and got no answer counts among them, since nothing says whether the vendor took it.
 
 - **What is said.** The condition `edit-left:<id>` names the item and the fields, with the word of a status or the field of the item that holds a moved edit. It never quotes any other value, because conditions go to the log and to telemetry. More than five items share `edits-left`, which names the first five and counts the rest.
 - **When it ends.** The condition stands on each scheduled run until the edit is undone or made again with another value, which is sent, until the vendor holds the same value, or until the vendor's later change replaces the edit. It isn't raised while the item is in the bin or its kind is off. An edit that the vendor already matches raises nothing: that includes a status that reads as the vendor's own word does, such as `backlog` for a task that is `not_started`.

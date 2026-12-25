@@ -314,7 +314,7 @@ class Unit {
 
   // What a person set and no run has carried is agreed as it stands.
   setAside(): void {
-    const last = this.last("marfa");
+    const last = this.made.findLast(({ side }) => side === "marfa");
     const { value } = this.here.marfa;
     if (last?.value !== value || last.reached || value === this.heard) return;
     this.aside = value;
@@ -904,7 +904,9 @@ class Sequence {
               one.changed <= this.read &&
               unit.setAt <= this.began &&
               !this.left.has(one.id) &&
-              !this.strays.has(one)
+              !this.strays.has(one) &&
+              // One sent with no answer before the mapping moved it.
+              (field !== "note" || unit.lost.size === 0)
             )
               this.find(
                 one,
@@ -1009,6 +1011,12 @@ class Sequence {
         if (unit.aside !== undefined) {
           if (field) this.unsent(one, name, unit.aside, here);
           if (here === there || here !== unit.aside) unit.aside = undefined;
+          unit.settle();
+          continue;
+        }
+        // A person who undoes an unsent edit changes what the row was agreed to
+        // hold, as if they had set it.
+        if (field && this.words.has(key) && unit.asides.size > 0) {
           unit.settle();
           continue;
         }

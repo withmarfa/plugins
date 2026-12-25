@@ -4,12 +4,13 @@ import {
   mark,
   without,
   type Agreement,
+  type PairedStatus,
   type Unsent,
 } from "./agreement.js";
 import type { Item } from "./define.js";
 import { targetPrefix } from "./mapping.js";
 import { mirrors, watchedFields, type Spec } from "./rows.js";
-import { lastVendorWord, literalOf } from "./status.js";
+import { lastVendorWord, literalOf, pairedOn } from "./status.js";
 
 export const statusOf = (kind: Spec): string | undefined =>
   kind.fieldMap?.statusField() ?? kind.statusField;
@@ -105,8 +106,19 @@ export function unsentEdits(
     : { ...unsent, [status]: edit };
 }
 
-// A status that was never sent is agreed by neither side once another that can't
-// be sent replaces it, so it is an edit where a person sets it again.
+// The word that the vendor's is in the item's type.
+const vendorBase = (
+  kind: Spec,
+  paired: PairedStatus,
+): string | null | undefined => {
+  const word = lastVendorWord(paired);
+  return word === undefined
+    ? undefined
+    : pairedOn(kind.fieldMap, paired, word).base;
+};
+
+// A status that was never sent is agreed by neither side once another stands in
+// its place, so it is an edit where a person sets it again.
 export function unagreedStatus(
   kind: Spec,
   agreement: Agreement,
@@ -114,17 +126,16 @@ export function unagreedStatus(
 ): Agreement {
   const status = statusOf(kind);
   const { paired } = agreement;
-  const vendor = paired && lastVendorWord(paired);
+  const base = paired && vendorBase(kind, paired);
   if (
     status === undefined ||
-    vendor === undefined ||
+    base === undefined ||
     paired?.base === undefined ||
-    unsent[status] === undefined ||
-    unsent[status].mark === mark(paired.base) ||
+    unsent[status]?.mark === mark(paired.base) ||
     agreement.unsent?.[status]?.mark !== mark(paired.base)
   )
     return agreement;
-  return { ...agreement, paired: { ...paired, base: vendor } };
+  return { ...agreement, paired: { ...paired, base } };
 }
 
 // The edit of a status that its type now has a word for, as one yet to be sent.
@@ -144,7 +155,7 @@ export function statusAgain(
   )
     return agreement;
   const row = literalOf(item.properties, status);
-  const base = paired.base === row ? lastVendorWord(paired) : paired.base;
+  const base = paired.base === row ? vendorBase(kind, paired) : paired.base;
   return {
     ...agreement,
     marfa: { ...agreement.marfa, [status]: mark(base) },
@@ -192,7 +203,7 @@ export function unsentText(
   return [
     ...said(
       moved.map(({ field }) => field),
-      `was not sent before the mapping moved it, so it is not sent now; it is still in ${moved.map(({ place }) => place).join(", ")}`,
+      `is not known to have been sent before the mapping moved it, so it is not sent now; it is still in ${moved.map(({ place }) => place).join(", ")}`,
     ),
     ...said(
       inexact,
@@ -200,7 +211,7 @@ export function unsentText(
     ),
     ...said(
       others,
-      "was made while it could not be sent, so it is not sent unless it is changed again",
+      "is from before the kind was last turned on or mapped, so it is not sent unless it is changed again",
     ),
   ].join("; ");
 }
