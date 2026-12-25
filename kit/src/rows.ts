@@ -20,6 +20,7 @@ import {
   unchangedAtVendor,
   unwrittenKey,
   withConnections,
+  withoutSentOf,
   withoutWriting,
   type Adopt,
   type Agreement,
@@ -1369,6 +1370,14 @@ export class Rows {
       return undefined;
     }
     if (found.state === "trashed" && !this.revives(entry, found, agreement)) {
+      if (agreement?.sent !== undefined) {
+        const kept = leftAsHeld(entry);
+        const states = (field: string): boolean => !kept.has(field);
+        const { properties } = entry;
+        const stated = new Set(Object.keys(agreement.sent).filter(states));
+        const next = this.afterSent(agreement, found, properties, states);
+        this.store.set(found.id, withoutSentOf(next, stated));
+      }
       this.counts.skipped += 1;
       this.hooks.dealtWith?.(this.kind.type, entry);
       return undefined;

@@ -7738,10 +7738,10 @@ export async function runOnce<E extends SettingsDeclaration>(
             ? "later"
             : "yes",
       send: async (change) => {
-        let asked = false;
+        const vendor = { asked: false };
         try {
           const answer = await invoke(change, "change", () => {
-            asked = true;
+            vendor.asked = true;
             return callChange(change);
           });
           if (answer !== undefined) await tagAnswer(change.item, answer);
@@ -7753,7 +7753,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             return {
               taken: false,
               why:
-                asked && error.requestNotApplied !== true
+                vendor.asked && error.requestNotApplied !== true
                   ? "unanswered"
                   : "unsent",
             };

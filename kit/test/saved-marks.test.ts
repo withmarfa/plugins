@@ -1148,6 +1148,33 @@ describe("an edit whose answer was lost", () => {
     });
   });
 
+  it.each([
+    ["holding", "sent", "theirs"],
+    ["without", "first", "sent"],
+  ])(
+    "is agreed or let go by a read that finds the service %s it while the item is in the bin",
+    async (_, holds, next) => {
+      const { held, item, lose, find } = service();
+      await run(held);
+      const { id } = row();
+      harness.server.edit(id, { note: "sent" });
+      lose();
+      await run(held);
+      find();
+      harness.server.trash(id);
+      item["note"] = holds;
+      await run(held);
+      expect(marks()?.["sent"]).toBeUndefined();
+      item["note"] = next;
+      await run(held);
+      harness.server.restore(id);
+      await run(held);
+      await run(held);
+      expect([item["note"], note()]).toEqual([next, next]);
+      expect(conflicts()).toEqual([]);
+    },
+  );
+
   it("is agreed once the answer to a trash states it", async () => {
     const { held, item, lose, find } = service();
     const { answer } = held;
@@ -1418,8 +1445,7 @@ describe("what was sent of an edit that the service didn't take", () => {
     for (const key of ["a:1", "a:2"])
       harness.server.edit(row(key).id, { note });
   };
-  const notes = () =>
-    ["a:1", "a:2"].map((key) => row(key).properties["note"]);
+  const notes = () => ["a:1", "a:2"].map((key) => row(key).properties["note"]);
 
   it.each([
     ["was limited at another item", limited, 0],

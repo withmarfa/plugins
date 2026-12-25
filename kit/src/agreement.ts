@@ -525,6 +525,16 @@ export function withSent(
 export const holdsSent = (agreement: Agreement | undefined): boolean =>
   agreement?.sent !== undefined || agreement?.tags?.sent !== undefined;
 
+export function withoutSentOf(
+  agreement: Agreement,
+  fields: ReadonlySet<string>,
+): Agreement {
+  const sent = without(agreement.sent, fields);
+  const next = { ...agreement, ...(sent !== undefined && { sent }) };
+  if (sent === undefined) Reflect.deleteProperty(next, "sent");
+  return next;
+}
+
 export function withoutSent(agreement: Agreement): Agreement {
   const next = { ...agreement };
   Reflect.deleteProperty(next, "sent");
@@ -568,6 +578,8 @@ export function agreeAnswered(
 ): Agreement {
   const taken = sentIn(agreement, fields, stated);
   if (taken.length === 0) return agreement;
+  const next = agreedOn(agreement, marksOf(taken, stated));
+  if (row.state === "trashed") return next;
   const { waiting, edited } = noteEdited(
     agreement,
     taken,
@@ -575,7 +587,7 @@ export function agreeAnswered(
     row.updated_at,
   );
   return {
-    ...agreedOn(agreement, marksOf(taken, stated)),
+    ...next,
     waiting: { ...agreement.waiting, ...waiting },
     edited: { ...agreement.edited, ...edited },
   };

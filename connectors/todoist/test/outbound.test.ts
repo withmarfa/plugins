@@ -2022,7 +2022,12 @@ describe("Todoist's answers", () => {
           });
       },
     ],
-    ["says nothing of the command", () => todoist.answerNothing("item_close")],
+    [
+      "says nothing of the command",
+      () => {
+        todoist.answerNothing("item_close");
+      },
+    ],
   ])(
     "takes a completion there after one made in Marfa while Todoist %s, and undone",
     async (_, fails) => {
