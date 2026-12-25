@@ -153,12 +153,17 @@ export function readwiseAnswer(
   tags: readonly string[] | undefined,
 ): Entry {
   const { item } = change;
+  // Readwise shows a highlight without a note as one with an empty note.
+  const hasNone =
+    detail.note === "" &&
+    item.properties["note"] === undefined &&
+    !change.changed.has("note");
   return {
     source_id: linkOf(item),
     properties: properties({
       ...item.properties,
       text: detail.text,
-      note: detail.note,
+      ...(!hasNone && { note: detail.note }),
       ...colorFields(detail.color),
       ...more,
     }),
@@ -355,7 +360,9 @@ export async function updateHighlight(
   context: OutboundContext,
   vendor: Vendor,
 ): Promise<Entry | undefined> {
+  const isOutOfBin = change.kind === "restored" && change.was !== "archived";
   if (
+    !isOutOfBin &&
     !written.some((field) => change.changed.has(field)) &&
     change.tags === undefined &&
     change.favorite === undefined

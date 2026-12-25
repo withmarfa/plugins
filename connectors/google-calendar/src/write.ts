@@ -1188,13 +1188,10 @@ async function update(
   const session = await sessionFor(context, writing);
   let calendar = await calendarIn(session, parts.calendarId, item);
   const found = await session.api.event(parts.calendarId, parts.eventId);
-  if (found === "gone" || found["status"] === "cancelled") {
-    const message = `Google Calendar no longer has ${named(item)}, so the change is not carried`;
-    // An edit that the row's own trash overtook goes with its restore.
-    throw item.state === "trashed"
-      ? new Declined(message, { leave: true })
-      : new Refused(message);
-  }
+  if (found === "gone" || found["status"] === "cancelled")
+    throw new Refused(
+      `Google Calendar no longer has ${named(item)}, so the change is not carried`,
+    );
   const event = answered(item, found);
   const reason = uneditable(event, calendar);
   if (reason !== undefined) throw decline(item, reason);

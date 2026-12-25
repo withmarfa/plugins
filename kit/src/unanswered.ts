@@ -13,6 +13,18 @@ const saidAlone = 5;
 // connector's types, so nothing else would end the condition of one.
 const keptDays = 30;
 
+export const isForgotten = (sentAt: string, now: Date): boolean =>
+  !(now.getTime() - Date.parse(sentAt) < keptDays * 24 * 3_600_000);
+
+const typeBack = `Give an item that has left the connector's types its type back, and the connector finishes it. For one that doesn't come back, this`;
+
+const ended = `${typeBack} ends ${String(keptDays)} days after`;
+
+export const outOfSight = (creates: boolean): string =>
+  creates
+    ? `the item is gone from Marfa or has left the connector's types, and the vendor may have made it, so nothing new of its type comes in. ${ended} the create was sent, and a copy that the vendor holds then comes in as another item`
+    : `the item is gone from Marfa or has left the connector's types. ${ended} the change was sent`;
+
 const alone = "unanswered-create:";
 const together = "unanswered-creates";
 
@@ -70,11 +82,10 @@ export class Unanswered {
 
   // Lets go of each that is out of sight and was sent too long ago.
   expire(now: Date, inSight: (id: string) => boolean): void {
-    const old = (at: string): boolean =>
-      !(now.getTime() - Date.parse(at) < keptDays * 24 * 3_600_000);
     for (const [id, at] of this.sent)
-      if (old(at) && !inSight(id)) this.sent.delete(id);
-    if (this.more !== undefined && old(this.more.sent)) this.more = undefined;
+      if (isForgotten(at, now) && !inSight(id)) this.sent.delete(id);
+    if (this.more !== undefined && isForgotten(this.more.sent, now))
+      this.more = undefined;
   }
 
   kept(): KeptUnanswered | undefined {
@@ -88,7 +99,7 @@ export class Unanswered {
   // `said` answers whether another condition already names the item's create.
   conditions(said: (id: string) => boolean): [string, string][] {
     const left = this.ids.filter((id) => !said(id));
-    const then = `Give an item that has left the connector's types its type back, and the connector finishes it. For one that doesn't come back, this goes ${String(keptDays)} days after the create was sent`;
+    const then = `${typeBack} goes ${String(keptDays)} days after the create was sent`;
     if (left.length <= saidAlone && this.more === undefined)
       return left.map((id) => [
         `${alone}${id}`,

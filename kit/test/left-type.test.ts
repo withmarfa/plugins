@@ -134,22 +134,47 @@ it("keeps that a create was sent before it goes out, for a process killed in it"
   expect(harness.kept()).not.toHaveProperty("unanswered");
 });
 
-it("says nothing of a create that the vendor refused or was never sent", async () => {
-  const held = creating();
+it.each([false, true])(
+  "says nothing of a create that the vendor refused or was never sent, journaled %s",
+  async (journaled) => {
+    const held = { ...creating(), journaled };
+    expect(await harness.twoWay(held)).toBe(0);
+    const [refused, unsent] = [theirs(), theirs()];
+    held.refused = new Map([[refused, "no"]]);
+    held.pushFail = {
+      id: unsent,
+      error: new Unreachable("busy", {
+        retryAt: "2026-09-25T09:00:00.000Z",
+        requestNotApplied: true,
+      }),
+    };
+    await harness.twoWay(held);
+    for (const id of [refused, unsent]) harness.server.retype(id, "test.other");
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.problems()).toEqual({});
+  },
+);
+
+it("sends a journaled create that never reached the vendor once its item is back", async () => {
+  const held = { ...creating(), journaled: true };
   expect(await harness.twoWay(held)).toBe(0);
-  const [refused, unsent] = [theirs(), theirs()];
-  held.refused = new Map([[refused, "no"]]);
+  const id = theirs();
   held.pushFail = {
-    id: unsent,
+    id,
     error: new Unreachable("busy", {
       retryAt: "2026-09-25T09:00:00.000Z",
       requestNotApplied: true,
     }),
   };
   await harness.twoWay(held);
-  for (const id of [refused, unsent]) harness.server.retype(id, "test.other");
+  harness.server.retype(id, "test.other");
   expect(await harness.twoWay(held)).toBe(0);
   expect(harness.problems()).toEqual({});
+  expect(harness.kept()).not.toHaveProperty("outbound");
+
+  harness.server.retype(id, testType.id);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(harness.server.byId(id).properties["vendor_id"]).toBe(`made-${id}`);
 });
 
 it("counts the unanswered creates past a few, and names as many as it has room to keep", async () => {

@@ -875,6 +875,38 @@ describe("a tag or favorite that was sent and the service didn't take", () => {
   );
 });
 
+it.each([
+  ["with the time", { changed_at: "2027-01-01T00:00:00.000Z" }],
+  ["with nothing else", {}],
+])(
+  "brings a tag and a favorite that the service set while it refused the item's trash, once it is restored: %s",
+  async (_, more) => {
+    const held = bookmarks({ one: ["a"] });
+    await harness.twoWay(held);
+    const { id } = harness.server.row("one");
+    harness.server.trash(id);
+    held.refused = new Map([[id, "not allowed"]]);
+    Object.assign(thing(held, "one"), {
+      tags: ["a", "theirs"],
+      favorite: true,
+      ...more,
+    });
+    await harness.twoWay(held);
+    held.refused = undefined;
+    held.entries = [];
+    const { answer } = held;
+    held.answer = (change) => {
+      answer?.(change);
+      return structuredClone(thing(held, "one"));
+    };
+    harness.server.restore(id);
+    await harness.twoWay(held);
+    await harness.twoWay(held);
+    expect(tagsOf(id)).toEqual(["a", "favorite", "theirs"]);
+    expect(thing(held, "one").tags).toEqual(["a", "theirs"]);
+  },
+);
+
 it("brings back a tag and a favorite that the service took off, and set again as it took another", async () => {
   const held = bookmarks({ one: ["a", "x"] });
   const one = thing(held, "one");
@@ -967,6 +999,44 @@ it("sends again on a later run, with no new entry, a tag change the vendor could
   held.entries = [];
   expect(await harness.twoWay(held)).toBe(0);
   expect(thing(held, "one").tags.sort()).toEqual(["a", "m"]);
+});
+
+it("sends a tag changed after a restore no sooner than the restore, where the trash before it was cut off", async () => {
+  const held = Object.assign(bookmarks({ one: ["a"] }), { journaled: true });
+  expect(await harness.twoWay(held)).toBe(0);
+  held.entries = [];
+  const { id } = harness.server.row("one");
+  harness.server.trash(id);
+  const { answer } = held;
+  held.answer = (change) => {
+    harness.server.beforeAnswer = ({ method, path, body }) => {
+      if (path.endsWith("/hold")) return;
+      if (method === "PUT" && JSON.stringify(body).includes("acknowledged"))
+        return;
+      harness.server.refuseWhere(
+        `${method} ${path}`,
+        () => true,
+        503,
+        "unavailable",
+      );
+    };
+    return answer?.(change);
+  };
+  expect(await harness.twoWay(held)).not.toBe(0);
+  harness.server.beforeAnswer = undefined;
+  harness.server.stopRefusing();
+  held.answer = answer;
+  harness.server.restore(id);
+  harness.server.setTags(id, ["a", "m"]);
+  held.unreachable = new Set([id]);
+  held.changes.length = 0;
+  expect(await harness.twoWay(held)).toBe(0);
+  held.unreachable = undefined;
+  for (let runs = 0; runs < 2; runs += 1)
+    expect(await harness.twoWay(held)).toBe(0);
+  expect(held.changes.map(({ kind }) => kind)).toContain("restored");
+  expect(thing(held, "one").tags).toEqual(["a", "m"]);
+  expect(harness.problems()).toEqual({});
 });
 
 it("keeps what was agreed of the tags of a kind that is off", async () => {

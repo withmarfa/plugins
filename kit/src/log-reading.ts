@@ -288,6 +288,10 @@ export function observe(
   let state = agreement.state;
   let stateBy = agreement.stateBy;
   let stateAt = agreement.stateAt;
+  // Back with the row that took it, and moved again.
+  let movedSince = false;
+  // Moved back since the vendor refused the move, though it may have moved again.
+  let reverted = false;
   let own = 0;
   for (const { item } of seen.frames) {
     const policy = forRow(kind, item);
@@ -321,6 +325,10 @@ export function observe(
       stateSince = undefined;
       continue;
     }
+    reverted ||=
+      agreement.stateBy !== "cascade" &&
+      item.state === agreement.state &&
+      agreement.waiting?.[stateKey] !== undefined;
     const after = laterThan(item.updated_at, stateAt);
     if (stateBy === "cascade" && after) {
       if (state === "trashed" && item.state === "active" && policy.twoWay) {
@@ -332,11 +340,13 @@ export function observe(
         state = agreedState(item.state);
         stateBy = undefined;
       } else if (state === "trashed" && chosenTrash(item)) {
-        // Restored since, unseen, and then binned: the vendor still has it.
+        // Restored since, unseen, and then binned.
         state = "active";
         stateBy = undefined;
+        movedSince = true;
       } else if (state !== "trashed" && item.state !== state) {
         stateBy = undefined;
+        movedSince = true;
       }
     }
     if (stateBy === "vendor" && item.state !== state && after) {
@@ -348,10 +358,15 @@ export function observe(
         : undefined;
     stateSeen = item.state;
   }
+  const last = seen.frames.at(-1)?.item;
+  // The vendor heard of no move since, and its own cascade may have deleted it.
+  if (movedSince && last?.state === "active") {
+    stateBy = "cascade";
+    stateAt = last.updated_at;
+  }
   if (stateBy === "cascade" && state === "active")
     stateSince ??= stateAt ?? agreement.stateAt;
   // Whichever way the row moved since, the vendor may stand at the other.
-  const last = seen.frames.at(-1)?.item;
   const since = agreement.waiting?.[stateKey];
   if (
     agreement.doubted === true &&
@@ -378,10 +393,6 @@ export function observe(
     state = "active";
     stateSince = last.updated_at;
   }
-  // The vendor took the trash, so an edit made before it waits for the restore.
-  if (last?.state === "trashed" && stateSince === undefined)
-    for (const key of Object.keys(waiting))
-      if (!key.startsWith("@")) Reflect.deleteProperty(waiting, key);
   if (stateSince !== undefined) {
     waiting[stateKey] = stateSince;
     if (stateSeen !== undefined) edited = { ...edited, [stateKey]: stateSeen };
@@ -390,7 +401,10 @@ export function observe(
   Reflect.deleteProperty(next, "waiting");
   Reflect.deleteProperty(next, "stateBy");
   Reflect.deleteProperty(next, "stateAt");
-  if (stateSince === undefined) Reflect.deleteProperty(next, "doubted");
+  if (stateSince === undefined && stateBy !== "cascade")
+    Reflect.deleteProperty(next, "doubted");
+  else if (movedSince && stateBy === undefined) next.doubted = true;
+  if (reverted || movedSince) Reflect.deleteProperty(next, "refused");
   if (stateBy !== undefined) next.stateBy = stateBy;
   if (stateBy !== undefined && stateAt !== undefined) next.stateAt = stateAt;
   if (Object.keys(waiting).length > 0) next.waiting = waiting;

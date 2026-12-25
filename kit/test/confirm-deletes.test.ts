@@ -284,6 +284,24 @@ it("holds the named delete alone, whatever its size, and carries and reads every
   expect(f.calls()).toEqual([]);
 });
 
+it("saves nothing for deletes that wait, and one request for all once they are confirmed", async () => {
+  const f = await seeded();
+  // How many rows each save says may be gone at the vendor.
+  const doubted = async (value?: string): Promise<number[]> => {
+    const before = harness.server.requests.length;
+    expect(await f.once(value), output()).toBe(0);
+    return harness.server.requests
+      .slice(before)
+      .filter(({ path }) => path.endsWith("/agreements"))
+      .map(({ body }) => JSON.stringify(body ?? {}).split('"doubted"').length)
+      .flatMap((parts) => (parts > 1 ? [parts - 1] : []));
+  };
+  trash("work", "home");
+  expect([await doubted(), await doubted()]).toEqual([[], []]);
+  expect(await doubted(value())).toEqual([2]);
+  expect([...f.lists]).toEqual([]);
+});
+
 it("sends a confirmed delete after every other change, creates and purges included", async () => {
   const f = await seeded();
   trash("work");

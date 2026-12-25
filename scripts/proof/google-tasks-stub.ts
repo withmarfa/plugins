@@ -41,7 +41,17 @@ export interface StubList {
  * is done or, with `after`, once it is.
  */
 export type Fault =
-  | { kind: "lost" | "garbled" | "down" | "quota" | "rate" | "hung" | "ended" }
+  | {
+      kind:
+        | "lost"
+        | "garbled"
+        | "down"
+        | "invalid"
+        | "quota"
+        | "rate"
+        | "hung"
+        | "ended";
+    }
   | { kind: "hung"; after: true }
   | { kind: "throttled"; retryAfter?: number };
 
@@ -596,6 +606,8 @@ function insteadOf(fault: Fault): Reply | undefined {
       return said(403, "Rate Limit Exceeded", "rateLimitExceeded");
     case "quota":
       return said(403, "Quota Exceeded", "quotaExceeded");
+    case "invalid":
+      return said(400, "Invalid Value", "invalid");
     case "down":
       return said(503, "The service is currently unavailable.", "backendError");
     case "ended":

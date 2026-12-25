@@ -286,7 +286,8 @@ async function carryDiscussion(
     if (change.changed.has(field)) patch[field] = text(item, field) ?? "";
   }
   const stated = change.changed.has("status");
-  if (Object.keys(patch).length === 0 && !stated) return undefined;
+  if (Object.keys(patch).length === 0 && !stated && change.kind !== "restored")
+    return undefined;
   if (patch.title === "") {
     throw new Refused(`${item.id} has no title, which GitHub requires`);
   }
@@ -464,12 +465,14 @@ async function carryComment(
     return undefined;
   }
   const binned = change.kind === "trashed" || change.kind === "purged";
-  if (!binned && !change.changed.has("body")) return undefined;
+  const sends = binned || change.changed.has("body");
+  if (!sends && change.kind !== "restored") return undefined;
   const found = await commentAt(context, app, item, node);
   if (found === undefined) {
     await goneOrWaits(context, app, change, "discussions");
     return undefined;
   }
+  if (!sends) return commentAnswer(context, found.comment);
   const { octokit, owner, repo } = found.place;
   if (found.comment.author !== (await botOf(app, context.signal))) {
     throw new Declined(

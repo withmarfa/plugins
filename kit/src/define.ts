@@ -1162,6 +1162,8 @@ export interface Connector<
    * the change carried, connections included (one the vendor refused is taken
    * back in Marfa), which is otherwise the carried values. Any other field it
    * states differently is written onto the row unless Marfa changed it too.
+   * Answer a `restored` change even where there was nothing to send, or have the
+   * run read the item again: what the vendor changed in the bin was not written.
    *
    * Resolving means the vendor took it or there was nothing to send, never a
    * refusal. Otherwise throw:

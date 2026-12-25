@@ -729,6 +729,26 @@ describe("deleting and restoring a playlist", () => {
     ).toHaveLength(2);
   });
 
+  it("brings back one whose delete got no answer before its row was restored", async () => {
+    const [a] = songs("A");
+    if (!a) throw new Error("no songs");
+    const list = w.bridge.playlist("Going", [a]);
+    w.bridge.playlist("Staying", []);
+    await ok(w);
+    const { id } = playlistRow(w, list.id);
+    w.marfa.trash(id);
+    w.bridge.lostAnswers.push(/\/delete$/);
+    await ok(w);
+    expect(w.bridge.playlists.has(list.id)).toBe(false);
+    w.marfa.restore(id);
+    await ok(w);
+    await ok(w);
+    expect(w.marfa.byId(id).state).toBe("active");
+    const link = String(w.marfa.byId(id).properties["playlist_id"]);
+    expect(w.bridge.titles(link)).toEqual(["A"]);
+    expect(problems(w)).toEqual({});
+  });
+
   it("makes a restored playlist again, empty, where the bridge kept no copy", async () => {
     const [a, b] = songs("A", "B");
     if (!a || !b) throw new Error("no songs");
@@ -753,6 +773,45 @@ describe("deleting and restoring a playlist", () => {
       "made it again in Music, empty",
     );
   });
+
+  it.each([
+    ["the restore", /\/restore$/],
+    ["the create after it", /^\/v1\/music\/playlists$/],
+  ])(
+    "makes a playlist deleted in Music again where Music was closed as %s was first tried",
+    async (_, target) => {
+      const list = w.bridge.playlist("Going", []);
+      w.bridge.playlist("Staying", []);
+      await ok(w);
+      const { id } = playlistRow(w, list.id);
+      w.bridge.playlists.delete(list.id);
+      await ok(w);
+      expect(w.marfa.byId(id).state).toBe("archived");
+      w.marfa.transition(id, "active");
+      w.bridge.refusals.push({
+        target,
+        status: 503,
+        body: {
+          error: "unavailable",
+          message: "The bridge can't reach Music.",
+          reason: "music_not_running",
+          retry: false,
+        },
+      });
+      await ok(w);
+      expect(problem(w, "unreachable-in:")).toContain("can't reach Music");
+      await ok(w);
+      const link = String(w.marfa.byId(id).properties["playlist_id"]);
+      expect(w.bridge.playlists.get(link)?.name).toBe("Going");
+      expect(problem(w, "apple-music-remade:")).toContain(
+        "made it again in Music, empty",
+      );
+      await ok(w);
+      expect(w.marfa.byId(id).state).toBe("active");
+      expect(w.bridge.playlists.size).toBe(2);
+      expect(problems(w)).toEqual({});
+    },
+  );
 
   it("declines deleting a Smart Playlist", async () => {
     const smart = w.bridge.playlist("Top 25", [], {

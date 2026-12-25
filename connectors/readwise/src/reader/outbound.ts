@@ -375,11 +375,23 @@ function equal(left: ReaderBody, right: ReaderBody): boolean {
   return normal(left) === normal(right);
 }
 async function answer(
+  ...read: Parameters<typeof answerThatFits>
+): Promise<Entry> {
+  const entry = await answerThatFits(...read);
+  if (entry === undefined)
+    throw new Refused(
+      "Reader write readback requires content preservation before acknowledgment",
+    );
+  return entry;
+}
+
+/** Undefined where the document holds more than a row takes. */
+async function answerThatFits(
   change: Change,
   row: ReaderDocument,
   config: ReaderConfig,
   context: Context,
-): Promise<Entry> {
+): Promise<Entry | undefined> {
   const { properties: held } = await withReadBack(
     change.item,
     ["reader_metadata"],
@@ -393,10 +405,7 @@ async function answer(
       ...(change.changed.has("reader_location") && { reader_location: "" }),
     },
   });
-  if (result.textFiles.length > 0)
-    throw new Refused(
-      "Reader write readback requires content preservation before acknowledgment",
-    );
+  if (result.textFiles.length > 0) return undefined;
   if (change.changed.has("progress")) {
     const said = result.entry.properties["reader_metadata"];
     const metadata = said as Record<string, unknown>;
@@ -615,7 +624,11 @@ async function performChange(
   const managed = readerIdOf(change.item.type, props, config.account);
   // Reader's archive is Marfa's archived state; a restore from the bin is not an archive move.
   const isOutOfBin = change.kind === "restored" && change.was !== "archived";
-  if (isOutOfBin && change.changed.size === 0) return;
+  if (isOutOfBin && change.changed.size === 0) {
+    if (managed === undefined) return;
+    const row = await approved.get(context)?.client.document(managed);
+    return row && answerThatFits(change, row, config, context);
+  }
   if (
     create
       ? props["reader_create"] !== true ||
