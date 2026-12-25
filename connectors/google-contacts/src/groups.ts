@@ -83,10 +83,12 @@ function tellBuiltIn(
 /**
  * Puts the contact in the groups and the star as Marfa has them. Answers the
  * contact as it is then, and every group it is in where Marfa's were not taken.
+ * `held` holds the groups it is in after each write that Google took.
  */
 export async function place(
   change: Change,
   contact: Contact,
+  held: Set<string>,
   context: WriteContext,
   session: Session,
 ): Promise<{ contact: Contact; connections?: Connections }> {
@@ -104,7 +106,6 @@ export async function place(
       leaving.filter((one) => one.builtIn),
       context,
     ) || joining.refused;
-  const held = new Set(contact.groups);
   const join = async (group: string): Promise<void> => {
     if (held.has(group)) return;
     await session.settling(() => api.join(group, [id]));
@@ -116,10 +117,12 @@ export async function place(
     ...leaving.flatMap((one) => (one.builtIn ? [] : [one.id])),
     ...(favorite === false ? [starred] : []),
   ]) {
-    if (!held.delete(group)) continue;
+    if (!held.has(group)) continue;
     // Google takes no contact out of its last group.
-    if ([...held].every((one) => one === starred)) await join(myContacts);
+    if ([...held].every((one) => one === group || one === starred))
+      await join(myContacts);
     await session.settling(() => api.leave(group, id));
+    held.delete(group);
   }
   let now = contact;
   if (
