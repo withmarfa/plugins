@@ -305,6 +305,51 @@ describe("a create whose answer was lost", () => {
     );
   });
 
+  it.each([
+    ["sent again after a 429", /^collections$/],
+    ["first sent", /^collection\/\d+$/],
+  ])(
+    "links no bookmark of the owner's where the read of its collection failed before it was %s",
+    async (when, read) => {
+      const reading = w.raindrop.collection("Reading");
+      w.raindrop.collection("Stays");
+      await ok();
+      const row = person(bookmarkType, {
+        url: "https://example.org/kept",
+        title: "Kept",
+      });
+      w.marfa.drawEdge(row.id, collectionRow(reading._id).id, "in-collection");
+      if (when === "first sent") w.raindrop.removeCollection(reading._id);
+      else {
+        w.raindrop.refuse(/^POST raindrop$/, 429);
+        await run();
+      }
+      const before = sent("POST", "raindrop").length;
+      // Refused only from here, so that the run gets as far as the create.
+      w.raindrop.beforeRequest = (method, path) => {
+        if (path === "import/url/exists")
+          w.raindrop.refuse(read, 503, undefined, 100);
+      };
+      w.harness.clock.advance(120_000);
+      await run();
+      w.raindrop.beforeRequest = undefined;
+      w.raindrop.recover();
+      expect(sent("POST", "raindrop")).toHaveLength(before);
+      const owners = w.raindrop.bookmark("Kept", {
+        link: "https://example.org/kept",
+      });
+      w.harness.clock.advance(120_000);
+      await ok();
+      await ok();
+      const linked = w.marfa.byId(row.id).properties["raindrop_id"];
+      expect(linked).toEqual(expect.any(String));
+      expect(linked).not.toBe(String(owners._id));
+      w.marfa.trash(row.id);
+      await ok();
+      expect(w.raindrop.bookmarks.get(owners._id)?.collection.$id).toBe(-1);
+    },
+  );
+
   it("made nothing where Raindrop refused the token, so it is made once the token works, and a bookmark saved by hand since is left alone", async () => {
     await ok();
     const [first, second] = ["first", "second"].map((title) =>
@@ -1564,6 +1609,174 @@ describe("a collection", () => {
       expect(inChild.map(spaceNow)).toEqual(inChild.map(() => child._id));
       expect(w.marfa.byId(childId).state).toBe("active");
     });
+
+    it.each([
+      ["put in the bin", false],
+      ["restored after that", true],
+    ])(
+      "takes no bookmark made in it that Raindrop failed to make before it was %s, and holds it once restored",
+      async (_, isRestored) => {
+        const top = w.raindrop.collection("Top");
+        await ok();
+        const { id } = collectionRow(top._id);
+        const row = person(bookmarkType, { url: "https://example.org/a" });
+        w.marfa.drawEdge(row.id, id, "in-collection");
+        w.marfa.trash(id);
+        w.raindrop.refuse(/^POST raindrop$/, 503);
+        await run();
+        expect(w.raindrop.collections.size).toBe(0);
+        if (!isRestored) {
+          await ok();
+          expect(sent("POST", "raindrop").at(-1)?.body).toMatchObject({
+            collection: { $id: -1 },
+          });
+        }
+        w.marfa.restore(id);
+        await ok();
+        await ok();
+        expect(w.raindrop.bookmarks.size).toBe(1);
+        const [made] = [...w.raindrop.bookmarks.values()];
+        expect(made?.collection.$id).toBe(called("Top"));
+        expect(w.marfa.targetsOf(row.id, "in-collection")).toEqual([id]);
+        expect(problems()).toEqual({});
+      },
+    );
+
+    it.each([
+      ["made in it", "before the next run", 0],
+      ["made in it", "after it", 1],
+      ["made in Unsorted meanwhile", "before the next run", 0],
+      ["made in Unsorted meanwhile", "after it", 1],
+    ])(
+      "holds a bookmark %s whose create lost its answer, once restored %s",
+      async (where, _, runs) => {
+        const top = w.raindrop.collection("Top");
+        await ok();
+        const { id } = collectionRow(top._id);
+        const row = person(bookmarkType, { url: "https://example.org/a" });
+        w.marfa.drawEdge(row.id, id, "in-collection");
+        w.marfa.trash(id);
+        if (where !== "made in it") {
+          w.raindrop.refuse(/^POST raindrop$/, 503);
+          await run();
+        }
+        w.raindrop.lose(/^POST raindrop$/);
+        await run();
+        expect(w.raindrop.bookmarks.size).toBe(1);
+        for (let left = runs; left > 0; left -= 1) await ok();
+        w.marfa.restore(id);
+        await ok();
+        await ok();
+        expect(w.raindrop.bookmarks.size).toBe(1);
+        const [made] = [...w.raindrop.bookmarks.values()];
+        expect(made?.collection.$id).toBe(called("Top"));
+        expect(w.marfa.targetsOf(row.id, "in-collection")).toEqual([id]);
+        expect(problems()).toEqual({});
+      },
+    );
+
+    it.each<[string, (id: number) => void, Record<string, unknown>]>([
+      [
+        "renames it",
+        (id) => {
+          w.raindrop.edit(id, { title: "Renamed" });
+        },
+        { title: "Renamed" },
+      ],
+      [
+        "adds a note to it",
+        (id) => {
+          w.raindrop.edit(id, { note: "Theirs" });
+        },
+        { notes: "Theirs" },
+      ],
+      [
+        "saves its address again",
+        () => {
+          w.raindrop.bookmark("A page", { link: "https://example.org/a" });
+        },
+        {},
+      ],
+    ])(
+      "keeps one bookmark whose create lost its answer where the owner %s in Raindrop while it waits",
+      async (_, acts, properties) => {
+        const top = w.raindrop.collection("Top");
+        await ok();
+        const { id } = collectionRow(top._id);
+        const row = person(bookmarkType, {
+          url: "https://example.org/a",
+          title: "A page",
+          notes: "Mine",
+        });
+        w.marfa.drawEdge(row.id, id, "in-collection");
+        w.marfa.trash(id);
+        w.raindrop.lose(/^POST raindrop$/);
+        await run();
+        const [made] = [...w.raindrop.bookmarks.keys()];
+        w.marfa.restore(id);
+        await run();
+        acts(made ?? 0);
+        const held = w.raindrop.bookmarks.size;
+        await ok();
+        await ok();
+        expect(w.raindrop.bookmarks.size).toBe(held);
+        expect(w.marfa.byId(row.id).properties).toMatchObject({
+          raindrop_id: String(made),
+          ...properties,
+        });
+        expect(problems()).toEqual({});
+      },
+    );
+
+    it("leaves a bookmark where the owner filed it in Raindrop though the collection isn't made again", async () => {
+      const top = w.raindrop.collection("Top");
+      const other = w.raindrop.collection("Other");
+      await ok();
+      const { id } = collectionRow(top._id);
+      const row = person(bookmarkType, { url: "https://example.org/a" });
+      w.marfa.drawEdge(row.id, id, "in-collection");
+      w.marfa.trash(id);
+      w.raindrop.lose(/^POST raindrop$/);
+      await run();
+      const [made] = [...w.raindrop.bookmarks.keys()];
+      w.raindrop.move(made ?? 0, other._id);
+      w.marfa.restore(id);
+      w.raindrop.refuse(/^POST collection$/, 403, undefined, 100);
+      await run();
+      await run();
+      expect(w.raindrop.bookmarks.get(made ?? 0)?.collection.$id).toBe(
+        other._id,
+      );
+      expect(w.marfa.targetsOf(row.id, "in-collection")).toEqual([
+        collectionRow(other._id).id,
+      ]);
+      expect(problems()).not.toHaveProperty(`unreachable:${row.id}`);
+    });
+
+    it.each([429, 503])(
+      "holds a nested one whose create Raindrop answered with %s before it went to the bin",
+      async (status) => {
+        const top = w.raindrop.collection("Top");
+        w.raindrop.collection("Stays");
+        await ok();
+        const { id } = collectionRow(top._id);
+        const child = person(collectionType, { title: "Child" });
+        w.marfa.drawEdge(id, child.id, "parent-of");
+        w.raindrop.refuse(/^POST collection$/, status);
+        await run();
+        w.harness.clock.advance(120_000);
+        w.marfa.trash(id);
+        await ok();
+        w.marfa.restore(id);
+        await ok();
+        await ok();
+        const made = [...w.raindrop.collections.values()].find(
+          ({ title }) => title === "Child",
+        );
+        expect(made?.parent?.$id).toBe(called("Top"));
+        expect(problems()).toEqual({});
+      },
+    );
 
     it.each([
       [
