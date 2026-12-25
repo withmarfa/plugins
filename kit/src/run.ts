@@ -7130,12 +7130,16 @@ export async function runOnce<E extends SettingsDeclaration>(
       store.set(id, withSentAs(agreement));
     }
   };
+  // Replayed already, or a delete that waits for its place or the owner.
+  const carriedApart = (id: string): boolean =>
+    recovered.has(id) || (holds.asksFor(id) && !sendingConfirmed);
   // What `carry` is to send of each row, but for one whose refusal may stand.
   const sendsOf = (ids: Iterable<string>): Sending[] =>
     [...ids].flatMap((id) => {
       const agreement = store.get(id);
       const found = inLane(id);
       if (
+        carriedApart(id) ||
         agreement === undefined ||
         found === undefined ||
         agreement.refused !== undefined
@@ -7840,8 +7844,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     agreement: Agreement,
     again = false,
   ): Promise<"unplaced" | undefined> => {
-    if (recovered.has(item.id)) return;
-    if (holds.asksFor(item.id) && !sendingConfirmed) return;
+    if (carriedApart(item.id)) return;
     if (setup.fenced?.() === true || setup.signal.aborted) throw new Stopped();
     const { spec, rows } = lane(item.type);
     if (spec.policy !== undefined || refusedOutbound.has(item.id)) {
@@ -10057,6 +10060,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const blocked = new Set<string>();
     let untaken = false;
     const confirmed = holds.confirmedDeletes();
+    await keepSent(sendsOf(confirmed.map(({ item }) => item)));
     for (const { item: id, takes, type } of confirmed) {
       const binned = offered.get(id);
       if (binned === undefined) continue;
