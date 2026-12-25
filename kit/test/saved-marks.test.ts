@@ -414,28 +414,37 @@ describe("a run cut off between saving what it is about to write and the write",
     expect(conflicts()).toEqual([]);
   });
 
-  it("leaves a status that a person set since, though it is the one that was to be written", async () => {
-    harness.server.types.set(statusType.id, { ...statusType });
-    const target = "common.ticket.task";
-    const { link_field, ...task } = { ...statusType, id: target };
-    expect(link_field).toBe("vendor_id");
-    harness.server.types.set(target, task);
-    harness.server.mapping.kinds["entry"] = {
-      enabled: true,
-      target_type: target,
-      fields: { title: { from: "title" }, status: { from: "status" } },
-    };
-    const held = vendor([entry({ status: "open" })]);
-    held.kindType = statusType;
-    held.kindFields = [...testFields, "status"];
-    await run(held);
-    held.entries = [entry({ status: "doing" })];
-    await cutOff(held, patches);
-    harness.server.edit(row().id, { status: "doing" });
-    harness.server.edit(row().id, { status: "done" });
-    expect(await run(held)).toEqual([{ status: "done" }]);
-    expect(row().properties["status"]).toBe("done");
-  });
+  it.each([
+    ["on to another", true, "done", [{ status: "done" }], "done"],
+    ["and back", true, "open", [], "doing"],
+    ["on to another, unmapped", false, "done", [{ status: "done" }], "done"],
+    ["and back, unmapped", false, "open", [], "doing"],
+  ])(
+    "tells a status it never wrote from one a person set to it, %s",
+    async (_, mapped, next, goes, shown) => {
+      harness.server.types.set(statusType.id, { ...statusType });
+      const target = "common.ticket.task";
+      const { link_field, ...task } = { ...statusType, id: target };
+      expect(link_field).toBe("vendor_id");
+      harness.server.types.set(target, task);
+      if (mapped)
+        harness.server.mapping.kinds["entry"] = {
+          enabled: true,
+          target_type: target,
+          fields: { title: { from: "title" }, status: { from: "status" } },
+        };
+      const held = vendor([entry({ status: "open" })]);
+      held.kindType = statusType;
+      held.kindFields = [...testFields, "status"];
+      await run(held);
+      held.entries = [entry({ status: "doing" })];
+      await cutOff(held, patches);
+      harness.server.edit(row().id, { status: "doing" });
+      harness.server.edit(row().id, { status: next });
+      expect(await run(held)).toEqual(goes);
+      expect(row().properties["status"]).toBe(shown);
+    },
+  );
 
   it("takes no value the item held before for the write", async () => {
     const held = vendor([entry({ note: "first" })]);
@@ -1421,6 +1430,7 @@ describe("saving what is about to be sent", () => {
       };
     };
     expect(await run(held)).toEqual([{ note: "mine" }]);
+    expect(harness.problems()).toEqual({});
   });
 
   it("keeps nothing for one that the service refused, and so does not send", async () => {

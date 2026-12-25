@@ -1206,14 +1206,11 @@ export class TagSync {
             : { held: sorted };
       }
     }
-    let agreedFavorite: boolean | undefined;
-    if (vendorFavorite === undefined) agreedFavorite = agreed?.favorite;
-    else if (
+    const agreedFavorite =
       settling.vendorFavorite === favoriteInMarfa ||
       (vendorFavorite === favoriteInMarfa && favorite === favoriteInMarfa)
-    )
-      agreedFavorite = favoriteInMarfa;
-    else agreedFavorite = agreed?.favorite;
+        ? favoriteInMarfa
+        : agreed?.favorite;
 
     // Left due while either side has yet to take what the other holds.
     const sends = carried !== "never";

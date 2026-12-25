@@ -544,6 +544,7 @@ describe("a tag or favorite a run was about to write when it was cut off", () =>
       harness.server.purge("3");
     };
     expect(await ran(held)).toHaveLength(4);
+    expect(harness.problems()).toEqual({});
   });
 
   it("gives way to an undo of what was sent once another writer was met", async () => {
