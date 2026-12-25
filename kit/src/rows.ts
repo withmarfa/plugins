@@ -72,7 +72,7 @@ import {
   withOriginalTags,
   type TagChoice,
 } from "./tags.js";
-import { unsentEdits, unsentMark } from "./unsent.js";
+import { ownWord, unsentMark } from "./unsent.js";
 import { cleaned, copied, instant, uuidV7 } from "./values.js";
 
 export interface Counts {
@@ -376,7 +376,7 @@ function adoptOf(kind: Spec, adopt: true | readonly string[]): Adopt {
   return new Set(adopt.filter((name) => name !== kind.link));
 }
 
-function finerOf(
+export function finerOf(
   kind: Spec,
   item: Pick<Item, "properties"> | undefined,
   entry: Entry | undefined,
@@ -714,6 +714,7 @@ export interface Hooks {
   // The ids a new row's create connects it to, by edge type.
   connectionsOfNew?(entry: Entry): Record<string, string[]>;
   condition(key: string, message: string): void;
+  note(message: string): void;
   fenced(): boolean;
   withdrawn?: Withdrawn;
   ownTombstones?: OwnTombstones;
@@ -1885,28 +1886,31 @@ export class Rows {
       this.byOwnWord(entry, agreement, plain, kind),
       kind,
     );
-    const replaced = [
-      ...Object.entries(
-        agreement === undefined ? {} : unsentEdits(kind, row, agreement),
-      ).flatMap(([field, { place, mark: edit }]) =>
-        place === undefined && edit === unsentMark(kind, row, field)
-          ? [field]
-          : [],
+    if (agreement === undefined) return merged;
+    const replaces = (field: string): boolean =>
+      unsentMark(kind, row, field) !== unsentMark(kind, merged, field);
+    const lost = [
+      ...merged.lost,
+      ...Object.entries(agreement.unsent ?? {}).flatMap(
+        ([field, { place, mark: edit }]) =>
+          place === undefined &&
+          edit === unsentMark(kind, row, field) &&
+          replaces(field) &&
+          ![...merged.lost, ...merged.replaced].includes(field)
+            ? [field]
+            : [],
       ),
-      // One with no exact pair gives way, though it is the later.
-      ...merged.kept.filter((field) => field === this.statusField()),
-    ].filter(
-      (field) =>
-        unsentMark(kind, row, field) !== unsentMark(kind, merged, field) &&
-        ![...merged.lost, ...merged.replaced].includes(field),
-    );
-    return replaced.length === 0
-      ? merged
-      : {
-          ...merged,
-          lost: [...merged.lost, ...replaced],
-          kept: merged.kept.filter((field) => !replaced.includes(field)),
-        };
+    ];
+    const word = ownWord(kind, row, agreement);
+    const status = this.statusField();
+    if (word === undefined || status === undefined) return { ...merged, lost };
+    if (replaces(status))
+      this.hooks.note(
+        `the vendor's change to ${status} on ${row.id} replaces ${word ?? "none"}, which the vendor was not told of`,
+      );
+    const others = (fields: readonly string[]): string[] =>
+      fields.filter((field) => field !== status);
+    return { ...merged, lost: others(lost), kept: others(merged.kept) };
   }
 
   // Two of the vendor's words can read as one of the row's, so the marks miss a
@@ -3183,7 +3187,7 @@ export class Rows {
     });
     this.raiseLost(
       row.id,
-      `the vendor's change to ${losing.map(namedField).join(", ")} on ${row.id} is the later one, but the change made in Marfa could not be kept as a conflicted copy (${keeping.refused ?? "the row's agreement is unknown"}), so neither side is written yet`,
+      `the vendor's change to ${losing.map(namedField).join(", ")} on ${row.id} is to replace the change made in Marfa, which could not be kept as a conflicted copy (${keeping.refused ?? "the row's agreement is unknown"}), so neither side is written yet`,
     );
   }
 
@@ -3197,9 +3201,21 @@ export class Rows {
 
   sayLost(id: string, fields: readonly string[], more = ""): void {
     this.store.settled(id, "lost", fields);
-    this.raiseLost(
-      id,
-      `the vendor's change to ${fields.join(", ")} on ${id} is the later one, so the change made in Marfa is not carried back${more}`,
+    const unsent = Object.keys(this.store.get(id)?.unsent ?? {});
+    const say = (lost: readonly string[], why: string): void => {
+      if (lost.length > 0)
+        this.raiseLost(
+          id,
+          `the vendor's change to ${lost.join(", ")} on ${id} ${why}${more}`,
+        );
+    };
+    say(
+      fields.filter((field) => !unsent.includes(field)),
+      "is the later one, so the change made in Marfa is not carried back",
+    );
+    say(
+      fields.filter((field) => unsent.includes(field)),
+      "replaced the change made in Marfa, which is not known to have been sent",
     );
   }
 
@@ -3426,7 +3442,7 @@ export class Rows {
     const kind = forRow(this.kind, row);
     if (kind.owned === false) return undefined;
     // The next read settles one that the vendor has changed.
-    const unsent = unsentEdits(kind, row, known);
+    const unsent = known.unsent ?? {};
     const map = this.kind.fieldMap;
     const status = map === undefined ? kind.statusField : map.statusField();
     const raw = status === undefined ? undefined : answered.properties[status];

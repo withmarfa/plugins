@@ -237,11 +237,13 @@ import {
   withHeldTags,
 } from "./tags.js";
 import {
-  holdsUnsent,
+  isUnsent,
+  markUnsent,
+  ownWord,
+  ownWordsText,
+  permitsStatus,
   statusAgain,
-  unagreedStatus,
   statusOf,
-  unsentEdits,
   unsentMark,
   unsentText,
 } from "./unsent.js";
@@ -910,24 +912,6 @@ function mappedFields(
   if (literal !== undefined) viewed[statusLiteralKey] = literal;
   const properties = fields.write(viewed);
   return { properties, faults: shaped.faults };
-}
-
-function permitsStatus(kind: Spec, item: Item, field: string): boolean {
-  if (
-    !kind.twoWay ||
-    !kind.fields.includes(field) ||
-    kind.observed?.has(field) ||
-    mirrors(kind, field, item.properties)
-  )
-    return false;
-  const map = kind.fieldMap;
-  if (map === undefined) {
-    const literal = literalOf(item.properties, field);
-    return literal === null || (kind.statusWords?.has(literal) ?? true);
-  }
-  if (map.statusField() !== field) return false;
-  const literal = literalOf(item.properties, field);
-  return literal === null ? map.statusIdentity() : map.exactLiteral(literal);
 }
 
 // Exactness only narrows a field that was already going to be sent.
@@ -2845,8 +2829,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       .map((spec) => `${applied.plan?.map.out(spec.type) ?? spec.type}+owner`),
   ];
   const raised = new Map<string, string>(applied.conditions);
-  if (applied.plan !== undefined)
-    applied.plan.map.raise = (key, message) => raised.set(key, message);
   for (const [key, condition] of setup.narrowed?.conditions ?? []) {
     raised.set(key, condition);
   }
@@ -3348,6 +3330,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         `Marfa refused more rows than can be set aside at once (128 rows and 64 KiB), so ${activeScope === undefined ? "the connector" : activeScope.name} is read again from where it was until some of them land or are archived`,
       );
       return false;
+    },
+    note: (message: string): void => {
+      logger.info(message);
     },
     dealtWith: (type: string, entry: Entry): void => {
       aside.letGo({ type, entry, link: linkIn(type, entry) });
@@ -6571,6 +6556,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   // From what is known as the run ends, since the vendor may have replaced one.
   const sayUnsent = (): void => {
     const said: { id: string; text: string; fields: string[] }[] = [];
+    const own = new Map<Spec, Map<string, string | null>>();
     const sendsAgain = (id: string, field: string, { mark }: Unsent) => {
       const change = outbound.get(id)?.change;
       return (
@@ -6583,26 +6569,45 @@ export async function runOnce<E extends SettingsDeclaration>(
       const row = inLane(id);
       if (row?.spec.twoWay !== true || agreement.copy === true) continue;
       const { item, spec } = row;
-      const unsent = unsentEdits(spec, item, agreement);
+      const next = markUnsent(spec, item, agreement);
+      const { unsent = {} } = next;
       if (!isDeepStrictEqual(unsent, agreement.unsent ?? {}))
-        store.set(id, { ...unagreedStatus(spec, agreement, unsent), unsent });
+        store.set(id, next);
+      if (item.state === "trashed") continue;
+      const status = statusOf(spec);
+      const word = ownWord(spec, item, next);
+      if (word !== undefined && status !== undefined) {
+        const kind = lane(spec.type).spec;
+        own.set(kind, (own.get(kind) ?? new Map()).set(id, word));
+        if (unsent[status]?.mark !== agreement.unsent?.[status]?.mark)
+          logger.info(
+            `the vendor is not told of the status ${word ?? "none"} on ${id}`,
+          );
+      }
       const standing = Object.fromEntries(
         Object.entries(unsent).filter(
           ([field, edit]) =>
+            (word === undefined || field !== status) &&
+            next.waiting?.[field] === undefined &&
             !sendsAgain(id, field, edit) &&
-            holdsUnsent(spec, item, { ...agreement, unsent }, field),
+            isUnsent(spec, item, next, field, edit),
         ),
       );
       const fields = Object.keys(standing);
-      if (item.state !== "trashed" && fields.length > 0)
-        said.push({ id, text: unsentText(spec, item, standing), fields });
+      if (fields.length > 0)
+        said.push({ id, text: unsentText(id, standing), fields });
     }
+    for (const [kind, rows] of own)
+      raised.set(
+        `mapping-status-back:${kind.fieldMap?.label ?? kind.type}`,
+        ownWordsText(kind, rows),
+      );
     if (said.length <= givenUpNamed)
       for (const { id, text } of said) raised.set(`edit-left:${id}`, text);
     else
       raised.set(
         "edits-left",
-        `${String(said.length)} rows each hold a change made in Marfa that is not sent: ${someOf(said.map(({ id, fields }) => `${fields.join(", ")} on ${id}`))}; to send one, change it again in Marfa`,
+        `${String(said.length)} rows each hold a change made in Marfa that is not sent: ${someOf(said.map(({ id, fields }) => `${fields.join(", ")} on ${id}`))}; to send one, change it to another value in Marfa`,
       );
   };
   const linkedAs = (kind: Spec, item: Item, link: string | undefined): Item => {
@@ -8943,15 +8948,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     for (const id of waitingIds) {
       const agreement = store.get(id);
       const row = inLane(id);
-      const status = row && statusOf(row.spec);
-      if (
-        agreement?.unsent !== undefined &&
-        row !== undefined &&
-        row.item.state !== "trashed" &&
-        status !== undefined &&
-        permitsStatus(row.spec, row.item, status)
-      )
-        store.set(id, statusAgain(row.spec, row.item, agreement));
+      if (agreement === undefined || row === undefined) continue;
+      const again = statusAgain(row.spec, row.item, agreement);
+      if (again !== agreement) store.set(id, again);
     }
     await store.fetch(unanswered.ids);
     await fetchRows(unanswered.ids);

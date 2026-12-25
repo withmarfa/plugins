@@ -1,16 +1,10 @@
-import {
-  at,
-  held,
-  mark,
-  without,
-  type Agreement,
-  type PairedStatus,
-  type Unsent,
-} from "./agreement.js";
+import { at, held, mark, type Agreement, type Unsent } from "./agreement.js";
 import type { Item } from "./define.js";
 import { targetPrefix } from "./mapping.js";
-import { mirrors, watchedFields, type Spec } from "./rows.js";
+import { finerOf, mirrors, sayRows, watchedFields, type Spec } from "./rows.js";
 import { lastVendorWord, literalOf, pairedOn } from "./status.js";
+
+type Held = Pick<Item, "id" | "properties">;
 
 export const statusOf = (kind: Spec): string | undefined =>
   kind.fieldMap?.statusField() ?? kind.statusField;
@@ -26,119 +20,124 @@ export const unsentMark = (
       : held(properties, field),
   );
 
-// Whether the item still holds the edit, and the vendor another value.
-export function holdsUnsent(
-  kind: Spec,
-  item: Pick<Item, "properties">,
-  agreement: Agreement,
-  field: string,
-): boolean {
-  const edit = agreement.unsent?.[field];
-  if (edit === undefined) return false;
-  const { properties } = item;
-  const vendor = at(agreement.vendor, field);
-  const { place } = edit;
-  if (place !== undefined)
-    return (
-      edit.mark !== vendor &&
-      [
-        place,
-        `${targetPrefix}${place}`,
-        ...kind.fields.filter((one) => kind.fieldMap?.placeOf(one) === place),
-      ].some((one) => mark(held(properties, one)) === edit.mark)
-    );
-  if (edit.mark !== unsentMark(kind, item, field)) return false;
-  const { paired } = agreement;
-  const word =
-    field === statusOf(kind) && paired ? lastVendorWord(paired) : undefined;
-  if (word !== undefined && mark(word) === edit.mark) return false;
-  // A status that the kind has no word for reads as none.
-  const read = mark(held(properties, field));
-  return read !== vendor || (read === "" && edit.mark !== "");
+const carries = (kind: Spec, item: Held, field: string): boolean =>
+  kind.twoWay &&
+  watchedFields(kind).includes(field) &&
+  !mirrors(kind, field, item.properties);
+
+function hasPair(kind: Spec, word: string | null): boolean {
+  const { fieldMap: map, statusWords } = kind;
+  if (map === undefined)
+    return word === null || (statusWords?.has(word) ?? true);
+  return word === null ? map.statusIdentity() : map.exactLiteral(word);
 }
 
-// Those that no run sent, one a person has since changed among them for as long
-// as what they agreed stands. A status with no exact pair is agreed as the item
-// holds it, so what the two sides last agreed is only in `paired`.
-export function unsentEdits(
+export const permitsStatus = (kind: Spec, item: Held, field: string): boolean =>
+  carries(kind, item, field) &&
+  (kind.fieldMap === undefined || kind.fieldMap.statusField() === field) &&
+  hasPair(kind, literalOf(item.properties, field));
+
+// A word that the mapping doesn't read stands for itself.
+const holdsAlready = (
+  { properties }: Held,
+  { vendor }: Agreement,
+  field: string,
+  word: string | null,
+): boolean => mark(held(properties, field) ?? word) === at(vendor, field);
+
+// A word that a person set and the mapping has no exact pair for: a detail of
+// the item's own type, which the vendor isn't told of and never conflicts with.
+export function ownWord(
   kind: Spec,
-  item: Pick<Item, "properties" | "state" | "updated_at">,
+  item: Held,
   agreement: Agreement,
-): Record<string, Unsent> {
-  const { marfa, paired, vendor } = agreement;
-  const holds = (field: string, edit: Unsent): boolean =>
-    holdsUnsent(kind, item, { ...agreement, unsent: { [field]: edit } }, field);
+): string | null | undefined {
+  const status = kind.fieldMap?.statusField();
+  if (status === undefined || !carries(kind, item, status)) return undefined;
+  const word = literalOf(item.properties, status);
+  const persons =
+    word !== agreement.paired?.base ||
+    agreement.unsent?.[status]?.mark === mark(word);
+  return persons &&
+    !hasPair(kind, word) &&
+    !holdsAlready(item, agreement, status, word)
+    ? word
+    : undefined;
+}
+
+// Whether the item still holds the edit, and the vendor another value.
+export function isUnsent(
+  kind: Spec,
+  item: Held,
+  agreement: Agreement,
+  field: string,
+  { mark: edit, place }: Unsent,
+): boolean {
+  const { properties } = item;
+  if (place !== undefined)
+    return (
+      edit !== at(agreement.vendor, field) &&
+      [place, `${targetPrefix}${place}`].some(
+        (one) => mark(held(properties, one)) === edit,
+      )
+    );
+  if (edit !== unsentMark(kind, item, field)) return false;
+  if (field !== statusOf(kind)) return edit !== at(agreement.vendor, field);
+  const word = literalOf(properties, field);
+  if (holdsAlready(item, agreement, field, word)) return false;
+  // The vendor can hold an exact word more coarsely.
+  const last = agreement.paired && lastVendorWord(agreement.paired);
+  return !(
+    hasPair(kind, word) &&
+    finerOf(kind, item, {
+      source_id: item.id,
+      properties: { [field]: last },
+    })?.has(field)
+  );
+}
+
+// The agreement with the marks of the edits that no run sent, as the item now
+// stands. One that a person has since changed keeps its mark for as long as
+// what they agreed stands.
+export function markUnsent(
+  kind: Spec,
+  item: Pick<Item, "id" | "properties" | "updated_at">,
+  agreement: Agreement,
+): Agreement {
   const unsent = Object.fromEntries(
     Object.entries(agreement.unsent ?? {}).filter(
       ([field, edit]) =>
-        holds(field, edit) ||
+        isUnsent(kind, item, agreement, field, edit) ||
         (edit.place === undefined &&
-          edit.mark === at(marfa, field) &&
-          edit.mark !== at(vendor, field)),
+          edit.mark === at(agreement.marfa, field) &&
+          edit.mark !== at(agreement.vendor, field)),
     ),
   );
   const status = statusOf(kind);
-  const known = status === undefined ? undefined : unsent[status];
-  if (
-    status === undefined ||
-    paired?.base === undefined ||
-    (known !== undefined && holds(status, known)) ||
-    agreement.waiting?.[status] !== undefined ||
-    item.state === "trashed" ||
-    !watchedFields(kind).includes(status) ||
-    mirrors(kind, status, item.properties)
-  )
-    return unsent;
-  const word = literalOf(item.properties, status);
-  const read = held(item.properties, status);
-  // One that the kind has no word for never counts as changed.
-  const unread = word !== null && read === undefined;
-  const edit: Unsent = {
-    mark: mark(word),
-    // One that the mapping reads as another word may not mean the same under the
-    // next mapping.
-    ...(read === word && { at: item.updated_at }),
-  };
-  return word === paired.base ||
-    !(unread || paired.choice === word) ||
-    !holds(status, edit)
-    ? unsent
-    : { ...unsent, [status]: edit };
-}
-
-// The word that the vendor's is in the item's type.
-const vendorBase = (
-  kind: Spec,
-  paired: PairedStatus,
-): string | null | undefined => {
-  const word = lastVendorWord(paired);
-  return word === undefined
-    ? undefined
-    : pairedOn(kind.fieldMap, paired, word).base;
-};
-
-// A status that was never sent is agreed by neither side once another stands in
-// its place, so it is an edit where a person sets it again.
-export function unagreedStatus(
-  kind: Spec,
-  agreement: Agreement,
-  unsent: Readonly<Record<string, Unsent>>,
-): Agreement {
-  const status = statusOf(kind);
   const { paired } = agreement;
-  const base = paired && vendorBase(kind, paired);
-  if (
-    status === undefined ||
-    base === undefined ||
-    paired?.base === undefined ||
-    unsent[status]?.mark === mark(paired.base) ||
-    agreement.unsent?.[status]?.mark !== mark(paired.base)
-  )
-    return agreement;
-  return { ...agreement, paired: { ...paired, base } };
+  if (status === undefined) return { ...agreement, unsent };
+  const word = ownWord(kind, item, agreement);
+  if (word !== undefined && unsent[status]?.mark !== mark(word))
+    unsent[status] = { mark: mark(word), at: item.updated_at };
+  const last = paired && lastVendorWord(paired);
+  // Agreed by neither side once another stands in its place, so that a person
+  // who sets it again makes an edit.
+  const base =
+    paired?.base !== undefined &&
+    last !== undefined &&
+    paired.base !== literalOf(item.properties, status) &&
+    agreement.unsent?.[status]?.mark === mark(paired.base)
+      ? pairedOn(kind.fieldMap, paired, last).base
+      : undefined;
+  return {
+    ...agreement,
+    unsent,
+    ...(paired !== undefined &&
+      base !== undefined && { paired: { ...paired, base } }),
+  };
 }
 
-// The edit of a status that its type now has a word for, as one yet to be sent.
+// A word set when the mapping had no exact pair for it is sent once it has one.
 export function statusAgain(
   kind: Spec,
   item: Item,
@@ -149,69 +148,59 @@ export function statusAgain(
   const edit = status === undefined ? undefined : unsent?.[status];
   if (
     status === undefined ||
-    paired === undefined ||
+    paired?.base === undefined ||
     edit?.at === undefined ||
-    !holdsUnsent(kind, item, agreement, status)
+    item.state === "trashed" ||
+    edit.mark !== unsentMark(kind, item, status) ||
+    !permitsStatus(kind, item, status)
   )
     return agreement;
   const row = literalOf(item.properties, status);
-  const base = paired.base === row ? vendorBase(kind, paired) : paired.base;
   return {
     ...agreement,
-    marfa: { ...agreement.marfa, [status]: mark(base) },
+    marfa: { ...agreement.marfa, [status]: mark(paired.base) },
     waiting: { ...agreement.waiting, [status]: edit.at },
-    edited: {
-      ...agreement.edited,
-      [status]: mark(held(item.properties, status)),
-    },
-    paired: {
-      ...paired,
-      row,
-      ...(base !== undefined && { base }),
-      choice: row,
-    },
-    unsent: without(unsent, new Set([status])) ?? {},
+    paired: { ...paired, row, choice: row },
   };
 }
 
 export function unsentText(
-  kind: Spec,
-  { id, properties }: Item,
-  unsent: Readonly<Record<string, Unsent>>,
+  id: string,
+  edits: Readonly<Record<string, Unsent>>,
 ): string {
-  const edits = Object.entries(unsent);
+  const moved = Object.entries(edits).filter(
+    ([, { place }]) => place !== undefined,
+  );
+  const others = Object.keys(edits).filter(
+    (field) => edits[field]?.place === undefined,
+  );
   const said = (fields: readonly string[], what: string): string[] =>
     fields.length === 0
       ? []
       : [`the change made in Marfa to ${fields.join(", ")} on ${id} ${what}`];
-  const moved = edits.flatMap(([field, { place }]) =>
-    place === undefined ? [] : [{ field, place }],
-  );
-  const status = statusOf(kind);
-  const word = status === undefined ? null : literalOf(properties, status);
-  const inexact = edits.flatMap(([field, { place }]) =>
-    place === undefined &&
-    field === status &&
-    word !== null &&
-    (kind.fieldMap?.exactLiteral(word) ?? kind.statusWords?.has(word)) === false
-      ? [field]
-      : [],
-  );
-  const others = edits.flatMap(([field, { place }]) =>
-    place === undefined && !inexact.includes(field) ? [field] : [],
-  );
   return [
     ...said(
-      moved.map(({ field }) => field),
-      `is not known to have been sent before the mapping moved it, so it is not sent now; it is still in ${moved.map(({ place }) => place).join(", ")}`,
-    ),
-    ...said(
-      inexact,
-      `is not sent while the kind's mapping has no exact pair for the word ${String(word)}`,
+      moved.map(([field]) => field),
+      `is not known to have been sent before the mapping moved it, so it is not sent now; it is still in ${moved.map(([, { place }]) => place).join(", ")}`,
     ),
     ...said(
       others,
-      "is from before the kind was last turned on or mapped, so it is not sent unless it is changed again",
+      "is from before the kind was last turned on or mapped, so it is not sent unless it is changed to another value",
     ),
   ].join("; ");
+}
+
+// `rows` holds the word of each.
+export function ownWordsText(
+  { fieldMap, statusWords, type }: Spec,
+  rows: ReadonlyMap<string, string | null>,
+): string {
+  const words = new Set([...rows.values()].map((word) => word ?? "none"));
+  const list = (type: "conjunction" | "disjunction", all: Iterable<string>) =>
+    new Intl.ListFormat("en", { type }).format(all);
+  const said = sayRows({
+    rows: rows.size,
+    first: [...rows.keys()].slice(0, 3),
+  });
+  return `the vendor is not told of the status ${list("disjunction", words)} on ${said}, since the mapping has no exact pair for it; to have a status sent, use the words of ${type} in ${fieldMap?.target ?? type}, in the same groups: ${list("conjunction", statusWords ?? [])}`;
 }

@@ -356,7 +356,7 @@ export async function answerPreviews<E extends SettingsDeclaration>(
         from = {
           entry: {
             source_id: item.source_id ?? item.id,
-            properties: map.read(item.properties, undefined, item.id),
+            properties: map.read(item.properties),
           },
         };
       } else if (item.type === own.id) {

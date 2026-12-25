@@ -694,9 +694,7 @@ describe("status words carried back", () => {
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
     expect(given.changes).toEqual([]);
     expect(harness.server.row("a:1").properties["status"]).toBe("canceled");
-    expect(harness.problems()["mapping-status-back:entry:canceled"]).toContain(
-      id,
-    );
+    expect(harness.problems()["mapping-status-back:entry"]).toContain(id);
 
     // The vendor's next change to the word is written over it.
     given.entries = [
@@ -854,13 +852,13 @@ describe("a preview of a kind's mapping", () => {
     expect(conditions.size).toBe(0);
   });
 
-  it("names a target word the kind cannot carry back among a stored item's conditions", async () => {
+  it("keeps a target word of a stored item that the kind cannot carry back", async () => {
     mapFields(standard, { overrides: { waiting: "blocked" } });
     expect(await harness.twoWay(held())).toBe(0);
     const row = harness.server.edit(harness.server.row("a:1").id, {
       status: "canceled",
     });
-    const { result, conditions } = await previewOf({
+    const { result } = await previewOf({
       kind,
       mapping,
       own,
@@ -868,12 +866,6 @@ describe("a preview of a kind's mapping", () => {
       from: { item: itemOf(row) },
     });
     expect(result.properties["status"]).toBe("canceled");
-    expect([...conditions.keys()]).toEqual([
-      "mapping-status-back:entry:canceled",
-    ]);
-    expect(conditions.get("mapping-status-back:entry:canceled")).toContain(
-      row.id,
-    );
   });
 
   it("writes back a stored item on the kind's own type, when that is the target, without rendering it again", async () => {

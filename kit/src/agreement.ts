@@ -186,8 +186,8 @@ export interface Unsent {
   mark: string;
   // The item's field that still holds it, where the mapping moved this one on.
   place?: string;
-  // When a status was set that its type had no exact word for, where it is sent
-  // once the type has one.
+  // When a status was set that the mapping had no exact pair for, where it is
+  // sent once the mapping has one.
   at?: string;
 }
 
