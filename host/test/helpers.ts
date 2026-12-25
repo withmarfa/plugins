@@ -42,12 +42,14 @@ export function sha256(text: string | Buffer): string {
 // output, then serves until `SIGTERM`, or exits with `exit` after writing
 // `error` to standard error. `stops-when-woken` is a connector that finds
 // itself paused at the run the wake signal starts: it exits 0 then.
+// `refused-when-woken` is one that finds its key refused there: it exits 3.
 export function connectorCode(
   behavior:
     | { exit: number; error?: string }
     | "serve"
     | "slow-to-listen"
-    | "stops-when-woken" = "serve",
+    | "stops-when-woken"
+    | "refused-when-woken" = "serve",
 ): string {
   // A connector built on the kit listens for the wake signal only once it
   // has loaded, and until then the signal ends it.
@@ -56,7 +58,9 @@ export function connectorCode(
       ? `setTimeout(() => { process.on("SIGUSR2", () => console.log("WOKEN")); console.log("LISTENING"); }, 500);`
       : behavior === "stops-when-woken"
         ? `process.on("SIGUSR2", () => { console.log("WOKEN"); process.exit(0); });`
-        : `process.on("SIGUSR2", () => console.log("WOKEN"));`;
+        : behavior === "refused-when-woken"
+          ? `process.on("SIGUSR2", () => { console.log("WOKEN"); process.exit(3); });`
+          : `process.on("SIGUSR2", () => console.log("WOKEN"));`;
   const start = `import { createHash } from "node:crypto";
 ${listen}
 process.on("SIGTERM", () => { console.log("TERM"); process.exit(0); });
@@ -73,7 +77,8 @@ console.log("START " + JSON.stringify({
   if (
     behavior === "serve" ||
     behavior === "slow-to-listen" ||
-    behavior === "stops-when-woken"
+    behavior === "stops-when-woken" ||
+    behavior === "refused-when-woken"
   )
     return `${start}setInterval(() => {}, 60_000);
 `;
