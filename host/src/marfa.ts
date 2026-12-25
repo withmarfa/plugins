@@ -20,10 +20,14 @@ type Refusal =
   | { ok: false; from: "nothing"; reason: string };
 
 function notMarfa(origin: string, status: number): Refusal {
+  const said = `${origin} answered ${String(status)}, but not as Marfa: the answer has no ${CONTRACT_HEADER} header`;
   return {
     ok: false,
     from: "another server",
-    reason: `${origin} answered ${String(status)}, but not as Marfa: the answer has no ${CONTRACT_HEADER} header. A proxy or another server may be answering at this address, asking for a sign-in of its own or removing the header. Let this host reach Marfa there directly`,
+    reason:
+      status < 300 || [401, 403, 404].includes(status)
+        ? `${said}. A proxy or another server may be answering at this address, asking for a sign-in of its own or removing the header. Let this host reach Marfa there directly`
+        : `${said}, so it came from a proxy in front of Marfa or from another server at this address`,
   };
 }
 
@@ -101,7 +105,7 @@ export async function redeem(
     };
   if (answer.from === "another server")
     throw new RedeemRefused(
-      `${answer.reason}, then install again with the same link.`,
+      `${answer.reason}. Install again with the same link once Marfa answers there.`,
     );
   if (answer.from === "nothing")
     throw new RedeemRefused(
@@ -130,6 +134,8 @@ export async function redeem(
 export type SelfAnswer =
   | { kind: "ok"; self: Self }
   | { kind: "unlinked" }
+  // The key was refused, but not by a Marfa known to be the one this host is linked to.
+  | { kind: "stranger"; reason: string }
   | { kind: "failed"; reason: string };
 
 export type Minted =
@@ -177,10 +183,22 @@ export interface HostApi {
   ): Promise<string | undefined>;
 }
 
+// The `instance_id` of the Marfa a host is linked to, once an answer has given it.
+export interface LinkedInstance {
+  id?: string | undefined;
+  keep: (id: string) => void;
+}
+
+type Served = { id: string } | { unread: string };
+
+const newLink =
+  "install with a new link: marfa-connector-host install '<link>'";
+
 export function hostApi(
   origin: string,
   hostKey: string,
   send: typeof fetch = fetch,
+  linked: LinkedInstance = { keep: () => undefined },
 ): HostApi {
   const host = createClient({
     baseUrl: origin,
@@ -206,14 +224,51 @@ export function hostApi(
     const own = listed.data.data.find((one) => one.key_id === key.data.id);
     return { ok: true as const, own };
   };
+  const askSelf = (signal: AbortSignal) =>
+    call(origin, () => host.GET("/connector-hosts/self", { signal }));
+  const anyone = createClient({
+    baseUrl: origin,
+    credential: "none",
+    fetch: uncredentialed(send),
+  });
+  const servedInstance = async (signal: AbortSignal): Promise<Served> => {
+    const answer = await call(origin, () => anyone.GET("/", { signal }));
+    if (!answer.ok) return { unread: answer.reason };
+    const id: unknown = answer.data.instance_id;
+    return typeof id === "string" && id !== ""
+      ? { id }
+      : { unread: "its answer named no instance_id" };
+  };
+  const strangerReason = (served: Served): string => {
+    if ("unread" in served)
+      return `${origin} refused this host's key and did not say which Marfa it is (${served.unread})`;
+    if (linked.id !== undefined)
+      return `another Marfa answers at ${origin}, not the one this host is linked to. Start the one it is linked to on its own data again, or, if the new one replaces it, as after a restore from a backup, ${newLink}`;
+    return `Marfa at ${origin} refused this host's key, and this host does not know which Marfa it is linked to: it was removed there, or another Marfa answers. Start the Marfa it is linked to on its own data again, or ${newLink}`;
+  };
   return {
+    // One Marfa can take another's place between two requests, so an ID counts only between two answers that agree on the key.
     async self() {
-      const answer = await call(origin, () =>
-        host.GET("/connector-hosts/self", { signal: timeout() }),
-      );
-      if (answer.ok) return { kind: "ok", self: answer.data };
-      if (refusedKey(answer)) return { kind: "unlinked" };
-      return { kind: "failed", reason: answer.reason };
+      const deadline = timeout();
+      const answer = await askSelf(deadline);
+      if (answer.ok) {
+        if (linked.id === undefined) {
+          const served = await servedInstance(deadline);
+          if ("id" in served && (await askSelf(deadline)).ok) {
+            linked.id = served.id;
+            linked.keep(served.id);
+          }
+        }
+        return { kind: "ok", self: answer.data };
+      }
+      if (!refusedKey(answer)) return { kind: "failed", reason: answer.reason };
+      const served = await servedInstance(deadline);
+      const again = await askSelf(deadline);
+      if (again.ok) return { kind: "ok", self: again.data };
+      if (!refusedKey(again)) return { kind: "failed", reason: again.reason };
+      return "id" in served && served.id === linked.id
+        ? { kind: "unlinked" }
+        : { kind: "stranger", reason: strangerReason(served) };
     },
     async mint(plugin) {
       const answer = await call(origin, () =>

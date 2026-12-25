@@ -458,6 +458,26 @@ describe("the connector, run as a process", () => {
     expect(showRows()).toHaveLength(23);
   });
 
+  it("archives a show unfollowed while the show kind was off once the kind is on again", async () => {
+    serve("/show.xml", episodesOf(1));
+    serve("/other.xml", episodesOf(1, "other"), { title: "Other" });
+    const one = `${feeds.base}/show.xml`;
+    await once(`${one}\n${feeds.base}/other.xml`);
+    const turn = (enabled: boolean) => {
+      marfa.mapping.version += 1;
+      marfa.mapping.kinds["show"] = { enabled };
+    };
+    turn(false);
+    await once(one);
+    turn(true);
+    await once(one);
+    expect(
+      Object.fromEntries(
+        showRows().map((row) => [row.properties["title"], row.state]),
+      ),
+    ).toMatchObject({ Other: "archived" });
+  });
+
   it("keeps an episode's row when its feed gives it a new guid with the same title and date", async () => {
     serve("/show.xml", episodesOf(3));
     await once();

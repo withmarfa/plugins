@@ -14,6 +14,7 @@ import { cap, keepSecret, type Logger } from "./log.js";
 import {
   fieldMapOf,
   previewOf,
+  type Closed,
   type KindMapping,
   type Mapping,
   type PreviewResult,
@@ -42,6 +43,7 @@ export interface PreviewWork<E extends SettingsDeclaration> {
   readonly marfa: Marfa;
   readonly connectorId: string;
   readonly plugin: string;
+  readonly closed: Closed;
   readonly logger: Logger;
   readonly signal: AbortSignal;
 }
@@ -259,7 +261,7 @@ export async function answerPreviews<E extends SettingsDeclaration>(
   const typeOf = async (id: string): Promise<ResolvedType> => {
     let held = types.get(id);
     if (held === undefined) {
-      held = marfa.resolvedType(id);
+      held = marfa.resolvedType(work.closed.get(id) ?? id);
       types.set(id, held);
     }
     const type = await held.catch((error: unknown) => {
@@ -322,6 +324,10 @@ export async function answerPreviews<E extends SettingsDeclaration>(
     const held: KindMapping = mapping.kinds[preview.kind] ?? {};
     const chosen: KindMapping = preview.mapping ?? held;
     const target = await typeOf(chosen.target_type ?? own.id);
+    if (work.closed.has(target.id))
+      throw new Unrenderable(
+        `the connector's key does not write the type ${target.id}`,
+      );
     const read =
       preview.item_id === null ? undefined : await itemOf(preview.item_id);
     const item = read?.item;

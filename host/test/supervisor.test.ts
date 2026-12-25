@@ -1275,6 +1275,120 @@ describe("the connector host's supervisor", () => {
     expect(lines.join("\n")).toContain("install with a new link");
   });
 
+  describe("while another Marfa answers at its address", () => {
+    async function twoRunning() {
+      const host = supervised();
+      const { api, server, step, starts, supervisor } = host;
+      const code = server.serve("one", connectorCode("refused-when-woken"));
+      api.connectors = [
+        assigned("rss", "0.0.1", code),
+        assigned("news", "0.0.1", code),
+      ];
+      await step();
+      const one = (plugin: string) =>
+        supervisor.status().connectors.find((held) => held.plugin === plugin);
+      const refuse = async (plugin: string): Promise<void> => {
+        const pid = one(plugin)?.pid;
+        if (pid === undefined) throw new Error(`${plugin} does not run`);
+        process.kill(pid, "SIGUSR2");
+        await until(() => one(plugin)?.pid !== pid);
+        await supervisor.settled();
+      };
+      const swap = (stranger: boolean): void => {
+        api.answer = stranger
+          ? { kind: "stranger", reason: "another Marfa answers" }
+          : undefined;
+        api.mintAnswer = stranger ? { kind: "unlinked" } : undefined;
+      };
+      await until(
+        () => starts("rss").length === 1 && starts("news").length === 1,
+      );
+      return { ...host, one, refuse, swap };
+    }
+
+    it("starts and mints nothing, and starts each connector again on the key it had once its own answers", async () => {
+      const { api, clock, home, step, starts, spawned, supervisor, ...host } =
+        await twoRunning();
+      host.swap(true);
+      await host.refuse("rss");
+      await step();
+      expect(supervisor.status().pollError).toBe("another Marfa answers");
+      await host.refuse("news");
+      expect(host.lines.at(-1)).toMatch(
+        /^news: exited 3 .*; it starts again once the Marfa this host is linked to answers$/,
+      );
+      for (let n = 0; n < 30; n++) {
+        clock.advance(minute);
+        await step();
+      }
+      for (const plugin of ["rss", "news"]) {
+        expect(host.one(plugin)).toMatchObject({
+          state: "stopped",
+          detail:
+            "it starts again once the Marfa this host is linked to answers",
+        });
+        expect(spawned(plugin)).toBe(1);
+        expect(existsSync(home.key(plugin))).toBe(true);
+      }
+      host.swap(false);
+      clock.advance(5 * minute);
+      await step();
+      await until(
+        () => starts("rss").length === 2 && starts("news").length === 2,
+      );
+      for (const plugin of ["rss", "news"]) {
+        const [first, again] = starts(plugin);
+        expect(again?.key).toBe(first?.key);
+      }
+      await host.poll();
+      expect(api.keys).toHaveLength(2);
+      expect(api.reports).toEqual([]);
+      expect(supervisor.status().pollError).toBeUndefined();
+    });
+
+    it("holds back no connector whose key it refused just after that key was minted", async () => {
+      const { api, clock, step, starts, spawned, ...host } = await twoRunning();
+      await host.refuse("rss");
+      await step();
+      await until(() => starts("rss").length === 2);
+      expect(api.keys).toHaveLength(3);
+      host.swap(true);
+      await host.refuse("rss");
+      expect(host.one("rss")?.detail).toMatch(/refused.* twice/);
+      await step();
+      host.swap(false);
+      clock.advance(5 * minute);
+      await step();
+      await until(() => starts("rss").length === 3);
+      expect(starts("rss")[2]?.key).toBe(starts("rss")[1]?.key);
+      expect(api.keys).toHaveLength(3);
+      expect(spawned("rss")).toBe(3);
+    });
+
+    it("still says what holds a connector that its own Marfa's answer doesn't start", async () => {
+      const { api, server, poll, step, supervisor } = supervised();
+      api.connectors = [
+        assigned("rss", "0.0.1", server.serve("2", connectorCode({ exit: 2 }))),
+        assigned(
+          "news",
+          "0.0.1",
+          server.serve("4", connectorCode({ exit: 4 })),
+        ),
+      ];
+      await step();
+      const held = () => supervisor.status().connectors;
+      await until(() => held().every((one) => one.lastExit !== undefined));
+      expect(held()[1]?.nextStart).toBeDefined();
+      api.answer = { kind: "stranger", reason: "another Marfa answers" };
+      await poll();
+      expect(held().map((one) => one.detail)).toEqual([
+        "its code or command line is wrong; it waits for another version",
+        "a setting is missing or wrong; it waits for the owner to change its settings and run it",
+      ]);
+      expect(held()[1]?.nextStart).toBeUndefined();
+    });
+  });
+
   it("keeps the connectors running when Marfa cannot be reached, asking again after growing waits", async () => {
     const { api, server, step, poll, starts, supervisor, clock } = supervised();
     api.connectors = [
@@ -1513,7 +1627,7 @@ describe("the connector host's supervisor", () => {
     expect(spawned("rss")).toBe(4);
     expect(api.keys).toHaveLength(3);
     expect(supervisor.status().connectors[0]?.detail).toContain(
-      "refused its key twice",
+      "its key was refused twice",
     );
     api.connectors = [assigned("rss", "0.0.2", refused, { key_minted: true })];
     clock.advance(minute);
@@ -1530,6 +1644,43 @@ describe("the connector host's supervisor", () => {
         .map((one) => one.key),
     ).toEqual([2, 3].map((at) => sha256(api.keys[at] ?? "")));
   });
+
+  it.each([
+    ["tries the key it has where Marfa still holds it", true, 0],
+    ["mints a key where Marfa holds none", false, 1],
+  ])(
+    "starts a connector held after exit 3 for each run the owner asks for, and %s",
+    async (_, key_minted, mints) => {
+      const { api, server, step, starts, clock, supervisor, spawned } =
+        supervised();
+      const refused = server.serve("rss-1", connectorCode({ exit: 3 }));
+      const settled = async (count: number): Promise<void> => {
+        await until(() => starts("rss").length === count);
+        await until(
+          () => supervisor.status().connectors[0]?.state === "stopped",
+        );
+        clock.advance(60 * minute);
+        await step();
+        expect(spawned("rss")).toBe(count);
+      };
+      api.connectors = [assigned("rss", "0.0.1", refused, { key_minted })];
+      await step();
+      await settled(2);
+      expect(api.keys).toHaveLength(2);
+      for (const [at, run_requested_at] of [
+        "2026-11-23T09:10:00Z",
+        "2026-11-23T09:20:00Z",
+      ].entries()) {
+        api.connectors = [
+          assigned("rss", "0.0.1", refused, { key_minted, run_requested_at }),
+        ];
+        clock.advance(minute);
+        await step();
+        await settled(2 + (at + 1) * (1 + mints));
+        expect(api.keys).toHaveLength(2 + (at + 1) * mints);
+      }
+    },
+  );
 
   it("does not restart after exit 2 until Marfa holds another version", async () => {
     const { api, server, step, starts, clock, supervisor, spawned } =

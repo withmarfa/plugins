@@ -454,7 +454,12 @@ describe("the App's JWT", () => {
   });
 
   it("is refused for another issuer, even signed with the App's key", async () => {
-    expect((await asApp(jwt({ iss: "99999" }))).status).toBe(401);
+    // The answer GitHub gives to an ID that no App has.
+    const another = await asApp(jwt({ iss: "99999" }));
+    expect(another.status).toBe(404);
+    expect(((await another.json()) as { message: string }).message).toBe(
+      "Integration not found",
+    );
     expect((await asApp(jwt({ iss: undefined }))).status).toBe(401);
   });
 

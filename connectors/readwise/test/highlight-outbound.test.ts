@@ -746,6 +746,20 @@ describe("the bin", () => {
       },
     );
 
+    it("leaves the person's own newer highlight of the passage in Reader where a refused token made nothing", async () => {
+      const item = await lose(article, "unauthorized");
+      run.vendor.documents.set("theirs", {
+        id: "theirs",
+        category: "highlight",
+        parent_id: "doc-1",
+        content: "a new passage",
+        created_at: new Date().toISOString(),
+      });
+      await run.change(bin(item));
+      expect(left()).toHaveLength(1);
+      expect(run.intents.size).toBe(0);
+    });
+
     it("leaves the person's own older highlight of the passage in Reader", async () => {
       run.vendor.documents.set("theirs", {
         id: "theirs",

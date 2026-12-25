@@ -1723,6 +1723,26 @@ describe("a relation to an issue in a repository left out", () => {
   });
 });
 
+it.each([
+  ["github_private_key", { github_private_key: appKey() }],
+  ["github_app_id", { github_app_id: "54321" }],
+])(
+  "stops for the owner, naming %s, where GitHub refuses the App, and sends an edit made meanwhile once that is mended",
+  async (setting, wrong) => {
+    const issue = github.addIssue(github.addRepository("someone/tracker"));
+    await ok();
+    marfa.edit(row(issue.node).id, { title: "Edited in Marfa" });
+    const refused = await once(wrong);
+    expect(refused.code, refused.output).toBe(4);
+    expect(marfa.runs.at(-1)?.error).toContain(setting);
+    for (const value of Object.values(wrong))
+      expect(marfa.runs.at(-1)?.error).not.toContain(value);
+    expect(row(issue.node).state).toBe("active");
+    await ok();
+    expect(issue.title).toBe("Edited in Marfa");
+  },
+);
+
 async function onceWithToken(
   token: string,
   extra: Record<string, unknown> = {},
@@ -1760,14 +1780,14 @@ describe("a personal access token run", () => {
     expect(row(issue.node).properties["title"]).toBe("Token issue");
   });
 
-  it("fails the run with a clear message when the token is rejected (401), and does not archive rows", async () => {
+  it("stops for the owner, naming the setting, when the token is rejected (401), and does not archive rows", async () => {
     const repository = github.addRepository("someone/tracker");
     github.addIssue(repository);
     await onceWithToken(personalToken);
     expect(marfa.rows.some((r) => r.type === "github.repository")).toBe(true);
     const result = await onceWithToken("wrong_token_12345678");
-    expect(result.code).toBe(1);
-    expect(result.output).toContain("github_personal_token");
+    expect(result.code).toBe(4);
+    expect(result.output).toContain("GitHub refused github_personal_token");
     expect(result.output).not.toContain("wrong_token");
     expect(
       marfa.rows.filter(
@@ -1940,7 +1960,7 @@ describe("a personal access token run", () => {
     expect(github.issues).toHaveLength(1);
   });
 
-  it("fails a token revoked during a repository read without pausing or archiving its rows", async () => {
+  it("stops for the owner on a token revoked during a repository read without pausing or archiving its rows", async () => {
     const repository = github.addRepository("someone/tracker");
     const issue = github.addIssue(repository);
     await onceWithToken(personalToken);
@@ -1950,7 +1970,7 @@ describe("a personal access token run", () => {
         github.personalToken = "replacement-token";
     };
     const result = await onceWithToken(personalToken);
-    expect(result.code, result.output).toBe(1);
+    expect(result.code, result.output).toBe(4);
     expect(result.output).toContain("github_personal_token");
     expect(result.output).not.toContain(personalToken);
     expect(row(issue.node).state).toBe("active");

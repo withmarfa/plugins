@@ -77,6 +77,22 @@ export async function proveKeys(
     );
 
     await check(
+      "keys: the host's key without the type its plugin brought is refused at start with exit 3, for the host to mint one that holds it",
+      async () => {
+        await updateKey(minted.id, { type_permissions: {} });
+        const refused = await runner(minted.key).once();
+        await updateKey(minted.id, {
+          type_permissions: { "proof.thing": "write" },
+        });
+        const said =
+          "To let this connector write the type proof.thing, revoke its key, and its host makes a new one.";
+        if (refused.code !== 3 || !refused.output.includes(said))
+          throw new Error(`exited ${String(refused.code)}: ${refused.output}`);
+        return `exited 3: ${said}`;
+      },
+    );
+
+    await check(
       "keys: the API mints no key under the source of an installed plugin's connector",
       async () => {
         const { error, response } = await marfa.POST("/keys", {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { hostApi, redeem, RedeemRefused } from "../src/marfa.js";
 import { assigned, marfaAnswer } from "./helpers.js";
 
@@ -83,31 +83,167 @@ describe("the connector host's calls to Marfa", () => {
     );
   });
 
-  it("asks for its connectors with its own key, and reads 401 as unlinked", async () => {
+  describe("asking what the host runs", () => {
+    const origin = "https://marfa.example.com";
+    const ours = "019f0000-0000-7000-8000-000000000001";
     const self = {
       id: "host-1",
       name: "Studio Mac",
       connectors: [assigned("rss", "0.0.1", undefined)],
     };
-    const { send, sent } = recorder(
-      marfaAnswer(200, self),
-      marfaAnswer(401, { error: { code: "unauthorized" } }),
-      marfaAnswer(503, { error: { code: "unavailable" } }),
-    );
-    const api = hostApi("https://marfa.example.com", "marfa_k1_host", send);
-    await expect(api.self()).resolves.toEqual({ kind: "ok", self });
-    await expect(api.self()).resolves.toEqual({ kind: "unlinked" });
-    await expect(api.self()).resolves.toEqual({
-      kind: "failed",
-      reason: "503 unavailable",
+    const accepted = () => marfaAnswer(200, self);
+    const refused = () => marfaAnswer(401, { error: { code: "unauthorized" } });
+    const named = (id: unknown) =>
+      marfaAnswer(200, { name: "Marfa", instance_id: id });
+    const asking = (id: string | undefined, ...answers: Response[]) => {
+      const { send, sent } = recorder(...answers);
+      const kept: string[] = [];
+      const api = hostApi(origin, "marfa_k1_host", send, {
+        id,
+        keep: (one) => kept.push(one),
+      });
+      return {
+        api,
+        kept,
+        asked: () => sent.map((one) => [one.method, one.url, one.auth]),
+      };
+    };
+    const own = [
+      "GET",
+      `${origin}/connector-hosts/self`,
+      "Bearer marfa_k1_host",
+    ];
+    const root = ["GET", `${origin}/`, null];
+
+    it("asks with its own key, and only once while Marfa accepts it", async () => {
+      const { api, asked } = asking(
+        ours,
+        accepted(),
+        marfaAnswer(503, { error: { code: "unavailable" } }),
+      );
+      await expect(api.self()).resolves.toEqual({ kind: "ok", self });
+      await expect(api.self()).resolves.toEqual({
+        kind: "failed",
+        reason: "503 unavailable",
+      });
+      expect(asked()).toEqual([own, own]);
     });
-    expect(sent.map((one) => [one.method, one.url, one.auth])).toEqual(
-      Array.from({ length: 3 }, () => [
-        "GET",
-        "https://marfa.example.com/connector-hosts/self",
-        "Bearer marfa_k1_host",
-      ]),
+
+    it("keeps the ID of the Marfa that accepts its key, once", async () => {
+      const { api, asked, kept } = asking(
+        undefined,
+        accepted(),
+        named(ours),
+        accepted(),
+        accepted(),
+      );
+      await expect(api.self()).resolves.toEqual({ kind: "ok", self });
+      await expect(api.self()).resolves.toEqual({ kind: "ok", self });
+      expect(kept).toEqual([ours]);
+      expect(asked()).toEqual([own, root, own, own]);
+    });
+
+    it("keeps no ID that another Marfa can have given, and none it was not given", async () => {
+      const { api, kept } = asking(
+        undefined,
+        ...[accepted(), named("another"), refused()],
+        ...[accepted(), named(undefined)],
+        ...[accepted(), marfaAnswer(500, { error: { code: "internal" } })],
+      );
+      for (let n = 0; n < 3; n++)
+        await expect(api.self()).resolves.toEqual({ kind: "ok", self });
+      expect(kept).toEqual([]);
+    });
+
+    it("reads a refusal as unlinked only from the Marfa it is linked to", async () => {
+      const { api, asked } = asking(ours, refused(), named(ours), refused());
+      await expect(api.self()).resolves.toEqual({ kind: "unlinked" });
+      expect(asked()).toEqual([own, root, own]);
+    });
+
+    it.each([
+      ["another ID", ours, named("another"), "another Marfa answers at"],
+      ["no ID", ours, named(undefined), "its answer named no instance_id"],
+      [
+        "an error",
+        ours,
+        marfaAnswer(503, { error: { code: "unavailable" } }),
+        "did not say which Marfa it is (503 unavailable)",
+      ],
+      [
+        "another server's page",
+        ours,
+        new Response("<h1>Hello</h1>", { status: 200 }),
+        "but not as Marfa",
+      ],
+      [
+        "any ID while the host knows none",
+        undefined,
+        named(ours),
+        "does not know which Marfa it is linked to",
+      ],
+    ])(
+      "reads a refusal as a stranger's when the address gives %s",
+      async (_, id, root, reason) => {
+        const { api, kept } = asking(id, refused(), root, refused());
+        await expect(api.self()).resolves.toEqual({
+          kind: "stranger",
+          reason: expect.stringContaining(reason) as string,
+        });
+        expect(kept).toEqual([]);
+      },
     );
+
+    it("goes on when its own Marfa takes the other's place between two requests", async () => {
+      const { api } = asking(ours, refused(), named(ours), accepted());
+      await expect(api.self()).resolves.toEqual({ kind: "ok", self });
+    });
+
+    it("reads nothing into a refusal when nothing answers the second time", async () => {
+      const { api } = asking(ours, refused(), named(ours));
+      await expect(api.self()).resolves.toEqual({
+        kind: "failed",
+        reason: "no answer scripted",
+      });
+    });
+
+    it("gives all the requests of one poll a single deadline", async () => {
+      const deadlines: AbortController[] = [];
+      const timeout = vi
+        .spyOn(AbortSignal, "timeout")
+        .mockImplementation(() => {
+          const deadline = new AbortController();
+          deadlines.push(deadline);
+          return deadline.signal;
+        });
+      try {
+        let asked = 0;
+        const api = hostApi(
+          origin,
+          "marfa_k1_host",
+          (input) => {
+            asked += 1;
+            if (asked === 1) return Promise.resolve(refused());
+            const { signal } = input as Request;
+            return new Promise((_, reject) => {
+              const end = (): void => {
+                reject(new Error("the deadline passed"));
+              };
+              if (signal.aborted) end();
+              signal.addEventListener("abort", end);
+              deadlines[0]?.abort();
+            });
+          },
+          { id: ours, keep: () => undefined },
+        );
+        await expect(api.self()).resolves.toEqual({
+          kind: "failed",
+          reason: "the deadline passed",
+        });
+      } finally {
+        timeout.mockRestore();
+      }
+    });
   });
 
   describe("when another server answers in Marfa's place", () => {
@@ -156,6 +292,24 @@ describe("the connector host's calls to Marfa", () => {
           await expect(asked).rejects.toThrow(answered(status));
         await expect(redeem(origin, "code", html(status))).rejects.toThrow(
           answered(status),
+        );
+      },
+    );
+
+    it.each([200, 401, 403, 404])(
+      "says of its %i to let this host reach Marfa directly",
+      async (status) => {
+        await expect(redeem(origin, "code", html(status))).rejects.toThrow(
+          "removing the header. Let this host reach Marfa there directly. Install again with the same link once Marfa answers there.",
+        );
+      },
+    );
+
+    it.each([409, 413, 502])(
+      "says of its %i only where it comes from",
+      async (status) => {
+        await expect(redeem(origin, "code", html(status))).rejects.toThrow(
+          `${answered(status)}: the answer has no X-Marfa-Contract header, so it came from a proxy in front of Marfa or from another server at this address. Install again with the same link once Marfa answers there.`,
         );
       },
     );

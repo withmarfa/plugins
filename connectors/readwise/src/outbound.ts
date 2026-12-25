@@ -25,7 +25,7 @@ import type { settings } from "./settings.js";
 import { createSource, updateSource } from "./source-outbound.js";
 import { highlightType } from "./types.js";
 
-/** A refused token and a rate limit hold back only what goes through the API that answered so. */
+/** A rate limit, and an API the token may not use, hold back only what goes through the API that answered so. */
 async function mapped<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
@@ -35,11 +35,8 @@ async function mapped<T>(work: () => Promise<T>): Promise<T> {
         scope: error.api,
         retryAt: error.until,
       });
-    if (error instanceof ReadwiseAuthorizationError)
-      throw new Unreachable(
-        `${error.api} does not let this access token read (HTTP ${String(error.status)})`,
-        { scope: error.api },
-      );
+    if (error instanceof ReadwiseAuthorizationError && error.status === 403)
+      throw new Unreachable(error.message, { scope: error.api });
     if (error instanceof ReadFailed)
       throw new Unreachable(
         `Readwise could not be read, so this is tried again next run: ${error.message}`,

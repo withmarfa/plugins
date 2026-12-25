@@ -52,6 +52,10 @@ export class Home {
     return join(this.root, "host.key");
   }
 
+  get instanceId(): string {
+    return join(this.root, "instance-id");
+  }
+
   get status(): string {
     return join(this.root, "status.json");
   }

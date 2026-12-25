@@ -44,9 +44,10 @@ export function heldRows(
   const keys = new Set<string>();
   const passages = new Set<string>();
   let unlinkedCreate = false;
-  for (const { change, request, suspended } of intents) {
+  for (const { change, request, suspended, requestNotApplied } of intents) {
     const made = sentHighlight(request, account);
-    if (made?.passage !== undefined) passages.add(made.passage);
+    if (made?.passage !== undefined && requestNotApplied !== true)
+      passages.add(made.passage);
     const link = change.item.properties["canonical_key"];
     for (const key of [change.item.id, change.item.source_id, link, made?.link])
       if (typeof key === "string") keys.add(key);

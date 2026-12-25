@@ -2,6 +2,7 @@ import type { Gate, Open, Passage } from "./gate.js";
 import type { HeldSettings } from "./settings.js";
 import { isDeepStrictEqual } from "node:util";
 import {
+  CONTRACT_HEADER,
   pages,
   type components,
   type MarfaClient,
@@ -139,25 +140,19 @@ export class MarfaUnreachable extends Error {
 }
 
 // The key no longer reaches what the connector writes, found on a run: every
-// later write would be refused too.
+// later write would be refused too. The next start says what mends it.
 export class KeyNarrowed extends Error {
   override name = "KeyNarrowed";
 }
 
-export function keyNarrowerThanTypes(
+export const typesNotWritten = (key: Key, types: Iterable<string>): string[] =>
+  [...types].filter((name) => key.type_permissions[name] !== "write");
+
+export const edgesNotWritten = (
   key: Key,
-  types: ReadonlySet<string>,
-  connections: ReadonlySet<string>,
-): string[] {
-  return [
-    ...[...types]
-      .filter((name) => key.type_permissions[name] !== "write")
-      .map((name) => `type ${name}`),
-    ...[...connections]
-      .filter((name) => key.edge_permissions[name] !== "write")
-      .map((name) => `edge ${name}`),
-  ];
-}
+  connections: Iterable<string>,
+): string[] =>
+  [...connections].filter((name) => key.edge_permissions[name] !== "write");
 
 // The address cannot be used whatever Marfa does: it redirects, or is not a
 // URL. No retry mends it.
@@ -197,6 +192,17 @@ function transportError(error: TypeError): Error {
     cause,
     fault: typeof named === "string" ? faults.get(named) : undefined,
   });
+}
+
+// Marfa names its contract on every answer, a refusal included.
+const fromMarfa = ({ headers }: Response): boolean =>
+  headers.has(CONTRACT_HEADER);
+
+function notMarfa(url: string, status: number): string {
+  const said = `${new URL(url).origin} answered ${String(status)}, but not as Marfa: the answer has no ${CONTRACT_HEADER} header`;
+  return [401, 403, 404].includes(status)
+    ? `${said}. A proxy or another server may be answering at this address, asking for a sign-in of its own or removing the header. Let the connector reach Marfa there directly`
+    : `${said}, so it came from a proxy in front of Marfa or from another server at this address`;
 }
 
 // How long a call may take: `whole` for all of it; `quiet` without a byte of
@@ -264,6 +270,12 @@ export function marfaFetch(
             : request.clone(),
           ends,
         );
+        // Read as Marfa's, a 401 would condemn the key, a 403 refuse a row or a
+        // file for good, and a 404 say that a row or a type is gone.
+        if ([401, 403, 404].includes(response.status) && !fromMarfa(response)) {
+          await response.body?.cancel();
+          throw new MarfaUnreachable(notMarfa(request.url, response.status));
+        }
         if (response.status !== 429 || gate === undefined) return response;
         gate.close(retryAfter(response));
         if (open === undefined) return response;
@@ -379,6 +391,15 @@ function written(
 }
 
 function refusal(response: Response, error: unknown): Refusal {
+  if (!fromMarfa(response))
+    return new Refusal(
+      response.status,
+      // A proxy's own limit refuses a row for its size as surely as Marfa's.
+      response.status === 413 ? "request_too_large" : "unknown",
+      notMarfa(response.url, response.status),
+      {},
+      retryAfter(response),
+    );
   const envelope = (
     error as
       | { error?: { code?: unknown; message?: unknown; details?: unknown } }
@@ -570,7 +591,8 @@ export class Marfa {
   ): Promise<{ data: Item[]; tombstones: Tombstone[] }> {
     const fresh = "links" in by ? by.fresh : undefined;
     let reads = this.types?.reads(type) ?? [type];
-    if ("ids" in by || fresh === "target") reads = reads.slice(0, 1);
+    if ("ids" in by) reads = [this.types?.readable(type) ?? type];
+    else if (fresh === "target") reads = reads.slice(0, 1);
     // The target last, since that is where a person can add a row.
     else if (fresh === "all") reads.reverse();
     const found = { data: [] as Item[], tombstones: [] as Tombstone[] };
@@ -829,7 +851,12 @@ export class Marfa {
     return data.item;
   }
 
-  async resolvedType(id: string): Promise<ResolvedType | undefined> {
+  // A type given by its declaration is taken as declared, whatever Marfa holds
+  // under its ID, and only what it hangs from is read.
+  async resolvedType(
+    type: string | TypeDefinition,
+  ): Promise<ResolvedType | undefined> {
+    const id = typeof type === "string" ? type : type.id;
     const fields = new Set<string>();
     const tables = new Set<string>();
     const above: string[] = [];
@@ -840,15 +867,14 @@ export class Marfa {
     let next: string | undefined = id;
     while (next !== undefined) {
       if (next !== id && (above.includes(next) || above.length > 32)) break;
-      const asked: string = next;
-      const { data, error, response } = await this.client.GET("/types/{id}", {
-        params: { path: { id: asked } },
-      });
-      if (response.status === 404 || response.status === 403) {
+      const data: TypeDefinition | undefined =
+        next === id && typeof type !== "string"
+          ? type
+          : await this.typeHeld(next);
+      if (data === undefined) {
         if (next === id) return undefined;
         break;
       }
-      if (data === undefined) throw refusal(response, error);
       for (const field of Object.keys(data.fields)) fields.add(field);
       for (const table of Object.keys(data.tables ?? {})) tables.add(table);
       for (const role of data.roles ?? []) roles.add(role);
@@ -888,13 +914,38 @@ export class Marfa {
     return data.id;
   }
 
-  async readOnlyTypes(id: string, signal?: AbortSignal): Promise<string[]> {
+  private async registration(id: string, signal?: AbortSignal) {
     const { data, error, response } = await this.client.GET(
       "/connectors/{id}",
       { params: { path: { id } }, ...(signal !== undefined && { signal }) },
     );
     if (data === undefined) throw refusal(response, error);
-    return data.read_only_types;
+    return data;
+  }
+
+  async readOnlyTypes(id: string, signal?: AbortSignal): Promise<string[]> {
+    return (await this.registration(id, signal)).read_only_types;
+  }
+
+  // What Marfa says of each type of the connector's own that an enabled kind
+  // lands on and the key does not write.
+  async typeProblems(id: string): Promise<Map<string, string>> {
+    const { problems } = await this.registration(id);
+    const named = "type_not_written:";
+    return new Map(
+      Object.entries(problems).flatMap(([key, said]) =>
+        key.startsWith(named) ? [[key.slice(named.length), said]] : [],
+      ),
+    );
+  }
+
+  private async typeHeld(id: string) {
+    const { data, error, response } = await this.client.GET("/types/{id}", {
+      params: { path: { id } },
+    });
+    if (response.status === 404 || response.status === 403) return undefined;
+    if (data === undefined) throw refusal(response, error);
+    return data;
   }
 
   async heldReadOnlyTypes(keyId: string): Promise<string[] | undefined> {
@@ -961,7 +1012,11 @@ export class Marfa {
     types: ReadonlySet<string>,
     connections: ReadonlySet<string>,
   ): Promise<string[]> {
-    return keyNarrowerThanTypes(await this.currentKey(), types, connections);
+    const key = await this.currentKey();
+    return [
+      ...typesNotWritten(key, types).map((name) => `type ${name}`),
+      ...edgesNotWritten(key, connections).map((name) => `edge ${name}`),
+    ];
   }
 
   async source(code: string): Promise<components["schemas"]["Source"]> {
@@ -1062,7 +1117,7 @@ export class Marfa {
         "/items/lookup",
         {
           body: {
-            type: this.out(type),
+            type: this.types?.readable(type) ?? type,
             ids: ids.slice(at, at + lookupCap),
             include: ["edges"],
           },

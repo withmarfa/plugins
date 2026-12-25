@@ -533,7 +533,14 @@ export function connector() {
           log.info(`thumbnails: not made this run: ${failureOf(error)}`);
         }
       }
-      if (context.written(pictureTypeId).length === 0) return;
+      // With the entry kind off, `held` answers none of its rows, and every
+      // picture would be archived as one whose entry is gone.
+      if (
+        [pictureTypeId, rssEntry.id].some(
+          (type) => context.written(type).length === 0,
+        )
+      )
+        return;
       // The pictures are the last of the run, and a failure in them leaves the
       // feeds' progress as it is: the entries are read again only as they change.
       try {
