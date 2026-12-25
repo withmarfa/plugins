@@ -118,9 +118,9 @@ export class Unreachable extends Error {
   readonly requestNotApplied: true | undefined;
   /**
    * The row's connections as the vendor holds them now, where it took some of
-   * the ones the change carried. Those are agreed, so what a person changes of
-   * them next is sent, and the next run sends only the rest. Ignored from
-   * `remake`, for a create and for a change with a pending intent.
+   * the ones the change carried. Those are agreed at once, and the next run
+   * sends only the rest. Ignored from `remake`, for a create before `setLink`
+   * and for a change with a pending intent.
    */
   readonly connections: Entry["connections"];
 
