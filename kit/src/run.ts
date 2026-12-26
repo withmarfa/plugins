@@ -6061,7 +6061,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   const leaving = new Map<string, Unreachable>();
   const leaves = (
     id: string,
-    moved: JournaledCarried | undefined,
+    moved: Pick<Carried, "agreed"> | undefined,
     error: Unreachable,
   ): void => {
     const agreement = store.get(id);
@@ -6069,6 +6069,17 @@ export async function runOnce<E extends SettingsDeclaration>(
     for (const target of connections.leftBy(agreement, moved))
       leaving.set(target, error);
   };
+  // Of a remake, which may find the item where it was before its trash.
+  const remadeIn = ({
+    item,
+    connections: handed = {},
+  }: Change): Pick<Carried, "agreed"> => ({
+    agreed: Object.fromEntries(
+      connections
+        .typesFrom(item.type)
+        .map((type) => [type, (handed[type]?.added ?? []).map(({ id }) => id)]),
+    ),
+  });
   // The change that takes something out of this row, or out of one that went to
   // the bin with it: the vendor's delete would take that too.
   const leavingFrom = async (id: string): Promise<Unreachable | undefined> => {
@@ -9831,7 +9842,13 @@ export async function runOnce<E extends SettingsDeclaration>(
         }
         if (error instanceof Unreachable) {
           if (outbound.get(id)?.requestNotApplied === true) unmarkSent(id);
-          leaves(id, movedSince(record), error);
+          leaves(
+            id,
+            record.operation === "remake"
+              ? remadeIn(change)
+              : movedSince(record),
+            error,
+          );
           unreached(change, error);
           return;
         }
@@ -9965,8 +9982,10 @@ export async function runOnce<E extends SettingsDeclaration>(
             await decline(kind, item, [...change.changed], change, error);
             // Back from another row's trash, a declined remake only returns it.
             if (cascade) returned(id, false);
-          } else if (error instanceof Unreachable) unreached(change, error);
-          else if (error instanceof Refused) refuse(id, change, error);
+          } else if (error instanceof Unreachable) {
+            leaves(id, remadeIn(change), error);
+            unreached(change, error);
+          } else if (error instanceof Refused) refuse(id, change, error);
           else throw error;
           return "waits";
         }

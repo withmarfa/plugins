@@ -1220,6 +1220,34 @@ describe("a delete of what a change with no answer takes an item out of", () => 
       expect(service.has("above")).toBe(false);
     });
 
+    it.each([false, true])(
+      "waits for an item made again elsewhere with no answer, journaled: %s",
+      async (journaled) => {
+        held.journaled = journaled;
+        await agreed({ a: { [inList.id]: ["one"] }, one: {}, two: {} });
+        const { id } = row("a");
+        harness.server.trash(id);
+        await run();
+        harness.server.restore(id);
+        move("a", inList.id, "two");
+        deletes("one");
+        held.gone = new Map([[id, "again"]]);
+        for (let runs = 0; runs < 2; runs += 1) {
+          held.remaking = () => {
+            throw new Unreachable("no answer");
+          };
+          expect(await run()).toEqual([]);
+          expect(service.has("one")).toBe(true);
+        }
+        held.remaking = () => {
+          put("again", { [inList.id]: ["two"] });
+        };
+        await run();
+        expect(service.has("one")).toBe(false);
+        expect(targetsOf("again", inList.id)).toEqual(["two"]);
+      },
+    );
+
     it("doesn't wait for a change that the service refused", async () => {
       await agreed({
         a: { [inList.id]: ["one"] },
