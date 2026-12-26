@@ -209,7 +209,10 @@ it.each<[string, Partial<Vendor>]>([
 ])("refuses a type that %s", async (_, change) => {
   Object.assign(held, change);
   if (held.notes !== undefined)
-    harness.server.grants.type_permissions[noteType.id] = "write";
+    harness.server.grants = {
+      ...harness.server.grants,
+      type_permissions: { [testType.id]: "write", [noteType.id]: "write" },
+    };
   await expect(harness.twoWay(held)).rejects.toThrow(
     `the connector names ${held.symmetric?.[0] ?? ""} as symmetric`,
   );

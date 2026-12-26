@@ -1124,8 +1124,8 @@ export class GitHubStub {
     }
     let edits =
       method === "PATCH" ||
-      /^mutation Update/.test(
-        (body as { query?: string } | undefined)?.query ?? "",
+      ((body as { query?: string } | undefined)?.query ?? "").startsWith(
+        "mutation Update",
       );
     const send = (
       status: number,
