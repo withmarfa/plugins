@@ -23,6 +23,7 @@ import {
   withConnections,
   withoutSent,
   withoutWriting,
+  earlier,
   type Adopt,
   type Agreement,
   type AgreedTags,
@@ -84,10 +85,6 @@ export interface Counts {
   unchanged: number;
   skipped: number;
   conflicts: number;
-}
-
-function earlier(entry: Entry): string[] {
-  return [entry.movedFrom ?? []].flat().filter((before) => before !== "");
 }
 
 type Counted = "created" | "purged" | "archived" | "updated" | "unchanged";
@@ -1362,6 +1359,24 @@ export class Rows {
     return withFile;
   }
 
+  // A row that moves to another of the vendor's items has the time of the one it
+  // stood for before, which can come from another clock.
+  private comparable<T extends Agreement | undefined>(
+    agreement: T,
+    row: Item,
+    entry: Entry,
+  ): T {
+    const key =
+      this.kind.link === undefined
+        ? row.source_id
+        : this.linkOf(row.properties);
+    if (agreement === undefined || !earlier(entry).includes(key ?? ""))
+      return agreement;
+    const other = { ...agreement };
+    Reflect.deleteProperty(other, "changedAt");
+    return other;
+  }
+
   // The row ready to take the entry, and what is to be written on it; none where
   // that is settled.
   private async ready(given: Entry, found: Item): Promise<Write | undefined> {
@@ -1373,7 +1388,7 @@ export class Rows {
     }
     this.reached.add(found.id);
     this.hooks.ownTombstones?.cleared(this.kind.type, this.keysOf(found));
-    let agreement = this.store.get(found.id);
+    let agreement = this.comparable(this.store.get(found.id), found, given);
     const agreed = this.agreedFile(given, agreement);
     let entry = agreed.entry;
     if (
@@ -2028,7 +2043,7 @@ export class Rows {
     item: Item,
     fields: readonly string[],
   ): readonly string[] {
-    const agreement = this.store.get(item.id);
+    const agreement = this.comparable(this.store.get(item.id), item, given);
     if (
       agreement === undefined ||
       // Older than what was agreed: a read skips it too.

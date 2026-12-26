@@ -529,11 +529,7 @@ export class SharedRows {
           kept["readwise_source_id"] !==
             entry.properties["readwise_source_id"]));
     if (held?.source_id != null) entry.source_id = held.source_id;
-    if (to.row !== undefined) {
-      entry.movedFrom = String(link);
-      // A copy can be older than the last change to what it replaces, and the kit leaves out what it takes for a late read.
-      delete entry.changed_at;
-    }
+    if (to.row !== undefined) entry.movedFrom = String(link);
     entry.properties = properties({
       ...entry.properties,
       ...(to.row === undefined &&

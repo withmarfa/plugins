@@ -8,7 +8,7 @@ import type {
   Target,
   Waiting,
 } from "./define.js";
-import { laterThan } from "./agreement.js";
+import { earlier, laterThan } from "./agreement.js";
 import { wireOf } from "./shipped.js";
 import { statusVendorKey } from "./status.js";
 import { cleaned, instant } from "./values.js";
@@ -159,12 +159,10 @@ function speaksFor(
   link: string | undefined,
   row: WaitingRow,
 ): boolean {
-  const before =
-    typeof entry.movedFrom === "string" ? [entry.movedFrom] : entry.movedFrom;
   return (
     row.sourceId === entry.source_id ||
     (link !== undefined && row.link === link) ||
-    before?.includes(row.link ?? row.sourceId) === true
+    earlier(entry).includes(keyOf(row))
   );
 }
 
@@ -176,6 +174,7 @@ function replaces(
   return (
     speaksFor(entry, link, row) &&
     (entry.changed_at === undefined ||
+      earlier(entry).includes(keyOf(row)) ||
       !laterThan(row.changedAt, entry.changed_at))
   );
 }

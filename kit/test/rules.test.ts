@@ -37,6 +37,77 @@ describe("an entry older than what was agreed", () => {
     expect(harness.server.row("a:1").properties["title"]).toBe("Newer");
     expect(harness.lastRun().summary).toContain("skipped 1");
   });
+
+  it("is told by the times of one item at the vendor, and not by those of the item that the row stood for before", async () => {
+    const said = (link: string, title: string, at?: string) => ({
+      source_id: "a:1",
+      properties: { title, vendor_id: link },
+      ...(at !== undefined && { changed_at: `2026-10-0${at}T00:00:00.000Z` }),
+      ...(link !== "v1" && { movedFrom: "v1" }),
+    });
+    const title = () => harness.server.row("a:1").properties["title"];
+    const held = vendor([said("v1", "One", "5")]);
+    await harness.twoWay(held);
+    for (const [entry, expected] of [
+      [said("v2", "Moved", "2"), "Moved"],
+      [said("v2", "Newer", "3"), "Newer"],
+      [said("v2", "Lagging", "2"), "Newer"],
+    ] as const) {
+      held.entries = [entry];
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(title()).toBe(expected);
+    }
+    expect(harness.server.rows).toHaveLength(1);
+  });
+
+  it("isn't told of an entry for another item than the one that Marfa refused", async () => {
+    harness.server.entryRefusals.set("a:1", {
+      status: 400,
+      code: "invalid_properties",
+      message: "title is too long",
+    });
+    const held = vendor([{ ...one, changed_at: "2026-10-05T00:00:00.000Z" }]);
+    await harness.twoWay(held);
+    expect(harness.server.rows).toEqual([]);
+    harness.server.entryRefusals.clear();
+    held.entries = [
+      {
+        source_id: "a:1",
+        properties: { title: "Moved", vendor_id: "v2" },
+        changed_at: "2026-10-02T00:00:00.000Z",
+        movedFrom: "v1",
+      },
+    ];
+    await harness.twoWay(held);
+    expect(harness.server.row("a:1").properties).toMatchObject({
+      title: "Moved",
+      vendor_id: "v2",
+    });
+    held.entries = [];
+    await harness.twoWay(held);
+    expect(harness.server.row("a:1").properties["title"]).toBe("Moved");
+    expect(harness.problems()).toEqual({});
+  });
+
+  it("isn't told where the entry that moved the row named no time", async () => {
+    const held = vendor([{ ...one, changed_at: "2026-10-05T00:00:00.000Z" }]);
+    await harness.twoWay(held);
+    const moved = {
+      source_id: "a:1",
+      properties: { title: "Moved", vendor_id: "v2" },
+    };
+    held.entries = [{ ...moved, movedFrom: "v1" }];
+    await harness.twoWay(held);
+    held.entries = [
+      {
+        ...moved,
+        properties: { ...moved.properties, title: "Newer" },
+        changed_at: "2026-10-02T00:00:00.000Z",
+      },
+    ];
+    await harness.twoWay(held);
+    expect(harness.server.row("a:1").properties["title"]).toBe("Newer");
+  });
 });
 
 describe("a create", () => {
