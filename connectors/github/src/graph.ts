@@ -259,6 +259,36 @@ export async function issuesByNode(
   return found;
 }
 
+// Who closed the issue since it was last open, by its last two changes, `null` where GitHub doesn't say.
+// `closedAt` and REST's `closed_by` can't tell: a close for another reason keeps the one and changes the other (microsoft/vscode#324573).
+export async function closersOf(
+  octokit: Client,
+  id: string,
+): Promise<(string | null)[]> {
+  const answer = (await query(
+    octokit,
+    `query Closes($id: ID!) {
+      node(id: $id) { ... on Issue {
+        timelineItems(last: 2, itemTypes: [CLOSED_EVENT, REOPENED_EVENT]) {
+          nodes { __typename ... on ClosedEvent { actor { login __typename } } }
+        }
+      } }
+    }`,
+    { id },
+  )) as {
+    node: {
+      timelineItems: {
+        nodes: ({ __typename: string; actor?: Author | null } | null)[];
+      };
+    } | null;
+  } | null;
+  const events = answer?.node?.timelineItems.nodes ?? [];
+  const opened = events.findLastIndex(
+    (one) => one?.__typename === "ReopenedEvent",
+  );
+  return events.slice(opened + 1).map((one) => loginOf(one?.actor ?? null));
+}
+
 export interface Linked {
   blocking: string[];
   children: string[];

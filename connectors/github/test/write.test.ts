@@ -813,7 +813,17 @@ describe("a trash", () => {
       const { id } = row(issue.node);
       marfa.trash(id);
       await ok();
-      Object.assign(issue, { closed_at: github.ago(-1), state_reason });
+      if (state_reason === "not_planned")
+        github.edit(issue, {
+          state: "open",
+          state_reason: "reopened",
+          closed_at: null,
+        });
+      github.edit(issue, {
+        state: "closed",
+        state_reason,
+        closed_at: github.ago(-1),
+      });
       marfa.restore(id);
       await ok();
       expect(issue).toMatchObject({ state: "closed", state_reason });
@@ -936,10 +946,13 @@ describe("a trash", () => {
       github.losesCloses = github.failsCloses = false;
       expect(issue.state).toBe(how === "lost" ? "closed" : "open");
     };
-    const somebody = (state: "open" | "closed"): void => {
+    const somebody = (
+      state: "open" | "closed",
+      state_reason = state === "open" ? "reopened" : "not_planned",
+    ): void => {
       github.edit(issue, {
         state,
-        state_reason: state === "open" ? "reopened" : "not_planned",
+        state_reason,
         closed_at: state === "open" ? null : github.now(),
       });
     };
@@ -971,19 +984,43 @@ describe("a trash", () => {
       },
     );
 
-    it("stays closed where somebody closed it just before the connector did, and says so", async () => {
+    it.each([
+      ["as not planned", "not_planned", false],
+      ["as not planned, with no answer", "not_planned", true],
+      ["as completed", "completed", false],
+      ["as completed, with no answer", "completed", true],
+    ])(
+      "stays closed where somebody closed it just before the connector did %s, and says so",
+      async (_, reason, lost) => {
+        await setUp();
+        marfa.trash(id);
+        github.losesCloses = lost;
+        github.onAsked = ({ method }) => {
+          if (method !== "PATCH") return;
+          github.onAsked = undefined;
+          somebody("closed", reason);
+        };
+        await ok();
+        github.losesCloses = false;
+        marfa.restore(id);
+        expect(await ok()).toContain(`somebody else closed ${id} on GitHub`);
+        await settled();
+        expect(stands()).toEqual(["closed", "active", "canceled"]);
+      },
+    );
+
+    it("is not said to wait where GitHub took it and then failed", async () => {
       await setUp();
       marfa.trash(id);
       github.onAsked = ({ method }) => {
-        if (method !== "PATCH") return;
-        github.onAsked = undefined;
-        somebody("closed");
+        if (method === "PATCH") github.readsFailing.set("/app", 502);
       };
-      await ok();
+      expect(await ok()).not.toContain("waits");
+      github.onAsked = undefined;
+      github.readsFailing.clear();
       marfa.restore(id);
-      expect(await ok()).toContain(`somebody else closed ${id} on GitHub`);
       await settled();
-      expect(stands()).toEqual(["closed", "active", "canceled"]);
+      expect(stands()).toEqual(["open", "active", "open"]);
     });
 
     it("is open after a restore where the run ended with the close", async () => {
@@ -1065,13 +1102,45 @@ describe("a trash", () => {
       expect(stands()).toEqual(["closed", "active", "canceled"]);
     });
 
-    it("stays closed where GitHub doesn't say who closed it, and says so", async () => {
+    it.each([
+      ["names nobody", () => (issue.history = [])],
+      [
+        "names an account that is gone",
+        () => (issue.history = [{ event: "closed", actor: null }]),
+      ],
+      ["refuses to say", () => (github.historyRefused = true)],
+    ])(
+      "stays closed where GitHub %s when asked who closed it, and says how to open it",
+      async (_, act) => {
+        await setUp();
+        await closesUnheard("lost");
+        act();
+        marfa.restore(id);
+        expect(await ok()).toContain(
+          `GitHub doesn't say who closed ${id}, so the restore leaves it closed there. To open it, reopen it on GitHub or give it an open status in Marfa`,
+        );
+        await settled();
+        expect(stands()).toEqual(["closed", "active", "canceled"]);
+        marfa.advance(Math.max(1000, Date.now() - marfa.time));
+        marfa.edit(id, { status: "open" });
+        await settled();
+        expect(stands()).toEqual(["open", "active", "open"]);
+      },
+    );
+
+    it("is open once GitHub answers who closed it", async () => {
       await setUp();
       await closesUnheard("lost");
-      delete issue.closer;
       marfa.restore(id);
-      expect(await settled()).toContain("GitHub doesn't say who closed");
-      expect(stands()).toEqual(["closed", "active", "canceled"]);
+      github.onAsked = ({ body }) => {
+        if ((body as { query?: string } | undefined)?.query?.includes("Closes"))
+          github.queriesFailing = 1;
+      };
+      expect(await ok()).toContain(`the change to ${id} waits`);
+      expect(stands()).toEqual(["closed", "active", "open"]);
+      github.onAsked = undefined;
+      await settled();
+      expect(stands()).toEqual(["open", "active", "open"]);
     });
 
     it("is open once GitHub takes a restore that it limited", async () => {

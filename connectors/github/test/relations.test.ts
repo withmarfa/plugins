@@ -501,6 +501,17 @@ describe.each(["lower", "higher"] as const)(
       },
     );
 
+    it("stays as it was drawn where GitHub refuses its removal", async () => {
+      await drawn();
+      undraw();
+      github.relationsRefused = true;
+      expect(await once()).toContain("GitHub refused removing a related issue");
+      github.relationsRefused = false;
+      asDrawn();
+      await settled();
+      asDrawn();
+    });
+
     it("is gone from both once it's removed while the other issue is in the bin", async () => {
       await drawn();
       const { id } = row(to.node);
@@ -511,6 +522,92 @@ describe.each(["lower", "higher"] as const)(
       marfa.restore(id);
       await settled();
       gone();
+    });
+  },
+);
+
+describe.each([
+  ["lower", "github.relates-to"],
+  ["higher", "github.relates-to"],
+  ["lower", "github.blocked-by"],
+  ["lower", "github.sub-issue-of"],
+])(
+  "a link from the issue with the %s ID into another private repository, %s",
+  (end, type) => {
+    let from: Issue;
+    let to: Issue;
+    beforeEach(async () => {
+      const ends = ["someone/tracker", "someone/other"].map((name) =>
+        github.addIssue(github.addRepository(name, { private: true })),
+      );
+      ends.sort((one, other) => (one.node < other.node ? -1 : 1));
+      if (end === "higher") ends.reverse();
+      [from, to] = ends as [Issue, Issue];
+      await once();
+      marfa.drawEdge(row(from.node).id, row(to.node).id, type);
+      await once();
+      expect(onGitHub()).toEqual([to.node]);
+    });
+    const onGitHub = (): readonly string[] =>
+      type === "github.relates-to"
+        ? (from.relates_to ?? [])
+        : type === "github.blocked-by"
+          ? from.blocked_by
+          : from.parent === null
+            ? []
+            : [from.parent];
+    const undraw = (): void => {
+      for (const edge of marfa.edges.filter((one) => one.edge_type === type))
+        marfa.removeEdge(edge.id);
+    };
+
+    it("is gone from both once it's removed in Marfa", async () => {
+      undraw();
+      await once();
+      expect(onGitHub()).toEqual([]);
+      await once();
+      expect(links(from.node, type)).toEqual([]);
+      expect(links(to.node, type)).toEqual([]);
+    });
+
+    it("is gone from both once it's removed after GitHub didn't answer the removal", async () => {
+      undraw();
+      github.mutationsFailing = 1;
+      expect(await once()).toContain("waits");
+      await once();
+      await once();
+      expect(onGitHub()).toEqual([]);
+      expect(links(from.node, type)).toEqual([]);
+    });
+
+    it("stays as it is through an edit of either issue", async () => {
+      const edges = marfa.edges.map((one) => one.id);
+      for (const { node } of [from, to]) {
+        marfa.advance(Math.max(1000, Date.now() - marfa.time));
+        marfa.edit(row(node).id, { title: `Edited ${node}` });
+        await once();
+        expect(links(from.node, type)).toEqual([to.node]);
+        expect(marfa.edges.map((one) => one.id)).toEqual(edges);
+      }
+      expect([from.title, to.title]).toEqual(
+        [from, to].map(({ node }) => `Edited ${node}`),
+      );
+    });
+
+    it("stays as it was drawn where it's removed while github_repositories leaves the other repository out", async () => {
+      undraw();
+      const named = { github_repositories: "someone/tracker, someone/other" };
+      const [name = ""] = github.repositories
+        .filter((one) => one.node === from.repository)
+        .map((one) => `${one.owner}/${one.name}`);
+      expect(await once({ ...named, github_repositories: name })).toContain(
+        "is left out by github_repositories",
+      );
+      expect(links(from.node, type)).toEqual([to.node]);
+      await once(named);
+      expect(links(from.node, type)).toEqual([to.node]);
+      expect(links(to.node, type)).toEqual([]);
+      expect(onGitHub()).toEqual([to.node]);
     });
   },
 );
