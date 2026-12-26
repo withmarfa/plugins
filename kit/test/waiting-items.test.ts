@@ -754,6 +754,36 @@ describe("a status that is mapped onto text", () => {
     expect(said()).not.toContain("Sam");
   });
 
+  it("is sent and named the same way where the kind's own status is an enum", async () => {
+    const enumType = {
+      ...ownType,
+      fields: {
+        ...(ownType["fields"] as Record<string, unknown>),
+        status: { type: "enum", enum_values: ["open", "closed"] },
+      },
+    };
+    held.kindType = enumType as never;
+    harness.server.types.set(own, enumType);
+    await ran();
+    carry(text, true, mapped);
+    await ran();
+    set("1", { progress: "closed" });
+    set("2", { progress: "waiting" });
+    await ran();
+    expect(sent()).toEqual(["updated 1"]);
+    expect(service.get("1")?.properties["status"]).toBe("closed");
+    expect(service.get("2")?.properties["status"]).toBe("open");
+    expect(said()).toContain(only("2").id);
+    set("2", { progress: "closed" });
+    carry(own);
+    await ran(2);
+    expect(["1", "2"].map((of) => only(of))).toMatchObject([
+      { type: own, properties: { status: "closed" } },
+      { type: own, properties: { status: "closed" } },
+    ]);
+    expect(service.get("2")?.properties["status"]).toBe("closed");
+  });
+
   it("isn't sent where it's cleared", async () => {
     carry(text, false, mapped);
     service.set("1", entry("1", { status: "completed" }));
