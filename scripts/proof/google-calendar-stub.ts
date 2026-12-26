@@ -309,6 +309,9 @@ export class CalendarStub {
         return refusal(410, "Resource has been deleted", "deleted");
       }
       this.write(store, { ...found.event, status: "cancelled" });
+      for (const { event } of [...store.values()])
+        if (event["recurringEventId"] === id)
+          this.write(store, { ...event, status: "cancelled" });
       return [204, {}];
     }
     if (call.method !== "PATCH") return refusal(405, "method");
@@ -320,23 +323,36 @@ export class CalendarStub {
     }
     const next = merged(found.event, call.body ?? {});
     const { start, recurrence } = call.body ?? {};
+    const isBack =
+      found.event["status"] === "cancelled" && next["status"] !== "cancelled";
     if (Array.isArray(recurrence))
       next["recurrence"] = asGoogleWrites(next, this.zoneOf(calendar));
     const written = this.write(store, next);
     const isMoved = start !== undefined || recurrence !== undefined;
-    if (isMoved && Array.isArray(next["recurrence"]))
-      this.settle(store, written);
+    if ((isMoved || isBack) && Array.isArray(next["recurrence"]))
+      this.settle(store, written, isBack);
     return [200, written];
   }
 
   // As a live calendar did on 2026-12-26. An occurrence that its changed series has no date for, or that an `EXDATE` line
-  // leaves out, is cancelled and no longer says which it was. One that the series has a date for again is as the series is.
-  private settle(store: Map<string, Stored>, series: Json): void {
+  // leaves out, is cancelled and no longer says which it was. One that the series has a date for again is as the series is. A series brought back brings back every one, those cancelled
+  // by name too.
+  private settle(
+    store: Map<string, Stored>,
+    series: Json,
+    isBack: boolean,
+  ): void {
     for (const [id, { event, dropped }] of store) {
       const was = dropped ?? event;
       const at = original(was);
       if (was.recurringEventId !== series["id"] || at === undefined) continue;
       const has = startsOf(series, at).includes(at) && !leftOut(series).has(at);
+      if (has && isBack && dropped === undefined)
+        this.write(store, {
+          ...this.virtual(store, id),
+          ...event,
+          status: "confirmed",
+        });
       if (has === (dropped === undefined)) continue;
       const { recurringEventId, originalStartTime, ...rest } = event;
       const next = has

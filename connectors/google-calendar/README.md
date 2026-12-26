@@ -17,6 +17,10 @@ Just before the connector changes an event, it asks Google for the event. If the
 
 An event you move to Marfa's bin is deleted in Google Calendar, and a purge after that sends nothing. Restore the row in Marfa, and the same event comes back in Google.
 
+A series comes back with its changed occurrences and without the dates that were cancelled. Google would bring back every date, so the request that restores the series also holds an `EXDATE` for each cancelled one. If you moved the series while it was in the bin, the dates [move with it](#moving-a-series-to-another-time).
+
+An occurrence that was cancelled before its series was deleted stays cancelled, even if it has a row of its own. Google can't bring it back by itself, so when its row comes out of the bin, the connector declines the restore, the condition `declined:<id>` names it, and the row is archived. To have its date again, take the `EXDATE` out of the series.
+
 Restore the event in Google Calendar instead, and the next run brings its row out of Marfa's bin, with a condition that says so.
 
 - **A series** comes back with its changed occurrences. An occurrence that you cancelled in Google stays cancelled, and its row is archived.
@@ -42,8 +46,8 @@ When the start of a series moves to another time, date, or time zone, Google dro
 - **The end of the series.** An `UNTIL` moves along where it would otherwise cut off the last date or let in one more.
 - **A changed occurrence** that Google drops isn't made again. The run that archives its row names it in the condition `occurrences-dropped:<id>`. If the series moves back before that run, nothing names it.
 - **An occurrence that Marfa may not change,** such as one with a guest of its own. The connector declines a move that would make Google delete one that is still to come. One that is over is dropped and named.
-- **An occurrence that you put in the bin on its own.** Google can't bring it back by itself after the move, so a restore of its row is declined. To have its date again, take the `EXDATE` out of the series.
-- **A series with some 250 cancelled dates or more** can't be moved, because Google refuses that many in one series.
+- **An occurrence that you put in the bin on its own** can't come back by itself after the move. See [Deleting and restoring](#deleting-and-restoring).
+- **A series with some 250 cancelled dates or more** can't be moved or restored, because Google refuses that many in one series.
 
 The next scheduled run clears `dates-unmatched:<id>` and `occurrences-dropped:<id>`, whether or not you've acted on them.
 
