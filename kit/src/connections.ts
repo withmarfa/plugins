@@ -870,13 +870,16 @@ export class Connections {
       if (isOne && one.isPurged)
         for (const target of added)
           if (unread.has(target)) rows.set(target, undefined);
-      const isNew =
-        [...rows.keys()].some((target) => !known.has(target)) ||
-        (unread.size === 0 &&
-          one.rowless.some((target) => !one.before.includes(keyOf(target))));
+      // Of a type that allows several, a connector may keep to one: a new place
+      // is where the vendor moved the row itself.
+      const isMoved =
+        added.length > 0 &&
+        ([...rows.keys()].some((target) => !known.has(target)) ||
+          (unread.size === 0 &&
+            one.rowless.some((target) => !one.before.includes(keyOf(target)))));
       const next = agreeSentEdges(agreement, type, rows, {
         holdsOne: isOne,
-        elsewhere: isOne ? one.said.length > 0 : isNew,
+        ruledOut: isOne ? one.said.length > 0 : isMoved,
         unread: one.isOff ? unread : new Set(),
       });
       if (next === agreement) continue;

@@ -202,7 +202,15 @@ export interface EdgeMarks {
     readonly seeds?: readonly string[];
   };
   // As the fields' `sent`.
-  readonly sent?: EdgeWrites;
+  readonly sent?: Readonly<Record<string, SentEdges>>;
+}
+
+export interface SentEdges extends Omit<EdgeWrite, "at"> {
+  // Each position that a target was sent with.
+  readonly at?: Readonly<Record<string, readonly (number | null)[]>>;
+  // One change took out what the row held and put in none, beside those that
+  // put in one of `added`.
+  readonly emptied?: true;
 }
 
 export interface Unsent {
@@ -360,15 +368,17 @@ export function withEdgeMarks(
   return next;
 }
 
-const edgeWrite = (
+const sentEdges = (
   added: Iterable<string>,
   removed: Iterable<string>,
-  at: Readonly<Record<string, number | null>>,
-): EdgeWrite | undefined => {
+  at: NonNullable<SentEdges["at"]>,
+  emptied: boolean,
+): SentEdges | undefined => {
   const write = {
     added: [...added],
     removed: [...removed],
     ...(Object.keys(at).length > 0 && { at }),
+    ...(emptied && { emptied: true as const }),
   };
   return write.added.length + write.removed.length + Object.keys(at).length ===
     0
@@ -382,18 +392,30 @@ export function withSentEdges(
   writes: EdgeWrites,
 ): Agreement {
   const sent = { ...agreement.edges?.sent };
-  for (const [type, { added, removed, at }] of Object.entries(writes)) {
+  for (const [type, { added, removed, at = {} }] of Object.entries(writes)) {
     const before = sent[type];
-    const one = edgeWrite(
-      new Set([
-        ...(before?.added ?? []).filter((target) => !removed.includes(target)),
-        ...added,
-      ]),
+    const places = { ...without(before?.at, new Set(removed)) };
+    for (const [target, position] of Object.entries(at))
+      places[target] = [...new Set([...(places[target] ?? []), position])];
+    const adding = new Set([
+      ...(before?.added ?? []).filter((target) => !removed.includes(target)),
+      ...added,
+    ]);
+    const empties = (write: SentEdges | EdgeWrite | undefined): boolean =>
+      write !== undefined &&
+      write.added.length === 0 &&
+      write.removed.length > 0;
+    const one = sentEdges(
+      adding,
       new Set([
         ...(before?.removed ?? []).filter((target) => !added.includes(target)),
         ...removed,
       ]),
-      { ...without(before?.at, new Set(removed)), ...at },
+      places,
+      adding.size > 0 &&
+        (before?.emptied === true ||
+          empties(before) ||
+          empties({ added, removed })),
     );
     if (one !== undefined) sent[type] = one;
   }
@@ -413,10 +435,11 @@ export function withoutSentEdges(
   Reflect.deleteProperty(sent, type);
   if (targets !== undefined) {
     const stays = (target: string): boolean => !targets.has(target);
-    const left = edgeWrite(
+    const left = sentEdges(
       write.added.filter(stays),
       write.removed.filter(stays),
       without(write.at, targets) ?? {},
+      write.emptied === true,
     );
     if (left !== undefined) sent[type] = left;
   }
@@ -425,32 +448,29 @@ export function withoutSentEdges(
 
 // Agrees on what was sent of a type's connections as far as the vendor, which
 // names these with their positions, is seen to have taken it. A row's one
-// connection of a type moved whole or not at all. So did several where the
-// vendor names none that was added and `elsewhere`, one that neither side had:
-// a connector may keep one of a type that allows more. What it may name without
-// Marfa being able to tell is `unread`, and stays as sent.
+// connection of a type moved whole or not at all, and so did several that
+// something named rules out. The vendor may name any that is `unread` without
+// Marfa being able to tell, so that one stays as sent.
 export function agreeSentEdges(
   agreement: Agreement,
   type: string,
   named: ReadonlyMap<string, number | undefined>,
   {
     holdsOne,
-    elsewhere,
+    ruledOut,
     unread,
   }: {
     readonly holdsOne: boolean;
-    readonly elsewhere: boolean;
+    readonly ruledOut: boolean;
     readonly unread: ReadonlySet<string>;
   },
 ): Agreement {
   const write = agreement.edges?.sent?.[type];
   if (write === undefined) return agreement;
-  const { added, removed, at = {} } = write;
+  const { added, removed, at = {}, emptied = added.length === 0 } = write;
   const taken = added.filter((target) => named.has(target));
   const tookOne = holdsOne && taken.length > 0;
-  const tookNone =
-    taken.length === 0 &&
-    (holdsOne ? elsewhere || added.length > 0 : elsewhere && added.length > 0);
+  const tookNone = taken.length === 0 && (ruledOut || (holdsOne && !emptied));
   const all = [...new Set([...added, ...removed, ...Object.keys(at)])];
   const told = all.filter((target) => !unread.has(target));
   const isWhole =
@@ -459,11 +479,13 @@ export function agreeSentEdges(
       (added.length > 0 ? added : all).every((one) => told.includes(one)));
   const settled = new Set(isWhole ? all : holdsOne ? [] : told);
   if (settled.size === 0) return agreement;
-  const placed = Object.entries(at).filter(([target, position]) =>
-    added.includes(target)
-      ? taken.includes(target)
-      : named.has(target) && (named.get(target) ?? null) === position,
-  );
+  const placed: Record<string, number | null> = {};
+  for (const [target, places] of Object.entries(at)) {
+    const place = named.get(target) ?? null;
+    if (!named.has(target)) continue;
+    if (places.includes(place)) placed[target] = place;
+    else if (added.includes(target)) placed[target] = places.at(-1) ?? null;
+  }
   return withoutSentEdges(
     agreedOnEdges(agreement, type, {
       added: taken,
@@ -471,7 +493,7 @@ export function agreeSentEdges(
         (target) =>
           tookOne || (!tookNone && settled.has(target) && !named.has(target)),
       ),
-      at: Object.fromEntries(placed),
+      at: placed,
     }),
     type,
     settled,

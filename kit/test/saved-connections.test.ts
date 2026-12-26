@@ -688,6 +688,84 @@ describe("a change of connections that the service didn't take", () => {
   });
 });
 
+describe("two changes of a connection in a row that got no answer", () => {
+  // Sent by a run that no read shows it in.
+  const sends = async (change: () => void, how?: Failing): Promise<void> => {
+    held.twoWayRead = (context) => {
+      context.stillThere(testType.id, [...service.keys()]);
+      return Promise.resolve();
+    };
+    change();
+    failing = how;
+    expect(await run()).toHaveLength(1);
+    held.twoWayRead = reads;
+  };
+  const settles = async (type: string, targets: string[]): Promise<void> => {
+    await run();
+    await run();
+    expect(atService("a", type)).toEqual(targets);
+    expect(targetsOf("a", type)).toEqual(targets);
+    expect(agreement("a")?.edges).toBeUndefined();
+    expect(await run()).toEqual([]);
+  };
+
+  it.each<[string, Failing]>([
+    ["neither", "unsent"],
+    ["the second", "unanswered"],
+  ])(
+    "are sent back where the person undid both, and the service took the first and %s",
+    async (_, how) => {
+      await agreed({ album: {}, a: { [inCollection.id]: [["album", 1]] } });
+      const place = (position: number) => () =>
+        harness.server.updateEdge(edgeOf("a", inCollection.id).id, {
+          properties: { position },
+        });
+      await sends(place(3), "unanswered");
+      await sends(place(7), how);
+      place(1)();
+      await settles(inCollection.id, ["album"]);
+      expect(service.get("a")?.[inCollection.id]?.get("album")).toBe(1);
+      expect(edgeOf("a", inCollection.id).properties["position"]).toBe(1);
+    },
+  );
+
+  describe("of an item that holds one", () => {
+    const out = () => {
+      erase("a", inList.id);
+    };
+    beforeEach(() =>
+      agreed({ a: { [inList.id]: ["one"] }, one: {}, two: {}, three: {} }),
+    );
+
+    it("are sent back where a move was taken, and then the item was taken out", async () => {
+      await sends(() => move("a", inList.id, "two"), "unanswered");
+      held.answer = () => {
+        held.answer = take;
+        put("a", { [inList.id]: [] });
+        throw new Unreachable("no answer");
+      };
+      await sends(out);
+      draw("a", inList.id, "one");
+      await settles(inList.id, ["one"]);
+    });
+
+    it("are sent back where the item was taken out, and a move after it was not taken", async () => {
+      await sends(out, "unanswered");
+      await sends(() => draw("a", inList.id, "two"), "unsent");
+      move("a", inList.id, "one");
+      await settles(inList.id, ["one"]);
+    });
+
+    it("give way to the service's own move", async () => {
+      await sends(out, "unanswered");
+      await sends(() => draw("a", inList.id, "two"), "unsent");
+      move("a", inList.id, "one");
+      put("a", { [inList.id]: ["three"] });
+      await settles(inList.id, ["three"]);
+    });
+  });
+});
+
 describe("a run that stopped once the service took a change of connections", () => {
   it("leaves the next to agree on it, and to send what the person changed since", async () => {
     await agreed({
