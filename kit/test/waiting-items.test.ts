@@ -453,15 +453,18 @@ it("isn't held back by a conflicted copy in the bin", async () => {
 });
 
 describe("a purge of an item that waited before the state said how the type's items stand", () => {
-  async function waited(typed?: string): Promise<string> {
-    const { id } = await waiting();
-    if (typed !== undefined) set("1", { vendor_id: typed });
+  const forget = (): void => {
     harness.server.states.set("test", {
       ...harness.server.states.get("test"),
       leftRows: undefined,
       buried: undefined,
       agreedSince: undefined,
     });
+  };
+  async function waited(typed?: string): Promise<string> {
+    const { id } = await waiting();
+    if (typed !== undefined) set("1", { vendor_id: typed });
+    forget();
     await ran();
     return id;
   }
@@ -480,6 +483,25 @@ describe("a purge of an item that waited before the state said how the type's it
       expect(harness.problems()).toEqual({});
     },
   );
+
+  it("isn't sent for one that the connector didn't make", async () => {
+    await waiting();
+    const { id } = harness.server.insert(
+      "b:2",
+      { title: "Theirs", vendor_id: "2", status: "doing" },
+      todo,
+      undefined,
+      { kind: "key", id: "key-2", name: "another app" },
+    );
+    harness.server.edit(id, { note: "theirs" });
+    forget();
+    await ran();
+    harness.server.trash(id);
+    harness.server.purgeById(id);
+    await ran();
+    expect(sent()).toEqual([]);
+    expect(harness.problems()[`purge-unvouched:${id}`]).toBeDefined();
+  });
 
   it("isn't sent by a link that a person had typed", async () => {
     const id = await waited("2");
