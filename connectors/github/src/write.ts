@@ -991,26 +991,51 @@ function beforeTrashOf(
 }
 
 // Whether the restore reopens the issue: only where the bin closed it, and nobody has touched that on GitHub since.
-function reopens(change: Change, issue: Issue, context: Context): boolean {
+async function reopens(
+  change: Change,
+  issue: Issue,
+  context: Context,
+  app: App,
+  { octokit, owner, repo }: Place,
+): Promise<boolean> {
   // The bin closes as not planned, and nothing else.
   if (issue.open || issue.reason !== "not_planned") return false;
   const { item } = change;
   const kept = beforeTrashOf(change);
-  if (kept !== undefined) {
-    const closedAt = kept["closed_at"];
-    return (
-      // The bin doesn't write its own close reason to the row, so the person who set it closed the issue too.
-      text(item, "status") !== "canceled" &&
-      kept["open"] === true &&
-      (typeof closedAt !== "string" ||
-        Date.parse(closedAt) === Date.parse(issue.closedAt ?? ""))
+  const leaves = (why: string): false => {
+    context.log.condition(
+      `restored-closed:${item.id}`,
+      `${why}, so the restore leaves it closed there`,
     );
-  }
-  context.log.condition(
-    `restored-closed:${item.id}`,
-    `whether ${item.id} was open on GitHub before it went to the bin isn't known, so the restore leaves it closed there`,
+    return false;
+  };
+  if (kept === undefined)
+    return leaves(
+      `whether ${item.id} was open on GitHub before it went to the bin isn't known`,
+    );
+  // The bin doesn't write its own close reason to the row, so the person who set it closed the issue too.
+  if (kept["open"] !== true || text(item, "status") === "canceled")
+    return false;
+  const closedAt = kept["closed_at"];
+  if (typeof closedAt === "string")
+    return (
+      Date.parse(closedAt) === Date.parse(issue.closedAt ?? "") ||
+      leaves(`somebody on GitHub has closed ${item.id} again since the bin did`)
+    );
+  // GitHub didn't answer the bin's close, so only who closed it tells.
+  const { data } = await octokit.request(
+    "GET /repos/{owner}/{repo}/issues/{issue_number}",
+    { owner, repo, issue_number: issue.number },
   );
-  return false;
+  const closer = (data as RestIssue).closed_by?.login;
+  return (
+    closer === (await botOf(app, context.signal)) ||
+    leaves(
+      closer === undefined
+        ? `GitHub doesn't say who closed ${item.id}`
+        : `somebody else closed ${item.id} on GitHub`,
+    )
+  );
 }
 
 // Before the App's comment is deleted: its text where the mapping leaves it out of the row, and, by being kept at all, that the App wrote it.
@@ -1109,7 +1134,7 @@ async function carryIssue(
       (state.state === "closed") !== closed ||
       (state.state === "closed" && reason !== state.state_reason);
     if (moving) Object.assign(patch, state);
-  } else if (fromBin && reopens(change, issue, context)) {
+  } else if (fromBin && (await reopens(change, issue, context, app, place))) {
     Object.assign(patch, wanted("open"));
   }
   // One closed already may have been closed by a try whose answer was lost, which kept that it was open.

@@ -78,6 +78,8 @@ export interface Issue {
   relates_to?: string[];
   duplicate_of?: string | null;
   closed_by?: string | null;
+  // Who closed it, where `closed_by` is the pull request that did.
+  closer?: string;
   pull?: boolean;
   deleted?: boolean;
   // On the issue a transfer left behind: the node of the issue it became, which the old node does not resolve to.
@@ -563,6 +565,8 @@ export class GitHubStub {
     { labels, assignees, ...fields }: Partial<Issue>,
     actor = "someone",
   ): void {
+    if (fields.state === "closed" && issue.state !== "closed")
+      issue.closer = actor;
     Object.assign(issue, fields, { updated_at: this.now() });
     this.hold(
       issue,
@@ -827,6 +831,10 @@ export class GitHubStub {
       state_reason: issue.state_reason,
       html_url: `${this.address(repository)}/issues/${String(issue.number)}`,
       closed_at: issue.closed_at,
+      closed_by:
+        issue.state === "closed" && issue.closer !== undefined
+          ? { login: issue.closer }
+          : null,
       created_at: issue.created_at,
       updated_at: issue.updated_at,
       user: { login: issue.user },

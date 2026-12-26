@@ -15,6 +15,7 @@ import {
   marksOf,
   merge,
   outOfBin,
+  saidSinceBin,
   sideOf,
   stateEdited,
   stateKey,
@@ -1545,15 +1546,28 @@ export class Rows {
     }
     // Restored, an edit from before the trash meets what the vendor had changed
     // by then. The rest waits for the restore, which reopens what was closed.
-    if (agreement?.state === "trashed" && row.state !== "trashed")
+    if (agreement?.state === "trashed" && row.state !== "trashed") {
+      const status = this.statusField();
+      if (
+        this.kind.revive !== false &&
+        agreement.doubted === true &&
+        status !== undefined &&
+        !leftAsHeld(entry).has(status)
+      )
+        agreement = saidSinceBin(
+          agreement,
+          status,
+          mark(held(cleaned(entry.properties), status)),
+        );
       agreement = outOfBin(
         agreement,
         changedInMarfa(
           agreement,
-          this.kind.fields.filter((field) => field !== this.statusField()),
+          this.kind.fields.filter((field) => field !== status),
           row.properties,
         ),
       );
+    }
     const merging = { entry, row, agreement, moved };
     const plan = this.plan(merging);
     return typeof plan === "boolean" ? undefined : { ...merging, plan };

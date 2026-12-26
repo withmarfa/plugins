@@ -119,6 +119,7 @@ export interface RestIssue {
   assignees?: { login: string }[] | null;
   comments: number;
   pull_request?: unknown;
+  closed_by?: { login: string } | null;
 }
 
 export interface RestComment {
