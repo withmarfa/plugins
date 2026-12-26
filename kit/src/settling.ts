@@ -22,7 +22,13 @@ import {
 } from "./rows.js";
 import { lastVendorWord, literalOf } from "./status.js";
 import type { CarriedKind } from "./store.js";
-import { apartTags, carriedTags, favoriteTag, fitTags } from "./tags.js";
+import {
+  apartTags,
+  carriedTags,
+  favoriteTag,
+  fitTags,
+  tagsUnkept,
+} from "./tags.js";
 import { unsentEdits, unsentMark, vendorBase } from "./unsent.js";
 
 // With no record and no key, the kind is taken as carried all along.
@@ -97,6 +103,7 @@ export function settleRow(
     "statusWrite",
     "writing",
     "sent",
+    "edges",
     ...(state === "trashed" ? [] : (["beforeBin"] as const)),
   ] as const)
     Reflect.deleteProperty(next, key);
@@ -161,10 +168,7 @@ export function settleRow(
   Reflect.deleteProperty(next, "tags");
   const fitted = fitTags(item.id, next, tags, condition);
   if (fitted !== undefined) return { next: fitted, differs };
-  condition(
-    `tags-unkept:${item.id}`,
-    `the agreement of ${item.id} has no room for its tags, so a change made to them in Marfa is not sent until it does`,
-  );
+  condition(...tagsUnkept(item.id));
   // Both sides stand as they are whenever the tags are next settled.
   const standing = {
     epoch: tags.epoch,

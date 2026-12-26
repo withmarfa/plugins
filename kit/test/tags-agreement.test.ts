@@ -283,26 +283,10 @@ describe("a tag or favorite a run was about to write when it was cut off", () =>
     path.startsWith("/items/") &&
     JSON.stringify(body).includes('"labels"');
 
-  // Refuses every request from the first this answers for.
   async function cutOff(
-    held: Vendor,
-    from: (request: Request) => boolean,
+    ...given: Parameters<Harness["cutOff"]>
   ): Promise<void> {
-    let down = false;
-    harness.server.beforeAnswer = (request) => {
-      if (request.path.endsWith("/hold")) return;
-      down ||= from(request);
-      if (down)
-        harness.server.refuseWhere(
-          `${request.method} ${request.path}`,
-          () => true,
-          503,
-          "unavailable",
-        );
-    };
-    expect(await harness.twoWay(held)).not.toBe(0);
-    harness.server.beforeAnswer = undefined;
-    harness.server.stopRefusing();
+    expect(await harness.cutOff(...given)).not.toBe(0);
   }
   const ran = async (held: Vendor) => {
     held.changes = [];

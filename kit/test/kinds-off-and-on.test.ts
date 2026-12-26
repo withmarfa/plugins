@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ConnectionDefinition, Entry } from "../src/define.js";
+import { Unreachable } from "../src/rows.js";
 import {
   Harness,
   linkedType,
@@ -252,6 +253,156 @@ describe("the connections to the rows of a kind mapped elsewhere and turned off"
       expect(harness.problems()).toEqual({});
     },
   );
+
+  it.each([true, false])(
+    "are told once it is on again from a change with no answer, taken: %s",
+    async (taken) => {
+      await start("many-to-many", "a", "b");
+      map("note", { enabled: true, target_type: other });
+      await run();
+      const { server } = harness;
+      const remove = (name: string): void => {
+        const edge = server.edges.find(({ to_id }) => to_id === id(name));
+        server.removeEdge(edge?.id ?? "");
+      };
+      remove("a");
+      server.drawEdge(id("one"), id("c"), "test.about");
+      held.answer = () => {
+        held.answer = undefined;
+        throw new Unreachable("no answer");
+      };
+      await run();
+      held.entries = taken ? naming("b", "c") : naming("a", "b");
+      map("note", { enabled: false, target_type: other });
+      if (taken) remove("c");
+      await run();
+      map("note", { enabled: true, target_type: other });
+      await run();
+      expect(
+        held.changes.map(({ connections }) =>
+          (["added", "removed"] as const).map((how) =>
+            connections?.["test.about"]?.[how].map((row) => row.source_id),
+          ),
+        ),
+      ).toEqual([taken ? [[], ["c"]] : [["c"], ["a"]]]);
+      expect(drawn()).toEqual(taken ? ["b"] : ["b", "c"]);
+    },
+  );
+
+  describe("after a change with no answer to some of them", () => {
+    const mapNotes = (enabled: boolean): void => {
+      map("note", { enabled, target_type: other });
+    };
+    const lost = async (change: () => void): Promise<void> => {
+      change();
+      held.answer = () => {
+        throw new Unreachable("no answer");
+      };
+      expect(await run()).toEqual(["updated of v-one"]);
+      held.answer = undefined;
+    };
+    const remove = (name: string): void => {
+      const { edges } = harness.server;
+      harness.server.removeEdge(
+        edges.find(({ to_id }) => to_id === id(name))?.id ?? "",
+      );
+    };
+
+    it("still send the removal of one, though the vendor took that of another", async () => {
+      await start("many-to-many", "a", "two");
+      mapNotes(true);
+      await run();
+      await lost(() => {
+        remove("a");
+        remove("two");
+      });
+      held.entries = naming("a");
+      mapNotes(false);
+      expect(await run()).toEqual([]);
+      mapNotes(true);
+      await run();
+      expect(
+        held.changes.map(({ connections }) =>
+          connections?.["test.about"]?.removed.map((row) => row.source_id),
+        ),
+      ).toEqual([["a"]]);
+      expect(drawn()).toEqual([]);
+    });
+
+    it("send back a move to one, of an item that holds one, that the person undid", async () => {
+      await start("many-to-one", "two");
+      mapNotes(true);
+      await run();
+      const to = (name: string): void => {
+        const [edge] = harness.server.edges;
+        harness.server.updateEdge(edge?.id ?? "", { to_id: id(name) });
+      };
+      await lost(() => {
+        to("a");
+      });
+      to("two");
+      held.entries = naming("a");
+      mapNotes(false);
+      expect(await run()).toEqual([]);
+      mapNotes(true);
+      await run();
+      expect(
+        held.changes.map(({ connections }) =>
+          (["added", "removed"] as const).map((how) =>
+            connections?.["test.about"]?.[how].map((row) => row.source_id),
+          ),
+        ),
+      ).toEqual([[["two"], ["a"]]]);
+      expect(drawn()).toEqual(["two"]);
+    });
+
+    it("ask nothing for each item in a quiet run while none can tell", async () => {
+      await start("many-to-many", "a");
+      const names = Array.from({ length: 12 }, (_, at) => `i${String(at)}`);
+      const all = (...notes: string[]): Entry[] =>
+        names.map((name) => ({
+          ...entry(name),
+          connections: {
+            "test.about": notes.map((note) => ({
+              type: noteType.id,
+              id: `v-${note}`,
+            })),
+          },
+        }));
+      const quiet = async (): Promise<number> => {
+        await run();
+        await run();
+        const before = harness.server.requests.length;
+        expect(await run()).toEqual([]);
+        return harness.server.requests.length - before;
+      };
+      held.entries = all("a");
+      mapNotes(true);
+      await run();
+      mapNotes(false);
+      held.entries = all("a", "b");
+      const unmarked = await quiet();
+      mapNotes(true);
+      await run();
+      for (const name of names)
+        harness.server.drawEdge(id(name), id("c"), "test.about");
+      held.answer = () => {
+        throw new Unreachable("no answer");
+      };
+      expect(await run()).toHaveLength(names.length);
+      held.answer = undefined;
+      for (const name of names) {
+        const edge = harness.server.edges.find(
+          ({ from_id, to_id }) => from_id === id(name) && to_id === id("c"),
+        );
+        harness.server.removeEdge(edge?.id ?? "");
+      }
+      mapNotes(false);
+      const marked = await quiet();
+      expect(harness.agreement(id("i0"))?.["edges"]).toBeDefined();
+      expect(marked - unmarked).toBeLessThan(5);
+    });
+  });
 
   describe("of which an item can hold many", () => {
     beforeEach(() => start("many-to-many", "a", "b"));

@@ -9,6 +9,7 @@ import {
   at,
   carried,
   changedInMarfa,
+  connectionsIn,
   createKey,
   held,
   mark,
@@ -26,9 +27,12 @@ import {
   withPosition,
   holdsSent,
   withoutSent,
+  withoutSentEdges,
   withSent,
   withSentAs,
+  withSentEdges,
   type Agreement,
+  type EdgeWrite,
   type Unsent,
 } from "./agreement.js";
 import { settingsRefused } from "./environment.js";
@@ -55,9 +59,11 @@ import type {
 import {
   Connections,
   connectionsKey,
+  differingIn,
   mayHaveLeft,
   positionOn,
   readEdges,
+  sentOf,
   undoOf,
   type Carried,
   type Undo,
@@ -236,6 +242,7 @@ import {
   remadeTags,
   tagsChanged,
   withHeldTags,
+  withTagsDue,
 } from "./tags.js";
 import {
   isUnsent,
@@ -1144,13 +1151,32 @@ function ownFields(
   return view;
 }
 
+// Noted as waiting where the row's edges may not be as agreed, and the agreement
+// has room to say so.
+function waitsConnected(
+  agreement: Agreement,
+  edges: readonly Edge[],
+  since: string,
+): Agreement {
+  if (differingIn(agreement, edges).length === 0) return agreement;
+  const waiting = { [connectionsKey]: since, ...agreement.waiting };
+  const next = { ...agreement, waiting };
+  return fits(next) ? next : agreement;
+}
+
 // Few enough that the state holds what each row held.
 const movedAtOnce = 100;
 
 // Settles the rows a rewrite moved, and names what of a person's it left out.
 // Read again, since Marfa answers no agreement of a row on a former type.
 async function settleMoved(
-  { marfa, connectorId, process, logger }: RunSetup<SettingsDeclaration>,
+  {
+    connector,
+    marfa,
+    connectorId,
+    process,
+    logger,
+  }: RunSetup<SettingsDeclaration>,
   kept: Kept,
   carried: Readonly<Record<string, readonly Carrying[]>>,
   specs: ReadonlyMap<string, Spec>,
@@ -1169,7 +1195,13 @@ async function settleMoved(
     spec.tags === undefined || since === undefined
       ? spec
       : { ...spec, tags: { ...spec.tags, since } };
-  const { data } = await marfa.lookup(moving.to, { ids: moving.ids });
+  const read = await readEdges(
+    marfa,
+    moving.to,
+    moving.ids,
+    connector.connections ?? [],
+  );
+  const data = [...read.values()].map(({ item }) => item);
   await store.fetch(data.map(({ id }) => id));
   const leftOut = { ...kept.leftOut };
   if (
@@ -1258,13 +1290,16 @@ async function settleMoved(
       (key, message) => conditions.set(key, message),
       landed,
     );
-    store.set(id, {
-      ...next,
-      // The log shows a tag changed before the move under the former type alone.
-      ...(kind.tags !== undefined && {
-        tags: { epoch: "", ...next.tags, due: true as const },
-      }),
-    });
+    // The log shows a tag or connection changed before the move under the former
+    // type alone.
+    const due =
+      kind.tags === undefined
+        ? next
+        : withTagsDue(id, next, (key, message) => conditions.set(key, message));
+    store.set(
+      id,
+      waitsConnected(due, read.get(id)?.edges ?? [], row.updated_at),
+    );
   }
   await store.flush();
   // One write, so a run that stops neither counts a row twice nor drops it.
@@ -2843,12 +2878,8 @@ export async function runOnce<E extends SettingsDeclaration>(
   const unreachedKeys = new Set<string>();
   const unreachedBatches: { prefixes: string[]; exceptKeys: string[] }[] = [];
   const waiting = new Map<string, { message: string; ids: Set<string> }>();
-  // Rows that a change with no answer takes something out of.
-  const leaving = new Map<string, Unreachable>();
   const unreached = (change: Change, error: Unreachable): void => {
     const { id } = change.item;
-    for (const { removed } of Object.values(change.connections ?? {}))
-      for (const row of removed) leaving.set(row.trashed_with ?? row.id, error);
     if (error.scope === undefined) {
       raised.set(`unreachable:${id}`, error.message);
       return;
@@ -4739,7 +4770,21 @@ export async function runOnce<E extends SettingsDeclaration>(
     },
     log,
     secret,
-    setLink: (item, value) => lane(item.type).rows.setLink(item, value),
+    setLink: async (item, value) => {
+      const { rows, spec } = lane(item.type);
+      await rows.setLink(item, value);
+      const agreement = store.get(item.id);
+      if (
+        agreement !== undefined &&
+        activeOutbound?.change.item.id === item.id &&
+        (activeOutbound.operation === "remake" ||
+          activeOutbound.change.kind === "created")
+      )
+        store.set(
+          item.id,
+          connections.unknownAtVendor(forRow(spec, item), agreement),
+        );
+    },
     holdIfMoved,
     isRevived,
     keepBeforeTrash: async (item, value) => {
@@ -5339,10 +5384,30 @@ export async function runOnce<E extends SettingsDeclaration>(
     await saveOutbound();
     return true;
   };
+  const movedSince = (record: OutboundRecord): JournaledCarried | undefined =>
+    record.moved &&
+    connections.agreedAfter(
+      record.agreement?.connections,
+      record.moved,
+      store.get(record.change.item.id)?.connections,
+    );
+  const withoutSentOf = (
+    agreement: Agreement,
+    moved: JournaledCarried | undefined,
+  ): Agreement =>
+    Object.entries(moved?.connections ?? {}).reduce(
+      (left, [type, journaled]) => {
+        const { added, removed, moved } = readConnected(journaled);
+        const rows = [...added, ...removed, ...moved.map(({ item }) => item)];
+        return withoutSentEdges(left, type, new Set(rows.map((row) => row.id)));
+      },
+      agreement,
+    );
   // The journal keeps what these hold, so they need no save of their own.
   const markJournaled = ({
     change,
     agreement: sentOn,
+    moved: connected,
   }: OutboundRecord): void => {
     const { id, properties } = change.item;
     const agreement = store.get(id);
@@ -5354,7 +5419,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       carriedAs?.id === sentOn?.carriedAs?.id ? [] : (carriedAs?.fields ?? []);
     const sent = [...change.changed].filter((field) => !moved.includes(field));
     store.set(id, {
-      ...withSent(agreement, marksOf(sent, properties)),
+      ...withSentEdges(
+        withSent(agreement, marksOf(sent, properties)),
+        sentOf(connected),
+      ),
       ...((tags !== undefined || favorite !== undefined) && {
         tags: {
           epoch: "",
@@ -5368,13 +5436,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     });
   };
   // A run that stopped first can have left the marks of what the vendor never took.
-  const unmarkJournaled = ({ change }: OutboundRecord): void => {
+  const unmarkJournaled = ({ change, moved }: OutboundRecord): void => {
     const agreement = store.get(change.item.id);
-    if (agreement?.sent !== undefined)
-      store.set(
-        change.item.id,
-        withoutSent(agreement, new Set(change.changed)),
-      );
+    if (agreement === undefined || !holdsSent(agreement)) return;
+    store.set(
+      change.item.id,
+      withoutSentOf(withoutSent(agreement, new Set(change.changed)), moved),
+    );
   };
   const journaled = ({ change }: OutboundRecord): Change =>
     restoreChange(change, store.get(change.item.id)?.beforeTrash);
@@ -5989,6 +6057,42 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     unreadPurgedWith = left;
   };
+  // The rows that a change with no answer takes something out of.
+  const leaving = new Map<string, Unreachable>();
+  const leaves = (
+    id: string,
+    moved: Pick<Carried, "agreed"> | undefined,
+    error: Unreachable,
+  ): void => {
+    const agreement = store.get(id);
+    if (agreement === undefined || moved === undefined) return;
+    for (const target of connections.leftBy(agreement, moved))
+      leaving.set(target, error);
+  };
+  // Of a remake, which may find the item where it was before its trash.
+  const remadeIn = ({
+    item,
+    connections: handed = {},
+  }: Change): Pick<Carried, "agreed"> => ({
+    agreed: Object.fromEntries(
+      connections
+        .typesFrom(item.type)
+        .map((type) => [type, (handed[type]?.added ?? []).map(({ id }) => id)]),
+    ),
+  });
+  // The change that takes something out of this row, or out of one that went to
+  // the bin with it: the vendor's delete would take that too.
+  const leavingFrom = async (id: string): Promise<Unreachable | undefined> => {
+    // Even where nothing leaves, so the state drops those whose delete landed.
+    await readPurgedWith();
+    if (leaving.size === 0) return undefined;
+    await fetchRows(leaving.keys());
+    const hostOf = (target: string): string | undefined =>
+      inLane(target)?.item.trashed_with ?? purgedWith.get(target)?.host;
+    return [...leaving].find(
+      ([target]) => target === id || hostOf(target) === id,
+    )?.[1];
+  };
   const withPurgedWith = (changes: Iterable<Change>): Change[] => {
     const byHost = new Map<string, PurgedWith[]>();
     for (const one of purgedWith.values()) {
@@ -6108,6 +6212,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       // Nothing agreed is settled too, unless the kind's first agreement would
       // then take the vendor's value over the row's.
       if (held === undefined && kind.firstAgreement !== undefined) continue;
+      const connected = edges.get(id)?.edges;
       let next =
         held === undefined
           ? {
@@ -6116,17 +6221,14 @@ export async function runOnce<E extends SettingsDeclaration>(
               state: agreedState(item.state),
             }
           : vouch(kind, item, agreeWritten(held, [item]));
+      if (connected !== undefined)
+        next = connections.agreeWritten(id, next, [], connected);
       if (next.settled === undefined || next.settled !== begun?.since) {
         const settled = settleRow(
           kind,
           row,
           next,
-          await connections.standing(
-            item,
-            kind,
-            next,
-            edges.get(id)?.edges ?? [],
-          ),
+          await connections.standing(item, kind, next, connected ?? []),
           (key, message) => raised.set(key, message),
         );
         if (settled.differs && held !== undefined) differing += 1;
@@ -6858,29 +6960,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     Reflect.deleteProperty(next, "attempted");
     Reflect.deleteProperty(next, "copy");
     if (attempted === undefined) return next;
-    if (agreement.link === undefined) return { ...next, made: attempted };
-    // A remake's object is live at the vendor, and which two-way connections
-    // it was made with is unknown, so each is carried again.
-    for (const key of ["stateBy", "stateAt", "doubted", "apart"] as const)
+    if (agreement.link === undefined)
+      return connections.unknownAtVendor(kind, { ...next, made: attempted });
+    // A remake's object is live at the vendor.
+    for (const key of ["stateBy", "stateAt", "doubted"] as const)
       Reflect.deleteProperty(next, key);
-    return {
-      ...next,
-      state: "active",
-      ...(kind.connections.size > 0 && {
-        connections: Object.fromEntries(
-          [...kind.connections].map((type) => [
-            type,
-            connections.mirrored(kind, type)
-              ? (agreement.connections?.[type] ?? [])
-              : [],
-          ]),
-        ),
-        waiting: {
-          ...agreement.waiting,
-          [connectionsKey]: clock.now().toISOString(),
-        },
-      }),
-    };
+    return connections.unknownAtVendor(kind, { ...next, state: "active" });
   };
   // Settling marks Marfa's side of a row whose create is still unanswered, so a
   // create the vendor never took has to unsay it. A field with the vendor's own
@@ -6966,14 +7051,24 @@ export async function runOnce<E extends SettingsDeclaration>(
     };
   };
   // A connection of a row in the bin waits for its restore.
-  const movedOf = async (
+  const carriesConnections = (
     { kind, current, changeKind }: Planned,
-    agreement: Agreement,
-  ): Promise<Carried | undefined> =>
+    { waiting }: Agreement,
+  ): boolean =>
     current.state !== "trashed" &&
     kind.connections.size > 0 &&
-    (changeKind === "created" ||
-      agreement.waiting?.[connectionsKey] !== undefined)
+    (changeKind === "created" || waiting?.[connectionsKey] !== undefined);
+  // The rows of which `sendsOf` found no connection to send, so that `carry` asks
+  // nothing of each. The next run reads a change since from the log.
+  const unmoved = new Map<string, { agreement: Agreement; moved: Carried }>();
+  const movedOf = async (
+    planned: Planned,
+    agreement: Agreement,
+  ): Promise<Carried | undefined> => {
+    const { kind, current, changeKind } = planned;
+    const known = unmoved.get(current.id);
+    if (known?.agreement === agreement) return known.moved;
+    return carriesConnections(planned, agreement)
       ? connections.changes(
           current,
           kind,
@@ -6983,6 +7078,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           changeKind === "created",
         )
       : undefined;
+  };
   const changeOf = async (
     { kind, current, changeKind, unlinked }: Planned,
     agreement: Agreement,
@@ -7133,6 +7229,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   interface Sending {
     readonly id: string;
     readonly marks: Readonly<Record<string, string>>;
+    readonly edges: Readonly<Record<string, EdgeWrite>>;
     // It takes the row's item into the vendor's bin, or out of it.
     readonly bins: boolean;
   }
@@ -7146,10 +7243,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     sends: Iterable<Sending>,
   ): Promise<ReadonlySet<string>> => {
     const keeping: string[] = [];
-    for (const { id, marks, bins } of sends) {
+    for (const { id, marks, edges, bins } of sends) {
       const agreement = store.get(id);
       if (agreement === undefined) continue;
-      const marked = withSent(agreement, marks);
+      const marked = withSentEdges(withSent(agreement, marks), edges);
       const next: Agreement =
         bins && marked.doubted !== true ? { ...marked, doubted: true } : marked;
       if (next === agreement) {
@@ -7177,6 +7274,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (agreement === undefined || before === undefined) return;
     const next = withSentAs(agreement, before);
     if (before.doubted !== true) Reflect.deleteProperty(next, "doubted");
+    // It made the item all the same, with what connections isn't known.
+    if (next.link !== before.link && agreement.edges !== undefined)
+      next.edges = agreement.edges;
     store.set(id, next);
     // A field settled before the rest is sent leaves other marks behind.
     sentBefore.delete(id);
@@ -7204,21 +7304,34 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (
         agreement === undefined ||
         type === undefined ||
-        lane(type).rows.reached.has(id) ||
-        unseen(type, id) ||
-        foundRows.get(type)?.has(agreement.link ?? "") === true ||
-        !holdsSent(agreement)
+        !holdsSent(agreement) ||
+        unseen(type, id)
       )
         continue;
-      store.set(id, withSentAs(agreement));
+      if (lane(type).rows.reached.has(id)) {
+        // No entry names one that the mapping dropped.
+        const kept = connections.typesFrom(type);
+        for (const dropped of Object.keys(agreement.edges?.sent ?? {}))
+          if (!kept.includes(dropped))
+            store.set(
+              id,
+              withoutSentEdges(store.get(id) ?? agreement, dropped),
+            );
+      } else if (
+        // Of an item with no link yet, no read can tell.
+        agreement.link !== undefined &&
+        foundRows.get(type)?.has(agreement.link) !== true
+      )
+        store.set(id, withSentAs(agreement));
     }
   };
   // Replayed already, or a delete that waits for its place or the owner.
   const carriedApart = (id: string): boolean =>
     recovered.has(id) || (holds.asksFor(id) && !sendingConfirmed);
   // What `carry` is to send of each row, but for one whose refusal may stand.
-  const sendsOf = (ids: Iterable<string>): Sending[] =>
-    [...ids].flatMap((id) => {
+  const sendsOf = async (ids: Iterable<string>): Promise<Sending[]> => {
+    const moving: Parameters<Connections["changesOf"]>[0][number][] = [];
+    const sends = [...ids].flatMap((id): Omit<Sending, "edges">[] => {
       const agreement = store.get(id);
       const found = inLane(id);
       if (
@@ -7235,8 +7348,25 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (plan.changeKind === "trashed") return [{ id, marks: {}, bins }];
       if (unseen(type, id)) return [];
       const { item, changed } = sendable(plan.kind, plan.current, agreement);
+      if (carriesConnections(plan, agreement))
+        moving.push({ item, spec: plan.kind, agreement });
       return [{ id, marks: marksOf(changed, item.properties), bins }];
     });
+    const moved =
+      moving.length === 0 ? undefined : await connections.changesOf(moving);
+    for (const { item, agreement } of moving) {
+      const found = moved?.get(item.id);
+      if (
+        found?.deferred === false &&
+        Object.keys(found.connections).length === 0
+      )
+        unmoved.set(item.id, { agreement, moved: found });
+    }
+    const edges = new Map(
+      moving.map(({ item: { id } }) => [id, sentOf(moved?.get(id))]),
+    );
+    return sends.map((one) => ({ ...one, edges: edges.get(one.id) ?? {} }));
+  };
   const saidBehind = (item: Item, fields: readonly string[]): void => {
     const named = fields.map(namedField).join(", ");
     const why = lane(item.type).rows.laterRefused.get(item.id)?.why ?? "";
@@ -7435,6 +7565,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     change: Change,
     live: Item | undefined,
     overtook: boolean,
+    edges: readonly Edge[] = [],
   ): ReplayOutcome => {
     const { id, type } = change.item;
     const agreement = store.get(id);
@@ -7446,6 +7577,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       purgeWaits: waitsRefused(purged.get(id)),
       refusedAsIs: agreement !== undefined && refusedAsIs(agreement, change),
       agreement,
+      edges,
     });
   };
   // The copies the originals' agreements name, read as loaded: the log's read
@@ -7789,10 +7921,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     for (const id of logged.keys()) {
       const agreement = store.get(id);
       if (agreement !== undefined)
-        store.set(id, {
-          ...agreement,
-          tags: { epoch: "", ...agreement.tags, due: true },
-        });
+        store.set(
+          id,
+          withTagsDue(id, agreement, (key, message) =>
+            raised.set(key, message),
+          ),
+        );
     }
   };
   // Keeps on the instance everything read from the log, and moves the cursor
@@ -7924,6 +8058,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     });
     await sync.settleAll(due);
   };
+  const waitsToBeRead = (id: string): Unreachable =>
+    new Unreachable(
+      `a change of what ${id} is connected to waits for a run that reads it from the vendor`,
+    );
   const answers = new Map<
     string,
     { kind: Spec; item: Item; answered: Entry }
@@ -8038,6 +8176,8 @@ export async function runOnce<E extends SettingsDeclaration>(
             (current.state === "trashed" && key !== stateKey),
         ),
       );
+      if (agreement.edges?.sent !== undefined)
+        leaves(current.id, moved, waitsToBeRead(current.id));
       const next = withoutWaiting(agreement);
       if (behind.length === 0)
         for (const key of ["refused", "declined", "made"] as const)
@@ -8061,12 +8201,16 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (!(await releaseRefused(change))) return;
     if (refusedBefore(current.id, agreement, change)) return;
     if (declinedBefore(current.id, agreement, change)) return;
-    if (waitsUnseen) return;
+    if (waitsUnseen) {
+      leaves(current.id, moved, waitsToBeRead(current.id));
+      return;
+    }
+    const edges = sentOf(moved);
     // The save for all of them holds these, but where the row changed since.
     const keeps = async (): Promise<boolean> => {
       const marks = marksOf(changed, current.properties);
       const bins = movesBin(current, agreement);
-      const sends = [{ id: current.id, marks, bins }];
+      const sends = [{ id: current.id, marks, edges, bins }];
       return !(await keepSent(sends)).has(current.id);
     };
     if (
@@ -8079,14 +8223,15 @@ export async function runOnce<E extends SettingsDeclaration>(
       // Kept before the vendor is asked, so a run that dies between its
       // answer and the link says so to the next.
       // The first try's time: a later one's would miss what the first made.
+      sentBefore.set(current.id, agreement);
       store.set(current.id, {
-        ...agreement,
+        ...withSentEdges(agreement, edges),
         attempted: agreement.attempted ?? clock.now().toISOString(),
       });
       await store.flush([current.id]);
     }
     if (changeKind === "trashed") {
-      const unanswered = leaving.get(current.id);
+      const unanswered = await leavingFrom(current.id);
       if (unanswered !== undefined) {
         unreached(change, unanswered);
         return;
@@ -8159,8 +8304,12 @@ export async function runOnce<E extends SettingsDeclaration>(
           return carry(row, left, true);
       }
       if (error instanceof Unreachable) {
-        if (changeKind !== "created" && !outbound.has(current.id))
+        if (
+          store.get(current.id)?.link !== undefined &&
+          !outbound.has(current.id)
+        )
           agreeTaken(current.id, moved, error.connections);
+        leaves(current.id, moved, error);
         unreached(change, error);
         return;
       }
@@ -8283,7 +8432,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       for (const { item, position } of carried.moved) place(item.id, position);
       for (const { id } of carried.removed) place(id, null);
     }
-    if (moved.deferred) {
+    next = withoutSentOf(next, moved);
+    if (moved.deferred || next.edges?.sent !== undefined) {
       next.waiting = {
         ...next.waiting,
         [connectionsKey]: clock.now().toISOString(),
@@ -8464,14 +8614,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       settledConnections(
         {
           ...next,
-          ...(base?.connections !== undefined && {
-            connections: base.connections,
-          }),
-          ...(base?.apart !== undefined && { apart: base.apart }),
-          ...(base?.pending !== undefined && { pending: base.pending }),
-          ...(base?.refusals !== undefined && { refusals: base.refusals }),
-          ...(base?.positions !== undefined && { positions: base.positions }),
-          ...(base?.pendingAt !== undefined && { pendingAt: base.pendingAt }),
+          ...connectionsIn(base),
           ...(base?.file !== undefined && { file: base.file }),
           ...(Object.keys(waiting).length > 0 && { waiting, edited }),
           ...(leftOut &&
@@ -8590,8 +8733,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             sent,
             {
               status: status !== undefined && sent.has(status),
-              connections:
-                record.moved !== undefined || record.operation === "remake",
+              connections: record.operation === "remake",
             },
           ),
           ...(linked !== undefined && { link: linked }),
@@ -8626,7 +8768,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           change.kind,
           [...sent],
           record.answer,
-          record.moved,
+          movedSince(record),
           base,
         );
         keepSettled();
@@ -8914,6 +9056,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       setup.signal,
       endsOf(connector.connections ?? []),
     ).read();
+    connections.readTo = read.cursor;
     if (read.resync && (cursor !== undefined || elsewhere || unnamed)) {
       raised.set(
         "resync",
@@ -9177,7 +9320,9 @@ export async function runOnce<E extends SettingsDeclaration>(
             overflowed,
             proof,
             begun: carriedKinds[last.type],
-            preflights: connector.preflight !== undefined,
+            notesTaken:
+              connector.preflight !== undefined ||
+              connector.connections !== undefined,
             keepsProperties: keepsProperties(kind),
           },
         );
@@ -9257,6 +9402,14 @@ export async function runOnce<E extends SettingsDeclaration>(
     // Every row is in hand after a whole read of the log: past the cap only
     // where this one's rows overflowed it again.
     if (read.resync && read.incomplete === undefined) overflowed = overflowing;
+    // What a stopped run was about to write is settled by the edges, whatever
+    // the log shows.
+    for (const id of waitingIds) {
+      const item = inLane(id)?.item;
+      if (item === undefined || connected.has(id)) continue;
+      if (store.get(id)?.edges?.writing !== undefined)
+        connected.set(id, item.updated_at);
+    }
     // Not the connector's to carry: a row nothing was agreed for, or one whose
     // connections are what was agreed, as the kit's own writes leave them.
     const edges = await connections.edgesOf(
@@ -9266,6 +9419,15 @@ export async function runOnce<E extends SettingsDeclaration>(
       let agreement = store.get(id);
       if (agreement === undefined) continue;
       const found = edges.get(id);
+      if (found !== undefined && agreement.edges?.writing !== undefined) {
+        agreement = connections.agreeWritten(
+          id,
+          agreement,
+          read.edges.get(id) ?? [],
+          found.edges,
+        );
+        store.set(id, agreement);
+      }
       const before = remade.get(id);
       if (found !== undefined && before !== undefined) {
         const removed = await connections.removed(
@@ -9549,7 +9711,17 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       if (over === undefined) await madeAgain(record, live);
       const change = over ?? captured;
-      const outcome = outcomeOf(record, change, live, over !== undefined);
+      const edges =
+        record.acknowledged || change.connections === undefined
+          ? undefined
+          : (await connections.edgesOf([id])).get(id)?.edges;
+      const outcome = outcomeOf(
+        record,
+        change,
+        live,
+        over !== undefined,
+        edges,
+      );
       if (outcome.does === "waits") {
         suspend(outcome.reason);
         return;
@@ -9683,6 +9855,13 @@ export async function runOnce<E extends SettingsDeclaration>(
         }
         if (error instanceof Unreachable) {
           if (outbound.get(id)?.requestNotApplied === true) unmarkSent(id);
+          leaves(
+            id,
+            record.operation === "remake"
+              ? remadeIn(change)
+              : movedSince(record),
+            error,
+          );
           unreached(change, error);
           return;
         }
@@ -9801,7 +9980,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (refusedBefore(id, agreement, change)) return "waits";
         sentBefore.set(id, agreement);
         store.set(id, {
-          ...agreement,
+          ...withSentEdges(agreement, sentOf({ connections: handed })),
           attempted: agreement.attempted ?? clock.now().toISOString(),
           ...(!cascade &&
             movesBin(item, agreement) && { doubted: true as const }),
@@ -9816,8 +9995,10 @@ export async function runOnce<E extends SettingsDeclaration>(
             await decline(kind, item, [...change.changed], change, error);
             // Back from another row's trash, a declined remake only returns it.
             if (cascade) returned(id, false);
-          } else if (error instanceof Unreachable) unreached(change, error);
-          else if (error instanceof Refused) refuse(id, change, error);
+          } else if (error instanceof Unreachable) {
+            leaves(id, remadeIn(change), error);
+            unreached(change, error);
+          } else if (error instanceof Refused) refuse(id, change, error);
           else throw error;
           return "waits";
         }
@@ -9829,7 +10010,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         // It may have brought the item back, which a refused restore leaves so.
         sentBefore.delete(id);
         if (!remade) {
-          const kept = { ...(store.get(id) ?? agreement) };
+          const kept = withSentAs(store.get(id) ?? agreement, agreement);
           Reflect.deleteProperty(kept, "attempted");
           store.set(id, kept);
           // Not carried as a restore: the vendor never had its trash.
@@ -9865,6 +10046,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             else vendor[status] = prior;
           }
         }
+        const sentEdges = store.get(id)?.edges;
         const next: Agreement = {
           vendor,
           marfa: side,
@@ -9872,6 +10054,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           state: "active",
           ...(linked !== undefined && { link: linked }),
           ...(agreement.file !== undefined && { file: agreement.file }),
+          ...(sentEdges !== undefined && { edges: sentEdges }),
           ...(kind.connections.size > 0 && {
             // A two-way type handed to the remake is carried again after
             // the read, since a remake answers nothing of where it put it.
@@ -10121,6 +10304,11 @@ export async function runOnce<E extends SettingsDeclaration>(
           );
           return;
         }
+        const unanswered = await leavingFrom(item.id);
+        if (unanswered !== undefined) {
+          unreached(change, unanswered);
+          return;
+        }
         if (unsent.behind > 0 || journaledFill("purged")) {
           unsent.behind += 1;
           return;
@@ -10167,7 +10355,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       const due = [...new Set([...purged.keys(), ...order])].filter(
         (id) => purged.has(id) || (!done.has(id) && !awaitingCopy.has(id)),
       );
-      await keepSent(sendsOf(due));
+      await keepSent(await sendsOf(due));
       for (const id of [
         ...due.filter(isMoved),
         ...due
@@ -10207,7 +10395,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const blocked = new Set<string>();
     let untaken = false;
     const confirmed = holds.confirmedDeletes();
-    await keepSent(sendsOf(confirmed.map(({ item }) => item)));
+    await keepSent(await sendsOf(confirmed.map(({ item }) => item)));
     for (const { item: id, takes, type } of confirmed) {
       const binned = offered.get(id);
       if (binned === undefined) continue;

@@ -574,6 +574,29 @@ describe("a move between collections", () => {
     expect(w.raindrop.bookmarks.get(one._id)?.collection.$id).toBe(-1);
   });
 
+  it("that got no answer goes back where the person moved the bookmark back since", async () => {
+    const a = w.raindrop.collection("A");
+    const b = w.raindrop.collection("B");
+    const one = w.raindrop.bookmark("One", { collection: { $id: a._id } });
+    await ok();
+    const row = bookmarkRow(one._id);
+    const move = (to: number): void => {
+      w.marfa.removeEdge(edgeOf(row.id, "in-collection"));
+      w.marfa.drawEdge(row.id, collectionRow(to).id, "in-collection");
+    };
+    move(b._id);
+    w.raindrop.lose(/^PUT raindrop\//);
+    await ok();
+    expect(w.raindrop.bookmarks.get(one._id)?.collection.$id).toBe(b._id);
+    move(a._id);
+    await ok();
+    await ok();
+    expect(w.raindrop.bookmarks.get(one._id)?.collection.$id).toBe(a._id);
+    expect(w.marfa.targetsOf(row.id, "in-collection")).toEqual([
+      collectionRow(a._id).id,
+    ]);
+  });
+
   it("keeps one collection, takes the second edge back and says so", async () => {
     const a = w.raindrop.collection("A");
     const b = w.raindrop.collection("B");

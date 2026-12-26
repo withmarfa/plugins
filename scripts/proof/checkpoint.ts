@@ -562,9 +562,13 @@ export async function proveCheckpoint(
     await check(
       "kit checkpoints: an edge can land before a cut without advancing its scope",
       async () => {
+        let drawn = false;
         let cut = false;
         proxy.before = (request) => {
+          drawn ||=
+            request.method === "POST" && request.path.includes("/edges");
           if (
+            drawn &&
             !cut &&
             request.method === "POST" &&
             request.path.endsWith("/agreements")
@@ -600,7 +604,7 @@ export async function proveCheckpoint(
           undefined,
         );
         proxy.before = () => undefined;
-        return "actual edge inspected after first agreement request returned 503; position absent; final checked retry may retain its agreement";
+        return "actual edge inspected after the first agreement request that followed it returned 503; position absent; final checked retry may retain its agreement";
       },
     );
     await check(

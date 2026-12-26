@@ -88,27 +88,8 @@ async function run(held: Vendor): Promise<Record<string, unknown>[]> {
   return sent(held);
 }
 
-// Refuses every request from the first that this answers for, as when the
-// connector is ended there.
-async function cutOff(
-  held: Vendor,
-  from: (request: { method: string; path: string; body: unknown }) => boolean,
-): Promise<void> {
-  let down = false;
-  harness.server.beforeAnswer = (request) => {
-    if (request.path.endsWith("/hold")) return;
-    down ||= from(request);
-    if (down)
-      harness.server.refuseWhere(
-        `${request.method} ${request.path}`,
-        () => true,
-        503,
-        "unavailable",
-      );
-  };
-  expect(await harness.twoWay(held)).not.toBe(0);
-  harness.server.beforeAnswer = undefined;
-  harness.server.stopRefusing();
+async function cutOff(...given: Parameters<Harness["cutOff"]>): Promise<void> {
+  expect(await harness.cutOff(...given)).not.toBe(0);
 }
 
 const saves = ({ method, path }: { method: string; path: string }) =>
@@ -2072,5 +2053,103 @@ describe("an item in the bin", () => {
     harness.server.trash(id);
     await run(held);
     expect(held.changes.map(({ kind }) => kind)).toEqual(["trashed"]);
+  });
+});
+
+describe("a journaled edit that lands after a read brought other changes", () => {
+  let held: Vendor;
+  let service: Entry;
+  const setTags = (tags: string[]) => {
+    harness.server.setTags(row().id, tags);
+  };
+  const tags = () => [...(harness.server.tags.get(row().id) ?? [])].sort();
+  beforeEach(async () => {
+    service = {
+      ...entry({ status: "open" }, "2026-01-01T00:00:00Z"),
+      tags: ["a"],
+      favorite: false,
+    };
+    held = Object.assign(vendor(), withStatus(), {
+      journaled: true,
+      tagKind: { tags: true, favorite: true },
+    });
+    held.twoWayRead = (context) =>
+      context.upsert(statusType.id, [structuredClone(service)]);
+    await run(held);
+    await run(held);
+    const lost = new Unreachable("no answer");
+    harness.server.edit(row().id, { title: "Mine" });
+    held.pushFail = { id: row().id, error: lost };
+    await run(held);
+    service = {
+      ...service,
+      properties: { ...service.properties, note: "theirs", status: "doing" },
+      tags: ["b"],
+      favorite: true,
+      changed_at: "2026-01-03T00:00:00Z",
+    };
+    held.pushFail = { id: row().id, error: lost };
+    await run(held);
+    expect(row().properties).toMatchObject({ note: "theirs", status: "doing" });
+    expect(tags()).toEqual(["b", "favorite"]);
+    held.answer = ({ item, changed, tags, favorite }) => {
+      service = {
+        ...service,
+        properties: {
+          ...service.properties,
+          ...Object.fromEntries(
+            [...changed].map((field) => [field, item.properties[field]]),
+          ),
+        },
+        ...(tags && {
+          tags: [
+            ...(service.tags ?? []).filter(
+              (one) => !tags.removed.includes(one),
+            ),
+            ...tags.added,
+          ],
+        }),
+        ...(favorite !== undefined && { favorite }),
+      };
+      return undefined;
+    };
+  });
+  const both = (properties: object, tagged: string[]) => {
+    expect(service.properties).toMatchObject(properties);
+    expect(row().properties).toMatchObject(properties);
+    expect([
+      ...(service.tags ?? []),
+      ...(service.favorite ? ["favorite"] : []),
+    ]).toEqual(tagged);
+    expect(tags()).toEqual(tagged);
+    expect(conflicts()).toEqual([]);
+  };
+
+  it("sends nothing of those", async () => {
+    expect(await run(held)).toEqual([{ title: "Mine" }]);
+    expect(await run(held)).toEqual([]);
+    both({ title: "Mine", note: "theirs", status: "doing" }, ["b", "favorite"]);
+  });
+
+  it("sends what a person changed of them since", async () => {
+    harness.server.edit(row().id, { note: null, status: "open" });
+    setTags(["a"]);
+    await run(held);
+    await run(held);
+    expect(await run(held)).toEqual([]);
+    expect(service.properties["note"] ?? null).toBeNull();
+    expect(row().properties["note"] ?? null).toBeNull();
+    both({ title: "Mine", status: "open" }, ["a"]);
+  });
+
+  it("takes nothing from a read older than those", async () => {
+    held.answer = undefined;
+    service = {
+      ...service,
+      properties: { ...service.properties, note: "older" },
+      changed_at: "2026-01-02T00:00:00Z",
+    };
+    await run(held);
+    expect(note()).toBe("theirs");
   });
 });

@@ -211,10 +211,15 @@ describe("agreement acknowledgments", () => {
       state: "trashed",
       beforeTrash: "x".repeat(8_000),
     };
-    const both = { ...trashed, sent: { note: ["y".repeat(9_000)] } };
-    expect(fits(both)).toBe(true);
-    store.set("one", both);
-    expect(store.get("one")).toEqual(trashed);
+    const targets = { added: ["y".repeat(9_000)], removed: [] };
+    for (const sent of [
+      { sent: { note: ["y".repeat(9_000)] } },
+      { edges: { sent: { "test.blocks": targets } } },
+    ]) {
+      expect(fits({ ...trashed, ...sent })).toBe(true);
+      store.set("one", { ...trashed, ...sent });
+      expect(store.get("one")).toEqual(trashed);
+    }
   });
   it("keeps the others where one is too large or its row is gone, and answers which it did not", async () => {
     const { store, calls } = fixture([

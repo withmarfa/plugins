@@ -234,6 +234,7 @@ it("a create is sent again whatever the item holds since", () => {
     purgeWaits: false,
     refusedAsIs: false,
     agreement: { vendor: {}, marfa: {}, state: "active" as const },
+    edges: [],
   };
   const live = { ...item, properties: {} };
   expect(replayOutcome(record, change, live, known)).toEqual({ does: "sent" });

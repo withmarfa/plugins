@@ -1,6 +1,15 @@
-import { at, marksOf, stateEdited, type Agreement } from "./agreement.js";
+import {
+  agreedPosition,
+  at,
+  marksOf,
+  stateEdited,
+  vendorConnections,
+  type Agreement,
+} from "./agreement.js";
+import { positionOn } from "./connections.js";
 import type { Change, Connector, Item, SettingsDeclaration } from "./define.js";
 import { checkedJson, digest } from "./inbound-retry.js";
+import type { Edge } from "./marfa.js";
 import {
   captureChange,
   outboundToken,
@@ -122,18 +131,46 @@ const takenBack = (
 // again: a later change there replaced it, which sending it again would undo, or
 // a person undid it.
 function isReplaced(
-  { kind, item, changed }: Change,
+  { kind, item, changed, connections = {} }: Change,
   live: Item | undefined,
   agreement: Agreement | undefined,
+  edges: readonly Edge[],
 ): boolean {
   if (kind !== "updated" || live === undefined) return false;
   const now = marksOf(changed, live.properties);
   const sent = marksOf(changed, item.properties);
+  const parts = [...changed].map((field) => ({
+    stands: now[field] === sent[field],
+    isVendors: now[field] === at(agreement?.vendor ?? {}, field),
+  }));
+  for (const [type, { added, removed, moved }] of Object.entries(connections)) {
+    const edgeTo = ({ id }: Item): Edge | undefined =>
+      edges.find((edge) => edge.edge_type === type && edge.to_id === id);
+    const agreed = (agreement && vendorConnections(agreement, type)) ?? [];
+    parts.push(
+      ...added.map((row) => ({
+        stands: edgeTo(row) !== undefined,
+        isVendors: true,
+      })),
+      // Where the vendor has since taken it out too, nothing is left to send.
+      ...removed.map((row) => ({
+        stands: edgeTo(row) === undefined && agreed.includes(row.id),
+        isVendors: true,
+      })),
+      ...moved.map(({ item: row, position }) => {
+        const edge = edgeTo(row);
+        const place = edge && positionOn(edge);
+        const was = agreement && agreedPosition(agreement, type, row.id);
+        return {
+          stands: place === position,
+          isVendors: place === was?.vendor,
+        };
+      }),
+    );
+  }
   return (
-    [...changed].every((field) => now[field] !== sent[field]) &&
-    [...changed].some(
-      (field) => now[field] === at(agreement?.vendor ?? {}, field),
-    )
+    parts.every(({ stands }) => !stands) &&
+    parts.some(({ isVendors }) => isVendors)
   );
 }
 
@@ -160,6 +197,8 @@ export function replayOutcome(
     readonly purgeWaits: boolean;
     readonly refusedAsIs: boolean;
     readonly agreement: Agreement | undefined;
+    // The row's own, where the change has connections.
+    readonly edges: readonly Edge[];
   },
 ): ReplayOutcome {
   const open = !record.acknowledged;
@@ -172,7 +211,8 @@ export function replayOutcome(
   if (!open) return { does: "sent" };
   const reason = whyUnproven(change, live, known.declared);
   if (reason !== undefined) return { does: "waits", reason };
-  if (isReplaced(change, live, known.agreement)) return { does: "replaced" };
+  if (isReplaced(change, live, known.agreement, known.edges))
+    return { does: "replaced" };
   return change.kind === "trashed" && takenBack(record, live)
     ? { does: "restored", row: live }
     : { does: "sent" };

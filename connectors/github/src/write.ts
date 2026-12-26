@@ -683,7 +683,8 @@ async function namingRelations(
   for (const { type, id } of carried) {
     if (
       related.added.get(type)?.has(id) === true ||
-      related.removed.get(type)?.has(id) === true
+      related.removed.get(type)?.has(id) === true ||
+      (type === subIssueOf && related.added.has(type))
     )
       continue;
     took(related, holds(now, type, id) ? "added" : "removed", type, id);
@@ -743,6 +744,9 @@ async function relations(
     [relatesTo, "added", "addRelatesTo", true, "a related issue"],
   ];
   for (const [type, side, mutation, ours, what] of steps) {
+    const { added = [] } = change.connections?.[type] ?? {};
+    // `addSubIssue` replaces the parent, so no failure leaves it with none.
+    if (type === subIssueOf && side === "removed" && added.length > 0) continue;
     for (const row of change.connections?.[type]?.[side] ?? []) {
       const other = text(row, "github_id");
       if (other === undefined) continue;
@@ -770,13 +774,15 @@ async function relations(
           took(related, side, type, other);
         continue;
       }
-      const both = writer(context, app, [
+      const parent = type === subIssueOf ? now?.relations.parent : undefined;
+      const all = writer(context, app, [
         where.repository.node,
         far.repository.node,
+        ...(parent ? [parent.repository.id] : []),
       ]);
       const why = ours
-        ? await relate(both, mutation, node, other)
-        : await relate(both, mutation, other, node);
+        ? await relate(all, mutation, node, other)
+        : await relate(all, mutation, other, node);
       if (why === undefined) {
         took(related, side, type, other);
         continue;
