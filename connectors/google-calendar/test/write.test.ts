@@ -6714,6 +6714,113 @@ describe("the safety stop", () => {
   });
 });
 
+describe("a run that couldn't read a calendar", () => {
+  const forbidden = {
+    error: {
+      code: 403,
+      message: "Forbidden",
+      errors: [{ reason: "forbidden" }],
+    },
+  };
+  const title = (): unknown[] => [
+    calendar.event(team, "e1")?.["summary"],
+    row(`${team}/e1`).properties["title"],
+  ];
+  const stops: [string, () => () => void][] = [
+    [
+      "since Google refused its events",
+      () => {
+        calendar.failNext(
+          (call) => call.method === "GET" && call.path === eventPath(team),
+          403,
+          forbidden,
+        );
+        return () => undefined;
+      },
+    ],
+    [
+      "since the account's list left it out",
+      () => {
+        const { calendars } = calendar;
+        calendar.calendars = calendars.filter(({ id }) => id !== team);
+        calendar.failNext(
+          (call) =>
+            call.path.endsWith(`/calendarList/${encodeURIComponent(team)}`),
+          403,
+          forbidden,
+        );
+        return () => {
+          calendar.calendars = calendars;
+        };
+      },
+    ],
+    [
+      "whole, since the event had no time",
+      () => {
+        const held = calendar.event(team, "e1") ?? {};
+        calendar.put(team, { ...held, start: {} });
+        return () => {
+          calendar.put(team, held);
+        };
+      },
+    ],
+    [
+      "since the grant doesn't cover events",
+      () => {
+        const { scope } = google;
+        google.scope = `openid ${calendarListScope}`;
+        return () => {
+          google.scope = scope;
+        };
+      },
+    ],
+    [
+      "since the grant doesn't cover the calendars",
+      () => {
+        const { scope } = google;
+        google.scope = `openid ${eventsScope}`;
+        return () => {
+          google.scope = scope;
+        };
+      },
+    ],
+  ];
+  beforeEach(async () => {
+    calendar.put(
+      team,
+      timed("e1", "First", "2026-11-02T12:00:00Z", "2026-11-02T13:00:00Z"),
+    );
+    await landed();
+  });
+
+  it.each(stops)(
+    "brings back no edit that got no answer and was undone, %s",
+    async (_, stop) => {
+      const { id } = row(`${team}/e1`);
+      server.edit(id, { title: "Second" });
+      calendar.loseAnswer((call) => call.method === "PATCH");
+      await landed();
+      expect(title()).toEqual(["Second", "Second"]);
+      server.edit(id, { title: "First" });
+      const mend = stop();
+      await landed();
+      mend();
+      await landed();
+      await landed();
+      expect(title()).toEqual(["First", "First"]);
+      expect(conditions()).toEqual({});
+    },
+  );
+
+  it("sends an edit of an event on it", async () => {
+    server.edit(row(`${team}/e1`).id, { title: "Second" });
+    stops[0]?.[1]();
+    await landed();
+    expect(Object.keys(conditions())).toEqual([`calendar-refused:${team}`]);
+    expect(title()).toEqual(["Second", "Second"]);
+  });
+});
+
 it("reads other events while Google refuses a deferred event", async () => {
   await landed();
   const one = made(planning);

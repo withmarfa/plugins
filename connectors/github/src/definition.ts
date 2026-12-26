@@ -317,6 +317,7 @@ export function connector(settings: Settings = {}) {
         agreedBase: true,
         merges: listFields,
         revive: true,
+        comparesBeforeWrite: true,
         // A second issue on GitHub would notify other people of a duplicate nobody asked for.
         conflictedCopy: { create: false, condition: issueCopyCondition },
         unreadable: (field, value) =>
@@ -345,6 +346,7 @@ export function connector(settings: Settings = {}) {
           inRepository,
         ],
         derived: ["private", "github_files"],
+        comparesBeforeWrite: true,
       },
       {
         name: "discussion",
@@ -379,6 +381,7 @@ export function connector(settings: Settings = {}) {
           inRepository,
         ],
         derived: ["private"],
+        comparesBeforeWrite: true,
       },
       {
         name: "pull_request",
@@ -506,6 +509,7 @@ export function connector(settings: Settings = {}) {
         derived: ["private"],
       },
     ],
+    symmetric: [relatesTo],
     retired: [
       { type: notificationType, connection: references },
       { type: commentType, connection: inThread },
@@ -557,7 +561,7 @@ export function connector(settings: Settings = {}) {
       {
         id: relatesTo,
         label: "Relates to",
-        description: "Two related GitHub issues, ordered by node ID.",
+        description: "Two related GitHub issues.",
         cardinality: "many-to-many",
         from_type_constraints: [issueType],
         to_type_constraints: [issueType],

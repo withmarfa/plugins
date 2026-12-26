@@ -757,6 +757,37 @@ test.each([false, true])(
   },
 );
 
+test("an edit that Google took without an answer stays undone after a run that can't find its list", async () => {
+  const list = w.tasks.addList("Work");
+  const task = w.tasks.add("First", { list: list.id });
+  await w.once();
+  const { id } = w.row(task);
+  w.later(1000);
+  w.marfa.edit(id, { title: "Second" });
+  w.tasks.arm(/^PATCH /, { kind: "lost" }, 100);
+  await w.once();
+  w.tasks.disarm();
+  expect(task.title).toBe("Second");
+  w.later(1000);
+  w.marfa.edit(id, { title: "First" });
+  let missed = 0;
+  w.tasks.onCall = (call) => {
+    if (!call.startsWith(`GET /tasks/v1/lists/${list.id}/tasks`)) return;
+    missed += 1;
+    w.tasks.lists.delete(list.id);
+    queueMicrotask(() => w.tasks.lists.set(list.id, list));
+  };
+  await w.once();
+  w.tasks.onCall = undefined;
+  expect(missed).toBeGreaterThan(0);
+  await w.once();
+  await w.settled();
+  expect([task.title, w.row(task).properties["title"]]).toEqual([
+    "First",
+    "First",
+  ]);
+});
+
 test("keeps a title that Google gave a list between the read and the write", async () => {
   const list = w.tasks.addList("First");
   await w.once();

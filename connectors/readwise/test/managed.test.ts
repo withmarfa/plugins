@@ -198,6 +198,7 @@ describe("export rows Reader manages", () => {
     const f = setup(items);
     const calls: number[] = [];
     f.context.unread = (_, keys) => {
+      if (typeof keys === "function") throw new Error("not the IDs");
       calls.push([...(keys ?? [])].length);
     };
     await f.shared.refresh({

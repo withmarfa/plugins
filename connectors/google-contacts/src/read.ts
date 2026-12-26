@@ -58,6 +58,8 @@ export async function readContacts(
 ): Promise<void> {
   const written = context.written(personType);
   session.seen.written = new Set(written);
+  // Google's feed can tell of a change minutes later, so no silence is an answer.
+  context.unread(personType);
   if (unanswered(context)) {
     context.log.unreached(keptOut);
     return;

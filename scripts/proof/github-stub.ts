@@ -78,6 +78,8 @@ export interface Issue {
   relates_to?: string[];
   duplicate_of?: string | null;
   closed_by?: string | null;
+  // Each close and reopening, and who did it, where GitHub still says.
+  history?: { event: "closed" | "reopened"; actor: string | null }[];
   pull?: boolean;
   deleted?: boolean;
   // On the issue a transfer left behind: the node of the issue it became, which the old node does not resolve to.
@@ -236,6 +238,7 @@ export class GitHubStub {
   starsFailAt: { page: number; status: number } | undefined;
   personalRefused = new Map<string, number>();
   relationsRefused = false;
+  historyRefused = false;
   relatedPageSize = 100;
   installations: Installation[] = [{ id: 1, login: "someone" }];
   repositories: Repository[] = [];
@@ -284,6 +287,8 @@ export class GitHubStub {
   // Each close lands, and is answered as failed.
   losesCloses = false;
   failsCloses = false;
+  // Each edit of a title, text or state lands, and is answered as limited.
+  losesEdits = false;
   // With `loseNextCreate`, what the create made is missing from the next listing, as one GitHub has not indexed yet.
   listLate = false;
   writesLimited:
@@ -563,7 +568,21 @@ export class GitHubStub {
     { labels, assignees, ...fields }: Partial<Issue>,
     actor = "someone",
   ): void {
-    Object.assign(issue, fields, { updated_at: this.now() });
+    const { state = issue.state, state_reason = issue.state_reason } = fields;
+    const isAgain = state === "closed" && issue.state === "closed";
+    if (
+      state !== issue.state ||
+      (isAgain && state_reason !== issue.state_reason)
+    )
+      issue.history = [
+        ...(issue.history ?? []),
+        { event: state === "closed" ? "closed" : "reopened", actor },
+      ];
+    Object.assign(issue, fields, {
+      updated_at: this.now(),
+      // GitHub takes another reason for another close, and keeps the time of the first (microsoft/vscode#324573).
+      ...(isAgain && { closed_at: issue.closed_at }),
+    });
     this.hold(
       issue,
       { ...(labels && { labels }), ...(assignees && { assignees }) },
@@ -1112,11 +1131,21 @@ export class GitHubStub {
       budget.remaining = budget.limit;
       budget.reset = this.windowEnd();
     }
+    let edits =
+      method === "PATCH" ||
+      ((body as { query?: string } | undefined)?.query ?? "").startsWith(
+        "mutation Update",
+      );
     const send = (
       status: number,
       data?: unknown,
       headers: Record<string, string> = {},
     ): void => {
+      if (edits && this.losesEdits && status < 300) {
+        edits = false;
+        limit(true);
+        return;
+      }
       asked.status = status;
       asked.remaining = budget.remaining;
       if (this.dateHeader === "missing") res.sendDate = false;
@@ -3075,6 +3104,32 @@ export class GitHubStub {
               },
             };
           }),
+        },
+      });
+      return;
+    }
+    if (operation === "Closes") {
+      const issue = this.issue(String(body.variables["id"]));
+      if (this.historyRefused || issue === undefined) {
+        send(
+          200,
+          this.historyRefused
+            ? refusal("Resource not accessible by integration")
+            : notFound,
+        );
+        return;
+      }
+      send(200, {
+        data: {
+          node: {
+            timelineItems: {
+              nodes: (issue.history ?? []).slice(-2).map((one) => ({
+                __typename:
+                  one.event === "closed" ? "ClosedEvent" : "ReopenedEvent",
+                actor: one.actor === null ? null : this.author(one.actor),
+              })),
+            },
+          },
         },
       });
       return;

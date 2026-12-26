@@ -51,6 +51,7 @@ import {
   type Client,
 } from "./github.js";
 import {
+  closersOf,
   commentsByNode,
   deleteComment,
   issuesByNode,
@@ -416,6 +417,20 @@ async function issueFound(
   );
 }
 
+// A token for the issue's own repository isn't shown what the issue is linked to in another private one.
+async function issueWithLinks(
+  context: Context,
+  app: App,
+  { repository }: Place,
+  node: string,
+): Promise<IssueNow | undefined> {
+  const kept = allKept(context)[repository.node];
+  return (
+    kept &&
+    (await issuesByNode(looker(context, app, kept.installation), [node]))[0]
+  );
+}
+
 async function commentAt(
   context: Context,
   app: App,
@@ -616,11 +631,6 @@ function entryNow(context: Context, { issue, relations }: IssueNow): Entry {
   );
 }
 
-// Existing symmetric links use the canonical direction; only a newly made
-// reverse link needs to survive until the next read.
-const isReverse = (type: string, node: string, other: string): boolean =>
-  type === relatesTo && other < node;
-
 // Includes the relations this carry made, whatever a lagging read says.
 function entryWith(context: Context, now: IssueNow, related: Related): Entry {
   const entry = entryNow(context, now);
@@ -643,11 +653,12 @@ function entryWith(context: Context, now: IssueNow, related: Related): Entry {
 
 async function answerIssue(
   context: Context,
-  octokit: Client,
+  app: App,
+  where: Place,
   node: string,
   related: Related,
 ): Promise<Entry | undefined> {
-  const [found] = await issuesByNode(octokit, [node]);
+  const found = await issueWithLinks(context, app, where, node);
   return found && entryWith(context, found, related);
 }
 
@@ -656,7 +667,8 @@ async function answerIssue(
 async function namingRelations(
   error: unknown,
   context: Context,
-  octokit: Client,
+  app: App,
+  where: Place,
   change: Change,
   before: IssueNow,
   related: Related,
@@ -676,8 +688,8 @@ async function namingRelations(
   if (carried.length === 0) return failed;
   // One GitHub did not answer may have landed. Where it answers nothing now
   // either, only what it is known to hold is named, and the rest is sent again.
-  const now = await issuesByNode(octokit, [node]).then(
-    ([found]) => found ?? before,
+  const now = await issueWithLinks(context, app, where, node).then(
+    (found) => found ?? before,
     () => before,
   );
   for (const { type, id } of carried) {
@@ -716,7 +728,7 @@ async function relations(
   let reached: boolean | undefined;
   // A change is sent again with the relations not known to have landed, so one
   // already in place is taken as made.
-  const [now] = await issuesByNode(where.octokit, [node]);
+  const now = await issueWithLinks(context, app, where, node);
   const refused = (what: string, why: string): void => {
     context.log.condition(
       `relation-refused:${item.id}:${what}`,
@@ -770,8 +782,7 @@ async function relations(
       }
       const held = now !== undefined && holds(now, type, other);
       if (held === (side === "added")) {
-        if (side === "removed" || !isReverse(type, node, other))
-          took(related, side, type, other);
+        took(related, side, type, other);
         continue;
       }
       const parent = type === subIssueOf ? now?.relations.parent : undefined;
@@ -990,27 +1001,46 @@ function beforeTrashOf(
     : undefined;
 }
 
-// Whether the restore reopens the issue: only where the bin closed it, and nobody has touched that on GitHub since.
-function reopens(change: Change, issue: Issue, context: Context): boolean {
+// Whether the restore reopens the issue: only where the bin closed it, and nobody else has closed it on GitHub.
+async function reopens(
+  change: Change,
+  issue: Issue,
+  context: Context,
+  app: App,
+  octokit: Client,
+): Promise<boolean> {
   // The bin closes as not planned, and nothing else.
   if (issue.open || issue.reason !== "not_planned") return false;
   const { item } = change;
   const kept = beforeTrashOf(change);
-  if (kept !== undefined) {
-    const closedAt = kept["closed_at"];
-    return (
-      // The bin doesn't write its own close reason to the row, so the person who set it closed the issue too.
-      text(item, "status") !== "canceled" &&
-      kept["open"] === true &&
-      (typeof closedAt !== "string" ||
-        Date.parse(closedAt) === Date.parse(issue.closedAt ?? ""))
+  const status = text(item, "status");
+  const leaves = (why: string): false => {
+    context.log.condition(
+      `restored-closed:${item.id}`,
+      `${why}, so the restore leaves it closed there. To open it, reopen it on GitHub${status === undefined ? "" : " or give it an open status in Marfa"}`,
     );
-  }
-  context.log.condition(
-    `restored-closed:${item.id}`,
-    `whether ${item.id} was open on GitHub before it went to the bin isn't known, so the restore leaves it closed there`,
+    return false;
+  };
+  if (kept === undefined)
+    return leaves(
+      `whether ${item.id} was open on GitHub before it went to the bin isn't known`,
+    );
+  // The bin doesn't write its own close reason to the row, so the person who set it closed the issue too.
+  if (kept["open"] !== true || status === "canceled") return false;
+  const closers = await closersOf(octokit, issue.node).catch(
+    (error: unknown): (string | null)[] => {
+      if (unreachable(error) !== undefined || refusal(error) === undefined)
+        throw error;
+      return [];
+    },
   );
-  return false;
+  if (closers.length === 0 || closers.includes(null))
+    return leaves(`GitHub doesn't say who closed ${item.id}`);
+  return (
+    (closers.length === 1 &&
+      closers[0] === (await botOf(app, context.signal))) ||
+    leaves(`somebody else closed ${item.id} on GitHub`)
+  );
 }
 
 // Before the App's comment is deleted: its text where the mapping leaves it out of the row, and, by being kept at all, that the App wrote it.
@@ -1085,7 +1115,7 @@ async function carryIssue(
         `${item.id} was deleted for good in Marfa, and its issue ${owner}/${repo}#${String(number)} was reopened or changed on GitHub after Marfa tried to close it, so it stays open there`,
       );
     }
-    const now = await answerIssue(context, octokit, node, none());
+    const now = await answerIssue(context, app, place, node, none());
     // Only the link, so that the issue as it is now reads as a change.
     return settleDelete(
       change,
@@ -1109,7 +1139,7 @@ async function carryIssue(
       (state.state === "closed") !== closed ||
       (state.state === "closed" && reason !== state.state_reason);
     if (moving) Object.assign(patch, state);
-  } else if (fromBin && reopens(change, issue, context)) {
+  } else if (fromBin && (await reopens(change, issue, context, app, octokit))) {
     Object.assign(patch, wanted("open"));
   }
   // One closed already may have been closed by a try whose answer was lost, which kept that it was open.
@@ -1130,7 +1160,6 @@ async function carryIssue(
   const rows = binned ? {} : rowLists(context, item, change.changed);
   const lists = await listChanges(change, context, app, place, issue, rows);
   let unsent: unknown;
-  let closedAt: string | null | undefined;
   try {
     if (Object.keys(patch).length > 0) {
       const send = () =>
@@ -1142,17 +1171,13 @@ async function carryIssue(
           issue_number: number,
           ...patch,
         });
-      const { data } = closing
-        ? await sendDelete(change, context, { version }, { send, isRefused })
-        : await send();
-      closedAt = (data as RestIssue).closed_at;
+      if (closing)
+        await sendDelete(change, context, { version }, { send, isRefused });
+      else await send();
     }
     await carryLists(context, item, place, number, lists);
   } catch (error) {
     unsent = error;
-  }
-  if (closing && change.kind === "trashed" && typeof closedAt === "string") {
-    await context.keepBeforeTrash(item, { open: true, closed_at: closedAt });
   }
   const related = none();
   let answer: Entry | undefined;
@@ -1168,12 +1193,13 @@ async function carryIssue(
         `the change to ${owner}/${repo}#${String(number)}`,
       );
     }
-    answer = await answerIssue(context, octokit, node, related);
+    answer = await answerIssue(context, app, place, node, related);
   } catch (error) {
     throw await namingRelations(
       error,
       context,
-      octokit,
+      app,
+      place,
       change,
       found,
       related,
@@ -1336,7 +1362,7 @@ async function placeIssue(
     );
   const related = none();
   await relations(context, app, item, made.node_id, change, where, related);
-  const answer = await answerIssue(context, octokit, made.node_id, related);
+  const answer = await answerIssue(context, app, where, made.node_id, related);
   return answerLists(context, answer, item, rows, where.repository.node);
 }
 

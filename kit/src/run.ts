@@ -605,6 +605,9 @@ export function specsOf<E extends SettingsDeclaration>(
           twoWay,
           revive: kind.revive ?? false,
           ...(kind.agreedBase === true && { agreedBase: true }),
+          ...(kind.comparesBeforeWrite === true && {
+            comparesBeforeWrite: true,
+          }),
           ...(kind.conflictedCopy !== undefined && {
             copies: kind.conflictedCopy,
           }),
@@ -3850,6 +3853,19 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
     }
   }
+  for (const id of connector.symmetric ?? []) {
+    const kind = connector.connections?.find((one) => one.id === id);
+    const [from, to] = [kind?.from_type_constraints, kind?.to_type_constraints];
+    if (
+      kind?.cardinality !== "many-to-many" ||
+      wireOf(id).inbound ||
+      takesPosition(kind) ||
+      !isDeepStrictEqual(new Set(from), new Set(to))
+    )
+      throw new Error(
+        `the connector names ${id} as symmetric, which it does not declare as many-to-many between the same types and without a position`,
+      );
+  }
   const connections = new Connections(
     setup.marfa,
     new Map((connector.connections ?? []).map((kind) => [kind.id, kind])),
@@ -3861,6 +3877,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       (connector.retired ?? []).map((one) => `${one.type} ${one.connection}`),
     ),
     trigger === "schedule",
+    new Set(connector.symmetric),
   );
   const lane = (type: string): { spec: Spec; rows: Rows } => {
     const found = lanes.get(type);
@@ -4145,19 +4162,21 @@ export async function runOnce<E extends SettingsDeclaration>(
     replace: (...args) => run(() => tableWriter.replace(...args)),
     read: (...args) => run(() => tableWriter.read(...args)),
   });
-  const unreadRows = new Map<string, "all" | Set<string>>();
-  const unread: RunContext<E>["unread"] = (type, keys) => {
+  type Unread = Pick<Item, "properties">;
+  type NamesUnread = (row: Unread, link: string) => boolean;
+  const unreadRows = new Map<string, NamesUnread[]>();
+  const unread: RunContext<E>["unread"] = (type, which = () => true) => {
     const { spec } = lane(type);
-    const before = unreadRows.get(spec.type);
-    if (before === "all") return;
-    if (keys === undefined) {
-      unreadRows.set(spec.type, "all");
-      return;
+    let names: NamesUnread;
+    if (typeof which === "function") names = which;
+    else {
+      const keys = new Set(which);
+      names = (_, link) => keys.has(link);
     }
-    const left = before ?? new Set();
-    unreadRows.set(spec.type, left);
-    for (const key of keys) left.add(key);
+    unreadRows.set(spec.type, [...(unreadRows.get(spec.type) ?? []), names]);
   };
+  const isUnread = (type: string, row: Unread, link = ""): boolean =>
+    unreadRows.get(type)?.some((names) => names(row, link)) === true;
   // What this run found at the vendor, whether or not it handed it over.
   const foundRows = new Map<string, Set<string>>();
   const stillThere: RunContext<E>["stillThere"] = (type, keys) => {
@@ -4174,10 +4193,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     return new Set(keys.filter((key) => holds.archives(spec.type, key)));
   };
   const leftUnread = (type: string, id: string): boolean => {
-    const left = unreadRows.get(type);
-    if (left === undefined || lane(type).rows.reached.has(id)) return false;
-    const link = store.get(id)?.link;
-    return left === "all" || (link !== undefined && left.has(link));
+    const { rows } = lane(type);
+    const row = rows.known(id) ?? { properties: {} };
+    return !rows.reached.has(id) && isUnread(type, row, store.get(id)?.link);
   };
   const unsentRows = async (): Promise<
     ReadonlyMap<string, ReadonlySet<string>>
@@ -6321,6 +6339,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (agreement?.state === "active")
       store.set(id, { ...agreement, state: "trashed", doubted: true });
   };
+  const isUnproven = (type: string, purge: Purge, link: string): boolean =>
+    hints !== undefined || isUnread(type, purge, link);
   // Goes once the vendor is read and before this run deletes anything there.
   const checkPurges = async (): Promise<void> => {
     const byType = new Map<string, { purge: Purge; link: string }[]>();
@@ -6333,6 +6353,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (recovered.has(purge.id)) continue;
       const link = lane(type).rows.linkOf(purge.properties);
       if (link === undefined) continue;
+      if (waitsRefused(purge) && isUnproven(type, purge, link)) continue;
       const due = byType.get(type);
       if (due === undefined) byType.set(type, [{ purge, link }]);
       else due.push({ purge, link });
@@ -6353,7 +6374,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       for (const row of data)
         if (row.state !== "trashed" && !ownersItem(spec, row))
           back.set(rows.linkOf(row.properties), row.id);
-      const unread = unreadRows.get(type);
       for (const { purge, link } of due) {
         const { id } = purge;
         const row = back.get(link);
@@ -6362,14 +6382,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           outbound.delete(id);
           refusedOutbound.delete(id);
         } else {
-          const read =
-            hints === undefined &&
-            unread !== "all" &&
-            unread?.has(link) !== true;
-          if (!read) {
-            if (waitsRefused(purge)) continue;
-            unproven.add(id);
-          }
+          if (isUnproven(type, purge, link)) unproven.add(id);
           purged.set(id, { ...purge, checked: true });
         }
         changed = true;
@@ -7646,6 +7659,10 @@ export async function runOnce<E extends SettingsDeclaration>(
   const unseen = (type: string, id: string): boolean =>
     !lane(type).rows.reached.has(id) &&
     (hints !== undefined || leftUnread(type, id));
+  // An edit of one could replace what the vendor changed there since.
+  const waitsUnseen = (type: string, id: string): boolean =>
+    unseen(type, id) &&
+    (hints !== undefined || lane(type).spec.comparesBeforeWrite !== true);
   // The vendor took nothing of what a read that could show it says nothing of.
   // An unanswered create can keep a connector from reading anything.
   const letGoOfUntaken = (): void => {
@@ -7703,7 +7720,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (plan.skip !== undefined || plan.changeKind === "created") return [];
       const bins = movesBin(plan.current, agreement);
       if (plan.changeKind === "trashed") return [{ id, marks: {}, bins }];
-      if (unseen(type, id)) return [];
+      if (waitsUnseen(type, id)) return [];
       const { item, changed } = sendable(plan.kind, plan.current, agreement);
       if (carriesConnections(plan, agreement))
         moving.push({ item, spec: plan.kind, agreement });
@@ -8362,7 +8379,8 @@ export async function runOnce<E extends SettingsDeclaration>(
           : outbound.has(item.id) ||
               movesFirst(item.id) ||
               sharesLink(item.id) ||
-              leftUnread(spec.type, item.id) ||
+              (spec.comparesBeforeWrite !== true &&
+                leftUnread(spec.type, item.id)) ||
               !isTold(spec, item, store.get(item.id))
             ? "later"
             : "yes",
@@ -8544,21 +8562,17 @@ export async function runOnce<E extends SettingsDeclaration>(
       return;
     }
     const change = await changeOf(planned, agreement, changed, moved);
-    const waitsUnseen =
+    const waits =
       changeKind !== "created" &&
       (changed.length > 0 || connected) &&
-      unseen(kind.type, current.id);
+      waitsUnseen(kind.type, current.id);
     // One whose refusal no longer stands keeps it until the edit is sent.
-    if (
-      waitsUnseen &&
-      refusedOutbound.has(current.id) &&
-      !refusalStands(change)
-    )
+    if (waits && refusedOutbound.has(current.id) && !refusalStands(change))
       return;
     if (!(await releaseRefused(change))) return;
     if (refusedBefore(current.id, agreement, change)) return;
     if (declinedBefore(current.id, agreement, change)) return;
-    if (waitsUnseen) {
+    if (waits) {
       leaves(current.id, moved, waitsToBeRead(current.id));
       return;
     }
@@ -8860,6 +8874,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   ): void => {
     pushed += 1;
     if (answered?.connections !== undefined && item.state !== "trashed") {
+      if (moved !== undefined) connections.tookOut(item.id, moved);
       answeredConnections.set(
         item.id,
         Object.fromEntries(
@@ -9815,21 +9830,19 @@ export async function runOnce<E extends SettingsDeclaration>(
     const edges = await connections.edgesOf(
       [...connected.keys()].filter((id) => store.get(id) !== undefined),
     );
-    for (const [id, since] of connected) {
-      let agreement = store.get(id);
+    for (const [id, found] of edges) {
+      const agreed = store.get(id);
+      let agreement = agreed;
       if (agreement === undefined) continue;
-      const found = edges.get(id);
-      if (found !== undefined && agreement.edges?.writing !== undefined) {
+      if (agreement.edges?.writing !== undefined)
         agreement = connections.agreeWritten(
           id,
           agreement,
           read.edges.get(id) ?? [],
           found.edges,
         );
-        store.set(id, agreement);
-      }
       const before = remade.get(id);
-      if (found !== undefined && before !== undefined) {
+      if (before !== undefined) {
         const removed = await connections.removed(
           found.item,
           lane(found.item.type).spec,
@@ -9840,8 +9853,14 @@ export async function runOnce<E extends SettingsDeclaration>(
           ...agreement,
           connections: { ...agreement.connections, ...removed },
         };
-        store.set(id, agreement);
       }
+      if (agreement !== agreed) store.set(id, agreement);
+    }
+    await connections.settleEnds(edges);
+    for (const [id, since] of connected) {
+      const agreement = store.get(id);
+      if (agreement === undefined) continue;
+      const found = edges.get(id);
       if (
         found !== undefined &&
         forRow(lane(found.item.type).spec, found.item).owned === false

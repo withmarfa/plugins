@@ -195,6 +195,7 @@ export interface Vendor {
   // How the kind treats a conflicted copy.
   conflictedCopy?: Kind["conflictedCopy"];
   agreedBase?: boolean;
+  comparesBeforeWrite?: boolean;
   unreachableIn?: Map<string, string> | undefined;
   vendorIdFor?: ((change: Change) => string | undefined) | undefined;
   // Another item that `onChange` links beside the one it is handed.
@@ -211,6 +212,7 @@ export interface Vendor {
     ((properties: Readonly<Record<string, unknown>>) => boolean) | undefined;
   connections?: ConnectionDefinition[];
   retired?: { type: string; connection: string }[];
+  symmetric?: string[];
   readOnly?: string[];
   unreadable?: (field: string, value: unknown) => boolean;
   derived?: string[];
@@ -343,6 +345,7 @@ export function twoWayConnector(held: Vendor) {
           conflictedCopy: held.conflictedCopy,
         }),
         ...(held.agreedBase === true && { agreedBase: true }),
+        ...(held.comparesBeforeWrite === true && { comparesBeforeWrite: true }),
         ...(held.direction !== undefined && { direction: held.direction }),
         ...(held.carriesFrom !== undefined && {
           carriesFrom: held.carriesFrom,
@@ -355,6 +358,7 @@ export function twoWayConnector(held: Vendor) {
     ],
     ...(held.connections !== undefined && { connections: held.connections }),
     ...(held.retired !== undefined && { retired: held.retired }),
+    ...(held.symmetric !== undefined && { symmetric: held.symmetric }),
     carries: () => held.carries ?? [testType.id, noteType.id],
     ...(held.readsOnCarry === true && { readsOnCarry: true }),
     ...(held.preflight !== undefined && {
