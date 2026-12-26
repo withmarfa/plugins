@@ -359,6 +359,16 @@ export function undoOf(moved: JournaledCarried): Undo {
 // What the vendor names of each row's connections, by type.
 type Named = ReadonlyMap<string, Readonly<Record<string, readonly Target[]>>>;
 
+const drawnIn = (
+  rows: ReadonlyMap<string, { edges: readonly Edge[] }>,
+  type: string,
+  from: string,
+  to: string,
+): Edge | undefined =>
+  rows
+    .get(from)
+    ?.edges.find((edge) => edge.edge_type === type && edge.to_id === to);
+
 const holdsOne = ({ cardinality }: ConnectionDefinition): boolean =>
   cardinality === "many-to-one" || cardinality === "one-to-one";
 
@@ -551,12 +561,9 @@ export class Connections {
     await this.store.fetch(others);
     const unread = [...others].filter((id) => !changed.has(id));
     const rows = new Map([...changed, ...(await this.edgesOf(unread))]);
-    const drawn = (type: string, from: string, to: string) =>
-      rows
-        .get(from)
-        ?.edges.find((edge) => edge.edge_type === type && edge.to_id === to);
     for (const { type, id, other } of differing) {
-      const [edge, back] = [drawn(type, id, other), drawn(type, other, id)];
+      const edge = drawnIn(rows, type, id, other);
+      const back = drawnIn(rows, type, other, id);
       if (edge === undefined) {
         if (back !== undefined && this.claims(id, type, other))
           this.handOver(type, id, other);
@@ -641,18 +648,14 @@ export class Connections {
           : [other];
       }),
     );
-    const drawn = (type: string, from: string, to: string): boolean =>
-      edges
-        .get(from)
-        ?.edges.some((edge) => edge.edge_type === type && edge.to_id === to) ===
-      true;
     const belongs = (id: string, type: string, target: Target): boolean => {
       const other = found.get(keyOf(target))?.id;
       if (other !== undefined) {
         if (this.claims(id, type, other)) return true;
         if (this.claims(other, type, id)) return false;
-        const runs = drawn(type, id, other);
-        if (runs !== drawn(type, other, id)) return runs;
+        const runs = drawnIn(edges, type, id, other) !== undefined;
+        if (runs !== (drawnIn(edges, type, other, id) !== undefined))
+          return runs;
       }
       return (this.keyOfRow(id) ?? "") < keyOf(target);
     };
