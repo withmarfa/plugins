@@ -27,6 +27,7 @@ import type { Marfa } from "./marfa.js";
 import { isMapping, type KindMapping, type Mapping } from "./mapping.js";
 import type { Carrying, LeftOut, Moving, Places } from "./carrying.js";
 import type { ChoiceSeen } from "./tags.js";
+import type { LeftRows } from "./left-rows.js";
 import type { KeptProof } from "./purge-proof.js";
 import { readUnanswered, type KeptUnanswered } from "./unanswered.js";
 
@@ -139,6 +140,10 @@ export interface Kept extends KeptHolds, KeptProof {
   // For each kind's own type, how many rows the connector's source had on each
   // other type when last counted: Marfa closes a former target to the key.
   onTypes?: Record<string, Record<string, RowCount>>;
+  // By a kind's own type, then by the type its rows are on.
+  leftRows?: Record<string, Record<string, LeftRows>>;
+  // As `Buried` keeps them.
+  buried?: Record<string, string>;
   // For each kind's own type, how many times rows that waited on a former
   // target, and missed what the vendor sent, came back to the kind.
   rejoined?: Record<string, number>;
@@ -194,6 +199,8 @@ export function stateOf(kept: Kept): Record<string, unknown> {
       landedUnder: kept.landedUnder,
     }),
     ...(kept.onTypes !== undefined && { onTypes: kept.onTypes }),
+    ...(kept.leftRows !== undefined && { leftRows: kept.leftRows }),
+    ...(kept.buried !== undefined && { buried: kept.buried }),
     ...(kept.rejoined !== undefined && { rejoined: kept.rejoined }),
     ...(kept.heldBack !== undefined && { heldBack: kept.heldBack }),
     ...(kept.gathered !== undefined && { gathered: kept.gathered }),
@@ -232,12 +239,14 @@ export const stateCap = 512 * 1024;
 // The state without what a run can do without, where all of it has no room.
 export function fittedState(kept: Kept): Kept {
   if (stateBytes(kept) <= stateCap) return kept;
-  const { moving, leftOut, carrying, ...rest } = kept;
+  const { moving, leftOut, carrying, leftRows, buried, ...rest } = kept;
   let fitted: Kept = rest;
   for (const more of [
     moving && { moving },
     leftOut && { leftOut },
     carrying && { carrying },
+    leftRows && { leftRows },
+    buried && { buried },
   ])
     if (more && stateBytes({ ...fitted, ...more }) <= stateCap)
       fitted = { ...fitted, ...more };
@@ -325,6 +334,22 @@ function onTypesOf(value: unknown): Kept["onTypes"] {
           isRecord(one) &&
           isCount(one["binned"]) &&
           (one["live"] === undefined || isCount(one["live"])),
+      ),
+  );
+  return kinds.length > 0 ? Object.fromEntries(kinds) : undefined;
+}
+
+function leftRowsOf(value: unknown): Kept["leftRows"] {
+  if (!isRecord(value)) return undefined;
+  const kinds = Object.entries(value).filter(
+    (entry): entry is [string, Record<string, LeftRows>] =>
+      isRecord(entry[1]) &&
+      Object.values(entry[1]).every(
+        (one) =>
+          isRecord(one) &&
+          [one["from"], one["untold"], one["apart"], one["renamed"]].every(
+            (part) => part === undefined || typeof part === "string",
+          ),
       ),
   );
   return kinds.length > 0 ? Object.fromEntries(kinds) : undefined;
@@ -445,6 +470,8 @@ function keptOf(value: unknown, problems: unknown): Kept {
       )
     : {};
   const onTypes = onTypesOf(kept["onTypes"]);
+  const leftRows = leftRowsOf(kept["leftRows"]);
+  const { buried } = kept;
   const rejoined = rejoinedOf(kept["rejoined"]);
   const heldBack = kept["heldBack"];
   const tagChoices = choicesSeenOf(kept["tagChoices"]);
@@ -534,6 +561,11 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...(Object.keys(landed).length > 0 && { landed }),
     ...(Object.keys(landedUnder).length > 0 && { landedUnder }),
     ...(onTypes !== undefined && { onTypes }),
+    ...(leftRows !== undefined && { leftRows }),
+    ...(isRecord(buried) &&
+      isTexts(Object.values(buried)) && {
+        buried: buried as Record<string, string>,
+      }),
     ...(rejoined !== undefined && { rejoined }),
     ...(isPlaces(heldBack) && {
       heldBack: structuredClone(heldBack) as Record<string, string[]>,

@@ -163,13 +163,18 @@ export async function finishStatusReturn(
     editAt !== undefined && intent.word !== agreedBase && !settledSinceEdit;
   const confirmed =
     !intent.connectorWrite || laterAgreement || paired?.base === intent.base;
+  const marked = intent.exactWords.find(
+    (word) => mark(word) === record.vendor[field],
+  );
+  // One of a type the row was on before can be older than the mark.
+  const isCurrent = paired?.type === intent.from || marked === undefined;
   const vendor = !confirmed
     ? undefined
-    : paired?.vendor !== undefined
+    : isCurrent && paired?.vendor !== undefined
       ? paired.vendor
-      : intent.exactWords.find((word) => mark(word) === record.vendor[field]);
+      : marked;
   const raw = paired?.sent !== undefined ? paired.sent : vendor;
-  const ownWords = planned?.ownStatus?.words;
+  const ownWords = planned?.ownWords?.words;
   // A return to the kind's own type often has no field map. The recorded
   // vendor word is written only when that type declares it.
   const landing = (raw: string | null): string | null | undefined => {

@@ -25,6 +25,8 @@ export interface StatusMap {
   exactPair(kindWord: string, targetWord: string): boolean;
   exactLiteral(literal: string): boolean;
   statusIdentity(): boolean;
+  sendsClear(): boolean;
+  readonly plainStatus: boolean;
   declaresOwn(word: string): boolean;
   declaresTarget(word: string): boolean;
 }
@@ -291,6 +293,14 @@ export function statusAsSeen(
   const { paired } = agreement;
   if (map === undefined || field === undefined || paired === undefined)
     return agreement;
+  // Of the type that the row was on before: nothing pairs a plain field's word
+  // until an entry does.
+  const type = properties[statusTypeKey];
+  if (map.plainStatus && typeof type === "string" && paired.type !== type) {
+    const next = { ...agreement };
+    Reflect.deleteProperty(next, "paired");
+    return next;
+  }
   const literal = literalOf(properties, field);
   const now = mark(held(properties, field));
   const was = at(agreement.marfa, field);
@@ -395,9 +405,7 @@ export function narrowStatus(input: {
     return { changed: [...input.changed], agreement };
   }
   const exact =
-    literal === null
-      ? input.map.statusIdentity()
-      : input.map.exactLiteral(literal);
+    literal === null ? input.map.sendsClear() : input.map.exactLiteral(literal);
   if (
     exact &&
     input.carriable(field) &&

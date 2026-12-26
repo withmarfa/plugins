@@ -490,6 +490,7 @@ describe("a rewrite back from a former target", () => {
       harness.server.trash(id);
     }
     held.entries = [];
+    expect(await quiet(held)).toBe(0);
     mapTo("common.ticket.bug", { version: 2 });
     harness.server.mapping.rewrites = [
       {

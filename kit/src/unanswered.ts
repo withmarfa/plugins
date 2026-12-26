@@ -28,7 +28,7 @@ export function outOfSight(waiting: "create" | "remake" | "change"): string {
     case "create":
       return `${gone}, and the vendor may have made it, so nothing new of its type comes in. ${ended} the create was sent, ${copied}`;
     case "remake":
-      return `${gone}, and the vendor may have made it again. ${ended} the change was sent, ${copied}`;
+      return `${gone}, and the vendor may have made it again, so nothing new of its type comes in. ${ended} the change was sent, ${copied}`;
     case "change":
       return `${gone}. ${ended} the change was sent`;
   }
