@@ -100,6 +100,7 @@ async function once(settings: Record<string, unknown> = {}): Promise<number> {
 async function looked(...changes: (() => void)[]): Promise<void> {
   const built = connector({
     endpoints: { ...google.endpoints, api: calendar.url },
+    now: () => now ?? Date.now(),
   });
   const exit = start(
     built,
@@ -3714,6 +3715,194 @@ describe("a series", () => {
       await landed();
       expect(dropped()).toContain('of "Plans"');
     });
+
+    const back = (): void => {
+      edit("2026-10-19T09:00:00Z", "2026-10-19T10:00:00Z");
+    };
+
+    it("names the changed occurrences that a move lost, once it's taken back before a scheduled run", async () => {
+      calendar.put(me, series);
+      cancel("2026-11-09T10:00:00Z");
+      change("2026-10-26T10:00:00Z", { summary: "Budget" });
+      change("2026-11-02T10:00:00Z", {
+        start: inLondon("2026-11-03T15:00:00Z"),
+        end: inLondon("2026-11-03T16:00:00Z"),
+      });
+      change("2026-11-16T10:00:00Z", {});
+      await looked(later, back);
+      expect(ahead()).toEqual([
+        "2026-10-19T09:00:00Z",
+        "2026-10-26T10:00:00Z",
+        "2026-11-02T10:00:00Z",
+        "2026-11-16T10:00:00Z",
+        "2026-11-23T10:00:00Z",
+      ]);
+      expect(conditions()).toEqual({
+        [`occurrences-dropped:${one().id}`]:
+          'Google Calendar dropped 2 changed occurrences of "Planning", since the series didn\'t repeat then for a while. Make the changes again if you still need them. Times are in Europe/London. Still to come: "Budget" 2026-10-26 10:00, "Planning" 2026-11-03 15:00.',
+      });
+      await landed();
+      await quiet();
+    });
+
+    it("names a changed occurrence that comes back as a plain date in the move, and one that doesn't in the scheduled run", async () => {
+      calendar.put(me, series);
+      change("2026-10-26T10:00:00Z", { summary: "Budget" });
+      change("2026-11-09T10:00:00Z", { summary: "Board" });
+      await looked(later, () => {
+        edit("2026-11-02T10:00:00Z", "2026-11-02T11:00:00Z");
+      });
+      expect(dropped()).toContain(
+        'still need them. Times are in Europe/London. Still to come: "Board" 2026-11-09 10:00.',
+      );
+      await landed();
+      expect(dropped()).toContain('1 changed occurrence of "Planning"');
+      expect(dropped()).toContain('"Budget" 2026-10-26 10:00');
+      await quiet();
+    });
+
+    it("names no changed occurrence again that a scheduled run named before the move was taken back", async () => {
+      calendar.put(me, series);
+      change("2026-10-26T10:00:00Z", { summary: "Budget" });
+      await landed();
+      later();
+      await landed();
+      await landed();
+      expect(dropped()).toContain("Budget");
+      back();
+      await landed();
+      expect(ahead()).toContain("2026-10-26T10:00:00Z");
+      expect(conditions()).toEqual({});
+      await landed();
+      await quiet();
+    });
+
+    it.each([
+      ["description", { description: "Bring the plan" }],
+      ["place", { location: "The hall" }],
+      ["length", { end: inLondon("2026-10-26T12:00:00Z") }],
+      ["day", { start: { date: "2026-10-26" }, end: { date: "2026-10-27" } }],
+    ])(
+      "names a changed occurrence with a %s of its own once the move is taken back",
+      async (_, own) => {
+        calendar.put(me, series);
+        change("2026-10-26T10:00:00Z", own);
+        await looked(later, back);
+        expect(dropped()).toContain('"Planning" 2026-10-26');
+      },
+    );
+
+    it("names the changed occurrences that a change of the rule lost, once it's taken back", async () => {
+      calendar.put(me, series);
+      change("2026-10-26T10:00:00Z", { summary: "Budget" });
+      const repeat = (recurrence: string[]) => () => {
+        server.edit(one().id, { recurrence });
+      };
+      await looked(repeat(["RRULE:FREQ=WEEKLY;BYDAY=TU"]), repeat([weekly]));
+      expect(ahead()).toContain("2026-10-26T10:00:00Z");
+      expect(dropped()).toContain('"Budget" 2026-10-26 10:00');
+    });
+
+    it("names no occurrence whose date is called off as the move is taken back", async () => {
+      calendar.put(me, series);
+      change("2026-10-26T10:00:00Z", { summary: "Budget" });
+      await looked(later, () => {
+        edit("2026-10-19T09:00:00Z", "2026-10-19T10:00:00Z", {
+          recurrence: [weekly, "EXDATE:20261026T100000Z"],
+        });
+      });
+      expect(ahead()).not.toContain("2026-10-26T10:00:00Z");
+      expect(conditions()).toEqual({});
+      await landed();
+      expect(dropped()).toContain("Budget");
+    });
+
+    it("names no plain occurrence of a series that is renamed and all day meanwhile", async () => {
+      calendar.put(me, series);
+      change("2026-10-26T10:00:00Z", {});
+      await looked(
+        () => {
+          edit("2026-10-18T23:00:00Z", "2026-10-19T23:00:00Z", {
+            all_day: true,
+            title: "Plans",
+          });
+        },
+        () => {
+          edit("2026-10-19T09:00:00Z", "2026-10-19T10:00:00Z", {
+            all_day: false,
+            title: "Planning",
+          });
+        },
+      );
+      expect(ahead()).toContain("2026-10-26T10:00:00Z");
+      expect(conditions()).toEqual({});
+    });
+
+    it.each(["weekly", "weekly_R20261019T090000"])(
+      "names a changed occurrence of a split series only as the part it's of is moved and moved back (%s)",
+      async (part) => {
+        const id = "weekly_R20261019T090000";
+        calendar.put(me, { ...series, id });
+        change("2026-10-26T10:00:00Z", {
+          recurringEventId: part,
+          summary: "Budget",
+        });
+        const move = (from: string, to: string) => () => {
+          server.edit(row(`${me}/${id}`).id, { starts_at: from, ends_at: to });
+        };
+        await looked(
+          () => {
+            calendar.cancel(me, "weekly_20261026T100000Z", {
+              summary: "Budget",
+              start: inLondon("2026-10-26T10:00:00Z"),
+              end: inLondon("2026-10-26T11:00:00Z"),
+            });
+            move("2026-10-19T11:00:00Z", "2026-10-19T12:00:00Z")();
+          },
+          move("2026-10-19T09:00:00Z", "2026-10-19T10:00:00Z"),
+        );
+        const said =
+          conditions()[`occurrences-dropped:${row(`${me}/${id}`).id}`];
+        if (part === id) expect(said).toContain("Budget");
+        else expect(said).toBeUndefined();
+      },
+    );
+
+    it("names the changed occurrences where the move is taken back on another calendar", async () => {
+      calendar.put(me, series);
+      change("2026-10-26T10:00:00Z", { summary: "Budget" });
+      await looked(later, () => {
+        const [edge] = server.edges.filter(
+          (held) =>
+            held.to_id === calendarRow(me).id && held.from_id === one().id,
+        );
+        if (edge !== undefined) server.removeEdge(edge.id);
+        server.drawEdge(one().id, calendarRow(team).id, inCalendar);
+        back();
+      });
+      const { id } = row(`${team}/weekly`);
+      expect(conditions()[`occurrences-dropped:${id}`]).toContain("Budget");
+    });
+
+    it.each(["landed", "was lost"])(
+      "names them once where the request that takes the move back %s without an answer",
+      async (how) => {
+        calendar.put(me, series);
+        change("2026-10-26T10:00:00Z", { summary: "Budget" });
+        await looked(later, () => {
+          back();
+          const match = (call: Call) => call.method === "PATCH";
+          if (how === "landed") calendar.loseAnswer(match);
+          else calendar.failNext(match, 503);
+        });
+        expect(dropped()).toContain("Budget");
+        await landed();
+        if (how === "landed") expect(dropped()).toBeUndefined();
+        else expect(dropped()).toContain("no longer repeats then");
+        await landed();
+        await quiet();
+      },
+    );
 
     it("names a changed occurrence on the date that a called-off one moves to", async () => {
       const twice = "RRULE:FREQ=WEEKLY;BYDAY=MO,WE";

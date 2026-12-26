@@ -488,7 +488,7 @@ async function syncCalendar(
 }
 
 async function rowsOf(
-  scoped: Scoped,
+  scoped: Pick<Scoped, "inspect">,
   links: readonly string[],
 ): Promise<Map<string, Item>> {
   if (links.length === 0) return new Map();
@@ -534,15 +534,18 @@ function waitingOn(context: Context, calendarId: string): Set<string> {
   return ids;
 }
 
+interface Dropped {
+  readonly event: GoogleEvent;
+  readonly row: Item;
+}
+
 // Google lists an occurrence that its changed series has no date for as cancelled, and leaves out which series it was of (live calendar, 2026-12-26).
-async function sayDropped(
-  { context, now }: Run,
-  scoped: Scoped,
-  calendar: CalendarInfo,
+export async function droppedOf(
+  scoped: Pick<Scoped, "inspect">,
+  calendarId: string,
   items: readonly Json[],
-  archive: ReadonlySet<string>,
-): Promise<void> {
-  const link = (id: string) => linkOf(calendar.id, id);
+): Promise<Map<string, Dropped[]>> {
+  const link = (id: string) => linkOf(calendarId, id);
   const lone = items
     .flatMap((raw) => eventOf(raw) ?? [])
     .filter(
@@ -554,7 +557,7 @@ async function sayDropped(
     scoped,
     lone.map(({ id }) => link(id)),
   );
-  const dropped = new Map<string, GoogleEvent[]>();
+  const dropped = new Map<string, Dropped[]>();
   for (const event of lone) {
     const row = rows.get(link(event.id));
     if (row === undefined) continue;
@@ -563,30 +566,56 @@ async function sayDropped(
       typeof named === "string"
         ? named
         : event.id.slice(0, event.id.lastIndexOf("_"));
-    dropped.set(series, [...(dropped.get(series) ?? []), event]);
+    dropped.set(series, [...(dropped.get(series) ?? []), { event, row }]);
   }
+  return dropped;
+}
+
+async function sayDropped(
+  { context, now }: Run,
+  scoped: Scoped,
+  calendar: CalendarInfo,
+  items: readonly Json[],
+  archive: ReadonlySet<string>,
+): Promise<void> {
+  const link = (id: string) => linkOf(calendar.id, id);
+  const dropped = await droppedOf(scoped, calendar.id, items);
   const left = [...dropped.keys()].map(link).filter((one) => !archive.has(one));
   for (const [key, { id, properties }] of await rowsOf(scoped, left)) {
     const own = dropped.get(splitLink(key)?.eventId ?? "") ?? [];
-    const zone = zoneOf(
-      ...own.map(({ raw }) => text(object(raw, "start"), "timeZone")),
-      calendar.zone,
-    );
-    const dates = own.flatMap((event) => {
-      const at =
-        startOf(object(event.raw, "start"), zone)?.start ??
-        cancellationOf(event);
-      if (at === undefined) return [];
-      const last = timesOf(event, calendar)?.last ?? msOf(at);
-      const title = text(event.raw, "summary") ?? untitled;
-      return { at, title, isOver: last <= now() };
-    });
-    const title = properties["title"];
     context.log.condition(
       `occurrences-dropped:${id}`,
-      `Google Calendar dropped ${counted(own.length, "changed occurrence")} of "${typeof title === "string" ? title : untitled}", since the series no longer repeats then. Make the changes again on the new dates if you still need them. ${listed(dates, zone)}`,
+      droppedMessage(
+        properties["title"],
+        own,
+        calendar,
+        now(),
+        "the series no longer repeats then. Make the changes again on the new dates if you still need them",
+      ),
     );
   }
+}
+
+export function droppedMessage(
+  title: unknown,
+  own: readonly Dropped[],
+  calendar: CalendarInfo,
+  now: number,
+  why: string,
+): string {
+  const zone = zoneOf(
+    ...own.map(({ event }) => text(object(event.raw, "start"), "timeZone")),
+    calendar.zone,
+  );
+  const dates = own.flatMap(({ event }) => {
+    const at =
+      startOf(object(event.raw, "start"), zone)?.start ?? cancellationOf(event);
+    if (at === undefined) return [];
+    const last = timesOf(event, calendar)?.last ?? msOf(at);
+    const title = text(event.raw, "summary") ?? untitled;
+    return { at, title, isOver: last <= now };
+  });
+  return `Google Calendar dropped ${counted(own.length, "changed occurrence")} of "${typeof title === "string" ? title : untitled}", since ${why}. ${listed(dates, zone)}`;
 }
 
 function cancellationsOf(items: readonly Json[], id: string): Cancellation[] {
