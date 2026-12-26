@@ -156,7 +156,7 @@ A connector writes each kind as the owner's mapping says. The kit reads it at th
 
 ### Writing rows
 
-- **`upsert(type, entries)`**: each entry is a `source_id`, its `properties` and its `occurred_at`. It should also carry `changed_at`, when the vendor last changed it, which the conflict rule reads: a vendor naming no time loses every conflict.
+- **`upsert(type, entries)`**: each entry is a `source_id`, its `properties` and its `occurred_at`. It should also carry `changed_at`, when the vendor last changed it, which the conflict rule reads: a vendor naming no time loses every conflict. Every `changed_at` given for one row must come from one clock. Where two feeds of the vendor's disagree, leave it out, or give each feed a key of its own and name the other's in `movedFrom`.
   - Hand over a page of rows in one call, and the rows that others connect to before those others. The kit creates up to 500 rows in one request, with their tags, their favorite and each connection to a row that the run already knows ([Connections](#connections)), so a first sync sends far fewer requests than it has rows. A row handed over alone costs a lookup and a create of its own.
   - Put the vendor account inside the `source_id`, as `<account>:<id>`, only for what that account owns, such as a calendar or a mailbox, so two accounts under one source never share a row. An id the vendor makes unique across accounts, such as a global node ID, needs no account.
   - A property that is absent or `null` is cleared from the row. Every property an entry carries must be among its type's `fields`; an entry carrying another is refused with a condition. A row's other properties are Marfa's own and never touched.
