@@ -9368,8 +9368,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     // Every row is in hand after a whole read of the log: past the cap only
     // where this one's rows overflowed it again.
     if (read.resync && read.incomplete === undefined) overflowed = overflowing;
-    // Not the connector's to carry: a row nothing was agreed for, or one whose
-    // connections are what was agreed, as the kit's own writes leave them.
     // What a stopped run was about to write is settled by the edges, whatever
     // the log shows.
     for (const id of waitingIds) {
@@ -9378,6 +9376,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (store.get(id)?.edges?.writing !== undefined)
         connected.set(id, item.updated_at);
     }
+    // Not the connector's to carry: a row nothing was agreed for, or one whose
+    // connections are what was agreed, as the kit's own writes leave them.
     const edges = await connections.edgesOf(
       [...connected.keys()].filter((id) => store.get(id) !== undefined),
     );

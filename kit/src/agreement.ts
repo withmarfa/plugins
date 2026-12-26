@@ -313,7 +313,6 @@ const connectionParts = [
   "edges",
 ] as const;
 
-// All that an agreement holds of the row's connections.
 export const connectionsIn = (
   agreement: Agreement | undefined,
 ): Pick<Agreement, (typeof connectionParts)[number]> =>
@@ -403,7 +402,6 @@ export function withSentEdges(
     : withEdgeMarks(agreement, { ...agreement.edges, sent });
 }
 
-// Without what was sent of these targets of a type, or of all of it.
 export function withoutSentEdges(
   agreement: Agreement,
   type: string,
