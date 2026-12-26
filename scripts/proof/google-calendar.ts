@@ -288,7 +288,7 @@ export async function proveGoogleCalendar(
     );
 
     await check(
-      "google-calendar: events put in Marfa's bin are deleted in Google, one edited just before too, and a restore brings back the same ones, with the edit",
+      "google-calendar: events put in Marfa's bin are deleted in Google, one edited just before too, and a restore brings back the same ones, with the edit, and a series without the dates that were cancelled",
       async () => {
         const ids = ["lunch", "away", "weekly"];
         for (const id of ids) await trash(marfa, (await rowOf(id)).id);
@@ -318,9 +318,14 @@ export async function proveGoogleCalendar(
         await restore(marfa, id);
         await settled();
         assert.equal(held("weekly")["status"], "confirmed");
-        assert.equal(held("weekly_20310331T080000Z")["status"], "cancelled");
+        assert.deepEqual(google.ahead(me, "weekly", "2031-04-02").slice(1), [
+          "2031-03-10T09:00:00Z",
+        ]);
         assert.deepEqual(await properties("weekly", "recurrence"), [
-          recurrence,
+          [
+            "EXDATE;TZID=Europe/London:20310317T090000,20310324T090000,20310331T090000",
+            "RRULE:FREQ=WEEKLY;COUNT=8",
+          ],
         ]);
         assert.equal((await rowOf(later)).state, "active");
         return "a single event, an all-day one and a series with its changed occurrence, and the series again with a date taken out just before its trash";
