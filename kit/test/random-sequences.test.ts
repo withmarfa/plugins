@@ -36,7 +36,6 @@ const faults = [
   "an item closed at the service though its row is active",
   "an item open at the service though its row is in the bin or purged",
   "an item of the service's that is two in Marfa",
-  "an item that waits for a rewrite though both sides hold its word",
   // The service told of its value once, as an edit in Marfa was the later one.
   "two sides that differ since a conflict was undone before it was sent",
   // The two sides agreed nothing yet, so the service's values stand.
@@ -1588,13 +1587,7 @@ class Sequence {
     const [here, there] = [status.value("marfa"), status.value("service")];
     const said = `${row.state}, ${String(here)} here, ${String(there)} there`;
     if (row.state === "trashed" && !one.open) return;
-    if (row.state === "active" && here === there && !status.raced)
-      this.find(
-        one,
-        "an item that waits for a rewrite though both sides hold its word",
-        said,
-      );
-    else if (!this.rewriteNames(row))
+    if (!this.rewriteNames(row))
       this.find(
         one,
         row.state === "active"

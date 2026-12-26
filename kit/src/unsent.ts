@@ -105,27 +105,6 @@ export function holdsDetail(
   );
 }
 
-// The item's status word, and whether the vendor holds another.
-export function statusApart(
-  kind: Spec,
-  item: Held,
-  agreement: Agreement | undefined,
-): { held: string | null; isApart: boolean } | undefined {
-  const status = statusOf(kind);
-  if (status === undefined) return undefined;
-  const word = literalOf(item.properties, status);
-  if (agreement === undefined) return { held: word, isApart: true };
-  const base = vendorBase(kind, agreement) ?? agreement.paired?.base;
-  return {
-    held: word,
-    isApart:
-      agreement.waiting?.[status] !== undefined ||
-      agreement.unsent?.[status] !== undefined ||
-      agreement.byHand?.includes(status) === true ||
-      word !== base,
-  };
-}
-
 // Whether the item still holds the edit, and the vendor another value.
 export function isUnsent(
   kind: Spec,

@@ -16,10 +16,6 @@ export interface LeftRows {
   readonly from?: string;
   // Each row in the bin whose trash the vendor hasn't taken, packed.
   readonly untold?: string;
-  // Each row and status word that the vendor isn't told of, packed.
-  readonly apart?: string;
-  // `apart` lacks none.
-  readonly whole?: true;
   // The link of each row that has another than its natural key was made from,
   // packed. Marfa refuses a second row under the key alone.
   readonly renamed?: string;
@@ -31,96 +27,76 @@ export function withoutPlace(left: LeftRows): LeftRows {
   return next;
 }
 
-const mostRows = 5_000;
+const mostUntold = 5_000;
+const mostRenamed = 2_000;
 const mostBuried = 2_000;
 
-const keysIn = (list: string | undefined): Set<string> =>
-  unpacked(list) ?? new Set();
-
-const linkKey = (link: string): string => keyHash("link", link);
-
-export function renamedAmong(
-  all: readonly LeftRows[],
-): (links: readonly string[]) => boolean {
-  const held = new Set(all.flatMap(({ renamed }) => [...keysIn(renamed)]));
-  return (links) => links.some((link) => held.has(linkKey(link)));
-}
-
-const wordKey = (id: string, word: string | null): string =>
-  keyHash(id, word ?? "");
-
-export class Standing {
-  private readonly untold: Set<string>;
-  private readonly apart: Set<string>;
-  private readonly renamed: Set<string>;
-
-  // Whether no word is missing, so that any other is one both sides agreed.
-  readonly whole: boolean;
+// Hashed keys, the newest last.
+class Hashes {
+  private readonly held: Set<string>;
 
   constructor(
-    kept: LeftRows | undefined,
-    { doubted = false, anew = false }: { doubted?: boolean; anew?: boolean },
+    private readonly of: string,
+    private readonly most: number,
+    kept: string | undefined,
   ) {
-    this.untold = keysIn(anew ? undefined : kept?.untold);
-    this.apart = keysIn(anew ? undefined : kept?.apart);
-    this.renamed = keysIn(kept?.renamed);
-    this.whole = anew || (kept?.whole === true && !doubted);
+    this.held = unpacked(kept) ?? new Set();
   }
 
-  noteWord(id: string, word: string | null, isApart: boolean): void {
-    const key = wordKey(id, word);
-    this.apart.delete(key);
-    if (isApart) this.apart.add(key);
+  has(key: string): boolean {
+    return this.held.has(keyHash(this.of, key));
   }
 
-  isApart(id: string, word: string | null): boolean {
-    return this.apart.has(wordKey(id, word));
+  set(key: string, holds: boolean): void {
+    const hash = keyHash(this.of, key);
+    this.held.delete(hash);
+    if (holds) this.held.add(hash);
   }
 
-  noteTrash(id: string, isUntold: boolean): void {
-    const key = keyHash("", id);
-    this.untold.delete(key);
-    if (isUntold) this.untold.add(key);
+  keepOnly(keys: readonly string[]): void {
+    const wanted = new Set(keys.map((key) => keyHash(this.of, key)));
+    for (const hash of this.held) if (!wanted.has(hash)) this.held.delete(hash);
   }
 
-  isUntold(id: string): boolean {
-    return this.untold.has(keyHash("", id));
+  packed(): string | undefined {
+    return this.held.size === 0
+      ? undefined
+      : packed([...this.held].slice(-this.most));
   }
+}
 
-  noteRenamed(link: string): void {
-    this.forgetRenamed(link);
-    this.renamed.add(linkKey(link));
-  }
+export class Standing {
+  // By row.
+  readonly untold: Hashes;
+  // By link.
+  readonly renamed: Hashes;
 
-  forgetRenamed(link: string): void {
-    this.renamed.delete(linkKey(link));
-  }
-
-  keepRenamed(links: readonly string[]): void {
-    const held = new Set(links.map(linkKey));
-    for (const key of this.renamed)
-      if (!held.has(key)) this.renamed.delete(key);
+  constructor(kept: LeftRows | undefined) {
+    this.untold = new Hashes("", mostUntold, kept?.untold);
+    this.renamed = new Hashes("link", mostRenamed, kept?.renamed);
   }
 
   kept(from?: string): LeftRows {
-    const list = (all: ReadonlySet<string>, most = mostRows): string =>
-      packed([...all].slice(-most));
+    const untold = this.untold.packed();
+    const renamed = this.renamed.packed();
     return {
       ...(from !== undefined && { from }),
-      ...(this.untold.size > 0 && { untold: list(this.untold) }),
-      ...(this.apart.size > 0 && { apart: list(this.apart) }),
-      ...(this.whole &&
-        this.apart.size <= mostRows && { whole: true as const }),
-      ...(this.renamed.size > 0 && {
-        renamed: list(this.renamed, mostBuried),
-      }),
+      ...(untold !== undefined && { untold }),
+      ...(renamed !== undefined && { renamed }),
     };
   }
 }
 
+export function renamedAmong(
+  all: readonly LeftRows[],
+): (links: readonly string[]) => boolean {
+  const held = all.map((left) => new Standing(left).renamed);
+  return (links) => held.some((one) => links.some((link) => one.has(link)));
+}
+
 export function withRenamed(left: LeftRows, links: Iterable<string>): LeftRows {
-  const standing = new Standing(left, {});
-  for (const link of links) standing.noteRenamed(link);
+  const standing = new Standing(left);
+  for (const link of links) standing.renamed.set(link, true);
   return standing.kept(left.from);
 }
 
@@ -145,19 +121,16 @@ export class RowsBehind {
   private left = new Map<string, Item>();
 
   private constructor(
-    readonly own: string,
-    readonly type: string,
     private readonly log: LogRead,
     kept: LeftRows | undefined,
-    private readonly sends: boolean,
     private readonly from: string | undefined,
   ) {
-    this.standing = new Standing(kept, { doubted: log.resync });
+    this.standing = new Standing(kept);
   }
 
   static async read(
     marfa: Marfa,
-    { own, type, sends }: { own: string; type: string; sends: boolean },
+    type: string,
     kept: LeftRows | undefined,
     from: string | undefined,
     signal: AbortSignal,
@@ -170,11 +143,12 @@ export class RowsBehind {
         throw error;
       });
     if (log.incomplete !== undefined) throw new Error(log.incomplete);
-    return new RowsBehind(own, type, log, kept, sends, from);
+    return new RowsBehind(log, kept, from);
   }
 
-  get lost(): boolean {
-    return this.log.resync;
+  // The log no longer holds what happened since it was last read.
+  private get lost(): boolean {
+    return this.log.resync && this.from !== undefined;
   }
 
   // These as the log last shows them, without any purged since.
@@ -191,72 +165,67 @@ export class RowsBehind {
     this.left.delete(id);
   }
 
+  // The rows in the bin whose trash the vendor may not have taken.
   untold(): string[] {
-    if (!this.sends) return [];
-    const isLost = this.lost && this.from !== undefined;
-    return [...this.left.values()].flatMap((row) => {
-      const { id } = row;
-      const seen = this.log.rows.get(id);
-      if (row.state !== "trashed") this.standing.noteTrash(id, false);
-      else if (
-        chosenTrash(row) &&
-        (isLost ||
-          seen?.frames.some(({ event }) => event === "item.trashed") === true)
-      )
-        this.standing.noteTrash(id, true);
-      return this.standing.isUntold(id) ? [id] : [];
-    });
-  }
-
-  isApart(id: string, word: string): boolean {
-    return this.standing.isApart(id, word);
+    const { untold } = this.standing;
+    for (const row of this.left.values()) {
+      const isBinned =
+        this.log.rows
+          .get(row.id)
+          ?.frames.some(({ event }) => event === "item.trashed") === true;
+      if (row.state !== "trashed") untold.set(row.id, false);
+      else if (chosenTrash(row) && (this.lost || isBinned))
+        untold.set(row.id, true);
+    }
+    // A conflicted copy has no natural key, and the vendor never had it.
+    return [...this.left.values()].flatMap(({ id, source_id: key }) =>
+      key !== undefined && untold.has(id) ? [id] : [],
+    );
   }
 
   knows(id: string, history: readonly Version[]): void {
     this.histories.set(id, history);
   }
 
-  // Whether the row's word is the one that the vendor's lands as there.
-  agrees(row: Item, field: string): boolean {
-    const word = row.properties[field];
-    return (
-      typeof word === "string" &&
-      this.standing.whole &&
-      !this.standing.isApart(row.id, word) &&
-      this.stood(row, field)
+  // Whether the row still holds the link that it held when the log was last
+  // read or, where the log doesn't say, that the kit made it with.
+  private keeps(
+    row: Item,
+    link: string,
+    isKitsKey: (id: string) => boolean,
+  ): boolean {
+    const history = this.histories.get(row.id) ?? [];
+    const isSame = ({ properties }: Pick<Item, "properties">): boolean =>
+      properties[link] === row.properties[link];
+    if (this.log.resync) {
+      const [first] = history;
+      return (
+        first?.version === 1 &&
+        first.writer?.kind === "key" &&
+        isKitsKey(first.writer.id) &&
+        history.length === row.version - 1 &&
+        history.every(isSame)
+      );
+    }
+    const changes = (this.log.rows.get(row.id)?.frames ?? []).flatMap(
+      ({ event, item }) =>
+        event === "item.updated" || event === "item.created" ? [item] : [],
     );
-  }
-
-  // Whether nobody has changed the field since the log was last read.
-  private stood(row: Item, field: string): boolean {
-    if (this.lost) return false;
-    const bumps = (this.log.rows.get(row.id)?.frames ?? []).filter(
-      ({ event }) => event === "item.updated" || event === "item.created",
-    );
-    const [first] = bumps;
+    const [first] = changes;
     if (first === undefined) return true;
-    const before = this.histories
-      .get(row.id)
-      ?.find(({ version }) => version === first.item.version - 1);
-    return (
-      before !== undefined &&
-      [...bumps.map(({ item }) => item), row].every(
-        ({ properties }) => properties[field] === before.properties[field],
-      )
-    );
+    const before = history.find(({ version }) => version === first.version - 1);
+    return before !== undefined && isSame(before) && changes.every(isSame);
   }
 
   read({
     view,
     link,
-    status,
-    lands,
+    isKitsKey = () => false,
   }: {
     view: (item: Item) => Item;
+    // Where the type holds the link.
     link?: string | undefined;
-    // Where the type holds the kind's status, and each of the kind's words.
-    status?: string | undefined;
-    lands?: ((word: string) => string | undefined) | undefined;
+    isKitsKey?: (id: string) => boolean;
   }): Omit<Behind, "own" | "type"> {
     const purged = new Map<string, Seen>();
     const purgedCopies: string[] = [];
@@ -280,19 +249,9 @@ export class RowsBehind {
       });
     }
     const left = [...this.left.values()];
-    // The next read of the log starts past what changed one.
-    if (status !== undefined)
-      for (const row of left) {
-        const word = row.properties[status];
-        if (!this.stood(row, status))
-          this.standing.noteWord(
-            row.id,
-            typeof word === "string" ? word : null,
-            true,
-          );
-      }
+    this.standing.untold.keepOnly(left.map(({ id }) => id));
     if (link !== undefined)
-      this.standing.keepRenamed(
+      this.standing.renamed.keepOnly(
         left.flatMap(({ properties }) => {
           const held = properties[link];
           return typeof held === "string" ? [held] : [];
@@ -305,17 +264,12 @@ export class RowsBehind {
       linked: new Set(
         link === undefined
           ? []
-          : left.filter((row) => this.stood(row, link)).map(({ id }) => id),
+          : left
+              .filter((row) => this.keeps(row, link, isKitsKey))
+              .map(({ id }) => id),
       ),
-      lost: this.lost && this.from !== undefined,
+      lost: this.lost,
       kept: this.standing.kept(this.log.cursor),
-      heard: (id, word) => {
-        const held = this.left.get(id)?.properties[status ?? ""];
-        if (typeof held !== "string" || lands?.(word) !== held)
-          return undefined;
-        this.standing.noteWord(id, held, false);
-        return this.standing.kept(this.log.cursor);
-      },
     };
   }
 }
@@ -328,13 +282,11 @@ export interface Behind {
   // Without where the log holds each, since a later read of the type may not.
   readonly purged: ReadonlyMap<string, Seen>;
   readonly purgedCopies: readonly string[];
-  // The rows whose link nobody has changed since.
+  // The rows whose own link vouches for them.
   readonly linked: ReadonlySet<string>;
   // The log no longer holds what happened to them.
   readonly lost: boolean;
   readonly kept: LeftRows;
-  // What to keep once the vendor is known to hold the word, where it's the row's.
-  readonly heard: (id: string, word: string) => LeftRows | undefined;
 }
 
 // The keys of rows that were in the bin on a type of the owner's, or purged from
@@ -345,7 +297,7 @@ export class Buried {
 
   constructor(kept: Readonly<Record<string, string>> | undefined) {
     for (const [time, keys] of Object.entries(kept ?? {}))
-      for (const key of keysIn(keys)) this.times.set(key, time);
+      for (const key of unpacked(keys) ?? []) this.times.set(key, time);
   }
 
   note(type: string, key: string, time: string): void {

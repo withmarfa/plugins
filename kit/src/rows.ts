@@ -746,12 +746,6 @@ export interface Hooks {
   // Whether a row is under one of these links, but not under the natural key, on
   // a former type that the key can't read.
   leftUnder?(type: string, links: readonly string[]): boolean;
-  // The vendor holds these for the row under one of the keys on a former type.
-  heardBehind?(
-    type: string,
-    keys: readonly string[],
-    properties: Readonly<Record<string, unknown>>,
-  ): void;
   // The rows a purge of `host` takes with it, by `with-hosts` connections.
   parts?(host: Item): Promise<readonly Item[]>;
   // Notes the tombstones the kit's purges left, each row with the parts its
@@ -1252,7 +1246,6 @@ export class Rows {
       }
       const keys = this.keysOfEntry(entry, value);
       if (keys.some((key) => this.kind.behind?.has(key) === true)) {
-        this.hooks.heardBehind?.(this.kind.type, keys, properties);
         this.waitsOnFormer(entry);
         continue;
       }

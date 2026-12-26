@@ -264,7 +264,6 @@ import {
   holdsDetail,
   permitsStatus,
   statusAgain,
-  statusApart,
   statusOf,
   unsentEdits,
   unsentMark,
@@ -1875,7 +1874,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             ? undefined
             : await RowsBehind.read(
                 marfa,
-                { own: planned.own, type: former, sends: spec.twoWay },
+                former,
                 kept?.leftRows?.[planned.own]?.[former],
                 kept && leftFrom(kept, planned.own, former, setup.instance),
                 setup.signal,
@@ -1886,9 +1885,9 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           live: rows.length,
           binned: mine.length - rows.length,
         };
-        for (const id of behind?.untold() ?? [])
+        for (const id of (spec.twoWay && behind?.untold()) || [])
           unfinished.push(
-            `${id} is in the bin on ${former} and the vendor may still have it, so restore it to move it onto ${planned.target}, or purge it to delete it at the vendor too`,
+            `${id} is in the bin on ${former} and the vendor may still have it. Restore it to move it onto ${planned.target}, or purge it, which the connector then handles as any other row's purge`,
           );
         if (former !== planned.own)
           leftOn.set(
@@ -1922,8 +1921,35 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         const reading = behind
           ? await formerReading(setup, kept, kind, former)
           : undefined;
-        const erasing = (row: Item, word: string): string =>
-          `${row.id} was not moved: ${reading?.fields?.plainStatus === true ? `what it holds in the field ${sourceField ?? ""} is no status` : `its status ${word} is not one`} ${planned.target} holds, so the move would erase it`;
+        // `base` is the word that the connector last wrote there.
+        const lacking = (
+          row: Item,
+          live: string | null | undefined,
+          base: string | null | undefined,
+        ): string => {
+          const isText = reading?.fields?.plainStatus === true;
+          const both = (destinationStatus?.words ?? []).flatMap(({ value }) =>
+            value !== base &&
+            (isText ||
+              formerType?.status?.words.some((one) => one.value === value) ===
+                true)
+              ? [value]
+              : [],
+          );
+          const ways = [
+            ...(base === undefined || base === live
+              ? []
+              : [
+                  `${base === null ? "clear it" : `set it to ${base}`}, and it takes the status that the vendor has`,
+                ]),
+            ...(both.length === 0
+              ? []
+              : [
+                  `set it to ${new Intl.ListFormat("en", { type: "disjunction" }).format(both)}, which ${planned.target} has too`,
+                ]),
+          ];
+          return `${row.id} was not moved: ${isText ? `what it holds in the field ${sourceField ?? ""} is no status` : `its status ${live ?? "none"} is not one`} that ${planned.target} has. To let it move, ${ways.length === 0 ? `give it one that ${planned.target} has` : ways.join(", or ")}`;
+        };
         const savedAt = new Map<string, string>();
         await store.fetch(
           rows.map((row) => row.id),
@@ -2073,21 +2099,9 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               : liveStatus == null
                 ? null
                 : undefined;
-          if (
-            behind !== undefined &&
-            typeof live === "string" &&
-            !declaresStatus(live) &&
-            behind.isApart(row.id, live)
-          ) {
-            left = true;
-            unfinished.push(erasing(row, live));
-            continue;
-          }
           let current = stored?.paired;
           let receipt: StatusReturn | undefined;
           let history: Version[] = [];
-          // Both sides hold the word, though a person may have set it here.
-          let agreed = false;
           if (
             back ||
             (stored !== undefined &&
@@ -2164,21 +2178,16 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               // landing can precede that read. A key replacement can hide the
               // retype itself; matching visible literals are not a status edit.
               const liveDeclared = live === null || declaresStatus(live);
-              const writtenHere =
+              const fallback =
                 (trace.origin === "move" || trace.origin === "connector") &&
                 live === trace.base &&
                 (carriedOver?.restore === true ||
                   (live === null
                     ? !reading?.fields?.statusIdentity()
                     : !liveDeclared || !reading?.fields?.exactLiteral(live)));
-              agreed =
-                !writtenHere &&
-                !liveDeclared &&
-                behind?.agrees(row, sourceField) === true;
-              const fallback = writtenHere || agreed;
               const own = history.findLast((v) => v.type === planned.own);
               const raw =
-                live !== null && (own === undefined || agreed)
+                live !== null && own === undefined
                   ? reading?.fields?.wordBack(live)
                   : own?.properties[statusName];
               const fromOwn =
@@ -2194,13 +2203,14 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                 fallback && (trace.origin === "move" || !liveDeclared)
                   ? fromOwn
                   : live;
-              const base = agreed
-                ? live
-                : trace.base !== undefined
+              const base =
+                trace.base !== undefined
                   ? trace.base
                   : sameStatus
                     ? live
                     : undefined;
+              const wrote =
+                carriedOver?.editAt === undefined ? seen.base : undefined;
               const lands =
                 word === null ||
                 (word === undefined ? live === null : declaresStatus(word));
@@ -2210,13 +2220,13 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                 !lands
               ) {
                 left = true;
-                unfinished.push(erasing(row, word ?? live ?? ""));
+                unfinished.push(lacking(row, live, wrote));
                 continue;
               }
               if (destinationStatus === undefined) {
                 if (live !== null && !fallback) {
                   left = true;
-                  unfinished.push(erasing(row, live));
+                  unfinished.push(lacking(row, live, wrote));
                   continue;
                 }
               } else if (base === undefined || word === undefined || !kept) {
@@ -2254,12 +2264,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                   ...(trace.origin === "connector" && { connectorWrite: true }),
                 };
             }
-            if (
-              trace.origin === "gap" &&
-              !trace.edited &&
-              !sameStatus &&
-              !agreed
-            ) {
+            if (trace.origin === "gap" && !trace.edited && !sameStatus) {
               left = true;
               unfinished.push(
                 `${row.id} was not moved: its retained versions do not identify the status change. Choose the intended status on the row and retry the rewrite`,
@@ -2343,7 +2348,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           });
           if (decision === "pending") {
             left = true;
-            unfinished.push(erasing(row, choice ?? ""));
+            unfinished.push(lacking(row, live, judged?.paired?.base));
             continue;
           }
           const holdChoice = (landing: Landing): Landing => {
@@ -2607,8 +2612,9 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                 properties: reading?.read(item.properties) ?? item.properties,
               }),
               link: kind.type.link_field,
-              status: sourceField,
-              lands: (word) => reading?.fields?.word(word),
+              isKitsKey: (id) =>
+                id === setup.keyId ||
+                kept?.statusWriters?.includes(id) === true,
             }),
           });
         if (!left && former !== planned.own) {
@@ -3711,24 +3717,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     },
     leftUnder: (own: string, links: readonly string[]) =>
       isUnder.get(own)?.(links) === true,
-    heardBehind: (
-      own: string,
-      keys: readonly string[],
-      properties: Readonly<Record<string, unknown>>,
-    ) => {
-      const { spec } = lane(own);
-      const word = properties[statusOf(spec) ?? ""];
-      if (typeof word !== "string") return;
-      for (const { type, rows, heard } of behinds.filter(
-        (one) => one.own === own,
-      ))
-        for (const row of rows) {
-          if (!keys.includes(keyUnder(spec, row) ?? "")) continue;
-          const kept = heard(row.id, word);
-          if (kept !== undefined)
-            leftRows.set(own, { ...leftRows.get(own), [type]: kept });
-        }
-    },
     parts: async (host: Item) => {
       const ids = new Set<string>();
       const types = new Set<string>();
@@ -6101,9 +6089,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       const target = applied.plan?.kinds.get(own)?.target;
       if (target === undefined || target === own || spec.off !== undefined)
         continue;
-      const standing = new Standing(leftRows.get(own)?.[target], {
-        anew: read?.resync === true || joined.has(own),
-      });
+      const standing = new Standing(leftRows.get(own)?.[target]);
       const seen = [...(read?.rows.keys() ?? [])];
       const agreed = [...store.agreements()].map(([id]) => id);
       for (const id of new Set([...seen, ...agreed])) {
@@ -6112,21 +6098,20 @@ export async function runOnce<E extends SettingsDeclaration>(
           continue;
         const { item } = row;
         const agreement = store.get(id);
-        standing.noteTrash(
+        standing.untold.set(
           id,
           row.spec.twoWay &&
             chosenTrash(item) &&
             agreement !== undefined &&
             agreement.state !== "trashed",
         );
-        const word = statusApart(row.spec, item, agreement);
-        if (word !== undefined) standing.noteWord(id, word.held, word.isApart);
       }
-      for (const { purged: gone, frames } of read?.rows.values() ?? []) {
+      for (const [id, { purged: gone, frames }] of read?.rows ?? []) {
         const last = frames.at(-1)?.item;
         if (!gone || last?.type !== own) continue;
+        standing.untold.set(id, false);
         const link = lane(own).rows.linkOf(last.properties);
-        if (link !== undefined) standing.forgetRenamed(link);
+        if (link !== undefined) standing.renamed.set(link, false);
       }
       leftRows.set(own, { ...leftRows.get(own), [target]: standing.kept() });
     }
@@ -9393,7 +9378,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (off !== undefined || from === undefined) continue;
       const back = await RowsBehind.read(
         given.marfa,
-        { own, type: target, sends: false },
+        target,
         undefined,
         from,
         setup.signal,

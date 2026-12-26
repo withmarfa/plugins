@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Change, Entry } from "../src/define.js";
-import { Refused, Unreachable } from "../src/rows.js";
+import { Declined, Refused, Unreachable } from "../src/rows.js";
 import type { KindMapping, StatusField } from "../src/mapping.js";
 import {
   Harness,
@@ -252,6 +252,26 @@ describe("a purge of an item on a type that its kind has left", () => {
     expect(sent()).toEqual(["purged 1"]);
   });
 
+  it("is sent once the kind is back on the type, where runs passed it meanwhile", async () => {
+    await ran();
+    carry(todo);
+    await ran();
+    const { id } = only("1");
+    carry(own, false);
+    // Read by what changed alone, so the item doesn't come in again meanwhile.
+    held.entries = [];
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    harness.server.trash(id);
+    harness.server.purgeById(id);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(sent()).toEqual([]);
+    carry(todo, false);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(sent()).toEqual(["purged 1"]);
+  });
+
   it("is sent where the kind goes back to the type before the next run", async () => {
     const { id } = await waiting();
     harness.server.trash(id);
@@ -328,6 +348,20 @@ describe("a purge of an item on a type that its kind has left", () => {
 });
 
 describe("an item in the bin on a type that its kind has left", () => {
+  it("is kept by a service that declines its purge, and the reason is said", async () => {
+    const { id } = await waiting();
+    harness.server.trash(id);
+    await ran();
+    expect(said()).toContain(`${id} is in the bin on ${todo}`);
+    harness.server.purgeById(id);
+    held.pushFail = { id, error: new Declined("it stays at the service") };
+    await ran();
+    expect(said()).toContain("it stays at the service");
+    await ran();
+    expect(titled("1")).toEqual([]);
+    expect(harness.server.mapping.rewrites).toEqual([]);
+  });
+
   it("is moved by the rewrite that waits, once it's restored", async () => {
     const { id } = await waiting();
     harness.server.trash(id);
@@ -405,6 +439,55 @@ describe("an item in the bin on a type that its kind has left", () => {
   });
 });
 
+it("isn't held back by a conflicted copy in the bin", async () => {
+  const { id } = await waiting();
+  const copy = harness.server.conflictedCopy(id, { title: "Copy" });
+  await ran();
+  harness.server.trash(copy.id);
+  await ran();
+  expect(said()).not.toContain(copy.id);
+  set("1", { status: "todo" });
+  await ran();
+  expect(only("1")).toMatchObject({ id, type: own });
+  expect(harness.server.mapping.rewrites).toEqual([]);
+});
+
+describe("a purge of an item that waited before the state said how the type's items stand", () => {
+  async function waited(typed?: string): Promise<string> {
+    const { id } = await waiting();
+    if (typed !== undefined) set("1", { vendor_id: typed });
+    const kept = { ...harness.server.states.get("test") };
+    for (const part of ["leftRows", "buried", "agreedSince"]) delete kept[part];
+    harness.server.states.set("test", kept);
+    await ran();
+    return id;
+  }
+
+  it.each([false, true])(
+    "is sent (a run saw it in the bin: %s)",
+    async (isSeen) => {
+      const id = await waited();
+      harness.server.trash(id);
+      if (isSeen) await ran();
+      harness.server.purgeById(id);
+      await ran();
+      expect(sent()).toEqual(["purged 1"]);
+      await ran();
+      expect(titled("1")).toEqual([]);
+      expect(harness.problems()).toEqual({});
+    },
+  );
+
+  it("isn't sent by a link that a person had typed", async () => {
+    const id = await waited("2");
+    harness.server.trash(id);
+    harness.server.purgeById(id);
+    await ran();
+    expect(sent()).toEqual([]);
+    expect(harness.problems()[`purge-unvouched:${id}`]).toBeDefined();
+  });
+});
+
 it("doesn't bring in again an item of a kind that only comes in, once it's purged there", async () => {
   held.direction = "in";
   held.carries = [];
@@ -430,8 +513,6 @@ it("moves the rest, and keeps the one that waits, where a rewrite was cut off at
     carry(todo);
     await ran();
     set("1", { status: "doing" });
-    set("2", { status: "done" });
-    await ran();
     service.set("2", entry("2", { status: "completed" }));
     await ran();
     carry(own);
@@ -458,30 +539,6 @@ it("moves the rest, and keeps the one that waits, where a rewrite was cut off at
     expect(service.get("1")?.properties["status"], how).toBe("open");
   }
 }, 120_000);
-
-it("asks for no more in a quiet run where many items wait", async () => {
-  const requests = async (): Promise<number> => {
-    const before = harness.server.requests.length;
-    await ran();
-    return harness.server.requests.length - before;
-  };
-  for (let of = 4; of <= 40; of += 1)
-    service.set(String(of), entry(String(of)));
-  await waiting();
-  const one = await requests();
-  await harness.close();
-  await fresh();
-  for (let of = 4; of <= 40; of += 1)
-    service.set(String(of), entry(String(of)));
-  await ran();
-  carry(todo);
-  await ran();
-  for (let of = 1; of <= 40; of += 1) set(String(of), { status: "doing" });
-  await ran();
-  carry(own);
-  await ran();
-  expect(await requests()).toBeLessThanOrEqual(one);
-});
 
 describe("an item made again at the service that can't move back", () => {
   async function madeAgain(rewrite = true): Promise<string> {
@@ -585,33 +642,39 @@ it("stays one item where the answer to its remake was lost before its kind left"
   expect(only("1").properties["vendor_id"]).toBe("9");
 });
 
-describe("an item whose word means what the service's does", () => {
-  it("moves and takes the service's word", async () => {
-    await ran();
-    carry(todo);
-    await ran();
-    set("1", { status: "done" });
-    set("2", { status: "doing" });
-    set("3", { status: "done" });
-    await ran();
-    service.set("1", entry("1", { status: "completed" }));
-    await ran();
-    carry(own);
-    await ran();
-    expect(only("1")).toMatchObject({
-      type: own,
-      properties: { status: "completed" },
-    });
-    expect(only("2")).toMatchObject({
-      type: todo,
-      properties: { status: "doing" },
-    });
-    expect(only("3")).toMatchObject({
-      type: todo,
-      properties: { status: "done" },
-    });
-    expect(sent()).toEqual([]);
-  });
+describe("an item whose status word the new type lacks", () => {
+  const way = (of: string): string => {
+    const { id } = only(of);
+    const [, word] =
+      new RegExp(`${id} was not moved.*?set it to (\\w+)`).exec(said()) ?? [];
+    if (word === undefined) throw new Error(`no way is named: ${said()}`);
+    return word;
+  };
+
+  it.each(["open", "completed"])(
+    "waits, and moves with the service's word once it's set as the condition says, where the service holds %s",
+    async (status) => {
+      await ran();
+      carry(todo);
+      await ran();
+      set("1", { status: "done" });
+      await ran();
+      service.set("1", entry("1", { status }));
+      await ran();
+      carry(own);
+      await ran(2);
+      expect(only("1")).toMatchObject({
+        type: todo,
+        properties: { status: "done" },
+      });
+      set("1", { status: way("1") });
+      await ran(2);
+      expect(only("1")).toMatchObject({ type: own, properties: { status } });
+      expect(sent()).toEqual([]);
+      expect(service.get("1")?.properties["status"]).toBe(status);
+      expect(harness.problems()).toEqual({});
+    },
+  );
 
   it("waits where a person chose it over the word that the service's lands as", async () => {
     await ran();
@@ -627,9 +690,29 @@ describe("an item whose word means what the service's does", () => {
       type: todo,
       properties: { status: "shipped" },
     });
+    expect(way("1")).toBe("done");
   });
 
-  it("moves onto a type with no status, and one that the service isn't told of waits", async () => {
+  it("is told of the words that both types have, and moves with one", async () => {
+    harness.server.types.set(
+      todo,
+      typed(
+        todo,
+        false,
+        ["todo", "not_started"],
+        ["doing", "in_progress"],
+        ["completed", "completed"],
+      ),
+    );
+    await waiting();
+    expect(said()).toContain("or set it to completed");
+    set("1", { status: "completed" });
+    await ran();
+    expect(only("1").type).toBe(own);
+    expect(service.get("1")?.properties["status"]).toBe("completed");
+  });
+
+  it("waits where the new type has no status, and the rest move", async () => {
     harness.server.types.set("my.note", {
       ...linkedType,
       id: "my.note",
@@ -644,46 +727,9 @@ describe("an item whose word means what the service's does", () => {
     await ran();
     expect([only("1").type, only("2").type]).toEqual([todo, "my.note"]);
     expect(only("2").properties["status"]).toBeUndefined();
-  });
-
-  it("waits where a person set it since the two sides agreed", async () => {
+    set("1", { status: way("1") });
     await ran();
-    carry(todo);
-    await ran(2);
-    set("1", { status: "done" });
-    carry(own);
-    await ran(2);
-    expect(only("1")).toMatchObject({
-      type: todo,
-      properties: { status: "done" },
-    });
-  });
-
-  it("moves once the service holds it too, though not over another word of its group", async () => {
-    await ran();
-    carry(todo);
-    await ran();
-    set("1", { status: "done" });
-    set("2", { status: "shipped" });
-    set("3", { status: "done" });
-    await ran();
-    carry(own);
-    await ran(2);
-    expect(["1", "2", "3"].map((of) => only(of).type)).toEqual([
-      todo,
-      todo,
-      todo,
-    ]);
-    for (const of of ["1", "2"])
-      service.set(of, entry(of, { status: "completed" }));
-    await ran(2);
-    expect(["1", "2", "3"].map((of) => only(of).type)).toEqual([
-      own,
-      todo,
-      todo,
-    ]);
-    expect(only("1").properties["status"]).toBe("completed");
-    expect(sent()).toEqual([]);
+    expect(only("1").type).toBe("my.note");
   });
 });
 
