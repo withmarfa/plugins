@@ -848,13 +848,19 @@ describe("a trash", () => {
         const issue = github.addIssue(repository, { title: "Two" });
         await ok();
         const { id } = row(issue.node);
-        const close = () =>
-          Object.assign(issue, {
+        const close = () => {
+          if (issue.state === "closed")
+            github.edit(issue, {
+              state: "open",
+              state_reason: "reopened",
+              closed_at: null,
+            });
+          github.edit(issue, {
             state: "closed",
             state_reason,
             closed_at: github.ago(-1),
-            updated_at: github.now(),
           });
+        };
         if (when === "before the trash") close();
         marfa.trash(id);
         await ok();
