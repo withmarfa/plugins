@@ -641,7 +641,7 @@ export async function syncDiscussions(
       ? undefined
       : new Date(Date.parse(last.since) - overlap).toISOString(),
   );
-  if (!listing.enabled) return last;
+  if (!listing.enabled) return undefined;
   const repository = {
     node: where.node,
     name: `${where.owner}/${where.name}`,

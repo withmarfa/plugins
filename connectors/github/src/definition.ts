@@ -317,6 +317,7 @@ export function connector(settings: Settings = {}) {
         agreedBase: true,
         merges: listFields,
         revive: true,
+        comparesBeforeWrite: true,
         // A second issue on GitHub would notify other people of a duplicate nobody asked for.
         conflictedCopy: { create: false, condition: issueCopyCondition },
         unreadable: (field, value) =>
@@ -345,6 +346,7 @@ export function connector(settings: Settings = {}) {
           inRepository,
         ],
         derived: ["private", "github_files"],
+        comparesBeforeWrite: true,
       },
       {
         name: "discussion",
@@ -379,6 +381,7 @@ export function connector(settings: Settings = {}) {
           inRepository,
         ],
         derived: ["private"],
+        comparesBeforeWrite: true,
       },
       {
         name: "pull_request",

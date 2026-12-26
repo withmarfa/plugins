@@ -340,6 +340,15 @@ describe("a change of which GitHub took some relations", () => {
     github.onAsked = undefined;
     github.mutationsLimited = 0;
   };
+  // GitHub doesn't answer what it holds after the relation.
+  const unheard = (mutation: string): void => {
+    let made = false;
+    github.onAsked = ({ body }) => {
+      const { query } = (body ?? {}) as { query?: string };
+      if (made && query?.startsWith("query Issues")) github.queriesFailing = 1;
+      if (query?.startsWith(`mutation ${mutation}`)) made = true;
+    };
+  };
   const failures: [string, () => void][] = [
     [
       "did not answer",
@@ -397,6 +406,28 @@ describe("a change of which GitHub took some relations", () => {
     expect(await once()).toContain("waits");
     expect(issue.blocked_by).toEqual([first.node]);
     undraw(first);
+    await once();
+    expect(issue.blocked_by).toEqual([]);
+    expect(links(issue.node, "github.blocked-by")).toEqual([]);
+  });
+
+  it("removes a blocker of an issue closed long ago whose answer was lost, removed in Marfa before a run read the issue", async () => {
+    const old = { state: "closed", state_reason: "completed" } as const;
+    for (const one of [issue, first])
+      Object.assign(one, { ...old, closed_at: github.ago(100) });
+    await once();
+    for (const one of [issue, first]) one.updated_at = github.ago(100);
+    await once();
+    draw(first);
+    github.losesRelations = 1;
+    unheard("AddBlockedBy");
+    expect(await once()).toContain("waits");
+    expect(issue.blocked_by).toEqual([first.node]);
+    mended();
+    undraw(first);
+    await once();
+    github.edit(issue, { title: "Read again" });
+    await once();
     await once();
     expect(issue.blocked_by).toEqual([]);
     expect(links(issue.node, "github.blocked-by")).toEqual([]);
@@ -527,12 +558,7 @@ describe("a change of which GitHub took some relations", () => {
   it("removes a parent it made while GitHub's answer to what it holds is lost", async () => {
     await once();
     draw(first, "github.sub-issue-of");
-    let made = false;
-    github.onAsked = ({ body }) => {
-      const { query } = (body ?? {}) as { query?: string };
-      if (made && query?.startsWith("query Issues")) github.queriesFailing = 1;
-      if (query?.startsWith("mutation AddSubIssue")) made = true;
-    };
+    unheard("AddSubIssue");
     expect(await once()).toContain("waits");
     expect(issue.parent).toBe(first.node);
     mended();

@@ -211,6 +211,7 @@ export interface Spec {
   readonly twoWay: boolean;
   readonly revive: boolean | "delivered";
   readonly agreedBase?: boolean;
+  readonly comparesBeforeWrite?: boolean;
   readonly copies?: import("./define.js").Kind["conflictedCopy"];
   readonly archived?: import("./define.js").Kind["archived"];
   readonly connections: ReadonlySet<string>;

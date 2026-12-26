@@ -315,11 +315,16 @@ export interface RunContext<E extends SettingsDeclaration> {
    */
   readonly unsent: () => Promise<ReadonlyMap<string, ReadonlySet<string>>>;
   /**
-   * Says that this run, asked for everything, didn't read a type, or the rows `keys` names by the vendor's id.
-   * The kit then sends no edit of such a row, its tags, favorite and connections included, unless the run hands the row over. The edit waits for a run that reads it.
+   * Says that this run, asked for everything, didn't read a type, or the rows of it that `which` names by the vendor's id or answers `true` for.
+   * The kit then sends no edit of such a row, its tags, favorite and connections included, unless the run hands the row over or the kind has `comparesBeforeWrite`. The edit waits for a run that reads it.
    * Where a run for everything says nothing of a row, and names it neither here nor in `stillThere`, a change to it that got no answer counts as one the vendor didn't take.
+   *
+   * A function is asked once the run has read. Give it before the read, and have it answer from what was read whole, so that a read that stops short needs no call of its own.
    */
-  readonly unread: (type: string, keys?: Iterable<string>) => void;
+  readonly unread: (
+    type: string,
+    which?: Iterable<string> | ((row: Pick<Item, "properties">) => boolean),
+  ) => void;
   /**
    * Says that the vendor still has these, by the keys `archive` takes, for what a run finds there and doesn't upsert.
    * Each leaves the archives a kind with `holdArchives` holds, as an upsert of it would, unless `archive` names it later in the run.
@@ -1004,6 +1009,12 @@ export interface Kind<K extends string = string> {
    * more for each change sent.
    */
   readonly agreedBase?: boolean;
+  /**
+   * Whether `onChange` compares the vendor's item with what was agreed before it writes any edit, with `holdIfMoved` or a precondition such as an `etag`.
+   *
+   * An edit of a row that `unread` names is then sent all the same.
+   */
+  readonly comparesBeforeWrite?: boolean;
   /**
    * Whether the properties say the vendor holds the row archived. An entry that
    * says so leaves an archived row so; else the row returns if its stored

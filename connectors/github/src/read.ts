@@ -129,6 +129,7 @@ import {
   type Home,
   type HomesOf,
 } from "./placed.js";
+import { ReadWhole } from "./read-whole.js";
 import { Stars, starsKept, type Reader } from "./stars.js";
 import { everywhere, takeUnsettled } from "./unsettled.js";
 import {
@@ -449,6 +450,7 @@ async function readAll(
   files: readonly FilesEntry[],
 ): Promise<void> {
   const { state, log, secret, signal } = context;
+  const readWhole = new ReadWhole(context);
   const light = releasesOnly(context);
   const issuesOn = [issueType, commentType].some(
     (type) => context.written(type).length > 0,
@@ -936,21 +938,23 @@ async function readAll(
     if (octokit === undefined) return repository;
     const [owner = "", name = ""] = repository.name.split("/");
     const mark = writtenAs(context, discussionType, commentType);
+    const last =
+      repository.discussions?.written === mark
+        ? repository.discussions
+        : undefined;
     try {
       const since = await syncDiscussions(
         scoped,
         octokit,
         { node, owner, name, hidden: privateIn(privacy, node) },
-        repository.discussions?.written === mark
-          ? repository.discussions
-          : undefined,
+        last,
         check,
         homesOf,
       );
       coverage.reached(`discussions-unreadable:${node}`);
-      return since === undefined
-        ? repository
-        : { ...repository, discussions: { ...since, written: mark } };
+      if (since === undefined) return repository;
+      readWhole.discussionsOf(repository.name, check || last === undefined);
+      return { ...repository, discussions: { ...since, written: mark } };
     } catch (error) {
       const why = discussionsRefusal(error);
       if (why === undefined) throw error;
@@ -1071,6 +1075,7 @@ async function readAll(
           releases: repository.releases,
         }),
       };
+      readWhole.issuesOf(repository.name);
       await preserveFiles(
         scoped,
         octokit,

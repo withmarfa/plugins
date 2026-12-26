@@ -286,6 +286,8 @@ export class GitHubStub {
   // Each close lands, and is answered as failed.
   losesCloses = false;
   failsCloses = false;
+  // Each edit of a title, text or state lands, and is answered as limited.
+  losesEdits = false;
   // With `loseNextCreate`, what the create made is missing from the next listing, as one GitHub has not indexed yet.
   listLate = false;
   writesLimited:
@@ -1120,11 +1122,21 @@ export class GitHubStub {
       budget.remaining = budget.limit;
       budget.reset = this.windowEnd();
     }
+    let edits =
+      method === "PATCH" ||
+      /^mutation Update/.test(
+        (body as { query?: string } | undefined)?.query ?? "",
+      );
     const send = (
       status: number,
       data?: unknown,
       headers: Record<string, string> = {},
     ): void => {
+      if (edits && this.losesEdits && status < 300) {
+        edits = false;
+        limit(true);
+        return;
+      }
       asked.status = status;
       asked.remaining = budget.remaining;
       if (this.dateHeader === "missing") res.sendDate = false;
