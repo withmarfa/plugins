@@ -820,17 +820,12 @@ export class Connections {
     const due = [...named].flatMap(([id, stated]) => {
       const agreement = this.store.get(id);
       return Object.entries(agreement?.edges?.sent ?? {}).flatMap(
-        ([type, { added, removed, at }]) => {
+        ([type, { added, removed }]) => {
           const kind = this.kinds.get(type);
           const said = stated[type];
           if (agreement === undefined || kind === undefined || !said) return [];
           const agreed = vendorConnections(agreement, type) ?? [];
-          const known = new Set([
-            ...agreed,
-            ...added,
-            ...removed,
-            ...Object.keys(at ?? {}),
-          ]);
+          const known = new Set([...agreed, ...added, ...removed]);
           const before = agreement.pending?.[type] ?? [];
           return [{ id, type, kind, said, added, known, before }];
         },
