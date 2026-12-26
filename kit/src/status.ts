@@ -25,6 +25,8 @@ export interface StatusMap {
   exactPair(kindWord: string, targetWord: string): boolean;
   exactLiteral(literal: string): boolean;
   statusIdentity(): boolean;
+  sendsClear(): boolean;
+  readonly plainStatus: boolean;
   declaresOwn(word: string): boolean;
   declaresTarget(word: string): boolean;
 }
@@ -395,9 +397,7 @@ export function narrowStatus(input: {
     return { changed: [...input.changed], agreement };
   }
   const exact =
-    literal === null
-      ? input.map.statusIdentity()
-      : input.map.exactLiteral(literal);
+    literal === null ? input.map.sendsClear() : input.map.exactLiteral(literal);
   if (
     exact &&
     input.carriable(field) &&
@@ -464,17 +464,6 @@ export function statusBeforeMove(
       ? live !== baseline
       : local !== undefined && projection(live) !== local;
   return pairedOf(word(vendor), live, type, changed ? baseline : live);
-}
-
-export function statusMove(input: {
-  readonly choice: string | null | undefined;
-  readonly declares: (word: string) => boolean;
-  readonly hasStatus: boolean;
-}): "pending" | "choice" | "fallback" {
-  if (input.choice === undefined) return "fallback";
-  if (input.choice === null) return input.hasStatus ? "choice" : "pending";
-  if (!input.hasStatus || !input.declares(input.choice)) return "pending";
-  return "choice";
 }
 
 export function rememberMove(

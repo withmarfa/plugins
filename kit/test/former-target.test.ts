@@ -854,8 +854,9 @@ describe("a kind mapped onto a type that holds another kind's rows", () => {
   it("waits, sends none of them as its own, and starts by itself once a rewrite moved them", async () => {
     carry(task);
     await ran();
-    harness.server.edit(row(1).id, { title: "Mine" });
     harness.server.trash(row(2).id);
+    await ran();
+    harness.server.edit(row(1).id, { title: "Mine" });
     carry(bug);
     carry(task, {}, "note");
     for (let again = 0; again < 2; again += 1) {
@@ -882,7 +883,8 @@ describe("a kind mapped onto a type that holds another kind's rows", () => {
     ask("note");
     await ran();
     expect(row(9).type).toBe(task);
-    expect(harness.problems()).toEqual({});
+    // The vendor still gives the one that was purged.
+    expect(Object.keys(harness.problems())).toEqual(["remembered"]);
   });
 
   it("says to turn the first on again where it's off", async () => {

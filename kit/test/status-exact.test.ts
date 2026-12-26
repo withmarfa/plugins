@@ -797,7 +797,7 @@ describe("a one-way status", () => {
     expect(harness.server.byId(id).type).toBe(target);
     expect(harness.server.byId(id).properties["status"]).toBe("blocked");
     expect(harness.server.rewritesDone).not.toContain(2);
-    expect(harness.problems()["rewrite:2"]).toContain(`${id} was not moved`);
+    expect(harness.problems()["rewrite:2"]).toContain(`${id} (blocked)`);
     expect(paired(id)?.choice).toBe("blocked");
     expect(given.changes).toEqual([]);
   });
@@ -1066,17 +1066,17 @@ describe("a one-way status", () => {
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
     expect(harness.server.rewritesDone).toEqual([1, 2]);
     expect(harness.server.byId(id).type).toBe(linkedType.id);
-    expect(harness.server.byId(id).properties["status"]).toBe("doing");
+    expect(harness.server.byId(id).properties["status"]).toBe("open");
     expect(harness.server.byId(id).properties["title"]).toBe("Renamed");
     expect(harness.problems()).not.toHaveProperty("rewrite:2:older");
     expect(sent(given)).toEqual([]);
     expect(await quiet(given)).toBe(0);
-    expect(harness.server.byId(id).properties["status"]).toBe("doing");
+    expect(harness.server.byId(id).properties["status"]).toBe("open");
     expect(sent(given)).toEqual([]);
     given.entries = [entry("nope", "Renamed again")];
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
     expect(harness.server.byId(id).properties["title"]).toBe("Renamed again");
-    expect(harness.server.byId(id).properties["status"]).toBe("doing");
+    expect(harness.server.byId(id).properties["status"]).toBe("open");
     expect(sent(given)).toEqual([]);
     expect(harness.problems()).not.toHaveProperty("rewrite:2:older");
     expect(
@@ -1966,7 +1966,7 @@ describe("a source status mapped only to text", () => {
     note: { from: "note" },
   };
 
-  it("keeps an edited text field local and still carries a note", async () => {
+  it("sends a word of the kind's written there, and no other text", async () => {
     use(identityOwn, namedTarget);
     mapFields(textOnly);
     const given = held(identityOwn, [entry("doing")]);
@@ -1976,17 +1976,18 @@ describe("a source status mapped only to text", () => {
     harness.server.edit(row.id, { state: "done" });
     given.entries = [];
     expect(await quiet(given)).toBe(0);
-    expect(sent(given)).toEqual([]);
-    harness.server.edit(row.id, { note: "changed" });
+    expect(sent(given)).toEqual([["status"]]);
+    expect(given.changes[0]?.item.properties["status"]).toBe("done");
+    harness.server.edit(row.id, { state: "ask Sam", note: "changed" });
     expect(await quiet(given)).toBe(0);
     expect(sent(given)).toEqual([["note"]]);
     expect(given.changes[0]?.item.properties["note"]).toBe("changed");
     expect(given.changes[0]?.item.properties["status"]).toBeUndefined();
-    expect(harness.server.byId(row.id).properties["state"]).toBe("done");
+    expect(harness.server.byId(row.id).properties["state"]).toBe("ask Sam");
   });
 
   it.each(["implicit", "explicit"])(
-    "refuses a same-name text field under an %s mapping",
+    "sends one from a text field of the same name under an %s mapping",
     async (mode) => {
       const there = {
         ...namedTarget,
@@ -2006,12 +2007,12 @@ describe("a source status mapped only to text", () => {
       harness.server.edit(row.id, { status: "done", note: "other edit" });
       given.entries = [];
       expect(await quiet(given)).toBe(0);
-      expect(sent(given)).toEqual([["note"]]);
-      expect(given.changes[0]?.item.properties["status"]).toBeUndefined();
+      expect(sent(given)).toEqual([["note", "status"]]);
+      expect(given.changes[0]?.item.properties["status"]).toBe("done");
     },
   );
 
-  it("returns to the prior own status without making an edit to mapped text a status choice", async () => {
+  it("carries one written there just before the kind returns to its own type", async () => {
     use(identityOwn, namedTarget);
     const given = held(identityOwn, [entry("doing")]);
     expect(await harness.twoWay(given)).toBe(0);
@@ -2024,8 +2025,10 @@ describe("a source status mapped only to text", () => {
     harness.server.edit(id, { state: "done", note: "keep me" });
     mapBack(2);
     expect(await quiet(given)).toBe(0);
-    expect(harness.server.byId(id).properties["status"]).toBe("doing");
-    expect(sent(given)).toEqual([["note"]]);
+    expect(harness.server.byId(id).properties["status"]).toBe("done");
+    expect(sent(given)).toEqual([["note", "status"]]);
+    expect(await quiet(given)).toBe(0);
+    expect(sent(given)).toEqual([]);
   });
 
   it("uses the declared source field on first pull and carries an ordinary field named status", async () => {
@@ -2070,14 +2073,14 @@ describe("a source status mapped only to text", () => {
     given.kindFields = [...kindFields, "phase"];
     given.policy = () => ({ firstAgreement: "preserve" });
     expect(await harness.twoWay(given)).toBe(0);
-    expect(sent(given)).toEqual([["status"]]);
+    expect(sent(given)).toEqual([["status", "phase"]]);
     expect(given.changes[0]?.item.properties["status"]).toBe("owner's text");
-    expect(given.changes[0]?.item.properties["phase"]).toBeUndefined();
+    expect(given.changes[0]?.item.properties["phase"]).toBe("done");
     expect(harness.server.byId(row.id).properties["state"]).toBe("done");
   });
 
   it.each(["update", "remake"])(
-    "removes the former pair from a journalled %s",
+    "takes the status of a journalled %s from where the mapping now keeps it",
     async (operation) => {
       use(identityOwn, namedTarget);
       mapFields({ ...textOnly, status: { from: "status" } });
@@ -2104,8 +2107,7 @@ describe("a source status mapped only to text", () => {
           ? given.remakes?.at(-1)?.change
           : given.changes[0];
       expect(change).toBeDefined();
-      expect(change?.changed.has("status")).toBe(false);
-      expect(change?.item.properties["status"]).toBeUndefined();
+      expect(change?.item.properties["status"]).toBe("open");
       expect(change?.item.properties["note"]).toBe("changed");
     },
   );

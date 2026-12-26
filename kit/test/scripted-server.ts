@@ -1544,6 +1544,7 @@ export class ScriptedServer {
     properties: Record<string, unknown>,
     type: string,
     source = this.source,
+    writer: Writer = ownerWriter,
   ): Row {
     const row = this.newRow(
       type,
@@ -1552,6 +1553,7 @@ export class ScriptedServer {
       properties,
       undefined,
       "feed",
+      writer,
     );
     this.rows.push(row);
     this.announce("item.created", row);

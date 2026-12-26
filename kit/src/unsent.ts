@@ -29,20 +29,12 @@ function hasPair(kind: Spec, word: string | null): boolean {
   const { fieldMap: map, statusWords } = kind;
   if (map === undefined)
     return word === null || (statusWords?.has(word) ?? true);
-  return word === null ? map.statusIdentity() : map.exactLiteral(word);
+  return word === null ? map.sendsClear() : map.exactLiteral(word);
 }
 
 export const permitsStatus = (kind: Spec, item: Held, field: string): boolean =>
   carries(kind, item, field) &&
   hasPair(kind, literalOf(item.properties, field));
-
-// A word that the mapping doesn't read stands for itself.
-const holdsAlready = (
-  { properties }: Held,
-  { vendor }: Agreement,
-  field: string,
-  word: string | null,
-): boolean => mark(held(properties, field) ?? word) === at(vendor, field);
 
 // What the vendor's word is in the item's type, or null where it has no place.
 export function vendorBase(
@@ -54,6 +46,17 @@ export function vendorBase(
     ? undefined
     : pairedOn(kind.fieldMap, paired, last).base;
 }
+
+// A word that the mapping doesn't read stands for itself.
+const holdsAlready = (
+  kind: Spec,
+  { properties }: Held,
+  agreement: Agreement,
+  field: string,
+  word: string | null,
+): boolean =>
+  mark(held(properties, field) ?? word) === at(agreement.vendor, field) ||
+  word === vendorBase(kind, agreement);
 
 // A word that the mapping has no exact pair for, where the vendor holds another:
 // a detail of the item's own type, which is neither sent nor in conflict.
@@ -76,9 +79,30 @@ export function ownWord(
     word === agreement.paired?.base && vendorBase(kind, agreement) === null;
   return kept ||
     hasPair(kind, word) ||
-    holdsAlready(item, agreement, status, word)
+    holdsAlready(kind, item, agreement, status, word)
     ? undefined
     : word;
+}
+
+// Whether the vendor can hold the word only as another of the kind's, which says
+// less.
+export function holdsDetail(
+  kind: Spec,
+  word: string,
+  words: readonly { readonly value: string }[],
+): boolean {
+  const status = statusOf(kind);
+  if (status === undefined) return false;
+  const properties = { [status]: word };
+  return words.some(
+    ({ value }) =>
+      value !== word &&
+      finerOf(
+        kind,
+        { properties },
+        { source_id: "", properties: { [status]: value } },
+      )?.has(status) === true,
+  );
 }
 
 // Whether the item still holds the edit, and the vendor another value.
@@ -100,7 +124,7 @@ export function isUnsent(
   if (edit !== unsentMark(kind, item, field)) return false;
   if (field !== statusOf(kind)) return edit !== at(agreement.vendor, field);
   const word = literalOf(properties, field);
-  if (holdsAlready(item, agreement, field, word)) return false;
+  if (holdsAlready(kind, item, agreement, field, word)) return false;
   // The vendor can hold it more coarsely.
   const last = agreement.paired && lastVendorWord(agreement.paired);
   const finer = finerOf(kind, item, {
@@ -200,10 +224,17 @@ export function ownWordsText(
   { fieldMap, statusWords, type }: Spec,
   rows: ReadonlyMap<string, string | null>,
 ): string {
+  const holding =
+    rows.size === 1 ? "1 row holds" : `${String(rows.size)} rows hold`;
   const words = new Set([...rows.values()].map((word) => word ?? "none"));
   const list = (type: "conjunction" | "disjunction", all: Iterable<string>) =>
     new Intl.ListFormat("en", { type }).format(all);
   const named = [...rows.keys()].slice(0, 3);
   const more = rows.size - named.length;
-  return `the vendor is not told of the status ${list("disjunction", words)}, since the mapping has no exact pair for it: ${rows.size === 1 ? "1 row holds" : `${String(rows.size)} rows hold`} one. To have a status sent, use the words of ${type} in ${fieldMap?.target ?? type}, in the same groups: ${list("conjunction", statusWords ?? [])}. Held by ${named.join(", ")}${more > 0 ? ` and ${String(more)} more` : ""}`;
+  const there = fieldMap?.statusThere()?.words.map(({ value }) => value) ?? [];
+  const by = `Held by ${named.join(", ")}${more > 0 ? ` and ${String(more)} more` : ""}`;
+  // Not quoted: a person can write anything there.
+  if (fieldMap?.plainStatus === true)
+    return `the vendor is not told what ${holding} in the field ${fieldMap.targetStatusField() ?? ""}, since it is not a status that ${type} has. To have one sent, write it as it is there: ${list("disjunction", there)}. ${by}`;
+  return `the vendor is not told of the status ${list("disjunction", words)}, since the mapping has no exact pair for it: ${holding} one. To have a status sent, use the words of ${type} in ${fieldMap?.target ?? type}, in the same groups: ${list("conjunction", statusWords ?? [])}. ${by}`;
 }

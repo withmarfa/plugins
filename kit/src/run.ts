@@ -86,8 +86,10 @@ import {
 } from "./marfa.js";
 import {
   carriable,
+  chosenTrash,
   forRow,
   isTold,
+  keyUnder,
   mirrors,
   putBackText,
   watchedFields,
@@ -129,6 +131,18 @@ import {
 } from "./log-reading.js";
 import { statusHistory } from "./status-history.js";
 import { finishStatusReturn, type StatusReturn } from "./status-return.js";
+import { lacking, RewriteWaits } from "./rewrite-waits.js";
+import {
+  Buried,
+  keysBehind,
+  relinkedTo,
+  renamedAmong,
+  RowsBehind,
+  Standing,
+  withoutPlace,
+  type Behind,
+  type LeftRows,
+} from "./left-rows.js";
 import {
   carryingKept,
   carryingNow,
@@ -157,7 +171,6 @@ import {
   rememberMove,
   statusLiteralKey,
   literalOf,
-  statusMove,
 } from "./status.js";
 import type { Narrowed } from "./own-types.js";
 import {
@@ -175,6 +188,7 @@ import {
   type Mapping,
   type Plan,
   type ResolvedType,
+  type Rewrite,
   type TypeMap,
 } from "./mapping.js";
 import { readOnlyTypesOf } from "./read-only-types.js";
@@ -248,6 +262,7 @@ import {
   isUnsent,
   ownWord,
   ownWordsText,
+  holdsDetail,
   permitsStatus,
   statusAgain,
   statusOf,
@@ -501,6 +516,9 @@ function leaveLog(kept: Kept): number {
     "agreedSince",
   ] as const)
     Reflect.deleteProperty(kept, key);
+  for (const types of Object.values(kept.leftRows ?? {}))
+    for (const [type, left] of Object.entries(types))
+      types[type] = withoutPlace(left);
   return waited;
 }
 
@@ -738,6 +756,10 @@ interface Applied {
   readonly emptied?: ReadonlyMap<string, ReadonlySet<string>> | undefined;
   readonly left?: ReadonlyMap<string, ReadonlyMap<string, RowCount>>;
   readonly unmoved?: ReadonlySet<string>;
+  readonly behind?: readonly Behind[];
+  // To be cleared once the purges that `behind` shows are kept, since Marfa
+  // then closes their type.
+  readonly finished?: readonly Finished[];
   // The state it read, where it left that as it was.
   readonly kept?: Kept | undefined;
 }
@@ -1327,6 +1349,8 @@ async function formerReading<E extends SettingsDeclaration>(
   kept: Kept | undefined,
   kind: RunSetup<E>["connector"]["types"][number],
   former: string,
+  resolve = (type: string): Promise<ResolvedType | undefined> =>
+    setup.marfa.resolvedType(setup.closed.get(type) ?? type),
 ): Promise<Former | undefined> {
   const name = kind.name;
   if (name === undefined) return undefined;
@@ -1338,7 +1362,7 @@ async function formerReading<E extends SettingsDeclaration>(
   const { kinds } = await planKinds(
     setup.connector,
     { version: 0, kinds: { [name]: entry }, rewrites: [] },
-    (type) => setup.marfa.resolvedType(setup.closed.get(type) ?? type),
+    resolve,
     () => setup.marfa.edgeTypes(),
   );
   const planned = kinds.get(kind.type.id);
@@ -1509,7 +1533,14 @@ function returning(
   };
 }
 
+interface Finished {
+  readonly rewrite: Rewrite;
+  readonly moved: number;
+}
+
 interface Rewritten {
+  readonly behind: readonly Behind[];
+  readonly finished: readonly Finished[];
   readonly emptied: ReadonlyMap<string, ReadonlySet<string>>;
   // By each kind's own type, what is left on each type a rewrite listed.
   readonly left: ReadonlyMap<string, ReadonlyMap<string, RowCount>>;
@@ -1687,8 +1718,31 @@ async function keepLanding(
       ...kept.onTypes,
       [own]: { ...kept.onTypes?.[own], [target]: { binned: 0 } },
     };
+    const { cursor, watched } = kept;
+    if (cursor !== undefined && watched?.includes(target) !== true)
+      kept.leftRows = {
+        ...kept.leftRows,
+        [own]: {
+          ...kept.leftRows?.[own],
+          [target]: { from: cursor, ...kept.leftRows?.[own]?.[target] },
+        },
+      };
   }
   await store.save(kept);
+}
+
+// Where the log is read on from for a kind's rows on a type of the owner's.
+function leftFrom(
+  { leftRows, watched, cursor, instance }: Kept,
+  own: string,
+  type: string,
+  now: string,
+): string | undefined {
+  if (instance !== undefined && instance !== now) return undefined;
+  return (
+    leftRows?.[own]?.[type]?.from ??
+    (watched?.includes(type) === true ? cursor : undefined)
+  );
 }
 
 // Moves every row a kind wrote, on each type the request's `from` names, under
@@ -1715,6 +1769,15 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
   const leftOn = new Map<string, Map<string, RowCount>>();
   const unmoved = new Set<string>();
   const unreachedAll: string[] = [];
+  const behinds: Behind[] = [];
+  const finished: Finished[] = [];
+  const resolved = new Map<string, Promise<ResolvedType | undefined>>();
+  const resolve = (type: string): Promise<ResolvedType | undefined> => {
+    const known =
+      resolved.get(type) ?? marfa.resolvedType(setup.closed.get(type) ?? type);
+    resolved.set(type, known);
+    return known;
+  };
   const sharing = (type: string, own: string): string[] =>
     connector.types
       .filter(
@@ -1734,9 +1797,10 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
       )
       .map((kind) => kind.name ?? kind.type.id);
   for (const rewrite of mapping.rewrites) {
-    const unfinished: string[] = [];
+    const unfinished = new RewriteWaits();
     const unreached: string[] = [];
     const older = new Map<string, number>();
+    const first = behinds.length;
     let moved = 0;
     for (const name of rewrite.kinds) {
       const kind = connector.types.find((one) => one.name === name);
@@ -1744,11 +1808,11 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         kind === undefined ? undefined : plan.kinds.get(kind.type.id);
       const spec = planned === undefined ? undefined : specs.get(planned.own);
       if (kind === undefined || planned === undefined || spec === undefined) {
-        unfinished.push(`this build has no kind ${name}`);
+        unfinished.add(`this build has no kind ${name}`);
         continue;
       }
       if (planned.off !== undefined) {
-        unfinished.push(
+        unfinished.add(
           mapping.kinds[name]?.enabled === false
             ? `the kind ${name} is turned off, so its rows move once it is on again`
             : planned.off,
@@ -1765,7 +1829,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             !isDeepStrictEqual(fields, layouts.at(-1)?.fields),
         )
       ) {
-        unfinished.push(
+        unfinished.add(
           `the rows that the kind ${name} has on ${planned.target} take its new mapping first`,
         );
         continue;
@@ -1773,7 +1837,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
       for (const former of rewrite.from[name] ?? []) {
         if (former === planned.target) continue;
         if (setup.closed.has(former)) {
-          unfinished.push(
+          unfinished.add(
             `the kind ${name}'s rows on ${former} are not moved, since the connector's key does not reach that type`,
           );
           continue;
@@ -1800,26 +1864,42 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         )
           ? sharing(former, planned.own)
           : [];
-        const mine = listed.filter(
+        const found = listed.filter(
           (row) => row.type === former && row.source === connector.source,
         );
+        if (others.length > 0) {
+          if (
+            found.some((row) => row.state !== "trashed") &&
+            (stateless ||
+              former === planned.own ||
+              mayHold(kept, planned.own, former))
+          )
+            unfinished.add(
+              `the kind ${name}'s rows on ${former} are not moved, since the rows of ${others.join(", ")} may be there too and Marfa does not say which kind wrote each`,
+            );
+          continue;
+        }
+        const behind =
+          former === planned.own
+            ? undefined
+            : await RowsBehind.read(
+                marfa,
+                former,
+                kept?.leftRows?.[planned.own]?.[former],
+                kept && leftFrom(kept, planned.own, former, setup.instance),
+                setup.signal,
+              );
+        const mine = behind?.now(found) ?? found;
         const rows = mine.filter((row) => row.state !== "trashed");
         const count = {
           live: rows.length,
           binned: mine.length - rows.length,
         };
-        if (others.length > 0) {
-          if (
-            rows.length > 0 &&
-            (stateless ||
-              former === planned.own ||
-              mayHold(kept, planned.own, former))
-          )
-            unfinished.push(
-              `the kind ${name}'s rows on ${former} are not moved, since the rows of ${others.join(", ")} may be there too and Marfa does not say which kind wrote each`,
-            );
-          continue;
-        }
+        for (const id of (spec.twoWay ? behind?.untold() : undefined) ?? [])
+          unfinished.addRow(
+            `{rows} in the bin on ${former} may still be at the vendor. Restore {one} so that it can move, or purge it`,
+            id,
+          );
         if (former !== planned.own)
           leftOn.set(
             planned.own,
@@ -1843,24 +1923,53 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           if (ending.has(causeOf(error)) || causeOf(error) === "marfa")
             throw error;
           left = true;
-          unfinished.push(`${row.id} was not moved: ${describe(error)}`);
+          unfinished.add(`${row.id} was not moved: ${describe(error)}`);
         };
         const unreadOn = (row: Item): string =>
           `${row.id} is left on ${former}, since no run kept the mapping it was written by: map the kind back onto ${former} with the same fields, let the connector run, then map it onto ${planned.target} and ask again`;
-        const erasing = (row: Item, word: string): string =>
-          `${row.id} was not moved: its status ${word} is not one ${planned.target} holds, so the move would erase it`;
         const back = former !== planned.own && rows.length > 0;
         const store = new Store(marfa, setup.connectorId, setup.process);
-        const reading = back
-          ? await formerReading(setup, kept, kind, former)
+        const reading = behind
+          ? await formerReading(setup, kept, kind, former, resolve)
           : undefined;
+        const lacks = (
+          { id }: Item,
+          live: string | null | undefined,
+          ways: {
+            readonly agreed?: string | null | undefined;
+            readonly clears?: boolean;
+            readonly lands: (word: string) => boolean;
+            readonly unplaced?: string | undefined;
+          },
+        ): void => {
+          left = true;
+          const isText = reading?.fields?.plainStatus === true;
+          const words = isText ? destinationStatus : formerType?.status;
+          unfinished.addRow(
+            lacking({
+              target: planned.target,
+              hasStatus: destinationStatus !== undefined,
+              textField: isText ? sourceField : undefined,
+              agreed: ways.agreed === live ? undefined : ways.agreed,
+              clears: ways.clears === true,
+              words: (words?.words ?? [])
+                .map(({ value }) => value)
+                .filter(
+                  (word) =>
+                    word !== live && word !== ways.agreed && ways.lands(word),
+                ),
+              unplaced: ways.unplaced,
+            }),
+            isText ? id : `${id} (${live ?? "none"})`,
+          );
+        };
         const savedAt = new Map<string, string>();
         await store.fetch(
           rows.map((row) => row.id),
           savedAt,
         );
-        const destination = await marfa.resolvedType(planned.target);
-        const formerType = await marfa.resolvedType(former);
+        const destination = await resolve(planned.target);
+        const formerType = await resolve(former);
         const carrying = carried[planned.own] ?? [];
         const now = carrying.at(-1);
         const first = carrying[0];
@@ -1934,17 +2043,16 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             ),
           };
         };
-        const pairedTarget =
-          planned.fields === undefined
-            ? planned.target === planned.own
-            : planned.fields.targetStatusField() !== undefined;
-        const destinationStatus = pairedTarget
-          ? destination?.status
-          : undefined;
+        const destinationStatus =
+          planned.fields !== undefined
+            ? planned.fields.statusThere()
+            : planned.target === planned.own
+              ? planned.ownWords
+              : undefined;
         const declaresStatus = (word: string): boolean =>
           destinationStatus?.words.some((one) => one.value === word) === true;
         const statusName =
-          planned.ownStatus?.field ??
+          planned.ownWords?.field ??
           planned.fields?.statusField() ??
           Object.entries(kind.type.fields).find(
             ([, field]) => field.type === "status",
@@ -1993,7 +2101,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           const stored = store.get(row.id);
           if (back && !stored && !reading && statusName !== undefined) {
             left = true;
-            unfinished.push(unreadOn(row));
+            unfinished.add(unreadOn(row));
             continue;
           }
           const liveStatus =
@@ -2016,6 +2124,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           ) {
             try {
               history = row.version === 1 ? [] : await marfa.versions(row.id);
+              behind?.knows(row.id, history);
             } catch (error) {
               leave(row, error);
               continue;
@@ -2030,7 +2139,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             sourceField !== undefined
           ) {
             ownWords ??= new Map(
-              planned.ownStatus?.words.map(({ value }) => [mark(value), value]),
+              planned.ownWords?.words.map(({ value }) => [mark(value), value]),
             );
             let stamped: Item | undefined;
             try {
@@ -2041,11 +2150,12 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             }
             if (stamped?.version !== row.version) {
               left = true;
-              unfinished.push(
+              unfinished.add(
                 `${row.id} changed while its status was read; the next run retries the move`,
               );
               continue;
             }
+            behind?.knows(row.id, [...history, stamped]);
             const seen = statusHistory(
               history,
               stamped,
@@ -2055,12 +2165,15 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               savedAt.get(row.id),
               kept?.statusWriters,
             );
-            const carriedOver =
+            const carriedOverAs = (
+              word: string | null,
+            ): StatusReturn | undefined =>
               lastReturn?.to === former &&
-              lastReturn.word === live &&
+              lastReturn.word === word &&
               seen.origin === "move"
                 ? lastReturn
                 : undefined;
+            const carriedOver = carriedOverAs(live);
             const trace =
               carriedOver?.editAt === undefined
                 ? seen
@@ -2081,89 +2194,115 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               // agreement hidden until the retype commits, so only a lossless
               // landing can precede that read. A key replacement can hide the
               // retype itself; matching visible literals are not a status edit.
-              const liveDeclared = live === null || declaresStatus(live);
-              const fallback =
-                (trace.origin === "move" || trace.origin === "connector") &&
-                live === trace.base &&
-                (carriedOver?.restore === true ||
-                  (live === null
-                    ? !reading?.fields?.statusIdentity()
-                    : !liveDeclared || !reading?.fields?.exactLiteral(live)));
               const own = history.findLast((v) => v.type === planned.own);
-              const raw =
-                own === undefined && live !== null
-                  ? reading?.fields?.wordBack(live)
-                  : own?.properties[statusName];
-              const fromOwn =
-                typeof raw === "string"
-                  ? planned.fields
-                    ? planned.fields.word(raw)
-                    : raw
-                  : null;
-              // A connector landing can display a target-only word. The
-              // receipt has to name a word the own type declares; restore
-              // then puts the recorded vendor word back.
-              const word =
-                fallback && (trace.origin === "move" || !liveDeclared)
-                  ? fromOwn
-                  : live;
+              const landingOf = (
+                live: string | null,
+              ): {
+                fallback: boolean;
+                word: string | null | undefined;
+                lands: boolean;
+                unplaced?: string;
+              } => {
+                const over = carriedOverAs(live);
+                const isDeclared = live === null || declaresStatus(live);
+                const fallback =
+                  (seen.origin === "move" || seen.origin === "connector") &&
+                  live === (over?.editAt === undefined ? seen : over).base &&
+                  (over?.restore === true ||
+                    (live === null
+                      ? !reading?.fields?.statusIdentity()
+                      : !isDeclared || !reading?.fields?.exactLiteral(live)));
+                // A connector landing can display a target-only word. The
+                // receipt has to name a word the own type declares; restore
+                // then puts the recorded vendor word back.
+                if (!fallback || (seen.origin !== "move" && isDeclared))
+                  return { fallback, word: live, lands: isDeclared };
+                const raw =
+                  live !== null &&
+                  (own === undefined || seen.origin === "connector")
+                    ? reading?.fields?.wordBack(live)
+                    : own?.properties[statusName];
+                if (typeof raw !== "string")
+                  return { fallback, word: null, lands: true };
+                const word = planned.fields ? planned.fields.word(raw) : raw;
+                if (word !== undefined && declaresStatus(word))
+                  return { fallback, word, lands: true };
+                const lands = word === undefined && live === null;
+                return { fallback, word, lands, unplaced: raw };
+              };
+              const { fallback, word, lands, unplaced } = landingOf(live);
               const base =
                 trace.base !== undefined
                   ? trace.base
                   : sameStatus
                     ? live
                     : undefined;
+              const hasStatus = destinationStatus !== undefined;
               if (
-                base !== undefined &&
-                typeof word === "string" &&
-                destinationStatus !== undefined &&
-                !declaresStatus(word)
+                hasStatus
+                  ? base !== undefined && !lands
+                  : live !== null && !fallback
               ) {
-                left = true;
-                unfinished.push(erasing(row, word));
+                const takesTheirs = (word: string | null): boolean => {
+                  const landing = landingOf(word);
+                  return landing.lands && landing.fallback;
+                };
+                const isAgreed =
+                  seen.origin !== "gap" &&
+                  carriedOverAs(seen.base)?.editAt === undefined &&
+                  (!hasStatus || takesTheirs(seen.base));
+                lacks(row, live, {
+                  agreed: isAgreed ? seen.base : undefined,
+                  clears:
+                    hasStatus &&
+                    !isAgreed &&
+                    planned.target !== planned.own &&
+                    landingOf(null).lands,
+                  lands: (word) => hasStatus && landingOf(word).lands,
+                  unplaced: hasStatus ? unplaced : undefined,
+                });
                 continue;
               }
-              if (
-                base === undefined ||
-                word === undefined ||
-                !destinationStatus ||
-                !kept
-              ) {
-                left = true;
-                unfinished.push(
-                  `${row.id} was not moved: its agreement is unavailable on ${row.type} and the return cannot safely preserve its status. Restore the former mapping to sync the row, or choose a status both types hold`,
-                );
-                continue;
+              if (destinationStatus !== undefined) {
+                if (base === undefined || word === undefined || !kept) {
+                  left = true;
+                  unfinished.add(
+                    `${row.id} was not moved: its agreement is unavailable on ${row.type} and the return cannot safely preserve its status. Restore the former mapping to sync the row, or choose a status both types hold`,
+                  );
+                  continue;
+                }
+                receipt = {
+                  id: row.id,
+                  version: row.version,
+                  from: row.type,
+                  to: planned.target,
+                  field: destinationStatus.field,
+                  own: planned.own,
+                  ...(row.source_id !== undefined && {
+                    sourceId: row.source_id,
+                  }),
+                  ...(planned.fields && { mapping: planned.fields.mark }),
+                  key: setup.keyId,
+                  word,
+                  base,
+                  exactWords: [...ownWords.values()].filter((word) =>
+                    reading?.fields?.exactLiteral(word),
+                  ),
+                  restoredFields: kind.fields.filter(
+                    (field) =>
+                      field !== statusName && !reading?.carried.has(field),
+                  ),
+                  ...(fallback && { restore: true }),
+                  ...(!fallback &&
+                    trace.editAt !== undefined && { editAt: trace.editAt }),
+                  ...(trace.writtenAt && { writtenAt: trace.writtenAt }),
+                  ...(trace.origin === "connector" && { connectorWrite: true }),
+                };
               }
-              receipt = {
-                id: row.id,
-                version: row.version,
-                from: row.type,
-                to: planned.target,
-                field: destinationStatus.field,
-                own: planned.own,
-                ...(row.source_id !== undefined && { sourceId: row.source_id }),
-                ...(planned.fields && { mapping: planned.fields.mark }),
-                key: setup.keyId,
-                word,
-                base,
-                exactWords: [...ownWords.values()].filter((word) =>
-                  reading?.fields?.exactLiteral(word),
-                ),
-                restoredFields: kind.fields.filter(
-                  (field) =>
-                    field !== statusName && !reading?.carried.has(field),
-                ),
-                ...(fallback && { restore: true }),
-                ...(!fallback &&
-                  trace.editAt !== undefined && { editAt: trace.editAt }),
-                ...(trace.writtenAt && { writtenAt: trace.writtenAt }),
-                ...(trace.origin === "connector" && { connectorWrite: true }),
-              };
             }
             if (trace.origin === "gap" && !trace.edited && !sameStatus) {
               left = true;
-              unfinished.push(
+              unfinished.add(
                 `${row.id} was not moved: its retained versions do not identify the status change. Choose the intended status on the row and retry the rewrite`,
               );
               continue;
@@ -2228,16 +2367,37 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               });
             }
           }
-          const agreed = store.get(row.id);
-          const choice = receipt ? receipt.word : agreed?.paired?.choice;
-          const decision = statusMove({
-            choice,
-            declares: declaresStatus,
-            hasStatus: destinationStatus !== undefined,
-          });
-          if (decision === "pending") {
-            left = true;
-            unfinished.push(erasing(row, choice ?? ""));
+          const judged = store.get(row.id);
+          const chosen = receipt
+            ? receipt.word
+            : (judged?.paired?.choice ??
+              (typeof live === "string" &&
+              planned.fields?.statusField() !== undefined &&
+              planned.fields.word(live) === undefined &&
+              holdsDetail(spec, live, planned.ownWords?.words ?? [])
+                ? live
+                : undefined));
+          const landsAs = (word: string): string | undefined =>
+            back
+              ? declaresStatus(word)
+                ? word
+                : undefined
+              : planned.fields?.word(word);
+          const choice = typeof chosen === "string" ? landsAs(chosen) : chosen;
+          // The move to a type with no status leaves the word out, and says so.
+          const decision =
+            chosen === undefined || (!back && destinationStatus === undefined)
+              ? "fallback"
+              : "choice";
+          if (
+            decision === "choice" &&
+            (choice === undefined || destinationStatus === undefined)
+          ) {
+            lacks(row, live, {
+              agreed: back ? judged?.paired?.base : undefined,
+              lands: (word) => landsAs(word) !== undefined,
+              unplaced: back || live === null ? undefined : live,
+            });
             continue;
           }
           const holdChoice = (landing: Landing): Landing => {
@@ -2259,7 +2419,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           };
           const { leaving, own, was } = leaves(row);
           if (!back) {
-            const baseline = agreed?.paired?.base;
+            const baseline = judged?.paired?.base;
             moves.push({
               row,
               was,
@@ -2279,7 +2439,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               .map((one) => one.properties);
             if (versions.length === 0 && reading === undefined) {
               left = true;
-              unfinished.push(unreadOn(row));
+              unfinished.add(unreadOn(row));
               continue;
             }
             const returned = returning(
@@ -2423,6 +2583,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             }
             const { movedRow, landing } = await enter(row, wanted);
             moved += 1;
+            behind?.moved(row.id);
             count.live -= 1;
             if (kept?.moving !== undefined)
               kept.moving.landed[row.id] = landedAs(row, movedRow.properties);
@@ -2489,6 +2650,21 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           }
         }
         await settleMoves();
+        if (behind !== undefined)
+          behinds.push({
+            own: planned.own,
+            type: former,
+            ...behind.read({
+              view: (item) => ({
+                ...item,
+                type: planned.own,
+                properties: reading?.read(item.properties) ?? item.properties,
+              }),
+              linkField: kind.type.link_field,
+              isKitsKey: (id) =>
+                id === setup.keyId || kept?.ownKeys?.includes(id) === true,
+            }),
+          });
         if (!left && former !== planned.own) {
           const held = emptied.get(planned.own) ?? new Set<string>();
           held.add(former);
@@ -2496,7 +2672,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         }
       }
     }
-    if (unfinished.length > 0 || unreached.length > 0)
+    if (!unfinished.isEmpty || unreached.length > 0)
       for (const name of rewrite.kinds) {
         const kind = connector.types.find((one) => one.name === name);
         if (kind !== undefined) unmoved.add(kind.type.id);
@@ -2513,32 +2689,51 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
       unreachedAll.push(message);
       continue;
     }
-    if (unfinished.length > 0) {
+    if (!unfinished.isEmpty) {
       conditions.set(
         conditionKey,
-        `the rewrite ${String(rewrite.number)} of ${rewrite.kinds.join(", ")} is not finished, so it waits for the next run: ${unfinished.slice(0, 3).join("; ")}${unfinished.length > 3 ? `; and ${String(unfinished.length - 3)} more` : ""}`,
+        `the rewrite ${String(rewrite.number)} of ${rewrite.kinds.join(", ")} is not finished, so it waits for the next run: ${unfinished.toString()}`,
       );
       continue;
     }
-    try {
-      await marfa.rewriteDone(plugin, rewrite.number);
-      logger.info(
-        `carried out the rewrite ${String(rewrite.number)} of ${rewrite.kinds.join(", ")}, moving ${String(moved)} ${moved === 1 ? "row" : "rows"}`,
-      );
-    } catch (error) {
-      if (ending.has(causeOf(error)) || causeOf(error) === "marfa") throw error;
-      conditions.set(
-        conditionKey,
-        `the rewrite ${String(rewrite.number)} was carried out and could not be cleared, so the next run looks at it again: ${describe(error)}`,
-      );
-    }
+    if (behinds.slice(first).some(showsPurge))
+      finished.push({ rewrite, moved });
+    else
+      await clearRewrite(marfa, plugin, { rewrite, moved }, logger, conditions);
   }
   return {
+    behind: behinds,
+    finished,
     emptied,
     left: leftOn,
     unmoved,
     unreached: unreachedAll.length > 0 ? unreachedAll.join("; ") : undefined,
   };
+}
+
+const showsPurge = ({ purged, purgedCopies }: Behind): boolean =>
+  purged.size > 0 || purgedCopies.length > 0;
+
+async function clearRewrite(
+  marfa: Marfa,
+  plugin: string,
+  { rewrite, moved }: Finished,
+  logger: Logger,
+  conditions: Map<string, string>,
+): Promise<void> {
+  const number = String(rewrite.number);
+  try {
+    await marfa.rewriteDone(plugin, rewrite.number);
+    logger.info(
+      `carried out the rewrite ${number} of ${rewrite.kinds.join(", ")}, moving ${rowsOf(moved)}`,
+    );
+  } catch (error) {
+    if (ending.has(causeOf(error)) || causeOf(error) === "marfa") throw error;
+    conditions.set(
+      `rewrite:${number}`,
+      `the rewrite ${number} was carried out and could not be cleared, so the next run looks at it again: ${describe(error)}`,
+    );
+  }
 }
 
 // `403` to a connector key (only the plugin's own connector key passes) or
@@ -2736,6 +2931,8 @@ async function applyMapping<E extends SettingsDeclaration>(
     ...(rewritten !== undefined && {
       left: rewritten.left,
       unmoved: rewritten.unmoved,
+      behind: rewritten.behind,
+      finished: rewritten.finished,
     }),
   };
 }
@@ -3210,6 +3407,81 @@ export async function runOnce<E extends SettingsDeclaration>(
         ),
       });
   }
+  const behinds = applied.behind ?? [];
+  const keysUnder = (spec: Spec, one: Behind, row: Item): string[] => {
+    const key = keyUnder(spec, row);
+    return key === undefined ? [] : keysBehind(one, key);
+  };
+  for (const one of behinds) {
+    const spec = specs.get(one.own);
+    if (spec === undefined || one.rows.length === 0) continue;
+    specs.set(one.own, {
+      ...spec,
+      behind: new Set([
+        ...(spec.behind ?? []),
+        ...one.rows.flatMap((row) => keysUnder(spec, one, row)),
+      ]),
+    });
+  }
+  const isUnder = new Map<string, (links: readonly string[]) => boolean>();
+  // As of the last read of the log that a save of the state passes.
+  const leftRows = new Map<string, Record<string, LeftRows>>();
+  // By a kind's own type, its rows on the type of the owner's that it's on.
+  const onTargets = new Map<string, Standing>();
+  for (const kind of connector.types) {
+    const own = kind.type.id;
+    const planned = applied.plan?.kinds.get(own);
+    const isOn = planned !== undefined && planned.off === undefined;
+    const kept: Record<string, LeftRows> = {};
+    for (const type of new Set([
+      ...Object.keys(onTypes[own] ?? {}),
+      ...behinds.filter((one) => one.own === own).map(({ type }) => type),
+      ...(isOn ? [planned.target] : []),
+    ])) {
+      if (type === own) continue;
+      // A purge made while the kind is off is never sent.
+      const from =
+        isOn && type !== planned.target
+          ? leftFrom(stored, own, type, setup.instance)
+          : undefined;
+      kept[type] = {
+        ...stored.leftRows?.[own]?.[type],
+        ...(from !== undefined && { from }),
+      };
+    }
+    leftRows.set(own, kept);
+    if (isOn && planned.target !== own)
+      onTargets.set(own, new Standing(kept[planned.target]));
+    isUnder.set(
+      own,
+      renamedAmong(
+        Object.entries(kept)
+          .filter(
+            ([type]) =>
+              type !== planned?.target &&
+              !behinds.some((one) => one.own === own && one.type === type),
+          )
+          .map(([, left]) => left),
+      ),
+    );
+  }
+  const buried = new Buried(stored.buried);
+  const keptLeft = (): Pick<Kept, "leftRows" | "buried"> => {
+    const kept = [...leftRows].flatMap(([own, types]) => {
+      const target = applied.plan?.kinds.get(own)?.target ?? own;
+      const onTarget = onTargets.get(own)?.kept(types[target]?.from);
+      const held = Object.entries({
+        ...types,
+        ...(onTarget !== undefined && { [target]: onTarget }),
+      }).filter(([, left]) => Object.keys(left).length > 0);
+      return held.length > 0 ? [[own, Object.fromEntries(held)] as const] : [];
+    });
+    const keys = buried.kept();
+    return {
+      ...(kept.length > 0 && { leftRows: Object.fromEntries(kept) }),
+      ...(keys !== undefined && { buried: keys }),
+    };
+  };
   const waitingNew = (type: string): string[] =>
     specs.get(type)?.off !== undefined
       ? (stored.heldBack?.[type] ?? [])
@@ -3257,6 +3529,8 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   const recovered = new Set<string>();
   const suspendedOutbound = new Set<string>();
+  // The rows out of the key's sight that the vendor may have made again.
+  const remadeUnseen = new Set<string>();
   const linkSent = (
     { link }: Spec,
     { agreement, change }: OutboundRecord,
@@ -3297,7 +3571,8 @@ export async function runOnce<E extends SettingsDeclaration>(
             // Any entry may be what the create made, but one the vendor and a row
             // already agree on.
             (unidentified(original, one) &&
-              (item === undefined || store.get(item.id)?.link === undefined))
+              (item === undefined || store.get(item.id)?.link === undefined)) ||
+            (item === undefined && remadeUnseen.has(captured.id))
           );
         });
       },
@@ -3486,6 +3761,19 @@ export async function runOnce<E extends SettingsDeclaration>(
         for (const key of keys) ownTombstones.delete(`${type}\n${key}`);
       },
     },
+    buriedSince: (type: string, keys: readonly string[]) =>
+      buried.since(type, keys),
+    renamed: (own: string, link: string) => {
+      onTargets.get(own)?.renamed.set(link, true);
+    },
+    movedOn: (own: string, from: readonly string[], to: string) => {
+      const target = applied.plan?.kinds.get(own)?.target;
+      const types = leftRows.get(own) ?? {};
+      for (const [type, left] of Object.entries(types))
+        if (type !== target) types[type] = relinkedTo(left, from, to);
+    },
+    leftUnder: (own: string, links: readonly string[]) =>
+      isUnder.get(own)?.(links) === true,
     parts: async (host: Item) => {
       const ids = new Set<string>();
       const types = new Set<string>();
@@ -5082,6 +5370,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...(keptLanded !== undefined && { landed: keptLanded }),
       ...keptUnder(),
       ...keptOnTypes(),
+      ...keptLeft(),
       ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
       ...(acknowledged.carried !== undefined && {
         carried: acknowledged.carried,
@@ -5808,6 +6097,73 @@ export async function runOnce<E extends SettingsDeclaration>(
       item: { ...item, trashed_at: last.trashed_at },
     });
     return outbound.get(item.id) ?? record;
+  };
+  const leftIds = new Set(
+    behinds.flatMap(({ rows }) => rows.map(({ id }) => id)),
+  );
+  const sayLeftUnread = (own: string, type: string): void => {
+    raised.set(
+      `left-unread:${type}`,
+      `the log no longer holds what happened to the rows of ${own} on ${type} since the connector last read it, so a row purged there meanwhile could not be seen, and the vendor keeps it`,
+    );
+  };
+  // Once the purges it shows are kept, so a run that stops first reads them again.
+  const noteBehind = (behind: Behind, notSent: string[]): void => {
+    const { own, type, rows, purgedCopies, linked, kept, lost } = behind;
+    const { spec } = lane(own);
+    if (lost) sayLeftUnread(own, type);
+    notSent.push(...purgedCopies);
+    const now = clock.now().toISOString();
+    for (const { frames } of behind.purged.values()) {
+      const last = frames.at(-1)?.item;
+      if (last === undefined) continue;
+      // Not since before the trash, or before a run last saw it in the bin.
+      for (const key of keysUnder(spec, behind, last))
+        if (buried.since(own, [key]) === undefined)
+          buried.note(own, key, last.trashed_at ?? last.updated_at);
+    }
+    for (const row of rows) {
+      const key = keyUnder(spec, row);
+      if (key === undefined) continue;
+      if (row.state === "trashed")
+        for (const one of keysBehind(behind, key)) buried.note(own, one, now);
+      if (spec.link === undefined || relinked.has(row.id)) continue;
+      if (
+        !proof.isUnagreed(row.id) &&
+        (linked.has(row.id) || proof.agreedSince(row.id, key))
+      )
+        proof.noteAgreed(row.id, key, false);
+      else proof.noteUnagreed(row.id);
+    }
+    leftRows.set(own, { ...leftRows.get(own), [type]: kept });
+  };
+  // What the next run can't ask of the rows on a type that the kind then leaves.
+  const noteOnTargets = (): void => {
+    const seen = [...(read?.rows ?? [])];
+    for (const [own, { renamed }] of onTargets) {
+      const { rows } = lane(own);
+      for (const [, { purged: gone, frames }] of seen) {
+        const last = frames.at(-1)?.item;
+        if (!gone || last?.type !== own) continue;
+        const link = rows.linkOf(last.properties);
+        if (link !== undefined) renamed.set(link, false);
+      }
+    }
+    const agreed = [...store.agreements()];
+    for (const id of new Set([...seen, ...agreed].map(([id]) => id))) {
+      const row = inLane(id);
+      const own = row?.spec.type ?? "";
+      const target = applied.plan?.kinds.get(own)?.target;
+      if (row === undefined || applied.plan?.map.servedAs(id) !== target)
+        continue;
+      const state = store.get(id)?.state ?? "trashed";
+      onTargets
+        .get(own)
+        ?.untold.set(
+          id,
+          row.spec.twoWay && chosenTrash(row.item) && state !== "trashed",
+        );
+    }
   };
   // The main read of the log does not follow a kind that is off, and Marfa keeps
   // the type it was mapped onto from the key until it is on again.
@@ -7121,6 +7477,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const placement = await connections.placementOf(current, kind, agreement);
     if (placement !== undefined) Object.assign(change, { placement });
     return change.kind === "restored" ||
+      kind.fieldMap?.plainStatus === true ||
       (kind.fieldMap !== undefined &&
         kind.fieldMap.statusField() === undefined &&
         kind.outboundStatusField !== undefined)
@@ -9063,6 +9420,26 @@ export async function runOnce<E extends SettingsDeclaration>(
         "the log no longer holds the cursor, so every row of the connector's types was compared with what was last agreed; a row purged meanwhile could not be seen, so its purge is not sent and the vendor keeps it",
       );
     }
+    // Read from where the kind left a type that it's back on, since the cursor
+    // passed what a person purged there meanwhile.
+    const missed = new Map<string, Seen>();
+    for (const [own, { target, off }] of applied.plan?.kinds ?? []) {
+      const from = leftRows.get(own)?.[target]?.from;
+      if (off !== undefined || from === undefined) continue;
+      const back = await RowsBehind.read(
+        given.marfa,
+        target,
+        leftRows.get(own)?.[target],
+        from,
+        setup.signal,
+      );
+      const { purged: gone, lost } = back.read({
+        view: (item) => setup.marfa.seen(item),
+        linkField: specs.get(own)?.link,
+      });
+      if (lost) sayLeftUnread(own, target);
+      for (const [id, seen] of gone) missed.set(id, seen);
+    }
     // A kind with a type that the cursor did not follow, such as one moved to
     // another target, is compared whole with what was agreed. The others' changes
     // are still read from where the cursor stood.
@@ -9102,14 +9479,15 @@ export async function runOnce<E extends SettingsDeclaration>(
         // not followed, so the log alone vouches for no link there.
         for (const [id, { frames, purged: gone }] of read.rows) {
           const last = frames.at(-1)?.item;
-          if (!gone || last?.type !== type) continue;
+          if (!gone || last?.type !== type || missed.has(id)) continue;
           if (!unfollowed(applied.plan?.map.servedAs(id) ?? type)) continue;
           const link = lane(type).rows.linkOf(last.properties);
           if (link === undefined || !proof.agreedSince(id, link))
             proof.noteUnagreed(id);
         }
         for (const [id, row] of relinked)
-          if (row.type === type && !known(id)) relinked.delete(id);
+          if (row.type === type && !known(id) && !leftIds.has(id))
+            relinked.delete(id);
       }
     if (read.incomplete !== undefined) {
       logger.warn(`${read.incomplete}; the rest of the log is read next run`);
@@ -9122,9 +9500,24 @@ export async function runOnce<E extends SettingsDeclaration>(
       // Every row of the connector's types is in hand: one not among them
       // was purged unseen, and each still relinked is found again below.
       for (const id of relinked.keys()) {
-        if (!read.rows.has(id)) relinked.delete(id);
+        if (!read.rows.has(id) && !leftIds.has(id)) relinked.delete(id);
       }
     }
+    for (const [id, seen] of missed) read.rows.set(id, seen);
+    for (const { own, purged: gone, rows } of behinds)
+      for (const [id, seen] of gone) {
+        const { spec } = lane(own);
+        const last = seen.frames.at(-1)?.item;
+        const key = last && keyUnder(spec, last);
+        const other = rows.find(
+          (row) =>
+            row.state !== "trashed" &&
+            key !== undefined &&
+            keyUnder(spec, row) === key,
+        );
+        if (other === undefined) read.rows.set(id, seen);
+        else letGoOf(id, other.id);
+      }
     await readLoggedPurges();
     waitingIds = await store.waiting(setup.signal);
     await store.fetch([
@@ -9388,6 +9781,13 @@ export async function runOnce<E extends SettingsDeclaration>(
       store.set(id, edits.next);
       if (carriable(edits.next.waiting)) order.add(id);
     }
+    for (const one of behinds) noteBehind(one, notSent);
+    for (const [own, { target }] of applied.plan?.kinds ?? []) {
+      const kept = leftRows.get(own);
+      const onTarget = kept?.[target];
+      if (kept !== undefined && onTarget !== undefined)
+        kept[target] = withoutPlace(onTarget);
+    }
     sayUnvouched(notSent);
     await keepUnfollowedPurges();
     await dropCopiesPurges(read.rows);
@@ -9629,6 +10029,17 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (purged.size > 0 || connector.preflight !== undefined)
       await saveOutbound();
     recorded = true;
+    if (applied.finished !== undefined && applied.finished.length > 0) {
+      await saveOutbound();
+      for (const one of applied.finished)
+        await clearRewrite(
+          given.marfa,
+          setup.plugin ?? connector.name,
+          one,
+          logger,
+          raised,
+        );
+    }
     // A replay the vendor declines is declined as any change is, and its
     // intent let go: nothing is sent again until the row changes again.
     const declineReplay = async (
@@ -9699,14 +10110,14 @@ export async function runOnce<E extends SettingsDeclaration>(
         record.rejected === undefined
       ) {
         const sentAt = record.agreement?.attempted ?? captured.item.updated_at;
-        if (tookNone(record) || isForgotten(sentAt, clock.now()))
+        if (tookNone(record) || isForgotten(sentAt, clock.now())) {
           await finishOutbound(id);
-        else
-          suspend(
-            outOfSight(
-              captured.kind === "created" ? "create" : record.operation,
-            ),
-          );
+          return;
+        }
+        if (record.operation === "remake") remadeUnseen.add(id);
+        suspend(
+          outOfSight(captured.kind === "created" ? "create" : record.operation),
+        );
         return;
       }
       if (over === undefined) await madeAgain(record, live);
@@ -10465,7 +10876,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (fenced) throw new Error("the hold was lost, so nothing more is kept");
     unmarkUnsent();
     store.said();
-    if (recorded) sayUnsent();
+    if (recorded) {
+      sayUnsent();
+      noteOnTargets();
+    }
     await store.flush();
     if (failure !== undefined && recorded) {
       await keepTagsDue();
@@ -10523,7 +10937,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   if (remembered > 0) {
     raised.set(
       "remembered",
-      `${String(remembered)} ${remembered === 1 ? "entry names a row" : "entries name rows"} purged in Marfa and unchanged at the vendor since, so ${remembered === 1 ? "it is" : "they are"} not written back`,
+      `${String(remembered)} ${remembered === 1 ? "entry names a row" : "entries name rows"} purged in Marfa${all.some((rows) => rows.maybeBinned) ? ", or last seen in the bin on a type that its kind has left," : ""} and unchanged at the vendor since, so ${remembered === 1 ? "it is" : "they are"} not written back`,
     );
   }
   if (seeded > 0) {

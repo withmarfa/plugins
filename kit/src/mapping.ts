@@ -28,6 +28,31 @@ export interface StatusField {
   readonly words: readonly Pick<StatusWord, "value" | "group">[];
 }
 
+// An enum's words are in no group, so they pair with no status of another type.
+interface OwnWords extends StatusField {
+  readonly isEnum?: true;
+}
+
+function ownWordsOf(
+  { type }: Kind,
+  resolved: ResolvedType | undefined,
+): OwnWords | undefined {
+  const { status } = type.fields;
+  return (
+    resolved?.status ??
+    (status?.type === "enum"
+      ? {
+          field: "status",
+          isEnum: true,
+          words: (status.enum_values ?? []).map((value) => ({
+            value,
+            group: "not_started",
+          })),
+        }
+      : undefined)
+  );
+}
+
 export interface ResolvedType {
   readonly id: string;
   readonly fields: ReadonlySet<string>;
@@ -53,6 +78,8 @@ export interface KindPlan {
   readonly unfit: ReadonlySet<string>;
   readonly fields?: FieldMap | undefined;
   readonly ownStatus?: StatusField | undefined;
+  // The words of the kind's status, whether its field is a status or an enum.
+  readonly ownWords?: StatusField | undefined;
   readonly mapped?: KindMapping | undefined;
 }
 
@@ -104,7 +131,7 @@ interface FieldMapInput {
   readonly kindFields: readonly string[];
   readonly fields: Readonly<Record<string, FieldSource>>;
   readonly overrides: Readonly<Record<string, string>>;
-  readonly ownStatus: StatusField | undefined;
+  readonly ownStatus: OwnWords | undefined;
   readonly targetStatus: StatusField | undefined;
   readonly heldLink: string | undefined;
 }
@@ -130,6 +157,9 @@ export class FieldMap {
   private readonly targetStatus: StatusField | undefined;
   private readonly heldLink: string | undefined;
   readonly templated: boolean;
+  // The status is kept in a field that isn't the target's status: each of the
+  // kind's words stands there as it is, among any other text.
+  readonly plainStatus: boolean;
   readonly mark: string;
   private readonly landings = new Map<string, string>();
   private readonly readings = new Map<string, string>();
@@ -165,12 +195,21 @@ export class FieldMap {
     this.templated = [...values.values()].some((one) => "template" in one);
     // Words map through their group only where both fields are status
     // fields; otherwise the value is written as it is.
+    const { ownStatus, targetStatus } = input;
     const paired =
-      input.ownStatus !== undefined &&
-      input.targetStatus !== undefined &&
-      from.get(input.targetStatus.field) === input.ownStatus.field;
-    this.ownStatus = paired ? input.ownStatus : undefined;
-    this.targetStatus = paired ? input.targetStatus : undefined;
+      ownStatus !== undefined &&
+      ownStatus.isEnum !== true &&
+      targetStatus !== undefined &&
+      from.get(targetStatus.field) === ownStatus.field;
+    const place =
+      paired || ownStatus === undefined ? undefined : back.get(ownStatus.field);
+    this.plainStatus = place !== undefined;
+    this.ownStatus = paired || place !== undefined ? ownStatus : undefined;
+    this.targetStatus = paired
+      ? targetStatus
+      : place === undefined || ownStatus === undefined
+        ? undefined
+        : { field: place, words: ownStatus.words };
     const own = this.ownStatus?.words ?? [];
     const target = this.targetStatus?.words ?? [];
     const ownGroups = new Map(own.map(({ value, group }) => [value, group]));
@@ -186,9 +225,10 @@ export class FieldMap {
     for (const [value, group] of ownGroups) {
       this.ownWords.add(value);
       if (!firstOwn.has(group)) firstOwn.set(group, value);
-      const landing =
-        this.overrides.get(value) ??
-        (targetGroups.get(value) === group ? value : firstTarget.get(group));
+      const landing = this.plainStatus
+        ? value
+        : (this.overrides.get(value) ??
+          (targetGroups.get(value) === group ? value : firstTarget.get(group)));
       if (landing === undefined || !targetGroups.has(landing)) continue;
       this.landings.set(value, landing);
       if (landing === value && targetGroups.get(value) === group) {
@@ -201,7 +241,7 @@ export class FieldMap {
       if (reading !== undefined) this.readings.set(value, reading);
     }
     this.identity =
-      paired &&
+      this.ownStatus !== undefined &&
       this.exactWords.size === ownGroups.size &&
       ownGroups.size === targetGroups.size;
   }
@@ -247,6 +287,7 @@ export class FieldMap {
   }
 
   word(own: string): string | undefined {
+    if (this.plainStatus) return own;
     const override = this.overrides.get(own);
     return override !== undefined && this.targetWords.has(override)
       ? override
@@ -254,7 +295,7 @@ export class FieldMap {
   }
 
   wordBack(target: string): string | undefined {
-    return this.readings.get(target);
+    return this.plainStatus ? target : this.readings.get(target);
   }
 
   statusField(): string | undefined {
@@ -263,6 +304,10 @@ export class FieldMap {
 
   targetStatusField(): string | undefined {
     return this.targetStatus?.field;
+  }
+
+  statusThere(): StatusField | undefined {
+    return this.targetStatus;
   }
 
   declaresOwn(word: string): boolean {
@@ -284,6 +329,11 @@ export class FieldMap {
 
   statusIdentity(): boolean {
     return this.identity;
+  }
+
+  // An empty field that isn't a status says nothing of one.
+  sendsClear(): boolean {
+    return this.identity && !this.plainStatus;
   }
 
   // A value that cannot be written, such as a template that fails or a word
@@ -758,12 +808,13 @@ function shapeFields(input: {
   link: string | undefined;
   heldLink: string | undefined;
   ownType: ResolvedType | undefined;
+  ownWords: OwnWords | undefined;
   resolved: ResolvedType | undefined;
 }): { fields: FieldMap | undefined; omitted: string[] } {
-  const { entry, kindFields, heldLink } = input;
+  const { entry, kindFields, heldLink, ownWords } = input;
   const target = input.resolved ?? input.ownType;
   const implicit =
-    input.ownType?.status !== undefined &&
+    ownWords !== undefined &&
     target !== undefined &&
     (input.target !== input.own ||
       Object.keys(entry?.status_overrides ?? {}).length > 0);
@@ -800,8 +851,7 @@ function shapeFields(input: {
           : unnamed.filter((field) => own.fields.has(field)),
     };
   }
-  const own = input.ownType;
-  if (simple && (own?.status === undefined || !named.has(own.status.field)))
+  if (simple && (ownWords === undefined || !named.has(ownWords.field)))
     return { fields: undefined, omitted: unnamed };
   const map = new FieldMap({
     label: input.label,
@@ -810,7 +860,7 @@ function shapeFields(input: {
     kindFields,
     fields,
     overrides,
-    ownStatus: own?.status,
+    ownStatus: ownWords,
     targetStatus: target?.status,
     heldLink,
   });
@@ -928,6 +978,7 @@ export async function planKinds<E extends SettingsDeclaration>(
       needsVocabulary || entry?.fields !== undefined
         ? await resolve(own)
         : undefined;
+    const ownWords = ownWordsOf(kind, ownType);
     if (target === own) {
       const shaped = shapeFields({
         label,
@@ -938,6 +989,7 @@ export async function planKinds<E extends SettingsDeclaration>(
         link,
         heldLink: undefined,
         ownType,
+        ownWords,
         resolved: undefined,
       });
       const read = await readByTemplates(entry);
@@ -952,6 +1004,7 @@ export async function planKinds<E extends SettingsDeclaration>(
         ...base,
         off: undefined,
         ownStatus,
+        ownWords,
         omitted: shaped.omitted,
         fields: shaped.fields,
       });
@@ -1006,6 +1059,7 @@ export async function planKinds<E extends SettingsDeclaration>(
       link,
       heldLink,
       ownType,
+      ownWords,
       resolved,
     });
     const omitted =
@@ -1036,6 +1090,7 @@ export async function planKinds<E extends SettingsDeclaration>(
       heldLink,
       fields: shaped.fields,
       ownStatus: ownType?.status,
+      ownWords,
     });
     placed.set(own, { target, above: resolved.above, roles: resolved.roles });
   }

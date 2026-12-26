@@ -222,6 +222,8 @@ export interface Spec {
   readonly formerTypes?: ReadonlySet<string>;
   // Rows outside the bin may be on one.
   readonly formerLive?: boolean;
+  // The keys of the rows known to be on one, in the bin or not.
+  readonly behind?: ReadonlySet<string>;
   readonly fieldMap?: FieldMap;
   readonly tags?: TagChoice;
   readonly statusField?: string;
@@ -472,6 +474,15 @@ export function linkOf(
   if (link === undefined) return undefined;
   const value = held(properties, link);
   return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+// What the vendor knows the row by: its link, or its natural key where its type
+// names none.
+export function keyUnder(
+  kind: Pick<Spec, "link">,
+  { properties, source_id: key }: Pick<Item, "properties" | "source_id">,
+): string | undefined {
+  return kind.link === undefined ? key : linkOf(kind, properties);
 }
 
 type Held = Pick<Item, "properties">;
@@ -727,6 +738,16 @@ export interface Hooks {
   fenced(): boolean;
   withdrawn?: Withdrawn;
   ownTombstones?: OwnTombstones;
+  // By when none of the rows under these keys that were on a former type was
+  // purged there, which Marfa doesn't show the key.
+  buriedSince?(type: string, keys: readonly string[]): string | undefined;
+  // The row's link isn't the one its natural key was made from.
+  renamed?(type: string, link: string): void;
+  // An entry says that a row on a former type is known by another link.
+  movedOn?(type: string, from: readonly string[], to: string): void;
+  // Whether a row is under one of these links, but not under the natural key, on
+  // a former type that the key can't read.
+  leftUnder?(type: string, links: readonly string[]): boolean;
   // The rows a purge of `host` takes with it, by `with-hosts` connections.
   parts?(host: Item): Promise<readonly Item[]>;
   // Notes the tombstones the kit's purges left, each row with the parts its
@@ -795,6 +816,8 @@ export class Rows {
   held = 0;
   seeded = 0;
   remembered = 0;
+  // One of those may be in the bin still, on a type that the key can't read.
+  maybeBinned = false;
   readonly heldBack: string[] = [];
   ownersCopies = 0;
   revived = 0;
@@ -1221,7 +1244,14 @@ export class Rows {
         continue;
       }
       if (row !== undefined) {
+        if (row.source_id !== entry.source_id) this.noteRenamed(row, value);
         matched.push([entry, row]);
+        continue;
+      }
+      const keys = this.keysOfEntry(entry, value);
+      if (keys.some((key) => this.kind.behind?.has(key) === true)) {
+        this.noteMoved(entry, value);
+        this.waitsOnFormer(entry);
         continue;
       }
       if (this.staysPurged(entry, value)) {
@@ -1236,10 +1266,23 @@ export class Rows {
         this.hooks.dealtWith?.(this.kind.type, entry);
         continue;
       }
+      // In the bin on a former type when a run last looked, or purged there.
+      if (this.staysBuried(entry, keys)) {
+        this.remembered += 1;
+        this.maybeBinned = true;
+        this.waitsOnFormer(entry);
+        continue;
+      }
+      if (this.hooks.leftUnder?.(this.kind.type, keys) === true) {
+        this.noteMoved(entry, value);
+        this.waitsOnFormer(entry);
+        continue;
+      }
       // Its row may be on a former target under the key it had before, and a
       // create would make a second.
       if (this.kind.formerLive === true && earlier(entry).length > 0) {
         this.heldBack.push(entry.source_id);
+        this.noteMoved(entry, value);
         this.waitsOnFormer(entry);
         continue;
       }
@@ -1968,13 +2011,21 @@ export class Rows {
     const word = ownWord(kind, row, agreement);
     const status = this.statusField();
     if (word === undefined || status === undefined) return { ...merged, lost };
-    if (replaces(status))
-      this.hooks.note(
-        `the vendor's change to ${status} on ${row.id} replaces ${word ?? "none"}, which the vendor was not told of`,
-      );
     const others = (fields: readonly string[]): string[] =>
       fields.filter((field) => field !== status);
-    return { ...merged, lost: others(lost), kept: others(merged.kept) };
+    const settled = {
+      ...merged,
+      lost: others(lost),
+      kept: others(merged.kept),
+    };
+    if (!replaces(status)) return settled;
+    // What a person wrote in a field of text is no word of the item's own type.
+    if (kind.fieldMap?.plainStatus === true && word !== null)
+      return { ...settled, lost: [...settled.lost, status] };
+    this.hooks.note(
+      `the vendor's change to ${status} on ${row.id} replaces ${word ?? "none"}, which the vendor was not told of`,
+    );
+    return settled;
   }
 
   // Two of the vendor's words can read as one of the row's, so the marks miss a
@@ -2126,6 +2177,7 @@ export class Rows {
         ? merged
         : { ...merged, agreement: { ...merged.agreement, paired } };
     }
+    const last = agreement?.paired && lastVendorWord(agreement.paired);
     if (map === undefined) {
       const observation = Object.hasOwn(entry.properties, statusVendorKey)
         ? entry.properties[statusVendorKey]
@@ -2140,7 +2192,14 @@ export class Rows {
         agreement: {
           ...merged.agreement,
           paired: {
-            vendor,
+            // The trash gave it, and the restore's answer is compared with the
+            // word from before.
+            vendor:
+              last !== undefined &&
+              saidByTrash(agreement, merged, field) &&
+              !merged.taken.includes(field)
+                ? last
+                : vendor,
             row: literal,
             type: this.kind.type,
             base: apart ? vendor : literal,
@@ -2149,7 +2208,6 @@ export class Rows {
         },
       };
     }
-    const last = agreement?.paired && lastVendorWord(agreement.paired);
     const settled = settleInbound({
       map,
       entry,
@@ -3738,6 +3796,8 @@ export class Rows {
     }
     this.store.set(item.id, next);
     this.index(written);
+    if (before?.link !== undefined && before.link !== value)
+      this.noteRenamed(item, value);
   }
 
   private knowOf(entries: readonly Entry[]): Promise<void> {
@@ -3794,6 +3854,27 @@ export class Rows {
     return (
       buried !== undefined && !laterThan(entry.changed_at, buried.settled_at)
     );
+  }
+
+  private noteRenamed({ source }: Item, link: string | undefined): void {
+    if (link !== undefined && source === this.kind.source)
+      this.hooks.renamed?.(this.kind.type, link);
+  }
+
+  private noteMoved(entry: Entry, link: string | undefined): void {
+    const from = earlier(entry);
+    if (this.kind.twoWay && link !== undefined && from.length > 0)
+      this.hooks.movedOn?.(this.kind.type, from, link);
+  }
+
+  private keysOfEntry(entry: Entry, link: string | undefined): string[] {
+    const key = this.kind.link === undefined ? entry.source_id : link;
+    return [...(key === undefined ? [] : [key]), ...earlier(entry)];
+  }
+
+  private staysBuried(entry: Entry, keys: readonly string[]): boolean {
+    const since = this.hooks.buriedSince?.(this.kind.type, keys);
+    return since !== undefined && !laterThan(entry.changed_at, since);
   }
 
   private async know(named: {
