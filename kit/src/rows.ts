@@ -739,9 +739,9 @@ export interface Hooks {
   withdrawn?: Withdrawn;
   ownTombstones?: OwnTombstones;
   // By when none of the rows under these keys that were on a former type was
-  // purged there, which Marfa no longer shows.
+  // purged there, which Marfa doesn't show the key.
   buriedSince?(type: string, keys: readonly string[]): string | undefined;
-  // The row's link is no longer the one its natural key was made from.
+  // The row's link isn't the one its natural key was made from.
   renamed?(type: string, link: string): void;
   // Whether a row is under one of these links, but not under the natural key, on
   // a former type that the key can't read.

@@ -271,7 +271,7 @@ export interface Behind {
   readonly purgedCopies: readonly string[];
   // The rows whose own link vouches for them.
   readonly linked: ReadonlySet<string>;
-  // The log no longer holds what happened to them.
+  // The log doesn't reach back to what happened to them.
   readonly lost: boolean;
   readonly kept: LeftRows;
 }
