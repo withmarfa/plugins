@@ -99,7 +99,7 @@ function textOf(item: Item, key: string): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
-function named(item: Item): string {
+export function named(item: Item): string {
   return `"${textOf(item, "title") ?? item.id}"`;
 }
 
@@ -702,6 +702,7 @@ function checkEditable(
 
 interface BodyPlan {
   readonly wanted: string;
+  readonly agreed: string | undefined;
   readonly steps: readonly Step[];
   // The first step not yet in Notes.
   readonly start: number;
@@ -718,7 +719,7 @@ function baseOf(change: Change): string | undefined {
   return typeof agreed === "string" ? agreed : undefined;
 }
 
-function described(steps: readonly Step[]): string {
+export function described(steps: readonly Step[]): string {
   const parts: string[] = [];
   if (steps.some((one) => one.kind === "prepend"))
     parts.push("the text added at the start");
@@ -756,10 +757,11 @@ function planBody(
   item: Item,
   note: Note,
   held: string,
-  base: string | undefined,
+  agreed: string | undefined,
   writing: Writing,
 ): BodyPlan {
   const { memory } = writing;
+  let base = agreed;
   const value = item.properties["body"];
   const wanted = typeof value === "string" ? value : "";
   const record = memory.own.get(note.id);
@@ -778,12 +780,12 @@ function planBody(
     const now = { ...unfinished, ...at, unsure: false };
     memory.unfinished.set(note.id, now);
     if (now.wanted === wanted && now.landed < now.steps.length)
-      return { wanted, steps: now.steps, start: now.landed, own };
+      return { wanted, agreed, steps: now.steps, start: now.landed, own };
     // What already landed is Marfa's own, so a later edit is read from there.
     base = now.body;
   }
   if (sameBody(aside(held, wanted, own), wanted))
-    return { wanted, steps: [], start: 0, own };
+    return { wanted, agreed, steps: [], start: 0, own };
   waitQuiet(item, writing);
   if (base === undefined)
     throw decline(
@@ -798,7 +800,7 @@ function planBody(
     );
   const reading = stepsFrom(seen, wanted);
   if ("declined" in reading) throw decline(item, reading.declined);
-  return { wanted, steps: reading.steps, start: 0, own };
+  return { wanted, agreed, steps: reading.steps, start: 0, own };
 }
 
 async function changeNote(
@@ -939,7 +941,7 @@ async function writeBody(
   session: Session,
   memory: Memory,
 ): Promise<Note> {
-  const { wanted, steps } = plan;
+  const { wanted, agreed, steps } = plan;
   let note = found;
   for (let at = plan.start; at < steps.length; at += 1) {
     const step = steps[at];
@@ -949,6 +951,7 @@ async function writeBody(
     // reads whether this step landed.
     memory.unfinished.set(note.id, {
       wanted,
+      agreed,
       steps,
       landed: at,
       body: before,

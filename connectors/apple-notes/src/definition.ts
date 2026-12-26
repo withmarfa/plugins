@@ -37,7 +37,15 @@ import {
 } from "./rows.js";
 import { sessionFor } from "./session.js";
 import { name, settings, type Settings } from "./settings.js";
-import { carry, preflight, remake, unclaimed, type Writing } from "./write.js";
+import {
+  carry,
+  described,
+  named,
+  preflight,
+  remake,
+  unclaimed,
+  type Writing,
+} from "./write.js";
 
 const source = "apple-notes";
 
@@ -54,6 +62,28 @@ async function archiveGone(
     if (typeof id === "string" && !present(row)) gone.push(id);
   }
   if (gone.length > 0) await context.archive(type, gone);
+}
+
+// An edit undone in Marfa is never sent again, so nothing else would end its wait.
+async function forgetUndone(
+  { inspect, log }: Pick<RunContext<Settings>, "inspect" | "log">,
+  { unfinished }: Memory,
+): Promise<void> {
+  if (unfinished.size === 0) return;
+  const { items } = await inspect(noteType.id, {
+    links: [...unfinished.keys()],
+  });
+  for (const item of items) {
+    const id = String(item.properties["note_id"]);
+    const edit = unfinished.get(id);
+    if (edit?.agreed !== (item.properties["body"] ?? "")) continue;
+    unfinished.delete(id);
+    if (edit.landed > 0)
+      log.condition(
+        `undone-in-part:${item.id}`,
+        `the edit of ${named(item)} was undone in Marfa, but ${described(edit.steps.slice(0, edit.landed))} had already reached Notes, so the note keeps that. To take it out, delete it in Notes.`,
+      );
+  }
 }
 
 function uniqueRows(rows: readonly Item[]): Item[] {
@@ -196,6 +226,7 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
         const view = viewOf(library);
         const { hints } = context;
         const left = await unclaimed(context, library);
+        await forgetUndone(context, memory);
         // A note an edit from Marfa stopped part way in is read once the edit
         // finishes or is declined: read now, Notes' half-written text would
         // be the later change and replace the person's edit.
