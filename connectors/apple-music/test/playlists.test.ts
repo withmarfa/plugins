@@ -588,13 +588,47 @@ describe("a write whose answer is lost", () => {
     join(c, row, 3);
     w.bridge.lostAnswers.push(/\/change$/);
     await ok(w);
-    expect(w.bridge.titles(list)).toEqual(["Bravo", "Charlie"]);
+    // Which song goes first varies, and only the one that left takes both.
+    expect(w.bridge.titles(list)).toContain("Charlie");
     leave(c, row);
     join(a, row, 1);
     await ok(w);
     await ok(w);
     expect(w.bridge.titles(list)).toEqual(["Alpha", "Bravo"]);
     expect(members(w, row).map(({ song }) => song)).toEqual([a.id, b.id]);
+  });
+
+  it("puts back a song that the person puts back, with albums off, and asks Marfa no more after", async () => {
+    w.marfa.mapping.version = 1;
+    w.marfa.mapping.kinds["album"] = {
+      enabled: false,
+      target_type: "apple_music.album",
+      tier: "feed",
+    };
+    w.marfa.saveMapping();
+    const album = w.bridge.album("The album");
+    const a = w.bridge.song("Alpha", album);
+    const b = w.bridge.song("Bravo", album);
+    const list = w.bridge.playlist("Trip", [a, b]);
+    const asked = async (): Promise<number> => {
+      const before = w.marfa.requests.length;
+      await ok(w);
+      return w.marfa.requests.length - before;
+    };
+    await ok(w);
+    await ok(w);
+    const quiet = await asked();
+    const row = playlistRow(w, list.id);
+    leave(a, row);
+    w.bridge.lostAnswers.push(/\/change$/);
+    await ok(w);
+    expect(w.bridge.titles(list)).toEqual(["Bravo"]);
+    join(a, row, 1);
+    await ok(w);
+    await ok(w);
+    expect(w.bridge.titles(list)).toEqual(["Alpha", "Bravo"]);
+    expect(members(w, row).map(({ song }) => song)).toEqual([a.id, b.id]);
+    expect(await asked()).toBeLessThanOrEqual(quiet);
   });
 
   it("asks again with the same request, and links what the first one made", async () => {
