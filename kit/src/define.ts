@@ -149,7 +149,7 @@ export interface Entry {
    */
   keep?: readonly string[] | undefined;
   occurred_at?: string | undefined;
-  /** When the vendor last changed the entry: where Marfa also changed, the later wins and no time loses. */
+  /** When the vendor last changed the entry, always by one clock for one row: where Marfa also changed, the later wins and no time loses. */
   changed_at?: string | undefined;
   /**
    * The links (or `source_id`s) the row was known by before the vendor moved

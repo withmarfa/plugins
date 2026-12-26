@@ -592,6 +592,10 @@ export function leftAsHeld(
   ]);
 }
 
+export function earlier({ movedFrom }: Pick<Entry, "movedFrom">): string[] {
+  return [movedFrom ?? []].flat().filter((before) => before !== "");
+}
+
 export function unchangedAtVendor(
   agreement: Agreement,
   fields: readonly string[],
