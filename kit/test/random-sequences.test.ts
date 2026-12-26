@@ -131,6 +131,8 @@ class Unit {
   // Made again since the service's user last set it, so that value may come back.
   wasRemade = false;
   private read = 0;
+  // The service's change that the run read, which it may have made another since.
+  private readFrom: Made | undefined;
   private answered = true;
   // The service's change that a run last sent something else over, with none in
   // Marfa to send.
@@ -176,7 +178,8 @@ class Unit {
     this.answered = true;
     this.disputed ||= this.contested();
     this.unwritten.add(this.here.service.value);
-    const { value } = this.here.service;
+    const { value, from } = this.here.service;
+    this.readFrom = from;
     this.heard = value;
     if (isField(this.name) && this.aside === value) this.aside = undefined;
     return value;
@@ -315,6 +318,16 @@ class Unit {
     const { marfa, service } = this.here;
     if (service.from?.side === "marfa" && this.answered)
       service.from.known = true;
+    if (
+      read !== undefined &&
+      !inBin &&
+      marfa.from !== undefined &&
+      this.readFrom?.value === marfa.value &&
+      this.readFrom !== service.from
+    ) {
+      this.readFrom.reached = marfa.from.reached = true;
+      marfa.from = this.readFrom;
+    }
     // Set alike on both sides, it is agreed, and what follows is over both.
     const alike = this.changes().findLast((one) =>
       [marfa.from, service.from].includes(one),
