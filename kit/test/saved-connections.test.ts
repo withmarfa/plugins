@@ -1886,6 +1886,38 @@ describe("marks that stand as the owner changes the kind", () => {
   });
 });
 
+describe("connections that the two sides were settled apart on", () => {
+  it("keep one that a person goes back to as the service leaves it", async () => {
+    await agreed({
+      a: { [inList.id]: ["one"], [blocks.id]: ["one"] },
+      one: {},
+      two: {},
+      three: {},
+    });
+    mapKind({ enabled: false });
+    await run();
+    const to = (type: string, target: string): void => {
+      erase("a", type);
+      draw("a", type, target);
+    };
+    for (const { id } of [inList, blocks]) to(id, "two");
+    mapKind({ enabled: true });
+    expect(await run()).toEqual([]);
+    expect(targetsOf("a", inList.id)).toEqual(["two"]);
+    for (const { id } of [inList, blocks]) {
+      to(id, "one");
+      put("a", { [id]: ["three"] });
+    }
+    await run();
+    await run();
+    expect(targetsOf("a", inList.id)).toEqual(["one"]);
+    expect(atService("a", inList.id)).toEqual(["one"]);
+    expect(targetsOf("a", blocks.id)).toEqual(["one", "three"]);
+    expect(atService("a", blocks.id)).toEqual(["one", "three"]);
+    expect(await run()).toEqual([]);
+  });
+});
+
 describe("a target that isn't in Marfa while a mark stands", () => {
   beforeEach(async () => {
     await agreed({ a: { [inList.id]: ["one"] }, one: {}, two: {}, x: {} });

@@ -994,9 +994,13 @@ export class Connections {
     const add = [...wanted].filter(
       (target) => !current.has(target) && (mirror || !agreed.has(target)),
     );
+    // Where only the vendor held one as agreed, the row's is a person's since.
+    const own = agreement.connections?.[type] ?? [];
     const remove = [...current]
       .filter(
-        ([target]) => !wanted.has(target) && (mirror || agreed.has(target)),
+        ([target]) =>
+          !wanted.has(target) &&
+          (mirror || (agreed.has(target) && own.includes(target))),
       )
       .map(([target, edge]): [string, string] => [target, edge.id]);
     const told = new Map<string, { key: string; position: number }>();
@@ -1082,7 +1086,7 @@ export class Connections {
       kept: new Set(
         settledApart
           ? [
-              ...(agreement.connections?.[type] ?? []).filter(
+              ...own.filter(
                 (target) => wanted.has(target) || !agreed.has(target),
               ),
               ...[...wanted].filter((target) => !agreed.has(target)),
