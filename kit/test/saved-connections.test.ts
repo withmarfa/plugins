@@ -775,6 +775,50 @@ describe("a journaled change of a connection", () => {
     },
   );
 
+  describe("that the service limited", () => {
+    const limited = () =>
+      new Unreachable("limited", {
+        requestNotApplied: true,
+        retryAt: "2026-09-25T09:00:01.000Z",
+      });
+    const landed = async (list: string[], blocked: string[]) => {
+      harness.clock.advance(60_000);
+      const first = await run();
+      await run();
+      expect(await run()).toEqual([]);
+      expect(atService("a", inList.id)).toEqual(list);
+      expect(targetsOf("a", inList.id)).toEqual(list);
+      expect(atService("a", blocks.id)).toEqual(blocked);
+      expect(targetsOf("a", blocks.id)).toEqual(blocked);
+      return first;
+    };
+
+    it("isn't sent once the person undid it", async () => {
+      draw("a", blocks.id, "three");
+      failing = limited();
+      await run();
+      move("a", inList.id, "one");
+      erase("a", blocks.id, "three");
+      expect(await landed(["one"], [])).toEqual([]);
+    });
+
+    it("is sent where some of it still stands", async () => {
+      draw("a", blocks.id, "three");
+      failing = limited();
+      await run();
+      move("a", inList.id, "one");
+      expect(await landed(["one"], ["three"])).not.toEqual([]);
+    });
+
+    it("is sent where an edit beside it still stands", async () => {
+      harness.server.edit(row("a").id, { note: "on" });
+      failing = limited();
+      await run();
+      move("a", inList.id, "one");
+      expect(await landed(["one"], [])).not.toEqual([]);
+    });
+  });
+
   it("is told from the service's own where a run stopped once it was limited", async () => {
     const { id } = row("a");
     harness.server.edit(id, { note: "on" });

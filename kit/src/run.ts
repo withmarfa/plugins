@@ -7542,6 +7542,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     change: Change,
     live: Item | undefined,
     overtook: boolean,
+    edges: readonly Edge[] = [],
   ): ReplayOutcome => {
     const { id, type } = change.item;
     const agreement = store.get(id);
@@ -7553,6 +7554,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       purgeWaits: waitsRefused(purged.get(id)),
       refusedAsIs: agreement !== undefined && refusedAsIs(agreement, change),
       agreement,
+      edges,
     });
   };
   // The copies the originals' agreements name, read as loaded: the log's read
@@ -9684,7 +9686,17 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       if (over === undefined) await madeAgain(record, live);
       const change = over ?? captured;
-      const outcome = outcomeOf(record, change, live, over !== undefined);
+      const edges =
+        record.acknowledged || change.connections === undefined
+          ? undefined
+          : (await connections.edgesOf([id])).get(id)?.edges;
+      const outcome = outcomeOf(
+        record,
+        change,
+        live,
+        over !== undefined,
+        edges,
+      );
       if (outcome.does === "waits") {
         suspend(outcome.reason);
         return;
