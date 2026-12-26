@@ -1,11 +1,6 @@
 import { keyHash, packed, unpacked } from "./holds.js";
 import type { Item } from "./define.js";
-import {
-  conflictedCopyTag,
-  Refusal,
-  type Marfa,
-  type Version,
-} from "./marfa.js";
+import { conflictedCopyTag, Refusal, type Marfa } from "./marfa.js";
 import { chosenTrash } from "./rows.js";
 import { Watch, type LogRead, type Seen } from "./watch.js";
 
@@ -19,6 +14,8 @@ export interface LeftRows {
   // The link of each row that has another than its natural key was made from,
   // packed. Marfa refuses a second row under the key alone.
   readonly renamed?: string;
+  // By the link that a row holds, the one that the vendor has since given it.
+  readonly knownAs?: Readonly<Record<string, string>>;
 }
 
 export function withoutPlace(left: LeftRows): LeftRows {
@@ -30,6 +27,30 @@ export function withoutPlace(left: LeftRows): LeftRows {
 const mostUntold = 5_000;
 const mostRenamed = 2_000;
 const mostBuried = 2_000;
+const mostKnownAs = 200;
+
+export function relinkedTo(
+  { knownAs = {}, ...left }: LeftRows,
+  from: readonly string[],
+  to: string,
+): LeftRows {
+  const held = new Set([
+    ...from,
+    ...Object.keys(knownAs).filter((link) =>
+      from.includes(knownAs[link] ?? ""),
+    ),
+  ]);
+  const next: [string, string][] = [
+    ...Object.entries(knownAs).filter(([link]) => !held.has(link)),
+    ...[...held]
+      .filter((link) => link !== to)
+      .map((link): [string, string] => [link, to]),
+  ].slice(-mostKnownAs);
+  return {
+    ...left,
+    ...(next.length > 0 && { knownAs: Object.fromEntries(next) }),
+  };
+}
 
 class Hashes {
   private readonly held: Set<string>;
@@ -104,11 +125,14 @@ const untraced: LogRead = {
   incomplete: undefined,
 };
 
+type Held = Pick<Item, "version" | "writer" | "properties">;
+
 // The rows of a kind on a type that it has left, and what the log shows of them
 // since it was last read. Nothing else tells what a person did to one there.
 export class RowsBehind {
   private readonly standing: Standing;
-  private readonly histories = new Map<string, readonly Version[]>();
+  private readonly knownAs: Readonly<Record<string, string>>;
+  private readonly histories = new Map<string, readonly Held[]>();
   private left = new Map<string, Item>();
 
   private constructor(
@@ -117,6 +141,7 @@ export class RowsBehind {
     private readonly from: string | undefined,
   ) {
     this.standing = new Standing(kept);
+    this.knownAs = kept?.knownAs ?? {};
   }
 
   static async read(
@@ -171,8 +196,9 @@ export class RowsBehind {
     );
   }
 
-  knows(id: string, history: readonly Version[]): void {
-    this.histories.set(id, history);
+  // With the row as it stands last, where Marfa said who wrote it.
+  knows(id: string, versions: readonly Held[]): void {
+    this.histories.set(id, versions);
   }
 
   // Whether the row still holds the link that it held when the log was last
@@ -182,27 +208,30 @@ export class RowsBehind {
     link: string,
     isKitsKey: (id: string) => boolean,
   ): boolean {
-    const history = this.histories.get(row.id) ?? [];
+    const versions = this.histories.get(row.id) ?? [];
     const isSame = ({ properties }: Pick<Item, "properties">): boolean =>
       properties[link] === row.properties[link];
-    if (this.log.resync) {
-      const [first] = history;
-      return (
-        first?.version === 1 &&
-        first.writer?.kind === "key" &&
-        isKitsKey(first.writer.id) &&
-        history.length === row.version - 1 &&
-        history.every(isSame)
+    if (!this.log.resync) {
+      const changed = (this.log.rows.get(row.id)?.frames ?? []).flatMap(
+        ({ event, item }) =>
+          event === "item.updated" || event === "item.created" ? [item] : [],
       );
+      const [first] = changed;
+      if (first === undefined) return true;
+      const before = versions.find(
+        ({ version }) => version === first.version - 1,
+      );
+      if (before !== undefined) return isSame(before) && changed.every(isSame);
     }
-    const changes = (this.log.rows.get(row.id)?.frames ?? []).flatMap(
-      ({ event, item }) =>
-        event === "item.updated" || event === "item.created" ? [item] : [],
+    const [made] = versions;
+    return (
+      made?.version === 1 &&
+      made.writer?.kind === "key" &&
+      isKitsKey(made.writer.id) &&
+      versions.filter(({ version }) => version < row.version).length ===
+        row.version - 1 &&
+      versions.every(isSame)
     );
-    const [first] = changes;
-    if (first === undefined) return true;
-    const before = history.find(({ version }) => version === first.version - 1);
-    return before !== undefined && isSame(before) && changes.every(isSame);
   }
 
   read({
@@ -214,6 +243,17 @@ export class RowsBehind {
     linkField?: string | undefined;
     isKitsKey?: (id: string) => boolean;
   }): Omit<Behind, "own" | "type"> {
+    const linkIn = ({ properties }: Item): string | undefined => {
+      const held = link === undefined ? undefined : properties[link];
+      return typeof held === "string" ? held : undefined;
+    };
+    const asKnown = (item: Item): Item => {
+      const shown = view(item);
+      const to = this.knownAs[linkIn(shown) ?? ""];
+      return link === undefined || to === undefined
+        ? shown
+        : { ...shown, properties: { ...shown.properties, [link]: to } };
+    };
     const purged = new Map<string, Seen>();
     const purgedCopies: string[] = [];
     for (const [id, seen] of this.log.rows) {
@@ -231,21 +271,19 @@ export class RowsBehind {
         ...(changed !== undefined && { changed }),
         frames: seen.frames.map(({ item, ...frame }) => ({
           ...frame,
-          item: view(item),
+          item: asKnown(item),
         })),
       });
     }
     const left = [...this.left.values()];
     this.standing.untold.keepOnly(left.map(({ id }) => id));
-    if (link !== undefined)
-      this.standing.renamed.keepOnly(
-        left.flatMap(({ properties }) => {
-          const held = properties[link];
-          return typeof held === "string" ? [held] : [];
-        }),
-      );
+    const links = left.flatMap((row) => linkIn(row) ?? []);
+    this.standing.renamed.keepOnly(links);
+    const knownAs = Object.entries(this.knownAs).filter(([from]) =>
+      links.includes(from),
+    );
     return {
-      rows: left.filter((row) => row.source_id !== undefined).map(view),
+      rows: left.filter((row) => row.source_id !== undefined).map(asKnown),
       purged,
       purgedCopies,
       linked: new Set(
@@ -256,7 +294,11 @@ export class RowsBehind {
               .map(({ id }) => id),
       ),
       lost: this.lost,
-      kept: this.standing.kept(this.log.cursor),
+      knownAs: this.knownAs,
+      kept: {
+        ...this.standing.kept(this.log.cursor),
+        ...(knownAs.length > 0 && { knownAs: Object.fromEntries(knownAs) }),
+      },
     };
   }
 }
@@ -273,8 +315,18 @@ export interface Behind {
   readonly linked: ReadonlySet<string>;
   // The log doesn't reach back to what happened to them.
   readonly lost: boolean;
+  readonly knownAs: Readonly<Record<string, string>>;
   readonly kept: LeftRows;
 }
+
+// What the vendor may know the row by: its key, and any that it had before.
+export const keysBehind = (
+  { knownAs }: Pick<Behind, "knownAs">,
+  key: string,
+): string[] => [
+  key,
+  ...Object.keys(knownAs).filter((before) => knownAs[before] === key),
+];
 
 // The keys of rows that were in the bin on a type of the owner's, or purged from
 // it, each with a time by which it wasn't yet purged. Marfa shows the key no
@@ -291,10 +343,6 @@ export class Buried {
     const hash = keyHash(type, key);
     this.times.delete(hash);
     this.times.set(hash, time);
-  }
-
-  drop(type: string, key: string): void {
-    this.times.delete(keyHash(type, key));
   }
 
   since(type: string, keys: readonly string[]): string | undefined {

@@ -33,24 +33,36 @@ export class RewriteWaits {
 
 export function lacking(given: {
   readonly target: string;
-  readonly textField?: string | undefined;
-  readonly live: string | null | undefined;
-  readonly lastWritten: string | null | undefined;
-  readonly shared: readonly string[];
+  readonly hasStatus: boolean;
+  readonly textField: string | undefined;
+  // The word that the connector last wrote.
+  readonly agreed: string | null | undefined;
+  // The others that let the row move.
+  readonly words: readonly string[];
+  // A word of the kind's that the mapping has no place for.
+  readonly unplaced: string | undefined;
 }): string {
-  const { target, textField, live, lastWritten } = given;
-  const shared = given.shared.filter((word) => word !== lastWritten);
+  const { target, hasStatus, textField, agreed, words, unplaced } = given;
   const ways = [
-    ...(lastWritten === undefined || lastWritten === live
+    ...(agreed === undefined
       ? []
       : [
-          `${lastWritten === null ? "clear it" : `set it to ${lastWritten}`}, and it takes the vendor's status`,
+          `${agreed === null ? "clear it" : `set it to ${agreed}`}${hasStatus ? ", and it takes the vendor's status" : ""}`,
         ]),
-    ...(shared.length === 0
+    ...(words.length === 0
       ? []
       : [
-          `set it to ${new Intl.ListFormat("en", { type: "disjunction" }).format(shared)}`,
+          `set it to ${new Intl.ListFormat("en", { type: "disjunction" }).format(words)}`,
+        ]),
+    ...(unplaced === undefined
+      ? []
+      : [
+          `give ${unplaced} a word of ${target} in the mapping's status_overrides`,
         ]),
   ];
-  return `${textField === undefined ? `${target} lacks the status of {rows}` : `the field ${textField} of {rows} holds no status of ${target}`}. To let {one} move, ${ways.length === 0 ? `give it a status of ${target}` : ways.join(", or ")}`;
+  if (ways.length === 0)
+    ways.push(
+      `clear its status${hasStatus ? ", and set it again once it has moved" : ""}`,
+    );
+  return `${textField === undefined ? `${target} lacks the status of {rows}` : `the field ${textField} of {rows} holds no status of ${target}`}. To let {one} move, ${ways.join(", or ")}`;
 }

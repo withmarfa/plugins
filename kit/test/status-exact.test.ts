@@ -1066,17 +1066,17 @@ describe("a one-way status", () => {
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
     expect(harness.server.rewritesDone).toEqual([1, 2]);
     expect(harness.server.byId(id).type).toBe(linkedType.id);
-    expect(harness.server.byId(id).properties["status"]).toBe("doing");
+    expect(harness.server.byId(id).properties["status"]).toBe("open");
     expect(harness.server.byId(id).properties["title"]).toBe("Renamed");
     expect(harness.problems()).not.toHaveProperty("rewrite:2:older");
     expect(sent(given)).toEqual([]);
     expect(await quiet(given)).toBe(0);
-    expect(harness.server.byId(id).properties["status"]).toBe("doing");
+    expect(harness.server.byId(id).properties["status"]).toBe("open");
     expect(sent(given)).toEqual([]);
     given.entries = [entry("nope", "Renamed again")];
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
     expect(harness.server.byId(id).properties["title"]).toBe("Renamed again");
-    expect(harness.server.byId(id).properties["status"]).toBe("doing");
+    expect(harness.server.byId(id).properties["status"]).toBe("open");
     expect(sent(given)).toEqual([]);
     expect(harness.problems()).not.toHaveProperty("rewrite:2:older");
     expect(

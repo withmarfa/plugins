@@ -136,11 +136,14 @@ export async function finishStatusReturn(
   const field = map?.statusField() ?? intent.field;
   const paired = record.paired;
   const savedAt = Date.parse(saved.get(row.id) ?? "");
-  // An edit from before a move that never settled is in the agreement alone.
+  // An edit from before a move that never settled, or that landed as a word that
+  // isn't sent, is in the agreement alone.
   const unsent =
-    paired?.choice !== undefined && paired.choice === intent.word
-      ? record.waiting?.[field]
-      : undefined;
+    paired?.choice === undefined
+      ? undefined
+      : paired.choice === intent.word
+        ? record.waiting?.[field]
+        : intent.restore && intent.writtenAt;
   const editAt = intent.editAt ?? unsent;
   const settledSinceEdit =
     editAt !== undefined &&
@@ -163,16 +166,11 @@ export async function finishStatusReturn(
     editAt !== undefined && intent.word !== agreedBase && !settledSinceEdit;
   const confirmed =
     !intent.connectorWrite || laterAgreement || paired?.base === intent.base;
-  const marked = intent.exactWords.find(
-    (word) => mark(word) === record.vendor[field],
-  );
-  // One of a type the row was on before can be older than the mark.
-  const isCurrent = paired?.type === intent.from || marked === undefined;
   const vendor = !confirmed
     ? undefined
-    : isCurrent && paired?.vendor !== undefined
+    : paired?.vendor !== undefined
       ? paired.vendor
-      : marked;
+      : intent.exactWords.find((word) => mark(word) === record.vendor[field]);
   const raw = paired?.sent !== undefined ? paired.sent : vendor;
   const ownWords = planned?.ownWords?.words;
   // A return to the kind's own type often has no field map. The recorded
@@ -186,8 +184,8 @@ export async function finishStatusReturn(
   };
   const view = (word: string | null) =>
     word === null || !map ? word : map.wordBack(word);
-  const restored =
-    intent.restore && raw !== undefined ? landing(raw) : undefined;
+  const isRestored = intent.restore === true && unsent === undefined;
+  const restored = isRestored && raw !== undefined ? landing(raw) : undefined;
   const word = restored === undefined ? intent.word : restored;
   if (
     word !== intent.word &&
@@ -268,5 +266,5 @@ export async function finishStatusReturn(
   // A word the own type does not declare is not written on the next send
   // either, so it is not an older value waiting for that send.
   if (raw !== undefined && landing(raw) === undefined) return undefined;
-  return intent.restore && restored === undefined ? field : undefined;
+  return isRestored && restored === undefined ? field : undefined;
 }

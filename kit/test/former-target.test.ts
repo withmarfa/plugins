@@ -883,7 +883,8 @@ describe("a kind mapped onto a type that holds another kind's rows", () => {
     ask("note");
     await ran();
     expect(row(9).type).toBe(task);
-    expect(harness.problems()).toEqual({});
+    // The vendor still gives the one that was purged.
+    expect(Object.keys(harness.problems())).toEqual(["remembered"]);
   });
 
   it("says to turn the first on again where it's off", async () => {

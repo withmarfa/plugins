@@ -3256,6 +3256,52 @@ describe("one change, two commands", () => {
   });
 });
 
+it("leaves a task that Todoist completed as it is when its kind comes back from a type that keeps the status as text", async () => {
+  marfa.kindTypes = { task: "todoist.task" };
+  marfa.types.set("my.text", {
+    id: "my.text",
+    fields: { title: { type: "string" }, progress: { type: "string" } },
+  });
+  const moveOnto = async (
+    target_type: string,
+    fields?: (typeof marfa.mapping.kinds)[string]["fields"],
+  ): Promise<void> => {
+    marfa.mapping.version += 1;
+    marfa.mapping.kinds["task"] = {
+      enabled: true,
+      target_type,
+      ...(fields !== undefined && { fields }),
+    };
+    marfa.saveMapping();
+    marfa.mapping.rewrites.push({
+      number: marfa.mapping.version,
+      version: marfa.mapping.version,
+      kinds: ["task"],
+      requested_at: "2026-09-25T09:00:00.000Z",
+    });
+    await landed();
+  };
+  const { id } = await synced("a");
+  await moveOnto("my.text", {
+    title: { from: "title" },
+    progress: { from: "status" },
+  });
+  todoist.complete("a");
+  await landed();
+  expect(marfa.byId(id)).toMatchObject({
+    type: "my.text",
+    properties: { progress: "completed" },
+  });
+  await moveOnto("todoist.task");
+  await landed();
+  expect(marfa.byId(id)).toMatchObject({
+    type: "todoist.task",
+    properties: { status: "completed" },
+  });
+  expect(todoist.tasks.get("a")?.checked).toBe(true);
+  expect(todoist.commands()).toEqual([]);
+});
+
 describe("labels, project and section changed in Marfa", () => {
   beforeEach(() => {
     todoist.sections = new Map([

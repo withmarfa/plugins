@@ -231,9 +231,10 @@ export function ownWordsText(
     new Intl.ListFormat("en", { type }).format(all);
   const named = [...rows.keys()].slice(0, 3);
   const more = rows.size - named.length;
+  const there = fieldMap?.statusThere()?.words.map(({ value }) => value) ?? [];
   const by = `Held by ${named.join(", ")}${more > 0 ? ` and ${String(more)} more` : ""}`;
   // Not quoted: a person can write anything there.
   if (fieldMap?.plainStatus === true)
-    return `the vendor is not told what ${holding} in the field ${fieldMap.targetStatusField() ?? ""}, since it is not a status that ${type} has. To have one sent, write it as it is there: ${list("disjunction", statusWords ?? [])}. ${by}`;
+    return `the vendor is not told what ${holding} in the field ${fieldMap.targetStatusField() ?? ""}, since it is not a status that ${type} has. To have one sent, write it as it is there: ${list("disjunction", there)}. ${by}`;
   return `the vendor is not told of the status ${list("disjunction", words)}, since the mapping has no exact pair for it: ${holding} one. To have a status sent, use the words of ${type} in ${fieldMap?.target ?? type}, in the same groups: ${list("conjunction", statusWords ?? [])}. ${by}`;
 }

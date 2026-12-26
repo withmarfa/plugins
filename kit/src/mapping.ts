@@ -295,7 +295,7 @@ export class FieldMap {
   }
 
   wordBack(target: string): string | undefined {
-    return this.readings.get(target);
+    return this.plainStatus ? target : this.readings.get(target);
   }
 
   statusField(): string | undefined {

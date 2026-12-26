@@ -743,6 +743,8 @@ export interface Hooks {
   buriedSince?(type: string, keys: readonly string[]): string | undefined;
   // The row's link isn't the one its natural key was made from.
   renamed?(type: string, link: string): void;
+  // An entry says that a row on a former type is known by another link.
+  movedOn?(type: string, from: readonly string[], to: string): void;
   // Whether a row is under one of these links, but not under the natural key, on
   // a former type that the key can't read.
   leftUnder?(type: string, links: readonly string[]): boolean;
@@ -814,6 +816,8 @@ export class Rows {
   held = 0;
   seeded = 0;
   remembered = 0;
+  // One of those may be in the bin still, on a type that the key can't read.
+  maybeBinned = false;
   readonly heldBack: string[] = [];
   ownersCopies = 0;
   revived = 0;
@@ -1246,6 +1250,7 @@ export class Rows {
       }
       const keys = this.keysOfEntry(entry, value);
       if (keys.some((key) => this.kind.behind?.has(key) === true)) {
+        this.noteMoved(entry, value);
         this.waitsOnFormer(entry);
         continue;
       }
@@ -1262,10 +1267,14 @@ export class Rows {
         continue;
       }
       // In the bin on a former type when a run last looked, or purged there.
-      if (
-        this.staysBuried(entry, keys) ||
-        this.hooks.leftUnder?.(this.kind.type, keys) === true
-      ) {
+      if (this.staysBuried(entry, keys)) {
+        this.remembered += 1;
+        this.maybeBinned = true;
+        this.waitsOnFormer(entry);
+        continue;
+      }
+      if (this.hooks.leftUnder?.(this.kind.type, keys) === true) {
+        this.noteMoved(entry, value);
         this.waitsOnFormer(entry);
         continue;
       }
@@ -1273,6 +1282,7 @@ export class Rows {
       // create would make a second.
       if (this.kind.formerLive === true && earlier(entry).length > 0) {
         this.heldBack.push(entry.source_id);
+        this.noteMoved(entry, value);
         this.waitsOnFormer(entry);
         continue;
       }
@@ -2167,6 +2177,7 @@ export class Rows {
         ? merged
         : { ...merged, agreement: { ...merged.agreement, paired } };
     }
+    const last = agreement?.paired && lastVendorWord(agreement.paired);
     if (map === undefined) {
       const observation = Object.hasOwn(entry.properties, statusVendorKey)
         ? entry.properties[statusVendorKey]
@@ -2181,7 +2192,14 @@ export class Rows {
         agreement: {
           ...merged.agreement,
           paired: {
-            vendor,
+            // The trash gave it, and the restore's answer is compared with the
+            // word from before.
+            vendor:
+              last !== undefined &&
+              saidByTrash(agreement, merged, field) &&
+              !merged.taken.includes(field)
+                ? last
+                : vendor,
             row: literal,
             type: this.kind.type,
             base: apart ? vendor : literal,
@@ -2190,7 +2208,6 @@ export class Rows {
         },
       };
     }
-    const last = agreement?.paired && lastVendorWord(agreement.paired);
     const settled = settleInbound({
       map,
       entry,
@@ -3842,6 +3859,12 @@ export class Rows {
   private noteRenamed({ source }: Item, link: string | undefined): void {
     if (link !== undefined && source === this.kind.source)
       this.hooks.renamed?.(this.kind.type, link);
+  }
+
+  private noteMoved(entry: Entry, link: string | undefined): void {
+    const from = earlier(entry);
+    if (this.kind.twoWay && link !== undefined && from.length > 0)
+      this.hooks.movedOn?.(this.kind.type, from, link);
   }
 
   private keysOfEntry(entry: Entry, link: string | undefined): string[] {

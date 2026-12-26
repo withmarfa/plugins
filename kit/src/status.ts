@@ -293,14 +293,6 @@ export function statusAsSeen(
   const { paired } = agreement;
   if (map === undefined || field === undefined || paired === undefined)
     return agreement;
-  // Of the type that the row was on before: nothing pairs a plain field's word
-  // until an entry does.
-  const type = properties[statusTypeKey];
-  if (map.plainStatus && typeof type === "string" && paired.type !== type) {
-    const next = { ...agreement };
-    Reflect.deleteProperty(next, "paired");
-    return next;
-  }
   const literal = literalOf(properties, field);
   const now = mark(held(properties, field));
   const was = at(agreement.marfa, field);
@@ -472,17 +464,6 @@ export function statusBeforeMove(
       ? live !== baseline
       : local !== undefined && projection(live) !== local;
   return pairedOf(word(vendor), live, type, changed ? baseline : live);
-}
-
-export function statusMove(input: {
-  readonly choice: string | null | undefined;
-  readonly declares: (word: string) => boolean;
-  readonly hasStatus: boolean;
-}): "pending" | "choice" | "fallback" {
-  if (input.choice === undefined) return "fallback";
-  if (input.choice === null) return input.hasStatus ? "choice" : "pending";
-  if (!input.hasStatus || !input.declares(input.choice)) return "pending";
-  return "choice";
 }
 
 export function rememberMove(

@@ -348,7 +348,10 @@ function leftRowsOf(value: unknown): Kept["leftRows"] {
           isRecord(one) &&
           [one["from"], one["untold"], one["renamed"]].every(
             (part) => part === undefined || typeof part === "string",
-          ),
+          ) &&
+          (one["knownAs"] === undefined ||
+            (isRecord(one["knownAs"]) &&
+              isTexts(Object.values(one["knownAs"])))),
       ),
   );
   return kinds.length > 0 ? Object.fromEntries(kinds) : undefined;
