@@ -8874,6 +8874,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   ): void => {
     pushed += 1;
     if (answered?.connections !== undefined && item.state !== "trashed") {
+      if (moved !== undefined) connections.tookOut(item.id, moved);
       answeredConnections.set(
         item.id,
         Object.fromEntries(

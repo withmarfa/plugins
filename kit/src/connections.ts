@@ -389,6 +389,8 @@ export class Connections {
   // The vendor's positions first held back in this run, by row, type and target.
   private readonly heldThisRun = new Set<string>();
   private readonly triesLeft = new Map<string, number>();
+  // What this run's answered changes took out, by row, type and target.
+  private readonly takenOut = new Set<string>();
 
   constructor(
     private readonly marfa: Marfa,
@@ -519,17 +521,24 @@ export class Connections {
     return left;
   }
 
+  tookOut(row: string, { connections }: JournaledCarried): void {
+    for (const [type, { removed }] of Object.entries(connections))
+      for (const { id } of removed)
+        this.takenOut.add(`${row} ${carriedKey(type, id)}`);
+  }
+
   // Whether what is agreed of a row holds this connection, or what was sent of it
   // may.
   private claims(id: string, type: string, target: string): boolean {
     const agreement = this.store.get(id);
     return (
-      agreement !== undefined &&
-      [
-        ...(agreement.connections?.[type] ?? []),
-        ...(vendorConnections(agreement, type) ?? []),
-        ...(agreement.edges?.sent?.[type]?.added ?? []),
-      ].includes(target)
+      this.takenOut.has(`${id} ${carriedKey(type, target)}`) ||
+      (agreement !== undefined &&
+        [
+          ...(agreement.connections?.[type] ?? []),
+          ...(vendorConnections(agreement, type) ?? []),
+          ...(agreement.edges?.sent?.[type]?.added ?? []),
+        ].includes(target))
     );
   }
 
@@ -540,34 +549,28 @@ export class Connections {
   async settleEnds(
     changed: ReadonlyMap<string, { item: Item; edges: Edge[] }>,
   ): Promise<void> {
-    const differing = [...changed].flatMap(([id, { item, edges }]) => {
+    const drawn = [...changed].flatMap(([id, { item, edges }]) => {
       const spec = this.lanes.get(item.type)?.spec;
-      if (spec === undefined) return [];
-      return this.typesFrom(item.type)
-        .filter((type) => this.symmetric.has(type))
-        .filter((type) => !this.mirrored(forRow(spec, item), type))
-        .flatMap((type) => {
-          const agreed = this.store.get(id)?.connections?.[type] ?? [];
-          const now = edges
-            .filter((edge) => edge.edge_type === type)
-            .map((edge) => edge.to_id);
-          return [
-            ...agreed.filter((other) => !now.includes(other)),
-            ...now.filter((other) => !agreed.includes(other)),
-          ].map((other) => ({ type, id, other }));
-        });
+      const agreed = this.store.get(id)?.connections;
+      return spec === undefined
+        ? []
+        : edges.filter(
+            ({ edge_type: type, to_id: other }) =>
+              this.symmetric.has(type) &&
+              !this.mirrored(forRow(spec, item), type) &&
+              agreed?.[type]?.includes(other) !== true,
+          );
     });
-    const others = new Set(differing.map(({ other }) => other));
+    const others = new Set(drawn.map((edge) => edge.to_id));
     await this.store.fetch(others);
     const unread = [...others].filter((id) => !changed.has(id));
     const rows = new Map([...changed, ...(await this.edgesOf(unread))]);
-    for (const { type, id, other } of differing) {
-      const edge = drawnIn(rows, type, id, other);
+    for (const edge of drawn) {
+      const { edge_type: type, from_id: id, to_id: other } = edge;
+      // Already taken away, as the later of the two.
+      if (rows.get(id)?.edges.includes(edge) !== true) continue;
       const back = drawnIn(rows, type, other, id);
-      if (edge === undefined) {
-        if (back !== undefined && this.claims(id, type, other))
-          this.handOver(type, id, other);
-      } else if (this.claims(other, type, id)) {
+      if (this.claims(other, type, id)) {
         if (back === undefined) this.handOver(type, other, id);
         else await this.undraw(rows, edge);
       } else if (back !== undefined && !this.claims(id, type, other))
@@ -618,7 +621,7 @@ export class Connections {
         ),
         {
           [type]: {
-            added: sent?.added.includes(to) === true ? [from] : [],
+            added: [],
             removed: sent?.removed.includes(to) === true ? [from] : [],
           },
         },

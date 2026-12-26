@@ -17,6 +17,7 @@ let held: Vendor;
 let pairs: Set<string>;
 let items: string[];
 let failing: "unsent" | "unanswered" | undefined;
+let refusing: boolean;
 
 const pairOf = (one: string, other: string) => [one, other].sort().join(" ");
 const linkOf = ({ properties }: Pick<Row, "properties">): string =>
@@ -36,7 +37,8 @@ const entry = (id: string): Entry => ({
   },
 });
 
-function take({ item, connections }: Change): undefined {
+function take({ item, connections }: Change): Entry | undefined {
+  if (refusing) return entry(linkOf(item));
   const how = failing;
   failing = undefined;
   if (how === "unsent") throw new Unreachable("not sent");
@@ -45,6 +47,7 @@ function take({ item, connections }: Change): undefined {
   for (const other of removed)
     pairs.delete(pairOf(linkOf(item), linkOf(other)));
   if (how === "unanswered") throw new Unreachable("no answer");
+  return undefined;
 }
 
 beforeEach(async () => {
@@ -56,6 +59,7 @@ beforeEach(async () => {
   pairs = new Set();
   items = ["a", "b", "c"];
   failing = undefined;
+  refusing = false;
   held = vendor();
   held.connections = [related];
   held.symmetric = [related.id];
@@ -141,6 +145,42 @@ describe.each([
     both([], []);
   });
 
+  it.each([
+    ["alone", false],
+    ["beside a change of the other item", true],
+  ])(
+    "stays as it was drawn where the service refuses its removal, %s",
+    async (_, beside) => {
+      await run();
+      await run();
+      erase();
+      if (beside) harness.server.edit(row(to).id, { note: "changed" });
+      refusing = true;
+      expect(await run()).toBe(beside ? 2 : 1);
+      both([`${from} ${to}`], ["a b"]);
+      refusing = false;
+      await settled();
+      both([`${from} ${to}`], ["a b"]);
+    },
+  );
+
+  it("stays apart where it was removed while the kind was off", async () => {
+    await run();
+    await run();
+    const turn = async (enabled: boolean): Promise<void> => {
+      const { mapping } = harness.server;
+      mapping.version += 1;
+      mapping.kinds["entry"] = { enabled, target_type: testType.id };
+      harness.server.saveMapping();
+      expect(await run()).toBe(0);
+    };
+    await turn(false);
+    erase();
+    await turn(true);
+    await settled();
+    both([], ["a b"]);
+  });
+
   it("is removed at the service", async () => {
     await run();
     await run();
@@ -148,6 +188,18 @@ describe.each([
     await settled();
     both([], []);
   });
+
+  it.each(["unsent", "unanswered"] as const)(
+    "is drawn from the other end instead, after one that is %s",
+    async (how) => {
+      failing = how;
+      await run();
+      erase();
+      draw(to, from);
+      await settled();
+      both([`${to} ${from}`], ["a b"]);
+    },
+  );
 
   it.each([undefined, "unsent", "unanswered"] as const)(
     "is drawn from the other end instead, after a removal that is %s",
