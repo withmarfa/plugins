@@ -465,6 +465,65 @@ describe("a change of which GitHub took some relations", () => {
     );
   });
 
+  describe("moves an issue from one parent to another", () => {
+    const parents = () => [
+      [issue.parent],
+      links(issue.node, "github.sub-issue-of"),
+    ];
+    const move = (to: Issue): void => {
+      const { parent } = issue;
+      const from = [first, second].find(({ node }) => node === parent);
+      if (from !== undefined) undraw(from);
+      draw(to, "github.sub-issue-of");
+    };
+    const asked = () =>
+      github
+        .writes()
+        .map(({ body }) =>
+          /^mutation (\w+)/.exec((body as { query?: string }).query ?? ""),
+        )
+        .map((found) => found?.[1]);
+    beforeEach(async () => {
+      issue.parent = first.node;
+      await once();
+      expect(parents()).toEqual([[first.node], [first.node]]);
+    });
+
+    it("in one request, so none leaves it with no parent", async () => {
+      move(second);
+      await once();
+      expect(asked()).toEqual(["AddSubIssue"]);
+      expect(parents()).toEqual([[second.node], [second.node]]);
+      await once();
+      expect(asked()).toHaveLength(1);
+    });
+
+    it.each([
+      ["took without an answer", () => (github.losesRelations = 1)],
+      ["limited", () => (github.mutationsLimited = 100)],
+    ])("and back where GitHub %s", async (_, fail) => {
+      move(second);
+      fail();
+      expect(await once()).toContain("waits");
+      mended();
+      undraw(second);
+      draw(first, "github.sub-issue-of");
+      await once();
+      await once();
+      expect(parents()).toEqual([[first.node], [first.node]]);
+    });
+
+    it("and leaves it under the first where GitHub refuses the other", async () => {
+      const elsewhere = github.addIssue(github.addRepository("other/tracker"));
+      await once();
+      undraw(first);
+      draw(elsewhere, "github.sub-issue-of");
+      expect(await once()).toContain("GitHub refused its parent");
+      await once();
+      expect(parents()).toEqual([[first.node], [first.node]]);
+    });
+  });
+
   it("removes a parent it made while GitHub's answer to what it holds is lost", async () => {
     await once();
     draw(first, "github.sub-issue-of");
