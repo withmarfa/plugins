@@ -1203,6 +1203,7 @@ export function asAgreedSince(
   for (const key of [
     "file",
     "unsaid",
+    "changedAt",
     ...(carries.status ? [] : (["paired"] as const)),
     ...(carries.connections ? [] : connectionParts),
   ] as const) {

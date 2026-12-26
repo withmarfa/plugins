@@ -4777,8 +4777,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       const agreement = store.get(item.id);
       if (
         agreement !== undefined &&
-        (activeOutbound?.operation === "remake" ||
-          activeOutbound?.change.kind === "created")
+        activeOutbound?.change.item.id === item.id &&
+        (activeOutbound.operation === "remake" ||
+          activeOutbound.change.kind === "created")
       )
         store.set(
           item.id,
@@ -5384,6 +5385,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     await saveOutbound();
     return true;
   };
+  const movedSince = (record: OutboundRecord): JournaledCarried | undefined =>
+    record.moved &&
+    connections.agreedAfter(
+      record,
+      record.moved,
+      store.get(record.change.item.id)?.connections,
+    );
   const withoutSentOf = (
     agreement: Agreement,
     moved: JournaledCarried | undefined,
@@ -6065,12 +6073,12 @@ export async function runOnce<E extends SettingsDeclaration>(
   // The change that takes something out of this row, or out of one that went to
   // the bin with it: the vendor's delete would take that too.
   const leavingFrom = async (id: string): Promise<Unreachable | undefined> => {
+    // Even where nothing leaves, so the state drops those whose delete landed.
+    await readPurgedWith();
     if (leaving.size === 0) return undefined;
     await fetchRows(leaving.keys());
     const hostOf = (target: string): string | undefined =>
       inLane(target)?.item.trashed_with ?? purgedWith.get(target)?.host;
-    if ([...leaving.keys()].some((target) => hostOf(target) === undefined))
-      await readPurgedWith();
     return [...leaving].find(
       ([target]) => target === id || hostOf(target) === id,
     )?.[1];
@@ -8698,8 +8706,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             sent,
             {
               status: status !== undefined && sent.has(status),
-              connections:
-                record.moved !== undefined || record.operation === "remake",
+              connections: record.operation === "remake",
             },
           ),
           ...(linked !== undefined && { link: linked }),
@@ -8734,7 +8741,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           change.kind,
           [...sent],
           record.answer,
-          record.moved,
+          movedSince(record),
           base,
         );
         keepSettled();
@@ -9811,7 +9818,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         }
         if (error instanceof Unreachable) {
           if (outbound.get(id)?.requestNotApplied === true) unmarkSent(id);
-          leaves(id, record.moved, error);
+          leaves(id, movedSince(record), error);
           unreached(change, error);
           return;
         }

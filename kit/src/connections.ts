@@ -27,7 +27,7 @@ import {
   type Rows,
   type Spec,
 } from "./rows.js";
-import type { JournaledCarried } from "./outbound.js";
+import type { JournaledCarried, OutboundRecord } from "./outbound.js";
 import { takesPosition, wireOf } from "./shipped.js";
 import {
   capBytes,
@@ -1761,6 +1761,29 @@ export class Connections {
       deferred,
       unplaced,
     };
+  }
+
+  // What a journaled change leaves agreed, from what is agreed now: a read since
+  // it was sent may have agreed on more.
+  agreedAfter(
+    change: Pick<OutboundRecord, "change" | "agreement">,
+    moved: JournaledCarried,
+    now: Agreement["connections"] = {},
+  ): JournaledCarried {
+    const sentOn = change.agreement?.connections ?? {};
+    const agreed: Record<string, string[]> = { ...now };
+    for (const [type, to] of Object.entries(moved.agreed)) {
+      const from = change.change.kind === "created" ? [] : (sentOn[type] ?? []);
+      const added = to.filter((target) => !from.includes(target));
+      const kind = this.kinds.get(type);
+      const replaces = added.length > 0 && kind !== undefined && holdsOne(kind);
+      const left = (now[type] ?? from).filter(
+        (target) =>
+          !replaces && (to.includes(target) || !from.includes(target)),
+      );
+      agreed[type] = [...new Set([...left, ...added])].sort();
+    }
+    return { ...moved, agreed };
   }
 
   // Of a row just linked to what a create or remake made, whose connections

@@ -4,6 +4,7 @@ import type {
   Change,
   ConnectionDefinition,
   Entry,
+  Item,
   Target,
 } from "../src/define.js";
 import { Declined, Refused, Unreachable } from "../src/rows.js";
@@ -740,6 +741,40 @@ describe("a journaled change of a connection", () => {
     expect(await run()).toEqual([]);
   });
 
+  describe.each<Failing>(["unsent", "unanswered"])(
+    "that was %s, and then answered",
+    (how) => {
+      beforeEach(async () => {
+        failing = how;
+        await run();
+        // The service's own change of another type, which this run reads.
+        put("a", { [blocks.id]: ["one"] });
+        failing = how;
+        await run();
+        expect(targetsOf("a", blocks.id)).toEqual(["one"]);
+      });
+
+      it("leaves another type as it was agreed since", async () => {
+        await run();
+        expect(await run()).toEqual([]);
+        expect(targetsOf("a", inList.id)).toEqual(["two"]);
+        expect(targetsOf("a", blocks.id)).toEqual(["one"]);
+        put("a", { [blocks.id]: [] });
+        expect(await run()).toEqual([]);
+        expect(targetsOf("a", blocks.id)).toEqual([]);
+      });
+
+      it("sends what a person changed of another type since", async () => {
+        erase("a", blocks.id, "one");
+        await run();
+        await run();
+        expect(atService("a", blocks.id)).toEqual([]);
+        expect(targetsOf("a", blocks.id)).toEqual([]);
+        expect(await run()).toEqual([]);
+      });
+    },
+  );
+
   it("is told from the service's own where a run stopped once it was limited", async () => {
     const { id } = row("a");
     harness.server.edit(id, { note: "on" });
@@ -926,6 +961,18 @@ describe("connections of an item made at the service whose create then failed", 
   });
 });
 
+it("leaves what is agreed of an item that a create links beside its own", async () => {
+  await agreed({ b: { [blocks.id]: ["x", "y"] }, x: {}, y: {} });
+  harness.server.insert(undefined, { title: "a" }, testType.id, "person");
+  held.vendorIdFor = ({ kind }) => (kind === "created" ? "a" : undefined);
+  held.linksBeside = ({ kind }) =>
+    kind === "created" ? [row("b") as Row & Item, "b"] : undefined;
+  put("b", { [blocks.id]: ["y"] });
+  expect(await run()).toEqual([{ "created a": {} }]);
+  expect(targetsOf("b", blocks.id)).toEqual(["y"]);
+  expect(await run()).toEqual([]);
+});
+
 describe("a delete of what a change with no answer takes an item out of", () => {
   const trash = (id: string) => harness.server.trash(row(id).id);
   // As a person empties the bin.
@@ -972,6 +1019,17 @@ describe("a delete of what a change with no answer takes an item out of", () => 
     expect(await run()).toHaveLength(2);
     expect(service.has("one")).toBe(false);
     expect(atService("a", inList.id)).toEqual(["two"]);
+  });
+
+  it("keeps where the log holds what was purged with an item only until the item's delete lands", async () => {
+    await agreed({ a: { [childOf.id]: ["above"] }, above: {} });
+    trash("above");
+    empty();
+    failing = "unsent";
+    await run();
+    expect(harness.kept()["purgedWith"]).toBeDefined();
+    expect(await run()).toHaveLength(1);
+    expect(harness.kept()["purgedWith"]).toBeUndefined();
   });
 
   describe.each([
