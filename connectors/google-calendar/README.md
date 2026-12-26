@@ -33,6 +33,20 @@ A series is one row whose `recurrence` holds its rule and an `EXDATE` for each d
 - **A rule changed on both sides** since the last run goes to Marfa's change, whichever was later, and Google's rule is gone from Google Calendar. The condition `repeat-overruled:<id>` holds Google's rule, because nothing else in Marfa keeps it: no conflicted copy is made. To use Google's rule instead, copy it into the event before the next run clears the condition. If you changed only dates in Marfa, Google's rule stays. An extra date (`RDATE`) is part of the rule.
 - **Where the connector can't tell** which of the two happened, such as when Marfa no longer keeps the version you both agreed on, when you put back a date after a run in which Google never answered, or when you edit the series and put it in the bin before the next run, the date stays cancelled. Take it out again to bring it back. Marfa's rule goes to Google, with the same condition if Google's differs.
 
+### Moving a series to another time
+
+When the start of a series moves to another time, date, or time zone, Google drops each date that was cancelled and each occurrence that was changed on its own. The connector keeps the cancelled dates: the request that moves the series also holds an `EXDATE` for each of them.
+
+- **Where the dates go.** They all move the same way. When the start keeps its day, each date keeps its day too, at the new time. Otherwise the dates all stay on their days or all move with the start, whichever fits the days that the series now repeats on. `EXDATE` lines that an app moved along with the start stay as they are.
+- **A cancelled date with no place in the moved series,** such as when first Mondays become third Fridays. The condition `dates-unmatched:<id>` names it. Check the series in Google Calendar, and cancel any date that shouldn't go ahead.
+- **The end of the series.** An `UNTIL` moves along where it would otherwise cut off the last date or let in one more.
+- **A changed occurrence** that Google drops isn't made again. The run that archives its row names it in the condition `occurrences-dropped:<id>`.
+- **An occurrence that Marfa may not change,** such as one with a guest of its own. The connector declines a move that would make Google delete one that is still to come. One that is over is dropped and named.
+- **An occurrence that you put in the bin on its own.** Google can't bring it back by itself after the move, so a restore of its row is declined. To have its date again, take the `EXDATE` out of the series.
+- **A series with some 250 cancelled dates or more** can't be moved, because Google refuses that many in one series.
+
+The next scheduled run clears `dates-unmatched:<id>` and `occurrences-dropped:<id>`, whether or not you've acted on them.
+
 ## Add it
 
 1. Install the plugin: `marfa plugins install google-calendar`.

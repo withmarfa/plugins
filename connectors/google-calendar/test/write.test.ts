@@ -34,8 +34,10 @@ let server: ScriptedServer;
 let harness: Harness;
 let google: GoogleStub;
 let calendar: CalendarStub;
+let now: number | undefined;
 
 beforeEach(async () => {
+  now = undefined;
   server = await new ScriptedServer("google-calendar", {
     types: [calendarType, eventType],
     edges: [inCalendar, "parent-of"],
@@ -81,6 +83,7 @@ afterEach(async () => {
 async function once(settings: Record<string, unknown> = {}): Promise<number> {
   const built = connector({
     endpoints: { ...google.endpoints, api: calendar.url },
+    now: () => now ?? Date.now(),
   });
   // The plugin's types are installed, as the kit never registers them.
   server.install(built);
@@ -94,7 +97,7 @@ async function once(settings: Record<string, unknown> = {}): Promise<number> {
   );
 }
 
-async function looked(change: () => void): Promise<void> {
+async function looked(...changes: (() => void)[]): Promise<void> {
   const built = connector({
     endpoints: { ...google.endpoints, api: calendar.url },
   });
@@ -105,18 +108,20 @@ async function looked(change: () => void): Promise<void> {
       google_calendar_read_only_calendars: holidays,
     }),
   );
-  await harness.clock.sleeping(5000);
-  const runs = server.runs.length;
-  change();
-  await harness.clock.wake(5000);
-  // A failed run waits for the schedule instead of looking again, so what
-  // is awaited is the report.
-  await vi.waitFor(() => {
-    expect(server.runs.at(runs)?.outcome).toBeDefined();
-  }, 10_000);
-  expect(harness.lastRun(), JSON.stringify(harness.lastRun())).toMatchObject({
-    outcome: "succeeded",
-  });
+  for (const change of changes) {
+    await harness.clock.sleeping(5000);
+    const runs = server.runs.length;
+    change();
+    await harness.clock.wake(5000);
+    // A failed run waits for the schedule instead of looking again, so what
+    // is awaited is the report.
+    await vi.waitFor(() => {
+      expect(server.runs.at(runs)?.outcome).toBeDefined();
+    }, 10_000);
+    expect(harness.lastRun(), JSON.stringify(harness.lastRun())).toMatchObject({
+      outcome: "succeeded",
+    });
+  }
   harness.stop();
   expect(await exit).toBe(0);
 }
@@ -2672,7 +2677,7 @@ describe("a series", () => {
       await landed();
       expect(calendar.event(me, "weekly")?.["recurrence"]).toEqual([tuesdays]);
       expect(overruled()).toContain(`which had ${twenty}`);
-      await settled(tuesdays, "EXDATE:20261026T100000Z");
+      await settled(tuesdays);
     });
 
     it.each([
@@ -2790,10 +2795,11 @@ describe("a series", () => {
       calendar.put(me, series);
       await landed();
       cancel("2033-10-31T10:00:00Z");
-      edit(twenty);
+      const twiceWeekly = "RRULE:FREQ=WEEKLY;BYDAY=MO,TH";
+      edit(twiceWeekly);
       await landed();
       expect(cancelled("2033-10-31T10:00:00Z")).toBe(true);
-      await settled(twenty, "EXDATE:20331031T100000Z");
+      await settled(twiceWeekly, "EXDATE:20331031T100000Z");
     });
 
     it("brings back the date taken out in Marfa and not the one cancelled in Google since", async () => {
@@ -2819,9 +2825,8 @@ describe("a series", () => {
       edit(twenty, "EXDATE:20261102T100000Z");
       await landed();
       const left = [
+        "EXDATE;TZID=Europe/London:20261102T100000,20261109T100000",
         twenty,
-        "EXDATE;TZID=Europe/London:20261102T100000",
-        "EXDATE:20261109T100000Z",
       ];
       expect(calendar.event(me, "weekly")?.["recurrence"]).toEqual(left);
       await settled(...left);
@@ -2951,6 +2956,753 @@ describe("a series", () => {
       expect(cancelled("2026-10-26T10:00:00Z")).toBe(false);
       expect(cancelled("2026-11-02T10:00:00Z")).toBe(true);
       await settled(twenty, "EXDATE:20261102T100000Z");
+    });
+  });
+
+  describe("moved in Marfa", () => {
+    const weekly = "RRULE:FREQ=WEEKLY;BYDAY=MO";
+    const until = "2026-11-24";
+    beforeEach(() => {
+      now = Date.parse("2026-10-01T09:00:00Z");
+    });
+    const inLondon = (dateTime: string) => ({ dateTime, timeZone: london });
+    const cancel = (at: string): void => {
+      const { id, ...rest } = occurrence(at);
+      calendar.cancel(me, id, { ...rest, start: rest.originalStartTime });
+    };
+    const change = (at: string, rest: Record<string, unknown>): void => {
+      calendar.put(me, {
+        ...occurrence(at),
+        summary: "Planning",
+        start: inLondon(at),
+        end: inLondon(at.replace("T10", "T11")),
+        organizer: { email: me, self: true },
+        ...rest,
+      });
+    };
+    const one = () => row(`${me}/weekly`);
+    const lines = (): unknown => one().properties["recurrence"];
+    const ahead = () => calendar.ahead(me, "weekly", until);
+    const edit = (from: string, to: string, rest = {}): void => {
+      server.edit(one().id, { starts_at: from, ends_at: to, ...rest });
+    };
+    const later = (rest = {}) => {
+      edit("2026-10-19T11:00:00Z", "2026-10-19T12:00:00Z", rest);
+    };
+    const patches = () => writes().map(({ method, body }) => [method, body]);
+    // Both sides agree: nothing more is sent, and a read changes no field.
+    const quiet = async (): Promise<void> => {
+      const sent = writes().length;
+      const held = server.rows.map(({ properties }) => ({ ...properties }));
+      await landed();
+      await landed();
+      expect(writes()).toHaveLength(sent);
+      expect(server.rows.map(({ properties }) => properties)).toEqual(held);
+      expect(conditions()).toEqual({});
+    };
+
+    it("keeps every cancelled date cancelled at the new time, in the request that moves it", async () => {
+      calendar.put(me, {
+        ...series,
+        recurrence: ["EXDATE;TZID=Europe/London:20261109T100000", weekly],
+      });
+      cancel("2026-10-26T10:00:00Z");
+      await landed();
+      cancel("2026-11-02T10:00:00Z");
+      later();
+
+      await landed();
+
+      expect(patches()).toEqual([
+        [
+          "PATCH",
+          {
+            start: inLondon("2026-10-19T11:00:00Z"),
+            end: inLondon("2026-10-19T12:00:00Z"),
+            recurrence: [
+              weekly,
+              "EXDATE:20261026T120000Z,20261102T120000Z,20261109T120000Z",
+            ],
+          },
+        ],
+      ]);
+      expect(ahead()).toEqual([
+        "2026-10-19T11:00:00Z",
+        "2026-11-16T12:00:00Z",
+        "2026-11-23T12:00:00Z",
+      ]);
+      expect(lines()).toEqual([
+        "EXDATE;TZID=Europe/London:20261026T120000,20261102T120000,20261109T120000",
+        weekly,
+      ]);
+      expect(conditions()).toEqual({});
+      await quiet();
+    });
+
+    it.each([
+      [
+        "another day of the week",
+        {
+          starts_at: "2026-10-20T09:00:00Z",
+          ends_at: "2026-10-20T10:00:00Z",
+          recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=TU", "EXDATE:20261026T100000Z"],
+        },
+        ["2026-10-20T09:00:00Z", "2026-11-03T10:00:00Z"],
+      ],
+      [
+        "another day of the week, by an app that moves the dates too",
+        {
+          starts_at: "2026-10-20T09:00:00Z",
+          ends_at: "2026-10-20T10:00:00Z",
+          recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=TU", "EXDATE:20261027T100000Z"],
+        },
+        ["2026-10-20T09:00:00Z", "2026-11-03T10:00:00Z"],
+      ],
+      [
+        "another time zone",
+        {
+          starts_at: "2026-10-19T14:00:00Z",
+          ends_at: "2026-10-19T15:00:00Z",
+          timezone: "America/New_York",
+        },
+        ["2026-10-19T14:00:00Z", "2026-11-02T15:00:00Z"],
+      ],
+      [
+        "all day",
+        {
+          starts_at: "2026-10-18T23:00:00Z",
+          ends_at: "2026-10-19T23:00:00Z",
+          all_day: true,
+        },
+        ["2026-10-19", "2026-11-02"],
+      ],
+      [
+        "a week later",
+        {
+          starts_at: "2026-10-26T10:00:00Z",
+          ends_at: "2026-10-26T11:00:00Z",
+        },
+        ["2026-11-02T10:00:00Z"],
+      ],
+      [
+        "a week and two hours later",
+        {
+          starts_at: "2026-10-26T12:00:00Z",
+          ends_at: "2026-10-26T13:00:00Z",
+        },
+        ["2026-11-02T12:00:00Z"],
+      ],
+      [
+        "its zone alone, which moves the dates past a clock change",
+        { timezone: "UTC" },
+        ["2026-10-19T09:00:00Z", "2026-11-02T09:00:00Z"],
+      ],
+    ])(
+      "keeps a cancelled date cancelled when it is moved to %s",
+      async (_, edits, first) => {
+        calendar.put(me, series);
+        cancel("2026-10-26T10:00:00Z");
+        await landed();
+        server.edit(one().id, edits);
+
+        await landed();
+
+        expect(writes()).toHaveLength(1);
+        expect(ahead().filter((at) => at < "2026-11-04")).toEqual(first);
+        await landed();
+        await quiet();
+      },
+    );
+
+    it("moves the dates of a daily series over midnight", async () => {
+      calendar.put(me, {
+        ...series,
+        start: inLondon("2026-10-19T22:00:00Z"),
+        end: inLondon("2026-10-19T22:30:00Z"),
+        recurrence: ["RRULE:FREQ=DAILY;COUNT=5"],
+      });
+      cancel("2026-10-21T22:00:00Z");
+      await landed();
+      edit("2026-10-20T00:00:00Z", "2026-10-20T00:30:00Z");
+      await landed();
+      expect(ahead()).toEqual(
+        ["20", "21", "23", "24"].map((day) => `2026-10-${day}T00:00:00Z`),
+      );
+      await quiet();
+    });
+
+    it("takes a date the person calls off and one they put back in the same edit", async () => {
+      calendar.put(me, series);
+      cancel("2026-10-26T10:00:00Z");
+      cancel("2026-11-02T10:00:00Z");
+      await landed();
+      later({
+        recurrence: [weekly, "EXDATE:20261102T100000Z,20261116T100000Z"],
+      });
+      await landed();
+      expect(writes()).toHaveLength(1);
+      expect(ahead()).toEqual([
+        "2026-10-19T11:00:00Z",
+        "2026-10-26T12:00:00Z",
+        "2026-11-09T12:00:00Z",
+        "2026-11-23T12:00:00Z",
+      ]);
+      await landed();
+      expect(lines()).toEqual([
+        "EXDATE;TZID=Europe/London:20261102T120000,20261116T120000",
+        weekly,
+      ]);
+      await quiet();
+    });
+
+    it("leaves a date live that Google brought back since the last read, though another is called off", async () => {
+      calendar.put(me, series);
+      cancel("2026-10-26T10:00:00Z");
+      await landed();
+      change("2026-10-26T10:00:00Z", {});
+      later({
+        recurrence: [weekly, "EXDATE:20261026T100000Z,20261102T100000Z"],
+      });
+      await landed();
+      expect(ahead().slice(0, 3)).toEqual([
+        "2026-10-19T11:00:00Z",
+        "2026-10-26T12:00:00Z",
+        "2026-11-09T12:00:00Z",
+      ]);
+    });
+
+    it("leaves a date live that Google brought back since the last read", async () => {
+      calendar.put(me, series);
+      cancel("2026-10-26T10:00:00Z");
+      cancel("2026-11-02T10:00:00Z");
+      await landed();
+      change("2026-10-26T10:00:00Z", {});
+      later();
+      await landed();
+      expect(ahead()).toContain("2026-10-26T12:00:00Z");
+      expect(ahead()).not.toContain("2026-11-02T12:00:00Z");
+      await quiet();
+    });
+
+    it.each([
+      [
+        "landed",
+        (match: (call: Call) => boolean) => {
+          calendar.loseAnswer(match);
+        },
+      ],
+      [
+        "was lost",
+        (match: (call: Call) => boolean) => {
+          calendar.failNext(match, 503);
+        },
+      ],
+    ])("settles a move that %s without an answer", async (_, lose) => {
+      calendar.put(me, series);
+      cancel("2026-10-26T10:00:00Z");
+      await landed();
+      later();
+      lose((call) => call.method === "PATCH");
+      await landed();
+      await landed();
+      expect(ahead()).toEqual(
+        [
+          "2026-10-19T11",
+          "2026-11-02T12",
+          "2026-11-09T12",
+          "2026-11-16T12",
+          "2026-11-23T12",
+        ].map((at) => `${at}:00:00Z`),
+      );
+      expect(one().properties["starts_at"]).toBe("2026-10-19T11:00:00Z");
+      expect(lines()).toEqual([
+        "EXDATE;TZID=Europe/London:20261026T120000",
+        weekly,
+      ]);
+      await quiet();
+    });
+
+    it.each([true, false])(
+      "undoes a move before the next run, answered: %s",
+      async (isAnswered) => {
+        calendar.put(me, series);
+        cancel("2026-10-26T10:00:00Z");
+        await landed();
+        later();
+        if (!isAnswered) calendar.loseAnswer((call) => call.method === "PATCH");
+        await landed();
+        edit("2026-10-19T09:00:00Z", "2026-10-19T10:00:00Z");
+        await landed();
+        await landed();
+        expect(ahead()).toEqual(
+          [
+            "2026-10-19T09",
+            "2026-11-02T10",
+            "2026-11-09T10",
+            "2026-11-16T10",
+            "2026-11-23T10",
+          ].map((at) => `${at}:00:00Z`),
+        );
+        expect(lines()).toEqual([
+          "EXDATE;TZID=Europe/London:20261026T100000",
+          weekly,
+        ]);
+        await quiet();
+      },
+    );
+
+    const guest = {
+      attendees: [{ email: me, self: true }, { email: "kim@example.com" }],
+    };
+    const dropped = () => conditions()[`occurrences-dropped:${one().id}`];
+
+    it("names the changed occurrences that Google dropped as it archives them, and makes none of them again", async () => {
+      now = Date.parse("2026-10-30T09:00:00Z");
+      calendar.put(me, series);
+      cancel("2026-11-09T10:00:00Z");
+      change("2026-10-26T10:00:00Z", { summary: "Budget" });
+      change("2026-11-02T10:00:00Z", {
+        start: inLondon("2026-11-03T15:00:00Z"),
+        end: inLondon("2026-11-03T16:00:00Z"),
+      });
+      await landed();
+      const { id } = row(`${me}/weekly_20261026T100000Z`);
+      later();
+      await landed();
+      expect(writes()).toHaveLength(1);
+      await landed();
+      expect(dropped()).toBe(
+        'Google Calendar dropped 2 changed occurrences of "Planning", since the series no longer repeats then. Make the changes again on the new dates if you still need them. Times are in Europe/London. Still to come: "Planning" 2026-11-03 15:00. Past: "Budget" 2026-10-26 10:00.',
+      );
+      expect(server.byId(id).state).toBe("archived");
+      expect(eventRows()).toEqual([one().id]);
+      await quiet();
+      calendar.expire(me);
+      await quiet();
+      expect(lines()).toEqual([
+        "EXDATE;TZID=Europe/London:20261109T120000",
+        weekly,
+      ]);
+    });
+
+    it("names them where the run ends right after it sent the move", async () => {
+      calendar.put(me, series);
+      cancel("2026-11-09T10:00:00Z");
+      change("2026-10-26T10:00:00Z", { summary: "Budget" });
+      await landed();
+      later();
+      const held = [server.states, server.problems, server.agreements] as const;
+      let kept: (readonly [unknown, unknown])[][] = [];
+      calendar.loseAnswer((call) => {
+        if (call.method !== "PATCH") return false;
+        kept = held.map((map) => structuredClone([...map]));
+        return true;
+      });
+      await once();
+      for (const [at, map] of held.entries()) {
+        map.clear();
+        for (const [key, value] of kept[at] ?? [])
+          (map as Map<unknown, unknown>).set(key, value);
+      }
+      expect(conditions()).toEqual({});
+      await landed();
+      expect(dropped()).toContain('"Budget" 2026-10-26 10:00');
+      expect(ahead()).not.toContain("2026-11-09T12:00:00Z");
+      expect(lines()).toEqual([
+        "EXDATE;TZID=Europe/London:20261109T120000",
+        weekly,
+      ]);
+      await quiet();
+    });
+
+    it.each([
+      [
+        "the last of a counted series that starts a week earlier",
+        { recurrence: [`${weekly};COUNT=4`] },
+        "2026-11-09T10:00:00Z",
+        ["2026-10-12T09:00:00Z", "2026-10-12T10:00:00Z"],
+      ],
+      [
+        "one before a start two weeks later",
+        {},
+        "2026-10-26T10:00:00Z",
+        ["2026-11-02T10:00:00Z", "2026-11-02T11:00:00Z"],
+      ],
+    ])("names %s", async (_, rest, at, [from = "", to = ""]) => {
+      calendar.put(me, { ...series, ...rest });
+      change(at, {
+        start: inLondon("2026-11-12T10:00:00Z"),
+        end: inLondon("2026-11-12T11:00:00Z"),
+      });
+      await landed();
+      edit(from, to);
+      await landed();
+      await landed();
+      expect(dropped()).toContain('"Planning" 2026-11-12 10:00');
+    });
+
+    it("names one of the later part of a split series, whose ID is as the first part's", async () => {
+      const id = "weekly_R20261019T090000";
+      calendar.put(me, { ...series, id });
+      calendar.put(me, {
+        ...occurrence("2026-10-26T10:00:00Z"),
+        recurringEventId: id,
+        summary: "Budget",
+        start: inLondon("2026-10-26T10:00:00Z"),
+        end: inLondon("2026-10-26T11:00:00Z"),
+      });
+      await landed();
+      const { id: itemId } = row(`${me}/${id}`);
+      server.edit(itemId, {
+        starts_at: "2026-10-19T11:00:00Z",
+        ends_at: "2026-10-19T12:00:00Z",
+      });
+      await landed();
+      await landed();
+      expect(conditions()[`occurrences-dropped:${itemId}`]).toContain("Budget");
+    });
+
+    it("says nothing of one that is cancelled in Google, or whose series is deleted there since", async () => {
+      calendar.put(me, series);
+      change("2026-10-26T10:00:00Z", { summary: "Budget" });
+      change("2026-11-02T10:00:00Z", { summary: "Board" });
+      await landed();
+      cancel("2026-10-26T10:00:00Z");
+      await landed();
+      expect(eventRows()).toHaveLength(2);
+      expect(conditions()).toEqual({});
+      later();
+      await landed();
+      calendar.cancel(me, "weekly");
+      await landed();
+      expect(eventRows()).toEqual([]);
+      expect(conditions()).toEqual({});
+    });
+
+    it("names them in the scheduled run that archives them, not in a look before it", async () => {
+      calendar.put(me, series);
+      change("2026-10-26T10:00:00Z", { summary: "Budget" });
+      await looked(later, () => {
+        server.edit(one().id, { title: "Plans" });
+      });
+      expect(ahead()).toContain("2026-10-26T12:00:00Z");
+      expect(conditions()).toEqual({});
+      expect(eventRows()).toHaveLength(2);
+      await landed();
+      expect(dropped()).toContain('of "Plans"');
+    });
+
+    it("names a changed occurrence on the date that a called-off one moves to", async () => {
+      const twice = "RRULE:FREQ=WEEKLY;BYDAY=MO,WE";
+      calendar.put(me, { ...series, recurrence: [twice] });
+      cancel("2026-10-26T10:00:00Z");
+      change("2026-10-28T10:00:00Z", { summary: "Budget" });
+      await landed();
+      edit("2026-10-21T09:00:00Z", "2026-10-21T10:00:00Z", {
+        recurrence: [
+          "RRULE:FREQ=WEEKLY;BYDAY=WE,FR",
+          "EXDATE:20261026T100000Z",
+        ],
+      });
+      await landed();
+      expect(ahead().slice(0, 4)).toEqual([
+        "2026-10-21T09:00:00Z",
+        "2026-10-23T09:00:00Z",
+        "2026-10-30T10:00:00Z",
+        "2026-11-04T10:00:00Z",
+      ]);
+      await landed();
+      expect(dropped()).toContain('"Budget" 2026-10-28 10:00');
+    });
+
+    it("holds a date before a later start, for when the move is taken back", async () => {
+      calendar.put(me, series);
+      cancel("2026-10-26T10:00:00Z");
+      cancel("2026-11-09T10:00:00Z");
+      await landed();
+      edit("2026-11-02T10:00:00Z", "2026-11-02T11:00:00Z");
+      await landed();
+      expect(ahead()).toEqual([
+        "2026-11-02T10:00:00Z",
+        "2026-11-16T10:00:00Z",
+        "2026-11-23T10:00:00Z",
+      ]);
+      edit("2026-10-19T09:00:00Z", "2026-10-19T10:00:00Z");
+      await landed();
+      expect(ahead()).toEqual([
+        "2026-10-19T09:00:00Z",
+        "2026-11-02T10:00:00Z",
+        "2026-11-16T10:00:00Z",
+        "2026-11-23T10:00:00Z",
+      ]);
+      await landed();
+      await quiet();
+    });
+
+    it("calls off no date that Google would keep cancelled for another", async () => {
+      const twice = "RRULE:FREQ=WEEKLY;BYDAY=MO,WE";
+      calendar.put(me, { ...series, recurrence: [twice] });
+      cancel("2026-10-28T10:00:00Z");
+      await landed();
+      edit("2026-10-21T09:00:00Z", "2026-10-21T10:00:00Z", {
+        recurrence: [
+          "RRULE:FREQ=WEEKLY;BYDAY=WE,FR",
+          "EXDATE:20261028T100000Z",
+        ],
+      });
+      await landed();
+      expect(patches()[0]).toEqual([
+        "PATCH",
+        { recurrence: [twice, "EXDATE:20261028T100000Z"] },
+      ]);
+      expect(ahead().slice(0, 4)).toEqual([
+        "2026-10-21T09:00:00Z",
+        "2026-10-23T09:00:00Z",
+        "2026-10-28T10:00:00Z",
+        "2026-11-04T10:00:00Z",
+      ]);
+      await landed();
+      await quiet();
+    });
+
+    it("takes no change of an all-day series' zone alone for a move", async () => {
+      calendar.put(me, {
+        ...series,
+        start: { date: "2026-10-19" },
+        end: { date: "2026-10-20" },
+        recurrence: ["EXDATE;VALUE=DATE:20261026", weekly],
+      });
+      await landed();
+      server.edit(one().id, { timezone: "America/New_York" });
+      await landed();
+      expect(Object.keys(writes()[0]?.body ?? {})).toEqual(["start", "end"]);
+    });
+
+    it("keeps the last date of a series that ends at its start", async () => {
+      calendar.put(me, {
+        ...series,
+        recurrence: [`${weekly};UNTIL=20261102T100000Z`],
+      });
+      await landed();
+      later();
+      await landed();
+      expect(ahead()).toEqual([
+        "2026-10-19T11:00:00Z",
+        "2026-10-26T12:00:00Z",
+        "2026-11-02T12:00:00Z",
+      ]);
+      expect(lines()).toEqual([`${weekly};UNTIL=20261102T120000Z`]);
+      await quiet();
+    });
+
+    it.each([
+      ["another hour", ["2026-10-19T11:00:00Z", "2026-10-19T12:00:00Z"]],
+      ["a start after it", ["2026-11-02T10:00:00Z", "2026-11-02T11:00:00Z"]],
+    ])(
+      "isn't moved to %s where that would delete an occurrence still to come with a guest of its own",
+      async (_, [from = "", to = ""]) => {
+        calendar.put(me, series);
+        change("2026-10-26T10:00:00Z", guest);
+        await landed();
+        edit(from, to);
+        await landed();
+        expect(writes()).toEqual([]);
+        const said = conditions()[`declined:${one().id}`];
+        expect(said).toContain("2026-10-26T10:00:00Z");
+        expect(said).toContain("guests other than the account");
+        expect(one().properties["starts_at"]).toBe("2026-10-19T09:00:00Z");
+      },
+    );
+
+    it("isn't moved where a called-off date would take the place of an occurrence with a guest", async () => {
+      calendar.put(me, {
+        ...series,
+        recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=MO,WE"],
+      });
+      cancel("2026-10-26T10:00:00Z");
+      change("2026-10-28T10:00:00Z", guest);
+      await landed();
+      edit("2026-10-21T09:00:00Z", "2026-10-21T10:00:00Z", {
+        recurrence: [
+          "RRULE:FREQ=WEEKLY;BYDAY=WE,FR",
+          "EXDATE:20261026T100000Z",
+        ],
+      });
+      await landed();
+      expect(writes()).toEqual([]);
+      expect(conditions()[`declined:${one().id}`]).toContain(
+        "2026-10-28T10:00:00Z",
+      );
+    });
+
+    it("is moved where Google keeps the occurrence that has a guest", async () => {
+      calendar.put(me, series);
+      change("2026-11-09T10:00:00Z", guest);
+      await landed();
+      edit("2026-10-26T10:00:00Z", "2026-10-26T11:00:00Z");
+      await landed();
+      expect(Object.keys(writes()[0]?.body ?? {})).toEqual(["start", "end"]);
+      expect(writes()).toHaveLength(1);
+      await landed();
+      expect(eventRows()).toHaveLength(2);
+      await quiet();
+    });
+
+    it("is moved past an occurrence with a guest that is over, and names it", async () => {
+      now = Date.parse("2026-10-26T11:00:00Z");
+      calendar.put(me, series);
+      change("2026-10-26T10:00:00Z", { ...guest, summary: "Budget" });
+      await landed();
+      later();
+      await landed();
+      expect(writes()).toHaveLength(1);
+      await landed();
+      expect(dropped()).toContain('Past: "Budget" 2026-10-26 10:00.');
+    });
+
+    it("says what to do where an occurrence is restored that its series let go of", async () => {
+      calendar.getsCancelled = true;
+      calendar.put(me, series);
+      change("2026-10-26T10:00:00Z", { summary: "Budget" });
+      await landed();
+      const { id } = row(`${me}/weekly_20261026T100000Z`);
+      server.trash(id);
+      await landed();
+      later();
+      await landed();
+      await landed();
+      expect(ahead()).not.toContain("2026-10-26T12:00:00Z");
+      server.restore(id);
+      await landed();
+      expect(Object.keys(conditions())).toEqual([`declined:${id}`]);
+      expect(conditions()[`declined:${id}`]).toContain(
+        "take the date's EXDATE out of the recurrence of the series",
+      );
+      await landed();
+      expect(server.byId(id).state).toBe("archived");
+      server.edit(one().id, { recurrence: [weekly] });
+      await landed();
+      expect(ahead()).toContain("2026-10-26T12:00:00Z");
+    });
+
+    it("names in full what fits a condition, the latest of the past dates first", async () => {
+      now = Date.parse("2026-12-30T09:00:00Z");
+      calendar.put(me, series);
+      for (let week = 1; week <= 9; week += 1) {
+        const at = new Date(Date.UTC(2026, 9, 26 + 7 * week, 10)).toISOString();
+        change(at.replace(".000", ""), { summary: `Week ${String(week)}` });
+      }
+      await landed();
+      later();
+      await landed();
+      await landed();
+      const said = dropped() ?? "";
+      expect(said).toMatch(/^Google Calendar dropped 9 changed occurrences/);
+      expect(said).toContain(
+        'Times are in Europe/London. Past: "Week 9" 2026-12-28 10:00, "Week 8"',
+      );
+      expect(said.length).toBeLessThanOrEqual(500);
+    });
+  });
+
+  describe("moved in Marfa, where more than its time changes", () => {
+    beforeEach(() => {
+      now = Date.parse("2026-10-01T09:00:00Z");
+    });
+    const monthly = {
+      ...series,
+      id: "monthly",
+      start: { dateTime: "2026-10-05T09:00:00Z", timeZone: london },
+      end: { dateTime: "2026-10-05T10:00:00Z", timeZone: london },
+      recurrence: ["RRULE:FREQ=MONTHLY;BYDAY=1MO"],
+    };
+    const cancelMonth = (at: string): void => {
+      calendar.cancel(me, `monthly_${at.replace(/[-:]/g, "")}`, {
+        recurringEventId: "monthly",
+        originalStartTime: { dateTime: at, timeZone: london },
+      });
+    };
+
+    it("names a cancelled date that the new repeat has no date for", async () => {
+      calendar.put(me, monthly);
+      cancelMonth("2026-11-02T10:00:00Z");
+      cancelMonth("2026-12-07T10:00:00Z");
+      await landed();
+      const one = row(`${me}/monthly`);
+      server.edit(one.id, {
+        starts_at: "2026-10-13T09:00:00Z",
+        ends_at: "2026-10-13T10:00:00Z",
+        recurrence: [
+          "RRULE:FREQ=MONTHLY;BYDAY=2TU",
+          "EXDATE:20261102T100000Z,20261207T100000Z",
+        ],
+      });
+
+      await landed();
+
+      // 2 November moves by eight days to the second Tuesday. 7 December doesn't: that is a week earlier.
+      expect(calendar.ahead(me, "monthly", "2026-12-31")).toEqual([
+        "2026-10-13T09:00:00Z",
+        "2026-12-08T10:00:00Z",
+      ]);
+      expect(conditions()).toEqual({
+        [`dates-unmatched:${one.id}`]:
+          '"Planning" was moved, and no date of it is sure to take the place of 1 called-off date. Check the series in Google Calendar, and cancel any date that shouldn\'t go ahead. Times are in Europe/London. Still to come: 2026-12-07 10:00.',
+      });
+      const sent = writes().length;
+      await landed();
+      await landed();
+      expect(writes()).toHaveLength(sent);
+      expect(conditions()).toEqual({});
+    });
+
+    it("names it where Google doesn't answer", async () => {
+      calendar.put(me, monthly);
+      cancelMonth("2026-12-07T10:00:00Z");
+      await landed();
+      const one = row(`${me}/monthly`);
+      server.edit(one.id, {
+        starts_at: "2026-10-13T09:00:00Z",
+        ends_at: "2026-10-13T10:00:00Z",
+        recurrence: ["RRULE:FREQ=MONTHLY;BYDAY=2TU", "EXDATE:20261207T100000Z"],
+      });
+      calendar.loseAnswer((call) => call.method === "PATCH");
+      await landed();
+      expect(conditions()[`dates-unmatched:${one.id}`]).toContain(
+        "shouldn't go ahead. Google Calendar hasn't said whether it took the change. Times are in Europe/London. Still to come: 2026-12-07 10:00.",
+      );
+    });
+
+    it("keeps its dates cancelled on another calendar at another time", async () => {
+      calendar.put(me, series);
+      const { id, ...rest } = occurrence("2026-10-26T10:00:00Z");
+      calendar.cancel(me, id, rest);
+      await landed();
+      const one = row(`${me}/weekly`);
+      const edge = server.edges.find(
+        (e) => e.from_id === one.id && e.edge_type === inCalendar,
+      );
+      if (edge === undefined) throw new Error("no edge");
+      server.updateEdge(edge.id, { to_id: calendarRow(team).id });
+      server.edit(one.id, {
+        starts_at: "2026-10-19T11:00:00Z",
+        ends_at: "2026-10-19T12:00:00Z",
+      });
+      await landed();
+      expect(calendar.ahead(team, "weekly", "2026-11-04")).toEqual([
+        "2026-10-19T11:00:00Z",
+        "2026-11-02T12:00:00Z",
+      ]);
+      expect(server.byId(one.id).properties["recurrence"]).toEqual([
+        "EXDATE;TZID=America/Los_Angeles:20261026T050000",
+        "RRULE:FREQ=WEEKLY;BYDAY=MO",
+      ]);
+      const sent = writes().length;
+      await landed();
+      await landed();
+      expect(writes()).toHaveLength(sent);
+      expect(eventRows()).toEqual([one.id]);
+      expect(conditions()).toEqual({});
     });
   });
 
@@ -4449,9 +5201,18 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
   const weekly = {
     recurrence: ["RRULE:FREQ=WEEKLY;COUNT=20"],
   };
-  const occurrence = "weekly_20261001T090000Z";
+  // Of a series that stays where it is, since Google drops the occurrences of one that moves.
+  const occurrence = "other_20261001T090000Z";
+  const other = {
+    id: "other",
+    ...self,
+    summary: "Other",
+    start: at("2026-10-01T09:00:00Z"),
+    end: at("2026-10-01T10:00:00Z"),
+    ...weekly,
+  };
   const replaced = {
-    recurringEventId: "weekly",
+    recurringEventId: "other",
     originalStartTime: at("2026-10-01T09:00:00Z"),
   };
 
@@ -4459,6 +5220,7 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
   function putThree(details: Record<string, unknown>): string[] {
     calendar.put(me, { id: "e1", ...self, ...details });
     calendar.put(me, { id: "weekly", ...self, ...details, ...weekly });
+    calendar.put(me, other);
     calendar.put(me, { id: occurrence, ...self, ...details, ...replaced });
     return ["e1", "weekly", occurrence];
   }
@@ -4546,6 +5308,56 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
       });
     }
     expect(Object.keys(conditions())).toEqual([unwritten]);
+  });
+
+  it("keeps the cancelled dates of a moved series cancelled when the mapping leaves out how it repeats", async () => {
+    mapTo(from("title", "starts_at", "ends_at"));
+    calendar.put(me, other);
+    calendar.cancel(me, "other_20261008T090000Z", {
+      recurringEventId: "other",
+      originalStartTime: at("2026-10-08T09:00:00Z"),
+    });
+    await landed();
+    server.edit(dated("other").id, {
+      starts_at: "2026-10-02T11:00:00Z",
+      ends_at: "2026-10-02T12:00:00Z",
+    });
+    await landed();
+    expect(calendar.ahead(me, "other", "2026-10-20")).toEqual([
+      "2026-10-02T11:00:00Z",
+      "2026-10-16T11:00:00Z",
+    ]);
+    expect(Object.keys(conditions())).toEqual([unwritten]);
+  });
+
+  it("leaves a date live that Google brings back while its series is moved", async () => {
+    mapTo(from("title", "starts_at", "ends_at", "recurrence"));
+    calendar.put(me, other);
+    const week = {
+      recurringEventId: "other",
+      originalStartTime: at("2026-10-08T09:00:00Z"),
+    };
+    calendar.cancel(me, "other_20261008T090000Z", week);
+    await landed();
+    server.edit(dated("other").id, {
+      starts_at: "2026-10-01T11:00:00Z",
+      ends_at: "2026-10-01T12:00:00Z",
+    });
+    calendar.failNext((call) => {
+      if (call.path.endsWith("/other"))
+        calendar.put(me, {
+          ...other,
+          ...week,
+          id: "other_20261008T090000Z",
+          recurrence: undefined,
+        });
+      return false;
+    }, 500);
+    await landed();
+    expect(calendar.ahead(me, "other", "2026-10-10")).toEqual([
+      "2026-10-01T11:00:00Z",
+      "2026-10-08T11:00:00Z",
+    ]);
   });
 
   it("keeps the days of an all-day event moved into a clock change when only its start is mapped", async () => {

@@ -10,6 +10,8 @@ import { GoogleError, type Access } from "@withmarfa/google";
 import {
   CalendarApi,
   isJson,
+  object,
+  text,
   tokenExpired,
   type Json,
   type Listing,
@@ -25,17 +27,24 @@ import {
   appointment,
   calendarEntry,
   calendarOf,
+  counted,
   deletingOf,
   eventEntry,
   eventOf,
   linkOf,
+  listed,
   makingOf,
   owned,
   replacingOf,
   splitLink,
+  startOf,
+  timesOf,
+  untitled,
+  zoneOf,
   type CalendarInfo,
   type GoogleEvent,
 } from "./events.js";
+import { msOf } from "./move.js";
 import {
   carried,
   cancellationOf,
@@ -442,7 +451,12 @@ async function syncCalendar(
   const archive = [...plan.archive].filter(
     (link) => context.hints === undefined || named?.has(link) === true,
   );
-  if (archive.length > 0) await scoped.archive(eventType, archive);
+  if (archive.length > 0) {
+    // The write that asked for one to be read again has said why.
+    const unsaid = items.filter(({ id }) => !again.has(id as string));
+    await sayDropped(run, scoped, calendar, unsaid, new Set(archive));
+    await scoped.archive(eventType, archive);
+  }
   if (plan.skipped.length > 0) {
     context.log.condition(
       `events-skipped:${calendar.id}`,
@@ -518,6 +532,61 @@ function waitingOn(context: Context, calendarId: string): Set<string> {
     if (target?.calendarId === calendarId) ids.add(target.eventId);
   }
   return ids;
+}
+
+// Google lists an occurrence that its changed series has no date for as cancelled, and leaves out which series it was of (live calendar, 2026-12-26).
+async function sayDropped(
+  { context, now }: Run,
+  scoped: Scoped,
+  calendar: CalendarInfo,
+  items: readonly Json[],
+  archive: ReadonlySet<string>,
+): Promise<void> {
+  const link = (id: string) => linkOf(calendar.id, id);
+  const lone = items
+    .flatMap((raw) => eventOf(raw) ?? [])
+    .filter(
+      (event) =>
+        event.recurringEventId === undefined &&
+        cancellationOf(event) !== undefined,
+    );
+  const rows = await rowsOf(
+    scoped,
+    lone.map(({ id }) => link(id)),
+  );
+  const dropped = new Map<string, GoogleEvent[]>();
+  for (const event of lone) {
+    const row = rows.get(link(event.id));
+    if (row === undefined) continue;
+    const named = row.properties["recurring_event_id"];
+    const series =
+      typeof named === "string"
+        ? named
+        : event.id.slice(0, event.id.lastIndexOf("_"));
+    dropped.set(series, [...(dropped.get(series) ?? []), event]);
+  }
+  const left = [...dropped.keys()].map(link).filter((one) => !archive.has(one));
+  for (const [key, { id, properties }] of await rowsOf(scoped, left)) {
+    const own = dropped.get(splitLink(key)?.eventId ?? "") ?? [];
+    const zone = zoneOf(
+      ...own.map(({ raw }) => text(object(raw, "start"), "timeZone")),
+      calendar.zone,
+    );
+    const dates = own.flatMap((event) => {
+      const at =
+        startOf(object(event.raw, "start"), zone)?.start ??
+        cancellationOf(event);
+      if (at === undefined) return [];
+      const last = timesOf(event, calendar)?.last ?? msOf(at);
+      const title = text(event.raw, "summary") ?? untitled;
+      return { at, title, isOver: last <= now() };
+    });
+    const title = properties["title"];
+    context.log.condition(
+      `occurrences-dropped:${id}`,
+      `Google Calendar dropped ${counted(own.length, "changed occurrence")} of "${typeof title === "string" ? title : untitled}", since the series no longer repeats then. Make the changes again on the new dates if you still need them. ${listed(dates, zone)}`,
+    );
+  }
 }
 
 function cancellationsOf(items: readonly Json[], id: string): Cancellation[] {

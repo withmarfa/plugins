@@ -45,7 +45,7 @@ export const GROUPS = [
   { name: "inbound-retry", instance: "shared", statements: 5, seconds: 9 },
   { name: "holds", instance: "shared", statements: 9 },
   { name: "plugins", instance: "own", statements: 5, seconds: 2 },
-  { name: "google-calendar", instance: "hooks", statements: 10 },
+  { name: "google-calendar", instance: "hooks", statements: 11 },
   { name: "google-contacts", instance: "hooks", statements: 13, seconds: 20 },
   { name: "google-sign-in", instance: "hooks", statements: 5, seconds: 2 },
   { name: "google-tasks", instance: "hooks", statements: 18 },
