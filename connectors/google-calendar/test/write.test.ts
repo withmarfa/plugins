@@ -3739,7 +3739,7 @@ describe("a series", () => {
       ]);
       expect(conditions()).toEqual({
         [`occurrences-dropped:${one().id}`]:
-          'Google Calendar dropped 2 changed occurrences of "Planning", since the series didn\'t repeat then for a while. Make the changes again if you still need them. Times are in Europe/London. Still to come: "Budget" 2026-10-26 10:00, "Planning" 2026-11-03 15:00.',
+          'Google Calendar dropped 2 changed occurrences of "Planning", since the series left their dates for a while. Make the changes again if you still need them. The earlier versions of each occurrence in Marfa show what they were. Times are in Europe/London. Still to come: "Budget" 2026-10-26 10:00, "Planning" 2026-11-03 15:00.',
       });
       await landed();
       await quiet();

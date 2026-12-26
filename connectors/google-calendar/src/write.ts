@@ -1655,7 +1655,7 @@ async function backAsPlain(
     own,
     calendar,
     session.now(),
-    "the series didn't repeat then for a while. Make the changes again if you still need them",
+    "the series left their dates for a while. Make the changes again if you still need them. The earlier versions of each occurrence in Marfa show what they were",
   );
 }
 
