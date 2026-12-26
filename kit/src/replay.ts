@@ -3,6 +3,7 @@ import {
   at,
   marksOf,
   stateEdited,
+  vendorConnections,
   type Agreement,
 } from "./agreement.js";
 import { positionOn } from "./connections.js";
@@ -145,10 +146,17 @@ function isReplaced(
   for (const [type, { added, removed, moved }] of Object.entries(connections)) {
     const edgeTo = ({ id }: Item): Edge | undefined =>
       edges.find((edge) => edge.edge_type === type && edge.to_id === id);
-    const isHeld = (row: Item): boolean => edgeTo(row) !== undefined;
+    const agreed = (agreement && vendorConnections(agreement, type)) ?? [];
     parts.push(
-      ...added.map((row) => ({ stands: isHeld(row), isVendors: true })),
-      ...removed.map((row) => ({ stands: !isHeld(row), isVendors: true })),
+      ...added.map((row) => ({
+        stands: edgeTo(row) !== undefined,
+        isVendors: true,
+      })),
+      // Where the vendor has since taken it out too, nothing is left to send.
+      ...removed.map((row) => ({
+        stands: edgeTo(row) === undefined && agreed.includes(row.id),
+        isVendors: true,
+      })),
       ...moved.map(({ item: row, position }) => {
         const edge = edgeTo(row);
         const place = edge && positionOn(edge);

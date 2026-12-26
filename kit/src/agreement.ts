@@ -471,14 +471,10 @@ export function agreeSentEdges(
   const taken = added.filter((target) => named.has(target));
   const tookOne = holdsOne && taken.length > 0;
   const tookNone = taken.length === 0 && (ruledOut || (holdsOne && !emptied));
-  const all = [...new Set([...added, ...removed, ...Object.keys(at)])];
+  const all = [...added, ...removed, ...Object.keys(at)];
   const told = all.filter((target) => !unread.has(target));
-  const isWhole =
-    tookOne ||
-    (holdsOne &&
-      (added.length > 0 ? added : all).every((one) => told.includes(one)));
+  const isWhole = tookOne || told.length === all.length;
   const settled = new Set(isWhole ? all : holdsOne ? [] : told);
-  if (settled.size === 0) return agreement;
   const placed: Record<string, number | null> = {};
   for (const [target, places] of Object.entries(at)) {
     const place = named.get(target) ?? null;

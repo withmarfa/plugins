@@ -27,7 +27,7 @@ import {
   type Rows,
   type Spec,
 } from "./rows.js";
-import type { JournaledCarried, OutboundRecord } from "./outbound.js";
+import type { JournaledCarried } from "./outbound.js";
 import { takesPosition, wireOf } from "./shipped.js";
 import {
   capBytes,
@@ -875,14 +875,12 @@ export class Connections {
       const isMoved =
         added.length > 0 &&
         ([...rows.keys()].some((target) => !known.has(target)) ||
-          (unread.size === 0 &&
-            one.rowless.some((target) => !one.before.includes(keyOf(target)))));
+          one.rowless.some((target) => !one.before.includes(keyOf(target))));
       const next = agreeSentEdges(agreement, type, rows, {
         holdsOne: isOne,
         ruledOut: isOne ? one.said.length > 0 : isMoved,
         unread: one.isOff ? unread : new Set(),
       });
-      if (next === agreement) continue;
       this.store.set(id, {
         ...next,
         waiting: {
@@ -968,13 +966,17 @@ export class Connections {
     // Which of the targets agreed the vendor still names can't be told while it
     // names one that the key can't read, nor whether a person removed one.
     const unread = absent.some((key) => this.isOff(targetOf(key).type));
-    if (unread)
+    if (unread) {
+      // Nor whether it was the change sent that took out one still marked so.
+      for (const target of agreement.edges?.sent?.[type]?.removed ?? [])
+        if (agreed.has(target)) wanted.add(target);
       for (const target of await this.absent(
         [...agreed].filter(
           (target) => !wanted.has(target) && (current.has(target) || !mirror),
         ),
       ))
         wanted.add(target);
+    }
     // Nor which of them it is that the vendor names, once a purge left only its key.
     if (!mirror && named.some((target) => purged.has(keyOf(target))))
       for (const target of agreed) if (!current.has(target)) wanted.add(target);
@@ -1773,21 +1775,17 @@ export class Connections {
   // What a journaled change leaves agreed, from what is agreed now: a read since
   // it was sent may have agreed on more.
   agreedAfter(
-    change: Pick<OutboundRecord, "change" | "agreement">,
+    sentOn: Agreement["connections"] = {},
     moved: JournaledCarried,
     now: Agreement["connections"] = {},
   ): JournaledCarried {
-    const sentOn = change.agreement?.connections ?? {};
     const agreed: Record<string, string[]> = { ...now };
     for (const [type, to] of Object.entries(moved.agreed)) {
-      const from = change.change.kind === "created" ? [] : (sentOn[type] ?? []);
-      const added = to.filter((target) => !from.includes(target));
-      const kind = this.kinds.get(type);
-      const replaces = added.length > 0 && kind !== undefined && holdsOne(kind);
+      const from = sentOn[type] ?? [];
       const left = (now[type] ?? from).filter(
-        (target) =>
-          !replaces && (to.includes(target) || !from.includes(target)),
+        (target) => to.includes(target) || !from.includes(target),
       );
+      const added = to.filter((target) => !from.includes(target));
       agreed[type] = [...new Set([...left, ...added])].sort();
     }
     return { ...moved, agreed };

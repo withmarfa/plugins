@@ -5387,7 +5387,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   const movedSince = (record: OutboundRecord): JournaledCarried | undefined =>
     record.moved &&
     connections.agreedAfter(
-      record,
+      record.agreement?.connections,
       record.moved,
       store.get(record.change.item.id)?.connections,
     );
@@ -7058,11 +7058,16 @@ export async function runOnce<E extends SettingsDeclaration>(
     current.state !== "trashed" &&
     kind.connections.size > 0 &&
     (changeKind === "created" || waiting?.[connectionsKey] !== undefined);
+  // The rows of which `sendsOf` found no connection to send, so that `carry` asks
+  // nothing of each. The next run reads a change since from the log.
+  const unmoved = new Map<string, { agreement: Agreement; moved: Carried }>();
   const movedOf = async (
     planned: Planned,
     agreement: Agreement,
   ): Promise<Carried | undefined> => {
     const { kind, current, changeKind } = planned;
+    const known = unmoved.get(current.id);
+    if (known?.agreement === agreement) return known.moved;
     return carriesConnections(planned, agreement)
       ? connections.changes(
           current,
@@ -7349,6 +7354,14 @@ export async function runOnce<E extends SettingsDeclaration>(
     });
     const moved =
       moving.length === 0 ? undefined : await connections.changesOf(moving);
+    for (const { item, agreement } of moving) {
+      const found = moved?.get(item.id);
+      if (
+        found?.deferred === false &&
+        Object.keys(found.connections).length === 0
+      )
+        unmoved.set(item.id, { agreement, moved: found });
+    }
     const edges = new Map(
       moving.map(({ item: { id } }) => [id, sentOf(moved?.get(id))]),
     );

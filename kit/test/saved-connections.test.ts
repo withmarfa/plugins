@@ -458,6 +458,14 @@ describe("a change of connections that the service took without an answer", () =
     inBoth(["one"], ["x", "z"]);
   });
 
+  it("gives way where the service took the item out, though the person undid the move", async () => {
+    move("a", inList.id, "one");
+    put("a", { [inList.id]: [] });
+    await run();
+    await run();
+    inBoth([], ["x", "z"]);
+  });
+
   it("is let go where a run that reads everything says nothing of the item", async () => {
     move("a", inList.id, "one");
     changed = new Set();
@@ -670,6 +678,18 @@ describe("a change of connections that the service didn't take", () => {
     expect(atService("a", blocks.id)).toEqual(["x", "y"]);
   });
 
+  it("stays where the service took the item out of its one list, and the person put it back", async () => {
+    await run();
+    erase("a", inList.id);
+    failing = "unanswered";
+    await run();
+    draw("a", inList.id, "two");
+    await run();
+    await run();
+    expect(atService("a", inList.id)).toEqual(["two"]);
+    expect(targetsOf("a", inList.id)).toEqual(["two"]);
+  });
+
   it("is agreed as far as the service says that it took it", async () => {
     held.answer = (change) => {
       held.answer = take;
@@ -880,13 +900,49 @@ describe("a journaled change of a connection", () => {
       expect(await landed(["one"], [])).toEqual([]);
     });
 
-    it("is sent where some of it still stands", async () => {
-      draw("a", blocks.id, "three");
-      failing = limited();
-      await run();
-      move("a", inList.id, "one");
-      expect(await landed(["one"], ["three"])).not.toEqual([]);
-    });
+    it.each([true, false])(
+      "is sent as it was where what it did of another type still stands, drawn: %s",
+      async (drawn) => {
+        if (drawn) draw("a", blocks.id, "three");
+        else {
+          put("a", { [inList.id]: ["one"], [blocks.id]: ["three"] });
+          move("a", inList.id, "one");
+          await run();
+          await run();
+          move("a", inList.id, "two");
+          erase("a", blocks.id, "three");
+        }
+        failing = limited();
+        const change = await run();
+        expect(change).toHaveLength(1);
+        move("a", inList.id, "one");
+        expect(await landed(["one"], drawn ? ["three"] : [])).toEqual(change);
+      },
+    );
+
+    it.each([
+      [1, []],
+      [7, [{ a: { [inCollection.id]: ["two@3"] } }]],
+    ])(
+      "is sent for a position only where the person has set another since, now %i",
+      async (position, first) => {
+        put("a", { [inCollection.id]: [["two", 1]] });
+        await run();
+        await run();
+        await run();
+        const place = (to: number): void => {
+          harness.server.updateEdge(edgeOf("a", inCollection.id).id, {
+            properties: { position: to },
+          });
+        };
+        place(3);
+        failing = limited();
+        expect(await run()).toHaveLength(1);
+        place(position);
+        expect(await landed(["two"], [])).toEqual(first);
+        expect(service.get("a")?.[inCollection.id]?.get("two")).toBe(position);
+      },
+    );
 
     it("is sent where an edit beside it still stands", async () => {
       harness.server.edit(row("a").id, { note: "on" });
@@ -895,6 +951,26 @@ describe("a journaled change of a connection", () => {
       move("a", inList.id, "one");
       expect(await landed(["one"], [])).not.toEqual([]);
     });
+  });
+
+  it("isn't sent once nothing of it is left, as the service moved the item on since", async () => {
+    put("a", { [inCollection.id]: ["one"] });
+    failing = "unsent";
+    await run();
+    await run();
+    erase("a", inCollection.id);
+    draw("a", inCollection.id, "two");
+    failing = "unsent";
+    await run();
+    put("a", { [inCollection.id]: ["three"] });
+    failing = "unsent";
+    await run();
+    expect(targetsOf("a", inCollection.id)).toEqual(["three", "two"]);
+    erase("a", inCollection.id, "two");
+    expect(await run()).toEqual([]);
+    expect(await run()).toEqual([]);
+    expect(atService("a", inCollection.id)).toEqual(["three"]);
+    expect(targetsOf("a", inCollection.id)).toEqual(["three"]);
   });
 
   it("is told from the service's own where a run stopped once it was limited", async () => {
@@ -1959,21 +2035,31 @@ describe("a target that isn't in Marfa while a mark stands", () => {
 });
 
 describe("connections of a type that also reaches items of a kind that is off", () => {
-  const readsOff: typeof reads = (context) =>
-    context.upsert(
-      testType.id,
-      [...service.keys()].map((id) => {
-        const { connections = {}, ...rest } = entry(id);
-        const named = [
-          ...(connections[blocks.id] ?? []),
-          { type: noteType.id, id: "off" },
-        ];
-        return {
-          ...rest,
-          connections: { ...connections, [blocks.id]: named },
-        };
-      }),
-    );
+  // The service names one of that kind beside the others.
+  const naming =
+    (off: string, leaves?: string): typeof reads =>
+    (context) =>
+      context.upsert(
+        testType.id,
+        [...service.keys()].map((id) => {
+          const { connections = {}, ...rest } = entry(id);
+          const named = [
+            ...(connections[blocks.id] ?? []),
+            { type: noteType.id, id: off },
+          ];
+          return {
+            ...rest,
+            connections:
+              id === leaves ? {} : { ...connections, [blocks.id]: named },
+          };
+        }),
+      );
+  const mapNotes = (enabled: boolean): void => {
+    const { mapping } = harness.server;
+    mapping.version += 1;
+    mapping.kinds["note"] = { enabled, target_type: noteType.id };
+    harness.server.saveMapping();
+  };
   const start = async (items: Record<string, Named>): Promise<void> => {
     held.connections = [
       { ...blocks, to_type_constraints: [testType.id, noteType.id] },
@@ -1983,12 +2069,8 @@ describe("connections of a type that also reaches items of a kind that is off", 
       type_permissions: { [testType.id]: "write", [noteType.id]: "write" },
       edge_permissions: { [blocks.id]: "write" },
     };
-    harness.server.mapping.kinds["note"] = {
-      enabled: false,
-      target_type: noteType.id,
-    };
-    harness.server.saveMapping();
-    held.twoWayRead = readsOff;
+    mapNotes(false);
+    held.twoWayRead = naming("off");
     await agreed(items);
   };
   const quiet = async (): Promise<number> => {
@@ -1996,41 +2078,45 @@ describe("connections of a type that also reaches items of a kind that is off", 
     expect(await run()).toEqual([]);
     return harness.server.requests.length - before;
   };
+  const without =
+    (say: (context: Parameters<typeof reads>[0]) => void): typeof reads =>
+    (context) => {
+      say(context);
+      return Promise.resolve();
+    };
+  const settled = async (): Promise<void> => {
+    await run();
+    await run();
+    expect(atService("a", blocks.id)).toEqual(["x", "y"]);
+    expect(targetsOf("a", blocks.id)).toEqual(["x", "y"]);
+    expect(agreement("a")?.edges).toBeUndefined();
+    expect(await run()).toEqual([]);
+  };
 
-  describe.each([
+  describe.each<[string, typeof reads | undefined]>([
     ["the next run", undefined],
     [
       "a run that couldn't read the item",
-      (context: Parameters<typeof reads>[0]) => {
+      without((context) => {
         context.unread(testType.id, ["a"]);
-      },
+      }),
     ],
     [
       "a run that found it unchanged",
-      (context: Parameters<typeof reads>[0]) => {
+      without((context) => {
         context.stillThere(testType.id, [...service.keys()]);
-      },
+      }),
     ],
+    ["a run whose entry leaves the type out", naming("off", "a")],
   ])("after a change with no answer and %s", (_, between) => {
     beforeEach(async () => {
       await start({ a: { [blocks.id]: ["x", "y"] }, x: {}, y: {}, z: {} });
     });
-    const read = async () => {
+    const read = async (): Promise<void> => {
       if (between === undefined) return;
-      held.twoWayRead = (context) => {
-        between(context);
-        return Promise.resolve();
-      };
+      held.twoWayRead = between;
       await run();
-      held.twoWayRead = readsOff;
-    };
-    const settled = async (): Promise<void> => {
-      await run();
-      await run();
-      expect(atService("a", blocks.id)).toEqual(["x", "y"]);
-      expect(targetsOf("a", blocks.id)).toEqual(["x", "y"]);
-      expect(agreement("a")?.edges).toBeUndefined();
-      expect(await run()).toEqual([]);
+      held.twoWayRead = naming("off");
     };
 
     it("keep one that the person draws again", async () => {
@@ -2050,6 +2136,18 @@ describe("connections of a type that also reaches items of a kind that is off", 
       erase("a", blocks.id, "z");
       await settled();
     });
+  });
+
+  it("keep one that the person draws again, though the service took back the other of the change", async () => {
+    await start({ a: { [blocks.id]: ["x", "y"] }, x: {}, y: {}, z: {} });
+    erase("a", blocks.id, "x");
+    draw("a", blocks.id, "z");
+    failing = "unanswered";
+    await run();
+    put("a", { [blocks.id]: ["y"] });
+    erase("a", blocks.id, "z");
+    draw("a", blocks.id, "x");
+    await settled();
   });
 
   it("cost a quiet run nothing more once a change with no answer is settled", async () => {
