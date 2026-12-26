@@ -1420,6 +1420,24 @@ describe("the position of a connection", () => {
     expect([placeOf("a"), placeOf("c")]).toEqual([1, 9]);
     expect(await run()).toEqual([]);
   });
+
+  it("is the service's where its user changed it after the last of three moves with no answer", async () => {
+    held.twoWayRead = (context) => {
+      context.stillThere(testType.id, [...service.keys()]);
+      return Promise.resolve();
+    };
+    draw("c", inCollection.id, "album");
+    for (const position of [3, 7, 3]) {
+      place("c", position);
+      failing = "unsent";
+      await run();
+    }
+    held.twoWayRead = reads;
+    put("c", { [inCollection.id]: [["album", 5]] });
+    await run();
+    await run();
+    expect([placeOf("c"), placeAtService("c")]).toEqual([5, 5]);
+  });
 });
 
 describe("a connection that the other end can hold only one of", () => {
@@ -1992,6 +2010,31 @@ describe("connections that the two sides were settled apart on", () => {
     expect(atService("a", blocks.id)).toEqual(["one", "three"]);
     expect(await run()).toEqual([]);
   });
+});
+
+it("keeps a connection that the person draws again beside one that Marfa refused before", async () => {
+  await agreed({ a: { [blocks.id]: ["x"] }, x: {}, z: {}, w: {} });
+  const served = harness.server.edgeTypes.get(blocks.id) ?? {};
+  put("a", { [blocks.id]: ["x", "w"] });
+  harness.server.beforeAnswer = (request) => {
+    const isRefused =
+      draws(request) &&
+      JSON.stringify(request.body ?? "").includes(row("w").id);
+    served["to_type_constraints"] = [isRefused ? "none" : testType.id];
+  };
+  await run();
+  expect(targetsOf("a", blocks.id)).toEqual(["x"]);
+  erase("a", blocks.id, "x");
+  draw("a", blocks.id, "z");
+  failing = "unanswered";
+  await run();
+  service.get("a")?.[blocks.id]?.delete("z");
+  draw("a", blocks.id, "x");
+  erase("a", blocks.id, "z");
+  await run();
+  await run();
+  expect(targetsOf("a", blocks.id)).toEqual(["x"]);
+  expect(atService("a", blocks.id)).toEqual(["w", "x"]);
 });
 
 describe("a target that isn't in Marfa while a mark stands", () => {

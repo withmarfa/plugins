@@ -826,7 +826,7 @@ export class Connections {
           if (agreement === undefined || kind === undefined || !said) return [];
           const agreed = vendorConnections(agreement, type) ?? [];
           const known = new Set([...agreed, ...added, ...removed]);
-          const before = agreement.pending?.[type] ?? [];
+          const before = wishes(agreement, type);
           return [{ id, type, kind, said, added, known, before }];
         },
       );
@@ -869,8 +869,14 @@ export class Connections {
       // is where the vendor moved the row itself.
       const isMoved =
         added.length > 0 &&
-        ([...rows.keys()].some((target) => !known.has(target)) ||
-          one.rowless.some((target) => !one.before.includes(keyOf(target))));
+        one.said.some((target) => {
+          const key = keyOf(target);
+          const row = found.get(key);
+          return (
+            !one.before.includes(key) &&
+            (row === undefined ? !purged.has(key) : !known.has(row.id))
+          );
+        });
       const next = agreeSentEdges(agreement, type, rows, {
         holdsOne: isOne,
         ruledOut: isOne ? one.said.length > 0 : isMoved,

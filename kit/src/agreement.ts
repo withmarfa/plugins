@@ -396,7 +396,10 @@ export function withSentEdges(
     const before = sent[type];
     const places = { ...without(before?.at, new Set(removed)) };
     for (const [target, position] of Object.entries(at))
-      places[target] = [...new Set([...(places[target] ?? []), position])];
+      places[target] = [
+        ...(places[target] ?? []).filter((one) => one !== position),
+        position,
+      ];
     const adding = new Set([
       ...(before?.added ?? []).filter((target) => !removed.includes(target)),
       ...added,
