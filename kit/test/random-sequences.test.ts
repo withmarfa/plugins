@@ -292,10 +292,12 @@ class Unit {
   // then, unless a change to the item still waits in the journal. It settles
   // nothing of an item in the bin.
   ended(read: number | undefined, inBin: boolean, begins: boolean): void {
-    // News since the kind was turned on is carried whatever was agreed before.
+    // News since the kind was turned on is carried whatever was agreed before,
+    // but to an item in the bin only as it stands once restored.
     const { heard = this.known } = this;
     // It leaves an item in the list that a person put it in before.
     if (
+      !inBin &&
       !isField(this.name) &&
       this.name !== list &&
       !begins &&
@@ -304,7 +306,7 @@ class Unit {
       this.aside = undefined;
       this.asides.clear();
     }
-    this.known = heard;
+    if (!inBin) this.known = heard;
     this.unwritten.clear();
     for (const [value, at] of this.unanswered)
       if (read !== undefined && at < read) this.unanswered.delete(value);
@@ -380,17 +382,31 @@ class Unit {
     this.asides.add(value);
   }
 
-  // The service made the item again with this, whatever it held before.
-  remade(value: Value): void {
+  // The service made the item again with this, whatever it held before. Where it
+  // gave no answer, it may as well not have taken a connection.
+  remade(value: Value, answered: boolean): void {
     const { marfa } = this.here;
     const since = marfa.from?.side === "marfa" ? marfa.from : undefined;
     this.settle();
     this.wasRemade = true;
     this.here.service = { value, from: undefined };
-    if (since === undefined || marfa.value === value) return;
-    const edit = { ...since, over: undefined, beneath: undefined };
-    this.made = [{ ...edit, before: value, reached: false, known: false }];
-    marfa.from = this.made[0];
+    const doubted = !answered && isConnection(this.name);
+    if (marfa.value === value ? !doubted : since === undefined) return;
+    const one: Made = {
+      side: "marfa",
+      value: marfa.value,
+      at: since?.at ?? 0,
+      over: undefined,
+      beneath: undefined,
+      before: value,
+      reached: marfa.value === value,
+      known: false,
+    };
+    this.made = [one];
+    marfa.from = one;
+    if (!one.reached) return;
+    this.here.service.from = one;
+    this.answered = false;
   }
 
   settle(): void {
@@ -799,6 +815,7 @@ class Sequence {
                 : name === favorite
                   ? change.favorite === true
                   : change.tags?.added.includes(name) === true,
+          failing === undefined,
         );
       }
     }
