@@ -13,21 +13,26 @@ export class ReadWhole {
   private readonly issues = new Set<string>();
   private readonly discussions = new Set<string>();
   private readonly discussionComments = new Set<string>();
+  // Every one that a row can be in, once they are known.
+  private repositories: readonly string[] | undefined;
 
   constructor({ unread }: Pick<RunContext<SettingsDeclaration>, "unread">) {
-    // A finished repository hands over each issue that it reads. A changed relation doesn't list an old closed one.
-    unread(issueType);
-    unread(discussionType, (row) => !isIn(this.discussions, row));
+    unread(issueType, (row) => this.isLeft(this.issues, row));
+    unread(discussionType, (row) => this.isLeft(this.discussions, row));
     unread(commentType, (row) => {
       const { url } = row.properties;
       const isOnIssue =
         typeof url !== "string" || !url.includes("/discussions/");
       const isOnDiscussion = typeof url !== "string" || !isOnIssue;
       return (
-        (isOnIssue && !isIn(this.issues, row)) ||
-        (isOnDiscussion && !isIn(this.discussionComments, row))
+        (isOnIssue && this.isLeft(this.issues, row)) ||
+        (isOnDiscussion && this.isLeft(this.discussionComments, row))
       );
     });
+  }
+
+  outOf(repositories: readonly string[]): void {
+    this.repositories = repositories.map((name) => name.toLowerCase());
   }
 
   issuesOf(repository: string): void {
@@ -40,7 +45,15 @@ export class ReadWhole {
     this.discussions.add(name);
     if (all) this.discussionComments.add(name);
   }
-}
 
-const isIn = (read: ReadonlySet<string>, row: Named): boolean =>
-  read.has(whereOf(row).repository?.toLowerCase() ?? "");
+  // A row that names none may be in any that wasn't finished.
+  private isLeft(read: ReadonlySet<string>, row: Named): boolean {
+    const named = whereOf(row).repository?.toLowerCase();
+    return (
+      this.repositories === undefined ||
+      this.repositories.some(
+        (one) => !read.has(one) && (named === undefined || named === one),
+      )
+    );
+  }
+}

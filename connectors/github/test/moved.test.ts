@@ -433,6 +433,125 @@ describe("an edit that GitHub took without an answer, and that was undone", () =
   );
 });
 
+describe("what GitHub never took of an issue closed long ago, undone since", () => {
+  const old = () => {
+    const at = github.ago(120);
+    const issue = github.addIssue(repository, {
+      state: "closed",
+      state_reason: "completed",
+      closed_at: at,
+    });
+    issue.updated_at = at;
+    return issue;
+  };
+  const later = (): void => {
+    marfa.advance(Math.max(1000, Date.now() - marfa.time));
+  };
+  const imported = async (...issues: Issue[]): Promise<void> => {
+    // Only what a listed issue is linked to is read so long after its close.
+    const listed = github.addIssue(repository);
+    listed.blocked_by = issues.map(({ node }) => node);
+    await ok();
+    listed.blocked_by = [];
+    await ok();
+    await ok();
+  };
+
+  it.each([
+    ["", false],
+    [" and the daily check", true],
+  ])(
+    "leaves it open once a collaborator reopens it after quiet runs%s",
+    async (_, daily) => {
+      const issue = old();
+      await imported(issue);
+      const { id } = row(issue.node);
+      later();
+      marfa.edit(id, { status: "open" });
+      github.writesLimited = { left: 99, status: 403 };
+      expect(await ok()).toContain("rate limit ran out");
+      github.writesLimited = undefined;
+      later();
+      marfa.edit(id, { status: "completed" });
+      await ok();
+      if (daily) makeDaily();
+      await ok();
+      expect(issue.state).toBe("closed");
+      later();
+      github.edit(issue, {
+        state: "open",
+        state_reason: "reopened",
+        closed_at: null,
+      });
+      await ok();
+      await ok();
+      expect([issue.state, row(issue.node).properties["status"]]).toEqual([
+        "open",
+        "open",
+      ]);
+    },
+  );
+
+  it("leaves a link that a collaborator draws after quiet runs", async () => {
+    const type = "github.relates-to";
+    const [one, other] = [old(), old()];
+    await imported(one, other);
+    later();
+    marfa.drawEdge(row(one.node).id, row(other.node).id, type);
+    github.mutationsFailing = 9;
+    expect(await ok()).toContain("waits");
+    github.mutationsFailing = 0;
+    later();
+    for (const edge of marfa.edges.filter((held) => held.edge_type === type))
+      marfa.removeEdge(edge.id);
+    await ok();
+    await ok();
+    one.relates_to = [other.node];
+    other.relates_to = [one.node];
+    github.edit(one, {});
+    await ok();
+    await ok();
+    expect(one.relates_to).toEqual([other.node]);
+    expect(marfa.edges.filter((held) => held.edge_type === type)).toHaveLength(
+      1,
+    );
+  });
+});
+
+it("leaves an edit that a collaborator makes of a comment, as one that GitHub never took, where the mapping keeps no address", async () => {
+  marfa.kindTypes = { comment: "github.comment" };
+  marfa.mapping.version += 1;
+  marfa.mapping.kinds["comment"] = {
+    enabled: true,
+    target_type: "github.comment",
+    tier: "feed",
+    fields: Object.fromEntries(
+      ["body", "from", "github_id"].map((field) => [field, { from: field }]),
+    ),
+  };
+  const comment = ours(github.addIssue(repository), "First");
+  await ok();
+  expect(row(comment.node).properties["url"]).toBeUndefined();
+  const { id } = row(comment.node);
+  marfa.advance(Math.max(1000, Date.now() - marfa.time));
+  marfa.edit(id, { body: "Second" });
+  github.mutationsLimited = 9;
+  expect(await ok()).toContain("rate limit ran out");
+  github.mutationsLimited = 0;
+  marfa.edit(id, { body: "First" });
+  await ok();
+  // It may be of a discussion, whose comments only this reads.
+  makeDaily();
+  await ok();
+  github.editComment(comment, "Second");
+  await ok();
+  await ok();
+  expect([comment.body, marfa.byId(id).properties["body"]]).toEqual([
+    "Second",
+    "Second",
+  ]);
+});
+
 it("an edit of a comment that GitHub took without an answer stays undone, though only the daily check reads the discussion", async () => {
   const discussion = github.addDiscussion(repository);
   const reply = answer(discussion, "First");

@@ -965,6 +965,7 @@ async function readAll(
       return repository;
     }
   };
+  const unsent = new Map<number, readonly string[]>();
   const releaseRefusals: string[] = [];
   const readReleases = async (
     scoped: ScopedRunContext<SettingsDeclaration>,
@@ -1064,6 +1065,7 @@ async function readAll(
           privacy,
           homesOf,
           check,
+          unsent: unsent.get(at.installation) ?? [],
           reached: (keys) => {
             coverage.reached(...keys);
           },
@@ -1075,6 +1077,7 @@ async function readAll(
           releases: repository.releases,
         }),
       };
+      unsent.delete(at.installation);
       readWhole.issuesOf(repository.name);
       await preserveFiles(
         scoped,
@@ -1203,6 +1206,13 @@ async function readAll(
     }
     return;
   }
+  readWhole.outOf(
+    [...Object.values(kept), ...Object.values(next)].map(({ name }) => name),
+  );
+  // No listing names an issue closed long ago, or one of which a link alone changed, so the first repository that an installation reads asks for them.
+  const waitingIssues = [...((await context.unsent()).get(issueType) ?? [])];
+  for (const installation of clients.keys())
+    unsent.set(installation, waitingIssues);
   const now = Date.now();
   for (const [node, at] of listed) {
     coverage.reached(`unsettled:${node}`);
@@ -1359,6 +1369,7 @@ async function syncRepository(
     privacy: Privacy;
     homesOf: HomesOf;
     check: boolean;
+    unsent: readonly string[];
     reached: (keys: readonly string[]) => void;
   },
 ): Promise<Kept> {
@@ -1447,6 +1458,7 @@ async function syncRepository(
   );
   const around = [
     ...held,
+    ...options.unsent,
     ...returningIssues,
     ...waitedBefore.keys(),
     ...(repository.again ?? []),
