@@ -6339,6 +6339,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (agreement?.state === "active")
       store.set(id, { ...agreement, state: "trashed", doubted: true });
   };
+  const isUnproven = (type: string, purge: Purge, link: string): boolean =>
+    hints !== undefined || isUnread(type, purge, link);
   // Goes once the vendor is read and before this run deletes anything there.
   const checkPurges = async (): Promise<void> => {
     const byType = new Map<string, { purge: Purge; link: string }[]>();
@@ -6351,6 +6353,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (recovered.has(purge.id)) continue;
       const link = lane(type).rows.linkOf(purge.properties);
       if (link === undefined) continue;
+      if (waitsRefused(purge) && isUnproven(type, purge, link)) continue;
       const due = byType.get(type);
       if (due === undefined) byType.set(type, [{ purge, link }]);
       else due.push({ purge, link });
@@ -6379,10 +6382,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           outbound.delete(id);
           refusedOutbound.delete(id);
         } else {
-          if (hints !== undefined || isUnread(type, purge, link)) {
-            if (waitsRefused(purge)) continue;
-            unproven.add(id);
-          }
+          if (isUnproven(type, purge, link)) unproven.add(id);
           purged.set(id, { ...purge, checked: true });
         }
         changed = true;
