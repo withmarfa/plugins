@@ -402,9 +402,7 @@ export function withSentEdges(
       ...added,
     ]);
     const empties = (write: SentEdges | EdgeWrite | undefined): boolean =>
-      write !== undefined &&
-      write.added.length === 0 &&
-      write.removed.length > 0;
+      write?.added.length === 0 && write.removed.length > 0;
     const one = sentEdges(
       adding,
       new Set([
