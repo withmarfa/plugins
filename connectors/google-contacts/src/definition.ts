@@ -73,6 +73,7 @@ export function connectorWith(
         finer: finerFields,
         agreedBase: true,
         merges: mergedFields,
+        comparesBeforeWrite: true,
         favorite: true,
         revive: true,
         // A second contact in Google would be a duplicate nobody asked for.

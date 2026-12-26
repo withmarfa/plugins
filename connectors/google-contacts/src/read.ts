@@ -157,6 +157,7 @@ class Reader {
         gone.push(id);
       else unsure.push(id);
     }
+    this.context.unread(personType, unsure);
     if (unsure.length > 0) session.askAgain(...unsure);
     else if (this.context.hints === undefined) session.askedAgain();
     return gone;

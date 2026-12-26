@@ -127,6 +127,46 @@ test.each([
   },
 );
 
+test("notes that Google took without an answer, and that were undone, stay undone after a run that Google left the contact out of", async () => {
+  const person = w.people.add({
+    ...named("Ada"),
+    biographies: [{ value: "First" }],
+  });
+  await w.once();
+  const { id } = w.row(person);
+  const now = () => [
+    person.fields["biographies"]?.[0]?.["value"],
+    w.row(person).properties["notes"],
+  ];
+  w.soon();
+  w.marfa.edit(id, { notes: "Second" });
+  w.people.arm(edit, { kind: "lost" });
+  await w.once();
+  expect(now()).toEqual(["Second", "Second"]);
+  w.soon();
+  w.marfa.edit(id, { notes: "First" });
+  w.people.inBatch = () => "left out";
+  await w.once();
+  w.people.inBatch = undefined;
+  w.soon();
+  await w.settled();
+  expect(now()).toEqual(["First", "First"]);
+});
+
+test("an edit of a contact that Google leaves out of its answer is sent", async () => {
+  const person = w.people.add(named("Ada"));
+  await w.once();
+  w.soon();
+  w.marfa.edit(w.row(person).id, { notes: "Mine" });
+  w.star(w.row(person));
+  w.people.arm(edit, { kind: "down" });
+  await w.once();
+  w.people.inBatch = () => "left out";
+  await w.once();
+  expect(person.fields["biographies"]).toMatchObject([{ value: "Mine" }]);
+  expect(person.groups.has("starred")).toBe(true);
+});
+
 test("a new first email becomes the main one in Google", async () => {
   const person = w.people.add({
     ...named("Ada"),

@@ -91,6 +91,7 @@ export function connector(options?: GoogleOptions) {
         agreedBase: true,
         merges: ["recurrence"],
         revive: "delivered",
+        comparesBeforeWrite: true,
       },
     ],
     carries: () => [eventType],
@@ -102,6 +103,7 @@ export function connector(options?: GoogleOptions) {
       const access = await google.ready();
       if (!access.has(calendarListScope)) {
         context.log.unreached({ prefixes: [...calendarChecks] });
+        context.unread(eventType);
         return;
       }
       await readCalendars({
