@@ -328,6 +328,64 @@ export async function proveGoogleCalendar(
     );
 
     await check(
+      "google-calendar: a series moved to another time in Marfa keeps the date cancelled in Google cancelled at the new time, in the write that moves it, and a condition names the changed occurrence that Google drops",
+      async () => {
+        const at = (day: string, hour: string) => ({
+          dateTime: `${day}T${hour}:00:00Z`,
+          timeZone: london,
+        });
+        const of = (day: string) => ({
+          recurringEventId: "choir",
+          originalStartTime: at(day, "18"),
+        });
+        const changed = "choir_20310519T180000Z";
+        put("choir", {
+          summary: "Choir",
+          start: at("2031-05-05", "18"),
+          end: at("2031-05-05", "19"),
+          recurrence: ["RRULE:FREQ=WEEKLY;COUNT=4"],
+        });
+        google.cancel(me, "choir_20310512T180000Z", of("2031-05-12"));
+        put(changed, {
+          ...of("2031-05-19"),
+          summary: "Choir, in the hall",
+          start: at("2031-05-19", "18"),
+          end: at("2031-05-19", "19"),
+        });
+        await settled();
+        const sent = google.writes().length;
+        const { id } = await edit(marfa, await rowOf("choir"), {
+          starts_at: "2031-05-05T16:00:00Z",
+          ends_at: "2031-05-05T17:00:00Z",
+        });
+        await run();
+        const ran = await connector.once();
+        assert.equal(ran.code, 0, ran.output);
+        const { problems } = await registration(owner, key.id);
+        assert.deepEqual(Object.keys(problems), [`occurrences-dropped:${id}`]);
+        assert.match(
+          problems[`occurrences-dropped:${id}`] ?? "",
+          /Still to come: "Choir, in the hall" 2031-05-19 19:00\./,
+        );
+        assert.equal((await rowOf(changed)).state, "archived");
+        await settled();
+        assert.equal(google.writes().length, sent + 1);
+        assert.deepEqual(google.ahead(me, "choir", "2031-06-30"), [
+          "2031-05-05T16:00:00Z",
+          "2031-05-19T16:00:00Z",
+          "2031-05-26T16:00:00Z",
+        ]);
+        assert.deepEqual(await properties("choir", "recurrence"), [
+          [
+            "EXDATE;TZID=Europe/London:20310512T170000",
+            "RRULE:FREQ=WEEKLY;COUNT=4",
+          ],
+        ]);
+        return "1 write, with 1 date moved and 1 occurrence named";
+      },
+    );
+
+    await check(
       "google-calendar: an event deleted from Marfa and restored in Google brings its row out of the bin, a series without the occurrence cancelled there, and one purged in Marfa before a run saw the restore stays in Google",
       async () => {
         const time = (day: string, hour: string) => ({

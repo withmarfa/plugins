@@ -8,7 +8,7 @@ const line = /^(EXDATE|RDATE)((?:;[^:;]*)*):(.*)$/is;
 const dateOnly = /^(\d{4})(\d{2})(\d{2})$/;
 const dateTime = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$/;
 
-function valuesOf(
+export function valuesOf(
   text: string,
   zone: string,
   name = "EXDATE",
@@ -87,7 +87,7 @@ export interface Series {
 }
 
 // The date as Google names the occurrence it cancels, however a line writes it, or `undefined` where it is none of the series'.
-function occurrenceAt(
+export function occurrenceAt(
   at: Cancellation | undefined,
   { zone, allDay }: Series,
 ): Cancellation | undefined {
@@ -97,12 +97,21 @@ function occurrenceAt(
   return dayStart(zone, day) === at.ms ? { kind: "day", day } : undefined;
 }
 
+export function datesIn(
+  lines: readonly string[],
+  zone: string,
+): Cancellation[] {
+  return lines
+    .flatMap((text) => valuesOf(text, zone))
+    .flatMap(({ at }) => at ?? []);
+}
+
 export function takenOut(
   lines: readonly string[],
   series: Series,
 ): Map<string, Cancellation> {
   const out = new Map<string, Cancellation>();
-  for (const { at } of lines.flatMap((text) => valuesOf(text, series.zone))) {
+  for (const at of datesIn(lines, series.zone)) {
     const one = occurrenceAt(at, series);
     if (one !== undefined) out.set(keyOf(one), one);
   }

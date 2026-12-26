@@ -52,31 +52,42 @@ export interface WallClock {
   readonly second: number;
 }
 
-// A time the clocks show twice is its first reading; a time they skip falls after the gap.
 export function wallClockToInstant(zone: string, wall: WallClock): number {
-  const naive = Date.UTC(
-    wall.year,
-    wall.month - 1,
-    wall.day,
-    wall.hour,
-    wall.minute,
-    wall.second,
+  return instantAt(
+    zone,
+    Date.UTC(
+      wall.year,
+      wall.month - 1,
+      wall.day,
+      wall.hour,
+      wall.minute,
+      wall.second,
+    ),
   );
+}
+
+/** What the clocks of a zone show at an instant, as if they were UTC's. */
+export function clockAt(zone: string, ms: number): number {
+  return ms + offsetMinutes(zone, ms) * 60_000;
+}
+
+// A time the clocks show twice is its first reading; a time they skip falls after the gap.
+export function instantAt(zone: string, clock: number): number {
   const day = 86_400_000;
   const offsets = [
     ...new Set([
-      offsetMinutes(zone, naive - day),
-      offsetMinutes(zone, naive + day),
+      offsetMinutes(zone, clock - day),
+      offsetMinutes(zone, clock + day),
     ]),
   ];
   const fits = offsets
-    .map((offset) => naive - offset * 60_000)
+    .map((offset) => clock - offset * 60_000)
     .filter(
       (candidate) =>
-        naive - offsetMinutes(zone, candidate) * 60_000 === candidate,
+        clock - offsetMinutes(zone, candidate) * 60_000 === candidate,
     );
   if (fits.length > 0) return Math.min(...fits);
-  return naive - Math.min(...offsets) * 60_000;
+  return clock - Math.min(...offsets) * 60_000;
 }
 
 const dateShape = /^(\d{4})-(\d{2})-(\d{2})$/;

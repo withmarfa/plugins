@@ -10,7 +10,9 @@ import {
 } from "@withmarfa/connector/markdown";
 import { flag, isJson, list, object, text, type Json } from "./api.js";
 import { calendarType, childOf, eventType, inCalendar } from "./config.js";
-import { dayStart, iso, nextDay, validZone } from "./time.js";
+import { msOf, type Start } from "./move.js";
+import type { Cancellation } from "./recurrence.js";
+import { clockAt, dayStart, iso, nextDay, validZone } from "./time.js";
 
 export interface CalendarInfo {
   readonly id: string;
@@ -181,6 +183,20 @@ export function momentOf(value: Json | undefined): Moment | undefined {
   return { date, dateTime, timeZone: text(value, "timeZone") };
 }
 
+export function startOf(
+  value: Json | undefined,
+  zone: string,
+): Start | undefined {
+  const { date, dateTime, timeZone } = momentOf(value) ?? {};
+  const own = zoneOf(timeZone, zone);
+  if (date !== undefined)
+    return { zone: own, allDay: true, start: { kind: "day", day: date } };
+  const ms = Date.parse(dateTime ?? "");
+  return Number.isFinite(ms)
+    ? { zone: own, allDay: false, start: { kind: "instant", ms } }
+    : undefined;
+}
+
 export interface GoogleEvent {
   readonly raw: Json;
   readonly id: string;
@@ -331,6 +347,41 @@ export function timesOf(event: GoogleEvent, calendar: CalendarInfo) {
     first,
     last,
   } as const;
+}
+
+export interface Listed {
+  readonly at: Cancellation;
+  readonly title?: string;
+  readonly isOver: boolean;
+}
+
+/** Dates for a condition, those still to come first, since the kit cuts one at 500 characters. */
+export function listed(dates: readonly Listed[], zone: string): string {
+  const sorted = [...dates].sort((a, b) => msOf(a.at) - msOf(b.at));
+  const some = (label: string, of: readonly Listed[]) => {
+    const texts = of.map(({ at, title }) => {
+      const date =
+        at.kind === "day"
+          ? at.day
+          : iso(clockAt(zone, at.ms)).slice(0, 16).replace("T", " ");
+      return title === undefined ? date : `"${title}" ${date}`;
+    });
+    return texts.length === 0 ? [] : [`${label}: ${texts.join(", ")}.`];
+  };
+  return [
+    ...(dates.some(({ at }) => at.kind === "instant")
+      ? [`Times are in ${zone}.`]
+      : []),
+    ...some(
+      "Still to come",
+      sorted.filter(({ isOver }) => !isOver),
+    ),
+    ...some("Past", sorted.filter(({ isOver }) => isOver).reverse()),
+  ].join(" ");
+}
+
+export function counted(count: number, what: string): string {
+  return `${String(count)} ${what}${count === 1 ? "" : "s"}`;
 }
 
 // A date-only original start of an all-day series is midnight of that date in the series' zone.

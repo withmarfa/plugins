@@ -18,6 +18,8 @@ const splitPiece = /_R\d{8}(?:T\d{6}Z?)?$/;
 interface Stored {
   event: Json;
   version: number;
+  // What said which occurrence it was, until its series had no date for it.
+  dropped?: Pick<Json, "recurringEventId" | "originalStartTime">;
 }
 
 interface Failure {
@@ -121,6 +123,25 @@ export class CalendarStub {
 
   event(calendar: string, id: string): Json | undefined {
     return this.store(calendar).get(id)?.event;
+  }
+
+  /** When the occurrences of a series that go ahead were to start, up to a day. */
+  ahead(calendar: string, series: string, until: string): string[] {
+    const store = this.store(calendar);
+    const master = store.get(series)?.event;
+    if (master === undefined || master["status"] === "cancelled") return [];
+    const cancelled = new Set(
+      [...store.values()]
+        .filter(
+          ({ event }) =>
+            event["recurringEventId"] === series &&
+            event["status"] === "cancelled",
+        )
+        .map(({ event }) => original(event)),
+    );
+    return startsOf(master, Date.parse(until))
+      .filter((at) => !leftOut(master).has(at) && !cancelled.has(at))
+      .map((at) => startAt(master, at));
   }
 
   async stop(): Promise<void> {
@@ -291,12 +312,42 @@ export class CalendarStub {
       return [204, {}];
     }
     if (call.method !== "PATCH") return refusal(405, "method");
+    if (found.dropped !== undefined)
+      return refusal(400, "Bad Request", "badRequest");
     // Stands in for Google's refusal to restore a deleted split piece, which a live calendar has not shown.
     if (found.event["status"] === "cancelled" && splitPiece.test(id)) {
       return refusal(400, "Bad Request", "badRequest");
     }
     const next = merged(found.event, call.body ?? {});
-    return [200, this.write(store, next)];
+    const { start, recurrence } = call.body ?? {};
+    if (Array.isArray(recurrence))
+      next["recurrence"] = asGoogleWrites(next, this.zoneOf(calendar));
+    const written = this.write(store, next);
+    const isMoved = start !== undefined || recurrence !== undefined;
+    if (isMoved && Array.isArray(next["recurrence"]))
+      this.settle(store, written);
+    return [200, written];
+  }
+
+  // As a live calendar did on 2026-12-26. An occurrence that its changed series has no date for, or that an `EXDATE` line
+  // leaves out, is cancelled and no longer says which it was. One that the series has a date for again is as the series is.
+  private settle(store: Map<string, Stored>, series: Json): void {
+    for (const [id, { event, dropped }] of store) {
+      const was = dropped ?? event;
+      const at = original(was);
+      if (was.recurringEventId !== series["id"] || at === undefined) continue;
+      const has = startsOf(series, at).includes(at) && !leftOut(series).has(at);
+      if (has === (dropped === undefined)) continue;
+      const { recurringEventId, originalStartTime, ...rest } = event;
+      const next = has
+        ? this.virtual(store, id)
+        : { ...rest, status: "cancelled" };
+      if (next === undefined) continue;
+      this.write(store, next);
+      const stored = store.get(id);
+      if (!has && stored !== undefined)
+        stored.dropped = { recurringEventId, originalStartTime };
+    }
   }
 
   private insert(
@@ -491,12 +542,14 @@ export class CalendarStub {
     const items = [...store.values()]
       .filter((one) => one.version > after)
       .map((one) => one.event);
-    const calendarZone = this.calendars.find((one) => one["id"] === calendar)?.[
-      "timeZone"
-    ];
     return this.page(call, items, `sync-${String(this.clock)}`, {
-      timeZone: calendarZone ?? "UTC",
+      timeZone: this.zoneOf(calendar),
     });
+  }
+
+  private zoneOf(calendar: string): string {
+    const found = this.calendars.find((one) => one["id"] === calendar);
+    return typeof found?.["timeZone"] === "string" ? found["timeZone"] : "UTC";
   }
 
   private page(
@@ -520,6 +573,163 @@ export class CalendarStub {
       },
     ];
   }
+}
+
+const dayLength = 86_400_000;
+const weekdays = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
+
+const clocks = new Map<string, Intl.DateTimeFormat>();
+
+function clockIn(zone: string, ms: number): number {
+  const clock =
+    clocks.get(zone) ??
+    new Intl.DateTimeFormat("sv-SE", {
+      timeZone: zone,
+      dateStyle: "short",
+      timeStyle: "medium",
+    });
+  clocks.set(zone, clock);
+  return Date.parse(`${clock.format(ms).replace(" ", "T")}Z`);
+}
+
+// A time that the clocks show twice is its first reading, and one that they skip is after the gap (live calendar, 2026-12-26).
+function instantOf(zone: string, wall: number): number {
+  const offsets = [wall - dayLength, wall + dayLength].map(
+    (at) => clockIn(zone, at) - at,
+  );
+  const fits = offsets
+    .map((offset) => wall - offset)
+    .filter((at) => clockIn(zone, at) === wall);
+  return fits.length > 0 ? Math.min(...fits) : wall - Math.min(...offsets);
+}
+
+function isAllDay(series: Json): boolean {
+  return (series["start"] as Json)["date"] !== undefined;
+}
+
+function linesOf(series: Json, name: string): string[] {
+  return (series["recurrence"] as string[]).filter((line) =>
+    line.startsWith(name),
+  );
+}
+
+// The starts of a series up to a time, its `EXDATE` lines aside. An all-day one is midnight of its date in UTC, as in `original`.
+export function startsOf(series: Json, until: number): number[] {
+  const start = series["start"] as Record<string, string>;
+  const zone = isAllDay(series) ? "UTC" : (start["timeZone"] ?? "UTC");
+  const first = clockIn(
+    zone,
+    Date.parse(start["dateTime"] ?? start["date"] ?? ""),
+  );
+  const found = new Set(valuesOf(series, "RDATE"));
+  const rule = new Map(
+    (linesOf(series, "RRULE")[0] ?? "")
+      .replace("RRULE:", "")
+      .split(";")
+      .map((part) => part.split("=") as [string, string]),
+  );
+  const step = Number(rule.get("INTERVAL") ?? 1);
+  const days = rule.get("BYDAY")?.split(",");
+  const end = rule.get("UNTIL");
+  const monday = (wall: number) =>
+    Math.floor((Math.floor(wall / dayLength) + 3) / 7);
+  let left = Number(rule.get("COUNT") ?? Number.POSITIVE_INFINITY);
+  for (
+    let wall = first;
+    left > 0 && wall <= until + dayLength;
+    wall += dayLength
+  ) {
+    const [date, from] = [new Date(wall), new Date(first)];
+    const day = weekdays[date.getUTCDay()] ?? "";
+    const nth = Math.ceil(date.getUTCDate() / 7);
+    const isLast =
+      new Date(wall + 7 * dayLength).getUTCMonth() !== date.getUTCMonth();
+    const months =
+      (date.getUTCFullYear() - from.getUTCFullYear()) * 12 +
+      date.getUTCMonth() -
+      from.getUTCMonth();
+    const fits = {
+      DAILY: ((wall - first) / dayLength) % step === 0,
+      WEEKLY:
+        (monday(wall) - monday(first)) % step === 0 &&
+        (days ?? [weekdays[from.getUTCDay()]]).includes(day),
+      MONTHLY:
+        months % step === 0 &&
+        (days?.some(
+          (one) =>
+            one === `${String(nth)}${day}` || (isLast && one === `-1${day}`),
+        ) ??
+          date.getUTCDate() === from.getUTCDate()),
+    }[rule.get("FREQ") ?? ""];
+    if (fits !== true && wall !== first) continue;
+    const at = instantOf(zone, wall);
+    if (end !== undefined && at > clockOf(end)) break;
+    if (fits === true) left -= 1;
+    found.add(at);
+  }
+  return [...found].filter((at) => at <= until).sort((a, b) => a - b);
+}
+
+function clockOf(value: string): number {
+  return Date.parse(
+    value.replace(
+      /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})Z?)?$/,
+      (_, y, m, d, h = "00", min = "00", s = "00") =>
+        `${String(y)}-${String(m)}-${String(d)}T${String(h)}:${String(min)}:${String(s)}Z`,
+    ),
+  );
+}
+
+function valuesOf(series: Json, name: "EXDATE" | "RDATE"): number[] {
+  return linesOf(series, name).flatMap((line) => {
+    const zone = /TZID=([^:;]+)/.exec(line)?.[1] ?? "UTC";
+    return line
+      .slice(line.indexOf(":") + 1)
+      .split(",")
+      .flatMap((value) => {
+        if (value.includes("T") === isAllDay(series)) return [];
+        const wall = clockOf(value);
+        return [value.endsWith("Z") ? wall : instantOf(zone, wall)];
+      });
+  });
+}
+
+function leftOut(series: Json): Set<number> {
+  return new Set(valuesOf(series, "EXDATE"));
+}
+
+function startAt(series: Json, at: number): string {
+  const text = new Date(at).toISOString().replace(/\.\d{3}Z$/, "Z");
+  return isAllDay(series) ? text.slice(0, 10) : text;
+}
+
+// A live calendar, 2026-12-26: the `EXDATE` lines come back as one of each kind, in the calendar's zone, sorted and before the rule.
+function asGoogleWrites(series: Json, zone: string): string[] {
+  const timed = new Set<string>();
+  const days = new Set<string>();
+  for (const line of linesOf(series, "EXDATE")) {
+    const own = /TZID=([^:;]+)/.exec(line)?.[1] ?? "UTC";
+    for (const value of line.slice(line.indexOf(":") + 1).split(",")) {
+      if (!value.includes("T")) {
+        days.add(value);
+        continue;
+      }
+      const at = value.endsWith("Z")
+        ? clockOf(value)
+        : instantOf(own, clockOf(value));
+      const text = new Date(clockIn(zone, at)).toISOString().slice(0, 19);
+      timed.add(text.replace(/[-:]/g, ""));
+    }
+  }
+  const joined = (head: string, values: ReadonlySet<string>) =>
+    values.size === 0 ? [] : [`${head}:${[...values].sort().join(",")}`];
+  return [
+    ...joined(`EXDATE;TZID=${zone}`, timed),
+    ...joined("EXDATE;VALUE=DATE", days),
+    ...(series["recurrence"] as string[]).filter(
+      (line) => !line.startsWith("EXDATE"),
+    ),
+  ];
 }
 
 function original(event: Json): number | undefined {

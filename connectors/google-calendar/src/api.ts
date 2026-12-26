@@ -258,7 +258,7 @@ export class CalendarApi {
         showDeleted: "true",
         maxResults: "2500",
         fields:
-          "items(id,etag,updated,status,recurringEventId,originalStartTime,eventType,locked,organizer,attendees),nextPageToken",
+          "items(id,etag,updated,status,recurringEventId,originalStartTime,start,end,eventType,locked,organizer,attendees),nextPageToken",
       });
       return items;
     } catch (error) {

@@ -42,16 +42,19 @@ import {
 } from "./config.js";
 import {
   calendarOf,
+  counted,
   deletingOf,
   descriptionToGoogle,
   eventEntry,
   eventOf,
   linkOf,
+  listed,
   makingOf,
   owned,
   replacingOf,
   sameDescription,
   splitLink,
+  startOf,
   timesOf as timesAtGoogle,
   uneditable,
   untitled,
@@ -61,6 +64,13 @@ import {
   type Making,
   type Replacing,
 } from "./events.js";
+import {
+  move as moveSeries,
+  msOf,
+  Repeating,
+  type Moved,
+  type Start,
+} from "./move.js";
 import { lookAgain } from "./read.js";
 import {
   cancellationOf,
@@ -1246,9 +1256,17 @@ async function update(
     zone,
   );
   let plan: SeriesPlan | undefined;
-  if (rulesChanged(change, event)) {
+  const move = moveOf(event, fields, zone);
+  if (move !== undefined || rulesChanged(change, event)) {
     // Decided before anything is sent, so a declined change sends nothing.
-    plan = await planSeries(change, event, parts.calendarId, zone, session);
+    plan = await planSeries(
+      change,
+      event,
+      parts.calendarId,
+      zone,
+      session,
+      move && { ...move, calendar: from },
+    );
     await checkSeries(item, plan, parts, from, session);
     if (plan.lines !== undefined) fields["recurrence"] = plan.lines;
     cancelled = plan.cancelled;
@@ -1266,10 +1284,18 @@ async function update(
     await context.setLink(item, linkOf(target.id, parts.eventId));
     here = target.id;
   }
+  if (plan?.first !== undefined) {
+    current = await session.api.patch(
+      here,
+      parts.eventId,
+      { recurrence: plan.first },
+      text(current, "etag"),
+    );
+  }
   if (Object.keys(fields).length > 0) {
     current = await patchOver(
       item,
-      plan?.overruled,
+      plan,
       () =>
         session.api.patch(here, parts.eventId, fields, text(current, "etag")),
       context,
@@ -1291,18 +1317,23 @@ async function update(
     : entry;
 }
 
-// Nothing else in Marfa keeps the repeat that Google had, so it is said wherever Google may have let go of it.
+// Nothing else in Marfa keeps what Google had of a series, so what goes is said wherever Google may have let go of it.
 async function patchOver(
   item: Item,
-  overruled: readonly string[] | undefined,
+  plan: Pick<SeriesPlan, "overruled" | "lost"> | undefined,
   patch: () => Promise<Json>,
   context: WriteContext,
 ): Promise<Json> {
   const say = (unsaid = ""): void => {
-    if (overruled !== undefined)
+    if (plan?.overruled !== undefined)
       context.log.condition(
         `repeat-overruled:${item.id}`,
-        `Marfa's change to how ${named(item)} repeats was sent over a different repeat in Google Calendar, which had ${overruled.join(" ") || "none"}${unsaid}`,
+        `Marfa's change to how ${named(item)} repeats was sent over a different repeat in Google Calendar, which had ${plan.overruled.join(" ") || "none"}${unsaid}`,
+      );
+    if (plan?.lost !== undefined)
+      context.log.condition(
+        `dates-unmatched:${item.id}`,
+        `"${textOf(item, "title") ?? untitled}" was moved, and no date of it is sure to take the place of ${plan.lost.about}. Check the series in Google Calendar, and cancel any date that shouldn't go ahead${unsaid}. ${plan.lost.dates}`,
       );
   };
   try {
@@ -1329,12 +1360,16 @@ function destinationOf(change: Change, from: string): string | undefined {
 }
 
 interface SeriesPlan {
+  /** Google's own lines with dates it cancelled by name, for a request before the move, which would otherwise leave them cancelled. */
+  readonly first?: string[] | undefined;
   readonly lines: string[] | undefined;
   readonly cancel: Cancellation[];
   readonly restore: Cancellation[];
   readonly cancelled: Cancellation[];
   /** Google's rule, where Marfa's goes over it and they never agreed on it. */
   readonly overruled?: readonly string[];
+  /** The called-off dates that a moved series may bring back. */
+  readonly lost?: { readonly about: string; readonly dates: string };
   /** Whether Google changed something of the series that the row doesn't show yet. */
   readonly isNews: boolean;
 }
@@ -1348,6 +1383,27 @@ function seriesOf(event: GoogleEvent, zone: string): Series {
     zone,
     allDay: text(object(event.raw, "start"), "date") !== undefined,
   };
+}
+
+interface Move {
+  readonly from: Start;
+  readonly to: Start;
+}
+
+// Google lets go of each cancelled date of a series whose start moves. Where only its zone changes, it does so for those past a clock change (live calendar, 2026-12-25).
+function moveOf(
+  event: GoogleEvent,
+  fields: Json,
+  zone: string,
+): Move | undefined {
+  if (event.recurrence.length === 0) return undefined;
+  const from = startOf(object(event.raw, "start"), zone);
+  const to = startOf(object(fields, "start"), zone);
+  if (from === undefined || to === undefined) return undefined;
+  const isSame =
+    keyOf(from.start) === keyOf(to.start) &&
+    (from.allDay || from.zone === to.zone);
+  return isSame ? undefined : { from, to };
 }
 
 function cancelledIn(
@@ -1366,22 +1422,16 @@ function cancelledIn(
   return found;
 }
 
-interface Agreed {
-  readonly rules: readonly string[];
-  readonly dates: ReadonlyMap<string, Cancellation>;
-}
-
-// What the two sides last agreed on, `undefined` where that isn't known. A
+// The lines the two sides last agreed on, `undefined` where that isn't known. A
 // trash that reached Google leaves no line agreed, so it keeps them.
-function agreedOn(change: Change, series: Series): Agreed | undefined {
+function agreedOn(change: Change): string[] | undefined {
   const { agreed, beforeTrash, was } = change;
   const from =
     was === "trashed" && linesOf(agreed?.["recurrence"]).length === 0
       ? beforeTrash
       : agreed;
   if (!isJson(from) || !Object.hasOwn(from, "recurrence")) return;
-  const lines = linesOf(from["recurrence"]);
-  return { rules: rulesIn(lines), dates: takenOut(lines, series) };
+  return linesOf(from["recurrence"]);
 }
 
 async function keepAgreed(
@@ -1409,53 +1459,77 @@ async function planSeries(
   calendarId: string,
   zone: string,
   session: Session,
+  move?: Move & { readonly calendar: CalendarInfo },
 ): Promise<SeriesPlan> {
   const { item } = change;
   const own = event.recurrence;
   const rowLines = linesOf(item.properties["recurrence"]);
   const rowRules = rulesIn(rowLines);
   const ownRules = rulesIn(own);
-  if (rowRules.length === 0 && own.length > 0) {
+  const isEdited = change.changed.has("recurrence");
+  if (isEdited && rowRules.length === 0 && own.length > 0) {
     throw new Refused(
       `${named(item)} would stop repeating; end a series in Google Calendar itself`,
     );
   }
   const series = seriesOf(event, zone);
-  const inRow = takenOut(rowLines, series);
-  const agreed = agreedOn(change, series);
+  const agreed = agreedOn(change);
   // Google moves a series' `updated` when one of its dates is cancelled (live calendar, 2026-12-24), so what changed there is told from the lines and not from the time.
-  const isApart = !sameRules(ownRules, rowRules, series);
-  const isGoogles =
-    isApart &&
-    (agreed === undefined || !sameRules(ownRules, agreed.rules, series));
-  const isMarfas =
-    isApart &&
-    (agreed === undefined || !sameRules(rowRules, agreed.rules, series));
-  // Only what the two sides agreed on tells a date the person put back from one Google cancelled since.
-  // With nothing agreed it stays cancelled: guests see one brought back by mistake, and one left out can still be put back.
-  const before = agreed?.dates;
-  const isBack = (key: string) => before?.has(key) === true && !inRow.has(key);
-  const lines = [
-    ...(isMarfas ? rowRules : ownRules),
-    ...own
-      .filter(isExdate)
-      .flatMap((line) => withoutBack(line, series, isBack)),
-  ];
-  const sent = takenOut(lines, series);
-  const want = [...inRow].filter(([key]) => !sent.has(key));
+  const isApart = isEdited && !sameRules(ownRules, rowRules, series);
+  const isAgreed = (rules: readonly string[]) =>
+    agreed !== undefined && sameRules(rules, rulesIn(agreed), series);
+  const isGoogles = isApart && !isAgreed(ownRules);
+  const isMarfas = isApart && !isAgreed(rowRules);
+  const overruled = isGoogles && isMarfas && { overruled: ownRules };
   // Every cancelled occurrence, in whatever year: the row no longer says
   // which dates it held, so a window would miss one removed beyond it.
-  const atGoogle = cancelledIn(
-    await session.api.inventory(calendarId),
-    event.id,
+  const inventory = await session.api.inventory(calendarId);
+  const atGoogle = cancelledIn(inventory, event.id);
+  if (move !== undefined) {
+    const moved = moveSeries(
+      new Repeating(move.from, ownRules),
+      new Repeating(move.to, isMarfas ? rowRules : ownRules),
+      own,
+      [...atGoogle.values()],
+      isEdited ? { agreed: agreed ?? [], row: rowLines } : undefined,
+    );
+    const now = session.now();
+    checkMove(item, event, moved, inventory, move.calendar, now);
+    const lost = moved.lost.map((at) => ({ at, isOver: msOf(at) <= now }));
+    return {
+      first: moved.first,
+      lines: isSameLines(moved.lines, own) ? undefined : moved.lines,
+      ...(lost.length > 0 && {
+        lost: {
+          about: counted(lost.length, "called-off date"),
+          dates: listed(lost, move.from.zone),
+        },
+      }),
+      cancel: [],
+      restore: [],
+      cancelled: [],
+      ...overruled,
+      isNews: isEdited,
+    };
+  }
+  const inRow = takenOut(rowLines, series);
+  // Only what the two sides agreed on tells a date the person put back from one Google cancelled since.
+  // With nothing agreed it stays cancelled: guests see one brought back by mistake, and one left out can still be put back.
+  const before = agreed && takenOut(agreed, series);
+  const isBack = (key: string) => before?.has(key) === true && !inRow.has(key);
+  const left = own.flatMap((line) =>
+    isExdate(line) ? withoutBack(line, series, isBack) : isMarfas ? [] : [line],
   );
+  const lines = isMarfas ? [...rowRules, ...left] : left;
+  const sent = takenOut(lines, series);
+  const want = [...inRow].filter(([key]) => !sent.has(key));
   const missing = want.filter(([key]) => !atGoogle.has(key));
   return {
-    lines: JSON.stringify(lines) === JSON.stringify(own) ? undefined : lines,
+    lines: isSameLines(lines, own) ? undefined : lines,
     cancel: missing.flatMap(([key, one]) => (before?.has(key) ? [] : [one])),
     restore: [...atGoogle].flatMap(([key, one]) => (isBack(key) ? [one] : [])),
     cancelled: want.map(([, one]) => one),
-    ...(isGoogles && isMarfas && { overruled: ownRules }),
+    ...overruled,
     isNews:
       (isApart && !isMarfas) ||
       missing.some(([key]) => before?.has(key)) ||
@@ -1463,6 +1537,35 @@ async function planSeries(
         (key) => !inRow.has(key) && !isBack(key),
       ),
   };
+}
+
+function isSameLines(a: readonly string[], b: readonly string[]): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+// An occurrence with a guest of its own that is still to come is never deleted for a move. One that is over doesn't hold up the series.
+function checkMove(
+  item: Item,
+  event: GoogleEvent,
+  { to, lines }: Moved,
+  inventory: readonly Json[],
+  calendar: CalendarInfo,
+  now: number,
+): void {
+  const skipped = takenOut(lines, to.series);
+  const refused = inventory.flatMap((raw) => {
+    const one = eventOf(raw);
+    if (one?.recurringEventId !== event.id || one.status === "cancelled")
+      return [];
+    const at = cancellationOf(one);
+    const reason = uneditable(one, calendar);
+    if (at === undefined || reason === undefined) return [];
+    const last = timesAtGoogle(one, calendar)?.last;
+    const isOver = last !== undefined && last <= now;
+    if (isOver || (to.keeps(at) && !skipped.has(keyOf(at)))) return [];
+    return `moving the series would delete the changed occurrence at ${startParam(at)}, which Marfa may not change, since ${reason}`;
+  });
+  if (refused.length > 0) throw decline(item, refused.join("; "));
 }
 
 function rulesChanged(change: Change, event: GoogleEvent): boolean {
@@ -1780,6 +1883,19 @@ async function remade(
     if (lostSplit(error, parts.eventId)) {
       return splitAgain(change, parts, calendar, session, context, writing);
     }
+    if (
+      event !== undefined &&
+      cancellationOf(event) !== undefined &&
+      error instanceof GoogleError &&
+      error.status === 400
+    ) {
+      // Google answers so for an occurrence that its series let go of (live calendar, 2026-12-26). Only a read may archive the row.
+      lookAgain(context.state, parts.calendarId, parts.eventId);
+      throw decline(
+        item,
+        "Google Calendar let go of the occurrence when its series was moved. To have its date again, take the date's EXDATE out of the recurrence of the series.",
+      );
+    }
     if (event !== undefined || !isGone(error)) throw error;
     // The id is gone for good, so the event is made anew under the row's.
     await make(
@@ -1852,7 +1968,7 @@ async function changeSeries(
   if (Object.keys(fields).length > 0) {
     await patchOver(
       item,
-      plan.overruled,
+      plan,
       () =>
         session.api.patch(
           parts.calendarId,
