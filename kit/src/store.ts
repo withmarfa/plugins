@@ -347,7 +347,7 @@ function leftRowsOf(value: unknown): Kept["leftRows"] {
       Object.values(entry[1]).every(
         (one) =>
           isRecord(one) &&
-          [one["from"], one["untold"], one["apart"], one["renamed"]].every(
+          [one["from"], one["untold"], one["renamed"]].every(
             (part) => part === undefined || typeof part === "string",
           ),
       ),
