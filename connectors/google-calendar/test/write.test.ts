@@ -3792,15 +3792,58 @@ describe("a series", () => {
       },
     );
 
-    it("names the changed occurrences that a change of the rule lost, once it's taken back", async () => {
-      calendar.put(me, series);
+    it.each([
+      ["names", []],
+      [
+        "leaves out one called off meanwhile and names",
+        ["EXDATE:20261102T100000Z"],
+      ],
+    ])(
+      "%s the changed occurrences that a change of the rule lost, once it's taken back",
+      async (_, off) => {
+        calendar.put(me, series);
+        change("2026-10-26T10:00:00Z", { summary: "Budget" });
+        change("2026-11-02T10:00:00Z", { summary: "Board" });
+        const repeat = (recurrence: string[]) => () => {
+          server.edit(one().id, { recurrence });
+        };
+        await looked(
+          repeat(["RRULE:FREQ=WEEKLY;BYDAY=TU"]),
+          repeat([weekly, ...off]),
+        );
+        expect(ahead()).toContain("2026-10-26T10:00:00Z");
+        expect(ahead().includes("2026-11-02T10:00:00Z")).toBe(off.length === 0);
+        expect(dropped()).toContain('"Budget" 2026-10-26 10:00');
+        expect(dropped()?.includes("Board")).toBe(off.length === 0);
+      },
+    );
+
+    it("names a changed occurrence of a rule it can't compare", async () => {
+      calendar.put(me, { ...series, recurrence: [`${weekly};BYSETPOS=1`] });
       change("2026-10-26T10:00:00Z", { summary: "Budget" });
-      const repeat = (recurrence: string[]) => () => {
-        server.edit(one().id, { recurrence });
-      };
-      await looked(repeat(["RRULE:FREQ=WEEKLY;BYDAY=TU"]), repeat([weekly]));
+      await looked(later, back);
       expect(ahead()).toContain("2026-10-26T10:00:00Z");
       expect(dropped()).toContain('"Budget" 2026-10-26 10:00');
+    });
+
+    it("names an occurrence that is over and had a guest of its own", async () => {
+      now = Date.parse("2026-10-30T09:00:00Z");
+      calendar.put(me, series);
+      change("2026-10-26T10:00:00Z", guest);
+      await looked(later, back);
+      expect(dropped()).toContain('Past: "Planning" 2026-10-26 10:00.');
+    });
+
+    it("asks Marfa for no occurrence that another series lost at the time it moves to", async () => {
+      calendar.put(me, series);
+      calendar.cancel(me, "choir_20261026T120000Z", { summary: "Choir" });
+      await landed();
+      const asked = server.requests.length;
+      await looked(later);
+      expect(ahead()).toContain("2026-10-26T12:00:00Z");
+      expect(JSON.stringify(server.requests.slice(asked))).not.toContain(
+        "choir_",
+      );
     });
 
     it("names no occurrence whose date is called off as the move is taken back", async () => {
@@ -3815,6 +3858,19 @@ describe("a series", () => {
       expect(conditions()).toEqual({});
       await landed();
       expect(dropped()).toContain("Budget");
+    });
+
+    it("names no plain occurrence where the series is renamed as the move is taken back", async () => {
+      calendar.put(me, { ...series, description: "Bring the plan" });
+      change("2026-10-26T10:00:00Z", { description: "Bring the plan" });
+      await looked(later, () => {
+        edit("2026-10-19T09:00:00Z", "2026-10-19T10:00:00Z", {
+          title: "Plans",
+          description: "Bring the plans",
+        });
+      });
+      expect(ahead()).toContain("2026-10-26T10:00:00Z");
+      expect(conditions()).toEqual({});
     });
 
     it("names no plain occurrence of a series that is renamed and all day meanwhile", async () => {
@@ -5782,6 +5838,36 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
       expect(calendar.event(me, id)?.["status"]).toBe("cancelled");
     }
   }
+
+  it("names only a changed occurrence that a move and its undoing lost, though the mapping leaves out the description", async () => {
+    mapTo(from("title", "starts_at", "ends_at", "timezone", "recurrence"));
+    now = Date.parse("2026-09-24T09:00:00Z");
+    calendar.put(me, { ...other, description: "Bring the plan" });
+    for (const [start, summary] of [
+      ["2026-10-08T09:00:00Z", "Other"],
+      ["2026-10-15T09:00:00Z", "Budget"],
+    ] as const)
+      calendar.put(me, {
+        ...replaced,
+        id: `other_${start.replace(/[-:]/g, "")}`,
+        ...self,
+        summary,
+        description: "Bring the plan",
+        originalStartTime: at(start),
+        start: at(start),
+        end: at(start.replace("T09", "T10")),
+      });
+    const move = (start: string, end: string) => () => {
+      server.edit(dated("other").id, { starts_at: start, ends_at: end });
+    };
+    await looked(
+      move("2026-10-01T11:00:00Z", "2026-10-01T12:00:00Z"),
+      move("2026-10-01T09:00:00Z", "2026-10-01T10:00:00Z"),
+    );
+    expect(conditions()[`occurrences-dropped:${dated("other").id}`]).toMatch(
+      /^Google Calendar dropped 1 changed occurrence of "Other".* Still to come: "Budget" 2026-10-15 10:00\.$/,
+    );
+  });
 
   it("sends no edit over a later change in a calendar Google refuses to list, though the mapping leaves out the etag", async () => {
     mapTo(

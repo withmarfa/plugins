@@ -1260,10 +1260,10 @@ async function update(
   let plan: SeriesPlan | undefined;
   const move = moveOf(event, fields, zone);
   if (move !== undefined || rulesChanged(change, event)) {
-    // Decided before anything is sent, so a declined change sends nothing.
     // Every cancelled occurrence, in whatever year: the row no longer says
     // which dates it held, so a window would miss one removed beyond it.
     const inventory = await session.api.inventory(parts.calendarId);
+    // Decided before anything is sent, so a declined change sends nothing.
     plan = planSeries(
       change,
       event,
@@ -1275,7 +1275,15 @@ async function update(
     await checkSeries(item, plan, parts, from, session);
     if (plan.lines !== undefined) fields["recurrence"] = plan.lines;
     cancelled = plan.cancelled;
-    const next = answered(item, { ...found, ...fields });
+    const next = answered(item, {
+      ...found,
+      ...fields,
+      recurrence: withCancellations(
+        plan.lines ?? event.recurrence,
+        cancelled,
+        zone,
+      ),
+    });
     const dropped = await backAsPlain(
       item,
       [event, next],
@@ -1610,12 +1618,11 @@ async function backAsPlain(
   const to = new Repeating(start, rulesIn(next.recurrence));
   const skipped = takenOut(next.recurrence, start);
   const back = inventory.filter((raw) => {
-    const one = answered(item, raw);
-    const at = cancellationOf(one);
+    const one = eventOf(raw);
+    const at = one && cancellationOf(one);
     return (
       at !== undefined &&
-      one.status === "cancelled" &&
-      one.id.startsWith(`${event.id.replace(splitPiece, "")}_`) &&
+      one?.id.startsWith(`${event.id.replace(splitPiece, "")}_`) &&
       !skipped.has(keyOf(at)) &&
       (to.keeps(at) || to.has(at) === undefined)
     );
