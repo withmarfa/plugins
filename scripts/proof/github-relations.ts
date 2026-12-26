@@ -64,7 +64,7 @@ export async function proveGitHubRelations(url: string): Promise<void> {
         throw new Error("A proof connection removal was refused");
     };
     await check(
-      "github: related pairs have one canonical edge, duplicates are restored, and unchanged reruns preserve versions",
+      "github: related pairs have one edge, duplicates are restored, and unchanged reruns preserve versions",
       async () => {
         await run();
         const low = await row(a.node);
@@ -108,6 +108,25 @@ export async function proveGitHubRelations(url: string): Promise<void> {
           github.writes().length !== 2
         )
           throw new Error("A relation removal was not carried once");
+        await connect(other, low, "github.relates-to");
+        await run();
+        const reversed = (await edges(other, "github.relates-to"))[0];
+        if (
+          reversed?.to_id !== low.id ||
+          !(a.relates_to ?? []).includes(c.node) ||
+          github.writes().length !== 3
+        )
+          throw new Error("A related link lost the direction it was drawn in");
+        await remove(reversed.id);
+        await run();
+        if (
+          (a.relates_to ?? []).includes(c.node) ||
+          (await edges(low, "github.relates-to")).some(
+            (edge) => edge.to_id === other.id,
+          ) ||
+          github.writes().length !== 4
+        )
+          throw new Error("A related link came back from its other end");
         const before = await item(marfa, low.id);
         const ids = (await edges(low, "github.relates-to")).map(
           (edge) => edge.id,
@@ -118,10 +137,10 @@ export async function proveGitHubRelations(url: string): Promise<void> {
           JSON.stringify(
             (await edges(low, "github.relates-to")).map((edge) => edge.id),
           ) !== JSON.stringify(ids) ||
-          github.writes().length !== 2
+          github.writes().length !== 4
         )
           throw new Error("An unchanged relation caused writes");
-        return "one canonical edge, read-only duplicate restoration, redundant reverse cleanup, two-way related links and exact no-op versions held on the real server";
+        return "one edge a pair, read-only duplicate restoration, redundant reverse cleanup, two-way related links from either end and exact no-op versions held on the real server";
       },
     );
     await check(
