@@ -544,7 +544,7 @@ export class Connections {
         ];
       }),
     );
-    for (const id of given) await this.agreeSent(id, named.get(id) ?? {});
+    await this.agreeSent(named);
     const carried = await this.carriedInto(carrying);
     const planned: Plan[] = [];
     for (const id of ids) {
@@ -812,43 +812,82 @@ export class Connections {
     return next;
   }
 
-  // Agrees on what was sent of the row's connections and got no answer, as far
+  // Agrees on what was sent of these rows' connections and got no answer, as far
   // as the vendor now names it. What a person did of them since is then carried.
   private async agreeSent(
-    id: string,
-    named: Readonly<Record<string, readonly Target[]>>,
+    named: ReadonlyMap<string, Readonly<Record<string, readonly Target[]>>>,
   ): Promise<void> {
-    const before = this.store.get(id);
-    if (before?.edges?.sent === undefined) return;
-    let next = before;
-    for (const [type, { added }] of Object.entries(before.edges.sent)) {
-      const kind = this.kinds.get(type);
-      const said = saidOf(before, type, named[type]);
-      if (kind === undefined || said === undefined) continue;
-      const { found, purged } = await this.resolve(said);
-      const rows = new Map(
-        said.flatMap((target) => {
-          const row = found.get(keyOf(target));
-          return row === undefined ? [] : [[row.id, target.position]];
-        }),
+    const due = [...named].flatMap(([id, stated]) => {
+      const agreement = this.store.get(id);
+      return Object.entries(agreement?.edges?.sent ?? {}).flatMap(
+        ([type, { added, removed, at }]) => {
+          const kind = this.kinds.get(type);
+          const said = stated[type];
+          if (agreement === undefined || kind === undefined || !said) return [];
+          const agreed = vendorConnections(agreement, type) ?? [];
+          const known = new Set([
+            ...agreed,
+            ...added,
+            ...removed,
+            ...Object.keys(at ?? {}),
+          ]);
+          const before = agreement.pending?.[type] ?? [];
+          return [{ id, type, kind, said, added, known, before }];
+        },
       );
-      const one = holdsOne(kind);
-      // A purge leaves only the key, which names no row.
-      if (one && said.some((target) => purged.has(keyOf(target))))
-        for (const target of await this.absent(added))
-          rows.set(target, undefined);
-      next = agreeSentEdges(next, type, rows, {
-        holdsOne: one,
-        unread: said.some(
-          (target) => !found.has(keyOf(target)) && this.isOff(target.type),
-        ),
+    });
+    const { found, purged } = await this.resolve(
+      due.flatMap(({ said }) => said),
+    );
+    const settling = due.map((one) => {
+      const rows = new Map<string, number | undefined>();
+      const rowless: Target[] = [];
+      for (const target of one.said) {
+        const row = found.get(keyOf(target));
+        if (row === undefined) rowless.push(target);
+        else rows.set(row.id, target.position);
+      }
+      const isOff = rowless.some((target) => this.isOff(target.type));
+      const isPurged = rowless.some((target) => purged.has(keyOf(target)));
+      // Any of these may be what a name with no row to read stands for.
+      const doubted =
+        isOff || isPurged
+          ? [...one.known].filter((target) => !rows.has(target))
+          : [];
+      return { ...one, rows, rowless, isOff, isPurged, doubted };
+    });
+    const absent = await this.absent([
+      ...new Set(settling.flatMap(({ doubted }) => doubted)),
+    ]);
+    for (const one of settling) {
+      const { id, type, added, known, rows } = one;
+      const agreement = this.store.get(id);
+      if (agreement === undefined) continue;
+      const unread = new Set(
+        one.doubted.filter((target) => absent.has(target)),
+      );
+      const isOne = holdsOne(one.kind);
+      if (isOne && one.isPurged)
+        for (const target of added)
+          if (unread.has(target)) rows.set(target, undefined);
+      const isNew =
+        [...rows.keys()].some((target) => !known.has(target)) ||
+        (unread.size === 0 &&
+          one.rowless.some((target) => !one.before.includes(keyOf(target))));
+      const next = agreeSentEdges(agreement, type, rows, {
+        holdsOne: isOne,
+        elsewhere: isOne ? one.said.length > 0 : isNew,
+        unread: one.isOff ? unread : new Set(),
+      });
+      if (next === agreement) continue;
+      this.store.set(id, {
+        ...next,
+        waiting: {
+          [connectionsKey]: new Date().toISOString(),
+          ...next.waiting,
+        },
       });
     }
-    if (next === before) return;
-    this.store.set(id, {
-      ...next,
-      waiting: { [connectionsKey]: new Date().toISOString(), ...next.waiting },
-    });
   }
 
   private async plan(

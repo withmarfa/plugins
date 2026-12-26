@@ -7,7 +7,7 @@ import type {
   Target,
 } from "../src/define.js";
 import { Declined, Refused, Unreachable } from "../src/rows.js";
-import { Harness, testType, vendor, type Vendor } from "./harness.js";
+import { Harness, noteType, testType, vendor, type Vendor } from "./harness.js";
 import type { Request, Row } from "./scripted-server.js";
 
 const between = (
@@ -544,6 +544,70 @@ describe("a change of connections that the service took without an answer", () =
     expect(await run()).toEqual([]);
   });
 });
+
+describe.each([true, false])(
+  "a move with no answer between homes of a type that allows several, taken: %s",
+  (taken) => {
+    const home = (to: string): void => {
+      erase("a", inCollection.id);
+      draw("a", inCollection.id, to);
+    };
+    beforeEach(async () => {
+      await agreed({
+        a: { [inCollection.id]: ["one"] },
+        one: {},
+        two: {},
+        three: {},
+        four: {},
+      });
+      // The service holds an item in one place.
+      held.answer = (change) => {
+        const { added = [] } = change.connections?.[inCollection.id] ?? {};
+        if (added.length > 0 && failing !== "unsent")
+          put("a", { [inCollection.id]: [] });
+        take(change);
+        return entry("a");
+      };
+      home("two");
+      failing = taken ? "unanswered" : "unsent";
+      await run();
+    });
+    const settles = async (to: string): Promise<void> => {
+      await run();
+      await run();
+      expect(atService("a", inCollection.id)).toEqual([to]);
+      expect(targetsOf("a", inCollection.id)).toEqual([to]);
+      expect(agreement("a")?.edges).toBeUndefined();
+      expect(await run()).toEqual([]);
+    };
+
+    it("gives way to the service's own move where the person undid it", async () => {
+      home("one");
+      put("a", { [inCollection.id]: ["three"] });
+      expect(await run()).toEqual([]);
+      await settles("three");
+    });
+
+    it("gives way to the service's own move to one that Marfa doesn't hold yet", async () => {
+      home("one");
+      put("a", { [inCollection.id]: ["later"] });
+      expect(await run()).toEqual([]);
+      put("later");
+      await settles("later");
+    });
+
+    it("goes back where the person undid it", async () => {
+      home("one");
+      await settles("one");
+    });
+
+    it("goes on to where the person moved it since, past the service's own move", async () => {
+      home("four");
+      put("a", { [inCollection.id]: ["three"] });
+      await settles("four");
+    });
+  },
+);
 
 describe("a change of connections that the service didn't take", () => {
   beforeEach(async () => {
@@ -1632,5 +1696,118 @@ describe("a target that isn't in Marfa while a mark stands", () => {
     expect(atService("a", inList.id)).toEqual(["x"]);
     expect(conditions()).toEqual([]);
     expect(await run()).toEqual([]);
+  });
+});
+
+describe("connections of a type that also reaches items of a kind that is off", () => {
+  const readsOff: typeof reads = (context) =>
+    context.upsert(
+      testType.id,
+      [...service.keys()].map((id) => {
+        const { connections = {}, ...rest } = entry(id);
+        const named = [
+          ...(connections[blocks.id] ?? []),
+          { type: noteType.id, id: "off" },
+        ];
+        return {
+          ...rest,
+          connections: { ...connections, [blocks.id]: named },
+        };
+      }),
+    );
+  const start = async (items: Record<string, Named>): Promise<void> => {
+    held.connections = [
+      { ...blocks, to_type_constraints: [testType.id, noteType.id] },
+    ];
+    held.notes = [];
+    harness.server.grants = {
+      type_permissions: { [testType.id]: "write", [noteType.id]: "write" },
+      edge_permissions: { [blocks.id]: "write" },
+    };
+    harness.server.mapping.kinds["note"] = {
+      enabled: false,
+      target_type: noteType.id,
+    };
+    harness.server.saveMapping();
+    held.twoWayRead = readsOff;
+    await agreed(items);
+  };
+  const quiet = async (): Promise<number> => {
+    const before = harness.server.requests.length;
+    expect(await run()).toEqual([]);
+    return harness.server.requests.length - before;
+  };
+
+  describe.each([
+    ["the next run", undefined],
+    [
+      "a run that couldn't read the item",
+      (context: Parameters<typeof reads>[0]) => {
+        context.unread(testType.id, ["a"]);
+      },
+    ],
+    [
+      "a run that found it unchanged",
+      (context: Parameters<typeof reads>[0]) => {
+        context.stillThere(testType.id, [...service.keys()]);
+      },
+    ],
+  ])("after a change with no answer and %s", (_, between) => {
+    beforeEach(async () => {
+      await start({ a: { [blocks.id]: ["x", "y"] }, x: {}, y: {}, z: {} });
+    });
+    const read = async () => {
+      if (between === undefined) return;
+      held.twoWayRead = (context) => {
+        between(context);
+        return Promise.resolve();
+      };
+      await run();
+      held.twoWayRead = readsOff;
+    };
+    const settled = async (): Promise<void> => {
+      await run();
+      await run();
+      expect(atService("a", blocks.id)).toEqual(["x", "y"]);
+      expect(targetsOf("a", blocks.id)).toEqual(["x", "y"]);
+      expect(agreement("a")?.edges).toBeUndefined();
+      expect(await run()).toEqual([]);
+    };
+
+    it("keep one that the person draws again", async () => {
+      erase("a", blocks.id, "x");
+      failing = "unanswered";
+      await run();
+      await read();
+      draw("a", blocks.id, "x");
+      await settled();
+    });
+
+    it("lose one that the person drew and removed again", async () => {
+      draw("a", blocks.id, "z");
+      failing = "unanswered";
+      await run();
+      await read();
+      erase("a", blocks.id, "z");
+      await settled();
+    });
+  });
+
+  it("cost a quiet run nothing more once a change with no answer is settled", async () => {
+    const all = Array.from({ length: 40 }, (_, at) => `m${String(at)}`);
+    await start({
+      ...Object.fromEntries(all.map((id) => [id, { [blocks.id]: ["x"] }])),
+      x: {},
+    });
+    const before = await quiet();
+    for (const id of all) erase(id, blocks.id, "x");
+    held.answer = (change) => {
+      take(change);
+      throw new Unreachable("no answer");
+    };
+    await run();
+    held.answer = take;
+    await run();
+    expect(await quiet()).toBe(before);
   });
 });

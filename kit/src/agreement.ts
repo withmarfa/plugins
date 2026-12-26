@@ -424,28 +424,41 @@ export function withoutSentEdges(
 }
 
 // Agrees on what was sent of a type's connections as far as the vendor, which
-// names these with their positions, is seen to have taken it. Where a row holds
-// one connection of the type, it took the whole change or none. What it names
-// that can't be read says nothing of the rest, which stays as sent.
+// names these with their positions, is seen to have taken it. A row's one
+// connection of a type moved whole or not at all. So did several where the
+// vendor names none that was added and `elsewhere`, one that neither side had:
+// a connector may keep one of a type that allows more. What it may name without
+// Marfa being able to tell is `unread`, and stays as sent.
 export function agreeSentEdges(
   agreement: Agreement,
   type: string,
   named: ReadonlyMap<string, number | undefined>,
   {
     holdsOne,
+    elsewhere,
     unread,
-  }: { readonly holdsOne: boolean; readonly unread: boolean },
+  }: {
+    readonly holdsOne: boolean;
+    readonly elsewhere: boolean;
+    readonly unread: ReadonlySet<string>;
+  },
 ): Agreement {
   const write = agreement.edges?.sent?.[type];
   if (write === undefined) return agreement;
   const { added, removed, at = {} } = write;
   const taken = added.filter((target) => named.has(target));
   const tookOne = holdsOne && taken.length > 0;
-  const isGone = (target: string): boolean =>
+  const tookNone =
+    taken.length === 0 &&
+    (holdsOne ? elsewhere || added.length > 0 : elsewhere && added.length > 0);
+  const all = [...new Set([...added, ...removed, ...Object.keys(at)])];
+  const told = all.filter((target) => !unread.has(target));
+  const isWhole =
     tookOne ||
-    (!unread &&
-      !named.has(target) &&
-      (!holdsOne || (added.length === 0 && named.size === 0)));
+    (holdsOne &&
+      (added.length > 0 ? added : all).every((one) => told.includes(one)));
+  const settled = new Set(isWhole ? all : holdsOne ? [] : told);
+  if (settled.size === 0) return agreement;
   const placed = Object.entries(at).filter(([target, position]) =>
     added.includes(target)
       ? taken.includes(target)
@@ -454,11 +467,14 @@ export function agreeSentEdges(
   return withoutSentEdges(
     agreedOnEdges(agreement, type, {
       added: taken,
-      removed: removed.filter(isGone),
+      removed: removed.filter(
+        (target) =>
+          tookOne || (!tookNone && settled.has(target) && !named.has(target)),
+      ),
       at: Object.fromEntries(placed),
     }),
     type,
-    unread && !tookOne ? new Set(named.keys()) : undefined,
+    settled,
   );
 }
 
