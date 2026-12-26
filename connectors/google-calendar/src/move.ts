@@ -325,7 +325,13 @@ export function move(
       : undefined;
   };
   const row = datesIn(edited?.row ?? [], zone);
-  const isMoved = row.some((at) => dateIn(to, at) && !dateIn(from, at));
+  const agreed = datesIn(edited?.agreed ?? [], zone);
+  const before = new Map(agreed.map(placed));
+  const listed = new Set(row.map((at) => keyOf(dateIn(to, at) ?? at)));
+  const isMoved =
+    row.some((at) => dateIn(to, at) && !dateIn(from, at)) ||
+    (agreed.some((at) => !listed.has(keyOf(at))) &&
+      [...before.keys()].every((key) => listed.has(key)));
   const inRow = new Map(
     row.map((one) => {
       const at = dateIn(to, one);
@@ -334,7 +340,6 @@ export function move(
         : placed(one);
     }),
   );
-  const before = new Map(datesIn(edited?.agreed ?? [], zone).map(placed));
 
   const out = new Map([
     ...off.map(placed).filter(([key]) => !before.has(key) || inRow.has(key)),

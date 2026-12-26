@@ -487,6 +487,22 @@ describe("the lines of a moved series", () => {
     const wanted = { lines: [...to.lines, ...moved], lost: [] };
     expect(linesOf(from, to, agreed, { agreed, row: moved })).toEqual(wanted);
     expect(linesOf(from, to, agreed, { agreed, row: agreed })).toEqual(wanted);
+    // The old series repeated on the moved date too.
+    const toFridays = repeating("2026-10-07", [weekly(["WE", "FR"])]);
+    expect(
+      linesOf(
+        repeating("2026-10-05", [weekly(["MO", "WE"])]),
+        toFridays,
+        ["EXDATE;VALUE=DATE:20261026"],
+        {
+          agreed: ["EXDATE;VALUE=DATE:20261026"],
+          row: ["EXDATE;VALUE=DATE:20261028"],
+        },
+      ),
+    ).toEqual({
+      lines: [...toFridays.lines, "EXDATE;VALUE=DATE:20261028"],
+      lost: [],
+    });
     // Only the date added since is at the new time.
     expect(
       linesOf(

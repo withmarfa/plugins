@@ -40,7 +40,7 @@ When the start of a series moves to another time, date, or time zone, Google dro
 - **Where the dates go.** They all move the same way. When the start keeps its day, each date keeps its day too, at the new time. Otherwise the dates all stay on their days or all move with the start, whichever fits the days that the series now repeats on. `EXDATE` lines that an app moved along with the start stay as they are.
 - **A cancelled date with no place in the moved series,** such as when first Mondays become third Fridays. The condition `dates-unmatched:<id>` names it. Check the series in Google Calendar, and cancel any date that shouldn't go ahead.
 - **The end of the series.** An `UNTIL` moves along where it would otherwise cut off the last date or let in one more.
-- **A changed occurrence** that Google drops isn't made again. The run that archives its row names it in the condition `occurrences-dropped:<id>`.
+- **A changed occurrence** that Google drops isn't made again. The run that archives its row names it in the condition `occurrences-dropped:<id>`. If the series moves back before that run, nothing names it.
 - **An occurrence that Marfa may not change,** such as one with a guest of its own. The connector declines a move that would make Google delete one that is still to come. One that is over is dropped and named.
 - **An occurrence that you put in the bin on its own.** Google can't bring it back by itself after the move, so a restore of its row is declined. To have its date again, take the `EXDATE` out of the series.
 - **A series with some 250 cancelled dates or more** can't be moved, because Google refuses that many in one series.
