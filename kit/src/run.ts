@@ -1934,17 +1934,17 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         const lacks = (
           { id }: Item,
           live: string | null | undefined,
-          base: string | null | undefined,
+          lastWritten: string | null | undefined,
         ): void => {
           const isText = reading?.fields?.plainStatus === true;
           const there = formerType?.status?.words.map(({ value }) => value);
           unfinished.addRow(
             lacking({
               target: planned.target,
-              field: isText ? sourceField : undefined,
+              textField: isText ? sourceField : undefined,
               live,
-              base,
-              both: (destinationStatus?.words ?? [])
+              lastWritten,
+              shared: (destinationStatus?.words ?? [])
                 .map(({ value }) => value)
                 .filter((word) => isText || there?.includes(word) === true),
             }),
@@ -2612,7 +2612,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                 type: planned.own,
                 properties: reading?.read(item.properties) ?? item.properties,
               }),
-              link: kind.type.link_field,
+              linkField: kind.type.link_field,
               isKitsKey: (id) =>
                 id === setup.keyId ||
                 kept?.statusWriters?.includes(id) === true,

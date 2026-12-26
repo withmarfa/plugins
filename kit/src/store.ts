@@ -142,7 +142,6 @@ export interface Kept extends KeptHolds, KeptProof {
   onTypes?: Record<string, Record<string, RowCount>>;
   // By a kind's own type, then by the type its rows are on.
   leftRows?: Record<string, Record<string, LeftRows>>;
-  // As `Buried` keeps them.
   buried?: Record<string, string>;
   // For each kind's own type, how many times rows that waited on a former
   // target, and missed what the vendor sent, came back to the kind.

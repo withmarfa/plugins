@@ -31,7 +31,6 @@ const mostUntold = 5_000;
 const mostRenamed = 2_000;
 const mostBuried = 2_000;
 
-// Hashed keys, the newest last.
 class Hashes {
   private readonly held: Set<string>;
 
@@ -66,9 +65,7 @@ class Hashes {
 }
 
 export class Standing {
-  // By row.
   readonly untold: Hashes;
-  // By link.
   readonly renamed: Hashes;
 
   constructor(kept: LeftRows | undefined) {
@@ -140,12 +137,10 @@ export class RowsBehind {
     return new RowsBehind(log, kept, from);
   }
 
-  // The log no longer holds what happened since it was last read.
   private get lost(): boolean {
     return this.log.resync && this.from !== undefined;
   }
 
-  // These as the log last shows them, without any purged since.
   now(listed: readonly Item[]): Item[] {
     const rows = listed.flatMap((row) => {
       const seen = this.log.rows.get(row.id);
@@ -159,7 +154,6 @@ export class RowsBehind {
     this.left.delete(id);
   }
 
-  // The rows in the bin whose trash the vendor may not have taken.
   untold(): string[] {
     const { untold } = this.standing;
     for (const row of this.left.values()) {
@@ -213,12 +207,11 @@ export class RowsBehind {
 
   read({
     view,
-    link,
+    linkField: link,
     isKitsKey = () => false,
   }: {
     view: (item: Item) => Item;
-    // Where the type holds the link.
-    link?: string | undefined;
+    linkField?: string | undefined;
     isKitsKey?: (id: string) => boolean;
   }): Omit<Behind, "own" | "type"> {
     const purged = new Map<string, Seen>();

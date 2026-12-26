@@ -1,4 +1,3 @@
-// What keeps a rewrite open, with the rows that one reason keeps said together.
 export class RewriteWaits {
   private readonly reasons = new Map<string, string[]>();
   private readonly others: string[] = [];
@@ -32,29 +31,26 @@ export class RewriteWaits {
   }
 }
 
-// How a row whose status `target` lacks can move. `base` is the word that the
-// connector last wrote there, and `both` the words that each type has.
 export function lacking(given: {
   readonly target: string;
-  // Of a status kept in a field that isn't one.
-  readonly field?: string | undefined;
+  readonly textField?: string | undefined;
   readonly live: string | null | undefined;
-  readonly base: string | null | undefined;
-  readonly both: readonly string[];
+  readonly lastWritten: string | null | undefined;
+  readonly shared: readonly string[];
 }): string {
-  const { target, field, live, base } = given;
-  const both = given.both.filter((word) => word !== base);
+  const { target, textField, live, lastWritten } = given;
+  const shared = given.shared.filter((word) => word !== lastWritten);
   const ways = [
-    ...(base === undefined || base === live
+    ...(lastWritten === undefined || lastWritten === live
       ? []
       : [
-          `${base === null ? "clear it" : `set it to ${base}`}, and it takes the vendor's status`,
+          `${lastWritten === null ? "clear it" : `set it to ${lastWritten}`}, and it takes the vendor's status`,
         ]),
-    ...(both.length === 0
+    ...(shared.length === 0
       ? []
       : [
-          `set it to ${new Intl.ListFormat("en", { type: "disjunction" }).format(both)}`,
+          `set it to ${new Intl.ListFormat("en", { type: "disjunction" }).format(shared)}`,
         ]),
   ];
-  return `${field === undefined ? `${target} lacks the status of {rows}` : `the field ${field} of {rows} holds no status of ${target}`}. To let {one} move, ${ways.length === 0 ? `give it a status of ${target}` : ways.join(", or ")}`;
+  return `${textField === undefined ? `${target} lacks the status of {rows}` : `the field ${textField} of {rows} holds no status of ${target}`}. To let {one} move, ${ways.length === 0 ? `give it a status of ${target}` : ways.join(", or ")}`;
 }
