@@ -1016,7 +1016,7 @@ async function reopens(
       Date.parse(closedAt) === Date.parse(issue.closedAt ?? "") ||
       leaves(`somebody on GitHub has closed ${item.id} again since the bin did`)
     );
-  // GitHub didn't answer the bin's close, so only who closed it tells.
+  // GitHub didn't answer the bin's close, or answered with somebody else's, so only who closed it tells.
   const { data } = await octokit.request(
     "GET /repos/{owner}/{repo}/issues/{issue_number}",
     { owner, repo, issue_number: issue.number },
