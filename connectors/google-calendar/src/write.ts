@@ -1871,7 +1871,7 @@ async function remade(
   }
   const shown =
     event === undefined || bare(event, calendar) ? undefined : event;
-  const refused = await refusedBack(change, parts, calendar, session);
+  const refused = await refusedLines(change, parts, calendar, session);
   const isAsItWas = refused.length > 0;
   const allowed = isAsItWas
     ? { ...change, changed: new Set<string>() }
@@ -1925,7 +1925,7 @@ async function remade(
       lookAgain(context.state, parts.calendarId, parts.eventId);
       throw decline(
         item,
-        "Google Calendar let go of the occurrence when its series was moved or restored. To have its date again, take the date's EXDATE out of the recurrence of the series.",
+        "Google Calendar let go of the occurrence when its series was moved or restored. If its date is called off too, take the date's EXDATE out of the recurrence of the series to have it again.",
       );
     }
     if (event !== undefined || !isGone(error)) throw error;
@@ -1949,8 +1949,8 @@ async function remade(
   return true;
 }
 
-// The dates that the person put back and whose occurrence Marfa may not change.
-async function refusedBack(
+// Why a restored series comes back as it was: it would stop repeating, or Marfa may not change the occurrence of a date that the person put back.
+async function refusedLines(
   change: Change,
   { calendarId, eventId }: { calendarId: string; eventId: string },
   calendar: CalendarInfo,
@@ -1958,6 +1958,8 @@ async function refusedBack(
 ): Promise<string[]> {
   const agreed = change.changed.has("recurrence") ? agreedOn(change) : [];
   const row = linesOf(change.item.properties["recurrence"]);
+  if (rulesIn(row).length === 0 && rulesIn(agreed ?? []).length > 0)
+    return ["it would stop repeating; end a series in Google Calendar itself"];
   const left = new Set(datesIn(row, calendar.zone).map(keyOf));
   const back = new Set(
     datesIn(agreed ?? [], calendar.zone)

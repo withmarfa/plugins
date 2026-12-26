@@ -3093,7 +3093,7 @@ describe("a series", () => {
       expect(ahead()).not.toContain("2026-10-26T10:00:00Z");
       expect(conditions()).toEqual({
         [`declined:${id}`]: expect.stringContaining(
-          "To have its date again, take the date's EXDATE out of the recurrence of the series.",
+          "If its date is called off too, take the date's EXDATE out of the recurrence of the series to have it again.",
         ) as string,
       });
       expect(server.byId(id).state).toBe("archived");
@@ -4356,6 +4356,32 @@ describe("a series", () => {
 
       await landed();
       expect(server.byId(one.id).properties["recurrence"]).toEqual(lines);
+    },
+  );
+
+  it.each(answers)(
+    "brings back a restored series that would stop repeating as it was when Google %s",
+    async (_, getsCancelled) => {
+      calendar.put(me, series);
+      const lines = series.recurrence;
+      const one = await restoredWith(getsCancelled, []);
+
+      const isBack = (): void => {
+        expect(calendar.event(me, "weekly")).toMatchObject({
+          status: "confirmed",
+          recurrence: lines,
+        });
+        expect(server.byId(one.id)).toMatchObject({
+          state: "active",
+          properties: { recurrence: lines },
+        });
+      };
+      isBack();
+      expect(conditions()[`declined:${one.id}`]).toContain(
+        "end a series in Google Calendar itself",
+      );
+      await landed();
+      isBack();
     },
   );
 

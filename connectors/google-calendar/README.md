@@ -23,7 +23,7 @@ An occurrence that was cancelled before its series was deleted stays cancelled, 
 
 Restore the event in Google Calendar instead, and the next run brings its row out of Marfa's bin, with a condition that says so.
 
-- **A series** comes back with its changed occurrences. An occurrence that you cancelled in Google stays cancelled, and its row is archived.
+- **A series** comes back with its changed occurrences. Google also brings back each date that was cancelled, so cancel those again.
 - **A row purged before a run saw the restore** isn't made again, and the connector leaves the event in Google Calendar, with a condition that names it.
 - **A delete that Google never answered** is sent again only if the event is still as it was just before the delete. If someone restored or changed it in Google by then, it stays, and its row comes out of the bin the same way.
 - **An event the connector may not delete,** such as one with guests, stays in Google, and its row stays in the bin whatever changes there.
