@@ -127,31 +127,41 @@ test.each([
   },
 );
 
-test("notes that Google took without an answer, and that were undone, stay undone after a run that Google left the contact out of", async () => {
-  const person = w.people.add({
-    ...named("Ada"),
-    biographies: [{ value: "First" }],
-  });
-  await w.once();
-  const { id } = w.row(person);
-  const now = () => [
-    person.fields["biographies"]?.[0]?.["value"],
-    w.row(person).properties["notes"],
-  ];
-  w.soon();
-  w.marfa.edit(id, { notes: "Second" });
-  w.people.arm(edit, { kind: "lost" });
-  await w.once();
-  expect(now()).toEqual(["Second", "Second"]);
-  w.soon();
-  w.marfa.edit(id, { notes: "First" });
-  w.people.inBatch = () => "left out";
-  await w.once();
-  w.people.inBatch = undefined;
-  w.soon();
-  await w.settled();
-  expect(now()).toEqual(["First", "First"]);
-});
+test.each([
+  ["whose answer was lost", "leaves the contact out of its next answer"],
+  ["as the run was killed", "tells of them late"],
+])(
+  "notes that Google took %s, and that were undone, stay undone where Google %s",
+  async (how, then) => {
+    const person = w.people.add({
+      ...named("Ada"),
+      biographies: [{ value: "First" }],
+    });
+    await w.once();
+    const { id } = w.row(person);
+    const now = () => [
+      person.fields["biographies"]?.[0]?.["value"],
+      w.row(person).properties["notes"],
+    ];
+    if (then.startsWith("tells")) w.people.behindMs = 5 * minute;
+    else w.people.inBatch = () => "left out";
+    w.later(minute);
+    w.marfa.edit(id, { notes: "Second" });
+    if (how.endsWith("killed")) await w.killedAt(edit, "after");
+    else {
+      w.people.arm(edit, { kind: "lost" });
+      await w.once();
+    }
+    expect(now()).toEqual(["Second", "Second"]);
+    w.later(minute);
+    w.marfa.edit(id, { notes: "First" });
+    await w.once();
+    w.people.inBatch = undefined;
+    w.later(6 * minute);
+    await w.settled();
+    expect(now()).toEqual(["First", "First"]);
+  },
+);
 
 test("an edit of a contact that Google leaves out of its answer is sent", async () => {
   const person = w.people.add(named("Ada"));
