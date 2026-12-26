@@ -1478,3 +1478,20 @@ export function fitTags(
     ? { ...agreement, tags: next }
     : undefined;
 }
+
+export const tagsUnkept = (id: string): [key: string, message: string] => [
+  `tags-unkept:${id}`,
+  `the agreement of ${id} has no room for its tags, so a change made to them in Marfa is not sent until it does`,
+];
+
+// Left as it is where it has no room: one too large to save stops every run.
+export function withTagsDue(
+  id: string,
+  agreement: Agreement,
+  condition: (key: string, message: string) => void,
+): Agreement {
+  const tags = { epoch: "", ...agreement.tags, due: true as const };
+  const next = fitTags(id, agreement, tags, condition);
+  if (next === undefined) condition(...tagsUnkept(id));
+  return next ?? agreement;
+}

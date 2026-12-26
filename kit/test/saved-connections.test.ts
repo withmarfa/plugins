@@ -1710,6 +1710,25 @@ it("sends a connection that a person changed just before the owner mapped its ki
   expect(await run()).toEqual([]);
 });
 
+it("moves an item whose agreement has no room to note its tags as due, as its kind is mapped anew", async () => {
+  held.tagKind = { tags: true, favorite: true };
+  const all = Array.from({ length: 414 }, (_, at) => `m${String(at)}`);
+  await agreed({
+    ...Object.fromEntries(all.map((id) => [id, {}])),
+    a: { [blocks.id]: all },
+  });
+  const kept = Buffer.byteLength(JSON.stringify(agreement("a")));
+  expect(16 * 1024 - kept).toBeLessThan(20);
+  mapOntoOwn(true);
+  expect(await run()).toEqual([]);
+  expect(row("a").type).toBe(ownType);
+  expect(await run()).toEqual([]);
+  expect(targetsOf("a", blocks.id)).toHaveLength(all.length);
+  harness.server.setTags(row("a").id, ["mine"]);
+  expect(await run()).toEqual([]);
+  expect(harness.problems()).toHaveProperty(`tags-unkept:${row("a").id}`);
+});
+
 describe("connections of an item made again at the service", () => {
   const remade = async (stops = false): Promise<void> => {
     await agreed({

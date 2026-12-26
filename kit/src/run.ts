@@ -242,6 +242,7 @@ import {
   remadeTags,
   tagsChanged,
   withHeldTags,
+  withTagsDue,
 } from "./tags.js";
 import {
   isUnsent,
@@ -1291,12 +1292,10 @@ async function settleMoved(
     );
     // The log shows a tag or connection changed before the move under the former
     // type alone.
-    const due: Agreement = {
-      ...next,
-      ...(kind.tags !== undefined && {
-        tags: { epoch: "", ...next.tags, due: true },
-      }),
-    };
+    const due =
+      kind.tags === undefined
+        ? next
+        : withTagsDue(id, next, (key, message) => conditions.set(key, message));
     store.set(
       id,
       waitsConnected(due, read.get(id)?.edges ?? [], row.updated_at),
@@ -7898,10 +7897,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     for (const id of logged.keys()) {
       const agreement = store.get(id);
       if (agreement !== undefined)
-        store.set(id, {
-          ...agreement,
-          tags: { epoch: "", ...agreement.tags, due: true },
-        });
+        store.set(
+          id,
+          withTagsDue(id, agreement, (key, message) =>
+            raised.set(key, message),
+          ),
+        );
     }
   };
   // Keeps on the instance everything read from the log, and moves the cursor
