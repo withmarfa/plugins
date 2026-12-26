@@ -797,7 +797,7 @@ describe("a one-way status", () => {
     expect(harness.server.byId(id).type).toBe(target);
     expect(harness.server.byId(id).properties["status"]).toBe("blocked");
     expect(harness.server.rewritesDone).not.toContain(2);
-    expect(harness.problems()["rewrite:2"]).toContain(`${id} was not moved`);
+    expect(harness.problems()["rewrite:2"]).toContain(`${id} (blocked)`);
     expect(paired(id)?.choice).toBe("blocked");
     expect(given.changes).toEqual([]);
   });
