@@ -971,6 +971,21 @@ describe("a trash", () => {
       },
     );
 
+    it("stays closed where somebody closed it just before the connector did, and says so", async () => {
+      await setUp();
+      marfa.trash(id);
+      github.onAsked = ({ method }) => {
+        if (method !== "PATCH") return;
+        github.onAsked = undefined;
+        somebody("closed");
+      };
+      await ok();
+      marfa.restore(id);
+      expect(await ok()).toContain(`somebody else closed ${id} on GitHub`);
+      await settled();
+      expect(stands()).toEqual(["closed", "active", "canceled"]);
+    });
+
     it("is open after a restore where the run ended with the close", async () => {
       await setUp();
       marfa.trash(id);

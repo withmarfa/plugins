@@ -1164,7 +1164,10 @@ async function carryIssue(
       const { data } = closing
         ? await sendDelete(change, context, { version }, { send, isRefused })
         : await send();
-      closedAt = (data as RestIssue).closed_at;
+      const { closed_at, closed_by } = data as RestIssue;
+      // Somebody may have closed it since the look, and GitHub then answers with their close.
+      if (closing && closed_by?.login === (await botOf(app, context.signal)))
+        closedAt = closed_at;
     }
     await carryLists(context, item, place, number, lists);
   } catch (error) {
