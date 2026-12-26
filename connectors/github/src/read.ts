@@ -2270,7 +2270,7 @@ async function readRelatedSources(
       type: issueType,
       ids: unchecked,
     });
-    for (const [node, linked] of held ?? []) {
+    for (const linked of held?.values() ?? []) {
       for (const row of everyRow(linked)) {
         const source = linkOf(row);
         if (source !== undefined) wanted.add(source);

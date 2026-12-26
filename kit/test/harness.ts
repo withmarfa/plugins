@@ -212,6 +212,7 @@ export interface Vendor {
     ((properties: Readonly<Record<string, unknown>>) => boolean) | undefined;
   connections?: ConnectionDefinition[];
   retired?: { type: string; connection: string }[];
+  symmetric?: string[];
   readOnly?: string[];
   unreadable?: (field: string, value: unknown) => boolean;
   derived?: string[];
@@ -357,6 +358,7 @@ export function twoWayConnector(held: Vendor) {
     ],
     ...(held.connections !== undefined && { connections: held.connections }),
     ...(held.retired !== undefined && { retired: held.retired }),
+    ...(held.symmetric !== undefined && { symmetric: held.symmetric }),
     carries: () => held.carries ?? [testType.id, noteType.id],
     ...(held.readsOnCarry === true && { readsOnCarry: true }),
     ...(held.preflight !== undefined && {
