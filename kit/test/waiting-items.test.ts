@@ -1134,6 +1134,41 @@ describe("what a condition says to do with an item that waits", () => {
     await moved(plan, "idea");
   });
 
+  it("moves one that the person finished, and changes nothing at the service", async () => {
+    for (const [id, doing, done] of [
+      [todo, "waiting", "completed"],
+      [plan, "doing", "done"],
+    ] as const)
+      harness.server.types.set(
+        id,
+        typed(
+          id,
+          false,
+          ["open", "not_started"],
+          [doing, "in_progress"],
+          [done, "completed"],
+        ),
+      );
+    await ran();
+    carry(todo);
+    await ran(2);
+    set("1", { status: "completed" });
+    await ran(2);
+    expect(service.get("1")?.properties["status"]).toBe("completed");
+    carry(plan);
+    await ran(2);
+    expect(ways()).toBe(
+      "clear its status, and set it again once it has moved, or set it to open",
+    );
+    clearStatus("1");
+    await moved(plan, null);
+    set("1", { status: "done" });
+    await ran(2);
+    expect(only("1").properties["status"]).toBe("done");
+    expect(service.get("1")?.properties["status"]).toBe("completed");
+    expect(said()).toBe("");
+  });
+
   it("moves one that no word of its type would, once it's cleared", async () => {
     lacksGroups();
     service.set("1", entry("1", { status: "completed" }));
@@ -1163,9 +1198,7 @@ describe("what a condition says to do with an item that waits", () => {
       await ran();
       carry(own);
       await ran(2);
-      expect(ways()).toBe(
-        "set it to open, and it takes the vendor's status, or set it to completed",
-      );
+      expect(ways()).toBe("set it to open or completed");
       set("1", { progress: word });
       await moved(own, word);
       expect(service.get("1")?.properties["status"]).toBe(word);

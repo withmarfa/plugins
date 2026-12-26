@@ -37,18 +37,23 @@ export function lacking(given: {
   readonly textField: string | undefined;
   // The word that the connector last wrote.
   readonly agreed: string | null | undefined;
+  // Whether it also moves once its status is cleared, which sends nothing.
+  readonly clears: boolean;
   // The others that let the row move.
   readonly words: readonly string[];
   // A word of the kind's that the mapping has no place for.
   readonly unplaced: string | undefined;
 }): string {
-  const { target, hasStatus, textField, agreed, words, unplaced } = given;
+  const { target, hasStatus, textField, agreed, clears, words, unplaced } =
+    given;
+  const clear = `clear its status${hasStatus ? ", and set it again once it has moved" : ""}`;
   const ways = [
     ...(agreed === undefined
       ? []
       : [
           `${agreed === null ? "clear it" : `set it to ${agreed}`}${hasStatus ? ", and it takes the vendor's status" : ""}`,
         ]),
+    ...(clears && words.length > 0 ? [clear] : []),
     ...(words.length === 0
       ? []
       : [
@@ -60,9 +65,6 @@ export function lacking(given: {
           `give ${unplaced} a word of ${target} in the mapping's status_overrides`,
         ]),
   ];
-  if (ways.length === 0)
-    ways.push(
-      `clear its status${hasStatus ? ", and set it again once it has moved" : ""}`,
-    );
+  if (ways.length === 0) ways.push(clear);
   return `${textField === undefined ? `${target} lacks the status of {rows}` : `the field ${textField} of {rows} holds no status of ${target}`}. To let {one} move, ${ways.join(", or ")}`;
 }

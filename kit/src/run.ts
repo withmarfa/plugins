@@ -1937,6 +1937,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           live: string | null | undefined,
           ways: {
             readonly agreed?: string | null | undefined;
+            readonly clears?: boolean;
             readonly lands: (word: string) => boolean;
             readonly unplaced?: string | undefined;
           },
@@ -1950,6 +1951,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               hasStatus: destinationStatus !== undefined,
               textField: isText ? sourceField : undefined,
               agreed: ways.agreed === live ? undefined : ways.agreed,
+              clears: ways.clears === true,
               words: (words?.words ?? [])
                 .map(({ value }) => value)
                 .filter(
@@ -2241,12 +2243,21 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                   ? base !== undefined && !lands
                   : live !== null && !fallback
               ) {
+                const takesTheirs = (word: string | null): boolean => {
+                  const landing = landingOf(word);
+                  return landing.lands && landing.fallback;
+                };
                 const isAgreed =
                   seen.origin !== "gap" &&
                   carriedOverAs(seen.base)?.editAt === undefined &&
-                  (!hasStatus || landingOf(seen.base).lands);
+                  (!hasStatus || takesTheirs(seen.base));
                 lacks(row, live, {
                   agreed: isAgreed ? seen.base : undefined,
+                  clears:
+                    hasStatus &&
+                    !isAgreed &&
+                    planned.target !== planned.own &&
+                    landingOf(null).lands,
                   lands: (word) => hasStatus && landingOf(word).lands,
                   unplaced: hasStatus ? unplaced : undefined,
                 });
