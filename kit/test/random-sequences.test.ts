@@ -646,6 +646,9 @@ class Sequence {
     const one = new Sequence(harness, seed);
     try {
       await one.play();
+    } catch (error) {
+      // Marfa can refuse to hold what a fault made of a value.
+      if (one.found.length === 0) throw error;
     } finally {
       await harness.close();
     }
