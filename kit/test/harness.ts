@@ -195,6 +195,7 @@ export interface Vendor {
   // How the kind treats a conflicted copy.
   conflictedCopy?: Kind["conflictedCopy"];
   agreedBase?: boolean;
+  comparesBeforeWrite?: boolean;
   unreachableIn?: Map<string, string> | undefined;
   vendorIdFor?: ((change: Change) => string | undefined) | undefined;
   // Another item that `onChange` links beside the one it is handed.
@@ -343,6 +344,7 @@ export function twoWayConnector(held: Vendor) {
           conflictedCopy: held.conflictedCopy,
         }),
         ...(held.agreedBase === true && { agreedBase: true }),
+        ...(held.comparesBeforeWrite === true && { comparesBeforeWrite: true }),
         ...(held.direction !== undefined && { direction: held.direction }),
         ...(held.carriesFrom !== undefined && {
           carriesFrom: held.carriesFrom,
