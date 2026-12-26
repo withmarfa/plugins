@@ -94,12 +94,6 @@ export function renamedAmong(
   return (links) => held.some((one) => links.some((link) => one.has(link)));
 }
 
-export function withRenamed(left: LeftRows, links: Iterable<string>): LeftRows {
-  const standing = new Standing(left);
-  for (const link of links) standing.renamed.set(link, true);
-  return standing.kept(left.from);
-}
-
 // Marfa holds no such type now, so no log of its rows either.
 const untraced: LogRead = {
   rows: new Map(),

@@ -137,7 +137,6 @@ import {
   RowsBehind,
   Standing,
   withoutPlace,
-  withRenamed,
   type Behind,
   type LeftRows,
 } from "./left-rows.js";
@@ -3374,6 +3373,8 @@ export async function runOnce<E extends SettingsDeclaration>(
   const isUnder = new Map<string, (links: readonly string[]) => boolean>();
   // As of the last read of the log that a save of the state passes.
   const leftRows = new Map<string, Record<string, LeftRows>>();
+  // By a kind's own type, its rows on the type of the owner's that it's on.
+  const onTargets = new Map<string, Standing>();
   for (const kind of connector.types) {
     const own = kind.type.id;
     const planned = applied.plan?.kinds.get(own);
@@ -3396,6 +3397,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       };
     }
     leftRows.set(own, kept);
+    if (isOn && planned.target !== own)
+      onTargets.set(own, new Standing(kept[planned.target]));
     isUnder.set(
       own,
       renamedAmong(
@@ -3410,18 +3413,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     );
   }
   const buried = new Buried(stored.buried);
-  // By a kind's own type, the new link of each row whose natural key was made
-  // from another.
-  const renamed = new Map<string, Set<string>>();
   const keptLeft = (): Pick<Kept, "leftRows" | "buried"> => {
     const kept = [...leftRows].flatMap(([own, types]) => {
       const target = applied.plan?.kinds.get(own)?.target ?? own;
-      const links = renamed.get(own);
-      const onTarget = types[target];
+      const onTarget = onTargets.get(own)?.kept(types[target]?.from);
       const held = Object.entries({
         ...types,
-        ...(onTarget !== undefined &&
-          links !== undefined && { [target]: withRenamed(onTarget, links) }),
+        ...(onTarget !== undefined && { [target]: onTarget }),
       }).filter(([, left]) => Object.keys(left).length > 0);
       return held.length > 0 ? [[own, Object.fromEntries(held)] as const] : [];
     });
@@ -3713,7 +3711,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     buriedSince: (type: string, keys: readonly string[]) =>
       buried.since(type, keys),
     renamed: (own: string, link: string) => {
-      renamed.set(own, (renamed.get(own) ?? new Set()).add(link));
+      onTargets.get(own)?.renamed.set(link, true);
     },
     leftUnder: (own: string, links: readonly string[]) =>
       isUnder.get(own)?.(links) === true,
@@ -6084,36 +6082,31 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   // What the next run can't ask of the rows on a type that the kind then leaves.
   const noteOnTargets = (): void => {
-    for (const { spec } of lanes.values()) {
-      const { type: own } = spec;
-      const target = applied.plan?.kinds.get(own)?.target;
-      if (target === undefined || target === own || spec.off !== undefined)
-        continue;
-      const standing = new Standing(leftRows.get(own)?.[target]);
-      const seen = [...(read?.rows.keys() ?? [])];
-      const agreed = [...store.agreements()].map(([id]) => id);
-      for (const id of new Set([...seen, ...agreed])) {
-        const row = inLane(id);
-        if (row?.spec.type !== own || applied.plan?.map.servedAs(id) !== target)
-          continue;
-        const { item } = row;
-        const agreement = store.get(id);
-        standing.untold.set(
-          id,
-          row.spec.twoWay &&
-            chosenTrash(item) &&
-            agreement !== undefined &&
-            agreement.state !== "trashed",
-        );
-      }
-      for (const [id, { purged: gone, frames }] of read?.rows ?? []) {
+    const seen = [...(read?.rows ?? [])];
+    for (const [own, { untold, renamed }] of onTargets) {
+      const { rows } = lane(own);
+      for (const [id, { purged: gone, frames }] of seen) {
         const last = frames.at(-1)?.item;
         if (!gone || last?.type !== own) continue;
-        standing.untold.set(id, false);
-        const link = lane(own).rows.linkOf(last.properties);
-        if (link !== undefined) standing.renamed.set(link, false);
+        untold.set(id, false);
+        const link = rows.linkOf(last.properties);
+        if (link !== undefined) renamed.set(link, false);
       }
-      leftRows.set(own, { ...leftRows.get(own), [target]: standing.kept() });
+    }
+    const agreed = [...store.agreements()];
+    for (const id of new Set([...seen, ...agreed].map(([id]) => id))) {
+      const row = inLane(id);
+      const own = row?.spec.type ?? "";
+      const target = applied.plan?.kinds.get(own)?.target;
+      if (row === undefined || applied.plan?.map.servedAs(id) !== target)
+        continue;
+      const state = store.get(id)?.state ?? "trashed";
+      onTargets
+        .get(own)
+        ?.untold.set(
+          id,
+          row.spec.twoWay && chosenTrash(row.item) && state !== "trashed",
+        );
     }
   };
   // The main read of the log does not follow a kind that is off, and Marfa keeps
