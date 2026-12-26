@@ -352,7 +352,7 @@ describe("an item in the bin on a type that its kind has left", () => {
     const { id } = await waiting();
     harness.server.trash(id);
     await ran();
-    expect(said()).toContain(`${id} is in the bin on ${todo}`);
+    expect(said()).toContain(`${id} in the bin on ${todo}`);
     harness.server.purgeById(id);
     held.pushFail = { id, error: new Declined("it stays at the service") };
     await ran();
@@ -456,9 +456,12 @@ describe("a purge of an item that waited before the state said how the type's it
   async function waited(typed?: string): Promise<string> {
     const { id } = await waiting();
     if (typed !== undefined) set("1", { vendor_id: typed });
-    const kept = { ...harness.server.states.get("test") };
-    for (const part of ["leftRows", "buried", "agreedSince"]) delete kept[part];
-    harness.server.states.set("test", kept);
+    harness.server.states.set("test", {
+      ...harness.server.states.get("test"),
+      leftRows: undefined,
+      buried: undefined,
+      agreedSince: undefined,
+    });
     await ran();
     return id;
   }
@@ -644,9 +647,8 @@ it("stays one item where the answer to its remake was lost before its kind left"
 
 describe("an item whose status word the new type lacks", () => {
   const way = (of: string): string => {
-    const { id } = only(of);
     const [, word] =
-      new RegExp(`${id} was not moved.*?set it to (\\w+)`).exec(said()) ?? [];
+      new RegExp(`${only(of).id} .*?set it to (\\w+)`).exec(said()) ?? [];
     if (word === undefined) throw new Error(`no way is named: ${said()}`);
     return word;
   };
@@ -710,6 +712,28 @@ describe("an item whose status word the new type lacks", () => {
     await ran();
     expect(only("1").type).toBe(own);
     expect(service.get("1")?.properties["status"]).toBe("completed");
+  });
+
+  it("is counted with the others that wait, and with those in the bin", async () => {
+    for (let of = 4; of <= 9; of += 1)
+      service.set(String(of), entry(String(of)));
+    await ran();
+    carry(todo);
+    await ran();
+    for (let of = 1; of <= 6; of += 1) set(String(of), { status: "doing" });
+    await ran();
+    carry(own);
+    await ran();
+    expect(said()).toMatch(
+      /lacks the status of (\S+ \(doing\),? ){3}and 3 more/,
+    );
+    for (let of = 4; of <= 6; of += 1)
+      harness.server.trash(only(String(of)).id);
+    await ran();
+    expect(said()).toMatch(
+      /: \S+, \S+ and 1 more in the bin on my\.todo .* of (\S+ \(doing\),? ){2}and 1 more\. To let one move/,
+    );
+    expect(said()).not.toContain("…");
   });
 
   it("waits where the new type has no status, and the rest move", async () => {

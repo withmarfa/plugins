@@ -748,7 +748,7 @@ class Sequence {
     return Object.entries(this.harness.problems()).some(
       ([key, message]) =>
         key.startsWith("rewrite:") &&
-        (message.includes(row.id) || message.endsWith(" more")),
+        (message.includes(row.id) || / and \d+ more\b/.test(message)),
     );
   }
 

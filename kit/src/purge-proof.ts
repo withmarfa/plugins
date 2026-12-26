@@ -29,7 +29,7 @@ type LogPlace = "unread" | "passed" | "listed";
 
 // What still shows, once an item is purged, that the connector agreed it, since
 // Marfa drops the agreement with the item. Only what the connector kept itself
-// counts: don't go by the item's source or writers instead.
+// counts: don't go by the item's source or its last writer instead.
 export class PurgeProof {
   private readonly names: Set<string>;
   private readonly agreedBefore: ReadonlySet<string>;

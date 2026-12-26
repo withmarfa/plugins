@@ -131,6 +131,7 @@ import {
 } from "./log-reading.js";
 import { statusHistory } from "./status-history.js";
 import { finishStatusReturn, type StatusReturn } from "./status-return.js";
+import { lacking, RewriteWaits } from "./rewrite-waits.js";
 import {
   Buried,
   renamedAmong,
@@ -1795,7 +1796,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
       )
       .map((kind) => kind.name ?? kind.type.id);
   for (const rewrite of mapping.rewrites) {
-    const unfinished: string[] = [];
+    const unfinished = new RewriteWaits();
     const unreached: string[] = [];
     const older = new Map<string, number>();
     const first = behinds.length;
@@ -1806,11 +1807,11 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         kind === undefined ? undefined : plan.kinds.get(kind.type.id);
       const spec = planned === undefined ? undefined : specs.get(planned.own);
       if (kind === undefined || planned === undefined || spec === undefined) {
-        unfinished.push(`this build has no kind ${name}`);
+        unfinished.add(`this build has no kind ${name}`);
         continue;
       }
       if (planned.off !== undefined) {
-        unfinished.push(
+        unfinished.add(
           mapping.kinds[name]?.enabled === false
             ? `the kind ${name} is turned off, so its rows move once it is on again`
             : planned.off,
@@ -1827,7 +1828,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             !isDeepStrictEqual(fields, layouts.at(-1)?.fields),
         )
       ) {
-        unfinished.push(
+        unfinished.add(
           `the rows that the kind ${name} has on ${planned.target} take its new mapping first`,
         );
         continue;
@@ -1835,7 +1836,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
       for (const former of rewrite.from[name] ?? []) {
         if (former === planned.target) continue;
         if (setup.closed.has(former)) {
-          unfinished.push(
+          unfinished.add(
             `the kind ${name}'s rows on ${former} are not moved, since the connector's key does not reach that type`,
           );
           continue;
@@ -1872,7 +1873,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               former === planned.own ||
               mayHold(kept, planned.own, former))
           )
-            unfinished.push(
+            unfinished.add(
               `the kind ${name}'s rows on ${former} are not moved, since the rows of ${others.join(", ")} may be there too and Marfa does not say which kind wrote each`,
             );
           continue;
@@ -1893,9 +1894,10 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           live: rows.length,
           binned: mine.length - rows.length,
         };
-        for (const id of (spec.twoWay && behind?.untold()) || [])
-          unfinished.push(
-            `${id} is in the bin on ${former} and the vendor may still have it. Restore it to move it onto ${planned.target}, or purge it, which the connector then handles as any other row's purge`,
+        for (const id of (spec.twoWay ? behind?.untold() : undefined) ?? [])
+          unfinished.addRow(
+            `{rows} in the bin on ${former} may still be at the vendor. Restore {one} to move it, or purge it`,
+            id,
           );
         if (former !== planned.own)
           leftOn.set(
@@ -1920,7 +1922,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           if (ending.has(causeOf(error)) || causeOf(error) === "marfa")
             throw error;
           left = true;
-          unfinished.push(`${row.id} was not moved: ${describe(error)}`);
+          unfinished.add(`${row.id} was not moved: ${describe(error)}`);
         };
         const unreadOn = (row: Item): string =>
           `${row.id} is left on ${former}, since no run kept the mapping it was written by: map the kind back onto ${former} with the same fields, let the connector run, then map it onto ${planned.target} and ask again`;
@@ -1929,34 +1931,25 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         const reading = behind
           ? await formerReading(setup, kept, kind, former, resolve)
           : undefined;
-        // `base` is the word that the connector last wrote there.
-        const lacking = (
-          row: Item,
+        const lacks = (
+          { id }: Item,
           live: string | null | undefined,
           base: string | null | undefined,
-        ): string => {
+        ): void => {
           const isText = reading?.fields?.plainStatus === true;
-          const both = (destinationStatus?.words ?? []).flatMap(({ value }) =>
-            value !== base &&
-            (isText ||
-              formerType?.status?.words.some((one) => one.value === value) ===
-                true)
-              ? [value]
-              : [],
+          const there = formerType?.status?.words.map(({ value }) => value);
+          unfinished.addRow(
+            lacking({
+              target: planned.target,
+              field: isText ? sourceField : undefined,
+              live,
+              base,
+              both: (destinationStatus?.words ?? [])
+                .map(({ value }) => value)
+                .filter((word) => isText || there?.includes(word) === true),
+            }),
+            isText ? id : `${id} (${live ?? "none"})`,
           );
-          const ways = [
-            ...(base === undefined || base === live
-              ? []
-              : [
-                  `${base === null ? "clear it" : `set it to ${base}`}, and it takes the status that the vendor has`,
-                ]),
-            ...(both.length === 0
-              ? []
-              : [
-                  `set it to ${new Intl.ListFormat("en", { type: "disjunction" }).format(both)}, which ${planned.target} has too`,
-                ]),
-          ];
-          return `${row.id} was not moved: ${isText ? `what it holds in the field ${sourceField ?? ""} is no status` : `its status ${live ?? "none"} is not one`} that ${planned.target} has. To let it move, ${ways.length === 0 ? `give it one that ${planned.target} has` : ways.join(", or ")}`;
         };
         const savedAt = new Map<string, string>();
         await store.fetch(
@@ -2096,7 +2089,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           const stored = store.get(row.id);
           if (back && !stored && !reading && statusName !== undefined) {
             left = true;
-            unfinished.push(unreadOn(row));
+            unfinished.add(unreadOn(row));
             continue;
           }
           const liveStatus =
@@ -2145,7 +2138,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             }
             if (stamped?.version !== row.version) {
               left = true;
-              unfinished.push(
+              unfinished.add(
                 `${row.id} changed while its status was read; the next run retries the move`,
               );
               continue;
@@ -2228,18 +2221,18 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                 !lands
               ) {
                 left = true;
-                unfinished.push(lacking(row, live, wrote));
+                lacks(row, live, wrote);
                 continue;
               }
               if (destinationStatus === undefined) {
                 if (live !== null && !fallback) {
                   left = true;
-                  unfinished.push(lacking(row, live, wrote));
+                  lacks(row, live, wrote);
                   continue;
                 }
               } else if (base === undefined || word === undefined || !kept) {
                 left = true;
-                unfinished.push(
+                unfinished.add(
                   `${row.id} was not moved: its agreement is unavailable on ${row.type} and the return cannot safely preserve its status. Restore the former mapping to sync the row, or choose a status both types hold`,
                 );
                 continue;
@@ -2274,7 +2267,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             }
             if (trace.origin === "gap" && !trace.edited && !sameStatus) {
               left = true;
-              unfinished.push(
+              unfinished.add(
                 `${row.id} was not moved: its retained versions do not identify the status change. Choose the intended status on the row and retry the rewrite`,
               );
               continue;
@@ -2356,7 +2349,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           });
           if (decision === "pending") {
             left = true;
-            unfinished.push(lacking(row, live, judged?.paired?.base));
+            lacks(row, live, judged?.paired?.base);
             continue;
           }
           const holdChoice = (landing: Landing): Landing => {
@@ -2398,7 +2391,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               .map((one) => one.properties);
             if (versions.length === 0 && reading === undefined) {
               left = true;
-              unfinished.push(unreadOn(row));
+              unfinished.add(unreadOn(row));
               continue;
             }
             const returned = returning(
@@ -2632,7 +2625,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         }
       }
     }
-    if (unfinished.length > 0 || unreached.length > 0)
+    if (!unfinished.isEmpty || unreached.length > 0)
       for (const name of rewrite.kinds) {
         const kind = connector.types.find((one) => one.name === name);
         if (kind !== undefined) unmoved.add(kind.type.id);
@@ -2649,10 +2642,10 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
       unreachedAll.push(message);
       continue;
     }
-    if (unfinished.length > 0) {
+    if (!unfinished.isEmpty) {
       conditions.set(
         conditionKey,
-        `the rewrite ${String(rewrite.number)} of ${rewrite.kinds.join(", ")} is not finished, so it waits for the next run: ${unfinished.slice(0, 3).join("; ")}${unfinished.length > 3 ? `; and ${String(unfinished.length - 3)} more` : ""}`,
+        `the rewrite ${String(rewrite.number)} of ${rewrite.kinds.join(", ")} is not finished, so it waits for the next run: ${unfinished.toString()}`,
       );
       continue;
     }
