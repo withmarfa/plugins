@@ -318,6 +318,7 @@ export interface RunContext<E extends SettingsDeclaration> {
    * Says that this run, asked for everything, didn't read a type, or the rows of it that `which` names by the vendor's id or answers `true` for.
    * The kit then sends no edit of such a row, its tags, favorite and connections included, unless the run hands the row over or the kind has `comparesBeforeWrite`. The edit waits for a run that reads it.
    * Where a run for everything says nothing of a row, and names it neither here nor in `stillThere`, a change to it that got no answer counts as one the vendor didn't take.
+   * Read what this names by its ID in a later run: such a change isn't settled before.
    *
    * A function is asked once the run has read. Give it before the read, and have it answer from what was read whole, so that a read that stops short needs no call of its own.
    */
