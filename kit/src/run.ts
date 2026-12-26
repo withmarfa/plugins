@@ -1347,6 +1347,8 @@ async function formerReading<E extends SettingsDeclaration>(
   kept: Kept | undefined,
   kind: RunSetup<E>["connector"]["types"][number],
   former: string,
+  resolve = (type: string): Promise<ResolvedType | undefined> =>
+    setup.marfa.resolvedType(setup.closed.get(type) ?? type),
 ): Promise<Former | undefined> {
   const name = kind.name;
   if (name === undefined) return undefined;
@@ -1358,7 +1360,7 @@ async function formerReading<E extends SettingsDeclaration>(
   const { kinds } = await planKinds(
     setup.connector,
     { version: 0, kinds: { [name]: entry }, rewrites: [] },
-    (type) => setup.marfa.resolvedType(setup.closed.get(type) ?? type),
+    resolve,
     () => setup.marfa.edgeTypes(),
   );
   const planned = kinds.get(kind.type.id);
@@ -1767,6 +1769,13 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
   const unreachedAll: string[] = [];
   const behinds: Behind[] = [];
   const finished: Finished[] = [];
+  const resolved = new Map<string, Promise<ResolvedType | undefined>>();
+  const resolve = (type: string): Promise<ResolvedType | undefined> => {
+    const known =
+      resolved.get(type) ?? marfa.resolvedType(setup.closed.get(type) ?? type);
+    resolved.set(type, known);
+    return known;
+  };
   const sharing = (type: string, own: string): string[] =>
     connector.types
       .filter(
@@ -1918,7 +1927,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         const back = former !== planned.own && rows.length > 0;
         const store = new Store(marfa, setup.connectorId, setup.process);
         const reading = behind
-          ? await formerReading(setup, kept, kind, former)
+          ? await formerReading(setup, kept, kind, former, resolve)
           : undefined;
         // `base` is the word that the connector last wrote there.
         const lacking = (
@@ -1954,8 +1963,8 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           rows.map((row) => row.id),
           savedAt,
         );
-        const destination = await marfa.resolvedType(planned.target);
-        const formerType = await marfa.resolvedType(former);
+        const destination = await resolve(planned.target);
+        const formerType = await resolve(former);
         const carrying = carried[planned.own] ?? [];
         const now = carrying.at(-1);
         const first = carrying[0];
