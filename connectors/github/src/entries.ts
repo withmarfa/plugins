@@ -329,9 +329,7 @@ export function issueEntry(
       [inRepository]: [{ type: repositoryType, id: issue.repository.node }],
       [subIssueOf]: parent !== null && inside(parent) ? [target(parent)] : [],
       [blockedBy]: relations.blockedBy.filter(inside).map(target),
-      [relatesTo]: relations.relatesTo
-        .filter((one) => inside(one) && issue.node < one.id)
-        .map(target),
+      [relatesTo]: relations.relatesTo.filter(inside).map(target),
       [duplicateOf]:
         relations.duplicateOf !== null && inside(relations.duplicateOf)
           ? [target(relations.duplicateOf)]

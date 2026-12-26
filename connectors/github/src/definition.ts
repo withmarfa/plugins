@@ -509,6 +509,7 @@ export function connector(settings: Settings = {}) {
         derived: ["private"],
       },
     ],
+    symmetric: [relatesTo],
     retired: [
       { type: notificationType, connection: references },
       { type: commentType, connection: inThread },
@@ -560,7 +561,7 @@ export function connector(settings: Settings = {}) {
       {
         id: relatesTo,
         label: "Relates to",
-        description: "Two related GitHub issues, ordered by node ID.",
+        description: "Two related GitHub issues.",
         cardinality: "many-to-many",
         from_type_constraints: [issueType],
         to_type_constraints: [issueType],

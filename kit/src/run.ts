@@ -3853,6 +3853,19 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
     }
   }
+  for (const id of connector.symmetric ?? []) {
+    const kind = connector.connections?.find((one) => one.id === id);
+    const [from, to] = [kind?.from_type_constraints, kind?.to_type_constraints];
+    if (
+      kind?.cardinality !== "many-to-many" ||
+      wireOf(id).inbound ||
+      takesPosition(kind) ||
+      !isDeepStrictEqual(new Set(from), new Set(to))
+    )
+      throw new Error(
+        `the connector names ${id} as symmetric, which it does not declare as many-to-many between the same types and without a position`,
+      );
+  }
   const connections = new Connections(
     setup.marfa,
     new Map((connector.connections ?? []).map((kind) => [kind.id, kind])),
@@ -3864,6 +3877,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       (connector.retired ?? []).map((one) => `${one.type} ${one.connection}`),
     ),
     trigger === "schedule",
+    new Set(connector.symmetric),
   );
   const lane = (type: string): { spec: Spec; rows: Rows } => {
     const found = lanes.get(type);
@@ -9815,21 +9829,19 @@ export async function runOnce<E extends SettingsDeclaration>(
     const edges = await connections.edgesOf(
       [...connected.keys()].filter((id) => store.get(id) !== undefined),
     );
-    for (const [id, since] of connected) {
-      let agreement = store.get(id);
+    for (const [id, found] of edges) {
+      const agreed = store.get(id);
+      let agreement = agreed;
       if (agreement === undefined) continue;
-      const found = edges.get(id);
-      if (found !== undefined && agreement.edges?.writing !== undefined) {
+      if (agreement.edges?.writing !== undefined)
         agreement = connections.agreeWritten(
           id,
           agreement,
           read.edges.get(id) ?? [],
           found.edges,
         );
-        store.set(id, agreement);
-      }
       const before = remade.get(id);
-      if (found !== undefined && before !== undefined) {
+      if (before !== undefined) {
         const removed = await connections.removed(
           found.item,
           lane(found.item.type).spec,
@@ -9840,8 +9852,14 @@ export async function runOnce<E extends SettingsDeclaration>(
           ...agreement,
           connections: { ...agreement.connections, ...removed },
         };
-        store.set(id, agreement);
       }
+      if (agreement !== agreed) store.set(id, agreement);
+    }
+    await connections.settleEnds(edges);
+    for (const [id, since] of connected) {
+      const agreement = store.get(id);
+      if (agreement === undefined) continue;
+      const found = edges.get(id);
       if (
         found !== undefined &&
         forRow(lane(found.item.type).spec, found.item).owned === false

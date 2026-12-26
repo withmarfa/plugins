@@ -2258,13 +2258,14 @@ async function readRelatedSources(
     const unchecked = [...known.keys()].filter((node) => !checked.has(node));
     for (const node of unchecked) {
       checked.add(node);
+      // The kit draws a new link from the lower ID.
       for (const other of known.get(node)?.relatesTo ?? []) {
         if (other.id < node && synced.has(other.repository.id))
           wanted.add(other.id);
       }
     }
-    // A removed pair is absent from GitHub, but its canonical source
-    // still holds the connection in Marfa and must be refreshed.
+    // A removed pair is absent from GitHub, but the issue that its link runs
+    // from in Marfa must be read for the link to go.
     const held = await context.linkedEach(issueType, relatesTo, {
       type: issueType,
       ids: unchecked,
@@ -2272,7 +2273,7 @@ async function readRelatedSources(
     for (const [node, linked] of held ?? []) {
       for (const row of everyRow(linked)) {
         const source = linkOf(row);
-        if (source !== undefined && source < node) wanted.add(source);
+        if (source !== undefined) wanted.add(source);
       }
     }
     const ids = [...wanted].filter((id) => !asked.has(id));

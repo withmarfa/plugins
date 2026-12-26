@@ -616,11 +616,6 @@ function entryNow(context: Context, { issue, relations }: IssueNow): Entry {
   );
 }
 
-// Existing symmetric links use the canonical direction; only a newly made
-// reverse link needs to survive until the next read.
-const isReverse = (type: string, node: string, other: string): boolean =>
-  type === relatesTo && other < node;
-
 // Includes the relations this carry made, whatever a lagging read says.
 function entryWith(context: Context, now: IssueNow, related: Related): Entry {
   const entry = entryNow(context, now);
@@ -770,8 +765,7 @@ async function relations(
       }
       const held = now !== undefined && holds(now, type, other);
       if (held === (side === "added")) {
-        if (side === "removed" || !isReverse(type, node, other))
-          took(related, side, type, other);
+        took(related, side, type, other);
         continue;
       }
       const parent = type === subIssueOf ? now?.relations.parent : undefined;

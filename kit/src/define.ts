@@ -1103,6 +1103,11 @@ export interface Connector<
    */
   readonly retired?: readonly { type: string; connection: string }[];
   /**
+   * The connection types, each `many-to-many` between the same types, that mean the same from both ends, such as two related issues.
+   * Name each such connection on the entries of both its items. Marfa then shows one, from the end that a person or the kit drew it from, and a person can remove it or draw it from either.
+   */
+  readonly symmetric?: readonly string[];
+  /**
    * Types whose changes go back to the vendor, by settings, so any kind can run read only; every type when `onChange` is set and this is not.
    * Asked at each run start once `checkEnv` accepts the settings: a `SettingsRefused` it throws stops the run and the process exits 4, and any other error fails the run.
    */

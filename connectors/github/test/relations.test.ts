@@ -52,8 +52,8 @@ afterEach(async () => {
   await marfa.stop();
   await github.stop();
 });
-async function once(env: Record<string, unknown> = {}) {
-  const result = await run(
+function started(env: Record<string, unknown> = {}) {
+  return run(
     "node",
     [resolve(import.meta.dirname, "../dist/main.js"), "--once"],
     {
@@ -69,7 +69,31 @@ async function once(env: Record<string, unknown> = {}) {
       }),
     },
   );
-  return result.stderr;
+}
+async function once(env: Record<string, unknown> = {}) {
+  return (await started(env)).stderr;
+}
+const queryOf = ({ body }: { readonly body?: unknown }): string =>
+  (body as { query?: string } | undefined)?.query ?? "";
+// GitHub takes the relation, and the run ends there.
+async function killedAt(mutation: string): Promise<void> {
+  const stopped = started();
+  github.onAsked = (asked) => {
+    if (queryOf(asked).startsWith(`mutation ${mutation}`))
+      stopped.child.kill("SIGKILL");
+  };
+  await expect(stopped).rejects.toThrow();
+  github.onAsked = undefined;
+  marfa.holder = undefined;
+}
+// GitHub doesn't answer what it holds after the relation.
+function unheard(mutation: string): void {
+  let made = false;
+  github.onAsked = (asked) => {
+    const query = queryOf(asked);
+    if (made && query.startsWith("query Issues")) github.queriesFailing = 1;
+    if (query.startsWith(`mutation ${mutation}`)) made = true;
+  };
 }
 function row(node: string) {
   const found = marfa.rows.find((one) => one.properties["github_id"] === node);
@@ -239,7 +263,7 @@ describe("related and duplicate issues", () => {
     expect(b.relates_to).toEqual([]);
     expect(github.writes().length).toBe(writes + 1);
   });
-  it("canonicalizes a reverse drawing and restores refused additions", async () => {
+  it("keeps a reverse drawing and restores refused additions", async () => {
     const repo = github.addRepository("someone/tracker");
     const a = github.addIssue(repo);
     const b = github.addIssue(repo);
@@ -259,8 +283,8 @@ describe("related and duplicate issues", () => {
     const writes = github.writes().length;
     // Every invocation starts a new connector process with its saved state.
     await once();
-    expect(links(low.node, "github.relates-to")).toEqual([high.node]);
-    expect(links(high.node, "github.relates-to")).toEqual([]);
+    expect(links(low.node, "github.relates-to")).toEqual([]);
+    expect(links(high.node, "github.relates-to")).toEqual([low.node]);
     const edges = marfa.edges.map((one) => one.id);
     await once();
     expect(marfa.edges.map((one) => one.id)).toEqual(edges);
@@ -305,6 +329,192 @@ describe("related and duplicate issues", () => {
   });
 });
 
+describe.each(["lower", "higher"] as const)(
+  "a related link drawn from the issue with the %s ID",
+  (end) => {
+    const type = "github.relates-to";
+    let from: Issue;
+    let to: Issue;
+    beforeEach(async () => {
+      const repo = github.addRepository("someone/tracker");
+      const ends = [github.addIssue(repo), github.addIssue(repo)];
+      ends.sort((one, other) => (one.node < other.node ? -1 : 1));
+      if (end === "higher") ends.reverse();
+      [from, to] = ends as [Issue, Issue];
+      await once();
+    });
+    const draw = (one = from, other = to): void => {
+      marfa.drawEdge(row(one.node).id, row(other.node).id, type);
+    };
+    const undraw = (): void => {
+      for (const edge of marfa.edges.filter((one) => one.edge_type === type))
+        marfa.removeEdge(edge.id);
+    };
+    const shown = () =>
+      marfa.edges
+        .filter((one) => one.edge_type === type)
+        .map((one) =>
+          [one.from_id, one.to_id].map(
+            (id) => marfa.byId(id).properties["github_id"],
+          ),
+        );
+    const asDrawn = (one = from, other = to): void => {
+      expect(shown()).toEqual([[one.node, other.node]]);
+      expect([from.relates_to, to.relates_to]).toEqual([
+        [to.node],
+        [from.node],
+      ]);
+    };
+    const gone = (): void => {
+      expect(shown()).toEqual([]);
+      expect([from.relates_to ?? [], to.relates_to ?? []]).toEqual([[], []]);
+    };
+    const settled = async (): Promise<void> => {
+      await once();
+      const [writes, edges] = [github.writes().length, marfa.edges.length];
+      const drawn = marfa.edges.map((one) => one.id);
+      await once();
+      expect(github.writes()).toHaveLength(writes);
+      expect(marfa.edges).toHaveLength(edges);
+      expect(marfa.edges.map((one) => one.id)).toEqual(drawn);
+    };
+    const drawn = async (): Promise<void> => {
+      draw();
+      await once();
+      expect(from.relates_to).toEqual([to.node]);
+    };
+
+    it("stays as it was drawn", async () => {
+      await drawn();
+      await settled();
+      asDrawn();
+    });
+
+    it("is gone from both once it's removed, though no run has read it", async () => {
+      await drawn();
+      undraw();
+      await settled();
+      gone();
+    });
+
+    it("is gone from both once it's removed after a run that GitHub didn't answer", async () => {
+      draw();
+      github.losesRelations = 1;
+      unheard("AddRelatesTo");
+      expect(await once()).toContain("waits");
+      github.onAsked = undefined;
+      expect(from.relates_to).toEqual([to.node]);
+      undraw();
+      await settled();
+      gone();
+    });
+
+    it("is gone from both once it's removed after a run that ended with it", async () => {
+      draw();
+      await killedAt("AddRelatesTo");
+      expect(from.relates_to).toEqual([to.node]);
+      undraw();
+      await settled();
+      gone();
+    });
+
+    it("is gone from Marfa once it's removed on GitHub", async () => {
+      await drawn();
+      await once();
+      from.relates_to = to.relates_to = [];
+      await settled();
+      gone();
+    });
+
+    it.each([
+      ["with nothing sent", undefined],
+      [
+        "after a removal that GitHub refused to take yet",
+        () => (github.mutationsFailing = 1),
+      ],
+      [
+        "after a removal that GitHub limited",
+        () => (github.mutationsLimited = 100),
+      ],
+      [
+        "after a removal that GitHub took without an answer",
+        () => {
+          github.losesRelations = 1;
+          unheard("RemoveRelatesTo");
+        },
+      ],
+    ])(
+      "stays on both once it's removed and drawn from the other one, %s",
+      async (_, fail) => {
+        await drawn();
+        await once();
+        undraw();
+        if (fail !== undefined) {
+          fail();
+          expect(await once()).toContain("waits");
+          github.mutationsLimited = 0;
+          github.onAsked = undefined;
+        }
+        const before = github.writes().length;
+        draw(to, from);
+        await settled();
+        asDrawn(to, from);
+        if (fail === undefined) expect(github.writes()).toHaveLength(before);
+      },
+    );
+
+    it("shows once where it's drawn from both in one interval, as it was first drawn", async () => {
+      draw();
+      marfa.advance(1000);
+      draw(to, from);
+      await settled();
+      asDrawn();
+    });
+
+    it("shows once, as it was, where it's drawn from the other one too", async () => {
+      await drawn();
+      await once();
+      draw(to, from);
+      await settled();
+      asDrawn();
+    });
+
+    it("shows once where somebody relates the two on GitHub as well", async () => {
+      draw();
+      from.relates_to = [to.node];
+      to.relates_to = [from.node];
+      await settled();
+      asDrawn();
+    });
+
+    it.each(["from", "to"] as const)(
+      "stays through the bin of the issue it runs %s",
+      async (which) => {
+        await drawn();
+        const { id } = row((which === "from" ? from : to).node);
+        marfa.trash(id);
+        await once();
+        await once();
+        marfa.restore(id);
+        await settled();
+        asDrawn();
+      },
+    );
+
+    it("is gone from both once it's removed while the other issue is in the bin", async () => {
+      await drawn();
+      const { id } = row(to.node);
+      marfa.trash(id);
+      await once();
+      undraw();
+      await once();
+      marfa.restore(id);
+      await settled();
+      gone();
+    });
+  },
+);
+
 describe("a change of which GitHub took some relations", () => {
   let issue: Issue;
   let first: Issue;
@@ -339,15 +549,6 @@ describe("a change of which GitHub took some relations", () => {
   const mended = (): void => {
     github.onAsked = undefined;
     github.mutationsLimited = 0;
-  };
-  // GitHub doesn't answer what it holds after the relation.
-  const unheard = (mutation: string): void => {
-    let made = false;
-    github.onAsked = ({ body }) => {
-      const { query } = (body ?? {}) as { query?: string };
-      if (made && query?.startsWith("query Issues")) github.queriesFailing = 1;
-      if (query?.startsWith(`mutation ${mutation}`)) made = true;
-    };
   };
   const failures: [string, () => void][] = [
     [

@@ -5,7 +5,9 @@ import {
   vendorConnections,
   withConnections,
   withEdgeMarks,
+  withoutSentEdges,
   withPosition,
+  withSentEdges,
   type Agreement,
   type EdgeWrite,
   type Refusals,
@@ -354,6 +356,9 @@ export function undoOf(moved: JournaledCarried): Undo {
   );
 }
 
+// What the vendor names of each row's connections, by type.
+type Named = ReadonlyMap<string, Readonly<Record<string, readonly Target[]>>>;
+
 const holdsOne = ({ cardinality }: ConnectionDefinition): boolean =>
   cardinality === "many-to-one" || cardinality === "one-to-one";
 
@@ -384,6 +389,7 @@ export class Connections {
     private readonly signal: AbortSignal,
     private readonly retired: ReadonlySet<string> = new Set(),
     private readonly tryAgain = true,
+    private readonly symmetric: ReadonlySet<string> = new Set(),
   ) {}
 
   isRetired(row: string, connection: string): boolean {
@@ -420,8 +426,9 @@ export class Connections {
 
   // The connections a new row's create draws, which `connect` then finds. Left
   // to `connect`: a target that holds one of the type, which another row may
-  // have to let go first, several for a row that holds one, and what a create
-  // can't name, a position or an edge that runs into the row.
+  // have to let go first, several for a row that holds one, one that both its
+  // ends name, and what a create can't name, a position or an edge that runs
+  // into the row.
   ofNew(named: Entry["connections"]): Record<string, string[]> {
     const carried: Record<string, string[]> = {};
     for (const [type, targets] of Object.entries(named ?? {})) {
@@ -429,6 +436,7 @@ export class Connections {
       if (
         kind === undefined ||
         wireOf(type).inbound ||
+        this.symmetric.has(type) ||
         kind.cardinality.startsWith("one-to-") ||
         (kind.cardinality === "many-to-one" && targets.length > 1) ||
         targets.some(
@@ -501,9 +509,171 @@ export class Connections {
     return left;
   }
 
+  // Whether what is agreed of a row holds this connection, or what was sent of it
+  // may.
+  private claims(id: string, type: string, target: string): boolean {
+    const agreement = this.store.get(id);
+    return (
+      agreement !== undefined &&
+      [
+        ...(agreement.connections?.[type] ?? []),
+        ...(vendorConnections(agreement, type) ?? []),
+        ...(agreement.edges?.sent?.[type]?.added ?? []),
+      ].includes(target)
+    );
+  }
+
+  // Of a connection that means the same from both ends, a person can draw a
+  // second from the other end, or put one there in its place. What is agreed goes
+  // to the end that it runs from now, and of two, the agreed or else the first
+  // stays.
+  async settleEnds(
+    changed: ReadonlyMap<string, { item: Item; edges: Edge[] }>,
+  ): Promise<void> {
+    const differing = [...changed].flatMap(([id, { item, edges }]) => {
+      const spec = this.lanes.get(item.type)?.spec;
+      if (spec === undefined) return [];
+      return this.typesFrom(item.type)
+        .filter((type) => this.symmetric.has(type))
+        .filter((type) => !this.mirrored(forRow(spec, item), type))
+        .flatMap((type) => {
+          const agreed = this.store.get(id)?.connections?.[type] ?? [];
+          const now = edges
+            .filter((edge) => edge.edge_type === type)
+            .map((edge) => edge.to_id);
+          return [
+            ...agreed.filter((other) => !now.includes(other)),
+            ...now.filter((other) => !agreed.includes(other)),
+          ].map((other) => ({ type, id, other }));
+        });
+    });
+    const others = new Set(differing.map(({ other }) => other));
+    await this.store.fetch(others);
+    const unread = [...others].filter((id) => !changed.has(id));
+    const rows = new Map([...changed, ...(await this.edgesOf(unread))]);
+    const drawn = (type: string, from: string, to: string) =>
+      rows
+        .get(from)
+        ?.edges.find((edge) => edge.edge_type === type && edge.to_id === to);
+    for (const { type, id, other } of differing) {
+      const [edge, back] = [drawn(type, id, other), drawn(type, other, id)];
+      if (edge === undefined) {
+        if (back !== undefined && this.claims(id, type, other))
+          this.handOver(type, id, other);
+      } else if (this.claims(other, type, id)) {
+        if (back === undefined) this.handOver(type, other, id);
+        else await this.undraw(rows, edge);
+      } else if (back !== undefined && !this.claims(id, type, other))
+        await this.undraw(
+          rows,
+          edge.created_at <= back.created_at ? back : edge,
+        );
+    }
+  }
+
+  private async undraw(
+    rows: ReadonlyMap<string, { item: Item; edges: Edge[] }>,
+    edge: Edge,
+  ): Promise<void> {
+    const { id, edge_type: type, from_id: from, to_id: to } = edge;
+    const row = rows.get(from);
+    if (row === undefined || !(await this.disconnect(id, row.item, type, to)))
+      return;
+    row.edges.splice(row.edges.indexOf(edge), 1);
+  }
+
+  private handOver(type: string, from: string, to: string): void {
+    const [giving, taking] = [this.store.get(from), this.store.get(to)];
+    if (giving === undefined || taking?.connections?.[type] === undefined)
+      return;
+    const added = (targets: readonly string[] = [], held = targets) =>
+      held.includes(to) ? [...new Set([...targets, from])] : targets;
+    const sent = giving.edges?.sent?.[type];
+    this.store.set(
+      from,
+      withoutSentEdges(
+        agreedOnEdges(giving, type, { added: [], removed: [to] }),
+        type,
+        new Set([to]),
+      ),
+    );
+    this.store.set(
+      to,
+      withSentEdges(
+        withConnections(
+          taking,
+          type,
+          added(taking.connections[type], giving.connections?.[type] ?? []),
+          added(
+            vendorConnections(taking, type),
+            vendorConnections(giving, type) ?? [],
+          ),
+        ),
+        {
+          [type]: {
+            added: sent?.added.includes(to) === true ? [from] : [],
+            removed: sent?.removed.includes(to) === true ? [from] : [],
+          },
+        },
+      ),
+    );
+  }
+
+  // The vendor names a connection that means the same from both ends on each of
+  // its items. It belongs to one: the one that claims it or that it runs from,
+  // or else the first by link.
+  private async fromOneEnd(
+    named: Named,
+    edges: ReadonlyMap<string, { edges: readonly Edge[] }>,
+  ): Promise<Named> {
+    const both = [...named].flatMap(([id, said]) =>
+      [...this.symmetric].flatMap((type) =>
+        (said[type] ?? []).map((target) => ({ id, type, target })),
+      ),
+    );
+    if (both.length === 0) return named;
+    const { found } = await this.resolve(both.map(({ target }) => target));
+    await this.store.fetch(
+      both.flatMap(({ id, type, target }) => {
+        const other = found.get(keyOf(target))?.id;
+        return other === undefined || this.claims(id, type, other)
+          ? []
+          : [other];
+      }),
+    );
+    const drawn = (type: string, from: string, to: string): boolean =>
+      edges
+        .get(from)
+        ?.edges.some((edge) => edge.edge_type === type && edge.to_id === to) ===
+      true;
+    const belongs = (id: string, type: string, target: Target): boolean => {
+      const other = found.get(keyOf(target))?.id;
+      if (other !== undefined) {
+        if (this.claims(id, type, other)) return true;
+        if (this.claims(other, type, id)) return false;
+        const runs = drawn(type, id, other);
+        if (runs !== drawn(type, other, id)) return runs;
+      }
+      return (this.keyOfRow(id) ?? "") < keyOf(target);
+    };
+    return new Map(
+      [...named].map(([id, said]) => [
+        id,
+        Object.fromEntries(
+          Object.entries(said).map(([type, targets]) => [
+            type,
+            this.symmetric.has(type)
+              ? targets.filter((target) => belongs(id, type, target))
+              : targets,
+          ]),
+        ),
+      ]),
+    );
+  }
+
   // Removals go first, so a target with one source moves, not refused.
   async connect(
-    named: ReadonlyMap<string, Readonly<Record<string, readonly Target[]>>>,
+    stated: Named,
     retry: readonly string[],
     incoming: ReadonlyMap<string, Entry> = new Map(),
     carrying: readonly string[] = [],
@@ -521,11 +691,11 @@ export class Connections {
         ),
       ].filter((type) => unfit?.has(type) !== true);
     };
-    const given = [...new Set([...named.keys(), ...retry])];
+    const given = [...new Set([...stated.keys(), ...retry])];
     const ids = given.filter(
       (id) =>
         this.rowOf(id)?.item.state !== "trashed" &&
-        (Object.keys(named.get(id) ?? {}).length > 0 ||
+        (Object.keys(stated.get(id) ?? {}).length > 0 ||
           waitingOn(id).length > 0),
     );
     const edges = await this.edgesOf(ids);
@@ -535,7 +705,7 @@ export class Connections {
       ids.flatMap((id) => {
         const agreement = this.store.get(id);
         if (agreement === undefined) return [];
-        const said = named.get(id) ?? {};
+        const said = stated.get(id) ?? {};
         return [
           ...Object.values(said).flat(),
           ...waitingOn(id)
@@ -544,6 +714,7 @@ export class Connections {
         ];
       }),
     );
+    const named = await this.fromOneEnd(stated, edges);
     await this.agreeSent(named);
     const carried = await this.carriedInto(carrying);
     const planned: Plan[] = [];
@@ -814,9 +985,7 @@ export class Connections {
 
   // Agrees on what was sent of these rows' connections and got no answer, as far
   // as the vendor now names it. What a person did of them since is then carried.
-  private async agreeSent(
-    named: ReadonlyMap<string, Readonly<Record<string, readonly Target[]>>>,
-  ): Promise<void> {
+  private async agreeSent(named: Named): Promise<void> {
     const due = [...named].flatMap(([id, stated]) => {
       const agreement = this.store.get(id);
       return Object.entries(agreement?.edges?.sent ?? {}).flatMap(
@@ -889,6 +1058,7 @@ export class Connections {
           ...next.waiting,
         },
       });
+      this.rowOf(id)?.rows.marked.add(id);
     }
   }
 
@@ -2068,10 +2238,12 @@ export class Connections {
     return this.lanes.get(type)?.spec.off !== undefined;
   }
 
-  private rowOf(id: string): { item: Item; spec: Spec } | undefined {
+  private rowOf(
+    id: string,
+  ): { item: Item; spec: Spec; rows: Rows } | undefined {
     for (const { spec, rows } of this.lanes.values()) {
       const item = rows.known(id);
-      if (item !== undefined) return { item, spec };
+      if (item !== undefined) return { item, spec, rows };
     }
     return undefined;
   }
