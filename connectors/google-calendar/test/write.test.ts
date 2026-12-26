@@ -3753,7 +3753,7 @@ describe("a series", () => {
         edit("2026-11-02T10:00:00Z", "2026-11-02T11:00:00Z");
       });
       expect(dropped()).toContain(
-        'still need them. Times are in Europe/London. Still to come: "Board" 2026-11-09 10:00.',
+        'show what they were. Times are in Europe/London. Still to come: "Board" 2026-11-09 10:00.',
       );
       await landed();
       expect(dropped()).toContain('1 changed occurrence of "Planning"');
