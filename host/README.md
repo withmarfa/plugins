@@ -330,14 +330,17 @@ the plugin, or a run you ask for, ends the connector's wait once.
   version, the host registers it to report on. A connector has one registration
   in Marfa, so this keeps its ID, its earlier runs and its webhook endpoints.
   The host gives it the name, the description and the read-only types that the
-  version before registered. If it couldn't read them, it gives the plugin's
-  name and no description until the connector starts.
+  version before registered. If it couldn't read them, it gives the last ones it
+  read since it started, or else the plugin's name and no description, until the
+  connector starts.
 
 - **A connector ends with an error before it reports a run,** whether or not it
   registered first: Marfa shows a failed run that says how the process ended,
   with the last line it wrote. The failed run appears if the connector is still
   stopped after the host's next check with Marfa, and once for each reason until
-  a run succeeds.
+  a run succeeds. The host can't tell this of a connector that has reported a
+  run since it last registered, and that then ends before it registers again.
+  `marfa attention` lists that one as quiet after a day.
 
   A failed run leaves `marfa attention` once the connector's latest run
   succeeds. Don't delete the connector's registration to clear it: Marfa deletes
@@ -671,4 +674,4 @@ A host acts on a service only by the rule in [Which service a host owns](#which-
 
 ### Exit codes and what the host does
 
-The kit's README ([Exit codes](../kit/README.md#exit-codes)) says what each code means and what mends it. The connector host acts on them: it starts a connector again after `1`, waiting 5 seconds and doubling to 5 minutes (the wait resets after 10 minutes running); a connector it did not stop exits `0` only when its run start read a pause, so the host starts it again, with no wait, at the first look that shows it not paused, and never sooner, since a connector started again would register and exit before its run; holds one that exited `2` until its version, fingerprint or code changes, mints a new key once after `3` and then holds until its version, fingerprint or key changes or the owner asks for a run, which tries the same key and then a new one, and holds one that exited `4` until the owner asks for a run or the version changes, or, for one told the Apple bridge's port, the bridge's settings name another, trying again every 30 minutes. Another version or other code ends any wait of the connector's and starts its count again, each run the owner asks for ends a wait once, and a connector that starts after put-offs starts its count of crashes at none.
+The kit's README ([Exit codes](../kit/README.md#exit-codes)) says what each code means and what mends it. The connector host acts on them: it starts a connector again after `1`, waiting 5 seconds and doubling to 5 minutes (the wait resets after 10 minutes running); a connector it did not stop exits `0` only when its run start read a pause, so the host starts it again, with no wait, at the first look that shows it not paused, and never sooner, since a connector started again would register and exit before its run; holds one that exited `2` until its version, fingerprint or code changes, mints a new key once after `3` and then holds until its version, fingerprint or key changes or the owner asks for a run, which tries the same key, unless Marfa refused it, and then a new one, and holds one that exited `4` until the owner asks for a run or the version changes, or, for one told the Apple bridge's port, the bridge's settings name another, trying again every 30 minutes. Another version or other code ends any wait of the connector's and starts its count again, each run the owner asks for ends a wait once, and a connector that starts after put-offs starts its count of crashes at none.
