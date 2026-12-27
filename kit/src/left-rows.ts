@@ -98,11 +98,12 @@ export class Standing {
     this.renamed = new Hashes("link", mostRenamed, kept?.renamed);
   }
 
-  kept(from?: string): LeftRows {
+  kept({ from, unproven }: LeftRows): LeftRows {
     const untold = this.untold.packed();
     const renamed = this.renamed.packed();
     return {
       ...(from !== undefined && { from }),
+      ...(unproven && { unproven }),
       ...(untold !== undefined && { untold }),
       ...(renamed !== undefined && { renamed }),
     };
@@ -303,7 +304,9 @@ export class RowsBehind {
       unproven: this.unproven,
       knownAs: this.knownAs,
       kept: {
-        ...this.standing.kept(this.log.cursor),
+        ...this.standing.kept(
+          this.log.cursor === undefined ? {} : { from: this.log.cursor },
+        ),
         ...(knownAs.length > 0 && { knownAs: Object.fromEntries(knownAs) }),
       },
     };

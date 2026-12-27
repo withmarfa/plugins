@@ -5,8 +5,9 @@ import {
   type Agreement,
 } from "./agreement.js";
 import type { Item } from "./define.js";
+import { keyHash, packed, unpacked } from "./holds.js";
 import { withoutPlace, type LeftRows } from "./left-rows.js";
-import type { Edge, Version } from "./marfa.js";
+import type { Edge } from "./marfa.js";
 import { unpackPositions } from "./purges.js";
 import { making } from "./replay.js";
 import type { Spec } from "./rows.js";
@@ -16,11 +17,108 @@ import type { CarriedKind, Kept } from "./store.js";
 import { backup, unsentMark } from "./unsent.js";
 import type { EdgeSeen, LogRead } from "./watch.js";
 
+// What the state keeps of the restore that brought it.
+export interface Restored {
+  // When, by this instance's clock. An agreement saved by then came with the
+  // archive, and a change made later was made here.
+  readonly at: string;
+  // Where this instance's log stood as the connector first ran here.
+  readonly from?: string;
+  // The types, as written, whose owner's items may have waited there to be made
+  // at the vendor.
+  readonly owners?: readonly string[];
+  readonly dropped?: KeptDropped;
+}
+
+// What isn't sent, until a run that ended well has said so.
+export interface KeptDropped {
+  readonly waited?: LetGo;
+  readonly rows?: Readonly<Record<string, DroppedRows>>;
+}
+
+interface LetGo {
+  readonly carries: boolean;
+  readonly purges: number;
+  readonly creates: number;
+}
+
+interface DroppedRows {
+  readonly first: readonly string[];
+  // As `packed` packs their hashes, since a run that stops finds some again.
+  readonly ids: string;
+}
+
+export function withoutDropped(restored: Restored): Restored {
+  const next = { ...restored };
+  Reflect.deleteProperty(next, "dropped");
+  return next;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const isTexts = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((one) => typeof one === "string");
+
+function droppedOf(value: unknown): KeptDropped | undefined {
+  if (!isRecord(value)) return undefined;
+  const { waited, rows } = value;
+  return {
+    ...(isRecord(waited) &&
+      typeof waited["carries"] === "boolean" &&
+      Number.isSafeInteger(waited["purges"]) &&
+      Number.isSafeInteger(waited["creates"]) && {
+        waited: waited as unknown as LetGo,
+      }),
+    ...(isRecord(rows) && {
+      rows: Object.fromEntries(
+        Object.entries(rows).filter(
+          (entry): entry is [string, Record<string, unknown> & DroppedRows] =>
+            isRecord(entry[1]) &&
+            isTexts(entry[1]["first"]) &&
+            typeof entry[1]["ids"] === "string",
+        ),
+      ),
+    }),
+  };
+}
+
+export function restoredOf(value: unknown): Restored | undefined {
+  if (!isRecord(value) || typeof value["at"] !== "string") return undefined;
+  const { at, from, owners } = value;
+  const dropped = droppedOf(value["dropped"]);
+  return {
+    at,
+    ...(typeof from === "string" && { from }),
+    ...(isTexts(owners) && { owners }),
+    ...(dropped !== undefined && { dropped }),
+  };
+}
+
+// A key is minted after the instance that it is of, and both ids hold the time.
+const mintedAt = (id: string): number =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-7/.test(id)
+    ? Number.parseInt(id.slice(0, 8) + id.slice(9, 13), 16)
+    : Number.NaN;
+
+// A kit before v0.0.54 kept no instance in the state, only the keys it ran as.
+export function isAnothers(
+  { instance, ownKeys: [last] = [] }: Pick<Kept, "instance" | "ownKeys">,
+  here: { readonly instance: string; readonly keyId: string },
+): boolean {
+  if (instance !== undefined) return instance !== here.instance;
+  return (
+    last !== undefined &&
+    last !== here.keyId &&
+    mintedAt(last) < mintedAt(here.instance)
+  );
+}
+
 export interface TakenOver {
   readonly instance: string;
   readonly at: string;
-  // The head of this instance's log, from which every change made here is read.
-  readonly cursor: string | undefined;
+  readonly from: string | undefined;
+  readonly owners: readonly string[];
+  readonly carries: boolean;
   readonly kinds: readonly {
     readonly type: string;
     readonly carriesFrom: string | undefined;
@@ -30,42 +128,49 @@ export interface TakenOver {
 
 // Another instance kept this state, and may have sent what waits in it since.
 // Its places in the log are of that instance's log too. Every kind then begins
-// here, as one that is turned on does. Answers what is let go of.
+// here, as one that is turned on does.
 export function takeOver(
   kept: Kept,
-  { instance, at, cursor, kinds }: TakenOver,
-): [string, string][] {
+  { instance, at, from, owners, carries, kinds }: TakenOver,
+): void {
   const purges = new Set([
     ...(kept.purges ?? []).map(({ id }) => id),
     ...(kept.outbound ?? []).flatMap(({ change, purged }) =>
       change.kind === "purged" || purged !== undefined ? [change.item.id] : [],
     ),
   ]);
-  const purged = (kept.loggedPurges ?? []).reduce(
-    (sum, { at: positions }) => sum + unpackPositions(positions).length,
-    purges.size,
-  );
-  const creates =
-    new Set([
-      ...Object.keys(kept.unanswered?.sent ?? {}),
-      ...(kept.outbound ?? [])
-        .filter(making)
-        .map(({ change }) => change.item.id),
-    ]).size + (kept.unanswered?.more?.count ?? 0);
+  const waited: LetGo = {
+    carries,
+    purges: (kept.loggedPurges ?? []).reduce(
+      (sum, { at: positions }) => sum + unpackPositions(positions).length,
+      purges.size,
+    ),
+    creates:
+      new Set([
+        ...Object.keys(kept.unanswered?.sent ?? {}),
+        ...(kept.outbound ?? [])
+          .filter(making)
+          .map(({ change }) => change.item.id),
+      ]).size + (kept.unanswered?.more?.count ?? 0),
+  };
   for (const key of [
     "cursor",
     "outbound",
     "purges",
     "loggedPurges",
     "purgedWith",
-    "purgesFrom",
     "unanswered",
     "agreedSince",
   ] as const)
     Reflect.deleteProperty(kept, key);
   kept.instance = instance;
-  kept.restoredAt = at;
-  if (cursor !== undefined) kept.cursor = cursor;
+  kept.restored = {
+    at,
+    ...(from !== undefined && { from }),
+    ...(owners.length > 0 && { owners }),
+    dropped: { waited },
+  };
+  if (from !== undefined) kept.cursor = from;
   // Followed no further than the cursor, each type is compared whole.
   kept.watched = [];
   kept.carried = Object.fromEntries(
@@ -87,35 +192,15 @@ export function takeOver(
     for (const type of types) {
       (leftRows[own] ??= {})[type] = {
         ...withoutPlace(kept.leftRows?.[own]?.[type] ?? {}),
-        ...(cursor !== undefined &&
-          type !== target && { from: cursor, unproven: true as const }),
+        ...(from !== undefined && type !== target && { from }),
+        unproven: true,
       };
     }
   }
   kept.leftRows = leftRows;
-  const one = purged === 1;
-  return [
-    [
-      "restored",
-      `the connector's state came with ${backup}, so nothing that waited there is sent to the vendor. What is done in Marfa from now on is sent. The vendor may still hold an item that was purged just before the backup`,
-    ],
-    ...(purged === 0
-      ? []
-      : [
-          [
-            "purges-let-go:restored",
-            `${String(purged)} ${one ? "purge" : "purges"} that waited in ${backup} ${one ? "is" : "are"} not sent, so the vendor may still hold ${one ? "that item" : "those items"}. If ${one ? "it is" : "they are"} no longer wanted, delete ${one ? "it" : "them"} there`,
-          ] satisfies [string, string],
-        ]),
-    ...(creates === 0
-      ? []
-      : [
-          [
-            "creates-let-go:restored",
-            `the vendor had not answered whether it made ${String(creates)} new ${creates === 1 ? "item" : "items"} by the time of ${backup}, so ${creates === 1 ? "it is" : "they are"} not sent again. The vendor may hold a copy, which can come in as another item`,
-          ] satisfies [string, string],
-        ]),
-  ];
+  kept.conditions = Object.fromEntries(
+    new Dropped(kept.restored.dropped).conditions(),
+  );
 }
 
 export const unsentAs = (
@@ -149,123 +234,198 @@ export function rememberUnsent(
     : { ...next, paired: { ...next.paired, base } };
 }
 
+type Drop = "binned" | "made" | "changed";
+
 export const saysRestored = (key: string): boolean =>
   key === "restored" ||
-  key.startsWith("restored-") ||
-  key.endsWith(":restored");
+  /^restored-(binned|made|changed):/.test(key) ||
+  /^(purges|creates)-let-go:restored$/.test(key);
 
-export function droppedText(
+const saidWaited = ({
+  carries,
+  purges,
+  creates,
+}: LetGo): [string, string][] => [
+  [
+    "restored",
+    `the connector's state came with ${backup}${carries ? ", so nothing that waited there is sent to the vendor. An edit, a connection, a trash or a new item made here since is sent. A tag, a removed connection, an archive, an item taken out of the archive or the bin and a purge are sent only if made after the connector first ran here. Make an earlier one again, or make it at the vendor, which may also still hold an item purged just before the backup" : ""}`,
+  ],
+  ...(purges === 0
+    ? []
+    : [
+        [
+          "purges-let-go:restored",
+          purges === 1
+            ? `1 purge that waited in ${backup} is not sent, so the vendor may still hold that item. If it is no longer wanted, delete it there`
+            : `${String(purges)} purges that waited in ${backup} are not sent, so the vendor may still hold those items. If they are no longer wanted, delete them there`,
+        ] satisfies [string, string],
+      ]),
+  ...(creates === 0
+    ? []
+    : [
+        [
+          "creates-let-go:restored",
+          `the vendor had not answered whether it made ${String(creates)} new ${creates === 1 ? "item" : "items"} by the time of ${backup}, so ${creates === 1 ? "it is" : "they are"} not sent again. The vendor may hold a copy, which can come in as another item`,
+        ] satisfies [string, string],
+      ]),
+];
+
+function saidRows(
+  what: Drop,
   type: string,
-  {
-    binned,
-    made,
-    others,
-  }: {
-    readonly binned: readonly string[];
-    readonly made: readonly string[];
-    readonly others: number;
-  },
-): [string, string][] {
-  const one = (count: number): boolean => count === 1;
-  const rows = (count: number): string =>
-    `${String(count)} ${one(count) ? "row" : "rows"} of ${type}`;
-  const some = (ids: readonly string[]): string =>
-    `${ids.slice(0, 5).join(", ")}${ids.length > 5 ? ` and ${String(ids.length - 5)} more` : ""}`;
-  return [
-    ...(binned.length === 0
-      ? []
-      : [
-          [
-            `restored-binned:${type}`,
-            `${rows(binned.length)} went to the bin before ${backup}, and the vendor may still hold ${one(binned.length) ? "it" : "them"}, since a trash that waited there is not sent, and nor is a purge of one now. To delete one at the vendor, restore it and put it in the bin again: ${some(binned)}`,
-          ] satisfies [string, string],
-        ]),
-    ...(made.length === 0
-      ? []
-      : [
-          [
-            `restored-made:${type}`,
-            `${rows(made.length)} made before ${backup} ${one(made.length) ? "is" : "are"} not made at the vendor until ${one(made.length) ? "it changes" : "each changes"}. If the vendor made one meanwhile, it can come in as another item: ${some(made)}`,
-          ] satisfies [string, string],
-        ]),
-    ...(others === 0
-      ? []
-      : [
-          [
-            `restored-changed:${type}`,
-            `${rows(others)} ${one(others) ? "holds a change" : "hold changes"} that waited in ${backup}, so ${one(others) ? "it stays" : "they stay"} in Marfa only. A change made from now on is sent`,
-          ] satisfies [string, string],
-        ]),
-  ];
+  first: readonly string[],
+  rows: number,
+): string {
+  const one = rows === 1;
+  const more = rows - first.length;
+  const named = `${String(rows)} ${one ? "row" : "rows"} of ${type} (${first.join(", ")}${more > 0 ? ` and ${String(more)} more` : ""})`;
+  switch (what) {
+    case "binned":
+      return `${named} went to the bin before ${backup}, and the vendor may still hold ${one ? "it" : "them"}, since a trash that waited there is not sent, and nor is a purge of one now. To delete one at the vendor, restore it and put it in the bin again`;
+    case "made":
+      return `${named} may have waited in ${backup} to be made at the vendor, so ${one ? "it is" : "they are"} not made there until ${one ? "it changes" : "each changes"}. If the vendor made one meanwhile, it can come in as another item`;
+    case "changed":
+      return `${named} ${one ? "holds a change" : "hold changes"} that waited in ${backup}, or that nothing shows was made since, so ${one ? "it stays" : "they stay"} in Marfa only. A change made from now on is sent`;
+  }
 }
 
-// What was done to a row since its kind's `since`, which is left to be sent.
-export interface DoneSince {
-  readonly fields: ReadonlySet<string>;
-  readonly state: boolean;
-  readonly tags: boolean;
+const namedRows = 5;
+
+// What a restore keeps from the vendor, by the condition that says so.
+export class Dropped {
+  private readonly waited: LetGo | undefined;
+  private readonly rows: Map<string, { first: string[]; ids: Set<string> }>;
+
+  constructor(kept: KeptDropped | undefined) {
+    this.waited = kept?.waited;
+    this.rows = new Map(
+      Object.entries(kept?.rows ?? {}).map(([key, { first, ids }]) => [
+        key,
+        { first: [...first], ids: unpacked(ids) ?? new Set() },
+      ]),
+    );
+  }
+
+  note(what: Drop, type: string, id: string): void {
+    const key = `${what}:${type}`;
+    const rows = this.rows.get(key) ?? { first: [], ids: new Set() };
+    this.rows.set(key, rows);
+    const hash = keyHash("", id);
+    if (rows.ids.has(hash)) return;
+    rows.ids.add(hash);
+    if (rows.first.length < namedRows) rows.first.push(id);
+  }
+
+  get size(): number {
+    return [...this.rows.values()].reduce((sum, { ids }) => sum + ids.size, 0);
+  }
+
+  conditions(): [string, string][] {
+    return [
+      ...(this.waited === undefined ? [] : saidWaited(this.waited)),
+      ...[...this.rows].map(([key, { first, ids }]): [string, string] => {
+        const at = key.indexOf(":");
+        const what = key.slice(0, at) as Drop;
+        return [
+          `restored-${key}`,
+          saidRows(what, key.slice(at + 1), first, ids.size),
+        ];
+      }),
+    ];
+  }
+
+  kept(): KeptDropped | undefined {
+    if (this.waited === undefined && this.rows.size === 0) return undefined;
+    return {
+      ...(this.waited !== undefined && { waited: this.waited }),
+      ...(this.rows.size > 0 && {
+        rows: Object.fromEntries(
+          [...this.rows].map(([key, { first, ids }]) => [
+            key,
+            { first, ids: packed(ids) },
+          ]),
+        ),
+      }),
+    };
+  }
+}
+
+// A row as it stood at its kind's `since`, as far as what was done since shows.
+export interface StoodAt {
+  // By field that somebody wrote since, the row before that.
+  readonly fields: ReadonlyMap<string, Written["properties"]>;
+  // Where it moved since.
+  readonly state?: Agreement["state"];
+  readonly connections?: ReturnType<typeof standingAt>;
+  // They were written since, and nothing shows what they were.
+  readonly tagsWritten: boolean;
   // Marfa answers no version of a row in the bin, so its fields are settled once
   // it's out.
   readonly fieldsUnread?: true;
 }
 
-export const nothingDone: DoneSince = {
-  fields: new Set(),
-  state: false,
-  tags: false,
-};
+export const asItStands: StoodAt = { fields: new Map(), tagsWritten: false };
 
 // One version of a row by the kind's own names, and when the next replaced it.
-export interface Written extends Pick<Version, "version"> {
+export interface Written {
   readonly properties: Readonly<Record<string, unknown>>;
   readonly byKit: boolean;
   readonly until?: string;
 }
 
-// Which of the fields somebody wrote since. The kit's own write, such as the move
-// of a row onto another type, can change how a value reads. `versions` are in
-// order, and one that Marfa no longer keeps leaves those before it unknown.
+// The kit's own write, such as the move of a row onto another type, can change
+// how a value reads. `versions` are in order.
 export function writtenSince(
   kind: Spec,
   fields: readonly string[],
   versions: readonly Written[],
   since: string,
-): ReadonlySet<string> {
-  const written = new Set<string>();
+): StoodAt["fields"] {
+  const written = new Map<string, Written["properties"]>();
   for (let at = versions.length - 1; at > 0; at -= 1) {
     const [before, after] = [versions[at - 1], versions[at]];
-    if (
-      before?.version !== (after?.version ?? 0) - 1 ||
-      after === undefined ||
-      !laterThan(before.until, since)
-    )
-      break;
-    if (after.byKit) continue;
+    if (!laterThan(before?.until, since)) break;
+    if (before === undefined || after === undefined || after.byKit) continue;
     for (const field of fields)
       if (unsentMark(kind, before, field) !== unsentMark(kind, after, field))
-        written.add(field);
+        written.set(field, before.properties);
   }
   return written;
 }
 
+const moves = new Set(["item.trashed", "item.restored", "item.state_changed"]);
+
 // A change of state moves no version, so the log alone says when a row left the
-// bin or the archive.
-export const stateMovedSince = (
+// bin or the archive, and it is read from after the restore.
+export function stateBefore(
   { state, trashed_at }: Pick<Item, "state" | "trashed_at">,
+  agreed: Agreement["state"],
   seen: ReturnType<LogRead["rows"]["get"]>,
   since: string,
-): boolean =>
-  state === "trashed"
-    ? laterThan(trashed_at ?? undefined, since)
-    : seen?.frames.some(
-        ({ event, item }) =>
-          (event === "item.restored" || event === "item.state_changed") &&
-          laterThan(item.updated_at, since),
-      ) === true;
+): Agreement["state"] | undefined {
+  const moved = (seen?.frames ?? []).filter(({ event = "" }) =>
+    moves.has(event),
+  );
+  const first = moved[0]?.item;
+  if (state === "trashed")
+    return first === undefined && !laterThan(trashed_at ?? undefined, since)
+      ? undefined
+      : agreed === "trashed"
+        ? "active"
+        : agreed;
+  if (first === undefined) return undefined;
+  if (state !== "active" || first.state !== "active") return "active";
+  // A move out of the bin can be logged as a change of state first.
+  return moved.some(
+    ({ event, item }) =>
+      event === "item.restored" && item.updated_at === first.updated_at,
+  )
+    ? "trashed"
+    : "archived";
+}
 
-// The connections as they stood at `since`, as far as the edges and the log say,
-// for what was done since to differ from them. `shown` holds what this
-// instance's log says of the row.
+// The connections as they stood at `since`, as far as the edges and the log say.
+// `shown` holds what this instance's log says of the row.
 export function standingAt(
   since: string,
   standing: Readonly<Record<string, Readonly<Record<string, number | null>>>>,
@@ -282,24 +442,25 @@ export function standingAt(
         before.set(target, was === undefined ? position : was.marfa);
       };
       for (const edge of edges) {
-        if (edge.edge_type !== type || !laterThan(edge.updated_at, since))
-          continue;
         const position = now[edge.to_id];
-        if (position === undefined) continue;
-        if (agreed.includes(edge.to_id)) place(edge.to_id, position);
+        if (
+          edge.edge_type !== type ||
+          position === undefined ||
+          !laterThan(edge.updated_at, since)
+        )
+          continue;
+        if (!laterThan(edge.created_at, since) && agreed.includes(edge.to_id))
+          place(edge.to_id, position);
         else before.delete(edge.to_id);
       }
       const wire = wireOf(type);
-      for (const { edge, gone } of shown) {
-        const target = wire.inbound ? edge.from_id : edge.to_id;
+      for (const { edge, gone } of shown)
         if (
           gone &&
           edge.edge_type === wire.edge &&
-          agreed.includes(target) &&
-          !Object.hasOwn(now, target)
+          !laterThan(edge.created_at, since)
         )
-          place(target, null);
-      }
+          place(wire.inbound ? edge.from_id : edge.to_id, null);
       return [type, Object.fromEntries(before)];
     }),
   );

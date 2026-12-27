@@ -80,6 +80,32 @@ async function restoreInto(
   return said;
 }
 
+// Leaves the connector's state as a kit before v0.0.54 kept it.
+async function forgetInstance(
+  baseUrl: string,
+  { id: keyId, key: credential }: { readonly id: string; readonly key: string },
+): Promise<void> {
+  const marfa = createClient({ baseUrl, credential });
+  const { id } = await registration(marfa, keyId);
+  const params = { path: { id } };
+  const process = "restore-proof";
+  const kept = await marfa.GET("/connectors/{id}/state", { params });
+  assert.ok(kept.data, JSON.stringify(kept.error));
+  const { state } = kept.data;
+  assert.equal(typeof state["instance"], "string");
+  Reflect.deleteProperty(state, "instance");
+  const taken = await marfa.POST("/connectors/{id}/hold", {
+    params,
+    body: { process },
+  });
+  assert.ok(taken.data, JSON.stringify(taken.error));
+  const saved = await marfa.PUT("/connectors/{id}/state", {
+    params,
+    body: { process, state },
+  });
+  assert.ok(saved.data, JSON.stringify(saved.error));
+}
+
 // What each command asks of Todoist, but for what one alone names.
 const asked = (todoist: TodoistStub, from: number): string[] =>
   todoist
@@ -99,6 +125,7 @@ export async function proveRestoredBackup(
 ): Promise<void> {
   const todoist = await new TodoistStub("todoist-proof-token").start();
   const other = new ProofServer();
+  const third = new ProofServer();
   try {
     const at = (
       where: string,
@@ -169,11 +196,15 @@ export async function proveRestoredBackup(
         throw new Error(`no rewrite: ${JSON.stringify(error)}`);
     };
 
-    const run = at(url, await hostMintedKey(url, "todoist"));
+    const first = await hostMintedKey(url, "todoist");
+    const run = at(url, first);
     const names = ["edited", "unread", "binned", "purged", "tagged", "done"];
+    const early = ["edit", "bin", "purge", "tag", "done"].map(
+      (what) => `early-${what}`,
+    );
     todoist.put(
-      ...[...names, "waits", "new-edit", "new-bin", "new-purge"].map((id) =>
-        todoist.task(id, { content: id }),
+      ...[...names, ...early, "waits", "new-edit", "new-bin", "new-purge"].map(
+        (id) => todoist.task(id, { content: id }),
       ),
     );
     await installTypes(url, "tickets");
@@ -215,7 +246,8 @@ export async function proveRestoredBackup(
       },
     );
 
-    const archive = await archiveOf(url, (await mintKey(wholeInstance)).key);
+    const { key: whole } = await mintKey(wholeInstance);
+    const archive = await archiveOf(url, whole);
     const booted = await other.boot();
     const there = createClient({
       baseUrl: booted.url,
@@ -234,11 +266,24 @@ export async function proveRestoredBackup(
         .join("\n");
 
     await check(
-      "restored-backup: another Marfa, restored from its archive, sends Todoist none of it and says so, but sends what is done there after a first run that Todoist stopped",
+      "restored-backup: another Marfa, restored from its archive, sends Todoist none of it and says so, but sends what is done there before the first run and after it, which Todoist stopped",
       async () => {
         // Somebody works on in Todoist after the backup.
         for (const id of ["edited", "waits"])
           todoist.edit(id, { description: "Newer words" });
+        await edit(there, await rowIn(there, "early-edit"), {
+          description: "New words",
+        });
+        await edit(there, await rowIn(there, "early-done"), {
+          status: "completed",
+        });
+        await trash(there, (await rowIn(there, "early-bin")).id);
+        const gone = (await rowIn(there, "early-purge")).id;
+        await trash(there, gone);
+        await purge(there, gone);
+        const tagged = (await rowIn(there, "early-tag")).id;
+        await setTags(there, tagged, ["New"]);
+        await create(there, own, { title: "Early task" });
         refuse();
         await runThere(false);
         const first = await problems();
@@ -255,9 +300,13 @@ export async function proveRestoredBackup(
         await runThere();
         const now = asked(todoist, sent);
         assert.deepEqual(now, [
+          "item_add Early task",
           "item_add New task",
+          "item_close early-done",
+          "item_delete early-bin",
           "item_delete new-bin",
           "item_delete new-purge",
+          "item_update early-edit New words",
           "item_update new-edit New words",
         ]);
         sent = todoist.commands().length;
@@ -266,10 +315,13 @@ export async function proveRestoredBackup(
         assert.deepEqual(asked(todoist, sent), []);
         for (const part of [
           "restored: ",
+          "A tag, a removed connection, an archive, an item taken out of the archive or the bin and a purge are sent only if made after",
           "purges-let-go:restored: 1 purge",
           `restored-binned:${own}: 1 row`,
           (await rowIn(there, "binned")).id,
           `restored-made:${own}: 1 row`,
+          `restored-changed:${own}: `,
+          tagged,
         ])
           assert.ok(first.includes(part), `${part} is not in ${first}`);
         assert.doesNotMatch(first, /last turned on|no longer holds/);
@@ -322,7 +374,38 @@ export async function proveRestoredBackup(
         return later.join(", ");
       },
     );
+
+    await check(
+      "restored-backup: a third Marfa, restored from a backup whose state names no instance, as a kit before v0.0.54 kept it, sends Todoist none of it either",
+      async () => {
+        await edit(marfa, await rowIn(marfa, "tagged"), {
+          description: "Old words",
+        });
+        await forgetInstance(url, first);
+        const old = await archiveOf(url, whole);
+        const last = await third.boot();
+        const beyond = createClient({
+          baseUrl: last.url,
+          credential: last.key,
+        });
+        await restoreInto(third.socket, old);
+        await edit(beyond, await rowIn(beyond, "early-edit"), {
+          description: "Later words",
+        });
+        const runBeyond = at(
+          last.url,
+          await hostMintedKey(last.url, "todoist"),
+        );
+        sent = todoist.commands().length;
+        await runBeyond();
+        await runBeyond();
+        const now = asked(todoist, sent);
+        assert.deepEqual(now, ["item_update early-edit Later words"]);
+        return now.join(", ");
+      },
+    );
   } finally {
+    await third.stop();
     await other.stop();
     await todoist.close();
   }

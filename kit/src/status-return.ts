@@ -76,7 +76,7 @@ export async function finishStatusReturn(
 ): Promise<string | undefined> {
   const planned = intent.own ? plan?.kinds.get(intent.own) : undefined;
   const store = new Store(marfa, connectorId, process);
-  store.restoredAt = kept.restoredAt;
+  store.restoredAt = kept.restored?.at;
   const row = await marfa.item(intent.id, true);
   const clear = async () => {
     const next = { ...kept };

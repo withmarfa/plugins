@@ -28,6 +28,7 @@ import type { JsonValue, Item } from "./define.js";
 import type { Marfa } from "./marfa.js";
 import { isMapping, type KindMapping, type Mapping } from "./mapping.js";
 import type { Carrying, LeftOut, Moving, Places } from "./carrying.js";
+import { restoredOf, withoutDropped, type Restored } from "./restored.js";
 import type { ChoiceSeen } from "./tags.js";
 import type { LeftRows } from "./left-rows.js";
 import type { KeptProof } from "./purge-proof.js";
@@ -107,9 +108,9 @@ export interface RowCount {
 export interface Kept extends KeptHolds, KeptProof {
   // The instance whose log `cursor` and every position here are of.
   instance?: string;
-  // When this instance took the state over from the one it was archived on, by
-  // its own clock. An agreement saved by then came with the archive.
-  restoredAt?: string;
+  // When the instance saved it, by its own clock. No part of the document.
+  savedAt?: string;
+  restored?: Restored;
   statusReturns?: StatusReturn[];
   statusWriters?: string[];
   // Key ids this connector has run as, newest first. A successor recognizes an
@@ -228,7 +229,7 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     ...(kept.unanswered !== undefined && { unanswered: kept.unanswered }),
     ...(kept.purgesFrom !== undefined && { purgesFrom: kept.purgesFrom }),
     ...(kept.instance !== undefined && { instance: kept.instance }),
-    ...(kept.restoredAt !== undefined && { restoredAt: kept.restoredAt }),
+    ...(kept.restored !== undefined && { restored: kept.restored }),
     ...(kept.unagreed !== undefined && { unagreed: kept.unagreed }),
     ...(kept.agreedSince !== undefined && { agreedSince: kept.agreedSince }),
   };
@@ -244,9 +245,14 @@ export const stateCap = 512 * 1024;
 // The state without what a run can do without, where all of it has no room.
 export function fittedState(kept: Kept): Kept {
   if (stateBytes(kept) <= stateCap) return kept;
-  const { moving, leftOut, carrying, leftRows, buried, ...rest } = kept;
-  let fitted: Kept = rest;
+  const { moving, leftOut, carrying, leftRows, buried, restored, ...rest } =
+    kept;
+  let fitted: Kept = {
+    ...rest,
+    ...(restored && { restored: withoutDropped(restored) }),
+  };
   for (const more of [
+    restored && { restored },
     moving && { moving },
     leftOut && { leftOut },
     carrying && { carrying },
@@ -487,6 +493,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
   const carrying = carryingIn(kept["carrying"]);
   const moving = movingOf(kept["moving"]);
   const leftOut = leftOutOf(kept["leftOut"]);
+  const restored = restoredOf(kept["restored"]);
   const ownerLinks =
     unpacked(kept["ownerLinks"]) === undefined
       ? undefined
@@ -582,6 +589,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...(carrying !== undefined && { carrying }),
     ...(moving !== undefined && { moving }),
     ...(leftOut !== undefined && { leftOut }),
+    ...(restored !== undefined && { restored }),
     ...(carried !== undefined && { carried }),
     ...(ownerLinks !== undefined && { ownerLinks }),
     ...(purges.length > 0 && { purges }),
@@ -601,14 +609,14 @@ function keptOf(value: unknown, problems: unknown): Kept {
         purgesFrom: kept["purgesFrom"] as Record<string, string>,
       }),
     ...Object.fromEntries(
-      (["instance", "restoredAt", "unagreed", "agreedSince"] as const).flatMap(
-        (key) => (typeof kept[key] === "string" ? [[key, kept[key]]] : []),
+      (["instance", "unagreed", "agreedSince"] as const).flatMap((key) =>
+        typeof kept[key] === "string" ? [[key, kept[key]]] : [],
       ),
     ),
   };
 }
 
-function agreementOf(value: unknown): Agreement | undefined {
+export function agreementOf(value: unknown): Agreement | undefined {
   if (!isRecord(value)) return undefined;
   const { vendor, marfa, state } = value;
   if (!isRecord(vendor) || !isRecord(marfa)) return undefined;
@@ -714,7 +722,11 @@ export class Store {
       )
     )
       throw new Error("invalid state snapshot");
-    return keptOf(snapshot["state"], snapshot["problems"]);
+    const { updated_at: savedAt } = snapshot;
+    return {
+      ...keptOf(snapshot["state"], snapshot["problems"]),
+      ...(typeof savedAt === "string" && { savedAt }),
+    };
   }
 
   // Marked as it is read, since the save of any part of it says it's this
