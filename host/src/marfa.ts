@@ -155,19 +155,24 @@ export interface StartFailure {
   // What the host registers when the connector has not registered with the key.
   registration: Registration;
   at: Date;
+  version: string;
+  // It starts with `failureOf` the version.
   error: string;
   // The connector's process ran, so it may have reported the failure itself.
   ran: boolean;
 }
 
-// The mark of a run that the host reported, and not the connector. Never change it: the next release of the host looks for it too.
+// The marks of a run that the host reported, and not the connector, and of its version. Never change them: the next release of the host looks for them too.
 const reportedByHost = "Reported by the connector host.";
+export function failureOf(version: string): string {
+  return `Version ${version} `;
+}
 
 // Each start registers again, so an earlier run than that is not of the process that ended.
 function reportedItself(own: components["schemas"]["Connector"]): boolean {
   const last = own.last_run;
   return (
-    last !== null &&
+    last?.outcome === "failed" &&
     last.summary !== reportedByHost &&
     Date.parse(last.reported_at) >= Date.parse(own.updated_at)
   );
@@ -381,7 +386,10 @@ export function hostApi(
       );
       if (!runs.ok) throw new Error(runs.reason);
       for (const run of runs.data.data) {
-        if (run.outcome !== "failed") break;
+        const ofAnotherVersion =
+          run.summary === reportedByHost &&
+          run.error?.startsWith(failureOf(failed.version)) !== true;
+        if (run.outcome !== "failed" || ofAnotherVersion) break;
         if (run.error === failed.error) return "known";
       }
       const at = failed.at.toISOString();

@@ -322,8 +322,7 @@ the plugin, or a run you ask for, ends the connector's wait once.
   5 seconds, doubling to 5 minutes.
 
   For both of these, the failed run appears only when a later try has failed
-  after the host's next check with Marfa, and once for each reason until a run
-  succeeds, also when the host restarts. Code that the network keeps from the
+  after the host's next check with Marfa. Code that the network keeps from the
   host, or a server's own failure (`5xx`), is in `status` only.
 
   When nothing has registered with the connector's current key, as for each new
@@ -334,13 +333,20 @@ the plugin, or a run you ask for, ends the connector's wait once.
   read since it started, or else the plugin's name and no description, until the
   connector starts.
 
-- **A connector ends with an error before it reports a run,** whether or not it
-  registered first: Marfa shows a failed run that says how the process ended,
-  with the last line it wrote. The failed run appears if the connector is still
-  stopped after the host's next check with Marfa, and once for each reason until
-  a run succeeds. The host can't tell this of a connector that has reported a
-  run since it last registered, and that then ends before it registers again.
-  `marfa attention` lists that one as quiet after a day.
+- **A connector ends with an error that it didn't report itself,** whether or
+  not it registered first, and also when its earlier runs succeeded: Marfa shows
+  a failed run that names the version and says how the process ended, with the
+  last error the connector logged. What Node or a library writes can name a path
+  of this machine, so only `logs` shows it. The failed run appears if the
+  connector is still stopped after the host's next check with Marfa. The host
+  reports nothing for a connector that it stops, or that stops for a pause.
+
+  If the connector reported a failed run of its own since it last registered,
+  and then ends before it registers again, Marfa keeps showing that failed run
+  and the host adds none.
+
+  The host reports each reason once for a version until a run succeeds, also
+  when the host restarts, and reports it again for another version.
 
   A failed run leaves `marfa attention` once the connector's latest run
   succeeds. Don't delete the connector's registration to clear it: Marfa deletes
@@ -452,7 +458,7 @@ No key is printed, logged or passed on a command line.
   check contacts only GitHub. These requests carry no key and no name of the
   host, your Marfa or its connectors. Turn the check off with
   `marfa-connector-host updates off`.
-- When a connector ends before it reports a run, or can't be started because its
+- When a connector ends with an error, or can't be started because its
   code is refused or its sandbox can't be checked, the host uses the connector's
   own key to read its registration and runs (`GET /keys/current`,
   `GET /connectors` and `GET /connectors/<id>/runs`), to register it if nothing

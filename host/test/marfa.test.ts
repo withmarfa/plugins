@@ -284,6 +284,7 @@ describe("the connector host's calls to Marfa", () => {
             key: "marfa_k1_rss",
             registration: { name: "rss", description: null, readOnlyTypes: [] },
             at: new Date(),
+            version: "0.0.1",
             error: "it failed",
             ran: true,
           }),
@@ -477,16 +478,28 @@ describe("the connector host's calls to Marfa", () => {
         }
       };
       const api = hostApi("https://marfa.example.com", "marfa_k1_host", send);
-      const report = (error: string, ran = false, description?: string) =>
+      const report = (
+        reason: string,
+        {
+          ran = false,
+          version = "0.0.1",
+          description = null,
+        }: {
+          ran?: boolean;
+          version?: string;
+          description?: string | null;
+        } = {},
+      ) =>
         api.reportStartFailure({
           key: "marfa_k1_rss",
           registration: {
             name: "rss",
-            description: description ?? null,
+            description,
             readOnlyTypes: ["rss.entry"],
           },
           at: new Date("2026-11-23T09:00:00Z"),
-          error,
+          version,
+          error: `Version ${version} ${reason}`,
           ran,
         });
       return { api, report, register, run, runs, own };
@@ -504,7 +517,7 @@ describe("the connector host's calls to Marfa", () => {
           started_at: "2026-11-23T09:00:00.000Z",
           finished_at: "2026-11-23T09:00:00.000Z",
           summary: "Reported by the connector host.",
-          error: "no code",
+          error: "Version 0.0.1 no code",
         },
       });
       expect(await report("no sandbox")).toBe("reported");
@@ -514,7 +527,7 @@ describe("the connector host's calls to Marfa", () => {
       expect(runs).toHaveLength(4);
     });
 
-    it("takes over what the last key registered as it was, and tells no error that its runs already tell", async () => {
+    it("takes over what the last key registered as it was", async () => {
       const { api, report, register, run, runs, own } = standIn();
       register({ description: "Its own", read_only_types: ["rss.entry"] });
       expect(await api.registration("reg-1", "marfa_k1_rss")).toEqual({
@@ -522,26 +535,38 @@ describe("the connector host's calls to Marfa", () => {
         description: "Its own",
         readOnlyTypes: ["rss.entry"],
       });
-      run({ outcome: "failed", error: "no code" });
+      run({ outcome: "failed", error: "its own words" });
       Object.assign(own() ?? {}, { key_id: "key-0" });
-      expect(await report("no code", false, "Its own")).toBe("known");
+      expect(await report("no code", { description: "Its own" })).toBe(
+        "reported",
+      );
       expect(own()).toMatchObject({ id: "reg-1", description: "Its own" });
-      expect(await report("no sandbox")).toBe("reported");
-      expect(own()?.description).toBe("Its own");
       expect(runs).toHaveLength(2);
     });
 
-    it("tells that a process ended until the connector has reported a run since it registered", async () => {
+    it("tells each version's failure, also one that an earlier version had or that it had before another version", async () => {
+      const { report } = standIn();
+      for (const version of ["0.0.2", "0.0.20", "0.0.2"]) {
+        expect(await report("no code", { version })).toBe("reported");
+        expect(await report("no sandbox", { version })).toBe("reported");
+        expect(await report("no code", { version })).toBe("known");
+      }
+    });
+
+    it("tells that a process ended until the connector has reported a failure since it registered", async () => {
       const { report, register, run } = standIn();
+      const ended = (code: number) =>
+        report(`exited ${String(code)}`, { ran: true });
       await report("no code");
-      expect(await report("exited 1", true)).toBe("reported");
+      expect(await ended(1)).toBe("reported");
       register({ description: "Its own" });
-      expect(await report("exited 2", true)).toBe("reported");
+      expect(await ended(2)).toBe("reported");
       register({ description: "Its own" });
       run({ outcome: "failed", error: "its own words" });
-      expect(await report("exited 3", true)).toBe("known");
-      register({ description: "Its own" });
-      expect(await report("exited 3", true)).toBe("reported");
+      expect(await ended(3)).toBe("known");
+      run({ outcome: "succeeded" });
+      expect(await ended(3)).toBe("reported");
+      expect(await ended(3)).toBe("known");
       expect(await report("no sandbox")).toBe("reported");
     });
   });

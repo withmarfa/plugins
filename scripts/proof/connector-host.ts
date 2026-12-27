@@ -359,7 +359,7 @@ export async function proveConnectorHost(
           if (
             told?.outcome !== "failed" ||
             told.error?.startsWith(
-              "The connector was not started: its host could not check the operating-system sandbox: ",
+              "Version 0.0.1 was not started: its host could not check the operating-system sandbox: ",
             ) !== true ||
             told.error.includes(work) ||
             !(await attention()).includes(told.error)
@@ -452,7 +452,7 @@ export async function proveConnectorHost(
         const kept = runs
           .flatMap((listed) => listed.data?.data ?? [])
           .filter((one) =>
-            one.error?.startsWith("The connector was not started: "),
+            one.error?.startsWith("Version 0.0.1 was not started: "),
           );
         if (kept.length !== 1)
           throw new Error(`${JSON.stringify(runs)}\n${running.log}`);

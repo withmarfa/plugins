@@ -1790,7 +1790,13 @@ describe("the connector host's supervisor", () => {
       "rss-1",
       connectorCode({
         exit: 1,
-        error: "could not start: the definition names no types",
+        error: `<at> error a run of long ago failed
+<at> info the next run is in 15 min
+<at> error could not start: the definition names no types
+<at> warn the telemetry left could not be sent
+file:///srv/Jane Doe/connector.mjs:1
+Error: ENOENT, open '/srv/Jane Doe/feeds'
+Node.js v26.15.0`,
       }),
     );
     api.connectors = [assigned("rss", "0.0.1", failing)];
@@ -1812,7 +1818,7 @@ describe("the connector host's supervisor", () => {
       },
     });
     expect(api.reports[0]?.error).toBe(
-      "The connector's process exited 1 (it failed) before it reported a run: could not start: the definition names no types",
+      "Version 0.0.1 exited 1 (it failed): could not start: the definition names no types",
     );
   });
 
@@ -1831,7 +1837,7 @@ describe("the connector host's supervisor", () => {
       expect(api.reports).toEqual([
         expect.objectContaining({
           key: api.keys[0],
-          error: `The connector was not started: its code was refused: the code at https://code.example.com/rss does not have the SHA-256 the plugin names, ${wrong}`,
+          error: `Version 0.0.1 was not started: its code was refused: the code at https://code.example.com/rss does not have the SHA-256 the plugin names, ${wrong}`,
         }),
       ]);
       await first.supervisor.stop();
@@ -1965,18 +1971,22 @@ describe("the connector host's supervisor", () => {
       }
       expect(tries).toBeGreaterThan(2);
       expect(api.reports).toEqual([]);
-      const said =
-        "The connector was not started: its host could not check the operating-system sandbox";
+      const said = (version: string) =>
+        `Version ${version} was not started: its host could not check the operating-system sandbox`;
       const told = () => api.reports.map((report) => report.error);
       for (let n = 0; n < 20; n++) await poll();
-      expect(told()).toEqual([`${said}: ENOENT`]);
+      expect(told()).toEqual([`${said("0.0.1")}: ENOENT`]);
       expect(supervisor.status().connectors[0]?.detail).toContain("Jane Doe");
       reported = undefined;
       for (let n = 0; n < 10; n++) await poll();
-      expect(told()).toEqual([`${said}: ENOENT`, said]);
+      expect(told()).toEqual([`${said("0.0.1")}: ENOENT`, said("0.0.1")]);
       api.connectors = [assigned("rss", "0.0.2", code)];
       for (let n = 0; n < 10; n++) await poll();
-      expect(told()).toEqual([`${said}: ENOENT`, said, said]);
+      expect(told()).toEqual([
+        `${said("0.0.1")}: ENOENT`,
+        said("0.0.1"),
+        said("0.0.2"),
+      ]);
     });
 
     it("reports a connector that then ends before it reports a run, also after a restart", async () => {
@@ -2001,7 +2011,7 @@ describe("the connector host's supervisor", () => {
       await poll();
       expect(api.reports.map((report) => report.error)).toEqual([
         expect.stringContaining("its code was refused"),
-        "The connector's process exited 1 (it failed) before it reported a run: it failed",
+        "Version 0.0.1 exited 1 (it failed): it failed",
       ]);
     });
 
@@ -2062,14 +2072,14 @@ describe("the connector host's supervisor", () => {
     }
   });
 
-  it("reports nothing for a connector that reported a run itself", async () => {
+  it("reports nothing for a connector that reported its failure itself", async () => {
     const { api, server, step, starts, clock, supervisor } = supervised();
     const failing = server.serve("rss-1", connectorCode({ exit: 1 }));
     api.connectors = [
       assigned("rss", "0.0.1", failing, { registration_id: "reg-1" }),
     ];
     await step();
-    api.registered.set(api.keys[0] ?? "", { own: true, errors: [] });
+    api.registered.set(api.keys[0] ?? "", { ownFailure: true, errors: [] });
     await until(() => starts("rss").length === 1);
     await until(() => supervisor.status().connectors[0]?.state === "stopped");
     clock.advance(minute);
@@ -2077,6 +2087,60 @@ describe("the connector host's supervisor", () => {
     clock.advance(minute);
     await step();
     expect(api.reports).toHaveLength(0);
+  });
+
+  it("adds nothing to a failed run of what Node or a library wrote, which the connector's log keeps", async () => {
+    const { api, server, step, poll, home, supervisor } = supervised();
+    const wrote = "Error: ENOENT, open '/srv/Jane Doe/feeds'";
+    api.connectors = [
+      assigned(
+        "rss",
+        "0.0.1",
+        server.serve("rss-1", connectorCode({ exit: 1, error: wrote })),
+      ),
+    ];
+    await step();
+    await until(() => supervisor.status().connectors[0]?.state === "stopped");
+    await poll();
+    expect(api.reports.map((report) => report.error)).toEqual([
+      "Version 0.0.1 exited 1 (it failed)",
+    ]);
+    expect(logOf(home, "rss")).toContain(wrote);
+  });
+
+  it("reports nothing for a connector that the host stops, that stops for a pause, or that a wake ends after sleep", async () => {
+    const { api, server, step, poll, starts, clock, supervisor, lines, home } =
+      supervised();
+    const pausing = server.serve("rss-1", connectorCode("stops-when-woken"));
+    api.connectors = [assigned("rss", "0.0.1", pausing)];
+    await step();
+    await until(() => starts("rss").length === 1);
+    clock.advance(10_000);
+    api.connectors = [assigned("rss", "0.0.1", pausing, { paused: true })];
+    await poll();
+    await until(() => supervisor.status().connectors[0]?.state === "stopped");
+    await poll();
+    api.connectors = [assigned("rss", "0.0.1", pausing)];
+    await poll();
+    await until(() => starts("rss").length === 2);
+    // It never listens for the wake signal, which therefore ends it.
+    const deaf = server.serve(
+      "rss-2",
+      `${connectorCode()}process.removeAllListeners("SIGUSR2");console.log("DEAF");`,
+    );
+    api.connectors = [assigned("rss", "0.0.2", deaf)];
+    await poll();
+    await until(() => starts("rss").length === 3);
+    await until(() => logOf(home, "rss").includes("DEAF"));
+    clock.advance(10_000);
+    clock.set(60 * minute);
+    await step();
+    await until(() => supervisor.status().connectors[0]?.state === "stopped");
+    expect(lines.join("\n")).toContain("was ended by SIGUSR2");
+    await poll();
+    await until(() => starts("rss").length === 4);
+    await supervisor.stop();
+    expect(api.reports).toEqual([]);
   });
 
   it("runs nothing for a plugin that carries no code, and says so once", async () => {

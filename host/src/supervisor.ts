@@ -12,7 +12,14 @@ import { CodeRefused, CodeUnavailable, type CodeStore } from "./code.js";
 import { checkWritable, readIfThere, writeSecret } from "./files.js";
 import { safePluginName, type Home } from "./home.js";
 import type { Log } from "./log.js";
-import type { Assigned, Code, HostApi, Minted, Registration } from "./marfa.js";
+import {
+  failureOf,
+  type Assigned,
+  type Code,
+  type HostApi,
+  type Minted,
+  type Registration,
+} from "./marfa.js";
 import { messageOf } from "./message.js";
 import {
   readMintRecord,
@@ -263,7 +270,13 @@ interface Slot {
   intervalRefused?: string | undefined;
   // The last non-zero exit, until Marfa is told or the connector starts again.
   pending?:
-    (Exit & { at: number; on: number; line: string | undefined }) | undefined;
+    | (Exit & {
+        version: string;
+        at: number;
+        on: number;
+        line: string | undefined;
+      })
+    | undefined;
   busy: boolean;
   again: boolean;
   work: Promise<void>;
@@ -999,6 +1012,7 @@ export class Supervisor {
   }
 
   private async fetchCode(slot: Slot, code: Code): Promise<string | undefined> {
+    const { version } = slot.entry;
     try {
       const file = await this.options.code.ensure(
         slot.plugin,
@@ -1021,12 +1035,13 @@ export class Supervisor {
       slot.codeRetryAt = this.now() + wait;
       slot.codeError = message;
       this.log(
-        `${slot.plugin} ${slot.entry.version}: ${message}${slot.running === undefined ? "" : `; version ${slot.running.version} keeps running`}; trying again in ${duration(wait)}`,
+        `${slot.plugin} ${version}: ${message}${slot.running === undefined ? "" : `; version ${slot.running.version} keeps running`}; trying again in ${duration(wait)}`,
       );
       if (error instanceof CodeRefused && slot.running === undefined) {
         slot.codeRefusedAt ??= this.now();
         await this.reportNotStarted(
           slot,
+          version,
           slot.codeRefusedAt,
           `its code was refused: ${error.reported}`,
         );
@@ -1192,6 +1207,7 @@ export class Supervisor {
       slot.uncheckedAt ??= this.now();
       await this.reportNotStarted(
         slot,
+        entry.version,
         slot.uncheckedAt,
         `its host could not check the operating-system sandbox${because(decision?.reported)}`,
       );
@@ -1356,9 +1372,11 @@ export class Supervisor {
       slot.restartAt = now + wait;
       this.log(`${said}; it starts again in ${duration(wait)}`);
     }
-    if (exit.code !== 0)
+    // Only the host sends the wake signal, so an end by it is no failure of the connector's.
+    if (exit.code !== 0 && exit.signal !== wakeSignal)
       slot.pending = {
         ...exit,
+        version: running.version,
         at: now,
         on: wall,
         line: running.child.lastError(),
@@ -1381,8 +1399,9 @@ export class Supervisor {
     const told = await this.reportFailure(
       slot,
       key,
+      pending.version,
       pending.on,
-      `The connector's process ${describeExit(pending)} before it reported a run${because(pending.line)}`,
+      `${describeExit(pending)}${because(pending.line)}`,
       true,
     );
     if (!told) slot.pending = { ...pending, at: slot.seenAt };
@@ -1391,6 +1410,7 @@ export class Supervisor {
   // Told only once it has failed again after a later poll, so a fault that mends itself by then raises nothing.
   private async reportNotStarted(
     slot: Slot,
+    version: string,
     since: number,
     why: string,
   ): Promise<void> {
@@ -1400,8 +1420,9 @@ export class Supervisor {
     await this.reportFailure(
       slot,
       held.key,
+      version,
       this.wall(),
-      `The connector was not started: ${why}`,
+      `was not started: ${why}`,
       false,
     );
   }
@@ -1409,11 +1430,12 @@ export class Supervisor {
   private async reportFailure(
     slot: Slot,
     key: string,
+    version: string,
     on: number,
     why: string,
     ran: boolean,
   ): Promise<boolean> {
-    const error = why.replaceAll(key, "[redacted]");
+    const error = `${failureOf(version)}${why}`.replaceAll(key, "[redacted]");
     try {
       const answer = await this.options.api.reportStartFailure({
         key,
@@ -1423,6 +1445,7 @@ export class Supervisor {
           readOnlyTypes: readOnlyTypes(slot.entry),
         },
         at: new Date(on),
+        version,
         error:
           error.length > reportCap
             ? `${error.slice(0, reportCap - 1)}…`
