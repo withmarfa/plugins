@@ -60,7 +60,7 @@ quietRun({
             MARFA_API_URL: marfa.url,
             MARFA_API_KEY: marfa.key,
             apple_bridge_key: stubKey,
-            apple_bridge_port: bridge.port,
+            MARFA_APPLE_BRIDGE_PORT: bridge.port,
           }),
         });
       },

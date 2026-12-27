@@ -103,12 +103,13 @@ When you change a reminder in Marfa and Reminders changes the same field before 
 | Setting                            | Default | What it does                                                                                                                          |
 | ---------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `apple_bridge_key`                 | None    | The plugin's key from `apple-bridge approve apple-reminders`. Required, and secret.                                                   |
-| `apple_bridge_port`                | `47219` | The port the bridge listens on.                                                                                                       |
 | `apple_reminders_confirm_accounts` | None    | Confirms one change of Apple accounts, for one run.                                                                                   |
 | `apple_reminders_confirm_archives` | None    | Confirms one large batch of archives, for one run.                                                                                    |
 | `apple_reminders_confirm_deletes`  | None    | Confirms one large batch of deletes, for one run.                                                                                     |
 | `apple_reminders_read_only`        | Off     | Sends Reminders nothing.                                                                                                              |
 | `apple_reminders_new_list`         | None    | The list a reminder made with no list goes to, by its id or exact name. Reminders' default list when unset. A shared list is refused. |
+
+The bridge's port isn't a setting of the plugin. The connector uses the port that the bridge's own settings name, so set another with `apple-bridge port <n>` alone.
 
 ## Read more
 

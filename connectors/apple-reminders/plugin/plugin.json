@@ -29,13 +29,6 @@
         "required": true
       },
       {
-        "name": "apple_bridge_port",
-        "label": "Apple bridge port",
-        "kind": "number",
-        "default": 47219,
-        "required": false
-      },
-      {
         "name": "apple_reminders_confirm_accounts",
         "label": "Confirm a change of Apple accounts",
         "kind": "text",

@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { portVariable } from "../src/port.js";
 import { canonicalResponse, keyBytesOf, sign } from "../src/wire.js";
 
 export const vectorKey = "mab1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
@@ -47,7 +48,7 @@ export interface Answer {
   readonly drop?: true;
 }
 
-/** A stand-in for the bridge on 127.0.0.1, answering as told. */
+/** A stand-in for the bridge on 127.0.0.1, answering as told, on the port that `connectBridge` then uses. */
 export class BridgeStub {
   readonly seen: Seen[] = [];
   answer: Answer = { status: 200, body: "{}" };
@@ -121,6 +122,7 @@ export class BridgeStub {
       this.server?.listen(0, "127.0.0.1", done),
     );
     this.port = (this.server.address() as AddressInfo).port;
+    process.env[portVariable] = String(this.port);
     return this;
   }
 

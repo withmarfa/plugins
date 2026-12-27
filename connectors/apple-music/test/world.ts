@@ -1,3 +1,4 @@
+import { portVariable } from "@withmarfa/apple-bridge/port";
 import { expect } from "vitest";
 import { Harness } from "../../../kit/test/harness.js";
 // The built kit, the same one the connector imports, so the errors it throws
@@ -73,6 +74,7 @@ export async function world(): Promise<World> {
   coreTypes(marfa);
   const harness = new Harness(marfa);
   const bridge = await new MusicStub().start();
+  process.env[portVariable] = String(bridge.port);
   const memory = newMemory();
   const built = connectorWith(memory);
   // The plugin's types are installed, as the kit never registers them.
@@ -87,7 +89,6 @@ export async function world(): Promise<World> {
         built,
         harness.runtime(["--once"], {
           apple_bridge_key: stubKey,
-          apple_bridge_port: bridge.port,
           ...settings,
         }),
       );
@@ -97,7 +98,6 @@ export async function world(): Promise<World> {
         built,
         harness.runtime(["--every", "15m"], {
           apple_bridge_key: stubKey,
-          apple_bridge_port: bridge.port,
         }),
       );
     },

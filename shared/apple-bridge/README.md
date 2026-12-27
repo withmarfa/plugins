@@ -6,18 +6,27 @@ The client that a connector uses to reach the Apple bridge, the program on a Mac
 
 The key is what keeps one plugin's connector from reading another app's data through the bridge, and a signed answer is what tells a connector that the bridge, and not a program that took its port, answered. The key is a secret setting, so it also sits on the Marfa server, and the bridge cannot protect Apple data from a program that runs as the same user and can read the bridge's own key file.
 
-## The settings
+## The setting
 
 A connector spreads `bridgeSettings` into its `settings` and calls `checkBridgeEnv` from its `checkEnv`.
 
-| Setting             | Holds                                                                                                 |
-| ------------------- | ----------------------------------------------------------------------------------------------------- |
-| `apple_bridge_key`  | The plugin's key, from `apple-bridge approve <plugin>`. A secret, and required.                       |
-| `apple_bridge_port` | The port the bridge listens on, 47219 unless the owner changed it. A whole number from 1024 to 65535. |
+| Setting            | Holds                                                                           |
+| ------------------ | ------------------------------------------------------------------------------- |
+| `apple_bridge_key` | The plugin's key, from `apple-bridge approve <plugin>`. A secret, and required. |
 
 The owner approves the plugin and keeps the key in one step: `apple-bridge approve <plugin> | marfa plugins secret <plugin> apple_bridge_key`.
 
-`checkBridgeEnv` refuses a port or a key of the wrong form. Its messages name the setting and never hold the key.
+`checkBridgeEnv` refuses a key of the wrong form. Its message names the setting and never holds the key.
+
+## The port
+
+`connectBridge` takes no port, and no setting names one. It uses the port that the bridge's own settings on this Mac name, so an owner who sets another port does it once, with `apple-bridge port <n>`. `@withmarfa/apple-bridge/port` finds it, for a connector and for the connector host:
+
+1. **What the host says.** On macOS, the connector host reads the bridge's settings each time it starts a connector that declares `apple_bridge_key`, opens that port in the connector's sandbox and names it in the connector's environment, as `MARFA_APPLE_BRIDGE_PORT`. When the bridge moves to another port, the host starts the connector again. A value that isn't a whole number from 1024 to 65535 fails the run.
+1. **The bridge's settings.** A connector that no host started, such as one run by hand, reads the bridge's `bridge.json` itself at the start of each run.
+1. **The default port, 47219,** when that file is missing, can't be read or names no port from 1024 to 65535.
+
+A host too old to name the port also keeps the connector from reading the file, so the connector uses the default port. If it can't reach the bridge there, `BridgeUnreachable` says to update the host.
 
 ## Reading
 
@@ -31,7 +40,6 @@ import {
 const bridge = connectBridge({
   plugin: "apple-reminders",
   key: env.apple_bridge_key,
-  port: env.apple_bridge_port,
   signal: context.signal,
 });
 const lists = await bridge.get("/v1/reminders/lists");

@@ -491,7 +491,6 @@ describe("the holds", () => {
       }),
       w.harness.runtime(["--once"], {
         apple_bridge_key: stubKey,
-        apple_bridge_port: w.bridge.port,
         apple_reminders_confirm_archives: value,
       }),
     );
@@ -567,7 +566,6 @@ describe("the vendor-change check", () => {
       built.changed?.({
         env: {
           apple_bridge_key: stubKey,
-          apple_bridge_port: w.bridge.port,
           apple_reminders_read_only: false,
           apple_reminders_confirm_accounts: undefined,
           apple_reminders_confirm_archives: undefined,

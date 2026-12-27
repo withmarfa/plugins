@@ -1,7 +1,5 @@
 import { SettingsRefused } from "@withmarfa/connector";
-
-export const keySetting = "apple_bridge_key";
-export const portSetting = "apple_bridge_port";
+import { keySetting } from "./port.js";
 
 // A bridge's message is shown to the owner as it is, within the 500 characters
 // the kit keeps of a condition.
@@ -152,10 +150,21 @@ export class BridgeRefused extends SettingsRefused {
 export class BridgeUnreachable extends Error {
   override name = "BridgeUnreachable";
 
-  constructor(port: number, options?: { cause: unknown }) {
+  constructor(
+    port: number,
+    options: {
+      readonly cause: unknown;
+      /** Its connector host did not tell it the port. */
+      readonly untold: boolean;
+    },
+  ) {
     super(
-      `The Apple bridge isn't running on this Mac, or isn't listening on port ${String(port)}.`,
-      options,
+      `The Apple bridge isn't running on this Mac, or isn't listening on port ${String(port)}.${
+        options.untold
+          ? " If you set the bridge to another port, update the connector host on this Mac with `marfa-connector-host update`, so that it tells this plugin the port."
+          : ""
+      }`,
+      { cause: options.cause },
     );
   }
 }

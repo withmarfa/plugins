@@ -1,5 +1,6 @@
-import { startConnector } from "./launch.js";
 import { realpathSync } from "node:fs";
+import { portVariable } from "@withmarfa/apple-bridge/port";
+import { startConnector } from "./launch.js";
 import type { CappedLog } from "./log.js";
 import { permissionFlags } from "./permission-flags.js";
 import type { Mode } from "./sandbox.js";
@@ -24,10 +25,12 @@ export function childEnvironment(
   host: NodeJS.ProcessEnv,
   origin: string,
   key: string,
+  bridge?: number,
 ): Record<string, string> {
   const env: Record<string, string> = {
     MARFA_API_URL: origin,
     MARFA_API_KEY: key,
+    ...(bridge !== undefined && { [portVariable]: String(bridge) }),
   };
   // Telemetry settings pass only when the host itself was told where to send them.
   const telemetry = (host["OTEL_EXPORTER_OTLP_ENDPOINT"] ?? "") !== "";

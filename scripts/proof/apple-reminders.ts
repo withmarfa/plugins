@@ -28,7 +28,7 @@ export async function proveAppleReminders(
     const { key } = await hostMintedKey(url, "apple-reminders");
     const runner = new ConnectorUnderProof("apple-reminders", url, key, {
       apple_bridge_key: stubKey,
-      apple_bridge_port: bridge.port,
+      MARFA_APPLE_BRIDGE_PORT: bridge.port,
     });
     const once = async (): Promise<void> => {
       const { code, output } = await runner.once();

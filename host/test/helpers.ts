@@ -311,7 +311,8 @@ export function supervised(
   decision?: Mode | (() => Promise<Decision>),
   previous?: { home: Home; api: ScriptedApi },
   machine: {
-    ports?: () => readonly number[];
+    ports?: (bridge?: number) => readonly number[];
+    bridge?: () => number | undefined;
     settingsMs?: number;
     here?: ThisMachine;
   } = {},
@@ -353,7 +354,9 @@ export function supervised(
     },
     log: (line) => lines.push(line),
     origin: "https://marfa.example.com",
-    machinePorts: () => Promise.resolve(machine.ports?.() ?? [443, 47219]),
+    machinePorts: (bridge) =>
+      Promise.resolve(machine.ports?.(bridge) ?? [443, 47219]),
+    bridgePort: () => machine.bridge?.(),
     ...(machine.settingsMs !== undefined && {
       settingsMs: machine.settingsMs,
     }),

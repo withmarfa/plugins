@@ -153,11 +153,12 @@ Marfa remembers the notes and files it purged, about the last 1,000, so that eac
 | Setting                        | Default | What it does                                                                    |
 | ------------------------------ | ------- | ------------------------------------------------------------------------------- |
 | `apple_bridge_key`             | None    | The plugin's key from `apple-bridge approve apple-notes`. Required, and secret. |
-| `apple_bridge_port`            | `47219` | The port the bridge listens on.                                                 |
 | `apple_notes_confirm_accounts` | None    | Confirms one change of Apple accounts, for one run.                             |
 | `apple_notes_confirm_archives` | None    | Confirms one large batch of archives, for one run.                              |
 | `apple_notes_confirm_deletes`  | None    | Confirms one large batch of notes put in Recently Deleted, for one run.         |
 | `apple_notes_read_only`        | `false` | When `true`, Marfa changes nothing in Notes.                                    |
+
+The bridge's port isn't a setting of the plugin. The connector uses the port that the bridge's own settings name, so set another with `apple-bridge port <n>` alone.
 
 ## Read more
 

@@ -40,8 +40,7 @@ const madeFile = join(
 const usage = `Usage: node --experimental-strip-types connectors/apple-reminders/live/check.ts [--self-test | --clean]
 
   (no option)   Run the check against the Apple bridge on this Mac, with the
-                apple-reminders key in APPLE_BRIDGE_KEY (and the port in
-                APPLE_BRIDGE_PORT where it isn't 47219).
+                apple-reminders key in APPLE_BRIDGE_KEY.
   --self-test   Run the check against the stub bridge, with no key.
   --clean       Delete the list an earlier run made and could not delete, as
                 listed in ${madeFile}.`;
@@ -185,7 +184,6 @@ async function main(): Promise<number> {
   let key = process.env["APPLE_BRIDGE_KEY"] ?? "";
   // Read once and removed, so no process the check starts inherits it.
   Reflect.deleteProperty(process.env, "APPLE_BRIDGE_KEY");
-  let port = Number(process.env["APPLE_BRIDGE_PORT"] ?? "47219");
   let stub: InstanceType<StubModule["AppleBridgeStub"]> | undefined;
   if (selfTest) {
     rmSync(madeFile, { force: true });
@@ -198,7 +196,7 @@ async function main(): Promise<number> {
     stub.reminder("Already here", mine);
     stub.writeLimit = [];
     key = stubKey;
-    port = stub.port;
+    process.env["MARFA_APPLE_BRIDGE_PORT"] = String(stub.port);
   } else if (key === "") {
     say(
       "Set APPLE_BRIDGE_KEY to the key from apple-bridge approve apple-reminders, or run with --self-test.",
@@ -213,7 +211,6 @@ async function main(): Promise<number> {
   const bridge = connectBridge({
     plugin,
     key,
-    port,
     signal: controller.signal,
   });
   try {
@@ -226,17 +223,13 @@ async function main(): Promise<number> {
       say(await cleanUp(bridge, list));
       return 0;
     }
-    return await check(bridge, key, port);
+    return await check(bridge, key);
   } finally {
     await stub?.close();
   }
 }
 
-async function check(
-  bridge: Bridge,
-  key: string,
-  port: number,
-): Promise<number> {
+async function check(bridge: Bridge, key: string): Promise<number> {
   if (madeList() !== undefined) {
     say(
       `The check did not start: ${madeFile} lists a list an earlier run made; run the check with --clean first.`,
@@ -296,7 +289,6 @@ async function check(
     const run = async (more: Json = {}): Promise<string> => {
       await setSettings(booted.url, plugin, {
         apple_bridge_key: key,
-        apple_bridge_port: port,
         apple_reminders_new_list: list,
         ...more,
       });
@@ -307,6 +299,7 @@ async function check(
           PATH: process.env["PATH"],
           MARFA_API_URL: booted.url,
           MARFA_API_KEY: minted.key,
+          MARFA_APPLE_BRIDGE_PORT: process.env["MARFA_APPLE_BRIDGE_PORT"],
         },
       });
       let output = "";

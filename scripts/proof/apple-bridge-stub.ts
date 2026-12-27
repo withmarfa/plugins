@@ -1475,3 +1475,67 @@ export class AppleBridgeStub {
     return { deleted: true };
   }
 }
+
+/** Another program on this machine that passes each request on to the bridge, and keeps what the bridge answers. */
+export class BridgeRelay {
+  readonly answers: string[] = [];
+  private server: Server | undefined;
+
+  constructor(private readonly bridge: number) {}
+
+  get port(): number {
+    return (this.server?.address() as AddressInfo).port;
+  }
+
+  async start(): Promise<this> {
+    const server = createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.on("end", () => {
+        void this.pass(
+          request.method ?? "GET",
+          request.url ?? "/",
+          request.headers.authorization ?? "",
+          Buffer.concat(chunks),
+        ).then(({ status, signature, body }) => {
+          this.answers.push(body.toString("utf8"));
+          response.writeHead(status, { "MarfaBridge-Signature": signature });
+          response.end(body);
+        });
+      });
+    });
+    this.server = server;
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    return this;
+  }
+
+  private async pass(
+    method: string,
+    target: string,
+    authorization: string,
+    body: Buffer,
+  ): Promise<{ status: number; signature: string; body: Buffer }> {
+    const answer = await fetch(
+      `http://127.0.0.1:${String(this.bridge)}${target}`,
+      {
+        method,
+        headers: { authorization },
+        ...(method === "POST" && { body: new Uint8Array(body) }),
+      },
+    );
+    return {
+      status: answer.status,
+      signature: answer.headers.get("MarfaBridge-Signature") ?? "",
+      body: Buffer.from(await answer.arrayBuffer()),
+    };
+  }
+
+  async close(): Promise<void> {
+    this.server?.closeAllConnections();
+    await new Promise<void>((done) =>
+      this.server?.close(() => {
+        done();
+      }),
+    );
+  }
+}

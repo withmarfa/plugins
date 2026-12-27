@@ -508,7 +508,9 @@ name.
   `~/Library/Application Support/WithMarfa/Apple Bridge/bridge.json`, or
   47219 when that file is missing or doesn't name a port from 1024 to 65535.
   Every connector can reach this port; the key the bridge gives each plugin
-  is what keeps one connector away from another's data.
+  is what keeps one connector away from another's data. The host also tells
+  this port to each connector whose plugin takes a key from the bridge, so
+  the port is set in the bridge alone.
 - **The port of a telemetry collector on this machine:** when the host's
   environment sets `OTEL_EXPORTER_OTLP_ENDPOINT`, the port of each endpoint
   a connector sends to, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and
@@ -522,9 +524,9 @@ name.
   over TCP.
 
 The host works out these ports each time it starts a connector. A connector
-that's already running keeps the ports it started with, so after you change
-the bridge's port, restart the bridge, then restart each connector by
-pausing and resuming it, as shown later in this section.
+that's already running keeps the ports it started with. When the port in the
+bridge's settings file changes, the host starts each connector that uses the
+bridge again, 5 seconds later.
 
 A plugin can't add a port. Any other connection to this machine, to
 `localhost`, `127.0.0.1`, `::1` or one of the machine's own network

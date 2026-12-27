@@ -200,6 +200,9 @@ importers:
       '@sigstore/verify':
         specifier: 4.1.5
         version: 4.1.5
+      '@withmarfa/apple-bridge':
+        specifier: workspace:*
+        version: link:../shared/apple-bridge
       '@withmarfa/client':
         specifier: 0.0.176
         version: 0.0.176

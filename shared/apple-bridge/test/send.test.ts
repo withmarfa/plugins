@@ -40,7 +40,6 @@ function client(extra: Partial<Parameters<typeof connectBridge>[0]> = {}) {
   return connectBridge({
     plugin,
     key: vectorKey,
-    port: stub.listening,
     signal: new AbortController().signal,
     ...extra,
   });
@@ -274,9 +273,8 @@ describe("a write whose outcome no signed answer gives", () => {
   });
 
   it("throws BridgeUnreachable when nothing listens, since nothing was sent", async () => {
-    const port = stub.listening;
     await stub.stop();
-    const error = await thrown(client({ port }).send(create, body));
+    const error = await thrown(client().send(create, body));
     expect(error).toBeInstanceOf(BridgeUnreachable);
     quiet(error);
     stub = await new BridgeStub().start();
@@ -390,12 +388,11 @@ describe("the run's stop during a write", () => {
   });
 
   it("is thrown as itself when nothing listens", async () => {
-    const port = stub.listening;
     await stub.stop();
     const stop = new AbortController();
     stop.abort(stopping);
     expect(
-      await thrown(client({ port, signal: stop.signal }).send(create, body)),
+      await thrown(client({ signal: stop.signal }).send(create, body)),
     ).toBe(stopping);
     stub = await new BridgeStub().start();
   });

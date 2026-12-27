@@ -2620,6 +2620,100 @@ describe("what a sandboxed connector may reach on this machine", () => {
   });
 });
 
+describe("the Apple bridge's port", () => {
+  const variable = "MARFA_APPLE_BRIDGE_PORT";
+  const bridged = (host: ReturnType<typeof supervised>, plugin: string) => {
+    const entry = assigned(
+      plugin,
+      "0.0.1",
+      host.server.serve(plugin, connectorCode()),
+    );
+    return {
+      ...entry,
+      connector: {
+        ...entry.connector,
+        settings: [
+          {
+            name: "apple_bridge_key",
+            label: "Apple bridge key",
+            kind: "text" as const,
+            secret: true,
+            required: true,
+          },
+        ],
+      },
+    };
+  };
+  const listening = (at: { port: number | undefined }) =>
+    supervised(undefined, () => Promise.resolve({ mode: "on" }), undefined, {
+      bridge: () => at.port,
+      ports: (bridge) => (bridge === undefined ? [443] : [443, bridge]),
+    });
+
+  it("is told to a connector that uses the bridge and to no other, and is the one its sandbox opens", async () => {
+    const host = listening({ port: 48001 });
+    host.api.connectors = [
+      bridged(host, "apple-notes"),
+      assigned("rss", "0.0.1", host.server.serve("rss", connectorCode())),
+    ];
+    await host.step();
+    await until(() => host.starts("apple-notes").length === 1);
+    await until(() => host.starts("rss").length === 1);
+    expect(host.starts("apple-notes")[0]?.env[variable]).toBe("48001");
+    expect(host.starts("rss")[0]?.names).not.toContain(variable);
+    expect(host.reaches).toEqual([
+      { ports: [443, 48001] },
+      { ports: [443, 48001] },
+    ]);
+  });
+
+  it("is told to none on a machine the bridge cannot run on", async () => {
+    const host = listening({ port: undefined });
+    host.api.connectors = [bridged(host, "apple-notes")];
+    await host.step();
+    await until(() => host.starts("apple-notes").length === 1);
+    expect(host.starts("apple-notes")[0]?.names).not.toContain(variable);
+    await host.poll();
+    await host.poll();
+    expect(host.spawned("apple-notes")).toBe(1);
+  });
+
+  it("starts a connector that uses the bridge again once the bridge has moved, and no other", async () => {
+    const at = { port: 48001 };
+    const host = listening(at);
+    host.api.connectors = [
+      bridged(host, "apple-notes"),
+      assigned("rss", "0.0.1", host.server.serve("rss", connectorCode())),
+    ];
+    await host.step();
+    await until(() => host.starts("apple-notes").length === 1);
+    await until(() => host.starts("rss").length === 1);
+
+    // A port that changes back at once stops nothing.
+    at.port = 48002;
+    await host.step();
+    at.port = 48001;
+    host.clock.advance(5000);
+    await host.step();
+    at.port = 48002;
+    await host.step();
+    expect(host.spawned("apple-notes")).toBe(1);
+
+    host.clock.advance(5000);
+    await host.step();
+    await until(() => host.starts("apple-notes").length === 2);
+    expect(host.starts("apple-notes")[1]?.env[variable]).toBe("48002");
+    expect(host.reaches.at(-1)).toEqual({ ports: [443, 48002] });
+    expect(host.lines.join("\n")).toContain(
+      "apple-notes: stopping, since the Apple bridge listens on another port",
+    );
+    await host.poll();
+    await host.poll();
+    expect(host.spawned("apple-notes")).toBe(2);
+    expect(host.spawned("rss")).toBe(1);
+  });
+});
+
 describe("a sandbox that does not keep this machine closed", () => {
   it("still starts connectors in it, and says why in status", async () => {
     const reason =

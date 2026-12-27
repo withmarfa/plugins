@@ -4,10 +4,6 @@ export const keyPrefix = "mab1_";
 const keyLength = 48;
 const keyBytes = 32;
 
-export const defaultPort = 47219;
-export const lowestPort = 1024;
-export const highestPort = 65535;
-
 /** The key's 32 bytes, or `undefined` for any other spelling of a key. */
 export function keyBytesOf(key: string): Buffer | undefined {
   if (key.length !== keyLength || !key.startsWith(keyPrefix)) return undefined;
@@ -17,15 +13,6 @@ export function keyBytesOf(key: string): Buffer | undefined {
   return bytes.length === keyBytes && bytes.toString("base64url") === body
     ? bytes
     : undefined;
-}
-
-export function isPort(port: unknown): port is number {
-  return (
-    typeof port === "number" &&
-    Number.isInteger(port) &&
-    port >= lowestPort &&
-    port <= highestPort
-  );
 }
 
 export function isPluginName(plugin: string): boolean {

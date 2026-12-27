@@ -1,6 +1,6 @@
 // Bundles each connector into one file, `<plugin>-<version>.connector.mjs`, that the connector host runs on its pinned Node with nothing read from `node_modules` or the disk beside it.
 //   node --experimental-strip-types scripts/bundle-connectors.ts --version 0.0.13 --out <folder> [--connector rss]
-// Run `pnpm build` first: a bundle is made from each connector's `dist/`. A build is refused, naming what it found, when a dependency is a native add-on, calls `require` with an argument esbuild cannot resolve, or finds files by its own location unless listed in `reviewedReads`, and when the repository's own code imports a module the permission flags refuse.
+// Run `pnpm build` first: a bundle is made from each connector's `dist/`. A build is refused, naming what it found, when a dependency is a native add-on, calls `require` with an argument esbuild cannot resolve, or finds files by its own location unless listed in `reviewedReads`, and when the repository's own code imports a module the permission flags refuse, unless listed in `reviewedImports`.
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -53,6 +53,19 @@ const refusedModules = new Set([
   "node:sqlite",
   "node:ffi",
 ]);
+
+// Own code whose import of a refused module was reviewed.
+export const reviewedImports: readonly {
+  input: string;
+  modules: readonly string[];
+  why: string;
+}[] = [
+  {
+    input: "shared/apple-bridge/dist/port.js",
+    modules: ["node:fs", "node:os"],
+    why: "it reads the Apple bridge's port when the connector's host tells it none, and uses the default port when the read is refused",
+  },
+];
 
 const nativeAddOns =
   /\bprocess\.dlopen\b|\/node_modules\/(?:\.pnpm\/[^/]+\/node_modules\/)?(?:bindings|node-gyp-build|prebuild-install|node-pre-gyp)\//;
@@ -183,7 +196,13 @@ export async function refusals(
   for (const [input, { imports }] of Object.entries(inputs)) {
     if (!input.includes("node_modules/")) {
       for (const { path } of imports) {
-        if (refusedModules.has(path)) {
+        if (
+          refusedModules.has(path) &&
+          !reviewedImports.some(
+            (reviewed) =>
+              reviewed.input === input && reviewed.modules.includes(path),
+          )
+        ) {
           found.push(
             `${input} imports ${path}, which a connector is given no use of under the permission flags`,
           );

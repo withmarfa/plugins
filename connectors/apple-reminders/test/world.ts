@@ -1,3 +1,4 @@
+import { portVariable } from "@withmarfa/apple-bridge/port";
 import { Harness } from "../../../kit/test/harness.js";
 // The built kit, the same one the connector imports, so the errors it throws
 // are the classes the run checks for.
@@ -49,6 +50,7 @@ export async function world(): Promise<World> {
   coreTypes(marfa);
   const harness = new Harness(marfa);
   const bridge = await new AppleBridgeStub().start();
+  process.env[portVariable] = String(bridge.port);
   bridge.wall = () => harness.clock.now().getTime();
   bridge.account("iCloud");
   const inbox = bridge.list("Reminders");
@@ -67,7 +69,6 @@ export async function world(): Promise<World> {
         built,
         harness.runtime(["--once"], {
           apple_bridge_key: stubKey,
-          apple_bridge_port: bridge.port,
           ...settings,
         }),
       );

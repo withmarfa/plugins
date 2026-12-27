@@ -1,8 +1,6 @@
 import { lookup } from "node:dns/promises";
-import { readFileSync } from "node:fs";
 import { BlockList, isIP } from "node:net";
 import { hostname, networkInterfaces } from "node:os";
-import { join } from "node:path";
 import { hostOf, privateHostSet } from "@withmarfa/connector/network";
 
 // What a sandboxed connector may reach on this machine: only these ports, or
@@ -137,43 +135,13 @@ function telemetryEndpoints(env: NodeJS.ProcessEnv): string[] {
   ];
 }
 
-// The Apple bridge's own settings (withmarfa/apple-bridge, `BridgeHome` and
-// `BridgeSettings`): it listens on the port they name, from 1024 to 65535.
-export const bridgeDefaultPort = 47219;
-
-export function bridgeSettingsFile(accountHome: string): string {
-  return join(
-    accountHome,
-    "Library",
-    "Application Support",
-    "WithMarfa",
-    "Apple Bridge",
-    "bridge.json",
-  );
-}
-
-export function bridgePort(accountHome: string): number {
-  let port: unknown;
-  try {
-    const settings: unknown = JSON.parse(
-      readFileSync(bridgeSettingsFile(accountHome), "utf8"),
-    );
-    if (typeof settings === "object" && settings !== null)
-      port = (settings as { port?: unknown }).port;
-  } catch {
-    return bridgeDefaultPort;
-  }
-  return isPort(port) && port >= 1024 ? port : bridgeDefaultPort;
-}
-
-// A Marfa whose name cannot be looked up keeps its port, so a failed lookup never cuts a connector off from it. The Apple bridge runs only on macOS.
+// A Marfa whose name cannot be looked up keeps its port, so a failed lookup never cuts a connector off from it.
 export async function machinePorts(
   origin: string,
-  accountHome: string,
+  bridge: number | undefined,
   env: NodeJS.ProcessEnv,
   signal: AbortSignal,
   machine: ThisMachine = thisMachine,
-  platform: NodeJS.Platform = process.platform,
 ): Promise<number[]> {
   const [marfa, ...telemetry] = await Promise.all([
     isThisMachine(hostOf(new URL(origin)), signal, machine).then((found) =>
@@ -187,6 +155,11 @@ export async function machinePorts(
         : [];
     }),
   ]);
-  const bridge = platform === "darwin" ? [bridgePort(accountHome)] : [];
-  return [...new Set([...marfa, ...bridge, ...telemetry.flat()])];
+  return [
+    ...new Set([
+      ...marfa,
+      ...(bridge === undefined ? [] : [bridge]),
+      ...telemetry.flat(),
+    ]),
+  ];
 }

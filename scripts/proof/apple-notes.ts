@@ -33,7 +33,7 @@ export async function proveAppleNotes(
     const own = createClient({ baseUrl: url, credential: key.key });
     const runner = new ConnectorUnderProof("apple-notes", url, key.key, {
       apple_bridge_key: stubKey,
-      apple_bridge_port: bridge.port,
+      MARFA_APPLE_BRIDGE_PORT: bridge.port,
     });
     const once = async (): Promise<void> => {
       const { code, output } = await runner.once();

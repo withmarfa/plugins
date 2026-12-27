@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { portVariable } from "@withmarfa/apple-bridge/port";
 import { start } from "../../../kit/dist/main.js";
 import { png, scene } from "../../../kit/test/picture-fixtures.js";
-import { stubKey } from "../../../scripts/proof/apple-bridge-stub.js";
+import {
+  BridgeRelay,
+  stubKey,
+} from "../../../scripts/proof/apple-bridge-stub.js";
 import { connectorWith } from "../src/definition.js";
 import {
   albumRow,
@@ -197,7 +201,6 @@ describe("reading the library", () => {
       }),
       w.harness.runtime(["--once"], {
         apple_bridge_key: stubKey,
-        apple_bridge_port: w.bridge.port,
       }),
     );
     expect(code).toBe(0);
@@ -257,4 +260,19 @@ describe("reading the library", () => {
       w.marfa.rows.some((one) => one.properties["title"] === "Theirs"),
     ).toBe(false);
   });
+});
+
+it("reads only from the bridge's own port, whatever port a stored setting names", async () => {
+  w.bridge.song("Opening", null);
+  const relay = await new BridgeRelay(w.bridge.port).start();
+  try {
+    await ok(w, { apple_bridge_port: relay.port });
+    expect(relay.answers).toEqual([]);
+    // The relay would have been taken for the bridge.
+    process.env[portVariable] = String(relay.port);
+    await ok(w);
+    expect(relay.answers).not.toEqual([]);
+  } finally {
+    await relay.close();
+  }
 });

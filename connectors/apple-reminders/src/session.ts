@@ -36,7 +36,6 @@ export class Session {
     this.bridge = connectBridge({
       plugin: name,
       key: context.env.apple_bridge_key,
-      port: context.env.apple_bridge_port,
       signal: context.signal,
     });
   }

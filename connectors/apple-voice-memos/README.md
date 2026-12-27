@@ -61,8 +61,9 @@ A body is never blanked for a transcript that couldn't be read, under any mappin
 | Setting                              | Default | What it does                                                                          |
 | ------------------------------------ | ------- | ------------------------------------------------------------------------------------- |
 | `apple_bridge_key`                   | None    | The plugin's key from `apple-bridge approve apple-voice-memos`. Required, and secret. |
-| `apple_bridge_port`                  | `47219` | The port the bridge listens on.                                                       |
 | `apple_voice_memos_confirm_archives` | None    | Confirms one large batch of archives, for one run.                                    |
+
+The bridge's port isn't a setting of the plugin. The connector uses the port that the bridge's own settings name, so set another with `apple-bridge port <n>` alone.
 
 ## Read more
 

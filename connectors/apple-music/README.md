@@ -98,12 +98,13 @@ A change you make in Marfa reaches Music at the next run, which starts within se
 | Setting                        | Default | What it does                                                                    |
 | ------------------------------ | ------- | ------------------------------------------------------------------------------- |
 | `apple_bridge_key`             | None    | The plugin's key from `apple-bridge approve apple-music`. Required, and secret. |
-| `apple_bridge_port`            | `47219` | The port the bridge listens on.                                                 |
 | `apple_music_confirm_accounts` | None    | Confirms one change of Apple Account, for one run.                              |
 | `apple_music_confirm_archives` | None    | Confirms one large batch of archives, for one run.                              |
 | `apple_music_confirm_deletes`  | None    | Confirms one large batch of playlist deletes, for one run.                      |
 | `apple_music_confirm_removals` | None    | Confirms removing many songs from one playlist, for one run.                    |
 | `apple_music_read_only`        | Off     | Sends Music nothing.                                                            |
+
+The bridge's port isn't a setting of the plugin. The connector uses the port that the bridge's own settings name, so set another with `apple-bridge port <n>` alone.
 
 ## Read more
 

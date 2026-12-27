@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { savedPort } from "@withmarfa/apple-bridge/port";
 import { spawnConnector } from "./child.js";
 import { ConnectorSandbox, sandboxWarning } from "./sandbox.js";
 import { CodeStore, type Transport } from "./code.js";
@@ -285,15 +286,20 @@ export async function run(options: RunOptions): Promise<number> {
   const log = hostLog(new CappedLog(home.hostLog), options.echo);
   const logs = new Map<string, CappedLog>();
   const account = accountHome();
-  const ports = (): Promise<number[]> =>
+  // The Apple bridge runs only on macOS.
+  const bridgePort = (): number | undefined =>
+    process.platform === "darwin" ? savedPort(account).port : undefined;
+  const ports = (bridge: number | undefined): Promise<number[]> =>
     machinePorts(
       host.origin,
-      account,
+      bridge,
       options.env,
       AbortSignal.timeout(lookupMs),
     );
   const instanceId = readIfThere(home.instanceId)?.trim();
-  const sandbox = new ConnectorSandbox(options.execPath, log, ports);
+  const sandbox = new ConnectorSandbox(options.execPath, log, () =>
+    ports(bridgePort()),
+  );
   const supervisor = new Supervisor({
     api: hostApi(host.origin, key, options.send, {
       id: instanceId === "" ? undefined : instanceId,
@@ -319,6 +325,7 @@ export async function run(options: RunOptions): Promise<number> {
     log,
     origin: host.origin,
     env: options.env,
+    bridgePort,
     machinePorts: ports,
   });
   const asked = { stop: false };

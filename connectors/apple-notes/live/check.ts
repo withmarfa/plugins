@@ -33,8 +33,7 @@ const writing = args.has("--write");
 const usage = `Usage: node --experimental-strip-types connectors/apple-notes/live/check.ts [--write [--folder <name>]] [--self-test]
 
   (no option)       Run the check against the Apple bridge on this Mac, with
-                    the apple-notes key in APPLE_BRIDGE_KEY (and the port in
-                    APPLE_BRIDGE_PORT where it isn't 47219).
+                    the apple-notes key in APPLE_BRIDGE_KEY.
   --write           Also write to Notes, only in a folder the check makes and
                     deletes when it ends.
   --folder <name>   With --write, write in this folder, which must exist,
@@ -125,7 +124,6 @@ async function main(): Promise<number> {
   let key = process.env["APPLE_BRIDGE_KEY"] ?? "";
   // Read once and removed, so no process the check starts inherits it.
   Reflect.deleteProperty(process.env, "APPLE_BRIDGE_KEY");
-  let port = Number(process.env["APPLE_BRIDGE_PORT"] ?? "47219");
   let stub: InstanceType<StubModule["AppleNotesStub"]> | undefined;
   let folders: Folders =
     givenFolder === undefined ? appleScriptFolders : givenFolderOf(givenFolder);
@@ -148,7 +146,7 @@ async function main(): Promise<number> {
     stub.note(recipes, "Secret", "", { locked: true });
     stub.attach(bread, "starter.jpg", Buffer.from("bytes"), "image/jpeg");
     key = stubKey;
-    port = stub.port;
+    process.env["MARFA_APPLE_BRIDGE_PORT"] = String(stub.port);
     const held = stub;
     folders = {
       make(name) {
@@ -179,11 +177,10 @@ async function main(): Promise<number> {
   const bridge = connectBridge({
     plugin,
     key,
-    port,
     signal: controller.signal,
   });
   try {
-    return await check(bridge, key, port, folders);
+    return await check(bridge, key, folders);
   } finally {
     await stub?.close();
   }
@@ -261,7 +258,6 @@ function pause(ms: number): Promise<void> {
 async function check(
   bridge: ReturnType<BridgeModule["connectBridge"]>,
   key: string,
-  port: number,
   folders: Folders,
 ): Promise<number> {
   const { readLibrary, readRevision } = await load<LibraryModule>(
@@ -304,7 +300,6 @@ async function check(
       if (connector === undefined) {
         await setSettings(booted.url, plugin, {
           apple_bridge_key: key,
-          apple_bridge_port: port,
         });
         const launched = await proof.launchProof({
           entry,
@@ -313,6 +308,7 @@ async function check(
             PATH: process.env["PATH"],
             MARFA_API_URL: booted.url,
             MARFA_API_KEY: minted.key,
+            MARFA_APPLE_BRIDGE_PORT: process.env["MARFA_APPLE_BRIDGE_PORT"],
           },
         });
         launched.stderr?.on("data", (chunk: Buffer) => {
