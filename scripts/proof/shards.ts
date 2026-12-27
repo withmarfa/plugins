@@ -65,7 +65,7 @@ export const GROUPS = [
   { name: "readwise-limited-sync", instance: "own", statements: 2 },
   { name: "readwise-part-read", instance: "own", statements: 2, seconds: 5 },
   { name: "sandbox", instance: "own", statements: 4 },
-  { name: "raindrop", instance: "own", statements: 21, seconds: 20 },
+  { name: "raindrop", instance: "own", statements: 22, seconds: 20 },
   { name: "apple-music", instance: "own", statements: 8, seconds: 15 },
   { name: "apple-notes", instance: "own", statements: 17, seconds: 11 },
   { name: "apple-reminders", instance: "own", statements: 9, seconds: 5 },
