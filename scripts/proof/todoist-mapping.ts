@@ -847,7 +847,7 @@ export async function proveTodoistMapping(
       );
 
     await check(
-      "todoist-mapping: an item with a status word that only the owner's type has waits for a rewrite, moves once it's set as the condition says, with the status that Todoist has, stays one though Todoist gave it a new ID, and has its task deleted once it's purged",
+      "todoist-mapping: an item with a status word that only the owner's type has waits for a rewrite, moves once it's set as the condition says, with the status that Todoist has, stays one though Todoist gave it a new ID, and has its task deleted once it's purged, while one finished on both sides moves at once",
       async () => {
         await ownersType("proof.work", {
           type: "status",
@@ -884,18 +884,19 @@ export async function proveTodoistMapping(
         ];
         assert.deepEqual(
           [mow.type, rake.type, prune.type],
-          ["proof.work", "proof.work", "proof.work"],
+          ["proof.work", "proof.second", "proof.work"],
         );
         const said = (await problems())[`rewrite:${String(asked)}`] ?? "";
-        for (const { id } of [mow, rake, prune])
+        for (const { id } of [mow, prune])
           assert.match(said, new RegExp(`${id} .*set it to todo`));
+        assert.ok(!said.includes(rake.id), said);
+        assert.equal(rake.properties["status"], "completed");
 
         await trash(marfa, prune.id);
         await runOnce();
         assert.equal(taskOf("Prune").length, 1);
         await purge(marfa, prune.id);
         await edit(marfa, mow, { progress: "todo" });
-        await edit(marfa, rake, { progress: "todo" });
         await runOnce();
         await runOnce();
         assert.partialDeepStrictEqual(await only("Rake"), {
