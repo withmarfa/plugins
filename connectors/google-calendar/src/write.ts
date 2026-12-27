@@ -50,6 +50,7 @@ import {
   linkOf,
   listed,
   makingOf,
+  momentOf,
   owned,
   replacingOf,
   sameDescription,
@@ -71,7 +72,7 @@ import {
   type Moved,
   type Start,
 } from "./move.js";
-import { lookAgain } from "./read.js";
+import { droppedMessage, droppedOf, lookAgain } from "./read.js";
 import {
   cancellationOf,
   carried as beyond,
@@ -1259,13 +1260,14 @@ async function update(
   let plan: SeriesPlan | undefined;
   const move = moveOf(event, fields, zone);
   if (move !== undefined || rulesChanged(change, event)) {
+    // Every cancelled occurrence, in whatever year: the row no longer says
+    // which dates it held, so a window would miss one removed beyond it.
+    const inventory = await session.api.inventory(parts.calendarId);
     // Decided before anything is sent, so a declined change sends nothing.
     plan = planSeries(
       change,
       event,
-      // Every cancelled occurrence, in whatever year: the row no longer says
-      // which dates it held, so a window would miss one removed beyond it.
-      await session.api.inventory(parts.calendarId),
+      inventory,
       zone,
       session.now(),
       move && { ...move, calendar: from },
@@ -1273,6 +1275,24 @@ async function update(
     await checkSeries(item, plan, parts, from, session);
     if (plan.lines !== undefined) fields["recurrence"] = plan.lines;
     cancelled = plan.cancelled;
+    const next = answered(item, {
+      ...found,
+      ...fields,
+      recurrence: withCancellations(
+        plan.lines ?? event.recurrence,
+        cancelled,
+        zone,
+      ),
+    });
+    const dropped = await backAsPlain(
+      item,
+      [event, next],
+      inventory,
+      from,
+      session,
+      context,
+    );
+    plan = { ...plan, dropped };
   }
 
   let current: Json = found;
@@ -1323,7 +1343,7 @@ async function update(
 // Nothing else in Marfa keeps what Google had of a series, so what goes is said wherever Google may have let go of it.
 async function sendOver<T>(
   item: Item,
-  plan: Pick<SeriesPlan, "overruled" | "lost"> | undefined,
+  plan: Pick<SeriesPlan, "overruled" | "lost" | "dropped"> | undefined,
   send: () => Promise<T>,
   context: WriteContext,
 ): Promise<T> {
@@ -1338,6 +1358,8 @@ async function sendOver<T>(
         `dates-unmatched:${item.id}`,
         `"${textOf(item, "title") ?? untitled}" was moved, and no date of it is sure to take the place of ${plan.lost.about}. Check the series in Google Calendar, and cancel any date that shouldn't go ahead${unsaid}. ${plan.lost.dates}`,
       );
+    if (plan?.dropped !== undefined)
+      context.log.condition(`occurrences-dropped:${item.id}`, plan.dropped);
   };
   try {
     const after = await send();
@@ -1373,6 +1395,8 @@ interface SeriesPlan {
   readonly overruled?: readonly string[];
   /** The called-off dates that a moved series may bring back. */
   readonly lost?: { readonly about: string; readonly dates: string };
+  /** What to say of the changed occurrences that come back as plain dates. */
+  readonly dropped?: string | undefined;
   /** Whether Google changed something of the series that the row doesn't show yet. */
   readonly isNews: boolean;
 }
@@ -1578,6 +1602,61 @@ function checkMove(
     return `moving the series would delete the changed occurrence at ${startParam(at)}, which Marfa may not change, since ${reason}`;
   });
   if (refused.length > 0) throw decline(item, refused.join("; "));
+}
+
+// Google drops a changed occurrence that its series has no date for, and makes a plain one once the series has the date again (live calendar, 2026-12-26).
+async function backAsPlain(
+  item: Item,
+  [event, next]: readonly [GoogleEvent, GoogleEvent],
+  inventory: readonly Json[],
+  calendar: CalendarInfo,
+  session: Session,
+  context: WriteContext,
+): Promise<string | undefined> {
+  const start = startOf(object(next.raw, "start"), calendar.zone);
+  if (start === undefined) return undefined;
+  const to = new Repeating(start, rulesIn(next.recurrence));
+  const skipped = takenOut(next.recurrence, start);
+  const back = inventory.filter((raw) => {
+    const one = eventOf(raw);
+    const at = one && cancellationOf(one);
+    return (
+      at !== undefined &&
+      one?.id.startsWith(`${event.id.replace(splitPiece, "")}_`) &&
+      !skipped.has(keyOf(at)) &&
+      (to.keeps(at) || to.has(at) === undefined)
+    );
+  });
+  const time = ({ raw }: GoogleEvent, key: "start" | "end") => {
+    const { dateTime, date } = momentOf(object(raw, key)) ?? {};
+    return Date.parse(dateTime ?? date ?? "");
+  };
+  const looks = (one: GoogleEvent) =>
+    JSON.stringify([
+      time(one, "end") - time(one, "start"),
+      text(one.raw, "summary"),
+      text(one.raw, "location"),
+    ]);
+  const { description } =
+    entryOf(session, calendar, event.raw)?.properties ?? {};
+  const dropped = await droppedOf(context, calendar.id, back);
+  const own = (dropped.get(event.id) ?? []).filter(({ event: one, row }) => {
+    const at = cancellationOf(one);
+    return (
+      (at !== undefined && time(one, "start") !== msOf(at)) ||
+      uneditable(one, calendar) !== undefined ||
+      ![looks(event), looks(next)].includes(looks(one)) ||
+      !same(row.properties["description"] ?? description, description)
+    );
+  });
+  if (own.length === 0) return undefined;
+  return droppedMessage(
+    item.properties["title"],
+    own,
+    calendar,
+    session.now(),
+    "the series left their dates for a while. Make the changes again if you still need them. The earlier versions of each occurrence in Marfa show what they were",
+  );
 }
 
 function rulesChanged(change: Change, event: GoogleEvent): boolean {
