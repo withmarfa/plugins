@@ -852,10 +852,18 @@ describe("where an item that waits stands", () => {
     turn(false);
     await ran();
     harness.server.trash(id);
+    harness.server.trash(only("3").id);
     await ran();
     turn(true);
-    await ran(2);
+    const before = `from-before:${own}`;
+    await ran();
     expect(sent()).toEqual([]);
+    expect(harness.problems()[before]).toMatch(
+      /^2 rows of test\.entry hold changes from before its changes were sent/,
+    );
+    await ran();
+    expect(sent()).toEqual([]);
+    expect(harness.problems()[before]).toBeUndefined();
     expect(service.has("1")).toBe(true);
     expect(said()).not.toContain(id);
     harness.server.restore(id);
@@ -863,6 +871,27 @@ describe("where an item that waits stands", () => {
     harness.server.trash(id);
     await ran();
     expect(sent()).toEqual(["trashed 1"]);
+  });
+
+  it("is named where the kind was off as it went to the bin, and no rewrite was asked for until later", async () => {
+    const { id } = await twoWait();
+    harness.server.mapping.rewrites.length = 0;
+    await ran();
+    const { mapping } = harness.server;
+    for (const enabled of [false, true]) {
+      if (enabled) harness.server.trash(id);
+      mapping.version += 1;
+      mapping.kinds["entry"] = { enabled, target_type: own };
+      harness.server.saveMapping();
+      await ran(2);
+    }
+    expect(harness.problems()[`from-before:${own}`]).toBeUndefined();
+    ask();
+    await ran();
+    expect(sent()).toEqual([]);
+    expect(harness.problems()[`from-before:${own}`]).toMatch(/^1 row /);
+    await ran();
+    expect(harness.problems()[`from-before:${own}`]).toBeUndefined();
   });
 
   it.each(["trash", "restore"])(

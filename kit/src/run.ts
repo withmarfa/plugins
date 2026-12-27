@@ -6613,6 +6613,16 @@ export async function runOnce<E extends SettingsDeclaration>(
         `the vendor is not told of the status ${word ?? "none"} on ${id}`,
       );
   };
+  const fromBeforeOf = new Map<string, number>();
+  const sayFromBefore = (type: string, more: number): void => {
+    const rows = (fromBeforeOf.get(type) ?? 0) + more;
+    fromBeforeOf.set(type, rows);
+    if (rows > 0)
+      raised.set(
+        `from-before:${type}`,
+        `${String(rows)} ${rows === 1 ? "row" : "rows"} of ${type} ${rows === 1 ? "holds a change" : "hold changes"} from before its changes were sent, so ${rows === 1 ? "it stays" : "they stay"} in Marfa only; a change made from now on is sent`,
+      );
+  };
   const settleKind = async (
     spec: Spec,
   ): Promise<ReadonlyMap<string, TaggedRow>> => {
@@ -6713,11 +6723,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (link !== next.link) keepAgreedLink(kind, item, next);
     }
     await store.flush([...listed.keys()], check);
-    if (differing > 0)
-      raised.set(
-        `from-before:${spec.type}`,
-        `${String(differing)} ${differing === 1 ? "row" : "rows"} of ${spec.type} ${differing === 1 ? "holds a change" : "hold changes"} from before its changes were sent, so ${differing === 1 ? "it stays" : "they stay"} in Marfa only; a change made from now on is sent`,
-      );
+    sayFromBefore(spec.type, differing);
     return listed;
   };
   // Read before the log, as `settleKind` reads its rows.
@@ -9729,16 +9735,19 @@ export async function runOnce<E extends SettingsDeclaration>(
       for (const { item } of rows) {
         const agreement = store.get(item.id);
         if (
-          agreement !== undefined &&
-          (settledKinds.has(own) ||
+          agreement === undefined ||
+          !(
+            settledKinds.has(own) ||
             (item.state === "trashed" &&
-              fromBefore(
-                item.trashed_at ?? item.updated_at,
-                carriedKinds[own],
-              )))
+              fromBefore(item.trashed_at ?? item.updated_at, carriedKinds[own]))
+          )
         )
-          store.set(item.id, stateAgreed(agreement, item.state));
+          continue;
+        if (agreement.state !== agreedState(item.state)) differing += 1;
+        store.set(item.id, stateAgreed(agreement, item.state));
       }
+      sayFromBefore(own, differing);
+    }
     for (const id of waitingIds) {
       const agreement = store.get(id);
       const row = inLane(id);
