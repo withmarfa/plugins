@@ -561,7 +561,7 @@ export function connector(settings: Settings = {}) {
       {
         id: relatesTo,
         label: "Relates to",
-        description: "Two related GitHub issues.",
+        description: "Two related GitHub issues, ordered by node ID.",
         cardinality: "many-to-many",
         from_type_constraints: [issueType],
         to_type_constraints: [issueType],
