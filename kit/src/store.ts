@@ -96,6 +96,16 @@ export interface CarriedKind {
   since?: string;
 }
 
+export interface Misplaced {
+  // The own type of the kind that the vendor holds it as.
+  readonly of: string;
+  // The type that it was last on, as Marfa has it.
+  readonly on: string;
+  // Since when Marfa hasn't answered it to the key, which looks the same where
+  // it's purged as where it's on a type that the key can't read.
+  readonly unseen?: string;
+}
+
 export interface RowCount {
   // Not known where the last run of the kind there did not end.
   readonly live?: number;
@@ -166,6 +176,8 @@ export interface Kept extends KeptHolds, KeptProof {
   ownTombstones?: Record<string, string>;
   // As `Unanswered` keeps them.
   unanswered?: KeptUnanswered;
+  // By ID, the items on a type of another kind than the vendor holds each as.
+  misplaced?: Record<string, Misplaced>;
   // By a kind's own type, where in the log to begin reading for the purges of
   // rows with an unanswered write, since Marfa kept the kind's rows from the key.
   purgesFrom?: Record<string, string>;
@@ -220,6 +232,7 @@ export function stateOf(kept: Kept): Record<string, unknown> {
       }),
     ...(kept.unanswered !== undefined && { unanswered: kept.unanswered }),
     ...(kept.purgesFrom !== undefined && { purgesFrom: kept.purgesFrom }),
+    ...(kept.misplaced !== undefined && { misplaced: kept.misplaced }),
     ...(kept.instance !== undefined && { instance: kept.instance }),
     ...(kept.unagreed !== undefined && { unagreed: kept.unagreed }),
     ...(kept.agreedSince !== undefined && { agreedSince: kept.agreedSince }),
@@ -236,7 +249,8 @@ export const stateCap = 512 * 1024;
 // The state without what a run can do without, where all of it has no room.
 export function fittedState(kept: Kept): Kept {
   if (stateBytes(kept) <= stateCap) return kept;
-  const { moving, leftOut, carrying, leftRows, buried, ...rest } = kept;
+  const { moving, leftOut, carrying, leftRows, buried, misplaced, ...rest } =
+    kept;
   let fitted: Kept = rest;
   for (const more of [
     moving && { moving },
@@ -244,6 +258,7 @@ export function fittedState(kept: Kept): Kept {
     carrying && { carrying },
     leftRows && { leftRows },
     buried && { buried },
+    misplaced && { misplaced },
   ])
     if (more && stateBytes({ ...fitted, ...more }) <= stateCap)
       fitted = { ...fitted, ...more };
@@ -356,6 +371,18 @@ function leftRowsOf(value: unknown): Kept["leftRows"] {
     return [[own, Object.fromEntries(left)] as const];
   });
   return kinds.length > 0 ? Object.fromEntries(kinds) : undefined;
+}
+
+function misplacedOf(value: unknown): Kept["misplaced"] {
+  if (!isRecord(value)) return undefined;
+  const items = Object.entries(value).filter(
+    (entry): entry is [string, Misplaced] =>
+      isRecord(entry[1]) &&
+      typeof entry[1]["of"] === "string" &&
+      typeof entry[1]["on"] === "string" &&
+      ["string", "undefined"].includes(typeof entry[1]["unseen"]),
+  );
+  return items.length > 0 ? Object.fromEntries(items) : undefined;
 }
 
 function rejoinedOf(value: unknown): Kept["rejoined"] {
@@ -475,6 +502,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
   const onTypes = onTypesOf(kept["onTypes"]);
   const leftRows = leftRowsOf(kept["leftRows"]);
   const { buried } = kept;
+  const misplaced = misplacedOf(kept["misplaced"]);
   const rejoined = rejoinedOf(kept["rejoined"]);
   const heldBack = kept["heldBack"];
   const tagChoices = choicesSeenOf(kept["tagChoices"]);
@@ -588,6 +616,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...((Object.keys(relinked.rows).length > 0 ||
       relinked.overflowed === true) && { relinked }),
     ...(unanswered !== undefined && { unanswered }),
+    ...(misplaced !== undefined && { misplaced }),
     ...(isRecord(kept["purgesFrom"]) &&
       isTexts(Object.values(kept["purgesFrom"])) && {
         purgesFrom: kept["purgesFrom"] as Record<string, string>,

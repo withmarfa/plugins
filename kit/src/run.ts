@@ -504,6 +504,8 @@ const unansweredBytes = 96 * 1024;
 // Past this many, purges given up share one condition.
 const givenUpNamed = 5;
 
+const mostMisplaced = 500;
+
 // What the state keeps of the log, which only a run that passed it moves.
 type LogKeys = "cursor" | "watched" | "instance";
 
@@ -3219,7 +3221,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           );
           return kind === undefined || kind.type.id === own
             ? undefined
-            : (kind.name ?? kind.type.id);
+            : kind.type.id;
         },
       });
   const pairedMapping = [...(applied.plan?.kinds.values() ?? [])].some(
@@ -3659,8 +3661,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   // The rows this run handed to Marfa, the kit's own retries aside.
   const handed = new Set<string>();
   let retrying = false;
-  // By ID, the kind that the vendor holds each as.
-  const ofOtherKinds = new Map<string, string>();
+  const misplaced = new Map(Object.entries(stored.misplaced ?? {}));
   const hooks = {
     narrowed: () =>
       (narrowed ??= setup.marfa.narrower(
@@ -3723,8 +3724,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     },
     connectionsOfNew: (entry: Entry): Record<string, string[]> =>
       connections.ofNew(entry.connections),
-    ofOtherKind: (id: string, kind: string) => {
-      ofOtherKinds.set(id, kind);
+    ofOtherKind: ({ id, type }: Item, of: string) => {
+      misplaced.set(id, { of, on: applied.plan?.map.servedAs(id) ?? type });
+      proof.noteUnagreed(id);
     },
     condition: (key: string, message: string) => {
       raised.set(key, message);
@@ -5519,6 +5521,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...(links.ownerLinks !== undefined && { ownerLinks: links.ownerLinks }),
       ...keptCarrying(),
       ...(leftOut !== undefined && saysLeftOut && { leftOut }),
+      ...(misplaced.size > 0 && {
+        misplaced: Object.fromEntries([...misplaced].slice(0, mostMisplaced)),
+      }),
     };
     Object.assign(kept, proof.agreed(stateBytes(kept), log, closing));
     return {
@@ -9709,6 +9714,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...waitingIds,
       ...outbound.keys(),
       ...rowsThere.keys(),
+      ...misplaced.keys(),
     ]);
     await partLoggedCopies(read.rows);
     const connected = new Map(read.connected);
@@ -9730,8 +9736,32 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...connected.keys(),
       ...[...read.rows].filter(([, seen]) => !seen.purged).map(([id]) => id),
       ...waitingIds,
+      ...misplaced.keys(),
     ]);
-    for (const { own, rows } of behinds)
+    for (const [id, { of, on, unseen }] of misplaced) {
+      const row = inLane(id)?.item;
+      const seen = read.rows.get(id);
+      // Its agreement passes for one of the kind that is on its type.
+      if (row === undefined && seen?.frames.at(-1)?.item.type !== of)
+        proof.noteUnagreed(id);
+      const isOver =
+        seen?.purged === true ||
+        (row === undefined
+          ? read.resync ||
+            applied.plan?.kinds.get(of)?.target === on ||
+            (unseen !== undefined && isForgotten(unseen, clock.now()))
+          : specs.get(row.type)?.otherKind?.(row) === undefined);
+      if (isOver) misplaced.delete(id);
+      else if (row === undefined)
+        misplaced.set(id, {
+          of,
+          on,
+          unseen: unseen ?? clock.now().toISOString(),
+        });
+      else misplaced.set(id, { of, on });
+    }
+    for (const { own, rows } of behinds) {
+      let differing = 0;
       for (const { item } of rows) {
         const agreement = store.get(item.id);
         if (
@@ -11143,16 +11173,22 @@ export async function runOnce<E extends SettingsDeclaration>(
       `${String(ownersCopies)} ${ownersCopies === 1 ? "entry is the vendor's copy" : "entries are the vendor's copies"} of the owner's items that Marfa no longer gives this connector, purged or no longer synced, so ${ownersCopies === 1 ? "it is" : "they are"} not written`,
     );
   }
-  if (ofOtherKinds.size > givenUpNamed)
+  const unsynced = [...misplaced].flatMap(([id, { of }]) => {
+    const kind = connector.types.find(({ type }) => type.id === of);
+    return kind === undefined || off(of)
+      ? []
+      : [[id, kind.name ?? of] as const];
+  });
+  if (unsynced.length > givenUpNamed)
     raised.set(
       "other-kinds",
-      `${String(ofOtherKinds.size)} items don't sync, since the vendor holds each as an item of one kind and it is on the type of another. Each syncs again once it is on the type that its own kind is mapped onto: ${someOf([...ofOtherKinds].map(([id, kind]) => `${id} (${kind})`))}`,
+      `${unsynced.length < mostMisplaced ? "" : "At least "}${String(Math.min(unsynced.length, mostMisplaced))} items don't sync, since the vendor holds each as an item of one kind and it isn't on the type that the kind is mapped onto. Each syncs again once it is there: ${someOf(unsynced.map(([id, kind]) => `${id} (${kind})`))}`,
     );
   else
-    for (const [id, kind] of ofOtherKinds)
+    for (const [id, kind] of unsynced)
       raised.set(
         `other-kind:${id}`,
-        `${id} doesn't sync, since the vendor holds it as an item of the kind ${kind} and it is on the type of another. It syncs again once it is on the type that ${kind} is mapped onto`,
+        `${id} doesn't sync, since the vendor holds it as an item of the kind ${kind} and it isn't on the type that ${kind} is mapped onto. It syncs again once it is there`,
       );
   const remembered = all.reduce((sum, rows) => sum + rows.remembered, 0);
   if (remembered > 0) {

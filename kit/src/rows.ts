@@ -248,7 +248,8 @@ export interface Spec {
     // Each owner's item whose link another row also holds, by the other row.
     readonly linkHeld: Map<string, string>;
   };
-  // Names the other kind that the vendor holds an item of this one's type as.
+  // The own type of the other kind that the vendor holds an item of this one's
+  // type as.
   readonly otherKind?: (item: Item) => string | undefined;
 }
 
@@ -763,7 +764,7 @@ export interface Hooks {
   // The ids a new row's create connects it to, by edge type.
   connectionsOfNew?(entry: Entry): Record<string, string[]>;
   // The row is on this kind's type, and the vendor holds it as one of another.
-  ofOtherKind?(id: string, kind: string): void;
+  ofOtherKind?(item: Item, own: string): void;
   condition(key: string, message: string): void;
   note(message: string): void;
   fenced(): boolean;
@@ -4042,7 +4043,7 @@ export class Rows {
     const isOwners = ownersItem(this.kind, item);
     const elsewhere = this.kind.otherKind?.(item);
     if (elsewhere !== undefined && (!isOwners || shared?.sync === true))
-      this.hooks.ofOtherKind?.(item.id, elsewhere);
+      this.hooks.ofOtherKind?.(item, elsewhere);
     const value =
       elsewhere === undefined ? this.linkOf(item.properties) : undefined;
     // A row relinked gives up the value it carried, or an entry under the
