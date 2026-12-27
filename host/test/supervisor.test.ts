@@ -1645,12 +1645,9 @@ describe("the connector host's supervisor", () => {
     ).toEqual([2, 3].map((at) => sha256(api.keys[at] ?? "")));
   });
 
-  it.each([
-    ["tries the key it has where Marfa still holds it", true, 0],
-    ["mints a key where Marfa holds none", false, 1],
-  ])(
-    "starts a connector held after exit 3 for each run the owner asks for, and %s",
-    async (_, key_minted, mints) => {
+  it.each([true, false])(
+    "tries a connector held after exit 3 on its key and then on a new one for each run the owner asks for, where key_minted is %s",
+    async (key_minted) => {
       const { api, server, step, starts, clock, supervisor, spawned } =
         supervised();
       const refused = server.serve("rss-1", connectorCode({ exit: 3 }));
@@ -1676,8 +1673,8 @@ describe("the connector host's supervisor", () => {
         ];
         clock.advance(minute);
         await step();
-        await settled(2 + (at + 1) * (1 + mints));
-        expect(api.keys).toHaveLength(2 + (at + 1) * mints);
+        await settled(4 + 2 * at);
+        expect(api.keys).toHaveLength(3 + at);
       }
     },
   );
@@ -1784,7 +1781,7 @@ describe("the connector host's supervisor", () => {
     });
   });
 
-  it("reports one failed run for a connector that fails before it registers, once per failure", async () => {
+  it("reports one failed run for a connector that fails before it reports one, once per failure", async () => {
     const { api, server, step, starts, clock, supervisor } = supervised(
       undefined,
       "off",
@@ -1807,12 +1804,15 @@ describe("the connector host's supervisor", () => {
     await step();
     expect(api.reports).toHaveLength(1);
     expect(api.reports[0]).toMatchObject({
-      plugin: "rss",
       key: api.keys[0],
-      readOnlyTypes: ["rss.entry"],
+      registration: {
+        name: "rss",
+        description: null,
+        readOnlyTypes: ["rss.entry"],
+      },
     });
     expect(api.reports[0]?.error).toBe(
-      "The connector's process exited 1 (it failed) before it registered: could not start: the definition names no types",
+      "The connector's process exited 1 (it failed) before it reported a run: could not start: the definition names no types",
     );
   });
 
@@ -1830,9 +1830,7 @@ describe("the connector host's supervisor", () => {
       expect(api.keys).toHaveLength(1);
       expect(api.reports).toEqual([
         expect.objectContaining({
-          plugin: "rss",
           key: api.keys[0],
-          readOnlyTypes: ["rss.entry"],
           error: `The connector was not started: its code was refused: the code at https://code.example.com/rss does not have the SHA-256 the plugin names, ${wrong}`,
         }),
       ]);
@@ -1979,55 +1977,9 @@ describe("the connector host's supervisor", () => {
       api.connectors = [assigned("rss", "0.0.2", code)];
       for (let n = 0; n < 10; n++) await poll();
       expect(told()).toEqual([`${said}: ENOENT`, said, said]);
-      expect([...api.registered.keys()]).toEqual([api.keys[1]]);
     });
 
-    it("clears its report before it makes the next key, tries again when Marfa does not answer, and then goes on without", async () => {
-      const { api, server, clock, step, poll, spawned } = supervised();
-      const code = server.serve("rss", connectorCode());
-      const refused = { ...code, sha256: wrong };
-      api.connectors = [assigned("rss", "0.0.1", refused)];
-      await step();
-      await poll();
-      const [first = ""] = api.keys;
-      expect(api.registered.has(first)).toBe(true);
-      api.deleteFails = true;
-      api.connectors = [assigned("rss", "0.0.2", code)];
-      await poll();
-      expect(api.keys).toHaveLength(1);
-      api.deleteFails = false;
-      clock.advance(5000);
-      await step();
-      expect(api.registered.has(first)).toBe(false);
-      expect(api.keys).toHaveLength(2);
-      expect(spawned("rss")).toBe(1);
-      api.deleteFails = true;
-      api.connectors = [assigned("rss", "0.0.3", code)];
-      const before = api.deletions;
-      for (let n = 0; n < 3; n++) await poll();
-      expect(api.deletions).toBe(before + 3);
-      expect(spawned("rss")).toBe(2);
-    });
-
-    it("starts the next version at once when its report has to stay, and says how to delete it", async () => {
-      const { api, server, lines, step, poll, spawned } = supervised();
-      const code = server.serve("rss", connectorCode());
-      api.hasEndpoints = true;
-      api.connectors = [assigned("rss", "0.0.1", { ...code, sha256: wrong })];
-      await step();
-      await poll();
-      api.connectors = [assigned("rss", "0.0.2", code)];
-      await poll();
-      expect(api.deletions).toBe(1);
-      expect(spawned("rss")).toBe(1);
-      expect(
-        lines.filter((line) =>
-          line.includes("`marfa connectors delete reg-kept`"),
-        ),
-      ).toHaveLength(1);
-    });
-
-    it("reports a connector that then ends before it registers itself, also after a restart", async () => {
+    it("reports a connector that then ends before it reports a run, also after a restart", async () => {
       const first = supervised();
       const { api, home } = first;
       const code = first.server.serve("rss", connectorCode({ exit: 1 }));
@@ -2049,7 +2001,7 @@ describe("the connector host's supervisor", () => {
       await poll();
       expect(api.reports.map((report) => report.error)).toEqual([
         expect.stringContaining("its code was refused"),
-        "The connector's process exited 1 (it failed) before it registered: it failed",
+        "The connector's process exited 1 (it failed) before it reported a run: it failed",
       ]);
     });
 
@@ -2075,7 +2027,42 @@ describe("the connector host's supervisor", () => {
     });
   });
 
-  it("reports nothing for a connector whose key registered", async () => {
+  it("reports a version that fails with what the version before registered, read before its key is replaced", async () => {
+    const { api, server, step, poll, starts, supervisor } = supervised();
+    const registered = {
+      name: "Feeds",
+      description: "Entries from feeds",
+      readOnlyTypes: ["rss.entry", "common.article"],
+    };
+    const registration_id = "reg-1";
+    api.registrations.set(registration_id, registered);
+    api.connectors = [
+      assigned("rss", "0.0.1", server.serve("rss-1", connectorCode())),
+    ];
+    await step();
+    await until(() => starts("rss").length === 1);
+    const failing = server.serve("rss-2", connectorCode({ exit: 1 }));
+    // Marfa doesn't answer the read before the third key.
+    for (const [at, version] of ["0.0.2", "0.0.3"].entries()) {
+      api.connectors = [assigned("rss", version, failing, { registration_id })];
+      await poll();
+      await until(() => supervisor.status().connectors[0]?.state === "stopped");
+      await poll();
+      expect(api.reports).toHaveLength(at + 1);
+      expect(api.reports[at]).toMatchObject({
+        key: api.keys[at + 1],
+        registration: registered,
+      });
+      expect(api.registrationReads[at]).toEqual({
+        id: registration_id,
+        key: api.keys[at],
+        minted: at + 1,
+      });
+      api.registrations.clear();
+    }
+  });
+
+  it("reports nothing for a connector that reported a run itself", async () => {
     const { api, server, step, starts, clock, supervisor } = supervised();
     const failing = server.serve("rss-1", connectorCode({ exit: 1 }));
     api.connectors = [
@@ -2243,7 +2230,7 @@ describe("the connector host's supervisor", () => {
     await step();
     clock.advance(minute);
     await step();
-    expect(api.reports[0]?.readOnlyTypes).toEqual(["rss.entry"]);
+    expect(api.reports[0]?.registration.readOnlyTypes).toEqual(["rss.entry"]);
   });
 });
 

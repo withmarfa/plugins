@@ -12,7 +12,7 @@ import { CodeRefused, CodeUnavailable, type CodeStore } from "./code.js";
 import { checkWritable, readIfThere, writeSecret } from "./files.js";
 import { safePluginName, type Home } from "./home.js";
 import type { Log } from "./log.js";
-import type { Assigned, Code, HostApi, Minted } from "./marfa.js";
+import type { Assigned, Code, HostApi, Minted, Registration } from "./marfa.js";
 import { messageOf } from "./message.js";
 import {
   readMintRecord,
@@ -73,8 +73,6 @@ const replacedResetMs = 60 * minute;
 export const stopGraceMs = 30 * second;
 
 const reportCap = 2000;
-
-const deletionTries = 3;
 
 function doubling(first: number, longest: number, count: number): number {
   return Math.min(first * 2 ** Math.max(0, Math.min(count - 1, 20)), longest);
@@ -251,7 +249,8 @@ interface Slot {
   codeError?: string | undefined;
   codeRefusedAt?: number | undefined;
   pruneError?: string | undefined;
-  failedDeletions: number;
+  // What the connector last registered, kept from before its key was replaced.
+  registration?: Registration;
   fenceChecks: number;
   replacements?: { count: number; at: number };
   unchecked: number;
@@ -280,7 +279,6 @@ function freshSlot(entry: Assigned, seenAt: number): Slot {
     mintFor3: false,
     mintedFor3: false,
     codeFailures: 0,
-    failedDeletions: 0,
     fenceChecks: 0,
     unchecked: 0,
     unresolved: new Set(),
@@ -650,13 +648,7 @@ export class Supervisor {
     this.endWait(slot, entry.version, code, asked ? request : undefined);
     if (slot.hold !== undefined) {
       if (!this.lifted(slot.hold, entry, code, now, asked)) return;
-      // Each mint leaves the last key's failed registration in Marfa's
-      // attention list, so a run asked for tries a key that still stands.
-      if (
-        slot.hold.kind === "key" &&
-        (!entry.key_minted || this.lifted(slot.hold, entry, code, now, false))
-      )
-        slot.mintedFor3 = false;
+      if (slot.hold.kind === "key") slot.mintedFor3 = false;
       this.log(`${plugin}: what held it back changed, so it starts again`);
       slot.hold = undefined;
       slot.restartAt = undefined;
@@ -860,7 +852,7 @@ export class Supervisor {
     const { entry } = slot;
     const setting = privateHostsSetting(entry);
     if (setting === undefined || keyId === null) return { reach: ports };
-    // A registration answers only the key that made it, and the poll can still name the key before one minted just now.
+    // A registration answers only the key it is under, and the poll can still name the key before one minted just now.
     if (entry.key_id !== keyId || entry.registration_id === null)
       return { reach: ports, awaits: { keyId, key } };
     const seen = slot.seenAt;
@@ -1105,8 +1097,8 @@ export class Supervisor {
         unkept(error);
         return undefined;
       }
-      if (key !== undefined && !(await this.deleteReport(slot, key)))
-        return undefined;
+      if (key !== undefined && entry.registration_id !== null)
+        await this.keepRegistration(slot, entry.registration_id, key);
       const minted = await this.options.api.mint(plugin);
       if (minted.kind !== "ok") {
         if (minted.kind !== "failed") this.nextPollAt = this.now();
@@ -1146,25 +1138,18 @@ export class Supervisor {
     };
   }
 
-  // Marfa ends a connector's key as it makes the next, and no other key of this host's deletes what was registered with it. So the next key waits for a few tries, but not for good, since the connector waits too.
-  private async deleteReport(slot: Slot, key: string): Promise<boolean> {
+  private async keepRegistration(
+    slot: Slot,
+    id: string,
+    key: string,
+  ): Promise<void> {
     try {
-      const kept = await this.options.api.deleteStartFailure(key);
-      if (kept !== undefined)
-        this.log(
-          `${slot.plugin}: the failed run it reported stays in Marfa, since the connector's webhook endpoints would be deleted with it; once the connector runs again, delete it with \`marfa connectors delete ${kept}\``,
-        );
+      slot.registration = await this.options.api.registration(id, key);
     } catch (error) {
-      slot.failedDeletions += 1;
-      const why = `could not clear what this host reported with its last key from Marfa (${messageOf(error)})`;
-      if (slot.failedDeletions < deletionTries) {
-        this.putOff(slot, why);
-        return false;
-      }
-      this.log(`${slot.plugin}: ${why}, so it goes on without`);
+      this.log(
+        `${slot.plugin}: could not read its registration (${messageOf(error)}), so a failed start may be reported without its description`,
+      );
     }
-    slot.failedDeletions = 0;
-    return true;
   }
 
   private storageFailed(slot: Slot, error: unknown): void {
@@ -1397,7 +1382,7 @@ export class Supervisor {
       slot,
       key,
       pending.on,
-      `The connector's process ${describeExit(pending)} before it registered${because(pending.line)}`,
+      `The connector's process ${describeExit(pending)} before it reported a run${because(pending.line)}`,
       true,
     );
     if (!told) slot.pending = { ...pending, at: slot.seenAt };
@@ -1431,9 +1416,12 @@ export class Supervisor {
     const error = why.replaceAll(key, "[redacted]");
     try {
       const answer = await this.options.api.reportStartFailure({
-        plugin: slot.plugin,
         key,
-        readOnlyTypes: readOnlyTypes(slot.entry),
+        registration: slot.registration ?? {
+          name: slot.plugin,
+          description: null,
+          readOnlyTypes: readOnlyTypes(slot.entry),
+        },
         at: new Date(on),
         error:
           error.length > reportCap

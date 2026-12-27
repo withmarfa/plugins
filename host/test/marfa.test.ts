@@ -273,7 +273,7 @@ describe("the connector host's calls to Marfa", () => {
         for (const asked of [
           api.connectorKeyId("marfa_k1_rss", signal),
           api.reportSandbox("rss", "key-2", "on", 1),
-          api.deleteStartFailure("marfa_k1_rss"),
+          api.registration("reg-1", "marfa_k1_rss"),
           api.privateHosts(
             "reg-1",
             "marfa_k1_rss",
@@ -281,9 +281,8 @@ describe("the connector host's calls to Marfa", () => {
             signal,
           ),
           api.reportStartFailure({
-            plugin: "rss",
             key: "marfa_k1_rss",
-            readOnlyTypes: [],
+            registration: { name: "rss", description: null, readOnlyTypes: [] },
             at: new Date(),
             error: "it failed",
             ran: true,
@@ -402,159 +401,148 @@ describe("the connector host's calls to Marfa", () => {
   });
 
   describe("reporting a start that failed", () => {
+    interface Run {
+      outcome: string;
+      error?: string;
+      summary?: string;
+      reported_at: string;
+    }
     interface Held {
       id: string;
       key_id: string;
+      name: string;
       description: string | null;
-      runs: { outcome: string; error?: string }[];
+      read_only_types: string[];
+      updated_at: string;
+      last_run: Run | null;
     }
 
-    // The doors of Marfa's that a connector's key reaches to register, as the pinned Marfa answers them. The key sees another connector too, as one the owner gave more access does.
+    // The doors of Marfa's that a connector's key reaches to report. The key sees another connector too, as one the owner gave more access does.
     function standIn() {
-      const held: Held[] = [
-        { id: "other", key_id: "key-9", description: null, runs: [] },
-      ];
-      // The endpoints an earlier version made, which Marfa lists for the source's latest registration and deletes with it.
-      const source: { latest: string; endpoints: { retired_at?: string }[] } = {
-        latest: "reg-0",
-        endpoints: [],
-      };
+      let ticks = Date.parse("2026-11-23T09:00:00Z");
+      const now = (): string => new Date((ticks += 1000)).toISOString();
+      const row = (id: string, key_id: string): Held => ({
+        id,
+        key_id,
+        name: "rss",
+        description: null,
+        read_only_types: [],
+        updated_at: now(),
+        last_run: null,
+      });
+      const held = [row("other", "key-9")];
+      const runs: Run[] = [];
       const own = () => held.find((one) => one.key_id === "key-1");
       const register = (body: Partial<Held>): Held => {
-        const mine = own() ?? { id: "reg-1", key_id: "key-1", runs: [] };
-        const now = { ...mine, description: null, ...body };
-        held.splice(
-          0,
-          held.length,
-          now,
-          ...held.filter((o) => o.id !== now.id),
-        );
-        source.latest = now.id;
-        return now;
+        const mine =
+          held.find((one) => one.id === "reg-1") ?? row("reg-1", "key-1");
+        if (!held.includes(mine)) held.unshift(mine);
+        return Object.assign(mine, {
+          key_id: "key-1",
+          description: null,
+          read_only_types: [],
+          updated_at: now(),
+          ...body,
+        });
       };
-      const state = { status: 200, endpointsStatus: 200 };
+      const run = (body: Omit<Run, "reported_at">): void => {
+        const mine = held.find((one) => one.id === "reg-1");
+        if (mine === undefined) throw new Error("nothing is registered");
+        mine.last_run = { ...body, reported_at: now() };
+        runs.unshift(mine.last_run);
+      };
       const send: typeof fetch = async (input, init) => {
         const request = new Request(input, init);
         expect(request.headers.get("authorization")).toBe(
           "Bearer marfa_k1_rss",
         );
         const text = await request.text();
-        const body = (text === "" ? {} : JSON.parse(text)) as Partial<Held>;
+        const body: unknown = text === "" ? {} : JSON.parse(text);
         const { pathname } = new URL(request.url);
-        const [, , id, part] = pathname.split("/");
-        if (state.status !== 200)
-          return marfaAnswer(state.status, { error: { code: "unauthorized" } });
-        if (pathname === "/keys/current")
-          return marfaAnswer(200, { id: "key-1" });
-        if (id === undefined)
-          return request.method === "GET"
-            ? marfaAnswer(200, { data: held })
-            : marfaAnswer(201, register(body));
-        const at = held.findIndex((one) => one.id === id);
-        if (part === "endpoints")
-          return state.endpointsStatus === 200
-            ? marfaAnswer(200, {
-                data: id === source.latest ? source.endpoints : [],
-              })
-            : marfaAnswer(state.endpointsStatus, {
-                error: { code: "unavailable" },
-              });
-        if (part === undefined) {
-          held.splice(at, 1);
-          if (id === source.latest) source.endpoints = [];
-        } else if (request.method === "GET")
-          return marfaAnswer(200, { data: held[at]?.runs });
-        else held[at]?.runs.unshift(body as Held["runs"][number]);
-        return marfaAnswer(200, { ok: true });
+        const posted = request.method === "POST";
+        switch (pathname) {
+          case "/keys/current":
+            return marfaAnswer(200, { id: "key-1" });
+          case "/connectors":
+            return posted
+              ? marfaAnswer(201, register(body as Partial<Held>))
+              : marfaAnswer(200, { data: held });
+          case "/connectors/reg-1":
+            return marfaAnswer(200, own());
+          case "/connectors/reg-1/runs":
+            if (posted) run(body as Run);
+            return marfaAnswer(200, posted ? { ok: true } : { data: runs });
+          default:
+            throw new Error(`${request.method} ${pathname} was not expected`);
+        }
       };
       const api = hostApi("https://marfa.example.com", "marfa_k1_host", send);
-      const report = (error: string, ran = false) =>
+      const report = (error: string, ran = false, description?: string) =>
         api.reportStartFailure({
-          plugin: "rss",
           key: "marfa_k1_rss",
-          readOnlyTypes: ["rss.entry"],
+          registration: {
+            name: "rss",
+            description: description ?? null,
+            readOnlyTypes: ["rss.entry"],
+          },
           at: new Date("2026-11-23T09:00:00Z"),
           error,
           ran,
         });
-      return { api, report, register, own, held, source, state };
+      return { api, report, register, run, runs, own };
     }
 
     it("registers with the connector's own key, and tells each error once until a run succeeds", async () => {
-      const { report, own } = standIn();
+      const { report, run, runs, own } = standIn();
       expect(await report("no code")).toBe("reported");
       expect(own()).toMatchObject({
         name: "rss",
-        description: expect.stringContaining("connector host") as string,
+        description: null,
         read_only_types: ["rss.entry"],
-        runs: [
-          {
-            outcome: "failed",
-            started_at: "2026-11-23T09:00:00.000Z",
-            finished_at: "2026-11-23T09:00:00.000Z",
-            error: "no code",
-          },
-        ],
+        last_run: {
+          outcome: "failed",
+          started_at: "2026-11-23T09:00:00.000Z",
+          finished_at: "2026-11-23T09:00:00.000Z",
+          summary: "Reported by the connector host.",
+          error: "no code",
+        },
       });
       expect(await report("no sandbox")).toBe("reported");
       expect(await report("no code")).toBe("known");
-      own()?.runs.unshift({ outcome: "succeeded" });
+      run({ outcome: "succeeded" });
       expect(await report("no code")).toBe("reported");
-      expect(own()?.runs).toHaveLength(4);
+      expect(runs).toHaveLength(4);
     });
 
-    it("tells that a process ended before it registered, and nothing once the connector has registered itself", async () => {
-      const { report, register, own } = standIn();
+    it("takes over what the last key registered as it was, and tells no error that its runs already tell", async () => {
+      const { api, report, register, run, runs, own } = standIn();
+      register({ description: "Its own", read_only_types: ["rss.entry"] });
+      expect(await api.registration("reg-1", "marfa_k1_rss")).toEqual({
+        name: "rss",
+        description: "Its own",
+        readOnlyTypes: ["rss.entry"],
+      });
+      run({ outcome: "failed", error: "no code" });
+      Object.assign(own() ?? {}, { key_id: "key-0" });
+      expect(await report("no code", false, "Its own")).toBe("known");
+      expect(own()).toMatchObject({ id: "reg-1", description: "Its own" });
+      expect(await report("no sandbox")).toBe("reported");
+      expect(own()?.description).toBe("Its own");
+      expect(runs).toHaveLength(2);
+    });
+
+    it("tells that a process ended until the connector has reported a run since it registered", async () => {
+      const { report, register, run } = standIn();
       await report("no code");
       expect(await report("exited 1", true)).toBe("reported");
       register({ description: "Its own" });
-      expect(await report("exited 2", true)).toBe("known");
+      expect(await report("exited 2", true)).toBe("reported");
+      register({ description: "Its own" });
+      run({ outcome: "failed", error: "its own words" });
+      expect(await report("exited 3", true)).toBe("known");
+      register({ description: "Its own" });
+      expect(await report("exited 3", true)).toBe("reported");
       expect(await report("no sandbox")).toBe("reported");
-      expect(own()?.description).toBe("Its own");
-    });
-
-    it("deletes the registration it made, and none that a connector made", async () => {
-      const { api, report, register, held, state } = standIn();
-      const deleted = () => api.deleteStartFailure("marfa_k1_rss");
-      const ids = () => held.map((one) => one.id);
-      await deleted();
-      register({ description: null });
-      await deleted();
-      expect(ids()).toEqual(["reg-1", "other"]);
-      held.shift();
-      await report("no code");
-      state.status = 503;
-      await expect(deleted()).rejects.toThrow("503");
-      // Marfa has ended the key.
-      state.status = 401;
-      await deleted();
-      expect(ids()).toEqual(["reg-1", "other"]);
-      state.status = 200;
-      await deleted();
-      expect(ids()).toEqual(["other"]);
-    });
-
-    it("keeps the registration it made while the connector's endpoints would go with it, or while it can't tell", async () => {
-      const { api, report, own, source, state } = standIn();
-      const deleted = () => api.deleteStartFailure("marfa_k1_rss");
-      const live = {};
-      // Marfa keeps the deliveries of a retired endpoint readable.
-      const retired = { retired_at: "2026-11-22T09:00:00Z" };
-      source.endpoints = [live];
-      await report("no code");
-      for (const endpoints of [[live], [retired]]) {
-        source.endpoints = endpoints;
-        const kept = await deleted();
-        expect(source.endpoints).toEqual(endpoints);
-        expect(kept).toBe("reg-1");
-      }
-      source.endpoints = [];
-      state.endpointsStatus = 503;
-      await expect(deleted()).rejects.toThrow("503");
-      expect(own()).toBeDefined();
-      state.endpointsStatus = 200;
-      expect(await deleted()).toBeUndefined();
-      expect(own()).toBeUndefined();
     });
   });
 

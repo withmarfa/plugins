@@ -441,19 +441,22 @@ export async function proveConnectorHost(
       },
     );
     await check(
-      "connector-host: once the next version runs on a key of its own, the failed run the host reported is gone from Marfa's attention list, with the registration it was made on",
+      "connector-host: once the next version runs on a key of its own, Marfa still holds the failed run the host reported on the key before",
       async () => {
-        const listed = await attention();
         const { data } = await manager.GET("/connectors");
-        const own = (await control()).registration;
-        if (
-          listed.includes("The connector was not started") ||
-          data?.data.map((one) => one.id).join() !== own
-        )
-          throw new Error(
-            `${listed}\nregistrations: ${JSON.stringify(data?.data)}\n${running.log}`,
+        const runs = await Promise.all(
+          (data?.data ?? []).map(({ id }) =>
+            manager.GET("/connectors/{id}/runs", { params: { path: { id } } }),
+          ),
+        );
+        const kept = runs
+          .flatMap((listed) => listed.data?.data ?? [])
+          .filter((one) =>
+            one.error?.startsWith("The connector was not started: "),
           );
-        return `marfa attention does not name it, and the one registration left is the connector's own, ${own}`;
+        if (kept.length !== 1)
+          throw new Error(`${JSON.stringify(runs)}\n${running.log}`);
+        return `one failed run is kept: ${String(kept[0]?.error)}`;
       },
     );
     const fallbackRun = (await lastRun())?.id;
