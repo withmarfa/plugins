@@ -25,13 +25,13 @@ export type Transport = (url: URL, signal: AbortSignal) => Promise<Fetched>;
 
 export const httpsTransport: Transport = async (url, signal) => {
   const response = await fetch(url, { redirect: "manual", signal });
-  const body = response.body;
   return {
     status: response.status,
     location: response.headers.get("location"),
-    body,
+    body: response.body,
+    // It holds `response`: once that is collected, Node 26 ends a body nobody has begun to read, with no error.
     discard: async () => {
-      await body?.cancel().catch(() => undefined);
+      await response.body?.cancel().catch(() => undefined);
     },
   };
 };

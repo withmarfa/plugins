@@ -7,8 +7,18 @@ import {
   writeFileSync,
   mkdirSync,
 } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { setTimeout as sleep } from "node:timers/promises";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
-import { CodeRefused, CodeStore, CodeUnavailable } from "../src/code.js";
+import {
+  CodeRefused,
+  CodeStore,
+  CodeUnavailable,
+  httpsTransport,
+} from "../src/code.js";
 import { Home } from "../src/home.js";
 import { CodeServer, scratch, sha256 } from "./helpers.js";
 
@@ -21,6 +31,34 @@ function store() {
 const text = "export const connector = 1;\n".repeat(20);
 
 describe("the connector host's code store", () => {
+  it("reads the whole body though memory is collected before it is read", async () => {
+    setFlagsFromString("--expose-gc");
+    const collect = runInNewContext("gc") as () => void;
+    const server = createServer((_, res) => res.end(text));
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const answer = await httpsTransport(
+        new URL(`http://127.0.0.1:${String(port)}/`),
+        AbortSignal.timeout(10_000),
+      );
+      // A finalizer runs in a later turn than the collection.
+      for (let n = 0; n < 4; n++) {
+        await sleep(10);
+        collect();
+      }
+      await sleep(10);
+      let read = "";
+      for await (const chunk of answer.body ?? [])
+        read += Buffer.from(chunk).toString();
+      expect(read).toBe(text);
+      await answer.discard();
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
   it("keeps code whose SHA-256 matches, readable by the user alone, and reuses it", async () => {
     const { home, server, code } = store();
     const served = server.serve("rss", text);
