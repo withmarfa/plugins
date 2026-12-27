@@ -406,7 +406,14 @@ describe("a kind mapped onto a shared type", () => {
       expect(await run(held)).toEqual([]);
       harness.server.edit(other, { note: "edited" });
       expect(await run(held)).toEqual([]);
-      said(id, other);
+      if (synced) said(id, other);
+      else {
+        // Marfa names no item that the connector can't read.
+        expect(taken(id)).not.toContain(other);
+        expect(taken(id)).toContain(
+          "find that item with `marfa items lookup --type common.entry --link=v1`, and clear it from",
+        );
+      }
       harness.server.edit(other, { vendor_id: undefined });
       expect(await run(held)).toContain(`updated ${id} as v1`);
       expect(linkOf(id)).toBe("v1");

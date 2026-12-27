@@ -105,6 +105,14 @@ export class Stopped extends Error {
 
 export class LinkTaken extends Error {
   override name = "LinkTaken";
+
+  constructor(
+    message: string,
+    // The link another item holds, where Marfa named no such item.
+    readonly unnamed?: string,
+  ) {
+    super(message);
+  }
 }
 
 /** Thrown by `onChange` or `remake` for a failure that may pass; `scope` names the part of the vendor changes wait on. See `Connector.onChange`. */
@@ -3747,8 +3755,10 @@ export class Rows {
         this.store.set(item.id, next);
       }
       const holder = error.details["existing_id"];
+      const named = typeof holder === "string";
       return new LinkTaken(
-        `the link ${value} is already carried by ${typeof holder === "string" ? holder : "another row"}, so it is not written onto ${item.id}`,
+        `the link ${value} is already carried by ${named ? holder : "another row"}, so it is not written onto ${item.id}`,
+        named ? undefined : value,
       );
     };
     try {

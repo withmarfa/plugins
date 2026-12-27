@@ -235,6 +235,7 @@ import {
   WaitingRows,
   type WaitingRow,
 } from "./inbound-retry.js";
+import { shellWord } from "./setup.js";
 import { edgeTypesOf, endsOf, takesPosition, wireOf } from "./shipped.js";
 import { Tables } from "./tables.js";
 import { Watch, type LogRead, type Seen } from "./watch.js";
@@ -6877,7 +6878,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         linkTaken.set(id, id);
         raised.set(
           `link-taken:${id}`,
-          `the ${kind.link ?? "link"} of ${id} was changed in Marfa and cannot be put back: ${error.message}. To put it back, clear it from that item or delete that item permanently`,
+          `the ${kind.link ?? "link"} of ${id} was changed in Marfa and cannot be put back: ${error.message}. To put it back, ${error.unnamed === undefined ? "" : `find that item with \`marfa items lookup --type ${applied.plan?.map.servedAs(id) ?? current.type} ${shellWord(`--link=${error.unnamed}`)}\`, and `}clear it from that item or delete that item permanently`,
         );
         keepAgreedLink(kind, current, agreement);
         return undefined;
