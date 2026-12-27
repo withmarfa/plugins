@@ -425,7 +425,9 @@ describe("a run that can't show whether a purge's item came back", () => {
         unread = true;
         expect(await run(held)).toEqual(["purged v-e0"]);
         // The vendor refused it just now, so it waits here.
+        harness.server.requests.length = 0;
         expect(await run(held)).toEqual([]);
+        expect(linkLookups()).toEqual([]);
         unread = false;
       }
       held.refused = undefined;

@@ -108,6 +108,9 @@ function linkIn(item: HeldEvent): string | undefined {
   return typeof link === "string" ? link : undefined;
 }
 
+const calendarIn = (item: HeldEvent): string | undefined =>
+  splitLink(linkIn(item) ?? "")?.calendarId;
+
 class Holdings {
   private rows: Promise<Map<string, HeldEvent[]>> | undefined;
 
@@ -232,6 +235,8 @@ async function save(
 export async function readCalendars(reading: Reading): Promise<void> {
   const { context, api, access } = reading;
   const { log } = context;
+  const read = new Set<string | undefined>();
+  context.unread(eventType, (row) => !read.has(calendarIn(row)));
   const listed = await api.calendars();
   const { chosen, onList } = selection(listed.items, reading.named, context);
   if (!access.has(eventsScope)) {
@@ -300,6 +305,7 @@ export async function readCalendars(reading: Reading): Promise<void> {
   for (const calendar of chosen.values()) {
     try {
       await syncCalendar(run, calendar, progress[calendar.id]);
+      read.add(calendar.id);
     } catch (error) {
       if (!(error instanceof GoogleError) || error.kind !== "refused") {
         throw error;
@@ -464,6 +470,10 @@ async function syncCalendar(
     );
   }
   for (const id of waiting) if (asked.has(id)) deferred.add(id);
+  context.unread(
+    eventType,
+    [...deferred, ...plan.skipped].map((id) => linkOf(calendar.id, id)),
+  );
   if (deferred.size > 0) {
     const reasons: string[] = [];
     if (refused.size > 0)

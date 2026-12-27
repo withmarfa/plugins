@@ -1273,6 +1273,23 @@ export function outOfBin<A extends Agreement | undefined>(
   return next;
 }
 
+// The first word of the vendor's on a field after a trash that got no answer may
+// be what the trash made of it, so it waits for the restore, as an answer's would.
+export function saidSinceBin(
+  agreement: Agreement,
+  field: string,
+  value: string,
+): Agreement {
+  const before = at(agreement.vendor, field);
+  return value === before || agreement.beforeBin?.[field] !== undefined
+    ? agreement
+    : {
+        ...agreement,
+        vendor: sideWith(agreement.vendor, { [field]: value }),
+        beforeBin: { ...agreement.beforeBin, [field]: before },
+      };
+}
+
 export interface CarriedInput {
   readonly fields: readonly string[];
   readonly observe?: (field: string) => boolean;

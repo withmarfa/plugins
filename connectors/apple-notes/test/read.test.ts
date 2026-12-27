@@ -1498,6 +1498,7 @@ describe("a note gone from the library", () => {
     const id = all[0]?.id ?? "";
     w.memory.unfinished.set(id, {
       wanted: "Text",
+      agreed: "Before",
       steps: [],
       landed: 0,
       body: "Text",

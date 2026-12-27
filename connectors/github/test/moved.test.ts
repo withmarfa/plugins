@@ -127,6 +127,12 @@ const stops: Record<string, () => void> = {
     github.readFailure = repository.name;
   },
 };
+const mended = (): void => {
+  github.refill("core");
+  github.refill("graphql");
+  github.pullListsRefused.clear();
+  github.readFailure = undefined;
+};
 const problem = (key: string, link: string): string | undefined =>
   marfa.problems.get(marfa.keySource)?.[`${key}:${row(link).id}`];
 const makeDaily = (): void => {
@@ -358,6 +364,215 @@ it("brings a change made to a comment while its issue was in the bin once the is
   marfa.transition(row(issue.node).id, "active");
   await ok();
   expect(row(comment.node).properties["body"]).toBe("Said on GitHub");
+});
+
+describe("an edit that GitHub took without an answer, and that was undone", () => {
+  const texts = (...links: string[]) =>
+    links.map((link) => {
+      const { title, body } = row(link).properties;
+      return title ?? body;
+    });
+
+  it.each([
+    ...Object.entries(stops),
+    [
+      "read but for its discussions",
+      () => {
+        github.discussionsForbidden = true;
+      },
+    ],
+    [
+      "read with its issues off",
+      () => {
+        repository.issuesOff = true;
+      },
+    ],
+  ] as [string, () => void][])(
+    "stays undone after a run where the repository is %s",
+    async (_, stop) => {
+      const issue = github.addIssue(repository, { title: "First" });
+      const comment = ours(issue, "Said first");
+      const discussion = github.addDiscussion(repository, { title: "Asked" });
+      const reply = answer(discussion, "Answered first");
+      await ok();
+      const nodes = [issue, comment, discussion, reply].map(({ node }) => node);
+      const first = texts(...nodes);
+      const onGitHub = () => [
+        issue.title,
+        comment.body,
+        discussion.title,
+        reply.body,
+      ];
+      expect(onGitHub()).toEqual(first);
+      const say = (values: readonly unknown[]): void => {
+        marfa.advance(Math.max(1000, Date.now() - marfa.time));
+        nodes.forEach((node, at) => {
+          const field = at % 2 === 0 ? "title" : "body";
+          marfa.edit(row(node).id, { [field]: values[at] });
+        });
+      };
+      const sent = ["Second", "Said second", "Asked twice", "Answered twice"];
+      say(sent);
+      github.losesEdits = true;
+      await ok();
+      github.losesEdits = false;
+      expect(onGitHub()).toEqual(sent);
+      say(first);
+      stop();
+      await ok();
+      mended();
+      github.discussionsForbidden = false;
+      repository.issuesOff = false;
+      await ok();
+      makeDaily();
+      await ok();
+      await ok();
+      expect(onGitHub()).toEqual(first);
+      expect(texts(...nodes)).toEqual(first);
+    },
+  );
+});
+
+describe("what GitHub never took of an issue closed long ago, undone since", () => {
+  const old = () => {
+    const at = github.ago(120);
+    const issue = github.addIssue(repository, {
+      state: "closed",
+      state_reason: "completed",
+      closed_at: at,
+    });
+    issue.updated_at = at;
+    return issue;
+  };
+  const later = (): void => {
+    marfa.advance(Math.max(1000, Date.now() - marfa.time));
+  };
+  const imported = async (...issues: Issue[]): Promise<void> => {
+    // Only what a listed issue is linked to is read so long after its close.
+    const listed = github.addIssue(repository);
+    listed.blocked_by = issues.map(({ node }) => node);
+    await ok();
+    listed.blocked_by = [];
+    await ok();
+    await ok();
+  };
+
+  it.each([
+    ["", false],
+    [" and the daily check", true],
+  ])(
+    "leaves it open once a collaborator reopens it after quiet runs%s",
+    async (_, daily) => {
+      const issue = old();
+      await imported(issue);
+      const { id } = row(issue.node);
+      later();
+      marfa.edit(id, { status: "open" });
+      github.writesLimited = { left: 99, status: 403 };
+      expect(await ok()).toContain("rate limit ran out");
+      github.writesLimited = undefined;
+      later();
+      marfa.edit(id, { status: "completed" });
+      await ok();
+      if (daily) makeDaily();
+      await ok();
+      expect(issue.state).toBe("closed");
+      later();
+      github.edit(issue, {
+        state: "open",
+        state_reason: "reopened",
+        closed_at: null,
+      });
+      await ok();
+      await ok();
+      expect([issue.state, row(issue.node).properties["status"]]).toEqual([
+        "open",
+        "open",
+      ]);
+    },
+  );
+
+  it("leaves a link that a collaborator draws after quiet runs", async () => {
+    const type = "github.relates-to";
+    const [one, other] = [old(), old()];
+    await imported(one, other);
+    later();
+    marfa.drawEdge(row(one.node).id, row(other.node).id, type);
+    github.mutationsFailing = 9;
+    expect(await ok()).toContain("waits");
+    github.mutationsFailing = 0;
+    later();
+    for (const edge of marfa.edges.filter((held) => held.edge_type === type))
+      marfa.removeEdge(edge.id);
+    await ok();
+    await ok();
+    one.relates_to = [other.node];
+    other.relates_to = [one.node];
+    github.edit(one, {});
+    await ok();
+    await ok();
+    expect(one.relates_to).toEqual([other.node]);
+    expect(marfa.edges.filter((held) => held.edge_type === type)).toHaveLength(
+      1,
+    );
+  });
+});
+
+it("leaves an edit that a collaborator makes of a comment, as one that GitHub never took, where the mapping keeps no address", async () => {
+  marfa.kindTypes = { comment: "github.comment" };
+  marfa.mapping.version += 1;
+  marfa.mapping.kinds["comment"] = {
+    enabled: true,
+    target_type: "github.comment",
+    tier: "feed",
+    fields: Object.fromEntries(
+      ["body", "from", "github_id"].map((field) => [field, { from: field }]),
+    ),
+  };
+  const comment = ours(github.addIssue(repository), "First");
+  await ok();
+  expect(row(comment.node).properties["url"]).toBeUndefined();
+  const { id } = row(comment.node);
+  marfa.advance(Math.max(1000, Date.now() - marfa.time));
+  marfa.edit(id, { body: "Second" });
+  github.mutationsLimited = 9;
+  expect(await ok()).toContain("rate limit ran out");
+  github.mutationsLimited = 0;
+  marfa.edit(id, { body: "First" });
+  await ok();
+  // It may be of a discussion, whose comments only this reads.
+  makeDaily();
+  await ok();
+  github.editComment(comment, "Second");
+  await ok();
+  await ok();
+  expect([comment.body, marfa.byId(id).properties["body"]]).toEqual([
+    "Second",
+    "Second",
+  ]);
+});
+
+it("an edit of a comment that GitHub took without an answer stays undone, though only the daily check reads the discussion", async () => {
+  const discussion = github.addDiscussion(repository);
+  const reply = answer(discussion, "First");
+  discussion.updated_at = github.ago(2);
+  await ok();
+  const { id } = row(reply.node);
+  marfa.advance(Math.max(1000, Date.now() - marfa.time));
+  marfa.edit(id, { body: "Second" });
+  github.losesEdits = true;
+  await ok();
+  github.losesEdits = false;
+  expect(reply.body).toBe("Second");
+  marfa.edit(id, { body: "First" });
+  await ok();
+  makeDaily();
+  await ok();
+  await ok();
+  expect([reply.body, marfa.byId(id).properties["body"]]).toEqual([
+    "First",
+    "First",
+  ]);
 });
 
 describe("an edit of what GitHub has not changed", () => {

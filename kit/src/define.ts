@@ -315,11 +315,17 @@ export interface RunContext<E extends SettingsDeclaration> {
    */
   readonly unsent: () => Promise<ReadonlyMap<string, ReadonlySet<string>>>;
   /**
-   * Says that this run, asked for everything, didn't read a type, or the rows `keys` names by the vendor's id.
-   * The kit then sends no edit of such a row, its tags, favorite and connections included, unless the run hands the row over. The edit waits for a run that reads it.
+   * Says that this run, asked for everything, didn't read a type, or the rows of it that `which` names by the vendor's id or answers `true` for.
+   * The kit then sends no edit of such a row, its tags, favorite and connections included, unless the run hands the row over or the kind has `comparesBeforeWrite`. The edit waits for a run that reads it.
    * Where a run for everything says nothing of a row, and names it neither here nor in `stillThere`, a change to it that got no answer counts as one the vendor didn't take.
+   * Read what this names by its ID in a later run: such a change isn't settled before.
+   *
+   * A function is asked once the run has read. Give it before the read, and have it answer from what was read whole, so that a read that stops short needs no call of its own.
    */
-  readonly unread: (type: string, keys?: Iterable<string>) => void;
+  readonly unread: (
+    type: string,
+    which?: Iterable<string> | ((row: Pick<Item, "properties">) => boolean),
+  ) => void;
   /**
    * Says that the vendor still has these, by the keys `archive` takes, for what a run finds there and doesn't upsert.
    * Each leaves the archives a kind with `holdArchives` holds, as an upsert of it would, unless `archive` names it later in the run.
@@ -1005,6 +1011,12 @@ export interface Kind<K extends string = string> {
    */
   readonly agreedBase?: boolean;
   /**
+   * Whether `onChange` compares the vendor's item with what was agreed before it writes any edit, with `holdIfMoved` or a precondition such as an `etag`.
+   *
+   * An edit of a row that `unread` names is then sent all the same.
+   */
+  readonly comparesBeforeWrite?: boolean;
+  /**
    * Whether the properties say the vendor holds the row archived. An entry that
    * says so leaves an archived row so; else the row returns if its stored
    * properties said so or this connector archived it. It archives nothing:
@@ -1091,6 +1103,11 @@ export interface Connector<
    * unnamed connection stays on an older row.
    */
   readonly retired?: readonly { type: string; connection: string }[];
+  /**
+   * The connection types, each `many-to-many` between the same types, that mean the same from both ends, such as two related issues.
+   * Name each such connection on the entries of both its items. Marfa then shows one, from the end that a person or the kit drew it from, and a person can remove it or draw it from either.
+   */
+  readonly symmetric?: readonly string[];
   /**
    * Types whose changes go back to the vendor, by settings, so any kind can run read only; every type when `onChange` is set and this is not.
    * Asked at each run start once `checkEnv` accepts the settings: a `SettingsRefused` it throws stops the run and the process exits 4, and any other error fails the run.

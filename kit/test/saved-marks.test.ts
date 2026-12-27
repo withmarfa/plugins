@@ -991,8 +991,9 @@ describe("an edit whose answer was lost", () => {
     const undone = async (
       before: Entry[],
       between: NonNullable<Vendor["twoWayRead"]>,
+      kind: Partial<Vendor> = {},
     ) => {
-      const { held, item, lose, find } = service();
+      const { held, item, lose, find } = service(kind);
       const { twoWayRead } = held;
       const reads = (entries: Entry[]) => {
         held.twoWayRead = (context) => context.upsert("test.entry", entries);
@@ -1023,6 +1024,16 @@ describe("an edit whose answer was lost", () => {
     it("gives way to an undo where they keep the field", () =>
       undone([], (context) =>
         context.upsert("test.entry", [{ ...entry({}), keep: ["note"] }]),
+      ));
+
+    it("gives way to an undo where the run left the row unread, on a kind whose edits it still sends", () =>
+      undone(
+        [],
+        (context) => {
+          context.unread("test.entry", () => true);
+          return Promise.resolve();
+        },
+        { comparesBeforeWrite: true },
       ));
 
     it("gives way to an undo where one from before it was written again", () =>

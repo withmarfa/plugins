@@ -32,7 +32,10 @@ const address =
   /^https?:\/\/[^/]+\/([^/]+\/[^/]+)\/(?:issues|pull|discussions)\/(\d+)/;
 
 // The address stands in for a field the mapping leaves out.
-export function whereOf(row: Row): { repository?: string; number?: number } {
+export function whereOf(row: Pick<Row, "properties">): {
+  repository?: string;
+  number?: number;
+} {
   const { repository, number, url } = row.properties;
   const [, name, at] = address.exec(typeof url === "string" ? url : "") ?? [];
   return {

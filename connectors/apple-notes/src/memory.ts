@@ -5,6 +5,8 @@ import type { Note } from "./library.js";
 // many reached Notes, and the body Notes held after them.
 export interface Unfinished {
   readonly wanted: string;
+  // What Marfa and Notes agreed on before the edit, which an undo puts back.
+  readonly agreed: string | undefined;
   readonly steps: readonly Step[];
   readonly landed: number;
   readonly body: string;

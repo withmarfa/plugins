@@ -48,6 +48,51 @@ it.each<[string, readonly string[] | undefined, readonly string[]]>([
   },
 );
 
+it.each([
+  [false, []],
+  [true, ["Mine 1", ["mine"]]],
+])(
+  "an edit and a tag of a row left unread are sent only where the kind compares before it writes: %s",
+  async (comparesBeforeWrite, sent) => {
+    const held = vendor(
+      [1, 2].map((id) => ({ ...entry(id, "Agreed"), tags: [] })),
+    );
+    Object.assign(held, { comparesBeforeWrite, tagKind: { tags: true } });
+    await harness.twoWay(held);
+    harness.server.edit(harness.server.row("a:1").id, { title: "Mine 1" });
+    harness.server.setTags(harness.server.row("a:2").id, ["mine"]);
+    held.twoWayRead = ({ unread }) => {
+      unread(type);
+      return Promise.resolve();
+    };
+    await harness.twoWay(held);
+    expect(
+      held.changes.map(
+        ({ item, tags }) => tags?.added ?? item.properties["title"],
+      ),
+    ).toEqual(sent);
+  },
+);
+
+it("a function says which rows a run left unread once it has read, whatever stopped it", async () => {
+  const held = vendor([1, 2].map((id) => entry(id, "Agreed")));
+  await harness.twoWay(held);
+  for (const id of [1, 2])
+    harness.server.edit(harness.server.row(`a:${String(id)}`).id, {
+      title: `Mine ${String(id)}`,
+    });
+  held.twoWayRead = ({ unread }) => {
+    const read = new Set<unknown>();
+    unread(type, ({ properties }) => !read.has(properties["vendor_id"]));
+    read.add("v2");
+    return Promise.resolve();
+  };
+  await harness.twoWay(held);
+  expect(held.changes.map(({ item }) => item.properties["title"])).toEqual([
+    "Mine 2",
+  ]);
+});
+
 it("an edit waits for a run that reads its row, though a change Marfa refused is written again", async () => {
   const held = vendor([entry(1, "Agreed")]);
   await harness.twoWay(held);

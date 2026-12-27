@@ -129,6 +129,7 @@ import {
   type Home,
   type HomesOf,
 } from "./placed.js";
+import { ReadWhole } from "./read-whole.js";
 import { Stars, starsKept, type Reader } from "./stars.js";
 import { everywhere, takeUnsettled } from "./unsettled.js";
 import {
@@ -449,6 +450,7 @@ async function readAll(
   files: readonly FilesEntry[],
 ): Promise<void> {
   const { state, log, secret, signal } = context;
+  const readWhole = new ReadWhole(context);
   const light = releasesOnly(context);
   const issuesOn = [issueType, commentType].some(
     (type) => context.written(type).length > 0,
@@ -936,21 +938,23 @@ async function readAll(
     if (octokit === undefined) return repository;
     const [owner = "", name = ""] = repository.name.split("/");
     const mark = writtenAs(context, discussionType, commentType);
+    const last =
+      repository.discussions?.written === mark
+        ? repository.discussions
+        : undefined;
     try {
       const since = await syncDiscussions(
         scoped,
         octokit,
         { node, owner, name, hidden: privateIn(privacy, node) },
-        repository.discussions?.written === mark
-          ? repository.discussions
-          : undefined,
+        last,
         check,
         homesOf,
       );
       coverage.reached(`discussions-unreadable:${node}`);
-      return since === undefined
-        ? repository
-        : { ...repository, discussions: { ...since, written: mark } };
+      if (since === undefined) return repository;
+      readWhole.discussionsOf(repository.name, check || last === undefined);
+      return { ...repository, discussions: { ...since, written: mark } };
     } catch (error) {
       const why = discussionsRefusal(error);
       if (why === undefined) throw error;
@@ -961,6 +965,7 @@ async function readAll(
       return repository;
     }
   };
+  const unsent = new Map<number, readonly string[]>();
   const releaseRefusals: string[] = [];
   const readReleases = async (
     scoped: ScopedRunContext<SettingsDeclaration>,
@@ -1060,6 +1065,11 @@ async function readAll(
           privacy,
           homesOf,
           check,
+          unsent: unsent.get(at.installation) ?? [],
+          clientOf: (one) => {
+            const home = listed.get(one);
+            return home && clients.get(home.installation);
+          },
           reached: (keys) => {
             coverage.reached(...keys);
           },
@@ -1071,6 +1081,8 @@ async function readAll(
           releases: repository.releases,
         }),
       };
+      unsent.delete(at.installation);
+      readWhole.issuesOf(repository.name);
       await preserveFiles(
         scoped,
         octokit,
@@ -1198,6 +1210,13 @@ async function readAll(
     }
     return;
   }
+  readWhole.outOf(
+    [...Object.values(kept), ...Object.values(next)].map(({ name }) => name),
+  );
+  // No listing names an issue closed long ago, or one of which a link alone changed, so the first repository that an installation reads asks for them.
+  const waitingIssues = [...((await context.unsent()).get(issueType) ?? [])];
+  for (const installation of clients.keys())
+    unsent.set(installation, waitingIssues);
   const now = Date.now();
   for (const [node, at] of listed) {
     coverage.reached(`unsettled:${node}`);
@@ -1341,6 +1360,25 @@ async function takeOut(
   return remaining > 0;
 }
 
+// Another account's token isn't shown what a public issue is linked to in a private repository of its own account.
+async function seenFromHome(
+  octokit: Client,
+  ids: readonly string[],
+  clientOf: (repository: string) => Client | undefined,
+): Promise<Awaited<ReturnType<typeof issuesByNode>>> {
+  const seen = await issuesByNode(octokit, ids);
+  const here: typeof seen = [];
+  const elsewhere = new Map<Client, string[]>();
+  for (const one of seen) {
+    const home = clientOf(one.issue.repository.node);
+    if (home === undefined || home === octokit) here.push(one);
+    else elsewhere.set(home, [...(elsewhere.get(home) ?? []), one.issue.node]);
+  }
+  for (const [home, nodes] of elsewhere)
+    here.push(...(await issuesByNode(home, nodes)));
+  return here;
+}
+
 async function syncRepository(
   context: Context,
   octokit: Client,
@@ -1354,6 +1392,8 @@ async function syncRepository(
     privacy: Privacy;
     homesOf: HomesOf;
     check: boolean;
+    unsent: readonly string[];
+    clientOf: (repository: string) => Client | undefined;
     reached: (keys: readonly string[]) => void;
   },
 ): Promise<Kept> {
@@ -1442,6 +1482,7 @@ async function syncRepository(
   );
   const around = [
     ...held,
+    ...options.unsent,
     ...returningIssues,
     ...waitedBefore.keys(),
     ...(repository.again ?? []),
@@ -1467,9 +1508,10 @@ async function syncRepository(
   ];
   const beside = [
     ...unchanged,
-    ...(await issuesByNode(
+    ...(await seenFromHome(
       octokit,
       around.filter((id) => !listedNodes.has(id)),
+      options.clientOf,
     )),
   ];
   const canonicalSources = new Map<string, Relations>([
@@ -2253,21 +2295,22 @@ async function readRelatedSources(
     const unchecked = [...known.keys()].filter((node) => !checked.has(node));
     for (const node of unchecked) {
       checked.add(node);
+      // The kit draws a new link from the lower ID.
       for (const other of known.get(node)?.relatesTo ?? []) {
         if (other.id < node && synced.has(other.repository.id))
           wanted.add(other.id);
       }
     }
-    // A removed pair is absent from GitHub, but its canonical source
-    // still holds the connection in Marfa and must be refreshed.
+    // A removed pair is absent from GitHub, but the issue that its link runs
+    // from in Marfa must be read for the link to go.
     const held = await context.linkedEach(issueType, relatesTo, {
       type: issueType,
       ids: unchecked,
     });
-    for (const [node, linked] of held ?? []) {
+    for (const linked of held?.values() ?? []) {
       for (const row of everyRow(linked)) {
         const source = linkOf(row);
-        if (source !== undefined && source < node) wanted.add(source);
+        if (source !== undefined) wanted.add(source);
       }
     }
     const ids = [...wanted].filter((id) => !asked.has(id));

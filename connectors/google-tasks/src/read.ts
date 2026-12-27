@@ -213,6 +213,11 @@ class Reader {
         const tasks = await this.tasksOf(list, before);
         // Deleted since it was listed: the next run misses it and looks for its tasks.
         if (tasks !== undefined) read.push({ list, tasks, before });
+        else
+          context.unread(
+            taskType,
+            (row) => (textOf(row, "list_id") ?? list.id) === list.id,
+          );
       } catch (error) {
         stopped = { error };
         break;

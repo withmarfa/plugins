@@ -5,7 +5,13 @@ import {
   type Entry,
 } from "../src/define.js";
 import { Declined, Refused, Unreachable } from "../src/rows.js";
-import { Harness, linkedType, vendor, type Vendor } from "./harness.js";
+import {
+  Harness,
+  linkedType,
+  testFields,
+  vendor,
+  type Vendor,
+} from "./harness.js";
 import { start } from "./installed.js";
 
 let harness: Harness;
@@ -230,6 +236,53 @@ it.each([
     await f.once();
     expect(f.sent()).toEqual(["trash a", "trash b", "trash c"]);
     expect(doubted.filter((count) => count > 0)).toEqual([3]);
+  },
+);
+
+it.each([
+  [true, "open"],
+  [false, "closed"],
+])(
+  "the first status that the vendor gives after a trash that got no answer waits for the restore only where a trash closes: %s",
+  async (revive, handed) => {
+    const entry = (status: string): Entry => ({
+      source_id: "a",
+      properties: { title: "One", vendor_id: "a", status },
+    });
+    const held = plain([entry("open")]);
+    Object.assign(held, {
+      revive,
+      kindFields: [...testFields, "status"],
+      kindType: {
+        ...linkedType,
+        fields: {
+          ...linkedType.fields,
+          status: {
+            type: "status",
+            status_values: [
+              { value: "open", group: "not_started" },
+              { value: "closed", group: "completed" },
+            ],
+          },
+        },
+      },
+      answer: ({ kind, item }: Vendor["changes"][number]) => {
+        if (kind !== "trashed") return entry(String(item.properties["status"]));
+        held.entries = [entry("closed")];
+        throw new Unreachable("the answer was lost");
+      },
+    } satisfies Partial<Vendor>);
+    await harness.twoWay(held);
+    const { id } = harness.server.row("a");
+    harness.server.trash(id);
+    await harness.twoWay(held);
+    harness.server.restore(id);
+    held.changes.length = 0;
+    await harness.twoWay(held);
+    expect(
+      held.changes.map(({ kind, item }) => [kind, item.properties["status"]]),
+    ).toEqual([["restored", handed]]);
+    expect(harness.server.byId(id).properties["status"]).toBe(handed);
   },
 );
 
