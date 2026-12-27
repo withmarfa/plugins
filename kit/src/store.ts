@@ -9,7 +9,6 @@ import {
   type Conflicts,
   type StoredAgreement,
 } from "./agreement.js";
-import { readStatusReturn, type StatusReturn } from "./status-return.js";
 import { readHolds, unpacked, type KeptHolds } from "./holds.js";
 import { readJournal, type WaitingRow } from "./inbound-retry.js";
 import {
@@ -105,7 +104,6 @@ export interface RowCount {
 export interface Kept extends KeptHolds, KeptProof {
   // The instance whose log `cursor` and every position here are of.
   instance?: string;
-  statusReturns?: StatusReturn[];
   statusWriters?: string[];
   // Key ids this connector has run as, newest first. A successor recognizes an
   // archive its predecessor wrote when the host replaced the key before the
@@ -175,7 +173,6 @@ export interface Kept extends KeptHolds, KeptProof {
 // The state document as the instance keeps it, without the conditions.
 export function stateOf(kept: Kept): Record<string, unknown> {
   return {
-    ...(kept.statusReturns?.length && { statusReturns: kept.statusReturns }),
     ...(kept.statusWriters?.length && { statusWriters: kept.statusWriters }),
     ...(kept.ownKeys?.length && { ownKeys: kept.ownKeys.slice(0, 8) }),
     ...(kept.outboundRetryAt !== undefined && {
@@ -340,20 +337,23 @@ function onTypesOf(value: unknown): Kept["onTypes"] {
 
 function leftRowsOf(value: unknown): Kept["leftRows"] {
   if (!isRecord(value)) return undefined;
-  const kinds = Object.entries(value).filter(
-    (entry): entry is [string, Record<string, LeftRows>] =>
-      isRecord(entry[1]) &&
-      Object.values(entry[1]).every(
-        (one) =>
-          isRecord(one) &&
-          [one["from"], one["untold"], one["renamed"]].every(
-            (part) => part === undefined || typeof part === "string",
-          ) &&
-          (one["knownAs"] === undefined ||
-            (isRecord(one["knownAs"]) &&
-              isTexts(Object.values(one["knownAs"])))),
-      ),
-  );
+  const kinds = Object.entries(value).flatMap(([own, types]) => {
+    if (!isRecord(types)) return [];
+    const left = Object.entries(types).flatMap(([type, one]) => {
+      if (!isRecord(one)) return [];
+      const { from, renamed, knownAs } = one;
+      const kept: LeftRows = {
+        ...(typeof from === "string" && { from }),
+        ...(typeof renamed === "string" && { renamed }),
+        ...(isRecord(knownAs) &&
+          isTexts(Object.values(knownAs)) && {
+            knownAs: knownAs as Record<string, string>,
+          }),
+      };
+      return [[type, kept] as const];
+    });
+    return [[own, Object.fromEntries(left)] as const];
+  });
   return kinds.length > 0 ? Object.fromEntries(kinds) : undefined;
 }
 
@@ -520,9 +520,6 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...readHolds(kept),
     state,
     conditions,
-    ...(Array.isArray(kept["statusReturns"]) && {
-      statusReturns: kept["statusReturns"].map(readStatusReturn),
-    }),
     ...(Array.isArray(kept["statusWriters"]) &&
       kept["statusWriters"].every((id) => typeof id === "string") && {
         statusWriters: kept["statusWriters"],

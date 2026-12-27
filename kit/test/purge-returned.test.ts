@@ -566,22 +566,15 @@ describe.each([
       ...(fields !== undefined && { fields }),
     };
   });
-  const asked = (): (string[] | undefined)[] =>
-    harness.server
-      .requestsTo("POST", "/items/tombstones")
-      .map(({ body }) => (body as { source_ids?: string[] }).source_ids);
 
-  it("asks for the tombstones only of entries with no row, in batches", async () => {
+  it("takes the tombstones of entries with no row from the lookup that finds the rows", async () => {
     const held = vendor(names(600).map((name) => entry(name)));
     await run(held);
-    harness.server.requests.length = 0;
-    await run(held);
-    expect(asked()).toEqual([]);
     for (const name of names(600)) harness.server.purge(name);
     held.entries.push(entry("new"));
+    harness.server.requests.length = 0;
     expect(await run(held)).toHaveLength(600);
-    expect(asked().flat()).toHaveLength(601);
-    expect(Math.max(...asked().map((keys) => keys?.length ?? 0))).toBe(500);
+    expect(harness.server.requestsTo("POST", "/items/tombstones")).toEqual([]);
     expect(harness.server.rows.map((row) => row.source_id)).toEqual(["new"]);
   });
 

@@ -701,12 +701,14 @@ it("sends nothing old where a rewrite asked for later moves rows an earlier mapp
     },
   ];
   held.entries = [];
-  harness.server.refuseNext(
+  harness.server.refuseWhere(
     "POST /connectors/connector-1/agreements",
+    () => row().type === own,
     400,
     "validation_error",
   );
   expect(await harness.twoWay(held)).toBe(1);
+  harness.server.stopRefusing();
   expect(row().type).toBe(own);
   await ran();
   expect(sent()).toEqual([]);

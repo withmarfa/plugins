@@ -2923,7 +2923,7 @@ export class ScriptedServer {
     }
     if (method === "POST" && url.pathname === "/items/lookup") {
       const type = String(input["type"]);
-      if (this.closed(type)) {
+      if (this.permission(type) === "none") {
         refuse(403, "type_not_permitted", `Missing type.${type}:read`);
         return;
       }
@@ -3677,7 +3677,7 @@ export class ScriptedServer {
             : this.wire(row),
         ),
       tombstones:
-        ids === undefined && this.reachedByGrant(type)
+        ids === undefined && this.showsTombstones(type, input)
           ? this.tombstonesOf(this.tombstoneKeys(type, input))
           : [],
     };
@@ -4125,6 +4125,18 @@ export class ScriptedServer {
     return level === "read" || level === "write" ? level : "none";
   }
 
+  // `plugins/reach-tombstones-lookup` and `plugins/reach-former-tombstones`.
+  private showsTombstones(
+    type: string,
+    { source }: Record<string, unknown>,
+  ): boolean {
+    return (
+      this.reachedByGrant(type) ||
+      (source === this.keySource && this.permission(type) !== "none")
+    );
+  }
+
+  // `plugins/reach-agreements-own` and `plugins/reach-former-agreements`.
   private agreementVisible(id: string): boolean {
     const row = this.rows.find((one) => one.id === id);
     if (!row) return false;
@@ -4136,6 +4148,7 @@ export class ScriptedServer {
     return (
       grant === "read" ||
       grant === "write" ||
+      this.formerlyMapped(row.type) ||
       Object.values(this.mapping.kinds).some(
         (kind) => kind.enabled !== false && kind.target_type === row.type,
       )

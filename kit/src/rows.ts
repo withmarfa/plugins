@@ -234,6 +234,8 @@ export interface Spec {
   readonly formerLive?: boolean;
   // The keys of the rows known to be on one, in the bin or not.
   readonly behind?: ReadonlySet<string>;
+  // How the kind stands on the type of a row that waits on one for its move.
+  readonly there?: (id: string) => Spec | undefined;
   readonly fieldMap?: FieldMap;
   readonly tags?: TagChoice;
   readonly statusField?: string;
@@ -277,6 +279,13 @@ export function suspended(
   );
 }
 
+export function specFor(kind: Spec, id: string): Spec {
+  const there = kind.there?.(id);
+  if (there === undefined) return kind;
+  const { suspended } = kind;
+  return { ...there, ...(suspended !== undefined && { suspended }) };
+}
+
 export function forRow(
   kind: Spec,
   item: Item | undefined,
@@ -284,6 +293,9 @@ export function forRow(
   archiving?: Archiving,
 ): Spec {
   if (kind.off !== undefined) return kind;
+  const there = item && specFor(kind, item.id);
+  if (there !== undefined && there !== kind)
+    return forRowOf(there, item, entry, archiving);
   const owners = item !== undefined && ownersItem(kind, item);
   if (
     owners &&
@@ -749,8 +761,9 @@ export interface Hooks {
   withdrawn?: Withdrawn;
   ownTombstones?: OwnTombstones;
   // By when none of the rows under these keys that were on a former type was
-  // purged there, which Marfa doesn't show the key.
+  // purged there, which Marfa doesn't show the key without a rewrite.
   buriedSince?(type: string, keys: readonly string[]): string | undefined;
+  buried?(type: string, key: string, since: string): void;
   // The row's link isn't the one its natural key was made from.
   renamed?(type: string, link: string): void;
   // An entry says that a row on a former type is known by another link.
@@ -856,6 +869,7 @@ export class Rows {
   // On a run for what deliveries named, the keys it may archive: the rest of
   // the vendor was not read, so its silence says nothing.
   archivable: ReadonlySet<string> | undefined;
+  private readonly apart = new Map<string, Item>();
   private readonly byId = new Map<string, Item>();
   private readonly byLink = new Map<string, string>();
   private readonly byKey = new Map<string, string>();
@@ -887,7 +901,24 @@ export class Rows {
   }
 
   adopt(item: Item): void {
-    if (item.type === this.kind.type) this.index(item);
+    if (item.type !== this.kind.type) return;
+    if (this.kind.there?.(item.id) === undefined) this.index(item);
+    else this.apart.set(item.id, item);
+  }
+
+  // A row on a type that its kind has left, which no entry finds. It's shown under
+  // the link it is agreed under, since the key can't write one there.
+  waiting(id: string): Item | undefined {
+    const row = this.apart.get(id);
+    return row && this.underAgreed(row);
+  }
+
+  underAgreed(item: Item): Item {
+    const { link } = this.kind;
+    const agreed = this.store.get(item.id)?.link;
+    return link === undefined || agreed === undefined
+      ? item
+      : { ...item, properties: { ...item.properties, [link]: agreed } };
   }
 
   // The row an id names, where what the run has read settles it: an owner's item
@@ -3955,17 +3986,34 @@ export class Rows {
     }
     const keys = fresh("key:", named.keys, (key) => this.byKey.has(key));
     if (keys.length > 0) {
+      const { source } = this.kind;
       await learn(
         "key:",
         keys,
-        await this.marfa.lookup(this.kind.type, {
-          source: this.kind.source,
-          source_ids: keys,
-          held: new Set(
-            keys.filter((key) => this.byLink.has(named.linkOfKey?.(key) ?? "")),
-          ),
-        }),
+        await this.marfa.lookup(this.kind.type, { source, source_ids: keys }),
       );
+      const rowless = keys.filter(
+        (key) =>
+          !this.byKey.has(key) &&
+          !this.byLink.has(named.linkOfKey?.(key) ?? ""),
+      );
+      for (const tombstone of await this.marfa.tombstonesLeft(this.kind.type, {
+        source,
+        source_ids: rowless,
+      })) {
+        const { key, purged_at: at, settled_at: since } = tombstone;
+        if (
+          this.hooks.ownTombstones?.has(this.kind.type, `key:${key}`, at) !==
+          true
+        )
+          this.hooks.buried?.(
+            this.kind.type,
+            this.kind.link === undefined
+              ? key
+              : (named.linkOfKey?.(key) ?? key),
+            since,
+          );
+      }
     }
   }
 

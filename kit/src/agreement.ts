@@ -53,6 +53,18 @@ export type AgreedLink = string & { readonly [agreed]: true };
 // vendor had made the item: never for the one a row is found to hold.
 export const agreedLink = (link: string): AgreedLink => link as AgreedLink;
 
+// The vendor gave the item this link where the key can't write it on the row.
+export const agreedUnder = (
+  agreement: Agreement,
+  field: string,
+  link: string,
+): Agreement => ({
+  ...agreement,
+  link: agreedLink(link),
+  vendor: { ...agreement.vendor, [field]: mark(link) },
+  marfa: { ...agreement.marfa, [field]: mark(link) },
+});
+
 // Fields kept as Marfa has them over the vendor's change, and the reverse.
 export interface Conflicts {
   readonly kept?: readonly string[];
@@ -862,6 +874,15 @@ export function stateEdited(
 // Revoked counts as trashed.
 export function agreedState(state: string): AgreedState {
   return state === "active" || state === "archived" ? state : "trashed";
+}
+
+// Where the row stands is agreed, whoever put it there, and nothing of it is sent.
+export function stateAgreed(agreement: Agreement, state: string): Agreement {
+  const next: Agreement = { ...agreement, state: agreedState(state) };
+  const waiting = without(agreement.waiting, new Set([stateKey]));
+  for (const key of ["waiting", "doubted", "stateBy", "stateAt"] as const)
+    Reflect.deleteProperty(next, key);
+  return waiting === undefined ? next : { ...next, waiting };
 }
 
 // What an entry's policy has the row keep: whole, or by name.

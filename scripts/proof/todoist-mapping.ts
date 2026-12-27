@@ -668,8 +668,13 @@ export async function proveTodoistMapping(
       },
     );
 
+    const taskOf = (content: string) =>
+      [...todoist.tasks.values()].filter(
+        (task) => task.content === content && !task.is_deleted,
+      );
+
     await check(
-      "todoist-mapping: tasks first written on one type of the owner's wait there once the kind lands on another, with one condition and nothing sent, and a rewrite then moves them with the owner's values, takes what Todoist changed meanwhile, and waits for one binned meanwhile until it's restored",
+      "todoist-mapping: tasks first written on one type of the owner's wait there once the kind lands on another, with one condition and nothing sent, and a rewrite then moves them with the owner's values, takes what Todoist changed meanwhile, and deletes the task of one binned meanwhile, which moves and is made again once it's restored",
       async () => {
         const status = {
           type: "status" as const,
@@ -765,11 +770,10 @@ export async function proveTodoistMapping(
         assert.equal(todoist.tasks.get("o")?.is_deleted, false);
         const waited = await former();
 
-        const asked = await askRewrite();
+        await askRewrite();
         await runOnce();
-        assert.deepEqual(await rewrites(), [asked]);
-        const waits = (await problems())[`rewrite:${String(asked)}`] ?? "";
-        assert.ok(waits.includes(`${o.id} in the bin`), waits);
+        await runOnce();
+        assert.deepEqual(await rewrites(), []);
         assert.deepEqual(await onType("proof.first"), []);
         const moved = await rowsOf(marfa, "proof.second", "todoist");
         const held = (id: string): Item | undefined =>
@@ -787,15 +791,23 @@ export async function proveTodoistMapping(
         });
         assert.equal(todoist.tasks.get("m")?.description, "Mine");
         assert.equal(sent(), before + 1);
-        assert.equal(todoist.tasks.get("o")?.is_deleted, false);
+        assert.equal(todoist.tasks.get("o")?.is_deleted, true);
 
         await restore(marfa, o.id);
+        await askRewrite();
         await runOnce();
         assert.deepEqual(await rewrites(), []);
         assert.deepEqual(await onType("proof.second"), ["m", "n", "o", "p"]);
         await runOnce();
         assert.equal(sent(), before + 1);
-        return `first "${waited}"; after the rewrite "${waits}"; o moved once it was restored`;
+        const [again, ...others] = taskOf("Task o");
+        assert.deepEqual(others, []);
+        assert.equal(held("o"), undefined);
+        assert.partialDeepStrictEqual(await item(marfa, o.id), {
+          type: "proof.second",
+          properties: { todoist_id: again?.id },
+        });
+        return `first "${waited}"; o's task was deleted, and made again as ${String(again?.id)} once o was restored`;
       },
     );
 
@@ -841,13 +853,8 @@ export async function proveTodoistMapping(
       assert.deepEqual(others, []);
       return row;
     };
-    const taskOf = (content: string) =>
-      [...todoist.tasks.values()].filter(
-        (task) => task.content === content && !task.is_deleted,
-      );
-
     await check(
-      "todoist-mapping: an item with a status word that only the owner's type has waits for a rewrite, moves once it's set as the condition says, with the status that Todoist has, stays one though Todoist gave it a new ID, and has its task deleted once it's purged, while one finished on both sides moves at once",
+      "todoist-mapping: an item with a status word that only the owner's type has waits for a rewrite, moves once it's set as the condition says, with the status that Todoist has, stays one though Todoist gave it a new ID, and has its task deleted once it's in the bin, made again once it's restored and deleted once it's purged, while one finished on both sides moves at once",
       async () => {
         await ownersType("proof.work", {
           type: "status",
@@ -894,7 +901,14 @@ export async function proveTodoistMapping(
 
         await trash(marfa, prune.id);
         await runOnce();
-        assert.equal(taskOf("Prune").length, 1);
+        assert.deepEqual(taskOf("Prune"), []);
+        await restore(marfa, prune.id);
+        await runOnce();
+        const [again, ...others] = taskOf("Prune");
+        assert.deepEqual(others, []);
+        assert.notEqual(again?.id, "Prune");
+        assert.equal((await only("Prune")).type, "proof.work");
+        await trash(marfa, prune.id);
         await purge(marfa, prune.id);
         await edit(marfa, mow, { progress: "todo" });
         await runOnce();
@@ -911,7 +925,7 @@ export async function proveTodoistMapping(
           taskOf("Mow").map(({ id }) => id),
           [made?.id],
         );
-        return `"${said}"; then Mow moved with its new ID ${String(made?.id)}, and Prune's task was deleted`;
+        return `"${said}"; then Mow moved with its new ID ${String(made?.id)}, and Prune's task, made again as ${String(again?.id)}, was deleted`;
       },
     );
 

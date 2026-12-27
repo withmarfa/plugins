@@ -449,12 +449,7 @@ export type Fresh = "all" | "target";
 interface NaturalKeys {
   source: string;
   source_ids: readonly string[];
-  // Those whose row is known by its link, so no tombstone is asked for.
-  held?: ReadonlySet<string>;
 }
-
-// Moves no tombstone, since each was settled when its item was purged.
-const settledNever = "1970-01-01T00:00:00.000Z";
 
 export class Marfa {
   private readonly client: MarfaClient;
@@ -635,23 +630,16 @@ export class Marfa {
       }
       found.tombstones.push(...answer.tombstones);
     }
-    const target = this.out(type);
-    if (!("source" in by) || target === type) return found;
-    const rows = new Set(found.data.map((row) => row.source_id));
-    const { source, held } = by;
-    const rowless = by.source_ids.filter(
-      (key) => !rows.has(key) && held?.has(key) !== true,
-    );
-    // A lookup keeps the tombstones of a type that only the mapping opens from
-    // the key, and this door doesn't (`plugins/reach-tombstones-own`). A key
-    // that reaches the type by a grant is refused at the start.
-    found.tombstones.push(
-      ...(await this.raw.settleTombstones(
-        target,
-        { source, source_ids: rowless },
-        settledNever,
-      )),
-    );
+    return found;
+  }
+
+  // What was purged on the types that the kind has left, where a rewrite lets
+  // the key read them.
+  async tombstonesLeft(type: string, by: NaturalKeys): Promise<Tombstone[]> {
+    const found: Tombstone[] = [];
+    if (by.source_ids.length > 0)
+      for (const left of this.types?.leftBy(type) ?? [])
+        found.push(...(await this.raw.lookup(left, by)).tombstones);
     return found;
   }
 

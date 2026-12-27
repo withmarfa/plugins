@@ -466,6 +466,39 @@ export function statusBeforeMove(
   return pairedOf(word(vendor), live, type, changed ? baseline : live);
 }
 
+// A person's word that a rewrite took back from another type, as an edit of what
+// the row last held there, or else of what the vendor's word is. `former` reads
+// the words of the type it left.
+export function editedOn(
+  agreement: Agreement,
+  field: string,
+  map: StatusMap | undefined,
+  former: StatusMap | undefined,
+  since: string,
+): Agreement {
+  const { paired } = agreement;
+  if (paired?.choice === undefined) return agreement;
+  const held =
+    typeof paired.base === "string"
+      ? former?.wordBack(paired.base)
+      : paired.base;
+  const last =
+    held !== undefined && (held === null || former?.exactLiteral(held) === true)
+      ? held
+      : (lastVendorWord(paired) ?? held);
+  const base =
+    last === undefined ? paired.base : pairedOn(map, paired, last).base;
+  const view = typeof base === "string" ? (map?.wordBack(base) ?? base) : base;
+  const next: Agreement = {
+    ...agreement,
+    marfa: { ...agreement.marfa, [field]: mark(view) },
+    paired: { ...paired, ...(base !== undefined && { base }) },
+    waiting: { [field]: since, ...agreement.waiting },
+  };
+  if (mark(view) === "") Reflect.deleteProperty(next.marfa, field);
+  return next;
+}
+
 export function rememberMove(
   agreement: Agreement,
   field: string,

@@ -1602,15 +1602,17 @@ class Sequence {
     const status = unitOf(one, "status");
     const [here, there] = [status.value("marfa"), status.value("service")];
     const said = `${row.state}, ${String(here)} here, ${String(there)} there`;
-    if (row.state === "trashed" && !one.open) return;
-    if (!this.rewriteNames(row))
+    const wantsOpen = row.state === "active";
+    if (one.open !== wantsOpen && !one.kept)
       this.find(
         one,
-        row.state === "active"
-          ? "an edit not sent that nothing names"
+        wantsOpen
+          ? "an item closed at the service though its row is active"
           : "an item open at the service though its row is in the bin or purged",
         said,
       );
+    if (wantsOpen && !this.rewriteNames(row))
+      this.find(one, "an edit not sent that nothing names", said);
   }
 
   private add(): void {

@@ -93,3 +93,29 @@ export function statusHistory(
     };
   return { base: before, edited, editAt, origin: "gap" as const };
 }
+
+// The word that the item held on the kind's own type, where moves alone took it to
+// the one it holds now.
+export function setOnOwn(
+  row: StatusVersion,
+  history: readonly Version[],
+  own: string,
+  field: string | undefined,
+  ownField: string | undefined,
+): string | undefined {
+  if (field === undefined || ownField === undefined) return undefined;
+  const wordOf = ({ type, properties }: StatusVersion): unknown =>
+    type === own
+      ? properties[ownField]
+      : (properties[field] ?? properties[ownField]);
+  let next = row;
+  for (const before of history.toReversed()) {
+    const word = wordOf(before);
+    if (before.version !== next.version - 1 || typeof word !== "string")
+      return undefined;
+    if (before.type === own) return next.type === own ? undefined : word;
+    if (before.type === next.type && word !== wordOf(next)) return undefined;
+    next = before;
+  }
+  return undefined;
+}
