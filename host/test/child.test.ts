@@ -8,6 +8,10 @@ import {
 } from "../src/child.js";
 import { CappedLog } from "../src/log.js";
 import { permissionFlags } from "../src/permission-flags.js";
+import {
+  pinnedNode,
+  pinnedNodeTimeout,
+} from "../../scripts/test/pinned-node.js";
 import { scratch } from "./helpers.js";
 
 const file = "/opt/host/bundle.mjs";
@@ -42,7 +46,7 @@ describe("a connector's environment", () => {
 });
 
 describe("what a connector's process ended with", () => {
-  const ended = async (code: string, node = process.execPath) => {
+  const ended = async (code: string, node: string) => {
     const folder = scratch();
     const path = join(folder, "bundle.mjs");
     writeFileSync(path, code);
@@ -57,12 +61,17 @@ describe("what a connector's process ended with", () => {
     return { error: child.lastError(), log: readFileSync(log, "utf8") };
   };
 
-  it("is the kit's whole message, however long the line and however it is cut", async () => {
-    const { error } = await ended(
-      `process.stderr.write(new Date().toISOString() + " error " + "é".repeat(100_001));`,
-    );
-    expect(error?.slice(0, 4000)).toBe("é".repeat(4000));
-  });
+  it(
+    "is the kit's whole message, however long the line and however it is cut",
+    async () => {
+      const { error } = await ended(
+        `process.stderr.write(new Date().toISOString() + " error " + "é".repeat(100_001));`,
+        await pinnedNode(),
+      );
+      expect(error?.slice(0, 4000)).toBe("é".repeat(4000));
+    },
+    pinnedNodeTimeout,
+  );
 
   it("is a system error's code when the process can't start, and its log has the path", async () => {
     const node = join(scratch(), "node");
