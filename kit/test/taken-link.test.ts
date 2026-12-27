@@ -380,7 +380,11 @@ describe("a kind mapped onto a shared type", () => {
       vendor_id: { type: "string" },
     },
   };
-  async function mapped(type: Record<string, unknown>, owner_items: boolean) {
+  async function mapped(
+    type: Record<string, unknown>,
+    owner_items: boolean,
+    link = "v1",
+  ) {
     harness.server.types.set(linkedType.id, { ...linkedType });
     harness.server.installType(type);
     harness.server.mapping.version = 1;
@@ -390,10 +394,16 @@ describe("a kind mapped onto a shared type", () => {
       tier: "feed",
       owner_items,
     };
-    const held: Vendor = { ...vendor([entry(1)]), direction: "both" };
+    const { source_id, properties } = entry(1);
+    const held: Vendor = {
+      ...vendor([
+        { source_id, properties: { ...properties, vendor_id: link } },
+      ]),
+      direction: "both",
+    };
     await run(held);
     const { id } = harness.server.row("a:1");
-    const other = take(id, "v1", String(type["id"]));
+    const other = take(id, link, String(type["id"]));
     harness.server.edit(id, { note: "edited" });
     return { held, id, other };
   }
@@ -411,7 +421,7 @@ describe("a kind mapped onto a shared type", () => {
         // Marfa names no item that the connector can't read.
         expect(taken(id)).not.toContain(other);
         expect(taken(id)).toContain(
-          "find that item with `marfa items lookup --type common.entry --link=v1`, and clear it from",
+          "because another item holds it. To put it back, clear it from that item or delete that item permanently. To find that item, run `marfa items lookup --type common.entry --link=v1`",
         );
       }
       harness.server.edit(other, { vendor_id: undefined });
@@ -422,6 +432,31 @@ describe("a kind mapped onto a shared type", () => {
       expect(await run(held)).toEqual([]);
     },
   );
+
+  // The shape of a Google Calendar event's link, 119 characters long.
+  const long = "https://www.google.com/calendar/event?eid=".padEnd(
+    119,
+    "Zm9vYmFy",
+  );
+
+  it("gives the whole command for a long link", async () => {
+    const type = { ...linkedType, id: "common.entry" };
+    const { held, id } = await mapped(type, false, long);
+    expect(await run(held)).toEqual([]);
+    expect(taken(id)).toContain(
+      `run \`marfa items lookup --type common.entry '--link=${long}'\``,
+    );
+  });
+
+  it("gives no command rather than a cut one for a link too long to show", async () => {
+    const type = { ...linkedType, id: "common.entry" };
+    const { held, id } = await mapped(type, false, long.padEnd(400, "Zm9v"));
+    expect(await run(held)).toEqual([]);
+    expect(taken(id)).not.toContain("marfa items lookup");
+    expect(taken(id)).toMatch(
+      /delete that item permanently\. To find that item, look it up by that link$/,
+    );
+  });
 
   it.each([false, true])(
     "gives the item its link back where Marfa lets both hold it (synced: %s)",
