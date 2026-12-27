@@ -1,4 +1,5 @@
 import { realpathSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { portVariable } from "@withmarfa/apple-bridge/port";
 import { startConnector } from "./launch.js";
 import type { CappedLog } from "./log.js";
@@ -58,6 +59,7 @@ export interface Child {
   readonly sandboxed?: boolean;
   signal(signal: NodeJS.Signals): void;
   readonly exited: Promise<Exit>;
+  // The error the connector's kit ended with, or a system error's code. What else it wrote can name this machine or change each time, so only its log has it.
   lastError(): string | undefined;
 }
 
@@ -70,6 +72,10 @@ export type Spawn = (
   reach?: MachineReach,
 ) => Child;
 
+// As the kit's `Logger` writes a line.
+const kitLine =
+  /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z (info|warn|error) (.*)/;
+
 export function spawnConnector(
   execPath: string,
   logOf: (plugin: string) => CappedLog,
@@ -81,7 +87,7 @@ export function spawnConnector(
     const args = childArguments(real, everyMinutes);
     const node = realpathSync(execPath);
     const log = logOf(plugin);
-    const write = (chunk: Buffer): void => {
+    const write = (chunk: Buffer | string): void => {
       try {
         log.append(chunk);
       } catch {
@@ -92,23 +98,30 @@ export function spawnConnector(
       { node, file: real, args, env, ...(reach !== undefined && { reach }) },
       mode ?? "plain",
     );
+    const decoder = new StringDecoder("utf8");
     let pending = "";
     let last: string | undefined;
+    const read = (line: string): void => {
+      const [, level, message] = kitLine.exec(line) ?? [];
+      if (level === "error") last = message;
+      // The kit went on after the error before it.
+      else if (level === "info") last = undefined;
+    };
     child.stdout?.on("data", write);
     child.stderr?.on("data", (chunk: Buffer) => {
       write(chunk);
-      const lines = (pending + chunk.toString("utf8")).split("\n");
-      pending = lines.pop() ?? "";
-      for (const line of lines) if (line.trim() !== "") last = line.trim();
-      if (pending.length > 4096) pending = pending.slice(-4096);
+      const lines = (pending + decoder.write(chunk)).split("\n");
+      pending = (lines.pop() ?? "").slice(0, 4096);
+      lines.forEach(read);
     });
     const exited = new Promise<Exit>((done) => {
-      child.once("error", (error) => {
-        last = error.message;
+      child.once("error", (error: NodeJS.ErrnoException) => {
+        write(`${error.message}\n`);
+        last = error.code;
         done({ code: null, signal: null });
       });
       child.once("close", (code, signal) => {
-        if (pending.trim() !== "") last = pending.trim();
+        read(pending);
         done({ code, signal });
       });
     });

@@ -144,19 +144,39 @@ export type Minted =
   | { kind: "unlinked" }
   | { kind: "failed"; reason: string };
 
-export interface StartFailure {
-  plugin: string;
-  key: string;
+export interface Registration {
+  name: string;
+  description: string | null;
   readOnlyTypes: string[];
+}
+
+export interface StartFailure {
+  key: string;
+  // What the host registers when the connector has not registered with the key.
+  registration: Registration;
   at: Date;
+  version: string;
+  // It starts with `failureOf` the version.
   error: string;
-  // The connector's process ran, so it reports its own failures once it has registered itself.
+  // The connector's process ran, so it may have reported the failure itself.
   ran: boolean;
 }
 
-// The mark of a registration that only the host made, since a connector that registers with the same key replaces these words. Never change them: the next release of the host looks for them too.
-const madeToReport =
-  "Registered by the connector host to report that the connector did not start.";
+// The marks of a run that the host reported, and not the connector, and of its version. Never change them: the next release of the host looks for them too.
+const reportedByHost = "Reported by the connector host.";
+export function failureOf(version: string): string {
+  return `Version ${version} `;
+}
+
+// Each start registers again, so an earlier run than that is not of the process that ended.
+function reportedItself(own: components["schemas"]["Connector"]): boolean {
+  const last = own.last_run;
+  return (
+    last?.outcome === "failed" &&
+    last.summary !== reportedByHost &&
+    Date.parse(last.reported_at) >= Date.parse(own.updated_at)
+  );
+}
 
 export interface HostApi {
   self(): Promise<SelfAnswer>;
@@ -169,12 +189,12 @@ export interface HostApi {
     sequence: number,
     signal?: AbortSignal,
   ): Promise<"accepted" | "conflict">;
+  // Marfa shows a registration only to the key it is under, and registering replaces what it says, so read it before the next key is minted.
+  registration(id: string, key: string): Promise<Registration>;
   // Registers with the connector's key when nothing has, which replaces what a connector registers at the same time: call it only while the connector is not running.
   reportStartFailure(
     failure: StartFailure,
   ): Promise<"reported" | "known" | "key refused">;
-  // Deletes the registration `reportStartFailure` made with this key, unless the connector has registered with it since. Marfa deletes a connector's endpoints, and the deliveries they stored, with its latest registration: one that lists any, live or retired, stays, and its ID is the answer.
-  deleteStartFailure(key: string): Promise<string | undefined>;
   privateHosts(
     registration: string,
     credential: string,
@@ -320,6 +340,17 @@ export function hostApi(
       }
       return "accepted";
     },
+    async registration(id, key) {
+      const answer = await call(origin, () =>
+        connectorClient(key).GET("/connectors/{id}", {
+          params: { path: { id } },
+          signal: timeout(),
+        }),
+      );
+      if (!answer.ok) throw new Error(answer.reason);
+      const { name, description, read_only_types } = answer.data;
+      return { name, description, readOnlyTypes: read_only_types };
+    },
     async reportStartFailure(failed) {
       const connector = connectorClient(failed.key);
       const held = await registrationOf(connector);
@@ -327,46 +358,49 @@ export function hostApi(
         if (refusedKey(held)) return "key refused";
         throw new Error(held.reason);
       }
-      const { own } = held;
-      if (own !== undefined) {
-        if (failed.ran && own.description !== madeToReport) return "known";
-        const runs = await call(origin, () =>
-          connector.GET("/connectors/{id}/runs", {
-            params: { path: { id: own.id }, query: { limit: 100 } },
+      let { own } = held;
+      if (own === undefined) {
+        const { name, description, readOnlyTypes } = failed.registration;
+        const registered = await call(origin, () =>
+          connector.POST("/connectors", {
+            body: {
+              name,
+              ...(description !== null && { description }),
+              ...(readOnlyTypes.length > 0 && {
+                read_only_types: readOnlyTypes,
+              }),
+            },
             signal: timeout(),
           }),
         );
-        if (!runs.ok) throw new Error(runs.reason);
-        for (const run of runs.data.data) {
-          if (run.outcome !== "failed") break;
-          if (run.error === failed.error) return "known";
-        }
+        if (!registered.ok)
+          throw new Error(`registering was refused: ${registered.reason}`);
+        own = registered.data;
+      } else if (failed.ran && reportedItself(own)) return "known";
+      const { id } = own;
+      const runs = await call(origin, () =>
+        connector.GET("/connectors/{id}/runs", {
+          params: { path: { id }, query: { limit: 100 } },
+          signal: timeout(),
+        }),
+      );
+      if (!runs.ok) throw new Error(runs.reason);
+      for (const run of runs.data.data) {
+        const ofAnotherVersion =
+          run.summary === reportedByHost &&
+          run.error?.startsWith(failureOf(failed.version)) !== true;
+        if (run.outcome !== "failed" || ofAnotherVersion) break;
+        if (run.error === failed.error) return "known";
       }
-      const registered =
-        own !== undefined
-          ? { ok: true as const, data: own }
-          : await call(origin, () =>
-              connector.POST("/connectors", {
-                body: {
-                  name: failed.plugin,
-                  description: madeToReport,
-                  ...(failed.readOnlyTypes.length > 0 && {
-                    read_only_types: failed.readOnlyTypes,
-                  }),
-                },
-                signal: timeout(),
-              }),
-            );
-      if (!registered.ok)
-        throw new Error(`registering was refused: ${registered.reason}`);
       const at = failed.at.toISOString();
       const reported = await call(origin, () =>
         connector.POST("/connectors/{id}/runs", {
-          params: { path: { id: registered.data.id } },
+          params: { path: { id } },
           body: {
             outcome: "failed",
             started_at: at,
             finished_at: at,
+            summary: reportedByHost,
             error: failed.error,
           },
           signal: timeout(),
@@ -375,33 +409,6 @@ export function hostApi(
       if (!reported.ok)
         throw new Error(`the run was refused: ${reported.reason}`);
       return "reported";
-    },
-    async deleteStartFailure(key) {
-      const connector = connectorClient(key);
-      const held = await registrationOf(connector);
-      if (!held.ok) {
-        // A key that Marfa has ended deletes nothing.
-        if (refusedKey(held)) return undefined;
-        throw new Error(held.reason);
-      }
-      if (held.own?.description !== madeToReport) return undefined;
-      const { id } = held.own;
-      const endpoints = await call(origin, () =>
-        connector.GET("/connectors/{id}/endpoints", {
-          params: { path: { id } },
-          signal: timeout(),
-        }),
-      );
-      if (!endpoints.ok) throw new Error(endpoints.reason);
-      if (endpoints.data.data.length !== 0) return id;
-      const deleted = await call(origin, () =>
-        connector.DELETE("/connectors/{id}", {
-          params: { path: { id } },
-          signal: timeout(),
-        }),
-      );
-      if (!deleted.ok) throw new Error(deleted.reason);
-      return undefined;
     },
     async privateHosts(registration, credential, setting, signal) {
       const answer = await call(origin, () =>

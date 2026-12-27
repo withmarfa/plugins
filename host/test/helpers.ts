@@ -12,6 +12,7 @@ import type {
   Assigned,
   HostApi,
   Minted,
+  Registration,
   SelfAnswer,
   StartFailure,
 } from "../src/marfa.js";
@@ -40,7 +41,7 @@ export function sha256(text: string | Buffer): string {
 
 // A connector's code for the tests: it says how it started on standard
 // output, then serves until `SIGTERM`, or exits with `exit` after writing
-// `error` to standard error. `stops-when-woken` is a connector that finds
+// `error`, each `<at>` replaced by the time, to standard error. `stops-when-woken` is a connector that finds
 // itself paused at the run the wake signal starts: it exits 0 then.
 // `refused-when-woken` is one that finds its key refused there: it exits 3.
 export function connectorCode(
@@ -82,7 +83,7 @@ console.log("START " + JSON.stringify({
   )
     return `${start}setInterval(() => {}, 60_000);
 `;
-  return `${start}console.error(${JSON.stringify(behavior.error ?? "it failed")});
+  return `${start}console.error(${JSON.stringify(behavior.error ?? "<at> error it failed")}.replaceAll("<at>", new Date().toISOString()));
 process.exit(${String(behavior.exit)});
 `;
 }
@@ -237,8 +238,11 @@ export class ScriptedApi implements HostApi {
   }
 
   reportAnswer: "reported" | "key refused" | Error = "reported";
-  // What each key registered: the errors told on it, and whether the connector registered itself.
-  readonly registered = new Map<string, { own: boolean; errors: string[] }>();
+  // What each key registered: the errors told on it, and whether the connector reported its failure itself.
+  readonly registered = new Map<
+    string,
+    { ownFailure: boolean; errors: string[] }
+  >();
 
   reportStartFailure(
     failure: StartFailure,
@@ -247,27 +251,29 @@ export class ScriptedApi implements HostApi {
       return this.reportAnswer instanceof Error
         ? Promise.reject(this.reportAnswer)
         : Promise.resolve(this.reportAnswer);
-    const held = this.registered.get(failure.key) ?? { own: false, errors: [] };
+    const held = this.registered.get(failure.key) ?? {
+      ownFailure: false,
+      errors: [],
+    };
     this.registered.set(failure.key, held);
-    if ((failure.ran && held.own) || held.errors.includes(failure.error))
+    if ((failure.ran && held.ownFailure) || held.errors.includes(failure.error))
       return Promise.resolve("known");
     held.errors.push(failure.error);
     this.reports.push(failure);
     return Promise.resolve("reported");
   }
 
-  deleteFails = false;
-  deletions = 0;
-  hasEndpoints = false;
+  // What the connectors registered, by the registration's ID.
+  readonly registrations = new Map<string, Registration>();
+  readonly registrationReads: { id: string; key: string; minted: number }[] =
+    [];
 
-  deleteStartFailure(key: string): Promise<string | undefined> {
-    this.deletions += 1;
-    if (this.deleteFails) return Promise.reject(new Error("503 unavailable"));
-    if (this.registered.get(key)?.own !== false)
-      return Promise.resolve(undefined);
-    if (this.hasEndpoints) return Promise.resolve("reg-kept");
-    this.registered.delete(key);
-    return Promise.resolve(undefined);
+  registration(id: string, key: string): Promise<Registration> {
+    this.registrationReads.push({ id, key, minted: this.keys.length });
+    const held = this.registrations.get(id);
+    return held === undefined
+      ? Promise.reject(new Error("503 unavailable"))
+      : Promise.resolve(held);
   }
 
   privateHosts(
