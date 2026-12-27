@@ -660,6 +660,42 @@ describe("an edit sent as several writes", () => {
     expect(writes(/\/append$/)).toHaveLength(1);
   });
 
+  it.each([
+    ["at the start had already", /\/prepend$/, "loseNext", `Top\n\n${before}`],
+    [
+      "at the start and the text added at the end had already",
+      /\/append$/,
+      "loseNext",
+      wanted,
+    ],
+    ["at the start had already", /\/append$/, "dropNext", `Top\n\n${before}`],
+  ] as const)(
+    "says that the text added %s reached Notes, once it's undone after a write of %s with no answer (%s)",
+    async (said, target, lose, left) => {
+      const { row } = await held(before);
+      w.bridge[lose] = target;
+      w.marfa.edit(row.id, { body: wanted });
+      await ok(w);
+      w.marfa.edit(row.id, { body: before });
+      await ok(w);
+      expect(problem("undone-in-part:")).toContain(said);
+      expect(w.marfa.byId(row.id).properties["body"]).toBe(left);
+    },
+  );
+
+  it("says what may have reached Notes once it's undone after the note changed there too", async () => {
+    const { note, row } = await held(before);
+    w.bridge.loseNext = /\/prepend$/;
+    w.marfa.edit(row.id, { body: wanted });
+    await ok(w);
+    w.bridge.edit(note.id, { body: `Top\n\n${before}\n\nPhone` });
+    w.marfa.edit(row.id, { body: before });
+    await ok(w);
+    expect(problem("undone-in-part:")).toContain(
+      "the text added at the start may already have reached Notes",
+    );
+  });
+
   for (const [what, lose, appends] of [
     ["landed", "loseNext", [504]],
     ["did not land", "dropNext", [504, 200]],

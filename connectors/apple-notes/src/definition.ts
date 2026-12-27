@@ -10,7 +10,7 @@ import {
   type Item,
   type RunContext,
 } from "@withmarfa/connector";
-import { readRevision } from "./library.js";
+import { readRevision, type Note } from "./library.js";
 import {
   keepRecord,
   lockedOf,
@@ -43,6 +43,7 @@ import {
   named,
   preflight,
   remake,
+  resumed,
   unclaimed,
   type Writing,
 } from "./write.js";
@@ -68,6 +69,7 @@ async function archiveGone(
 async function forgetUndone(
   { inspect, log }: Pick<RunContext<Settings>, "inspect" | "log">,
   { unfinished }: Memory,
+  notes: readonly Note[],
 ): Promise<void> {
   if (unfinished.size === 0) return;
   const { items } = await inspect(noteType.id, {
@@ -78,10 +80,15 @@ async function forgetUndone(
     const edit = unfinished.get(id);
     if (edit?.agreed !== (item.properties["body"] ?? "")) continue;
     unfinished.delete(id);
-    if (edit.landed > 0)
+    const body = notes.find((one) => one.id === id)?.body;
+    const at = typeof body === "string" ? resumed(edit, body) : undefined;
+    // Notes can't tell of the last one sent where the note changed since.
+    const isUnknown = at === undefined && edit.unsure;
+    const landed = at?.landed ?? edit.landed + (isUnknown ? 1 : 0);
+    if (landed > 0)
       log.condition(
         `undone-in-part:${item.id}`,
-        `the edit of ${named(item)} was undone in Marfa, but ${described(edit.steps.slice(0, edit.landed))} had already reached Notes, so the note keeps that. To take it out, delete it in Notes.`,
+        `the edit of ${named(item)} was undone in Marfa, but ${described(edit.steps.slice(0, landed))} ${isUnknown ? "may already have" : "had already"} reached Notes, so the note keeps that. To take it out, delete it in Notes.`,
       );
   }
 }
@@ -226,7 +233,7 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
         const view = viewOf(library);
         const { hints } = context;
         const left = await unclaimed(context, library);
-        await forgetUndone(context, memory);
+        await forgetUndone(context, memory, view.notes);
         // A note an edit from Marfa stopped part way in is read once the edit
         // finishes or is declined: read now, Notes' half-written text would
         // be the later change and replace the person's edit.

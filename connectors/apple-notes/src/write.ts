@@ -740,7 +740,7 @@ function landedOf(unfinished: Unfinished): string {
 
 // Where an edit that stopped part way left the note: the body after the steps
 // known to have landed, or undefined when Notes holds something else.
-function resumed(
+export function resumed(
   unfinished: Unfinished,
   held: string,
 ): { landed: number; body: string } | undefined {
