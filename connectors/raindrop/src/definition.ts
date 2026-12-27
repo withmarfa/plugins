@@ -62,7 +62,6 @@ export function connector(options: Options = {}) {
     title: "Raindrop.io",
     mark: "lucide:droplet",
     maker: "WithMarfa",
-    marfa: "0.0.145",
     description:
       "Bookmarks, collections and highlights from a Raindrop.io account, Trash included.",
     source: "raindrop",

@@ -47,7 +47,6 @@ export function connectorWith(
     title: "Google Contacts",
     mark: "lucide:contact",
     maker: "WithMarfa",
-    marfa: "0.0.145",
     description:
       "The saved contacts and labels of a Google account, kept in step both ways through the Google People API.",
     source,

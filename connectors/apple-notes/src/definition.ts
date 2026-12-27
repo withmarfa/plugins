@@ -113,7 +113,6 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
       title: "Apple Notes",
       mark: "simple-icons:apple",
       maker: "WithMarfa",
-      marfa: "0.0.145",
       description:
         "Notes, folders and attachments from Apple Notes on a Mac, with notes kept in step both ways through the Apple bridge.",
       source,

@@ -47,7 +47,6 @@ export function connectorWith(
     title: "Google Tasks",
     mark: "simple-icons:googletasks",
     maker: "WithMarfa",
-    marfa: "0.0.145",
     description:
       "Tasks and lists from a Google account, kept in step both ways through the Google Tasks API.",
     source,

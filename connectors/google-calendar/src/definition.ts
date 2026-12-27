@@ -66,7 +66,6 @@ export function connector(options?: GoogleOptions) {
     title: "Google Calendar",
     mark: "simple-icons:googlecalendar",
     maker: "WithMarfa",
-    marfa: "0.0.145",
     description:
       "Calendars and events of a Google account, read through the Calendar API, with changes to events made in Marfa carried back.",
     source,
