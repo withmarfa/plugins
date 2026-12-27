@@ -69,7 +69,6 @@ describe("the vendor-change check", () => {
       built.changed?.({
         env: {
           apple_bridge_key: stubKey,
-          apple_bridge_port: w.bridge.port,
           apple_notes_confirm_accounts: undefined,
           apple_notes_confirm_archives: undefined,
           apple_notes_confirm_deletes: undefined,

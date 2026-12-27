@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { portVariable } from "@withmarfa/apple-bridge/port";
+import { BridgeRelay } from "../../../scripts/proof/apple-bridge-stub.js";
 import { withdrawnBytes } from "../../../kit/dist/store.js";
 import {
   confirmation,
@@ -1728,3 +1730,18 @@ describe.each([
     });
   },
 );
+
+it("reads only from the bridge's own port, whatever port a stored setting names", async () => {
+  w.bridge.note(w.bridge.folder("Recipes"), "Crust", "Cold butter.");
+  const relay = await new BridgeRelay(w.bridge.port).start();
+  try {
+    await ok(w, { apple_bridge_port: relay.port });
+    expect(relay.answers).toEqual([]);
+    // The relay would have been taken for the bridge.
+    process.env[portVariable] = String(relay.port);
+    await ok(w);
+    expect(relay.answers).not.toEqual([]);
+  } finally {
+    await relay.close();
+  }
+});

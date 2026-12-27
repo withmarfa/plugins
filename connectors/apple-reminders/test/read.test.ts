@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { portVariable } from "@withmarfa/apple-bridge/port";
+import { BridgeRelay } from "../../../scripts/proof/apple-bridge-stub.js";
 import { listType, reminderType, rowOf, world, type World } from "./world.js";
 
 let w: World;
@@ -89,4 +91,19 @@ describe("the first run", () => {
     // The subtask's edge is the shipped `parent-of`, drawn from the parent.
     expect(targets(row.id, "parent-of")).toEqual([sub.id]);
   });
+});
+
+it("reads only from the bridge's own port, whatever port a stored setting names", async () => {
+  w.bridge.reminder("Call", w.inbox);
+  const relay = await new BridgeRelay(w.bridge.port).start();
+  try {
+    await ok({ apple_bridge_port: relay.port });
+    expect(relay.answers).toEqual([]);
+    // The relay would have been taken for the bridge.
+    process.env[portVariable] = String(relay.port);
+    await ok();
+    expect(relay.answers).not.toEqual([]);
+  } finally {
+    await relay.close();
+  }
 });

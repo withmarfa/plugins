@@ -35,7 +35,6 @@ function client(signal = new AbortController().signal) {
   return connectBridge({
     plugin,
     key: vectorKey,
-    port: stub.listening,
     signal,
   });
 }

@@ -129,7 +129,6 @@ export function connectorWith(memory: Memory) {
         const bridge = connectBridge({
           plugin: name,
           key: env.apple_bridge_key,
-          port: env.apple_bridge_port,
           signal,
         });
         const library = await readWhole(bridge, context);
@@ -167,7 +166,6 @@ export function connectorWith(memory: Memory) {
         const bridge = connectBridge({
           plugin: name,
           key: env.apple_bridge_key,
-          port: env.apple_bridge_port,
           signal,
         });
         return (await readRevision(bridge)) !== memory.revision;

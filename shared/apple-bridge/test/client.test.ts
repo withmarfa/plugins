@@ -10,6 +10,7 @@ import {
   connectBridge,
   largestAnswer,
 } from "../src/index.js";
+import { portVariable } from "../src/port.js";
 import { canonicalRequest, sign } from "../src/wire.js";
 import {
   BridgeStub,
@@ -33,7 +34,6 @@ function client(extra: Partial<Parameters<typeof connectBridge>[0]> = {}) {
   return connectBridge({
     plugin,
     key: vectorKey,
-    port: stub.listening,
     signal: new AbortController().signal,
     ...extra,
   });
@@ -296,8 +296,10 @@ describe("an answer the key did not sign", () => {
     });
     await new Promise<void>((done) => chunked.listen(0, "127.0.0.1", done));
     try {
-      const port = (chunked.address() as AddressInfo).port;
-      expect(await thrown(client({ port }).get("/v1/status"))).toBeInstanceOf(
+      process.env[portVariable] = String(
+        (chunked.address() as AddressInfo).port,
+      );
+      expect(await thrown(client().get("/v1/status"))).toBeInstanceOf(
         NotTheBridge,
       );
     } finally {
@@ -315,7 +317,7 @@ describe("a bridge that is not there", () => {
   it("throws BridgeUnreachable with the owner's words when nothing listens", async () => {
     const port = stub.listening;
     await stub.stop();
-    const error = await thrown(client({ port }).get("/v1/status"));
+    const error = await thrown(client().get("/v1/status"));
     expect(error).toBeInstanceOf(BridgeUnreachable);
     expect((error as Error).message).toBe(
       `The Apple bridge isn't running on this Mac, or isn't listening on port ${String(port)}.`,
@@ -355,8 +357,14 @@ describe("the arguments", () => {
 
   it("refuses a plugin name, a port and a target the bridge would not take", async () => {
     expect(() => client({ plugin: "Apple Reminders" })).toThrow(/plugin/);
-    expect(() => client({ port: 80 })).toThrow(/port/);
-    expect(() => client({ port: 47219.5 })).toThrow(/port/);
+    const port = process.env[portVariable];
+    for (const told of ["80", "65536", "47219.5", "port"]) {
+      process.env[portVariable] = told;
+      expect(() => client(), told).toThrow(
+        "MARFA_APPLE_BRIDGE_PORT must be a whole number from 1024 to 65535",
+      );
+    }
+    process.env[portVariable] = port;
     await expect(client().get("/v1/%2e")).rejects.toThrow(/target/);
     expect(stub.seen).toHaveLength(0);
   });

@@ -235,6 +235,7 @@ import {
   WaitingRows,
   type WaitingRow,
 } from "./inbound-retry.js";
+import { shellWord } from "./setup.js";
 import { edgeTypesOf, endsOf, takesPosition, wireOf } from "./shipped.js";
 import { Tables } from "./tables.js";
 import { Watch, type LogRead, type Seen } from "./watch.js";
@@ -6875,10 +6876,19 @@ export async function runOnce<E extends SettingsDeclaration>(
       } catch (error) {
         if (!(error instanceof LinkTaken)) throw error;
         linkTaken.set(id, id);
-        raised.set(
-          `link-taken:${id}`,
-          `the ${kind.link ?? "link"} of ${id} was changed in Marfa and cannot be put back: ${error.message}. To put it back, clear it from that item or delete that item permanently`,
-        );
+        const lost = `the ${kind.link ?? "link"} of ${id} was changed in Marfa and cannot be put back`;
+        const free =
+          "To put it back, clear it from that item or delete that item permanently";
+        let said = `${lost}: ${error.message}. ${free}`;
+        if (error.unnamed !== undefined) {
+          const find = `${lost}, because another item holds it. ${free}. To find that item, `;
+          said = `${find}run \`marfa items lookup --type ${applied.plan?.map.servedAs(id) ?? current.type} ${shellWord(`--link=${error.unnamed}`)}\``;
+          // A condition past its cap is cut, and a cut command reads as whole.
+          if (logger.redact(said).length > conditionCap) {
+            said = `${find}look it up by that link`;
+          }
+        }
+        raised.set(`link-taken:${id}`, said);
         keepAgreedLink(kind, current, agreement);
         return undefined;
       }

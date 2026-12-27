@@ -37,7 +37,7 @@ export async function proveAppleMusic(
     const own = createClient({ baseUrl: url, credential: key.key });
     const connector = new ConnectorUnderProof(plugin, url, key.key, {
       apple_bridge_key: stubKey,
-      apple_bridge_port: bridge.port,
+      MARFA_APPLE_BRIDGE_PORT: bridge.port,
     });
     const problems = async (): Promise<Record<string, string>> =>
       (await registration(own, key.id)).problems;

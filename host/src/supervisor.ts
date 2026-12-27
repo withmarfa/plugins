@@ -1,5 +1,6 @@
 import { readdir, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
+import { keySetting } from "@withmarfa/apple-bridge/port";
 import {
   childEnvironment,
   wakeSignal,
@@ -61,6 +62,9 @@ const settlingMs = 5 * second;
 
 // A network that comes up can replace the files several times.
 const replacedMs = 5 * second;
+
+// The Apple bridge saves a new port before it restarts to listen there.
+const bridgeMovedMs = 5 * second;
 
 const replacedAgainMs = minute;
 const longestReplacedAgainMs = 15 * minute;
@@ -139,6 +143,7 @@ function runInterval(entry: Assigned): number | undefined {
 const inputsReplacedReason =
   "a system file its sandbox was given has been replaced";
 const unassignedReason = "it is no longer assigned to this host";
+const bridgeMovedReason = "the Apple bridge's settings name another port";
 const fenceReason = "the operating-system sandbox can start again";
 
 function privateHostsSetting(entry: Assigned): string | undefined {
@@ -146,6 +151,13 @@ function privateHostsSetting(entry: Assigned): string | undefined {
   return entry.connector.settings?.some((setting) => setting.name === name)
     ? name
     : undefined;
+}
+
+function usesBridge(entry: Assigned): boolean {
+  return (
+    entry.connector.settings?.some((setting) => setting.name === keySetting) ===
+    true
+  );
 }
 
 type Hold =
@@ -162,12 +174,18 @@ type Hold =
       fingerprint: string;
       keyMinted: boolean;
     }
-  | { kind: "settings"; version: string; until: number };
+  | ({ kind: "settings"; version: string; until: number } & ToldBridge);
+
+interface ToldBridge {
+  // The Apple bridge's port it was told, where it uses the bridge.
+  bridge?: number | undefined;
+  bridgeMovedAt?: number | undefined;
+}
 
 // Every wait below is timed on the monotonic clock, which no setting of the
 // wall clock moves; the wall clock only dates what `status` shows.
 
-interface Running {
+interface Running extends ToldBridge {
   child: Child;
   version: string;
   sha256: string;
@@ -306,7 +324,9 @@ export interface SupervisorOptions {
   origin: string;
   env: NodeJS.ProcessEnv;
   // The ports of this machine a sandboxed connector may always reach.
-  machinePorts: () => Promise<readonly number[]>;
+  machinePorts: (bridge: number | undefined) => Promise<readonly number[]>;
+  // The port the Apple bridge's own settings name, on a machine it can run on.
+  bridgePort: () => number | undefined;
   settingsMs?: number;
   here?: ThisMachine;
   now?: () => number;
@@ -648,12 +668,14 @@ export class Supervisor {
         running.sha256 === code.sha256 && running.version === entry.version;
       const everyChanged = running.everyMinutes !== everyMinutes;
       const replaced = current && this.inputsReplaced(slot, running, now);
+      const bridgeMoved = current && this.bridgeMoved(running, now);
       const waiting = slot.codeRetryAt !== undefined && now < slot.codeRetryAt;
       if (
         (current &&
           !replaced &&
           running.fence !== true &&
           running.reopen !== true &&
+          !bridgeMoved &&
           !everyChanged) ||
         waiting
       ) {
@@ -680,7 +702,9 @@ export class Supervisor {
               ? fenceReason
               : running.reopen === true
                 ? "its owner allows it to reach this machine"
-                : `its run interval changed from ${String(running.everyMinutes)} to ${String(everyMinutes)} minutes`,
+                : bridgeMoved
+                  ? bridgeMovedReason
+                  : `its run interval changed from ${String(running.everyMinutes)} to ${String(everyMinutes)} minutes`,
       );
       if (replaced)
         slot.replacements = {
@@ -830,8 +854,9 @@ export class Supervisor {
     slot: Slot,
     key: string,
     keyId: string | null,
+    bridge: number | undefined,
   ): Promise<{ reach: MachineReach; awaits?: Running["reachAwaits"] }> {
-    const ports = { ports: await this.options.machinePorts() };
+    const ports = { ports: await this.options.machinePorts(bridge) };
     const { entry } = slot;
     const setting = privateHostsSetting(entry);
     if (setting === undefined || keyId === null) return { reach: ports };
@@ -923,6 +948,18 @@ export class Supervisor {
     );
   }
 
+  private bridgeMoved(told: ToldBridge, now: number): boolean {
+    if (
+      told.bridge === undefined ||
+      told.bridge === this.options.bridgePort()
+    ) {
+      told.bridgeMovedAt = undefined;
+      return false;
+    }
+    told.bridgeMovedAt ??= now;
+    return now - told.bridgeMovedAt >= bridgeMovedMs;
+  }
+
   private wake(slot: Slot, now: number): boolean {
     const running = slot.running;
     if (running === undefined || running.stopping) return false;
@@ -960,7 +997,12 @@ export class Supervisor {
           entry.key_minted !== hold.keyMinted
         );
       case "settings":
-        return asked || entry.version !== hold.version || now >= hold.until;
+        return (
+          asked ||
+          entry.version !== hold.version ||
+          now >= hold.until ||
+          this.bridgeMoved(hold, now)
+        );
     }
   }
 
@@ -1173,8 +1215,10 @@ export class Supervisor {
     slot.unchecked = 0;
     slot.uncheckedUntil = undefined;
     slot.uncheckedAt = undefined;
+    const bridge = this.options.bridgePort();
+    const told = usesBridge(entry) ? bridge : undefined;
     const reached =
-      mode === "on" ? await this.reachOf(slot, key, keyId) : undefined;
+      mode === "on" ? await this.reachOf(slot, key, keyId, bridge) : undefined;
     if (cancelled()) return;
     slot.sandboxReport?.pending?.abort();
     delete slot.sandboxReport;
@@ -1200,7 +1244,7 @@ export class Supervisor {
     const child = this.options.spawn(
       plugin,
       file,
-      childEnvironment(this.options.env, this.options.origin, key),
+      childEnvironment(this.options.env, this.options.origin, key, told),
       everyMinutes,
       mode,
       reached?.reach,
@@ -1217,6 +1261,7 @@ export class Supervisor {
       inputs: decision?.inputs,
       sandboxReason: decision?.reason,
       reachAwaits: reached?.awaits,
+      bridge: told,
     };
     if (mode === "off")
       running.fenceCheckAt = running.startedAt + this.fenceWait(slot);
@@ -1315,6 +1360,7 @@ export class Supervisor {
         kind: "settings",
         version: entry.version,
         until: now + settingsRetryMs,
+        bridge: running.bridge,
       };
       this.log(
         `${said}; it starts again when the owner asks it to run, or in ${duration(settingsRetryMs)}`,

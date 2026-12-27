@@ -15,7 +15,7 @@ From the repository root:
 
 ## Run the check
 
-Put the key in `APPLE_BRIDGE_KEY`, and the port in `APPLE_BRIDGE_PORT` if the bridge doesn't listen on 47219:
+Put the key in `APPLE_BRIDGE_KEY`. The check and the connector find the bridge's port in the bridge's own settings:
 
 ```sh
 APPLE_BRIDGE_KEY=<key> node --experimental-strip-types connectors/apple-notes/live/check.ts

@@ -508,7 +508,9 @@ name.
   `~/Library/Application Support/WithMarfa/Apple Bridge/bridge.json`, or
   47219 when that file is missing or doesn't name a port from 1024 to 65535.
   Every connector can reach this port; the key the bridge gives each plugin
-  is what keeps one connector away from another's data.
+  is what keeps one connector away from another's data. The host also tells
+  this port to each connector whose plugin takes a key from the bridge, so
+  the port is set in the bridge alone.
 - **The port of a telemetry collector on this machine:** when the host's
   environment sets `OTEL_EXPORTER_OTLP_ENDPOINT`, the port of each endpoint
   a connector sends to, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and
@@ -522,9 +524,9 @@ name.
   over TCP.
 
 The host works out these ports each time it starts a connector. A connector
-that's already running keeps the ports it started with, so after you change
-the bridge's port, restart the bridge, then restart each connector by
-pausing and resuming it, as shown later in this section.
+that's already running keeps the ports it started with. When the port in the
+bridge's settings file changes, the host starts each connector that uses the
+bridge again, 5 seconds later, including one that it holds after exit `4`.
 
 A plugin can't add a port. Any other connection to this machine, to
 `localhost`, `127.0.0.1`, `::1` or one of the machine's own network
@@ -672,4 +674,4 @@ A host acts on a service only by the rule in [Which service a host owns](#which-
 
 ### Exit codes and what the host does
 
-The kit's README ([Exit codes](../kit/README.md#exit-codes)) says what each code means and what mends it. The connector host acts on them: it starts a connector again after `1`, waiting 5 seconds and doubling to 5 minutes (the wait resets after 10 minutes running); a connector it did not stop exits `0` only when its run start read a pause, so the host starts it again, with no wait, at the first look that shows it not paused, and never sooner, since a connector started again would register and exit before its run; holds one that exited `2` until its version, fingerprint or code changes, mints a new key once after `3` and then holds until its version, fingerprint or key changes or the owner asks for a run, which tries the same key again while Marfa still holds it, and holds one that exited `4` until the owner asks for a run or the version changes, trying again every 30 minutes. Another version or other code ends any wait of the connector's and starts its count again, each run the owner asks for ends a wait once, and a connector that starts after put-offs starts its count of crashes at none.
+The kit's README ([Exit codes](../kit/README.md#exit-codes)) says what each code means and what mends it. The connector host acts on them: it starts a connector again after `1`, waiting 5 seconds and doubling to 5 minutes (the wait resets after 10 minutes running); a connector it did not stop exits `0` only when its run start read a pause, so the host starts it again, with no wait, at the first look that shows it not paused, and never sooner, since a connector started again would register and exit before its run; holds one that exited `2` until its version, fingerprint or code changes, mints a new key once after `3` and then holds until its version, fingerprint or key changes or the owner asks for a run, which tries the same key again while Marfa still holds it, and holds one that exited `4` until the owner asks for a run or the version changes, or, for one told the Apple bridge's port, the bridge's settings name another, trying again every 30 minutes. Another version or other code ends any wait of the connector's and starts its count again, each run the owner asks for ends a wait once, and a connector that starts after put-offs starts its count of crashes at none.

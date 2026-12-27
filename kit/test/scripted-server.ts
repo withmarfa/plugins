@@ -4309,7 +4309,7 @@ export class ScriptedServer {
       return refused(
         "link_taken",
         "another item holds the link",
-        { existing_id: holder.id },
+        this.hidden(holder) ? {} : { existing_id: holder.id },
         held?.id,
       );
     const occurredAt = entry["occurred_at"] as string | undefined;
@@ -4485,9 +4485,12 @@ export class ScriptedServer {
       }
       const holder = this.linkHolder(row.type, left, row.id);
       if (holder === undefined) return false;
-      refuse(409, "link_taken", "another item holds the link", {
-        existing_id: holder.id,
-      });
+      refuse(
+        409,
+        "link_taken",
+        "another item holds the link",
+        this.hidden(holder) ? {} : { existing_id: holder.id },
+      );
       return true;
     };
     const sourceId = input["source_id"];

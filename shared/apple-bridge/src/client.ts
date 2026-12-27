@@ -18,14 +18,13 @@ import {
   BridgeUnreachable,
   brief,
   NotTheBridge,
-  keySetting,
 } from "./errors.js";
+import { connectorPort, isPort, keySetting, portVariable } from "./port.js";
 import {
   authorization,
   canonicalRequest,
   canonicalResponse,
   isPluginName,
-  isPort,
   isTarget,
   keyBytesOf,
   responseSigned,
@@ -52,7 +51,6 @@ export interface BridgeOptions {
   readonly plugin: string;
   /** The key `apple-bridge approve` printed. */
   readonly key: string;
-  readonly port: number;
   readonly signal: AbortSignal;
   /** Replaces the 15 seconds a request may take. */
   readonly timeoutMs?: number;
@@ -125,14 +123,18 @@ function text(body: unknown, name: string): string | undefined {
 }
 
 /**
- * A client for the Apple bridge on this Mac, for one run. It signs each request
+ * A client for the Apple bridge on this Mac, for one run, on the port that
+ * the connector host or the bridge's own settings name. It signs each request
  * with the plugin's key and trusts an answer only once its signature checks.
  *
  * Throws `BridgeRefused` where the key cannot be used, so the process exits 4.
  * No message holds the key or a request's body.
  */
 export function connectBridge(options: BridgeOptions): Bridge {
-  const { plugin, key, port, signal } = options;
+  const { plugin, key, signal } = options;
+  const { port, denied } = connectorPort();
+  // The host tells no port on Linux, where the bridge does not run.
+  const untold = denied && process.platform === "darwin";
   if (!isPluginName(plugin)) {
     throw new Error(
       "an Apple bridge plugin is named by 1 to 64 lowercase letters, digits and hyphens",
@@ -140,7 +142,7 @@ export function connectBridge(options: BridgeOptions): Bridge {
   }
   if (!isPort(port)) {
     throw new Error(
-      "the Apple bridge port is a whole number from 1024 to 65535",
+      `${portVariable} must be a whole number from 1024 to 65535`,
     );
   }
   const secret = keyBytesOf(key);
@@ -195,13 +197,17 @@ export function connectBridge(options: BridgeOptions): Bridge {
         throw new NotTheBridge(port, "The answer is a redirect.");
       }
       // Refused before anything was sent, so no write was made.
-      if (cause instanceof SandboxRefused) throw cause;
+      if (cause instanceof SandboxRefused) {
+        // A host that tells no port opens the bridge's own, which this is not.
+        if (untold) throw new BridgeUnreachable(port, { cause, untold });
+        throw cause;
+      }
       // A write that was sent may have been made, whatever ended the wait
       // for its answer.
       if (method === "POST" && !connectionRefused(cause)) {
         throw new BridgeOutcomeUnknown(undefined, { cause });
       }
-      throw new BridgeUnreachable(port, { cause });
+      throw new BridgeUnreachable(port, { cause, untold });
     }
   }
 

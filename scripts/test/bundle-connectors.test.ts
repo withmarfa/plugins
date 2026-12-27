@@ -305,6 +305,17 @@ describe("what a connector reads from the disk", () => {
     }
   });
 
+  it("is taken from a file whose reads were reviewed, for the modules listed alone", async () => {
+    const input = "shared/apple-bridge/dist/port.js";
+    const importing = (file: string, path: string) =>
+      refusals({ [file]: { imports: [{ path }] } as never });
+    expect(await importing(input, "node:fs")).toEqual([]);
+    expect(await importing(input, "node:child_process")).toHaveLength(1);
+    expect(
+      await importing("shared/apple-bridge/dist/client.js", "node:fs"),
+    ).toHaveLength(1);
+  });
+
   it("is not refused for a dependency, which the bundle may carry unused", async () => {
     await expect(
       bundled({

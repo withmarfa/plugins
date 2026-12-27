@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { stubKey } from "../../../scripts/proof/apple-bridge-stub.js";
+import { portVariable } from "@withmarfa/apple-bridge/port";
+import {
+  BridgeRelay,
+  stubKey,
+} from "../../../scripts/proof/apple-bridge-stub.js";
 import { connectorWith } from "../src/definition.js";
 import {
   folderType,
@@ -319,7 +323,6 @@ describe("a change in Voice Memos", () => {
       built.changed?.({
         env: {
           apple_bridge_key: stubKey,
-          apple_bridge_port: w.bridge.port,
           apple_voice_memos_confirm_archives: undefined,
         },
         accessToken: () => Promise.reject(new Error("no sign-in")),
@@ -588,4 +591,19 @@ describe("favorites", () => {
     expect(tags(recordingRow(plain.id).id)).toEqual(["favorite"]);
     expect(recordingRow(plain.id).properties["title"]).toBe("Plain, renamed");
   });
+});
+
+it("reads only from the bridge's own port, whatever port a stored setting names", async () => {
+  w.bridge.recording(null, "Plan");
+  const relay = await new BridgeRelay(w.bridge.port).start();
+  try {
+    await ok({ apple_bridge_port: relay.port });
+    expect(relay.answers).toEqual([]);
+    // The relay would have been taken for the bridge.
+    process.env[portVariable] = String(relay.port);
+    await ok();
+    expect(relay.answers).not.toEqual([]);
+  } finally {
+    await relay.close();
+  }
 });
