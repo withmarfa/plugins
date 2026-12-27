@@ -15,20 +15,8 @@ import {
   type SettingsDeclaration,
 } from "@withmarfa/connector";
 
-// The first Marfa release that takes `tags` and `favorite` on a kind, `enabled` in a kind's default mapping, and a thumbnail on `core.bookmark`.
-export const marfaRelease = "0.0.123";
-
-// The first Marfa release that takes `connector.runs.every_minutes`; an older one refuses the key.
-export const runIntervalRelease = "0.0.129";
-
-// The first Marfa release that takes `multiline` on a setting; an older one refuses the key.
-export const multilineRelease = "0.0.133";
-
-// The first Marfa release that takes `connector.inbound`; an older one refuses the key.
-export const inboundRelease = "0.0.142";
-
-// The first Marfa release that takes `connector.inbound.unread`; an older one refuses the key.
-export const unreadRelease = "0.0.147";
+// The first Marfa release whose lookup answers a connector's key the tombstones of its own items on every type that a mapping opens to it. An older one leaves them out without a word, and the kit would make an item again that its owner purged.
+export const marfaRelease = "0.0.178";
 
 export const pluginFolder = "plugin";
 
@@ -244,20 +232,7 @@ function manifestOf(connector: Connector): Record<string, unknown> {
     description: connector.description,
     mark: connector.mark,
     maker: connector.maker,
-    marfa: laterRelease(
-      inbound?.unread !== undefined
-        ? unreadRelease
-        : inbound !== undefined
-          ? inboundRelease
-          : (connector.settings ?? []).some(
-                (setting) => setting.multiline === true,
-              )
-            ? multilineRelease
-            : connector.runEvery !== undefined
-              ? runIntervalRelease
-              : marfaRelease,
-      connector.marfa,
-    ),
+    marfa: laterRelease(marfaRelease, connector.marfa),
     connector: {
       source: connector.source,
       source_name: connector.sourceName,

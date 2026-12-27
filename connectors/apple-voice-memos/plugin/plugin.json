@@ -4,7 +4,7 @@
   "description": "Recordings and folders from Apple Voice Memos on a Mac, with each recording's transcript as its body, read through the Apple bridge.",
   "mark": "simple-icons:apple",
   "maker": "WithMarfa",
-  "marfa": "0.0.123",
+  "marfa": "0.0.178",
   "connector": {
     "source": "apple-voice-memos",
     "source_name": "Apple Voice Memos",

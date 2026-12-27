@@ -4,7 +4,7 @@
   "description": "Tasks and lists from a Google account, kept in step both ways through the Google Tasks API.",
   "mark": "simple-icons:googletasks",
   "maker": "WithMarfa",
-  "marfa": "0.0.145",
+  "marfa": "0.0.178",
   "connector": {
     "source": "google-tasks",
     "source_name": "Google Tasks",
