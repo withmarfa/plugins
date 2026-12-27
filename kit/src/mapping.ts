@@ -733,6 +733,14 @@ export class TypeMap {
   servedAs(id: string): string | undefined {
     return this.served.get(id);
   }
+
+  // The own type of the kind that the row was last answered as.
+  viewedAs(id: string): string | undefined {
+    const type = this.served.get(id);
+    return type === undefined
+      ? undefined
+      : (this.left.get(type)?.own ?? this.own(type));
+  }
 }
 
 type Landing = Pick<ResolvedType, "above" | "roles"> & {

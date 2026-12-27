@@ -8,7 +8,9 @@ export class RewriteWaits {
 
   // `{rows}` in the reason stands for the rows, and then `{one}` for one of them.
   addRow(reason: string, row: string): void {
-    this.reasons.set(reason, [...(this.reasons.get(reason) ?? []), row]);
+    const rows = this.reasons.get(reason);
+    if (rows === undefined) this.reasons.set(reason, [row]);
+    else rows.push(row);
   }
 
   get isEmpty(): boolean {

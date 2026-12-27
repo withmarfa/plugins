@@ -59,7 +59,7 @@ export function provenLink(
   overflowed: boolean,
 ): string | undefined {
   const own = linkOf(kind, properties);
-  if (own !== undefined && proof.agreedSince(id, own)) return own;
+  if (own !== undefined && proof.agreedSince(kind.type, id, own)) return own;
   return overflowed || proof.isUnagreed(id) ? undefined : vouched(kind, seen);
 }
 
@@ -154,7 +154,6 @@ export function readPurge(
   )
     return { ...rest, found: { is: "from before" } };
   if (!kind.twoWay || kind.link === undefined) return rest;
-  if (own === undefined && link === undefined) return rest;
   if (unchosenTrash(last))
     return known.notesTaken &&
       own !== undefined &&
@@ -165,7 +164,12 @@ export function readPurge(
           found: { is: "with another", link: own, position: seen.position },
         }
       : rest;
-  if (link === undefined) return { ...rest, found: { is: "unvouched" } };
+  // Without a link, only a natural key says that it came from the vendor.
+  if (link === undefined)
+    return own !== undefined ||
+      (last.source === kind.source && last.source_id !== undefined)
+      ? { ...rest, found: { is: "unvouched" } }
+      : rest;
   const purge = purgeOf(last, kind.link, link, known.keepsProperties);
   return {
     ...rest,

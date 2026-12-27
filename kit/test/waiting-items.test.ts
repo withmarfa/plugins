@@ -5,6 +5,7 @@ import type { KindMapping, StatusField } from "../src/mapping.js";
 import {
   Harness,
   linkedType,
+  noteType,
   testFields,
   vendor,
   type Vendor,
@@ -127,13 +128,13 @@ function carry(type: string, rewrite = true, more: Partial<KindMapping> = {}) {
   harness.server.saveMapping();
   if (rewrite) ask();
 }
-function ask(): void {
+function ask(kind = "entry"): void {
   const { mapping } = harness.server;
   asked += 1;
   mapping.rewrites.push({
     number: asked,
     version: mapping.version,
-    kinds: ["entry"],
+    kinds: [kind],
     requested_at: "2026-09-25T09:00:00.000Z",
   });
 }
@@ -689,6 +690,85 @@ describe("where an item that waits stands", () => {
     expect(harness.problems()[`link-put-back:${id}`]).toBeDefined();
   });
 
+  it("goes to the archive and out of it at the service", async () => {
+    const { id } = await twoWait();
+    harness.server.transition(id, "archived");
+    await ran();
+    expect(sent()).toEqual(["archived 1"]);
+    harness.server.transition(id, "active");
+    await ran();
+    expect(sent()).toEqual(["restored 1"]);
+    await ran();
+    expect(sent()).toEqual([]);
+  });
+
+  it.each([
+    ["cleared it", null, true],
+    ["cleared it", null, false],
+    ["typed another", "3", true],
+  ])(
+    "is purged at the service by the agreed link where a person %s (%s) and a run saw that (in the bin too: %s)",
+    async (_, to, inBin) => {
+      const { id } = await twoWait();
+      set("1", { vendor_id: to });
+      await ran();
+      harness.server.trash(id);
+      if (inBin) await ran();
+      harness.server.purgeById(id);
+      await ran();
+      expect(sent()).toEqual(["purged 1"]);
+      await ran();
+      expect(sent()).toEqual([]);
+      expect(titled("1")).toEqual([]);
+      expect(service.has("3")).toBe(true);
+    },
+  );
+
+  it.each([null, "3"])(
+    "says that its purge isn't sent where no run saw a person change its link (to %s)",
+    async (to) => {
+      const { id } = await twoWait();
+      set("1", { vendor_id: to });
+      harness.server.trash(id);
+      harness.server.purgeById(id);
+      await ran();
+      expect(sent()).toEqual([]);
+      expect(harness.problems()[`purge-unvouched:${id}`]).toContain(
+        "delete it there",
+      );
+      expect(titled("1")).toEqual([]);
+    },
+  );
+
+  it("says nothing of a changed link where nobody changed it, whichever request its remake is cut off at", async () => {
+    for (let at = 1; ; at += 1) {
+      await harness.close();
+      await fresh();
+      held.journaled = true;
+      const { id } = await twoWait();
+      harness.server.trash(id);
+      await ran();
+      harness.server.restore(id);
+      again(id);
+      held.changes.length = 0;
+      held.entries = [...service.values()];
+      let requests = 0;
+      const code = await harness.cutOff(held, () => (requests += 1) === at);
+      await ran(2);
+      set("1", { status: "todo" });
+      await ran();
+      expect(only("1"), String(at)).toMatchObject({
+        id,
+        type: own,
+        properties: { vendor_id: "9" },
+      });
+      expect(Object.keys(harness.problems()), String(at)).toEqual([
+        expect.stringMatching(/^rewrite:/),
+      ]);
+      if (code === 0) break;
+    }
+  });
+
   it("moves with the link that it was made again under before its kind left", async () => {
     await ran();
     carry(todo);
@@ -836,6 +916,66 @@ describe("where an item that waits stands", () => {
     expect(titled("1")).toEqual([]);
     expect(harness.server.mapping.rewrites).toEqual([]);
     expect(harness.problems()["remembered"]).toContain("1 entry");
+  });
+});
+
+describe("a rewrite", () => {
+  it.each([
+    [403, "forbidden"],
+    [409, "conflict"],
+    [500, "internal_error"],
+  ])(
+    "that is done and that Marfa won't clear (%i) is said on each run until it does",
+    async (status, code) => {
+      await waiting();
+      set("1", { status: "todo" });
+      harness.server.refuseWhere(
+        "POST /plugins/test/connector/mapping/rewrite/done",
+        () => true,
+        status,
+        code,
+      );
+      for (let at = 0; at < 2; at += 1) {
+        harness.lines.length = 0;
+        await ran();
+        expect(only("1").type).toBe(own);
+        expect(harness.problems()).toEqual({
+          [`rewrite:${String(asked)}`]: expect.stringContaining(
+            "could not be cleared",
+          ) as unknown,
+        });
+        expect(harness.lastRun().summary).toContain("could not be cleared");
+        expect(harness.lines.join("\n")).not.toContain("cleared: ");
+      }
+      harness.server.stopRefusing();
+      await ran();
+      expect(harness.server.mapping.rewrites).toEqual([]);
+      expect(harness.problems()).toEqual({});
+    },
+  );
+
+  it("that waits still says why where another can't reach its type", async () => {
+    held.notes = [
+      { source_id: "n:1", properties: { title: "Note", vendor_id: "n1" } },
+    ];
+    harness.server.types.set(noteType.id, { ...noteType });
+    harness.server.grants = {
+      type_permissions: { [own]: "write", [noteType.id]: "write" },
+    };
+    const { mapping } = harness.server;
+    mapping.kinds["note"] = { enabled: true, target_type: plan };
+    const { id } = await waiting();
+    const waits = asked;
+    mapping.version += 1;
+    mapping.kinds["note"] = { enabled: true, target_type: noteType.id };
+    harness.server.saveMapping();
+    ask("note");
+    harness.server.withheldReach.add(plan);
+    expect(await run()).toBe(1);
+    const { summary } = harness.lastRun();
+    expect(summary).toContain(`the rewrite ${String(waits)} of entry`);
+    expect(summary).toContain(id);
+    expect(summary).toContain(`the rewrite ${String(asked)} of note`);
   });
 });
 

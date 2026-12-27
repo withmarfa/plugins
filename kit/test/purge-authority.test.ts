@@ -866,16 +866,17 @@ describe("what the state keeps of it", () => {
   });
 
   it("is the newest it has room for, those that changed last to go", () => {
-    const proof = new PurgeProof({}, true);
+    const proof = new PurgeProof({}, true, () => "kind");
     proof.noteAgreed("changed", "link", true);
     for (let at = 0; at < 6_000; at += 1)
       proof.noteAgreed(String(at), "link", false);
     const { agreedSince = "" } = proof.agreed(0, "passed", true);
     expect(agreedSince.length).toBeLessThan(54_000);
-    const next = new PurgeProof({ agreedSince }, true);
-    expect(next.agreedSince("changed", "link")).toBe(true);
-    expect(next.agreedSince("5999", "link")).toBe(true);
-    expect(next.agreedSince("0", "link")).toBe(false);
+    const next = new PurgeProof({ agreedSince }, true, () => "kind");
+    expect(next.agreedSince("kind", "changed", "link")).toBe(true);
+    expect(next.agreedSince("kind", "5999", "link")).toBe(true);
+    expect(next.agreedSince("kind", "0", "link")).toBe(false);
+    expect(next.agreedSince("other", "5999", "link")).toBe(false);
   });
 
   it("starts from a whole read of the items, kept though the run then stops", async () => {

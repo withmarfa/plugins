@@ -248,6 +248,8 @@ export interface Spec {
     // Each owner's item whose link another row also holds, by the other row.
     readonly linkHeld: Map<string, string>;
   };
+  // Names the other kind that the vendor holds an item of this one's type as.
+  readonly otherKind?: (item: Item) => string | undefined;
 }
 
 // An item on the kind's target whose source no connector holds. A row of
@@ -298,8 +300,10 @@ export function forRow(
     return forRowOf(there, item, entry, archiving);
   const owners = item !== undefined && ownersItem(kind, item);
   if (
-    owners &&
-    (kind.ownerItems?.sync !== true || kind.ownerItems.linkHeld.has(item.id))
+    (owners &&
+      (kind.ownerItems?.sync !== true ||
+        kind.ownerItems.linkHeld.has(item.id))) ||
+    (item && kind.otherKind?.(item)) !== undefined
   )
     return { ...kind, owned: false, twoWay: false };
   const spec = forRowOf(kind, item, entry, archiving);
@@ -753,8 +757,13 @@ export interface Hooks {
   omitted?(): void;
   // A connection is not as the vendor has it, and nothing is kept to mend it.
   unresolved?(): void;
+  // Before new rows, so that no other kind takes the type they land on if the
+  // run stops.
+  landing?(type: string): Promise<void>;
   // The ids a new row's create connects it to, by edge type.
   connectionsOfNew?(entry: Entry): Record<string, string[]>;
+  // The row is on this kind's type, and the vendor holds it as one of another.
+  ofOtherKind?(id: string, kind: string): void;
   condition(key: string, message: string): void;
   note(message: string): void;
   fenced(): boolean;
@@ -2606,6 +2615,7 @@ export class Rows {
   private async createPage(page: readonly Making[]): Promise<void> {
     const [first] = page;
     if (first === undefined) return;
+    await this.hooks.landing?.(this.kind.type);
     this.checkStopped();
     let results;
     try {
@@ -3529,7 +3539,11 @@ export class Rows {
     await this.store.fetch(own.map((item) => item.id));
     return new Set(
       own
-        .filter((item) => isTold(this.kind, item, this.store.get(item.id)))
+        .filter(
+          (item) =>
+            isTold(this.kind, item, this.store.get(item.id)) &&
+            this.kind.otherKind?.(item) === undefined,
+        )
         .map((item) => item.id),
     );
   }
@@ -4024,7 +4038,13 @@ export class Rows {
     if (item.source === this.kind.source && item.source_id !== undefined) {
       this.byKey.set(item.source_id, item.id);
     }
-    const value = this.linkOf(item.properties);
+    const shared = this.kind.ownerItems;
+    const isOwners = ownersItem(this.kind, item);
+    const elsewhere = this.kind.otherKind?.(item);
+    if (elsewhere !== undefined && (!isOwners || shared?.sync === true))
+      this.hooks.ofOtherKind?.(item.id, elsewhere);
+    const value =
+      elsewhere === undefined ? this.linkOf(item.properties) : undefined;
     // A row relinked gives up the value it carried, or an entry under the
     // old value would still find it.
     const before = this.linkByRow.get(item.id);
@@ -4040,10 +4060,9 @@ export class Rows {
     const holder = this.byLink.get(value);
     const other =
       holder === undefined || holder === item.id ? undefined : holder;
-    const shared = this.kind.ownerItems;
-    if (shared !== undefined && ownersItem(this.kind, item)) {
+    if (isOwners) {
       if (other === undefined) {
-        if (shared.sync) this.ownerLinks?.add(this.kind.type, value);
+        if (shared?.sync === true) this.ownerLinks?.add(this.kind.type, value);
         this.byLink.set(value, item.id);
         return;
       }

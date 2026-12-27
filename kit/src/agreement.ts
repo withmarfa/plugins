@@ -65,6 +65,14 @@ export const agreedUnder = (
   marfa: { ...agreement.marfa, [field]: mark(link) },
 });
 
+// The kind that the vendor holds the item as, by its own type.
+export const agreedAs = ({
+  of,
+  link,
+  attempted,
+}: Agreement): string | undefined =>
+  link === undefined && attempted === undefined ? undefined : of;
+
 // Fields kept as Marfa has them over the vendor's change, and the reverse.
 export interface Conflicts {
   readonly kept?: readonly string[];
@@ -133,6 +141,9 @@ export interface Agreement {
   // The vendor's marks from before the trash it took, `""` for none, of the
   // fields its answer to that trash moved. The row never took those.
   beforeBin?: Record<string, string>;
+  // The own type of the kind that it is agreed as, where the connector has more
+  // than one: the item can be on a type of another since.
+  of?: string;
   // A conflicted copy a kind never creates at the vendor, kept so removing its
   // tag does not have it created.
   copy?: true;

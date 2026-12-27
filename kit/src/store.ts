@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import {
+  agreedAs,
   agreementIn,
   at,
   held,
@@ -688,6 +689,8 @@ export class Store {
       acknowledged(id: string): void;
       agreed(id: string, link: string, changed: boolean): void;
       unagreed(id: string): void;
+      // The own type of the kind that syncs it.
+      kindOf(id: string): string | undefined;
       check(): void;
     },
   ) {}
@@ -905,6 +908,8 @@ export class Store {
     ] as const)
       if (next[key] === undefined && was?.[key] !== undefined)
         Object.assign(next, { [key]: was[key] });
+    const of = (was && agreedAs(was)) ?? this.hooks?.kindOf(id);
+    if (of !== undefined) next.of = of;
     for (const key of ["byHand", "unsent", "wrote", "beside"] as const)
       if (Object.keys(next[key] ?? {}).length === 0)
         Reflect.deleteProperty(next, key);

@@ -155,6 +155,7 @@ export class RowsBehind {
   }
 
   read(
+    source: string,
     view: (item: Item) => Item,
     linkField: string | undefined,
     agreementOf: (id: string) => Agreement | undefined = () => undefined,
@@ -182,7 +183,7 @@ export class RowsBehind {
     const purgedCopies: string[] = [];
     for (const [id, seen] of this.log.rows) {
       const last = seen.frames.at(-1)?.item;
-      if (!seen.purged || last === undefined) continue;
+      if (!seen.purged || last?.source !== source) continue;
       // Marfa gives a copy no natural key, and it holds its original's link.
       if (last.source_id === undefined) {
         const tags = this.log.tags.get(id)?.flatMap((shown) => shown.tags);
