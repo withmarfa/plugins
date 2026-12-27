@@ -883,6 +883,57 @@ describe("a change of which GitHub took some relations", () => {
   });
 });
 
+it.each([
+  ["read first", 1],
+  ["read last", 2],
+])(
+  "keeps a public issue's links into a private repository of its own account while an edit waits, in an account %s",
+  async (_, own) => {
+    github.installations = [
+      { id: 1, login: "one" },
+      { id: 2, login: "two" },
+    ];
+    const near = github.addRepository("near/public", {
+      installation: own,
+      private: false,
+    });
+    const hidden = github.addRepository("near/private", { installation: own });
+    github.addIssue(
+      github.addRepository("far/tracker", { installation: 3 - own }),
+    );
+    const issue = github.addIssue(near);
+    const [related, blocker] = [
+      github.addIssue(hidden),
+      github.addIssue(hidden),
+    ];
+    issue.relates_to = [related.node];
+    related.relates_to = [issue.node];
+    issue.blocked_by = [blocker.node];
+    await once();
+    await once();
+    const drawn = () => [
+      ...links(issue.node, "github.relates-to"),
+      ...links(related.node, "github.relates-to"),
+      ...links(issue.node, "github.blocked-by"),
+    ];
+    const before = drawn();
+    expect(before).toHaveLength(2);
+
+    marfa.edit(row(issue.node).id, { title: "Edited" });
+    github.writesLimited = { left: 99, status: 403 };
+    for (let runs = 0; runs < 2; runs += 1) {
+      await once();
+      expect(drawn()).toEqual(before);
+      marfa.advance(1000);
+    }
+    github.writesLimited = undefined;
+    marfa.advance(3_600_000);
+    await once();
+    expect(issue.title).toBe("Edited");
+    expect(drawn()).toEqual(before);
+  },
+);
+
 it("maps symmetric links and duplicates onto declared issue connections", () => {
   const entry = issueEntry(
     {

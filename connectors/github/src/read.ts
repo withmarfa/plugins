@@ -1066,6 +1066,10 @@ async function readAll(
           homesOf,
           check,
           unsent: unsent.get(at.installation) ?? [],
+          clientOf: (one) => {
+            const home = listed.get(one);
+            return home && clients.get(home.installation);
+          },
           reached: (keys) => {
             coverage.reached(...keys);
           },
@@ -1356,6 +1360,25 @@ async function takeOut(
   return remaining > 0;
 }
 
+// Another account's token isn't shown what a public issue is linked to in a private repository of its own account.
+async function seenFromHome(
+  octokit: Client,
+  ids: readonly string[],
+  clientOf: (repository: string) => Client | undefined,
+): Promise<Awaited<ReturnType<typeof issuesByNode>>> {
+  const seen = await issuesByNode(octokit, ids);
+  const here: typeof seen = [];
+  const elsewhere = new Map<Client, string[]>();
+  for (const one of seen) {
+    const home = clientOf(one.issue.repository.node);
+    if (home === undefined || home === octokit) here.push(one);
+    else elsewhere.set(home, [...(elsewhere.get(home) ?? []), one.issue.node]);
+  }
+  for (const [home, nodes] of elsewhere)
+    here.push(...(await issuesByNode(home, nodes)));
+  return here;
+}
+
 async function syncRepository(
   context: Context,
   octokit: Client,
@@ -1370,6 +1393,7 @@ async function syncRepository(
     homesOf: HomesOf;
     check: boolean;
     unsent: readonly string[];
+    clientOf: (repository: string) => Client | undefined;
     reached: (keys: readonly string[]) => void;
   },
 ): Promise<Kept> {
@@ -1484,9 +1508,10 @@ async function syncRepository(
   ];
   const beside = [
     ...unchanged,
-    ...(await issuesByNode(
+    ...(await seenFromHome(
       octokit,
       around.filter((id) => !listedNodes.has(id)),
+      options.clientOf,
     )),
   ];
   const canonicalSources = new Map<string, Relations>([
