@@ -1677,6 +1677,214 @@ describe("what a condition says to do with an item that waits", () => {
   });
 });
 
+// The mapping says that the service isn't told of such a clear.
+describe("a status that a person clears under a mapping that doesn't send it", () => {
+  const clear = (): Row => set("1", { status: null });
+  const seen: string[] = [];
+  const runs = async (times: number): Promise<void> => {
+    for (let at = 0; at < times; at += 1) {
+      await ran();
+      seen.push(...sent());
+    }
+  };
+  // The service holds the item as finished.
+  async function finished(status?: string): Promise<void> {
+    seen.length = 0;
+    service.set("1", entry("1", { status: "completed" }));
+    await ran();
+    carry(todo);
+    await ran();
+    if (status !== undefined) {
+      set("1", { status });
+      await ran();
+    }
+  }
+  const moved = (to: string, status: string): void => {
+    expect(only("1"), said()).toMatchObject({
+      type: to,
+      properties: { status },
+    });
+    expect(seen).toEqual([]);
+    expect(service.get("1")?.properties["status"]).toBe("completed");
+    expect(harness.server.mapping.rewrites).toEqual([]);
+    expect(harness.problems()).toEqual({});
+  };
+
+  it.each([
+    [own, "completed", true],
+    [own, "completed", false],
+    [plan, "closed", true],
+    [plan, "closed", false],
+  ])(
+    "takes the service's word as its kind is mapped onto %s (%s), where a run saw it cleared: %s",
+    async (to, lands, isSeen) => {
+      await finished();
+      clear();
+      if (isSeen) {
+        await runs(2);
+        expect(said()).toContain("not told of the status none");
+      }
+      carry(to);
+      await runs(3);
+      moved(to, lands);
+      expect(harness.lines.join("\n")).toContain(
+        `the vendor's status on ${only("1").id} replaces none`,
+      );
+    },
+  );
+
+  it.each([true, false])(
+    "takes the service's word where the item waited, and a condition had said how it moves: %s",
+    async (isSaid) => {
+      await finished("doing");
+      carry(own);
+      if (isSaid) {
+        await runs(2);
+        expect(said()).toContain("(doing)");
+      }
+      clear();
+      await runs(3);
+      moved(own, "completed");
+    },
+  );
+
+  it.each([own, plan])(
+    "takes the service's word on %s, whichever request the rewrite is cut off at",
+    async (to) => {
+      for (let at = 1; ; at += 1) {
+        await harness.close();
+        await fresh();
+        await ran();
+        carry(todo);
+        await ran();
+        clear();
+        await ran();
+        service.set("1", entry("1", { status: "completed" }));
+        carry(to);
+        held.entries = [...service.values()];
+        held.changes.length = seen.length = 0;
+        let requests = 0;
+        const code = await harness.cutOff(held, () => (requests += 1) === at);
+        seen.push(...sent());
+        await runs(2);
+        moved(to, to === own ? "completed" : "closed");
+        if (code === 0) break;
+      }
+    },
+    120_000,
+  );
+
+  it("takes the service's word where that changed as a person emptied the text that held it", async () => {
+    seen.length = 0;
+    mapText();
+    await ran();
+    carry(text, true, mapped);
+    await ran();
+    set("1", { progress: null });
+    service.set("1", entry("1", { status: "completed" }));
+    await runs(2);
+    expect(only("1").properties["progress"]).toBeUndefined();
+    carry(own);
+    await runs(1);
+    moved(own, "completed");
+    carry(todo);
+    await runs(1);
+    carry(own);
+    await runs(1);
+    moved(own, "completed");
+  });
+
+  it("follows the service's next change", async () => {
+    await finished();
+    clear();
+    await runs(1);
+    carry(own);
+    await runs(1);
+    service.set("1", entry("1", { status: "open" }));
+    await runs(2);
+    expect(only("1").properties["status"]).toBe("open");
+    expect(seen).toEqual([]);
+    expect(harness.problems()).toEqual({});
+  });
+
+  it.each([
+    ["todo", ""],
+    ["open", ", or set it to open"],
+  ])(
+    "is offered as the way that sends nothing where no agreed word is known, beside a word of both types (%s)",
+    async (first, or) => {
+      harness.server.types.set(
+        todo,
+        typed(
+          todo,
+          false,
+          [first, "not_started"],
+          ["doing", "in_progress"],
+          ["done", "completed"],
+        ),
+      );
+      await finished("doing");
+      const { paired } = harness.agreement(only("1").id) as {
+        paired: Record<string, unknown>;
+      };
+      delete paired["base"];
+      carry(own);
+      await runs(2);
+      expect(said().split(" move, ")[1]).toBe(
+        `clear its status, and set it again once it has moved${or}`,
+      );
+      clear();
+      await runs(3);
+      moved(own, "completed");
+    },
+  );
+});
+
+describe("a status that a person clears under a mapping that sends it", () => {
+  beforeEach(() => {
+    harness.server.types.set(
+      todo,
+      typed(todo, false, ["open", "not_started"], ["completed", "completed"]),
+    );
+  });
+
+  it.each([true, false])(
+    "is cleared at the service, and stays so on the kind's own type, where a run sent it first: %s",
+    async (isSent) => {
+      service.set("1", entry("1", { status: "completed" }));
+      await ran();
+      carry(todo);
+      await ran();
+      set("1", { status: null });
+      if (isSent) {
+        await ran();
+        expect(sent()).toEqual(["updated 1"]);
+      }
+      carry(own);
+      await ran();
+      expect(sent()).toEqual(isSent ? [] : ["updated 1"]);
+      await ran();
+      expect(sent()).toEqual([]);
+      expect(only("1").type).toBe(own);
+      expect(only("1").properties["status"] ?? null).toBeNull();
+      expect(service.get("1")?.properties["status"] ?? null).toBeNull();
+      expect(harness.problems()).toEqual({});
+    },
+  );
+
+  it("moves onto a type with no status", async () => {
+    mapNote();
+    await ran();
+    carry(todo);
+    await ran();
+    set("1", { status: null });
+    carry(note);
+    await ran(2);
+    expect(only("1").type).toBe(note);
+    expect(harness.server.mapping.rewrites).toEqual([]);
+  });
+});
+
 it("says a way that works though the rewrite before was cut off at any request", async () => {
   const board = "my.board";
   for (let at = 1; ; at += 1) {

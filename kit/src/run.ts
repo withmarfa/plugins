@@ -1429,8 +1429,9 @@ function returning(
   agreement: Agreement | undefined,
   former: Former | undefined,
   kindFields: readonly string[],
-  statusField?: string,
-  link?: string,
+  statusField: string | undefined,
+  link: string | undefined,
+  keepsStatus: boolean,
 ): Return {
   const own: Record<string, unknown> = { ...(versions[0] ?? {}) };
   const before = former?.read(row.properties);
@@ -1479,7 +1480,7 @@ function returning(
       // word.
       const paired = agreement.paired;
       const original = paired && lastVendorWord(paired);
-      if (paired?.choice !== undefined) edited.add(field);
+      if (keepsStatus) edited.add(field);
       const read =
         before === undefined || unread.has(field)
           ? undefined
@@ -1496,7 +1497,13 @@ function returning(
       else older.push(field);
       // An exact local baseline can differ from the vendor's, for example
       // when the row policy kept it. The move preserves both sides.
-      const local = paired?.type === row.type ? paired.base : undefined;
+      // One that a person cleared, unsent, takes the vendor's, which may have
+      // changed since.
+      const local =
+        paired?.type === row.type &&
+        (keepsStatus || paired.choice !== null || word === undefined)
+          ? paired.base
+          : undefined;
       if (
         local === null
           ? former.fields?.statusIdentity()
@@ -2120,6 +2127,9 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             ? formerType?.status?.field
             : reading.fields?.targetStatusField()
           : statusName;
+        // The owner is told that any other mapping sends no clear, so one made
+        // under it must not reopen what the vendor holds as finished.
+        const clearsWereSent = reading?.fields?.sendsClear() === true;
         const prior = kept?.mapping?.kinds[name];
         const priorField =
           statusName === undefined ? undefined : prior?.fields?.[statusName];
@@ -2347,6 +2357,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           // The move to a type with no status leaves the word out, and says so.
           const decision =
             chosen === undefined ||
+            (chosen === null && back && !clearsWereSent) ||
             (destinationStatus === undefined && (!back || chosen === null))
               ? "fallback"
               : "choice";
@@ -2372,7 +2383,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               clears:
                 back &&
                 agreed === undefined &&
-                planned.fields?.sendsClear() === false,
+                (!clearsWereSent || planned.fields?.sendsClear() === false),
               lands: (word) => landsAs(word) !== undefined,
               unplaced: back ? stands : (live ?? undefined),
             });
@@ -2428,6 +2439,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               kind.fields,
               statusName,
               link,
+              decision === "choice",
             );
             // Only a conflicted copy has no natural key, and the link it holds
             // on a type that keeps it as a plain property is its original's.
@@ -2558,6 +2570,15 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             const { movedRow, landing } = await enter(row, wanted);
             moved += 1;
             behind?.moved(row.id);
+            if (
+              decision === "fallback" &&
+              choice === null &&
+              destinationStatus !== undefined &&
+              typeof landing.properties[destinationStatus.field] === "string"
+            )
+              setup.logger.info(
+                `the vendor's status on ${row.id} replaces none, which the vendor was not told of`,
+              );
             count.live -= 1;
             if (kept?.moving !== undefined)
               kept.moving.landed[row.id] = landedAs(row, movedRow.properties);
