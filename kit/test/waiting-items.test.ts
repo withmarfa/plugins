@@ -830,6 +830,55 @@ describe("where an item that waits stands", () => {
     expect(harness.server.mapping.rewrites).toEqual([]);
   });
 
+  it.each([
+    ["from", "once it moves"],
+    ["to", "at once"],
+  ])(
+    "stops no run where a person draws a connection %s it, which is sent %s",
+    async (end) => {
+      const near = "test.near";
+      held.connections = [
+        {
+          id: near,
+          cardinality: "many-to-many",
+          from_type_constraints: [own],
+          to_type_constraints: [own],
+        },
+      ];
+      harness.server.grants.edge_permissions = { [near]: "write" };
+      const nearTo = (of: string, ...links: string[]): void => {
+        service.set(of, {
+          ...entry(of),
+          connections: { [near]: links.map((id) => ({ type: own, id })) },
+        });
+      };
+      for (const of of ["1", "2"]) nearTo(of);
+      const drawn: string[] = [];
+      held.duringChange = (change) => {
+        for (const { properties } of change.connections?.[near]?.added ?? []) {
+          const link = String(properties["vendor_id"]);
+          drawn.push(`${linkOf(change)} to ${link}`);
+          nearTo(linkOf(change), link);
+        }
+      };
+      const { id } = await waiting();
+      const [from, to] = end === "from" ? ["1", "2"] : ["2", "1"];
+      harness.server.drawEdge(only(from).id, only(to).id, near);
+      service.set("3", entry("3", { note: "theirs" }));
+      await ran(2);
+      expect(only("3").properties["note"]).toBe("theirs");
+      expect(said()).toContain(id);
+      expect(only("1").type).toBe(todo);
+      expect(drawn).toEqual(end === "from" ? [] : ["2 to 1"]);
+      set("1", { status: "todo" });
+      await ran(2);
+      expect(only("1").type).toBe(own);
+      expect(drawn).toEqual([`${from} to ${to}`]);
+      expect(harness.server.edges).toHaveLength(1);
+      expect(harness.problems()).toEqual({});
+    },
+  );
+
   it("is offered to `preflight` with the rest", async () => {
     const { id } = await twoWait();
     const offered: string[] = [];
