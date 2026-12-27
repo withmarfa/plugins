@@ -1,0 +1,329 @@
+import assert from "node:assert/strict";
+import { request } from "node:http";
+import { text } from "node:stream/consumers";
+import { createClient, type MarfaClient } from "@withmarfa/client";
+import { check } from "./check.js";
+import {
+  ConnectorUnderProof,
+  create,
+  edit,
+  hostMintedKey,
+  purge,
+  registration,
+  restore,
+  rowsOf,
+  setTags,
+  trash,
+  type Item,
+} from "./connector.js";
+import { installerKeyAt, installTypes } from "./install.js";
+import { ProofServer } from "./server.js";
+import { TodoistStub } from "./todoist-stub.js";
+
+const own = "todoist.task";
+const left = "common.ticket.task";
+
+const wholeInstance = {
+  label: "restore proof",
+  source: "restore-proof",
+  permissions: [
+    "backups.manage",
+    "config.manage",
+    "connectors.manage",
+    "keys.manage",
+    "schema.write",
+    "blobs.manage",
+    "items.purge",
+  ],
+  type_permissions: { "*": "write" },
+  extension_permissions: { "*": "write" },
+  edge_permissions: { "*": "write" },
+  metadata_permissions: { "*": "write" },
+  profile_permissions: { "*": "write" },
+};
+
+async function archiveOf(url: string, key: string): Promise<Buffer> {
+  const answer = await fetch(`${url}/export?format=archive&state=any`, {
+    headers: { authorization: `Bearer ${key}` },
+  });
+  if (!answer.ok)
+    throw new Error(`the export was refused: ${await answer.text()}`);
+  return Buffer.from(await answer.arrayBuffer());
+}
+
+// Marfa restores for a person's sign-in or its own machine, never for a key.
+async function restoreInto(
+  socketPath: string,
+  archive: Buffer,
+): Promise<string> {
+  const { statusCode, said } = await new Promise<{
+    statusCode: number | undefined;
+    said: string;
+  }>((resolve, reject) => {
+    const sending = request(
+      {
+        socketPath,
+        path: "/restore",
+        method: "POST",
+        headers: { "content-type": "application/x-tar" },
+      },
+      (answer) => {
+        text(answer).then((said) => {
+          resolve({ statusCode: answer.statusCode, said });
+        }, reject);
+      },
+    );
+    sending.once("error", reject);
+    sending.end(archive);
+  });
+  if (statusCode !== 200) throw new Error(`the restore was refused: ${said}`);
+  return said;
+}
+
+// What each command asks of Todoist, but for what one alone names.
+const asked = (todoist: TodoistStub, from: number): string[] =>
+  todoist
+    .commands()
+    .slice(from)
+    .map(({ type, args }) =>
+      [type, args["id"] ?? args["content"], args["description"]]
+        .filter((part) => part !== undefined && part !== "")
+        .join(" "),
+    )
+    .sort();
+
+export async function proveRestoredBackup(
+  marfa: MarfaClient,
+  url: string,
+  mintKey: ProofServer["mintKey"],
+): Promise<void> {
+  const todoist = await new TodoistStub("todoist-proof-token").start();
+  const other = new ProofServer();
+  try {
+    const at = (
+      where: string,
+      key: { readonly key: string },
+    ): ((exits?: boolean) => Promise<string>) => {
+      const runner = new ConnectorUnderProof("todoist", where, key.key, {
+        todoist_api_token: "todoist-proof-token",
+        todoist_api_url: todoist.url,
+      });
+      return async (exits = true) => {
+        const { code, output } = await runner.once();
+        if ((code === 0) !== exits)
+          throw new Error(`the run exited ${String(code)}: ${output}`);
+        return output;
+      };
+    };
+    const rowIn = async (
+      client: MarfaClient,
+      id: string,
+      type = own,
+    ): Promise<Item> => {
+      const found = (await rowsOf(client, type, "todoist")).get(
+        `${todoist.account}:${id}`,
+      );
+      if (found === undefined) throw new Error(`no ${type} for task ${id}`);
+      return found;
+    };
+    const refuse = (
+      when?: (request: { commands?: unknown[] | undefined }) => boolean,
+    ): void => {
+      todoist.forgetRefusals();
+      for (let time = 0; time < 99; time += 1)
+        todoist.refuseNext(503, when && { when });
+    };
+    let version = 0;
+    const mapOnto = async (where: string, type: string): Promise<void> => {
+      const owner = createClient({
+        baseUrl: where,
+        credential: installerKeyAt(where),
+      });
+      const params = { path: { name: "todoist" } };
+      const fields = ["title", "description", "status"];
+      const saved = await owner.PUT("/plugins/{name}/connector/mapping", {
+        params,
+        body: {
+          version,
+          kinds: {
+            task: {
+              enabled: true,
+              target_type: type,
+              ...(type !== own && {
+                fields: Object.fromEntries(
+                  fields.map((field) => [field, { from: field }]),
+                ),
+              }),
+            },
+          },
+        },
+      });
+      if (saved.data === undefined)
+        throw new Error(`no mapping: ${JSON.stringify(saved.error)}`);
+      version = saved.data.version;
+      const { error } = await owner.POST(
+        "/plugins/{name}/connector/mapping/rewrite",
+        { params, body: { kinds: ["task"] } },
+      );
+      if (error !== undefined)
+        throw new Error(`no rewrite: ${JSON.stringify(error)}`);
+    };
+
+    const run = at(url, await hostMintedKey(url, "todoist"));
+    const names = ["edited", "unread", "binned", "purged", "tagged", "done"];
+    todoist.put(
+      ...[...names, "waits", "new-edit", "new-bin", "new-purge"].map((id) =>
+        todoist.task(id, { content: id }),
+      ),
+    );
+    await installTypes(url, "tickets");
+    let sent = 0;
+    await check(
+      "restored-backup: edits, a trash, a purge, a label, a completed task and a new one wait to be sent to Todoist, one of them on a type its kind has left",
+      async () => {
+        await run();
+        await mapOnto(url, left);
+        await run();
+        await edit(marfa, await rowIn(marfa, "waits", left), {
+          status: "backlog",
+        });
+        await run();
+        await mapOnto(url, own);
+        await run();
+        assert.equal((await rowIn(marfa, "waits", left)).type, left);
+        await edit(marfa, await rowIn(marfa, "edited"), {
+          description: "Old words",
+        });
+        const { id: purged } = await rowIn(marfa, "purged");
+        await trash(marfa, (await rowIn(marfa, "binned")).id);
+        await trash(marfa, purged);
+        await purge(marfa, purged);
+        await setTags(marfa, (await rowIn(marfa, "tagged")).id, ["Old"]);
+        await edit(marfa, await rowIn(marfa, "done"), { status: "completed" });
+        await create(marfa, own, { title: "Old task" });
+        await edit(marfa, await rowIn(marfa, "waits", left), {
+          description: "Old words",
+        });
+        refuse(({ commands }) => (commands?.length ?? 0) > 0);
+        await run().catch(() => undefined);
+        await edit(marfa, await rowIn(marfa, "unread"), {
+          description: "Old words",
+        });
+        const named = asked(todoist, 0);
+        assert.ok(named.length > 0, "nothing was tried");
+        return `Todoist answered 503 to each of ${String(named.length)}: ${named.join(", ")}`;
+      },
+    );
+
+    const archive = await archiveOf(url, (await mintKey(wholeInstance)).key);
+    const booted = await other.boot();
+    const there = createClient({
+      baseUrl: booted.url,
+      credential: booted.key,
+    });
+    const said = await restoreInto(other.socket, archive);
+    const key = await hostMintedKey(booted.url, "todoist");
+    const runThere = at(booted.url, key);
+    const manager = createClient({
+      baseUrl: booted.url,
+      credential: booted.managementKey,
+    });
+    const problems = async (): Promise<string> =>
+      Object.entries((await registration(manager, key.id)).problems)
+        .map(([name, message]) => `${name}: ${message}`)
+        .join("\n");
+
+    await check(
+      "restored-backup: another Marfa, restored from its archive, sends Todoist none of it and says so, but sends what is done there after a first run that Todoist stopped",
+      async () => {
+        // Somebody works on in Todoist after the backup.
+        for (const id of ["edited", "waits"])
+          todoist.edit(id, { description: "Newer words" });
+        refuse();
+        await runThere(false);
+        const first = await problems();
+        await edit(there, await rowIn(there, "new-edit"), {
+          description: "New words",
+        });
+        const purged = (await rowIn(there, "new-purge")).id;
+        await trash(there, (await rowIn(there, "new-bin")).id);
+        await trash(there, purged);
+        await purge(there, purged);
+        await create(there, own, { title: "New task" });
+        todoist.forgetRefusals();
+        sent = todoist.commands().length;
+        await runThere();
+        const now = asked(todoist, sent);
+        assert.deepEqual(now, [
+          "item_add New task",
+          "item_delete new-bin",
+          "item_delete new-purge",
+          "item_update new-edit New words",
+        ]);
+        sent = todoist.commands().length;
+        await runThere();
+        await runThere();
+        assert.deepEqual(asked(todoist, sent), []);
+        for (const part of [
+          "restored: ",
+          "purges-let-go:restored: 1 purge",
+          `restored-binned:${own}: 1 row`,
+          (await rowIn(there, "binned")).id,
+          `restored-made:${own}: 1 row`,
+        ])
+          assert.ok(first.includes(part), `${part} is not in ${first}`);
+        assert.doesNotMatch(first, /last turned on|no longer holds/);
+        const last = await problems();
+        for (const id of ["unread", "done"])
+          assert.ok(
+            last.includes(`on ${(await rowIn(there, id)).id} waited in the`),
+            `${id} is not in ${last}`,
+          );
+        assert.equal(
+          (await rowIn(there, "edited")).properties["description"],
+          "Newer words",
+        );
+        return `restored ${said.slice(0, 32)}; ${now.join(", ")}; ${first}`;
+      },
+    );
+
+    await check(
+      "restored-backup: the item that waited moves once its word fits, and its edit from the backup isn't sent over Todoist's newer one",
+      async () => {
+        await edit(there, await rowIn(there, "waits", left), {
+          status: "not_started",
+        });
+        await runThere();
+        await runThere();
+        assert.deepEqual(asked(todoist, sent), []);
+        const row = await rowIn(there, "waits");
+        assert.equal(row.properties["description"], "Newer words");
+        return `on ${row.type} with ${row.properties["description"]}`;
+      },
+    );
+
+    await check(
+      "restored-backup: an edit from the backup typed again, and an item from its bin restored and trashed again, reach Todoist",
+      async () => {
+        await edit(there, await rowIn(there, "unread"), {
+          description: "New words",
+        });
+        const { id } = await rowIn(there, "binned");
+        await restore(there, id);
+        await runThere();
+        await trash(there, id);
+        await runThere();
+        const later = asked(todoist, sent);
+        for (const one of [
+          "item_update unread New words",
+          "item_delete binned",
+        ])
+          assert.ok(later.includes(one), later.join(", "));
+        return later.join(", ");
+      },
+    );
+  } finally {
+    await other.stop();
+    await todoist.close();
+  }
+}

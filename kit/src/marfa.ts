@@ -975,17 +975,19 @@ export class Marfa {
     return data;
   }
 
+  // Answers the instance's own time.
   async heartbeat(
     id: string,
     signal: AbortSignal,
-    passage: Passage,
-  ): Promise<void> {
+    passage?: Passage,
+  ): Promise<string> {
     const { data, error, response } = await this.clientFor(
       this.signal,
       "whole",
       passage,
     ).POST("/connectors/{id}/heartbeat", { params: { path: { id } }, signal });
     if (data === undefined) throw refusal(response, error);
+    return data.last_heartbeat_at;
   }
 
   // Sent after a fence too, so it is not held to a run's signal.
@@ -2179,7 +2181,7 @@ export class Marfa {
     id: string,
     signal: AbortSignal,
     { waiting = false }: { waiting?: boolean } = {},
-  ): AsyncIterable<{ item_id: string; record: unknown }> {
+  ): AsyncIterable<{ item_id: string; record: unknown; updated_at: string }> {
     return pages(async (cursor) => {
       const { data, error, response } = await this.client.GET(
         "/connectors/{id}/agreements",

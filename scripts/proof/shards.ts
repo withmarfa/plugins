@@ -52,6 +52,7 @@ export const GROUPS = [
   { name: "youtube", instance: "hooks", statements: 7 },
   { name: "control", instance: "hooks", statements: 4, seconds: 3 },
   { name: "todoist-mapping", instance: "own", statements: 20, seconds: 45 },
+  { name: "restored-backup", instance: "own", statements: 6 },
   { name: "owner-items", instance: "own", statements: 11 },
   { name: "connector-host", instance: "own", statements: 10, seconds: 420 },
   {

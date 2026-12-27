@@ -16,11 +16,15 @@ export interface LeftRows {
   readonly renamed?: string;
   // By the link that a row holds, the one that the vendor has since given it.
   readonly knownAs?: Readonly<Record<string, string>>;
+  // Nothing shows what the connector agreed of the rows by `from`, since a
+  // restored archive brought them.
+  readonly unproven?: true;
 }
 
 export function withoutPlace(left: LeftRows): LeftRows {
   const next = { ...left };
   Reflect.deleteProperty(next, "from");
+  Reflect.deleteProperty(next, "unproven");
   return next;
 }
 
@@ -132,6 +136,7 @@ type Held = Pick<Item, "version" | "writer" | "properties">;
 export class RowsBehind {
   private readonly standing: Standing;
   private readonly knownAs: Readonly<Record<string, string>>;
+  private readonly unproven: boolean;
   private readonly histories = new Map<string, readonly Held[]>();
   private left = new Map<string, Item>();
 
@@ -142,6 +147,7 @@ export class RowsBehind {
   ) {
     this.standing = new Standing(kept);
     this.knownAs = kept?.knownAs ?? {};
+    this.unproven = kept?.unproven === true;
   }
 
   static async read(
@@ -187,7 +193,7 @@ export class RowsBehind {
           .get(row.id)
           ?.frames.some(({ event }) => event === "item.trashed") === true;
       if (row.state !== "trashed") untold.set(row.id, false);
-      else if (chosenTrash(row) && (this.lost || isBinned))
+      else if (chosenTrash(row) && (this.lost || this.unproven || isBinned))
         untold.set(row.id, true);
     }
     // A conflicted copy has no natural key, and the vendor never had it.
@@ -211,7 +217,7 @@ export class RowsBehind {
     const versions = this.histories.get(row.id) ?? [];
     const isSame = ({ properties }: Pick<Item, "properties">): boolean =>
       properties[link] === row.properties[link];
-    if (!this.log.resync) {
+    if (!this.log.resync && !this.unproven) {
       const changed = (this.log.rows.get(row.id)?.frames ?? []).flatMap(
         ({ event, item }) =>
           event === "item.updated" || event === "item.created" ? [item] : [],
@@ -294,6 +300,7 @@ export class RowsBehind {
               .map(({ id }) => id),
       ),
       lost: this.lost,
+      unproven: this.unproven,
       knownAs: this.knownAs,
       kept: {
         ...this.standing.kept(this.log.cursor),
@@ -315,6 +322,7 @@ export interface Behind {
   readonly linked: ReadonlySet<string>;
   // The log doesn't reach back to what happened to them.
   readonly lost: boolean;
+  readonly unproven: boolean;
   readonly knownAs: Readonly<Record<string, string>>;
   readonly kept: LeftRows;
 }

@@ -12,6 +12,7 @@ import {
   type Agreement,
 } from "./agreement.js";
 import type { TaggedRow } from "./marfa.js";
+import { nothingDone, type DoneSince } from "./restored.js";
 import {
   chosenTrash,
   connectKey,
@@ -62,6 +63,10 @@ export function settleRow(
     Record<string, Readonly<Record<string, number | null>>>
   >,
   condition: (key: string, message: string) => void,
+  // What was done since, where that is known. `connections` then holds none that
+  // was made since.
+  done: DoneSince = nothingDone,
+  before: "backup" | "kind" = "kind",
 ): { next: Agreement; differs: boolean } {
   const { item } = row;
   const own = (field: string) => !mirrors(kind, field, item.properties);
@@ -69,27 +74,33 @@ export function settleRow(
     agreement,
     watchedFields(kind).filter(own),
     item.properties,
-  );
+  ).filter((field) => !done.fields.has(field));
   const marfa = { ...agreement.marfa };
   for (const field of changed) {
     const value = mark(held(item.properties, field));
     if (value === "") Reflect.deleteProperty(marfa, field);
     else marfa[field] = value;
   }
-  const state = agreedState(item.state);
+  const state = done.state ? agreement.state : agreedState(item.state);
   const edits = { ...agreement.unsent };
   // A row with nothing agreed holds no edit of a person's to tell apart.
   if (Object.keys(agreement.marfa).length > 0)
     for (const field of changed)
       edits[field] = { mark: unsentMark(kind, item, field) };
-  // Without the time that would send a status.
+  // Without the time that would send a status from before.
   const unsent = Object.fromEntries(
     Object.entries(
       unsentEdits(kind, item, { ...agreement, unsent: edits }),
-    ).map(([field, { mark, place }]) => [
-      field,
-      { mark, ...(place !== undefined && { place }) },
-    ]),
+    ).map(([field, edit]) => {
+      if (done.fields.has(field)) return [field, edit];
+      const from = { ...edit };
+      Reflect.deleteProperty(from, "at");
+      return [
+        field,
+        // One that a later beginning settles again is still of the first.
+        { ...from, before: edit.before ?? before },
+      ];
+    }),
   );
   let next: Agreement = { ...agreement, marfa, state, unsent };
   for (const key of [
@@ -115,7 +126,7 @@ export function settleRow(
   // all along.
   if (
     state !== agreement.state ||
-    (agreement.stateBy === "cascade" && chosenTrash(item))
+    (!done.state && agreement.stateBy === "cascade" && chosenTrash(item))
   ) {
     Reflect.deleteProperty(next, "stateBy");
     Reflect.deleteProperty(next, "stateAt");
@@ -125,7 +136,11 @@ export function settleRow(
     }
   }
   const status = kind.fieldMap?.statusField() ?? kind.statusField;
-  if (agreement.paired !== undefined && status !== undefined) {
+  if (
+    agreement.paired !== undefined &&
+    status !== undefined &&
+    !done.fields.has(status)
+  ) {
     const { type } = agreement.paired;
     const vendor = lastVendorWord(agreement.paired);
     const word = literalOf(item.properties, status);
@@ -159,7 +174,7 @@ export function settleRow(
       vendorConnections(agreement, type) ?? [],
     );
   }
-  if (kind.tags?.sends !== true) return { next, differs };
+  if (kind.tags?.sends !== true || done.tags) return { next, differs };
   const tags = apartTags(kind.tags, agreement.tags, {
     tags: new Set(carriedTags(row, kind.tags)),
     favorite: row.tags.includes(favoriteTag),

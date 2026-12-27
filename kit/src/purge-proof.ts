@@ -14,7 +14,7 @@ const keyBytes = 17;
 const hashBytes = 8;
 
 // About 53 KB, which a run that reads the whole vendor saves each time.
-const mostAgreed = 5_000;
+export const mostAgreed = 5_000;
 
 // How many hashes fit beside `rest` bytes of the rest of the state. Base64
 // takes 4 characters for every 3 bytes.

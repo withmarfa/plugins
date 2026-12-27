@@ -51,6 +51,7 @@ import { proveSandbox } from "./sandbox.js";
 import { proveRss } from "./rss.js";
 import { proveTags } from "./tags.js";
 import { proveTodoist } from "./todoist.js";
+import { proveRestoredBackup } from "./restored.js";
 import { proveTodoistMapping } from "./todoist-mapping.js";
 import { proveTracker } from "./tracker.js";
 import { proveYoutube } from "./youtube.js";
@@ -109,6 +110,7 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   control: (c) => proveControl(c.url),
   "connector-host": (c) =>
     proveConnectorHost(c.url, c.marfa, c.manager, c.socket),
+  "restored-backup": (c) => proveRestoredBackup(c.marfa, c.url, c.mintKey),
   "todoist-mapping": (c) =>
     proveTodoistMapping(c.marfa, c.url, c.manager, c.expire),
   "owner-items": (c) => proveOwnerItems(c.marfa, c.url, c.manager),

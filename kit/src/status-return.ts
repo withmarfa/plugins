@@ -7,7 +7,9 @@ import {
 } from "./agreement.js";
 import type { Marfa } from "./marfa.js";
 import type { Plan } from "./mapping.js";
+import { unsentAs } from "./restored.js";
 import { Store, type Kept } from "./store.js";
+import { leftUnsent } from "./unsent.js";
 
 export interface StatusReturn {
   id: string;
@@ -74,6 +76,7 @@ export async function finishStatusReturn(
 ): Promise<string | undefined> {
   const planned = intent.own ? plan?.kinds.get(intent.own) : undefined;
   const store = new Store(marfa, connectorId, process);
+  store.restoredAt = kept.restoredAt;
   const row = await marfa.item(intent.id, true);
   const clear = async () => {
     const next = { ...kept };
@@ -162,8 +165,15 @@ export async function finishStatusReturn(
     paired?.base !== undefined
       ? paired.base
       : (markedBase ?? intent.base);
+  // As the last run left it on the type it came from.
+  const isLeft =
+    leftUnsent(record, field, paired?.row) &&
+    (editAt === undefined || savedAt > Date.parse(editAt));
   const pending =
-    editAt !== undefined && intent.word !== agreedBase && !settledSinceEdit;
+    editAt !== undefined &&
+    intent.word !== agreedBase &&
+    !settledSinceEdit &&
+    !isLeft;
   const confirmed =
     !intent.connectorWrite || laterAgreement || paired?.base === intent.base;
   const vendor = !confirmed
@@ -218,9 +228,9 @@ export async function finishStatusReturn(
       return;
     }
   }
-  const base = pending ? agreedBase : word;
+  const base = pending || isLeft ? agreedBase : word;
   const agreement: Agreement = {
-    ...record,
+    ...(isLeft ? unsentAs(record, field, word) : record),
     marfa: { ...record.marfa },
     vendor: { ...record.vendor },
     paired: {
@@ -239,7 +249,7 @@ export async function finishStatusReturn(
       : mark(held(projected, restored));
     if (value) agreement.marfa[restored] = value;
   }
-  const localMark = mark(view(base));
+  const localMark = mark(view(isLeft ? word : base));
   if (!localMark) Reflect.deleteProperty(agreement.marfa, field);
   else agreement.marfa[field] = localMark;
   if (!confirmed) Reflect.deleteProperty(agreement.vendor, field);

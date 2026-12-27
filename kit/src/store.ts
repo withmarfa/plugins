@@ -2,8 +2,10 @@ import { isDeepStrictEqual } from "node:util";
 import {
   agreementIn,
   at,
+  fromArchive,
   held,
   holdsSent,
+  laterThan,
   stateKey,
   type Agreement,
   type Conflicts,
@@ -105,6 +107,9 @@ export interface RowCount {
 export interface Kept extends KeptHolds, KeptProof {
   // The instance whose log `cursor` and every position here are of.
   instance?: string;
+  // When this instance took the state over from the one it was archived on, by
+  // its own clock. An agreement saved by then came with the archive.
+  restoredAt?: string;
   statusReturns?: StatusReturn[];
   statusWriters?: string[];
   // Key ids this connector has run as, newest first. A successor recognizes an
@@ -223,6 +228,7 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     ...(kept.unanswered !== undefined && { unanswered: kept.unanswered }),
     ...(kept.purgesFrom !== undefined && { purgesFrom: kept.purgesFrom }),
     ...(kept.instance !== undefined && { instance: kept.instance }),
+    ...(kept.restoredAt !== undefined && { restoredAt: kept.restoredAt }),
     ...(kept.unagreed !== undefined && { unagreed: kept.unagreed }),
     ...(kept.agreedSince !== undefined && { agreedSince: kept.agreedSince }),
   };
@@ -595,8 +601,8 @@ function keptOf(value: unknown, problems: unknown): Kept {
         purgesFrom: kept["purgesFrom"] as Record<string, string>,
       }),
     ...Object.fromEntries(
-      (["instance", "unagreed", "agreedSince"] as const).flatMap((key) =>
-        typeof kept[key] === "string" ? [[key, kept[key]]] : [],
+      (["instance", "restoredAt", "unagreed", "agreedSince"] as const).flatMap(
+        (key) => (typeof kept[key] === "string" ? [[key, kept[key]]] : []),
       ),
     ),
   };
@@ -680,6 +686,8 @@ export class Store {
   private readonly read = new Map<string, Agreement | null>();
   private readonly pending = new Map<string, Agreement | null>();
   readonly oversized = new Set<string>();
+  // As the state has it.
+  restoredAt: string | undefined;
 
   constructor(
     private readonly marfa: Marfa,
@@ -707,6 +715,18 @@ export class Store {
     )
       throw new Error("invalid state snapshot");
     return keptOf(snapshot["state"], snapshot["problems"]);
+  }
+
+  // Marked as it is read, since the save of any part of it says it's this
+  // instance's.
+  private agreementOf(record: unknown, savedAt: string): Agreement | undefined {
+    const agreement = agreementOf(record);
+    return agreement === undefined ||
+      this.restoredAt === undefined ||
+      agreement.settled === this.restoredAt ||
+      laterThan(savedAt, this.restoredAt)
+      ? agreement
+      : { ...agreement, settled: fromArchive };
   }
 
   // When the instance kept it, by its own clock.
@@ -742,7 +762,10 @@ export class Store {
       const page = wanted.slice(at, at + perRequest);
       const found = (
         await this.marfa.lookupAgreements(this.connectorId, page)
-      ).map((row) => ({ ...row, agreement: agreementOf(row.record) }));
+      ).map((row) => ({
+        ...row,
+        agreement: this.agreementOf(row.record, row.updated_at),
+      }));
       for (const id of page) this.read.set(id, null);
       const unsure = found.flatMap(({ item_id: id, agreement }) =>
         agreement?.statusWrite === undefined ? [] : [id],
@@ -839,7 +862,10 @@ export class Store {
       const held = this.pending.has(id) || this.read.has(id);
       const agreement = held
         ? this.get(id)
-        : await this.recoverStatus(id, agreementOf(row.record));
+        : await this.recoverStatus(
+            id,
+            this.agreementOf(row.record, row.updated_at),
+          );
       if (agreement === undefined || !test(agreement)) continue;
       if (!held) this.read.set(id, agreement);
       found.add(id);
