@@ -143,7 +143,7 @@ function runInterval(entry: Assigned): number | undefined {
 const inputsReplacedReason =
   "a system file its sandbox was given has been replaced";
 const unassignedReason = "it is no longer assigned to this host";
-const bridgeMovedReason = "the Apple bridge listens on another port";
+const bridgeMovedReason = "the Apple bridge's settings name another port";
 const fenceReason = "the operating-system sandbox can start again";
 
 function privateHostsSetting(entry: Assigned): string | undefined {
@@ -174,12 +174,18 @@ type Hold =
       fingerprint: string;
       keyMinted: boolean;
     }
-  | { kind: "settings"; version: string; until: number };
+  | ({ kind: "settings"; version: string; until: number } & ToldBridge);
+
+interface ToldBridge {
+  // The Apple bridge's port it was told, where it uses the bridge.
+  bridge?: number | undefined;
+  bridgeMovedAt?: number | undefined;
+}
 
 // Every wait below is timed on the monotonic clock, which no setting of the
 // wall clock moves; the wall clock only dates what `status` shows.
 
-interface Running {
+interface Running extends ToldBridge {
   child: Child;
   version: string;
   sha256: string;
@@ -196,9 +202,6 @@ interface Running {
   // Started before its private hosts were read: its key had no registration yet, or the read failed. A failed read is tried again only once a later poll has answered.
   reachAwaits?: { keyId: string; key: string; failedAt?: number } | undefined;
   reopen?: boolean;
-  // The Apple bridge's port it was told, where it uses the bridge.
-  bridge?: number | undefined;
-  bridgeMovedAt?: number | undefined;
 }
 
 interface HeldKey {
@@ -945,16 +948,16 @@ export class Supervisor {
     );
   }
 
-  private bridgeMoved(running: Running, now: number): boolean {
+  private bridgeMoved(told: ToldBridge, now: number): boolean {
     if (
-      running.bridge === undefined ||
-      running.bridge === this.options.bridgePort()
+      told.bridge === undefined ||
+      told.bridge === this.options.bridgePort()
     ) {
-      running.bridgeMovedAt = undefined;
+      told.bridgeMovedAt = undefined;
       return false;
     }
-    running.bridgeMovedAt ??= now;
-    return now - running.bridgeMovedAt >= bridgeMovedMs;
+    told.bridgeMovedAt ??= now;
+    return now - told.bridgeMovedAt >= bridgeMovedMs;
   }
 
   private wake(slot: Slot, now: number): boolean {
@@ -994,7 +997,12 @@ export class Supervisor {
           entry.key_minted !== hold.keyMinted
         );
       case "settings":
-        return asked || entry.version !== hold.version || now >= hold.until;
+        return (
+          asked ||
+          entry.version !== hold.version ||
+          now >= hold.until ||
+          this.bridgeMoved(hold, now)
+        );
     }
   }
 
@@ -1352,6 +1360,7 @@ export class Supervisor {
         kind: "settings",
         version: entry.version,
         until: now + settingsRetryMs,
+        bridge: running.bridge,
       };
       this.log(
         `${said}; it starts again when the owner asks it to run, or in ${duration(settingsRetryMs)}`,

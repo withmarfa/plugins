@@ -22,7 +22,7 @@ The owner approves the plugin and keeps the key in one step: `apple-bridge appro
 
 `connectBridge` takes no port, and no setting names one. It uses the port that the bridge's own settings on this Mac name, so an owner who sets another port does it once, with `apple-bridge port <n>`. `@withmarfa/apple-bridge/port` finds it, for a connector and for the connector host:
 
-1. **What the host says.** On macOS, the connector host reads the bridge's settings each time it starts a connector that declares `apple_bridge_key`, opens that port in the connector's sandbox and names it in the connector's environment, as `MARFA_APPLE_BRIDGE_PORT`. When the bridge moves to another port, the host starts the connector again. A value that isn't a whole number from 1024 to 65535 fails the run.
+1. **What the host says.** On macOS, the connector host reads the bridge's settings each time it starts a connector that declares `apple_bridge_key`, opens that port in the connector's sandbox and names it in the connector's environment, as `MARFA_APPLE_BRIDGE_PORT`. When the bridge's settings name another port, the host starts the connector again, also when it holds the connector after exit `4`. A value that isn't a whole number from 1024 to 65535 fails the run.
 1. **The bridge's settings.** A connector that no host started, such as one run by hand, reads the bridge's `bridge.json` itself at the start of each run.
 1. **The default port, 47219,** when that file is missing, can't be read or names no port from 1024 to 65535.
 

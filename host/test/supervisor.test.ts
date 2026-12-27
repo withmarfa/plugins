@@ -2622,12 +2622,12 @@ describe("what a sandboxed connector may reach on this machine", () => {
 
 describe("the Apple bridge's port", () => {
   const variable = "MARFA_APPLE_BRIDGE_PORT";
-  const bridged = (host: ReturnType<typeof supervised>, plugin: string) => {
-    const entry = assigned(
-      plugin,
-      "0.0.1",
-      host.server.serve(plugin, connectorCode()),
-    );
+  const bridged = (
+    host: ReturnType<typeof supervised>,
+    plugin: string,
+    code = connectorCode(),
+  ) => {
+    const entry = assigned(plugin, "0.0.1", host.server.serve(plugin, code));
     return {
       ...entry,
       connector: {
@@ -2705,10 +2705,46 @@ describe("the Apple bridge's port", () => {
     expect(host.starts("apple-notes")[1]?.env[variable]).toBe("48002");
     expect(host.reaches.at(-1)).toEqual({ ports: [443, 48002] });
     expect(host.lines.join("\n")).toContain(
-      "apple-notes: stopping, since the Apple bridge listens on another port",
+      "apple-notes: stopping, since the Apple bridge's settings name another port",
     );
     await host.poll();
     await host.poll();
+    expect(host.spawned("apple-notes")).toBe(2);
+    expect(host.spawned("rss")).toBe(1);
+  });
+
+  it("starts a connector held after exit 4 again once the bridge has moved, and no other", async () => {
+    const at = { port: 48001 };
+    const host = listening(at);
+    const code = connectorCode({ exit: 4 });
+    host.api.connectors = [
+      bridged(host, "apple-notes", code),
+      assigned("rss", "0.0.1", host.server.serve("rss", code)),
+    ];
+    await host.step();
+    await until(() =>
+      ["apple-notes", "rss"].every((plugin) =>
+        host.lines.some((line) => line.startsWith(`${plugin}: exited 4`)),
+      ),
+    );
+
+    // A port that changes back at once starts nothing.
+    at.port = 48002;
+    await host.step();
+    at.port = 48001;
+    host.clock.advance(5000);
+    await host.step();
+    at.port = 48002;
+    await host.step();
+    expect(host.spawned("apple-notes")).toBe(1);
+
+    host.clock.advance(5000);
+    await host.step();
+    await until(() => host.starts("apple-notes").length === 2);
+    expect(host.starts("apple-notes")[1]?.env[variable]).toBe("48002");
+    host.clock.advance(5000);
+    await host.step();
+    await host.step();
     expect(host.spawned("apple-notes")).toBe(2);
     expect(host.spawned("rss")).toBe(1);
   });
