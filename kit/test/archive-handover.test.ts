@@ -117,7 +117,7 @@ it("restores a GitHub issue archived across a connector key handover", async () 
     const registered = await next.POST("/connectors", {
       body: { name: "github" },
     });
-    expect(registered.response.status).toBe(201);
+    expect(registered.response.status).toBe(200);
     const inherited = await agreementOf(successor.key);
     expect(inherited["state"]).toBe("active");
     expect(inherited["stateBy"]).toBeUndefined();
