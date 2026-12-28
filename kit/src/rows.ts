@@ -556,6 +556,25 @@ export function chosenTrash(item: Item): boolean {
   return item.trashed_by_server === false && !unchosenTrash(item);
 }
 
+// Restored and binned again since the vendor took its last trash, by which the
+// vendor still holds it as deleted. Worked out for each run, never agreed: a
+// restore must go to the vendor until another trash has.
+export const isBinnedAgain = (
+  {
+    delivered,
+    state,
+    stateBy,
+  }: Pick<Agreement, "delivered" | "state"> & {
+    readonly stateBy?: Agreement["stateBy"] | undefined;
+  },
+  item: Item,
+): boolean =>
+  state === "trashed" &&
+  stateBy === undefined &&
+  delivered !== undefined &&
+  item.state === "trashed" &&
+  item.trashed_at !== delivered;
+
 const fileFields = ["blob_ref", "mime_type"];
 
 export const connectKey = "@connect";
@@ -1632,7 +1651,12 @@ export class Rows {
     const agreement = this.store.get(row.id);
     if (agreement === undefined) return;
     const isCascaded = agreement.stateBy === "cascade";
-    if (agreement.state === "trashed" && !isCascaded) return;
+    if (
+      agreement.state === "trashed" &&
+      !isCascaded &&
+      !isBinnedAgain(agreement, row)
+    )
+      return;
     const tags = this.tagsNoted(agreement, agreement.tags, entry);
     const isTold =
       laterThan(entry.changed_at, agreement.changedAt) ||

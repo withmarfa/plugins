@@ -122,15 +122,19 @@ export function pairedAsMade(
 }
 
 // The pair of an agreement saved without one, only where its marks name the word
-// of each side. A mark can stand for several words that aren't exact.
+// of each side, or it says that a person's word waits and none was agreed. A mark
+// can stand for several words that aren't exact.
 function pairedByMarks(
   map: StatusMap,
   field: string,
-  { marfa, vendor }: Agreement,
+  { marfa, vendor, waiting }: Agreement,
   properties: Readonly<Record<string, unknown>>,
 ): PairedStatus | undefined {
+  const type = typeOf(map, properties, map.own);
   if (marfa[field] === undefined && vendor[field] === undefined)
-    return undefined;
+    return waiting?.[field] === undefined
+      ? undefined
+      : pairedOf(undefined, null, type, null);
   const words = new Map([...map.exactWords].map((word) => [mark(word), word]));
   const wordOf = (side: Record<string, string>): string | null | undefined =>
     at(side, field) === "" && map.statusIdentity()
@@ -138,7 +142,6 @@ function pairedByMarks(
       : words.get(at(side, field));
   const [row, theirs] = [wordOf(marfa), wordOf(vendor)];
   if (theirs === undefined) return undefined;
-  const type = typeOf(map, properties, map.own);
   if (row !== undefined) return pairedOf(theirs, row, type, row);
   // Text that isn't a status, which its mark still tells from any other.
   const live = literalOf(properties, field);

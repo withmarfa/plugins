@@ -95,6 +95,7 @@ import {
   carriable,
   chosenTrash,
   forRow,
+  isBinnedAgain,
   isTold,
   keyUnder,
   linkOf,
@@ -2097,7 +2098,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             spec.twoWay &&
             row.source_id !== undefined &&
             row.state === "trashed" &&
-            agreement.state !== "trashed" &&
+            (agreement.state !== "trashed" || isBinnedAgain(agreement, row)) &&
             chosenTrash(row) &&
             !fromBefore(
               row.trashed_at ?? row.updated_at,
@@ -7873,7 +7874,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (agreement.link === undefined)
       return connections.unknownAtVendor(kind, { ...next, made: attempted });
     // A remake's object is live at the vendor.
-    for (const key of ["stateBy", "stateAt", "doubted"] as const)
+    for (const key of ["stateBy", "stateAt", "doubted", "delivered"] as const)
       Reflect.deleteProperty(next, key);
     return connections.unknownAtVendor(kind, { ...next, state: "active" });
   };
@@ -7935,7 +7936,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       ? current.state === "trashed"
         ? "trashed"
         : "created"
-      : current.state !== agreement.state
+      : current.state !== agreement.state || isBinnedAgain(agreement, item)
         ? current.state === "trashed"
           ? "trashed"
           : current.state === "archived"
@@ -9451,10 +9452,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     });
     const field = kind.fieldMap?.statusField() ?? kind.statusField;
     const previous =
-      base?.paired ??
-      (changeKind === "created" && field !== undefined
+      changeKind === "created" && field !== undefined
         ? pairedAsMade(kind.fieldMap, field, item)
-        : undefined);
+        : base?.paired;
     if (previous !== undefined) next.paired = { ...previous };
     const taken = answered === undefined ? undefined : item.trashed_at;
     const delivered = changeKind === "trashed" ? taken : base?.delivered;
@@ -9704,19 +9704,20 @@ export async function runOnce<E extends SettingsDeclaration>(
         );
         keepSettled();
         let answered = store.get(id);
+        const word = kind.outboundStatusField;
         const words =
-          status !== undefined &&
+          word !== undefined &&
           (change.kind === "created" || record.operation === "remake")
-            ? (before?.sent?.[status] ?? [])
+            ? (before?.sent?.[word] ?? [])
             : [];
         // Its journaled status can be newer than the request, so a read tells
         // which of those marked as sent the vendor took.
-        if (answered !== undefined && status !== undefined && words.length > 1)
+        if (answered !== undefined && word !== undefined && words.length > 1)
           store.set(
             id,
             (answered = {
               ...answered,
-              sent: { ...answered.sent, [status]: words },
+              sent: { ...answered.sent, [word]: words },
             }),
           );
         if (

@@ -996,6 +996,74 @@ describe("a task binned in Marfa and restored in Google", () => {
   });
 });
 
+describe("a task binned again after its delete", () => {
+  let task: StubTask;
+  let id: string;
+  const down = { status: 503, json: {} };
+  const reads: [string, () => void, () => void][] = [
+    [
+      "the account",
+      () => (w.google.onUserinfo = () => down),
+      () => (w.google.onUserinfo = () => undefined),
+    ],
+    [
+      "the lists",
+      () => {
+        w.tasks.arm(/^GET .*\/lists/, { kind: "down" }, 20);
+      },
+      () => {
+        w.tasks.disarm();
+      },
+    ],
+    [
+      "the tasks",
+      () => {
+        w.tasks.arm(/^GET .*\/tasks/, { kind: "down" }, 20);
+      },
+      () => {
+        w.tasks.disarm();
+      },
+    ],
+  ];
+
+  beforeEach(async () => {
+    task = w.tasks.add("Task");
+    w.tasks.add("Other");
+    await w.once();
+    ({ id } = w.row(task));
+    w.marfa.trash(id);
+    await w.settled();
+    w.later();
+    w.marfa.restore(id);
+    w.marfa.trash(id);
+  });
+
+  test("stays deleted, with no run that failed", async () => {
+    await w.settled();
+    expect([task.deleted, state(task)]).toEqual([true, "trashed"]);
+    expect(w.harness.problems()).toEqual({});
+  });
+
+  test.each(
+    reads.flatMap((one) => [1, 2].map((runs) => [...one, runs] as const)),
+  )(
+    "comes back when it's restored after a run that couldn't read %s",
+    async (_what, fail, mend, runs) => {
+      for (let run = 0; run < runs; run += 1) {
+        fail();
+        await w.once();
+        mend();
+        expect(w.harness.lastRun().outcome).toBe("failed");
+        expect(task.deleted).toBe(true);
+      }
+      w.later();
+      w.marfa.restore(id);
+      await w.settled();
+      expect([task.deleted, state(task)]).toEqual([false, "active"]);
+    },
+  );
+});
+
 describe("a task whose delete got no answer", () => {
   let task: StubTask;
   let id: string;

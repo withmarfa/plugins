@@ -1002,130 +1002,57 @@ async function settle(
   const session = await sessionFor(context, writing);
   const calendar = await calendarIn(session, making.calendarId, item);
   await prepareRetry(held, context);
-  const { made, token } = await insertOnce(
-    held,
-    calendar,
-    making,
-    session,
-    context,
-  );
+  const made = await insertOnce(item, calendar, making, session, context);
   await context.setLink(item, linkOf(calendar.id, making.eventId));
   const entry =
     made === undefined ? undefined : entryOf(session, calendar, made);
-  await context.outbound.acknowledge(item.id, token, entry);
+  await context.outbound.acknowledge(item.id, held.token, entry);
   return entry;
 }
 
 // Google already holding the id means an earlier try landed and its answer was lost; a deleted event comes back with the row's values.
 async function insertOnce(
-  held: OutboundIntent,
+  item: Item,
   calendar: CalendarInfo,
-  making: Making,
+  { body, calendarId, eventId }: Making,
   session: Session,
   context: WriteContext,
-): Promise<{ made: Json | undefined; token: string }> {
-  const { item, changed } = held.change;
-  const status = sentStatus(item, changed);
-  const body = { ...making.body, status };
-  const { eventId, calendarId } = making;
-  let token = held.token;
-  let inserted = making.body;
-  const prepare = async (patch?: Making["patch"]): Promise<void> => {
-    if (patch === undefined) inserted = body;
-    const request = {
-      calendarId,
-      eventId,
-      body: inserted,
-      ...(patch && { patch }),
-    };
-    if (
-      patch === undefined &&
-      making.patch === undefined &&
-      status === making.body["status"]
-    )
-      return;
-    const next = await context.outbound.advance(item.id, token, {
-      request,
-      baseline: null,
-    });
-    token = next.token;
-  };
+): Promise<Json | undefined> {
   // Settle a recovered create against what it sent. The pull can then bring
   // back fields Google changed since, even if the create originally sent them.
-  const recovered = (event: Json) => ({
-    made: Object.entries(body).every(([key, value]) =>
+  const recovered = (event: Json): Json | undefined =>
+    Object.entries(body).every(([key, value]) =>
       key === "recurrence"
         ? JSON.stringify(event[key]) === JSON.stringify(value)
         : holds(event, key, value),
     )
       ? event
-      : undefined,
-    token,
-  });
-  // Before changing the request, find out whether the previous attempt landed.
-  let found =
-    status !== making.body["status"] || making.patch !== undefined
-      ? await session.api.event(calendarId, eventId)
       : undefined;
-  if (found === undefined || found === "gone") {
-    await prepare();
-    try {
-      const made = await journaled(
-        session.api.insert(calendarId, { id: eventId, ...body }),
-        session.now,
-      );
-      return { made, token };
-    } catch (error) {
-      if (!(error instanceof GoogleError) || error.status !== 409) throw error;
-    }
-    found = await session.api.event(calendarId, eventId);
-    // A 409 reserves this id even when Google omits its deleted event.
-    if (found !== "gone" && found["status"] !== "cancelled")
-      return recovered(found);
+  try {
+    return await journaled(
+      session.api.insert(calendarId, { id: eventId, ...body }),
+      session.now,
+    );
+  } catch (error) {
+    if (!(error instanceof GoogleError) || error.status !== 409) throw error;
   }
-  const cancelled = found === "gone" || found["status"] === "cancelled";
-  const etag = found === "gone" ? undefined : text(found, "etag");
-  const before =
-    found === "gone" ? undefined : (text(found, "status") ?? "confirmed");
+  // A 409 reserves this id even when Google omits its deleted event.
+  const found = await session.api.event(calendarId, eventId);
   if (found !== "gone") {
-    // A 412 ruled out the patch. A lost answer leaves its outcome open,
-    // unless the event still has the exact version the patch was sent against.
-    const refusedAt = making.patch?.refusedAtStatus;
-    const mayUpdate =
-      refusedAt !== undefined
-        ? before === refusedAt
-        : before === (making.patch?.fields["status"] ?? inserted["status"]) ||
-          (etag !== undefined && etag === making.patch?.etag);
-    if (
-      !cancelled &&
-      (!changed.has("status") || before === status || !mayUpdate)
-    ) {
-      return recovered(found);
-    }
+    if (found["status"] !== "cancelled") return recovered(found);
     const event = eventOf(found);
     const reason =
       event === undefined ? undefined : uneditable(event, calendar);
     if (reason !== undefined) throw decline(item, reason);
   }
-  const fields = cancelled
-    ? reviving(body, found, new Set(context.written(eventType)))
-    : { status };
-  const patch = { fields, etag: etag ?? null };
-  await prepare(patch);
-  try {
-    return recovered(
-      await session.api.patch(calendarId, eventId, fields, etag),
-    );
-  } catch (error) {
-    if (
-      error instanceof GoogleError &&
-      error.status === 412 &&
-      before !== undefined
-    ) {
-      await prepare({ ...patch, refusedAtStatus: before });
-    }
-    throw error;
-  }
+  return recovered(
+    await session.api.patch(
+      calendarId,
+      eventId,
+      reviving(body, found, new Set(context.written(eventType))),
+      found === "gone" ? undefined : text(found, "etag"),
+    ),
+  );
 }
 
 // The event an earlier try made can hold what the person has cleared or switched since, and only a `null` takes that away. One Google answers as gone can hold any of it.

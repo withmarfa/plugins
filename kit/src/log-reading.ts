@@ -16,6 +16,7 @@ import {
   carriable,
   chosenTrash,
   forRow,
+  isBinnedAgain,
   linkOf,
   ownersItem,
   trashedByMarfa,
@@ -288,7 +289,14 @@ export function observe(
   let edited = agreement.edited;
   let stateSince = agreement.waiting?.[stateKey];
   let stateSeen = agreement.edited?.[stateKey];
-  let state = agreement.state;
+  // An earlier kit saved a second trash that it had yet to send as `active`.
+  let state =
+    agreement.state === "active" &&
+    agreement.delivered !== undefined &&
+    agreement.doubted !== true &&
+    stateSince !== undefined
+      ? "trashed"
+      : agreement.state;
   let stateBy = agreement.stateBy;
   let stateAt = agreement.stateAt;
   // Back with the row that took it, and moved again.
@@ -384,18 +392,12 @@ export function observe(
     state = state === "trashed" ? "active" : "trashed";
     stateSince = last.updated_at;
   }
-  // Restored and binned again since the vendor took the last trash.
   if (
-    agreement.delivered !== undefined &&
     last !== undefined &&
-    state === "trashed" &&
-    stateBy === undefined &&
     stateSince === undefined &&
-    last.trashed_at !== agreement.delivered
-  ) {
-    state = "active";
+    isBinnedAgain({ ...agreement, state, stateBy }, last)
+  )
     stateSince = last.updated_at;
-  }
   if (stateSince !== undefined) {
     waiting[stateKey] = stateSince;
     if (stateSeen !== undefined) edited = { ...edited, [stateKey]: stateSeen };
