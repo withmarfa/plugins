@@ -1320,7 +1320,26 @@ async function settleMoved(
     if (row.type !== moving.to) continue;
     const { id, properties } = row;
     const was = moving.was[id] ?? {};
-    const agreement = store.get(id);
+    let agreement = store.get(id);
+    const status = statusOf(kind);
+    const word = moving.landed[id]?.status;
+    if (
+      moving.unsent?.includes(id) === true &&
+      agreement !== undefined &&
+      status !== undefined &&
+      word !== undefined
+    ) {
+      agreement = rememberUnsent(
+        agreement,
+        status,
+        word,
+        word === null
+          ? undefined
+          : (plan.kinds.get(moving.type)?.fields?.wordBack(word) ?? word),
+        moving.to,
+      );
+      store.set(id, agreement);
+    }
     const before = placesBefore(
       agreement,
       carrying,
@@ -2483,7 +2502,9 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           };
           const { leaving, own, was } = leaves(row);
           const isLeft =
-            statusName !== undefined && leftUnsent(judged, statusName, live);
+            statusName !== undefined &&
+            destinationStatus !== undefined &&
+            leftUnsent(judged, statusName, live);
           if (!back) {
             const baseline = judged?.paired?.base;
             moves.push({
@@ -2632,6 +2653,9 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             await settleMoves();
             if (kept !== undefined) {
               const moving = moves.slice(at, at + movedAtOnce);
+              const unsent = moving.flatMap((one) =>
+                one.isLeft ? [one.row.id] : [],
+              );
               kept.moving = {
                 type: planned.own,
                 from: former,
@@ -2647,6 +2671,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                     landedAs(row, landedOn(row, landing)),
                   ]),
                 ),
+                ...(unsent.length > 0 && { unsent }),
               };
               await store.save(kept);
             }
@@ -2683,7 +2708,8 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             if (
               agreedMove !== undefined &&
               statusField !== undefined &&
-              destinationStatus !== undefined
+              destinationStatus !== undefined &&
+              !isLeft
             ) {
               const written = landedOn(row, landing)[destinationStatus.field];
               const literal = typeof written === "string" ? written : null;
@@ -2691,40 +2717,27 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                 literal === null
                   ? undefined
                   : (planned.fields?.wordBack(literal) ?? literal);
-              if (isLeft)
-                store.set(
-                  row.id,
-                  rememberUnsent(
-                    agreedMove,
-                    statusField,
-                    literal,
-                    view,
-                    planned.target,
-                  ),
-                );
-              else {
-                const agreed = rememberMove(
-                  agreedMove,
-                  statusField,
-                  literal,
-                  view,
-                  planned.target,
-                  decision === "choice" && literal === choice,
-                  statusEdited,
-                );
-                store.set(
-                  row.id,
-                  back
-                    ? editedOn(
-                        agreed,
-                        statusField,
-                        planned.fields,
-                        reading?.fields,
-                        row.updated_at,
-                      )
-                    : agreed,
-                );
-              }
+              const agreed = rememberMove(
+                agreedMove,
+                statusField,
+                literal,
+                view,
+                planned.target,
+                decision === "choice" && literal === choice,
+                statusEdited,
+              );
+              store.set(
+                row.id,
+                back
+                  ? editedOn(
+                      agreed,
+                      statusField,
+                      planned.fields,
+                      reading?.fields,
+                      row.updated_at,
+                    )
+                  : agreed,
+              );
               remembered.push(row.id);
             }
           } catch (error) {

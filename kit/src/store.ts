@@ -461,7 +461,8 @@ function movingOf(value: unknown): Moving | undefined {
       (marks) => isRecord(marks) && isTexts(Object.values(marks)),
     ) &&
     isRecord(value["landed"]) &&
-    Object.values(value["landed"]).every(isLanded)
+    Object.values(value["landed"]).every(isLanded) &&
+    (value["unsent"] === undefined || isTexts(value["unsent"]))
     ? (value as unknown as Moving)
     : undefined;
 }

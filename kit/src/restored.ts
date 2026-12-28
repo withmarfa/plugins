@@ -203,7 +203,7 @@ export function takeOver(
   );
 }
 
-export const unsentAs = (
+const unsentAs = (
   { unsent, ...agreement }: Agreement,
   field: string,
   word: string | null,

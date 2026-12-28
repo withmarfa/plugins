@@ -1130,7 +1130,7 @@ describe("where a kind's items can't be settled at once", () => {
     map(own, false);
     await run();
     map(own);
-    for (const _again of [1, 2]) {
+    for (let again = 0; again < 2; again += 1) {
       expect(await run()).toEqual([]);
       expect(row("one")).toMatchObject({
         type: todo,
@@ -1174,7 +1174,7 @@ describe("where a kind's items can't be settled at once", () => {
       await run();
       if (how === "restored") restore();
       if (how === "turned off and on") await offOn(own);
-      for (const _again of [1, 2]) {
+      for (let again = 0; again < 2; again += 1) {
         expect(await run()).toEqual([]);
         expect(row("one")).toMatchObject({
           type: todo,
@@ -1208,6 +1208,30 @@ describe("where a kind's items can't be settled at once", () => {
     harness.server.trash(row("two").id);
     expect(await run()).toEqual(["trashed v-two"]);
     expect(await run()).toEqual([]);
+  });
+
+  it("sends no status from the backup of an item that a rewrite moved out, wherever that stopped", async () => {
+    let stops = 0;
+    for (let at = 1; ; at += 1) {
+      await harness.close();
+      harness = await Harness.create();
+      await kinds("one");
+      harness.server.edit(row("one").id, { status: "completed" });
+      restore();
+      expect(await run()).toEqual([]);
+      map(todo);
+      rewrite();
+      let asks = 0;
+      const code = await harness.cutOff(held, () => (asks += 1) === at);
+      const sent = [...asked(), ...(await run()), ...(await run())];
+      map(own);
+      rewrite();
+      expect([at, ...sent, ...(await run()), ...(await run())]).toEqual([at]);
+      expect(row("one").properties["status"]).toBe("completed");
+      if (code === 0 && asks < at) break;
+      stops += 1;
+    }
+    expect(stops).toBeGreaterThan(10);
   });
 
   it("sends a purge here by the agreed link, not one that somebody typed in the backup on a type its kind left", async () => {

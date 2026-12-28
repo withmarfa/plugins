@@ -54,6 +54,8 @@ export interface Moving {
   readonly was: Readonly<Record<string, Readonly<Record<string, string>>>>;
   // What each move leaves, so an edit made to the row since stands out.
   readonly landed: Record<string, Landed>;
+  // The rows that hold a status which is not to be sent.
+  readonly unsent?: readonly string[];
 }
 
 // What a row holds of the kind's fields, by the kind's own names.
