@@ -6909,8 +6909,16 @@ export async function runOnce<E extends SettingsDeclaration>(
     const tagged = await setup.marfa.taggedMany(others.map(({ id }) => id));
     for (const item of others) {
       const row = tagged.get(item.id);
-      if (row === undefined) tagsUnread.add(item.id);
-      take(row ?? { item, raw: item, tags: [] });
+      if (row !== undefined) take(row);
+      // One in the bin is settled once it's out, but for a trash that isn't to
+      // be sent. Settled again there, one made since would no longer wait.
+      else if (
+        store.get(item.id)?.state !== "trashed" &&
+        fromBefore(item.trashed_at ?? undefined, carriedKinds[item.type])
+      ) {
+        tagsUnread.add(item.id);
+        take({ item, raw: item, tags: [] });
+      }
     }
     for (const [type, rows] of byType)
       await settleRows(lane(type).spec, rows, logOf(type));

@@ -1032,6 +1032,20 @@ it("sends an edit made here of an item then trashed, once it's restored, and non
   expect(said()).not.toContain(`title on ${id("one")}`);
 });
 
+it("sends a trash made here of an item edited here once the vendor answers, after a run that it didn't", async () => {
+  await things("one", "two");
+  pass(hour);
+  restore();
+  pass(hour);
+  act("an edit", "one");
+  act("a trash", "one");
+  held.unreachable = new Set([id("one")]);
+  expect(await run()).toEqual(["trashed v-one"]);
+  held.unreachable = undefined;
+  expect(await run()).toEqual(["trashed v-one"]);
+  expect(await run()).toEqual([]);
+});
+
 it("goes on as before where the vendor's wait stops the first run", async () => {
   await things("one", "two");
   await restoreAsTheVendorWaits();
