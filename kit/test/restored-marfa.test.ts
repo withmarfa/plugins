@@ -604,6 +604,41 @@ describe("where a kind's items can't be settled at once", () => {
     },
   );
 
+  it.each([true, false])(
+    "takes the vendor's status over one cleared in the backup as its item moves back, and sends a word set since (settled first: %s)",
+    async (settledFirst) => {
+      await kinds("one");
+      map(todo);
+      rewrite();
+      await run();
+      harness.server.edit(row("one").id, { status: null });
+      restore();
+      if (settledFirst) expect(await run()).toEqual([]);
+      map(own);
+      rewrite();
+      expect(await run()).toEqual([]);
+      expect(row("one")).toMatchObject({
+        type: own,
+        properties: { status: "open" },
+      });
+      expect(await run()).toEqual([]);
+      expect(said()).not.toContain("waited in the backup");
+      sameWords();
+      for (const word of ["completed", "open"]) {
+        harness.server.edit(row("one").id, { status: word });
+        if (word === "open") {
+          map(todo);
+          rewrite();
+        }
+        expect([word, await run()]).toEqual([word, ["updated v-one status"]]);
+        const { source_id, properties } = at("one");
+        held.entries = [
+          { source_id, properties: { ...properties, status: word } },
+        ];
+      }
+    },
+  );
+
   it("sends a status set here while a rewrite was moving its item, wherever that stopped, and none from the backup", async () => {
     let stops = 0;
     for (let at = 1; ; at += 1) {
@@ -933,6 +968,175 @@ describe("where a kind's items can't be settled at once", () => {
         expect(said()).not.toContain("backup");
       },
     );
+  });
+
+  it("tells a tag set before its kind was turned on from one set since, where the item's type is read only later", async () => {
+    await leftTagged("one");
+    map(own, false);
+    harness.server.mapping.rewrites.length = 0;
+    await run();
+    harness.server.setTags(row("one").id, ["old"]);
+    pass(hour);
+    map(own);
+    expect(await run()).toEqual([]);
+    pass(hour);
+    harness.server.setTags(row("one").id, ["old", "mine"]);
+    rewrite();
+    expect(await run()).toEqual([]);
+    harness.server.edit(row("one").id, { status: "todo" });
+    expect(await run()).toEqual(["updated v-one +mine"]);
+  });
+
+  // `title` and `note` change places there.
+  const swapped = {
+    title: { from: "note" },
+    note: { from: "title" },
+    status: { from: "status" },
+  };
+  async function leftSwapped(...names: string[]): Promise<void> {
+    await kinds(...names);
+    held.entries = held.entries.map((one) => ({
+      ...one,
+      properties: { ...one.properties, note: "A note" },
+    }));
+    await run();
+    map(todo);
+    (harness.server.mapping.kinds["entry"] as { fields?: unknown }).fields =
+      swapped;
+    harness.server.saveMapping();
+    rewrite();
+    await run();
+    for (const one of harness.server.rows)
+      harness.server.edit(one.id, { status: "doing" });
+    await run();
+    map(own);
+    rewrite();
+    await run();
+  }
+  it("tells an edit in the backup from one made here by the mapping that the item waits under", async () => {
+    await leftSwapped("one");
+    const [{ id: one } = { id: "" }] = harness.server.rows;
+    // The kind's note.
+    harness.server.edit(one, { title: "Old" });
+    restore();
+    pass(hour);
+    // The kind's title.
+    harness.server.edit(one, { note: "Mine" });
+    expect(await run()).toEqual([]);
+    harness.server.edit(one, { status: "todo" });
+    expect(await run()).toEqual(["updated v-one title"]);
+    expect(harness.server.rows[0]).toMatchObject({
+      type: own,
+      properties: { title: "Mine", note: "Old" },
+    });
+    expect(said()).toContain(`note on ${one} waited in the backup`);
+  });
+
+  it("sends the trash of an item whose mapping no run kept, and settles its fields once a run can read them", async () => {
+    await leftSwapped("one", "two", "three");
+    const [one, two, three] = harness.server.rows.map(({ id }) => id) as [
+      string,
+      string,
+      string,
+    ];
+    harness.server.edit(one, { title: "Old" });
+    harness.server.trash(two);
+    const kept = harness.kept();
+    Reflect.deleteProperty(kept, "landedUnder");
+    restore();
+    pass(hour);
+    harness.server.trash(three);
+    expect(await run()).toEqual(["trashed v-three"]);
+    harness.server.transition(one, "archived");
+    expect(await run()).toEqual(["archived v-one"]);
+    expect(await run()).toEqual([]);
+    map(todo);
+    (harness.server.mapping.kinds["entry"] as { fields?: unknown }).fields =
+      swapped;
+    harness.server.saveMapping();
+    expect(await run()).toEqual([]);
+    expect(said()).toContain(`note on ${one} waited in the backup`);
+    expect(await run()).toEqual([]);
+  });
+
+  it("sends that an item is out of the bin here where it moves at once, and not its edit from the backup", async () => {
+    await left("one", "two");
+    harness.server.edit(row("one").id, { note: "Old" });
+    harness.server.trash(row("one").id);
+    restore();
+    expect(await run()).toEqual([]);
+    harness.server.restore(row("one").id);
+    harness.server.edit(row("one").id, { status: "todo" });
+    expect(await run()).toEqual(["restored v-one"]);
+    expect(row("one").type).toBe(own);
+    expect(await run()).toEqual([]);
+    expect(said()).toContain(`note on ${row("one").id} waited in the backup`);
+  });
+
+  it("asks once for the trash of an item whose edit waited in the backup, where the vendor refuses it", async () => {
+    await left("one");
+    harness.server.edit(row("one").id, { note: "Old" });
+    restore();
+    pass(hour);
+    harness.server.trash(row("one").id);
+    held.refused = {
+      get: () => "no",
+      has: () => true,
+    } as unknown as Map<string, string>;
+    expect(await run()).toEqual(["trashed v-one"]);
+    expect(await run()).toEqual([]);
+    expect(await run()).toEqual([]);
+    held.refused = undefined;
+    harness.server.restore(row("one").id);
+    harness.server.edit(row("one").id, { status: "todo" });
+    expect(await run()).toEqual([]);
+    expect(said()).toContain(`note on ${row("one").id} waited in the backup`);
+  });
+
+  it("finishes a remake that got no answer before its kind was turned off, where the item's type is read only later", async () => {
+    await left("one", "two");
+    const { id } = row("one");
+    harness.server.trash(id);
+    expect(await run()).toEqual(["trashed v-one"]);
+    held.gone = new Map([[id, "v-again"]]);
+    harness.server.restore(id);
+    held.remakeFail = { id, error: new Error("ended here") };
+    expect(await harness.twoWay(held)).not.toBe(0);
+    held.remakeFail = undefined;
+    held.remakes = [];
+    map(own, false);
+    harness.server.mapping.rewrites.length = 0;
+    await run();
+    map(own);
+    await run();
+    rewrite();
+    await run();
+    expect(held.remakes).toHaveLength(1);
+    harness.server.edit(id, { status: "todo" });
+    await run();
+    expect(row("one")).toMatchObject({
+      id,
+      type: own,
+      properties: { vendor_id: "v-again" },
+    });
+    await run();
+    expect(held.remakes).toHaveLength(1);
+  });
+
+  it("keeps an item that nothing was agreed for waiting for its word after its kind was off", async () => {
+    await left("one", "two");
+    const { id } = row("one");
+    harness.server.agreements.delete(id);
+    map(own, false);
+    await run();
+    map(own);
+    for (const _again of [1, 2]) {
+      expect(await run()).toEqual([]);
+      expect(row("one")).toMatchObject({
+        type: todo,
+        properties: { status: "doing" },
+      });
+    }
   });
 
   it("sends a purge here by the agreed link, not one that somebody typed in the backup on a type its kind left", async () => {
@@ -1639,12 +1843,7 @@ describe("what was done to an item since", () => {
 
   it("goes by when it went to the bin where the log shows no move", () => {
     const at = (trashed_at: string) =>
-      stateBefore(
-        { state: "trashed", trashed_at },
-        "trashed",
-        [],
-        since,
-      );
+      stateBefore({ state: "trashed", trashed_at }, "trashed", [], since);
     expect([at(earlier), at(later)]).toEqual([undefined, "active"]);
   });
 

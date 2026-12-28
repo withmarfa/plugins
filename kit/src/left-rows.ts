@@ -1,9 +1,4 @@
-import {
-  fieldsUnsettled,
-  laterThan,
-  unsettled,
-  type Agreement,
-} from "./agreement.js";
+import { laterThan, unsettled, type Agreement } from "./agreement.js";
 import { keyHash, packed, unpacked } from "./holds.js";
 import type { Item } from "./define.js";
 import { conflictedCopyTag, Refusal, type Marfa } from "./marfa.js";
@@ -210,9 +205,7 @@ export class RowsBehind {
         item: under(item, as),
         link,
         agreed: as,
-        isUnsettled:
-          agreement?.settled === unsettled ||
-          (agreement?.settled === fieldsUnsettled && row.state !== "trashed"),
+        isUnsettled: agreement?.settled === unsettled,
         seen: {
           purged: false,
           ...(seen === undefined ? { frames: [] } : framed(seen, () => as)),

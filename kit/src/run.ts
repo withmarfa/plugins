@@ -6790,9 +6790,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       const kind = forRow(spec, item);
       const link = rows.linkOf(item.properties);
       const held = store.get(id);
-      const isBrought = restored !== undefined && held?.settled === unsettled;
+      const isUnsettled = held?.settled === unsettled;
       // Another instance's try of a create or remake is not finished here.
-      const attempted = isBrought ? undefined : held?.attempted;
+      const attempted = isUnsettled ? undefined : held?.attempted;
       if (
         unpaired(kind, item, held) &&
         !(link !== undefined && proof.agreedSince(spec.type, id, link))
@@ -6824,7 +6824,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         attempted === undefined
       ) {
         if (!fromBefore(item.updated_at, begunFor(spec, item))) {
-          if (isBrought) store.set(id, withoutMark(held));
+          if (isUnsettled) store.set(id, withoutMark(held));
           continue;
         }
         if (held !== undefined) store.clear(id);
@@ -6886,8 +6886,8 @@ export async function runOnce<E extends SettingsDeclaration>(
           isRestored ? "backup" : "kind",
         );
         const isUnread = stood.fieldsUnread === true;
-        if (isBrought) Reflect.deleteProperty(settled.next, "attempted");
-        if (isBrought && !isUnread) settled.next = withoutMark(settled.next);
+        if (isUnsettled) Reflect.deleteProperty(settled.next, "attempted");
+        if (isUnsettled && !isUnread) settled.next = withoutMark(settled.next);
         if (settled.differs && held !== undefined) {
           differing += 1;
           if (isRestored)
@@ -6996,12 +6996,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       const begins = settledKinds.has(own);
       const items = new Map(
         rows.flatMap(({ item, isUnsettled }) =>
-          begins ||
-          (isUnsettled &&
-            (plan !== undefined ||
-              store.get(item.id)?.settled !== fieldsUnsettled))
-            ? [[item.id, item]]
-            : [],
+          begins || isUnsettled ? [[item.id, item]] : [],
         ),
       );
       if (!spec.twoWay || items.size === 0) continue;
@@ -7011,19 +7006,14 @@ export async function runOnce<E extends SettingsDeclaration>(
           const item = items.get(id);
           return item === undefined || store.get(id) === undefined
             ? []
-            : [[id, { ...row, ...log.tags.get(id)?.at(-1), item }]];
+            : [[id, { ...row, item }]];
         }),
       );
-      await settleRows(
-        spec,
-        listed,
-        begins && !beganRestored(own) ? undefined : { ...log, edges },
-        plan !== undefined,
-      );
+      await settleRows(spec, listed, { ...log, edges }, plan !== undefined);
     }
   };
   // Each other row that no run has settled, as this one reads it.
-  const settleRestored = async (
+  const settleUnsettled = async (
     logOf: (type: string) => LogRead,
     settledKinds: ReadonlyMap<string, ReadonlyMap<string, TaggedRow>>,
   ): Promise<void> => {
@@ -10044,10 +10034,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         const last = seen.frames.at(-1)?.item;
         const key = last && keyUnder(spec, last);
         const other = key && standing.get(key);
-        if (
-          unproven &&
-          (key === undefined || !proof.agreedSince(own, id, key))
-        )
+        if (unproven && (key === undefined || !proof.agreedSince(own, id, key)))
           proof.noteUnagreed(id);
         if (other) letGoOf(id, other);
         else read.rows.set(id, seen);
@@ -10113,7 +10100,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     const log = read;
     await settleWaiting(settledKinds, log.edges);
-    await settleRestored((type) => passedBy.get(type) ?? log, settledKinds);
+    await settleUnsettled((type) => passedBy.get(type) ?? log, settledKinds);
     for (const { own, rows } of behinds)
       for (const { item, seen } of rows) {
         const agreement = store.get(item.id);
