@@ -2167,7 +2167,7 @@ export class Marfa {
     id: string,
     signal: AbortSignal,
     { waiting = false }: { waiting?: boolean } = {},
-  ): AsyncIterable<{ item_id: string; record: unknown }> {
+  ): AsyncIterable<{ item_id: string; record: unknown; updated_at: string }> {
     return pages(async (cursor) => {
       const { data, error, response } = await this.client.GET(
         "/connectors/{id}/agreements",

@@ -12,6 +12,7 @@ import {
   type Agreement,
 } from "./agreement.js";
 import type { TaggedRow } from "./marfa.js";
+import { asItStands, type StoodAt } from "./restored.js";
 import {
   chosenTrash,
   connectKey,
@@ -51,9 +52,9 @@ export function fromBefore(
   return record?.since !== undefined && !laterThan(at, record.since);
 }
 
-// Agrees a row as it stands: Marfa's side becomes the row's and the vendor's
-// stays, so nothing is sent for what differs, and the vendor's next change to
-// it lands. A field the vendor alone says keeps its mark, to be put back.
+// Agrees a row as it stood: Marfa's side becomes the row's and the vendor's
+// stays, so nothing is sent for what differed then, and the vendor's next change
+// to it lands. A field the vendor alone says keeps its mark, to be put back.
 export function settleRow(
   kind: Spec,
   row: TaggedRow,
@@ -62,33 +63,40 @@ export function settleRow(
     Record<string, Readonly<Record<string, number | null>>>
   >,
   condition: (key: string, message: string) => void,
+  stood: StoodAt = asItStands,
+  before: "backup" | "kind" = "kind",
 ): { next: Agreement; differs: boolean } {
   const { item } = row;
   const own = (field: string) => !mirrors(kind, field, item.properties);
-  const changed = changedInMarfa(
-    agreement,
-    watchedFields(kind).filter(own),
-    item.properties,
-  );
+  const changed =
+    stood.fieldsUnread === true
+      ? []
+      : changedInMarfa(
+          agreement,
+          watchedFields(kind).filter(own),
+          item.properties,
+        ).filter((field) => !stood.fields.has(field));
+  const stoodIn = (field: string) => stood.fields.get(field) ?? item.properties;
   const marfa = { ...agreement.marfa };
-  for (const field of changed) {
-    const value = mark(held(item.properties, field));
+  for (const field of [...changed, ...stood.fields.keys()]) {
+    const value = mark(held(stoodIn(field), field));
     if (value === "") Reflect.deleteProperty(marfa, field);
     else marfa[field] = value;
   }
-  const state = agreedState(item.state);
+  const state = stood.state ?? agreedState(item.state);
   const edits = { ...agreement.unsent };
   // A row with nothing agreed holds no edit of a person's to tell apart.
   if (Object.keys(agreement.marfa).length > 0)
     for (const field of changed)
       edits[field] = { mark: unsentMark(kind, item, field) };
-  // Without the time that would send a status.
+  // Without the time that would send a status from before.
   const unsent = Object.fromEntries(
     Object.entries(
       unsentEdits(kind, item, { ...agreement, unsent: edits }),
-    ).map(([field, { mark, place }]) => [
+    ).map(([field, { mark, place, before: first = before }]) => [
       field,
-      { mark, ...(place !== undefined && { place }) },
+      // One that a later beginning settles again is still of the first.
+      { mark, ...(place !== undefined && { place }), before: first },
     ]),
   );
   let next: Agreement = { ...agreement, marfa, state, unsent };
@@ -128,7 +136,7 @@ export function settleRow(
   if (agreement.paired !== undefined && status !== undefined) {
     const { type } = agreement.paired;
     const vendor = lastVendorWord(agreement.paired);
-    const word = literalOf(item.properties, status);
+    const word = literalOf(stoodIn(status), status);
     // One never sent is no word the two sides agreed.
     const agreed =
       unsent[status] === undefined ? word : vendorBase(kind, agreement);
@@ -139,27 +147,30 @@ export function settleRow(
       base: agreed === undefined ? word : agreed,
     };
   }
-  let differs = changed.length > 0 || state !== agreement.state;
-  for (const [type, standing] of Object.entries(connections)) {
+  let differs =
+    changed.length > 0 ||
+    (stood.state === undefined && state !== agreement.state);
+  for (const [type, now] of Object.entries(connections)) {
+    const standing = stood.connections?.[type] ?? now;
     for (const target of Object.keys(agreement.positions?.[type] ?? {})) {
       const was = agreedPosition(agreement, type, target);
-      const now = standing[target] ?? null;
-      if (was === undefined || now === was.marfa) continue;
-      differs = true;
-      next = withPosition(next, type, target, now, was.vendor);
+      const position = standing[target] ?? null;
+      if (was === undefined || position === was.marfa) continue;
+      differs ||= (now[target] ?? null) !== was.marfa;
+      next = withPosition(next, type, target, position, was.vendor);
     }
-    const now = Object.keys(standing).sort();
-    const was = agreement.connections?.[type] ?? [];
-    if (mark([...was].sort()) === mark(now)) continue;
-    differs = true;
+    const targets = Object.keys(standing).sort();
+    const was = mark([...(agreement.connections?.[type] ?? [])].sort());
+    if (was === mark(targets)) continue;
+    differs ||= was !== mark(Object.keys(now).sort());
     next = withConnections(
       next,
       type,
-      now,
+      targets,
       vendorConnections(agreement, type) ?? [],
     );
   }
-  if (kind.tags?.sends !== true) return { next, differs };
+  if (kind.tags?.sends !== true || stood.tagsWritten) return { next, differs };
   const tags = apartTags(kind.tags, agreement.tags, {
     tags: new Set(carriedTags(row, kind.tags)),
     favorite: row.tags.includes(favoriteTag),

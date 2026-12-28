@@ -13,7 +13,9 @@ import {
   changedInMarfa,
   connectionsIn,
   createKey,
+  fromArchive,
   held,
+  laterThan,
   mark,
   marksOf,
   noteEdited,
@@ -200,6 +202,20 @@ import {
 } from "./mapping.js";
 import { readOnlyTypesOf } from "./read-only-types.js";
 import type { Clock } from "./runtime.js";
+import {
+  asItStands,
+  Dropped,
+  isAnothers,
+  rememberUnsent,
+  saysRestored,
+  standingAt,
+  stateBefore,
+  takeOver,
+  withoutDropped,
+  writtenSince,
+  type StoodAt,
+  type Written,
+} from "./restored.js";
 import { begins, fromBefore, settleRow } from "./settling.js";
 import {
   AgreementBlocked,
@@ -209,6 +225,7 @@ import {
   fits,
   reasonBytes,
   Store,
+  agreementOf,
   beforeTrashBytes,
   restoreBytes,
   withRefusal,
@@ -268,6 +285,7 @@ import {
 } from "./tags.js";
 import {
   isUnsent,
+  leftUnsent,
   ownWord,
   ownWordsText,
   holdsDetail,
@@ -285,7 +303,7 @@ import {
   Unanswered,
 } from "./unanswered.js";
 import { accessTokenOf } from "./access-token.js";
-import { PurgeProof } from "./purge-proof.js";
+import { mostAgreed, PurgeProof } from "./purge-proof.js";
 import {
   changing,
   deleting,
@@ -509,6 +527,12 @@ const mostMisplaced = 500;
 // What the state keeps of the log, which only a run that passed it moves.
 type LogKeys = "cursor" | "watched" | "instance";
 
+// Named empty, since `Store.set` keeps a mark that an agreement leaves out.
+const withoutMark = (agreement: Agreement): Agreement => ({
+  ...agreement,
+  settled: "",
+});
+
 const unreadIn = (lost: number): string =>
   `${String(lost)} ${lost === 1 ? "purge that waited is" : "purges that waited are"} no longer in Marfa's log, so ${lost === 1 ? "it is" : "they are"} not sent and the vendor may still hold ${lost === 1 ? "that row" : "those rows"}`;
 
@@ -517,24 +541,66 @@ const linkPutBack = (field: string, id: string): [string, string] => [
   `the ${field} of ${id} was changed in Marfa and put back, since it names the vendor's own item`,
 ];
 
-// A state that came with a restored archive names places in another instance's
-// log. Answers how many purges it named by them.
-function leaveLog(kept: Kept): number {
-  const waited = (kept.loggedPurges ?? []).reduce(
-    (sum, { at }) => sum + unpackPositions(at).length,
-    0,
+// One save takes over a state that came with a restored archive, before anything
+// else is written: a run that stops leaves the state of one instance, whole.
+async function takeOverState<E extends SettingsDeclaration>(
+  setup: RunSetup<E>,
+  { kinds }: Plan,
+  kept: Kept,
+): Promise<void> {
+  const { connector, marfa, connectorId, process, signal } = setup;
+  const { savedAt } = kept;
+  if (savedAt === undefined || !isAnothers(kept, setup)) return;
+  // By any type that the key reads, since a kind may be off or its own type
+  // closed to the key.
+  const readable = [...kinds.values()].flatMap(({ own, target, off }) => [
+    ...(setup.closed.has(own) ? [] : [own]),
+    ...(off === undefined ? [target] : []),
+  ]);
+  const from = await new Watch(marfa, readable, undefined, signal).head();
+  const syncing = [...kinds.values()].flatMap(({ target, mapped }) =>
+    mapped?.owner_items === true ? [`${target}+owner`] : [],
   );
-  for (const key of [
-    "cursor",
-    "loggedPurges",
-    "purgedWith",
-    "agreedSince",
-  ] as const)
-    Reflect.deleteProperty(kept, key);
-  for (const types of Object.values(kept.leftRows ?? {}))
-    for (const [type, left] of Object.entries(types))
-      types[type] = withoutPlace(left);
-  return waited;
+  takeOver(kept, {
+    instance: setup.instance,
+    at: savedAt,
+    from,
+    owners: [
+      ...new Set([
+        ...(kept.restored?.owners ?? []),
+        ...(kept.watched ?? []).filter((type) => type.endsWith("+owner")),
+        ...syncing,
+      ]),
+    ],
+    carries: carriedTypes(connector, setup.values).size > 0,
+    kinds: connector.types.map(({ type, carriesFrom }) => ({
+      type: type.id,
+      carriesFrom,
+      target: kinds.get(type.id)?.target,
+    })),
+  });
+  // A purge made before a run has read every row is known by these alone.
+  const as = new Map<string, string>();
+  const [first, ...others] = connector.types;
+  const proof = new PurgeProof(
+    {},
+    connector.onChange !== undefined,
+    (id) => as.get(id) ?? (others.length === 0 ? first?.type.id : undefined),
+  );
+  let agreed = 0;
+  for await (const { item_id: id, record } of marfa.agreements(
+    connectorId,
+    signal,
+  )) {
+    const agreement = agreementOf(record);
+    const kind = agreement && agreedAs(agreement);
+    if (kind !== undefined) as.set(id, kind);
+    if (agreement?.link !== undefined)
+      proof.noteAgreed(id, agreement.link, false);
+    if ((agreed += 1) >= mostAgreed) break;
+  }
+  Object.assign(kept, proof.agreed(stateBytes(kept), "listed", true));
+  await new Store(marfa, connectorId, process).save(kept);
 }
 
 // What a run let go of is said nowhere else, so these conditions are kept
@@ -544,6 +610,7 @@ function lossesFirst(
 ): Record<string, string> {
   const lost = ([key]: readonly [string, string]): boolean =>
     saysUnanswered(key) ||
+    saysRestored(key) ||
     /^purges?-(given-up|let-go|unread|unconfirmed|unvouched)/.test(key);
   return Object.fromEntries(
     [
@@ -1227,6 +1294,7 @@ async function settleMoved(
   if (moving === undefined || spec === undefined || spec.off !== undefined)
     return;
   const store = new Store(marfa, connectorId, process);
+  store.restoredAt = kept.restored?.at;
   const carrying = carried[moving.type] ?? [];
   const now = carrying.at(-1);
   const since = kept.tagChoices?.[moving.type]?.since;
@@ -1767,15 +1835,17 @@ async function keepLanding(
 
 // Where the log is read on from for a kind's rows on a type of the owner's.
 function leftFrom(
-  { leftRows, watched, cursor, instance }: Kept,
+  { leftRows, watched, cursor, restored }: Kept,
   own: string,
   type: string,
-  now: string,
 ): string | undefined {
-  if (instance !== undefined && instance !== now) return undefined;
   return (
     leftRows?.[own]?.[type]?.from ??
-    (watched?.includes(type) === true ? cursor : undefined)
+    (watched?.includes(type) === true ||
+    // No run here has followed any type yet.
+    (restored !== undefined && watched?.length === 0)
+      ? cursor
+      : undefined)
   );
 }
 
@@ -1922,10 +1992,11 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                 marfa,
                 former,
                 kept?.leftRows?.[planned.own]?.[former],
-                kept && leftFrom(kept, planned.own, former, setup.instance),
+                kept && leftFrom(kept, planned.own, former),
                 setup.signal,
               );
         const store = new Store(marfa, setup.connectorId, setup.process);
+        store.restoredAt = kept?.restored?.at;
         const savedAt = new Map<string, string>();
         await store.fetch(
           found
@@ -2158,6 +2229,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           statusEdited: boolean;
           // The row held another link there before.
           relinked?: boolean;
+          isLeft: boolean;
         }[] = [];
         for (const row of rows) {
           if (setup.signal.aborted) throw new Stopped();
@@ -2409,6 +2481,8 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             return { ...landing, properties, clear };
           };
           const { leaving, own, was } = leaves(row);
+          const isLeft =
+            statusName !== undefined && leftUnsent(judged, statusName, live);
           if (!back) {
             const baseline = judged?.paired?.base;
             moves.push({
@@ -2420,6 +2494,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               decision,
               choice,
               statusEdited: baseline !== undefined && live !== baseline,
+              isLeft,
             });
             continue;
           }
@@ -2481,6 +2556,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               relinked: history.some(
                 (one) => one.type === former && linkHeld(one) !== linkHeld(row),
               ),
+              isLeft,
             });
           } catch (error) {
             leave(row, error);
@@ -2540,7 +2616,15 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         };
         for (const [
           at,
-          { row, landing: wanted, decision, choice, statusEdited, relinked },
+          {
+            row,
+            landing: wanted,
+            decision,
+            choice,
+            statusEdited,
+            relinked,
+            isLeft,
+          },
         ] of moves.entries()) {
           if (setup.signal.aborted) throw new Stopped();
           if (at % movedAtOnce === 0) {
@@ -2606,27 +2690,40 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                 literal === null
                   ? undefined
                   : (planned.fields?.wordBack(literal) ?? literal);
-              const agreed = rememberMove(
-                agreedMove,
-                statusField,
-                literal,
-                view,
-                planned.target,
-                decision === "choice" && literal === choice,
-                statusEdited,
-              );
-              store.set(
-                row.id,
-                back
-                  ? editedOn(
-                      agreed,
-                      statusField,
-                      planned.fields,
-                      reading?.fields,
-                      row.updated_at,
-                    )
-                  : agreed,
-              );
+              if (isLeft)
+                store.set(
+                  row.id,
+                  rememberUnsent(
+                    agreedMove,
+                    statusField,
+                    literal,
+                    view,
+                    planned.target,
+                  ),
+                );
+              else {
+                const agreed = rememberMove(
+                  agreedMove,
+                  statusField,
+                  literal,
+                  view,
+                  planned.target,
+                  decision === "choice" && literal === choice,
+                  statusEdited,
+                );
+                store.set(
+                  row.id,
+                  back
+                    ? editedOn(
+                        agreed,
+                        statusField,
+                        planned.fields,
+                        reading?.fields,
+                        row.updated_at,
+                      )
+                    : agreed,
+                );
+              }
               remembered.push(row.id);
             }
           } catch (error) {
@@ -2862,6 +2959,7 @@ async function applyMapping<E extends SettingsDeclaration>(
       const store = new Store(marfa, setup.connectorId, setup.process);
       const kept = await keptState();
       read = undefined;
+      await takeOverState(setup, plan, kept);
       const specs = specsOf(
         connector,
         setup.values,
@@ -3168,6 +3266,9 @@ export async function runOnce<E extends SettingsDeclaration>(
   if (failure === undefined) {
     try {
       loaded = applied.kept ?? (await store.load());
+      if (applied.plan !== undefined)
+        await takeOverState(given, applied.plan, loaded);
+      store.restoredAt = loaded.restored?.at;
       if (applied.plan !== undefined) {
         const before = await carriedBefore(given, loaded, specs, applied.plan);
         await takeUpAgain(given, loaded, before, applied.plan);
@@ -3179,12 +3280,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
   }
   const stored = loaded ?? { state: {}, conditions: {} };
-  const elsewhere =
-    stored.instance !== undefined && stored.instance !== setup.instance;
-  if (elsewhere) {
-    const lost = leaveLog(stored);
-    if (lost > 0) raised.set("purges-unread", unreadIn(lost));
-  }
+  const { restored } = stored;
+  const dropped = new Dropped(restored?.dropped);
+  let droppedKept = dropped.size;
   // Nor does such a state name the items that nothing was agreed for.
   const unnamed = stored.cursor !== undefined && stored.instance === undefined;
   const proof = new PurgeProof(
@@ -3497,7 +3595,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       // A purge made while the kind is off is never sent.
       const from =
         isOn && type !== planned.target
-          ? leftFrom(stored, own, type, setup.instance)
+          ? leftFrom(stored, own, type)
           : undefined;
       kept[type] = {
         ...stored.leftRows?.[own]?.[type],
@@ -3525,11 +3623,15 @@ export async function runOnce<E extends SettingsDeclaration>(
     const kept = [...leftRows].flatMap(([own, types]) => {
       const target = applied.plan?.kinds.get(own)?.target ?? own;
       const onTarget = onTargets.get(own);
-      const { from } = types[target] ?? {};
+      const { from, unproven } = types[target] ?? {};
       const held = Object.entries({
         ...types,
         ...(onTarget !== undefined && {
-          [target]: { ...(from !== undefined && { from }), ...onTarget.kept() },
+          [target]: {
+            ...(from !== undefined && { from }),
+            ...(unproven && { unproven }),
+            ...onTarget.kept(),
+          },
         }),
       }).filter(([, left]) => Object.keys(left).length > 0);
       return held.length > 0 ? [[own, Object.fromEntries(held)] as const] : [];
@@ -5476,6 +5578,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     },
     { closing, saysLeftOut }: { closing: boolean; saysLeftOut: boolean },
   ): { kept: Kept; linksGivenUp: number; unagreedFit: boolean } => {
+    const unsaid = saysLeftOut ? dropped.kept() : undefined;
     const rest = withPurges({
       ...(statusWriters?.length && { statusWriters }),
       ...holds.kept(deleteTaken),
@@ -5494,6 +5597,12 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...keptReturns(),
       ...keptLeft(),
       ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
+      ...(restored !== undefined && {
+        restored: {
+          ...withoutDropped(restored),
+          ...(unsaid !== undefined && { dropped: unsaid }),
+        },
+      }),
       ...(acknowledged.carried !== undefined && {
         carried: acknowledged.carried,
       }),
@@ -5505,7 +5614,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       }),
     });
     const log =
-      read === undefined || rest.cursor !== read.cursor
+      read === undefined ||
+      rest.cursor !== read.cursor ||
+      (restored !== undefined && rest.watched?.length === 0)
         ? "unread"
         : read.resync
           ? "listed"
@@ -6631,12 +6742,35 @@ export async function runOnce<E extends SettingsDeclaration>(
   const settleKind = async (
     spec: Spec,
   ): Promise<ReadonlyMap<string, TaggedRow>> => {
-    const { rows } = lane(spec.type);
     const listed = new Map(
       (await setup.marfa.taggedRows(spec.type))
         .filter(({ item }) => item.type === spec.type)
         .map((row) => [row.item.id, row] as const),
     );
+    if (!beganRestored(spec.type)) await settleRows(spec, listed);
+    return listed;
+  };
+  // Such a kind settles once the log is read, which says what was done here.
+  const beganRestored = (type: string): boolean => {
+    const since = carriedKinds[type]?.since;
+    return since !== undefined && since === restored?.at;
+  };
+  // An owner's item that can't have waited in the backup to be made at the vendor
+  // is as new there as one made since.
+  const begunFor = (spec: Spec, item: Item): CarriedKind | undefined =>
+    beganRestored(spec.type) &&
+    ownersItem(spec, item) &&
+    restored?.owners?.includes(
+      `${applied.plan?.map.out(spec.type) ?? spec.type}+owner`,
+    ) !== true
+      ? undefined
+      : carriedKinds[spec.type];
+  const settleRows = async (
+    spec: Spec,
+    listed: ReadonlyMap<string, TaggedRow>,
+    log?: LogRead,
+  ): Promise<void> => {
+    const { rows } = lane(spec.type);
     await rows.vetOwners([...listed.values()].map(({ item }) => item));
     await store.fetch(listed.keys());
     const begun = carriedKinds[spec.type];
@@ -6647,12 +6781,16 @@ export async function runOnce<E extends SettingsDeclaration>(
         ),
       ),
     );
+    const isRestored = beganRestored(spec.type);
     let differing = 0;
     for (const [id, row] of listed) {
       const { item } = row;
       const kind = forRow(spec, item);
       const link = rows.linkOf(item.properties);
       const held = store.get(id);
+      const isBrought = held?.settled === fromArchive;
+      // Another instance's try of a create or remake is not finished here.
+      const attempted = isBrought ? undefined : held?.attempted;
       if (
         unpaired(kind, item, held) &&
         !(link !== undefined && proof.agreedSince(spec.type, id, link))
@@ -6662,15 +6800,18 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (held?.copy === true) {
         if (
           kind.copies?.create !== false &&
-          held.attempted === undefined &&
+          attempted === undefined &&
           fromBefore(item.updated_at, begun)
-        )
+        ) {
+          if (isRestored && held.waiting?.[createKey] !== undefined)
+            dropped.note("made", spec.type, id);
           store.set(id, {
             vendor: {},
             marfa: sideOf(watchedFields(kind), item.properties),
             state: agreedState(item.state),
             copy: true,
           });
+        }
         continue;
       }
       if (outbound.get(id)?.rejected !== undefined) outbound.delete(id);
@@ -6678,9 +6819,12 @@ export async function runOnce<E extends SettingsDeclaration>(
         kind.link !== undefined &&
         link === undefined &&
         held?.link === undefined &&
-        held?.attempted === undefined
+        attempted === undefined
       ) {
-        if (!fromBefore(item.updated_at, begun)) continue;
+        if (!fromBefore(item.updated_at, begunFor(spec, item))) {
+          if (isBrought) store.set(id, withoutMark(held));
+          continue;
+        }
         if (held !== undefined) store.clear(id);
         if (item.state === "active") differing += 1;
         continue;
@@ -6688,7 +6832,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       // A create sent and not answered finishes with the row as it stands,
       // where no journal holds what was sent.
       if (
-        held?.attempted !== undefined &&
+        attempted !== undefined &&
         item.state === "active" &&
         !outbound.has(id)
       )
@@ -6708,28 +6852,156 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (connected !== undefined)
         next = connections.agreeWritten(id, next, [], connected);
       if (next.settled === undefined || next.settled !== begun?.since) {
+        const standing = await connections.standing(
+          item,
+          kind,
+          next,
+          connected ?? [],
+        );
+        const stood =
+          log === undefined || begun?.since === undefined
+            ? asItStands
+            : {
+                ...(await stoodAt(kind, item, next, begun.since, log)),
+                connections: standingAt(
+                  begun.since,
+                  standing,
+                  next,
+                  connected ?? [],
+                  log.edges.get(id) ?? [],
+                ),
+              };
         const settled = settleRow(
           kind,
           row,
           next,
-          await connections.standing(item, kind, next, connected ?? []),
+          standing,
           (key, message) => raised.set(key, message),
+          stood,
+          isRestored ? "backup" : "kind",
         );
-        if (settled.differs && held !== undefined) differing += 1;
+        const isUnread = stood.fieldsUnread === true;
+        if (isBrought) Reflect.deleteProperty(settled.next, "attempted");
+        if (isBrought && !isUnread) settled.next = withoutMark(settled.next);
+        if (settled.differs && held !== undefined) {
+          differing += 1;
+          if (isRestored)
+            dropped.note(
+              settled.next.state === "trashed" &&
+                next.state !== "trashed" &&
+                chosenTrash(item)
+                ? "binned"
+                : "changed",
+              spec.type,
+              id,
+            );
+        }
         next = settled.next;
         noteOwnWord(id, ownWord(kind, item, next));
         // Left out where it doesn't fit: an agreement too large to save stops
         // every run, and a row with no mark is at most settled twice.
         const marked =
-          begun?.since === undefined ? next : { ...next, settled: begun.since };
+          begun?.since === undefined || isUnread
+            ? next
+            : { ...next, settled: begun.since };
         if (fits(marked)) next = marked;
         store.set(id, next);
       }
       if (link !== next.link) keepAgreedLink(kind, item, next);
     }
+    // Kept first, since once a row is settled nothing else says what it held.
+    if (dropped.size > droppedKept) {
+      droppedKept = dropped.size;
+      await saveOutbound();
+    }
     await store.flush([...listed.keys()], check);
-    sayFromBefore(spec.type, differing);
-    return listed;
+    if (!isRestored) sayFromBefore(spec.type, differing);
+  };
+  // Before what somebody did to a row here since then.
+  const stoodAt = async (
+    kind: Spec,
+    item: Item,
+    agreement: Agreement,
+    since: string,
+    log: LogRead,
+  ): Promise<StoodAt> => {
+    const isLater = laterThan(item.updated_at, since);
+    const fields = watchedFields(kind).filter(
+      (field) => !mirrors(kind, field, item.properties),
+    );
+    const state = stateBefore(
+      item,
+      agreement.state,
+      log.rows.get(item.id),
+      since,
+    );
+    return {
+      fields: isLater
+        ? writtenSince(kind, fields, await writtenTo(kind, item), since)
+        : asItStands.fields,
+      ...(item.state === "trashed" &&
+        changedInMarfa(agreement, fields, item.properties).length > 0 && {
+          fieldsUnread: true,
+        }),
+      ...(state !== undefined && { state }),
+      tagsWritten: log.tagged.has(item.id),
+    };
+  };
+  const writtenTo = async (kind: Spec, item: Item): Promise<Written[]> => {
+    const { raw } = setup.marfa;
+    const live = await raw.item(item.id, true);
+    if (live === undefined) return [];
+    const declared = connector.types.find(({ type }) => type.id === kind.type);
+    const views = new Map<string, Former | undefined>();
+    const written: Written[] = [];
+    for (const one of [...(await raw.versions(item.id)), live]) {
+      const { version, type, properties, writer } = one;
+      if (version > item.version) break;
+      const isOn = type === applied.plan?.map.servedAs(item.id);
+      if (!isOn && declared !== undefined && !views.has(type))
+        views.set(type, await formerReading(given, stored, declared, type));
+      written.push({
+        properties: isOn
+          ? applied.plan.map.view(item.id, properties)
+          : (views.get(type)?.read(properties) ?? properties),
+        byKit: writer?.kind === "key" && ownKeys.includes(writer.id),
+        ...(one !== live && { until: one.created_at }),
+      });
+    }
+    return written;
+  };
+  // Each row that a restored archive brought is settled as a run first reads it
+  // on its kind's type, whenever that is.
+  const settleRestored = async (
+    logOf: (type: string) => LogRead,
+    settledKinds: ReadonlyMap<string, ReadonlyMap<string, TaggedRow>>,
+  ): Promise<void> => {
+    const byType = new Map<string, Map<string, TaggedRow>>();
+    const take = (row: TaggedRow): void => {
+      const { id } = row.item;
+      const log = logOf(row.item.type);
+      const seen = log.rows.get(id);
+      const item = seen?.frames.at(-1)?.item ?? row.item;
+      if (seen?.purged === true || item.type !== row.item.type) return;
+      const shown = log.tags.get(id)?.at(-1);
+      const rows = byType.get(item.type) ?? new Map<string, TaggedRow>();
+      rows.set(id, { ...row, ...shown, item });
+      byType.set(item.type, rows);
+    };
+    for (const [type, rows] of settledKinds)
+      if (beganRestored(type)) for (const row of rows.values()) take(row);
+    const others = [...store.agreements()].flatMap(([id, { settled }]) => {
+      const row = settled === fromArchive ? inLane(id) : undefined;
+      return row?.spec.twoWay === true &&
+        byType.get(row.item.type)?.has(id) !== true
+        ? [row.item]
+        : [];
+    });
+    const tagged = await setup.marfa.taggedMany(others.map(({ id }) => id));
+    // Without those in the bin, which are settled once they're out.
+    for (const row of tagged.values()) take(row);
+    for (const [type, rows] of byType)
+      await settleRows(lane(type).spec, rows, logOf(type));
   };
   // Read before the log, as `settleKind` reads its rows.
   const settleCarrying = async (
@@ -8246,13 +8518,16 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (had?.copy !== true && !sent) {
         outbound.delete(id);
         if (had !== undefined) store.clear(id);
+        const isLeft = fromBefore(item.updated_at, begunFor(kind, item));
+        if (isLeft && item.state === "active" && beganRestored(kind.type))
+          dropped.note("made", kind.type, id);
         if (kind.twoWay)
           store.set(id, {
             vendor: {},
             marfa: {},
             state: item.state === "trashed" ? "trashed" : "active",
             ...(item.state !== "trashed" &&
-              !fromBefore(item.updated_at, carriedKinds[kind.type]) && {
+              !isLeft && {
                 waiting: {
                   [createKey]: had?.waiting?.[createKey] ?? item.updated_at,
                 },
@@ -9588,7 +9863,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       endsOf(connector.connections ?? []),
     ).read();
     connections.readTo = read.cursor;
-    if (read.resync && (cursor !== undefined || elsewhere || unnamed)) {
+    if (read.resync && (cursor !== undefined || unnamed)) {
       raised.set(
         "resync",
         "the log no longer holds the cursor, so every row of the connector's types was compared with what was last agreed; a row purged meanwhile could not be seen, so its purge is not sent and the vendor keeps it",
@@ -9614,6 +9889,30 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
       if (lost) sayLeftUnread(own, target);
       for (const [id, seen] of gone) missed.set(id, seen);
+    }
+    // What was done since the first run here to the rows of a kind that the kit
+    // had stopped, which the cursor has passed.
+    const passedBy = new Map<string, LogRead>();
+    for (const type of settledKinds.keys()) {
+      if (!beganRestored(type) || cursor === restored?.from) continue;
+      const log = await new Watch(
+        setup.marfa,
+        [type],
+        restored?.from,
+        setup.signal,
+        endsOf(connector.connections ?? []),
+      ).read();
+      if (log.incomplete !== undefined) throw new Error(log.incomplete);
+      passedBy.set(type, log);
+      if (log.resync) sayLeftUnread(type, type);
+      for (const [id, seen] of log.rows) {
+        const last = seen.frames.at(-1)?.item;
+        if (!seen.purged || last === undefined) continue;
+        missed.set(id, seen);
+        const link = lane(type).rows.linkOf(last.properties);
+        if (link === undefined || !proof.agreedSince(type, id, link))
+          proof.noteUnagreed(id);
+      }
     }
     // A kind with a type that the cursor did not follow, such as one moved to
     // another target, is compared whole with what was agreed. The others' changes
@@ -9649,7 +9948,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           )
             read.connected.set(item.id, item.updated_at);
         }
-        if (begun !== undefined) continue;
+        if (begun !== undefined && !beganRestored(type)) continue;
         // No run noted the rows that nothing was agreed for while their type was
         // not followed, so the log alone vouches for no link there.
         for (const [id, { frames, purged: gone }] of read.rows) {
@@ -9679,7 +9978,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
     }
     for (const [id, seen] of missed) read.rows.set(id, seen);
-    for (const { own, purged: gone, rows } of behinds) {
+    for (const { own, purged: gone, rows, unproven } of behinds) {
       const { spec } = lane(own);
       const standing = new Map(
         rows.flatMap(({ item }) =>
@@ -9690,6 +9989,11 @@ export async function runOnce<E extends SettingsDeclaration>(
         const last = seen.frames.at(-1)?.item;
         const key = last && keyUnder(spec, last);
         const other = key && standing.get(key);
+        if (
+          unproven &&
+          (key === undefined || !proof.agreedSince(own, id, key))
+        )
+          proof.noteUnagreed(id);
         if (other) letGoOf(id, other);
         else read.rows.set(id, seen);
       }
@@ -9778,6 +10082,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       sayFromBefore(own, differing);
     }
+    const log = read;
+    if (restored !== undefined)
+      await settleRestored((type) => passedBy.get(type) ?? log, settledKinds);
     for (const id of waitingIds) {
       const agreement = store.get(id);
       const row = inLane(id);
@@ -9987,10 +10294,12 @@ export async function runOnce<E extends SettingsDeclaration>(
         const made = readUnagreed(spec, seen, last, {
           inMarfa: rows.known(id) !== undefined,
           setAside: () => aside.list().some(rowOf(last)),
-          begun: carriedKinds[last.type],
+          begun: begunFor(spec, last),
         });
         if (made === "unagreed") unagreed.add(id);
-        else if (made !== undefined) {
+        else if (made === "from before") {
+          if (beganRestored(last.type)) dropped.note("made", last.type, id);
+        } else if (made !== undefined) {
           store.set(id, made);
           order.add(id);
         }
@@ -10013,11 +10322,14 @@ export async function runOnce<E extends SettingsDeclaration>(
       store.set(id, edits.next);
       if (carriable(edits.next.waiting)) order.add(id);
     }
+    for (const [key, message] of dropped.conditions()) raised.set(key, message);
     for (const one of behinds) noteBehind(one, notSent);
     isBehindKept = true;
-    for (const [own, { target }] of applied.plan?.kinds ?? []) {
+    for (const [own, { target, off }] of applied.plan?.kinds ?? []) {
       const kept = leftRows.get(own);
       const onTarget = kept?.[target];
+      // This run followed no type of a kind that it stopped.
+      if (off !== undefined && onTarget?.unproven === true) continue;
       if (kept !== undefined && onTarget !== undefined)
         kept[target] = withoutPlace(onTarget);
     }

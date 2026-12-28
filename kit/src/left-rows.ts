@@ -22,11 +22,15 @@ export interface LeftRows {
   readonly renamed?: string;
   // By the link that a row holds, the one that the vendor has since given it.
   readonly knownAs?: Readonly<Record<string, string>>;
+  // Nothing shows what the connector agreed of the rows by `from`, since a
+  // restored archive brought them.
+  readonly unproven?: true;
 }
 
 export function withoutPlace(left: LeftRows): LeftRows {
   const next = { ...left };
   Reflect.deleteProperty(next, "from");
+  Reflect.deleteProperty(next, "unproven");
   return next;
 }
 
@@ -228,6 +232,7 @@ export class RowsBehind {
       purged,
       purgedCopies,
       lost: this.log.resync && this.from !== undefined,
+      unproven: this.before.unproven === true,
       knownAs,
       kept: {
         ...(this.log.cursor !== undefined && { from: this.log.cursor }),
@@ -262,6 +267,7 @@ export interface Behind {
   readonly purgedCopies: readonly string[];
   // The log doesn't reach back to what happened to them.
   readonly lost: boolean;
+  readonly unproven: boolean;
   readonly knownAs: Readonly<Record<string, string>>;
   readonly kept: LeftRows;
 }

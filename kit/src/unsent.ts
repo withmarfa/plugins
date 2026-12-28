@@ -6,6 +6,20 @@ import { lastVendorWord, literalOf, pairedOn } from "./status.js";
 
 type Held = Pick<Item, "id" | "properties">;
 
+export const backup = "the backup that this Marfa was restored from";
+
+// Whether the row still holds the word, which is not to be sent.
+export const leftUnsent = (
+  agreement: Agreement | undefined,
+  field: string,
+  word: string | null | undefined,
+): boolean => {
+  const edit = agreement?.unsent?.[field];
+  return (
+    word !== undefined && edit?.before !== undefined && edit.mark === mark(word)
+  );
+};
+
 export const statusOf = (kind: Spec): string | undefined =>
   kind.fieldMap?.statusField() ?? kind.statusField;
 
@@ -200,7 +214,12 @@ export function unsentText(
     ([, { place }]) => place !== undefined,
   );
   const others = Object.keys(edits).filter(
-    (field) => edits[field]?.place === undefined,
+    (field) =>
+      edits[field]?.place === undefined && edits[field]?.before !== "backup",
+  );
+  const waited = Object.keys(edits).filter(
+    (field) =>
+      edits[field]?.place === undefined && edits[field]?.before === "backup",
   );
   const said = (fields: readonly string[], what: string): string[] =>
     fields.length === 0
@@ -214,6 +233,10 @@ export function unsentText(
     ...said(
       others,
       "is from before the kind was last turned on or mapped, so it is not sent unless it is changed to another value",
+    ),
+    ...said(
+      waited,
+      `waited in ${backup}, so it is not sent unless it is changed to another value`,
     ),
   ].join("; ");
 }

@@ -188,23 +188,21 @@ export function readUnagreed(
     readonly setAside: () => boolean;
     readonly begun: CarriedKind | undefined;
   },
-): Agreement | "unagreed" | undefined {
+): Agreement | "unagreed" | "from before" | undefined {
   const kind = forRow(spec, last);
   if (!kind.twoWay) return undefined;
   if (kind.link === undefined || linkOf(kind, last.properties) !== undefined)
     return known.setAside() ? undefined : "unagreed";
-  return last.state === "active" &&
-    known.inMarfa &&
-    !fromBefore(last.updated_at, known.begun)
-    ? {
-        vendor: {},
-        marfa: {},
-        state: "active",
-        waiting: {
-          [createKey]: frames[0]?.item.updated_at ?? last.updated_at,
-        },
-      }
-    : undefined;
+  if (last.state !== "active" || !known.inMarfa) return undefined;
+  if (fromBefore(last.updated_at, known.begun)) return "from before";
+  return {
+    vendor: {},
+    marfa: {},
+    state: "active",
+    waiting: {
+      [createKey]: frames[0]?.item.updated_at ?? last.updated_at,
+    },
+  };
 }
 
 export interface EditsRead {

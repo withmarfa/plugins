@@ -436,7 +436,7 @@ export class Watch {
     });
   }
 
-  private async head(): Promise<string | undefined> {
+  async head(): Promise<string | undefined> {
     let least: string | undefined;
     for (const types of this.groups()) {
       const closing = new AbortController();

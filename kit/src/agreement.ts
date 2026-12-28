@@ -21,6 +21,10 @@ export const unreadKey = "@unread";
 // Where an entry carries the values of the fields of `readsBack`.
 export const besideKey = "@beside";
 
+// In place of the time an agreement was settled for: a restored archive brought
+// it, and no run here has settled it.
+export const fromArchive = "archive";
+
 function named(
   properties: Readonly<Record<string, unknown>>,
   key: string,
@@ -187,7 +191,8 @@ export interface Agreement {
   // What the vendor held of a row in the bin, as `keepBeforeTrash` kept it.
   // `Store.set` carries it until the row is agreed out of the bin.
   beforeTrash?: JsonValue;
-  // The `since` of the beginning of its kind the row was settled for.
+  // The `since` of the beginning of its kind the row was settled for, or
+  // `fromArchive`.
   settled?: string;
   // The `Carrying` the row was last settled for, the fields that settled, and
   // whether an entry was written since. One settled before the kit noted that
@@ -244,6 +249,9 @@ export interface Unsent {
   // When a status was set that the mapping had no exact pair for, where it is
   // sent once the mapping has one.
   at?: string;
+  // What it is from before, so it is not to be sent as it stands: the backup that
+  // this instance was restored from, or the beginning of its kind.
+  before?: "backup" | "kind";
 }
 
 export type StoredAgreement = Omit<Agreement, "link"> & {
