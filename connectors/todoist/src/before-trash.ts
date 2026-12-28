@@ -1,10 +1,11 @@
-import type { Item, JsonValue } from "@withmarfa/connector";
+import type { Entry, Item, JsonValue } from "@withmarfa/connector";
 import { entryOf, recurrenceTextOf, type TodoistItem } from "./todoist.js";
 
 export interface BeforeTrash {
   readonly task: Partial<TodoistItem>;
-  // The row's own due date as it went to the bin, which tells an edit made there.
+  // The row's own due date as it went to the bin, and Todoist's then, which tell an edit made there.
   readonly dated: Readonly<Record<string, JsonValue>>;
+  readonly theirs?: Readonly<Record<string, JsonValue>>;
 }
 
 const dueFields = [
@@ -40,6 +41,7 @@ export function beforeTrash(
   task: TodoistItem,
   { properties }: Item,
   written: readonly string[],
+  now: Entry,
 ): BeforeTrash {
   const names = [
     ...(Object.keys(rowField) as (keyof typeof rowField)[]).filter(
@@ -52,14 +54,20 @@ export function beforeTrash(
     task: Object.fromEntries(
       names.flatMap((name) => (name in task ? [[name, task[name]]] : [])),
     ),
-    dated: Object.fromEntries(
-      dueFields.flatMap((field) => {
-        const value = properties[field] as JsonValue | undefined;
-        return value === undefined ? [] : [[field, value]];
-      }),
-    ),
+    dated: dueOf(properties),
+    theirs: dueOf(now.properties),
   };
 }
+
+const dueOf = (
+  properties: Readonly<Record<string, unknown>>,
+): Record<string, JsonValue> =>
+  Object.fromEntries(
+    dueFields.flatMap((field) => {
+      const value = properties[field] as JsonValue | undefined;
+      return value === undefined ? [] : [[field, value]];
+    }),
+  );
 
 export function beforeTrashOf(
   value: JsonValue | undefined,
@@ -124,7 +132,7 @@ export function withHeld(
 // The parts of the due date that a person changed since the task went to the bin.
 export function redated(
   { properties }: Item,
-  { dated }: BeforeTrash,
+  { dated, theirs = dated }: BeforeTrash,
   changed: ReadonlySet<string>,
   written: readonly string[],
 ): ReadonlySet<string> {
@@ -133,7 +141,9 @@ export function redated(
       (field) =>
         changed.has(field) ||
         (written.includes(field) &&
-          (properties[field] ?? null) !== (dated[field] ?? null)),
+          ![dated, theirs].some(
+            (held) => (properties[field] ?? null) === (held[field] ?? null),
+          )),
     ),
   );
 }

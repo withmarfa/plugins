@@ -802,6 +802,25 @@ describe("deleting and restoring a playlist", () => {
     expect(problems(w)).toEqual({});
   });
 
+  it("makes a restored playlist again with the name Music gave it just before the bin, which no run had read, on its row too", async () => {
+    const list = w.bridge.playlist("Old", []);
+    w.bridge.playlist("Staying", []);
+    await ok(w);
+    const { id } = playlistRow(w, list.id);
+    list.name = "Named in Music";
+    w.marfa.trash(id);
+    await ok(w);
+    w.bridge.deleted.clear();
+    w.marfa.restore(id);
+    await ok(w);
+    await ok(w);
+    const row = w.marfa.byId(id);
+    expect(row.properties["title"]).toBe("Named in Music");
+    expect(
+      w.bridge.playlists.get(String(row.properties["playlist_id"]))?.name,
+    ).toBe("Named in Music");
+  });
+
   it("makes a restored playlist again, empty, where the bridge kept no copy", async () => {
     const [a, b] = songs("A", "B");
     if (!a || !b) throw new Error("no songs");

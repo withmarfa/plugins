@@ -208,6 +208,19 @@ test("a label renamed in Google while it is being made again has that name in Ma
   expect(w.marfa.byId(id).properties["title"]).toBe("Theirs");
 });
 
+test("a label renamed in Google just before the bin, which no run had read, has that name when it is made again", async () => {
+  const { club } = await clubbed();
+  const { id } = w.row(club);
+  club.name = "Theirs";
+  w.marfa.trash(id);
+  await w.once();
+  w.soon();
+  w.marfa.restore(id);
+  await w.settled();
+  expect(w.group("Theirs").gone).toBeUndefined();
+  expect(w.marfa.byId(id).properties["title"]).toBe("Theirs");
+});
+
 test("a label deleted in Google keeps its people in Marfa, and a restore puts them back", async () => {
   const { club, listed } = await clubbed();
   w.people.dropGroup(club);

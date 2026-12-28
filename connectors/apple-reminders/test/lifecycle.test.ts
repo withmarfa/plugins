@@ -211,6 +211,25 @@ describe("a trash and a restore", () => {
     expect(problems(w)).toEqual({});
   });
 
+  it("makes a reminder again with what Reminders changed just before the bin, which no run had read, on its row too", async () => {
+    const one = w.bridge.reminder("Old", w.inbox);
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    const { id } = reminderRow(w, one.id);
+    one.title = "Named in Reminders";
+    w.marfa.trash(id);
+    await ok(w);
+    w.bridge.forget(one.id);
+    w.marfa.restore(id);
+    await ok(w);
+    await ok(w);
+    const row = w.marfa.byId(id);
+    expect(row.properties["title"]).toBe("Named in Reminders");
+    expect(
+      w.bridge.reminders.get(String(row.properties["reminder_id"]))?.title,
+    ).toBe("Named in Reminders");
+  });
+
   it("makes the reminder again only when Recently Deleted no longer has it", async () => {
     const one = w.bridge.reminder("Long gone", w.inbox);
     w.bridge.reminder("Other", w.inbox);

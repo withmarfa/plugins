@@ -8,7 +8,9 @@ import {
 import { plainPassage, readwisePassageLimit } from "./display.js";
 import { everyPage } from "./highlight-create.js";
 import {
+  readerAnswer,
   readerHighlight,
+  readwiseAnswer,
   sentAgain,
   sourceOf,
   type Identities,
@@ -17,7 +19,11 @@ import type { HighlightDetail } from "./highlights-client.js";
 import { ReadFailed } from "./http.js";
 import { colorFields, mapSource, properties, webUrl } from "./mapping.js";
 import { text, type OutboundContext, type Vendor } from "./outbound-vendor.js";
-import { foldReaderNotes, type ReaderDocument } from "./reader.js";
+import {
+  foldReaderNotes,
+  isReaderManaged,
+  type ReaderDocument,
+} from "./reader.js";
 import { exportIdOf } from "./reader/identity.js";
 import { highlightType, sourceType } from "./types.js";
 
@@ -150,22 +156,22 @@ async function inReadwise(
 }
 
 export async function keepHeld(
-  { item, beforeTrash }: Change,
+  change: Change,
   identities: Identities,
   context: OutboundContext,
   vendor: Vendor,
 ): Promise<void> {
+  const { item, beforeTrash } = change;
   const { reader } = identities;
   const left = unsaid(context);
   // Reader marks a document only by a passage it holds, which a row edited in Marfa may not have.
   const marks = reader !== undefined && text(item, "reader_passage") === "";
-  // An earlier try can have kept what the vendor has changed since.
-  const again = beforeTrash !== undefined;
-  if (nothing(left) && !marks && !again) return;
   const detail = await inReadwise(item, identities, context, vendor);
+  const isManaged = isReaderManaged(item.type, item.properties);
   // Reader takes far fewer reads a minute, but Highlights can lag behind it.
   const fromReader =
-    reader !== undefined && (detail === undefined || !nothing(left));
+    reader !== undefined &&
+    (detail === undefined || !nothing(left) || isManaged);
   const document = fromReader
     ? await readerHighlight(reader, vendor)
     : undefined;
@@ -178,12 +184,30 @@ export async function keepHeld(
   const theirs = document
     ? {
         text: document.content,
-        note: left.fields.has("note")
-          ? await noteOf(document, context, vendor)
-          : undefined,
+        note: await noteOf(document, context, vendor),
         reader_parent_id: document.parent_id,
       }
     : { text: detail?.text, note: detail?.note };
+  const tags = document
+    ? Object.keys(document.tags ?? {})
+    : detail
+      ? (await vendor.highlights.tags("highlights", detail.id)).map(
+          ({ name }) => name,
+        )
+      : [];
+  const answer =
+    document && isManaged
+      ? readerAnswer(
+          change,
+          { ...document, notes: theirs.note ?? null },
+          vendor,
+          {
+            ...item.properties,
+            ...(detail !== undefined && { readwise_color: detail.color }),
+          },
+        )
+      : detail &&
+        readwiseAnswer(change, { ...detail, note: theirs.note ?? "" }, {}, tags);
   const fields = only(
     properties({
       ...theirs,
@@ -203,30 +227,36 @@ export async function keepHeld(
     ![...said, fields["text"]].some(
       (one) => typeof one === "string" && plainPassage(one) === passage,
     );
-  const tags = !left.tags
-    ? []
-    : document
-      ? Object.keys(document.tags ?? {})
-      : detail
-        ? (await vendor.highlights.tags("highlights", detail.id)).map(
-            ({ name }) => name,
-          )
-        : [];
   const source =
     detail && left.source.size > 0
       ? only(await sourceHeld(detail.book_id, context, vendor), left.source)
       : {};
   if (lost) fields["reader_passage"] = passage;
-  if (nothing(left) && !lost && !again) return;
+  const unsaidTags = left.tags && tags.length > 0;
   const kept: BeforeTrash = {
     fields,
-    ...(tags.length > 0 && { tags }),
+    ...(unsaidTags && { tags }),
     ...(Object.keys(source).length > 0 && { source }),
   };
-  if (await context.keepBeforeTrash(item, kept as unknown as JsonValue)) return;
+  // Without a value, a restore of a highlight whose row holds all of it says nothing of what isn't known.
+  const isKept = await context.keepBeforeTrash(
+    item,
+    nothing(left) && !lost && beforeTrash === undefined
+      ? undefined
+      : (kept as unknown as JsonValue),
+    // The passage is kept above, where the row has none of it.
+    answer && {
+      ...answer,
+      properties: {
+        ...answer.properties,
+        reader_passage: item.properties["reader_passage"],
+      },
+    },
+  );
+  if (isKept) return;
   const without = inWords(
     Object.keys(fields),
-    tags.length > 0,
+    unsaidTags,
     kept.source !== undefined,
   );
   if (without !== "")

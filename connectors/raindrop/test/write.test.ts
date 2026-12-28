@@ -1937,6 +1937,32 @@ describe("a collection", () => {
       expect(problems()).toEqual({});
     });
 
+    it("has the title and the place that Raindrop gave it just before the bin, which no run had read, on its row too", async () => {
+      const [from, to] = [
+        w.raindrop.collection("From"),
+        w.raindrop.collection("To"),
+      ];
+      const one = w.raindrop.collection("Old", { parent: { $id: from._id } });
+      await ok();
+      const { id } = collectionRow(one._id);
+      one.title = "Named in Raindrop";
+      one.parent = { $id: to._id };
+      w.marfa.trash(id);
+      await ok();
+      expect(w.raindrop.collections.has(one._id)).toBe(false);
+      w.marfa.restore(id);
+      await ok();
+      await ok();
+      const again = [...w.raindrop.collections.values()].filter(
+        ({ title }) => title === "Named in Raindrop",
+      );
+      expect(again).toMatchObject([{ parent: { $id: to._id } }]);
+      expect(w.marfa.byId(id).properties["title"]).toBe("Named in Raindrop");
+      const under = (row: Row) => w.marfa.targetsOf(row.id, "parent-of");
+      expect(under(collectionRow(to._id))).toEqual([id]);
+      expect(under(collectionRow(from._id))).toEqual([]);
+    });
+
     it("says so where what it held was never kept", async () => {
       const top = w.raindrop.collection("Top");
       many(1, top._id);
@@ -2174,6 +2200,30 @@ describe("a highlight", () => {
     expect(problems()[`declined:${row.id}`]).toContain(
       "the mapping leaves out its note",
     );
+  });
+
+  it("restored has the note and color that Raindrop changed just before the bin, which no run had read, on its row too", async () => {
+    const one = w.raindrop.bookmark("One");
+    const h = w.raindrop.highlight(one._id, "A passage", "teal");
+    h.note = "Old";
+    await ok();
+    const { id } = rowOf(`highlight:${h._id}`);
+    h.note = "Written in Raindrop";
+    h.color = "pink";
+    w.raindrop.edit(one._id, {});
+    w.marfa.trash(id);
+    await ok();
+    expect(w.raindrop.bookmarks.get(one._id)?.highlights).toEqual([]);
+    w.marfa.restore(id);
+    await ok();
+    await ok();
+    expect(w.raindrop.bookmarks.get(one._id)?.highlights).toMatchObject([
+      { text: "A passage", note: "Written in Raindrop", color: "pink" },
+    ]);
+    expect(w.marfa.byId(id).properties).toMatchObject({
+      note: "Written in Raindrop",
+      raindrop_color: "pink",
+    });
   });
 
   it("restored is made again on its bookmark as Raindrop made it again", async () => {

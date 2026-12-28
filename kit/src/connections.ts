@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   agreedOnEdges,
   agreedPosition,
@@ -10,6 +11,7 @@ import {
   withSentEdges,
   type Agreement,
   type EdgeWrite,
+  type Newer,
   type Refusals,
 } from "./agreement.js";
 import type {
@@ -2135,6 +2137,55 @@ export class Connections {
         );
       }
     }
+  }
+
+  // The rows that the entry of a row in the bin connects it to, by each type that
+  // the vendor changed since the two sides agreed. None where one isn't known.
+  async newerOf(
+    agreement: Agreement,
+    spec: Spec,
+    named: Entry["connections"] = {},
+  ): Promise<Newer["connections"]> {
+    const newer: Record<string, string[]> = {};
+    for (const [type, targets] of Object.entries(named)) {
+      const readable = targets.filter((target) => !this.isOff(target.type));
+      if (!spec.connections.has(type) || readable.length < targets.length)
+        continue;
+      const { found, purged } = await this.resolve(targets);
+      const ids: string[] = [];
+      for (const target of targets) {
+        const row = found.get(keyOf(target));
+        if (row !== undefined) ids.push(row.id);
+        else if (!purged.has(keyOf(target))) return undefined;
+      }
+      const agreed = vendorConnections(agreement, type) ?? [];
+      if (!isDeepStrictEqual(ids.sort(), agreed.sort())) newer[type] = ids;
+    }
+    return newer;
+  }
+
+  // Connects a row, now out of the bin, as a read of the vendor would have.
+  async takeNewer(
+    id: string,
+    newer: NonNullable<Newer["connections"]>,
+  ): Promise<void> {
+    await this.rows(Object.values(newer).flat());
+    const targets = (ids: readonly string[]): Target[] =>
+      ids.flatMap((one) => {
+        const key = this.keyOfRow(one);
+        return key === undefined ? [] : [targetOf(key)];
+      });
+    await this.connect(
+      new Map([
+        [
+          id,
+          Object.fromEntries(
+            Object.entries(newer).map(([type, ids]) => [type, targets(ids)]),
+          ),
+        ],
+      ]),
+      [],
+    );
   }
 
   private keyOfRow(id: string): string | undefined {

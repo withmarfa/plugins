@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   agreeAnswered,
   agreedLink,
@@ -22,6 +23,7 @@ import {
   unchangedAtVendor,
   unwrittenKey,
   withConnections,
+  without as withoutFields,
   withoutSent,
   withoutWriting,
   earlier,
@@ -29,6 +31,7 @@ import {
   type Agreement,
   type AgreedTags,
   type Merged,
+  type Newer,
 } from "./agreement.js";
 import { namedField, stampStatus, type FieldMap } from "./mapping.js";
 import {
@@ -61,6 +64,7 @@ import {
   besideOf,
   fits,
   fitsWhole,
+  restoreBytes,
   theirsBytes,
   type Store,
 } from "./store.js";
@@ -863,6 +867,8 @@ export class Rows {
   // Changes of the vendor's that Marfa refused, by row: the vendor's value of
   // each field where sending an older edit would replace it there.
   readonly laterRefused = new Map<string, LaterRefused>();
+  // Why Marfa refused the last write of a row.
+  readonly refusedFor = new Map<string, string>();
   private readonly lostSaid = new Map<string, string>();
   private readonly replacing = new Map<string, RowTally>();
   private readonly vendorSaid = new Map<string, Entry>();
@@ -1634,12 +1640,111 @@ export class Rows {
     const isTold =
       laterThan(entry.changed_at, agreement.changedAt) ||
       !this.unchangedSince(agreement, entry);
-    if (tags === undefined && (agreement.doubted === true || !isTold)) return;
-    this.store.set(row.id, {
+    // Where a trash closes the item, what it says now can be the trash's own.
+    const newer =
+      this.kind.revive === false
+        ? this.newerOf(agreement, row, this.given.get(entry.source_id) ?? entry)
+        : agreement.newer;
+    if (
+      tags === undefined &&
+      (agreement.doubted === true || !isTold) &&
+      isDeepStrictEqual(newer, agreement.newer)
+    )
+      return;
+    const next: Agreement = {
       ...(isCascaded ? agreement : stateEdited(agreement, row)),
       ...(tags !== undefined && { tags }),
       doubted: true,
+    };
+    const whole = { ...next, ...(newer !== undefined && { newer }) };
+    this.store.set(row.id, fits(whole, restoreBytes) ? whole : next);
+  }
+
+  // What the vendor's entry has newer than the row in the bin, in place of what an
+  // earlier one had. A field that it leaves out stays as that one had it.
+  newerOf(agreement: Agreement, row: Item, given: Entry): Newer | undefined {
+    const { newer } = agreement;
+    if (
+      newer !== undefined &&
+      given.changed_at !== undefined &&
+      laterThan(newer.changed_at, given.changed_at)
+    )
+      return newer;
+    const { link, derived } = this.kind;
+    const compared = this.kind.fields.filter(
+      (field) =>
+        field !== link &&
+        !derived.has(field) &&
+        !fileFields.includes(field) &&
+        !field.startsWith("@"),
+    );
+    const said = Object.fromEntries(
+      this.movedIn(given, row, compared).map((field) => [
+        field,
+        given.properties[field] ?? null,
+      ]),
+    );
+    const properties = {
+      ...Object.fromEntries(
+        Object.entries(newer?.properties ?? {}).filter(([field]) =>
+          given.keep?.includes(field),
+        ),
+      ),
+      ...(JSON.parse(JSON.stringify(said)) as Record<string, JsonValue>),
+    };
+    const left = newer?.connections;
+    if (Object.keys(properties).length === 0 && left === undefined)
+      return newer && { properties };
+    const changedAt =
+      given.changed_at ??
+      (isDeepStrictEqual(properties, newer?.properties)
+        ? newer?.changed_at
+        : undefined);
+    return {
+      properties,
+      ...(changedAt !== undefined && { changed_at: changedAt }),
+      ...(left !== undefined && { connections: left }),
+    };
+  }
+
+  // Writes that on the row, now out of the bin, as a read of the vendor would have.
+  // `false` where that waits for a later run. What Marfa refuses, and a field that
+  // the mapping has since left out, stay in `newer`.
+  async takeNewer(id: string): Promise<boolean> {
+    const row = this.known(id);
+    const agreement = this.store.get(id);
+    if (row === undefined || agreement?.newer === undefined) return true;
+    const { newer, attempted, delivered } = agreement;
+    const fields = Object.keys(newer.properties).filter((field) =>
+      this.kind.fields.includes(field),
+    );
+    if (fields.length === 0) return true;
+    this.refusedFor.delete(id);
+    this.store.set(id, outOfBin(agreement, fields));
+    const settled = await this.settleCompared(
+      {
+        source_id: row.source_id ?? "",
+        properties: newer.properties,
+        ...(newer.changed_at !== undefined && { changed_at: newer.changed_at }),
+      },
+      id,
+      fields,
+    );
+    const now = this.store.get(id);
+    if (now === undefined) return false;
+    this.store.set(id, {
+      ...now,
+      ...(attempted !== undefined && { attempted }),
+      ...(delivered !== undefined && { delivered }),
+      newer: {
+        ...newer,
+        properties: withoutFields(newer.properties, new Set(settled)) ?? {},
+      },
     });
+    return (
+      settled.length === fields.length ||
+      (this.refusedFor.has(id) && !this.awaitingCopy.has(id))
+    );
   }
 
   // What the entry says of the tags is kept with the agreement until they are
@@ -1888,6 +1993,12 @@ export class Rows {
             continue;
           }
         }
+        const why =
+          error instanceof Refusal
+            ? `${error.code}, ${error.detail}`
+            : String(error);
+        if (error instanceof Refusal && !raced.has(error.code))
+          this.refusedFor.set(row.id, why);
         if (merged.lost.length > 0)
           this.laterRefused.set(row.id, {
             values: new Map(
@@ -1898,10 +2009,7 @@ export class Rows {
                   : []),
               ].map((key) => [key, held(merged.properties, key)]),
             ),
-            why:
-              error instanceof Refusal
-                ? `${error.code}, ${error.detail}`
-                : String(error),
+            why,
           });
         await this.absorb(error, entry.source_id, false, entry, true);
         return false;
@@ -2374,6 +2482,8 @@ export class Rows {
     );
     this.store.set(id, {
       ...agreement,
+      // The entry is later than what was kept of the vendor before the row's trash.
+      ...(part === undefined && { newer: { properties: {} } }),
       ...(theirs !== undefined && { theirs }),
       ...(tags !== undefined && { tags }),
       ...(value !== undefined && { link: agreedLink(value) }),

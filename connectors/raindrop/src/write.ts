@@ -1555,6 +1555,12 @@ async function keepFilings(
     const held = new Set(found.map(({ _id }) => _id));
     const total = Math.max(held.size, isWhole ? 0 : (one?.count ?? 0));
     const row = id === top._id ? item.id : rows.get(id);
+    if (row !== undefined && one !== undefined)
+      await context.keepBeforeTrash(
+        { id: row },
+        undefined,
+        await collectionEntry(one, session),
+      );
     if (row === undefined) lost += total;
     else
       into.set(row, {
@@ -1795,10 +1801,14 @@ async function carriedHighlight(
           value !== "" &&
           textOf(item, field) === undefined,
       );
-      const kept = await context.keepBeforeTrash(item, {
-        bookmark,
-        ...(Object.fromEntries(lost) as Record<string, string>),
-      });
+      const kept = await context.keepBeforeTrash(
+        item,
+        {
+          bookmark,
+          ...(Object.fromEntries(lost) as Record<string, string>),
+        },
+        highlightOf(held, bookmark, await session.account()),
+      );
       if (!kept && lost.length > 0)
         throw decline(
           item,

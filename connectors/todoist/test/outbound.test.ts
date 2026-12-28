@@ -804,6 +804,22 @@ describe("a mapping that leaves fields out", () => {
       ]);
     });
 
+    it("has what Todoist changed just before the bin, which no run had read, on its row too", async () => {
+      const { id } = await placed("1", { content: "Task", description: "Old" });
+      todoist.edit("1", { description: "Written in Todoist" });
+      await binned(id);
+      expect(standing()).toEqual([]);
+      marfa.restore(id);
+      await landed();
+      await landed();
+      expect(standing()).toMatchObject([
+        { content: "Task", description: "Written in Todoist" },
+      ]);
+      expect(marfa.byId(id).properties["description"]).toBe(
+        "Written in Todoist",
+      );
+    });
+
     it("is still in Todoist when what the mapping leaves out is too long to keep", async () => {
       mapOnto();
       todoist.put(todoist.task("1", { description: "x".repeat(9000) }));

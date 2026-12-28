@@ -354,3 +354,27 @@ describe("a highlight binned and restored under a mapping", () => {
     },
   );
 });
+
+it("has the note that Readwise changed just before the bin, which no run had read, on its row too", async () => {
+  const run = await fixture();
+  run.vendor.sources.splice(0, Infinity, {
+    user_book_id: 2,
+    source: "kindle",
+    title: "Book",
+    highlights: [structuredClone(full)],
+  });
+  run.vendor.documents.clear();
+  await run.once();
+  const id = rowIn(run, "readwise.highlight");
+  const held = run.vendor.sources[0]?.highlights[0];
+  if (held === undefined) throw new Error("no highlight");
+  held.note = "Written in Readwise";
+  await binned(run, id);
+  expect(standing(run)).toEqual([]);
+  await restored(run, id);
+  await run.once();
+  expect(standing(run)).toMatchObject([
+    { text: full.text, note: "Written in Readwise" },
+  ]);
+  expect(run.marfa.byId(id).properties["note"]).toBe("Written in Readwise");
+});

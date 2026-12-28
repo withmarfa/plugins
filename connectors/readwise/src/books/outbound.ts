@@ -33,7 +33,14 @@ import {
   makingOf,
   type Making,
 } from "./journal.js";
-import { bookId, deletedShelf, listId, listLink } from "./mapping.js";
+import {
+  bookId,
+  deletedShelf,
+  listId,
+  listLink,
+  mapList,
+  shelfPair,
+} from "./mapping.js";
 import { moved, movedMessage, stateKey } from "./state.js";
 
 const scope = "Readwise Books";
@@ -407,16 +414,28 @@ async function updateBook(
   });
 }
 
-/** Kept before the delete, which leaves the book on no shelf but the deleted one. */
+/** Kept before the delete, which leaves the book on no shelf but the deleted one. Books keeps the rest of it. */
 async function keepShelf(
   { item }: Change,
   id: number,
   context: OutboundContext,
   session: Session,
 ): Promise<void> {
-  const shelf = shelfOf(item.properties) ?? (await session.book(id))?.status;
-  if (shelf !== undefined && shelf !== deletedShelf)
-    await context.keepBeforeTrash(item, { shelf });
+  const book = await session.book(id);
+  if (book === undefined || book.status === deletedShelf) return;
+  const { shelf, progress } = shelfPair(book.status);
+  await context.keepBeforeTrash(
+    item,
+    { shelf: book.status },
+    {
+      source_id: identity(session.account, "book", id),
+      properties: { shelf, progress },
+      keep: context
+        .written(bookType.id)
+        .filter((field) => field !== "shelf" && field !== "progress"),
+      changed_at: book.updated,
+    },
+  );
 }
 
 /** Puts a book on the deleted shelf, and answers whether it was put back on another since an earlier try. */
@@ -574,6 +593,13 @@ async function removeList(
 ): Promise<void> {
   const id = listId(change.item, account);
   if (id !== undefined) {
+    const list = (await lists()).find((one) => one.id === id);
+    if (list !== undefined && change.kind === "trashed")
+      await context.keepBeforeTrash(
+        change.item,
+        undefined,
+        mapList(account, list),
+      );
     await sendDelete(
       change,
       context,

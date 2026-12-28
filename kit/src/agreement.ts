@@ -198,6 +198,9 @@ export interface Agreement {
   // What the vendor held of a row in the bin, as `keepBeforeTrash` kept it.
   // `Store.set` carries it until the row is agreed out of the bin.
   beforeTrash?: JsonValue;
+  // What the vendor changed of a row in the bin since the two sides agreed, which
+  // the row takes once it is out of the bin. `Store.set` carries it until then.
+  newer?: Newer;
   // The `since` of the beginning of its kind the row was settled for, `unsettled`
   // or as `settledPartly` answers.
   settled?: string;
@@ -217,6 +220,14 @@ export interface Agreement {
   // What the connector last wrote of the fields of `readsBack`, `null` for a
   // cleared one. One with no room is not named.
   beside?: Record<string, JsonValue>;
+}
+
+export interface Newer {
+  // By the kind's own fields, `null` for one the vendor cleared.
+  readonly properties: Readonly<Record<string, JsonValue>>;
+  readonly changed_at?: string;
+  // The rows it is connected to, by each type that changed.
+  readonly connections?: Readonly<Record<string, readonly string[]>>;
 }
 
 export interface EdgeWrite {
