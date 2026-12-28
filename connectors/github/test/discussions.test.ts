@@ -636,6 +636,31 @@ describe("a comment on a discussion", () => {
     ]);
   });
 
+  it("is made again with the text that it was given on GitHub just before the bin, which no run had read, on its row too", async () => {
+    await ok();
+    const { id } = marfa.insert(
+      undefined,
+      { body: "Old", from: "me" },
+      "github.comment",
+      "person",
+    );
+    marfa.drawEdge(id, row(discussion.node).id, "comments-on");
+    await settled();
+    const [posted] = github.discussionComments;
+    if (posted === undefined) throw new Error("no comment was posted");
+    github.editDiscussionComment(posted, "Written on GitHub");
+    marfa.trash(id);
+    await settled();
+    expect(posted.deleted ?? posted.blanked).toBe(true);
+    marfa.restore(id);
+    await settled();
+    expect(github.discussionComments.at(-1)).not.toBe(posted);
+    expect(unmarked(github.discussionComments.at(-1)?.body ?? "")).toBe(
+      "Written on GitHub",
+    );
+    expect(marfa.byId(id).properties["body"]).toBe("Written on GitHub");
+  });
+
   // Each write waits a second behind the one before it, as in the test above.
   it("trashed with replies sends one delete, and the replies the bin took with it send none", async () => {
     await ok();
