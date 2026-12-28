@@ -202,26 +202,29 @@ export async function proveRestoredBackup(
     const early = ["edit", "bin", "purge", "tag", "done"].map(
       (what) => `early-${what}`,
     );
+    const waits = ["waits", "waits-old-bin", "waits-early-bin", "waits-purge"];
     todoist.put(
-      ...[...names, ...early, "waits", "new-edit", "new-bin", "new-purge"].map(
+      ...[...names, ...early, ...waits, "new-edit", "new-bin", "new-purge"].map(
         (id) => todoist.task(id, { content: id }),
       ),
     );
     await installTypes(url, "tickets");
     let sent = 0;
     await check(
-      "restored-backup: edits, a trash, a purge, a label, a completed task and a new one wait to be sent to Todoist, one of them on a type its kind has left",
+      "restored-backup: edits, a trash, a purge, a label, a completed task and a new one wait to be sent to Todoist, an edit and a trash of them on a type their kind has left",
       async () => {
         await run();
         await mapOnto(url, left);
         await run();
-        await edit(marfa, await rowIn(marfa, "waits", left), {
-          status: "backlog",
-        });
+        for (const id of waits)
+          await edit(marfa, await rowIn(marfa, id, left), {
+            status: "backlog",
+          });
         await run();
         await mapOnto(url, own);
         await run();
-        assert.equal((await rowIn(marfa, "waits", left)).type, left);
+        for (const id of waits)
+          assert.equal((await rowIn(marfa, id, left)).type, left);
         await edit(marfa, await rowIn(marfa, "edited"), {
           description: "Old words",
         });
@@ -240,6 +243,7 @@ export async function proveRestoredBackup(
         await edit(marfa, await rowIn(marfa, "unread"), {
           description: "Old words",
         });
+        await trash(marfa, (await rowIn(marfa, "waits-old-bin", left)).id);
         const named = asked(todoist, 0);
         assert.ok(named.length > 0, "nothing was tried");
         return `Todoist answered 503 to each of ${String(named.length)}: ${named.join(", ")}`;
@@ -278,6 +282,7 @@ export async function proveRestoredBackup(
           status: "completed",
         });
         await trash(there, (await rowIn(there, "early-bin")).id);
+        await trash(there, (await rowIn(there, "waits-early-bin", left)).id);
         const gone = (await rowIn(there, "early-purge")).id;
         await trash(there, gone);
         await purge(there, gone);
@@ -292,8 +297,11 @@ export async function proveRestoredBackup(
         });
         const purged = (await rowIn(there, "new-purge")).id;
         await trash(there, (await rowIn(there, "new-bin")).id);
-        await trash(there, purged);
-        await purge(there, purged);
+        const waited = (await rowIn(there, "waits-purge", left)).id;
+        for (const id of [purged, waited]) {
+          await trash(there, id);
+          await purge(there, id);
+        }
         await create(there, own, { title: "New task" });
         todoist.forgetRefusals();
         sent = todoist.commands().length;
@@ -306,6 +314,8 @@ export async function proveRestoredBackup(
           "item_delete early-bin",
           "item_delete new-bin",
           "item_delete new-purge",
+          "item_delete waits-early-bin",
+          "item_delete waits-purge",
           "item_update early-edit New words",
           "item_update new-edit New words",
         ]);
@@ -317,8 +327,9 @@ export async function proveRestoredBackup(
           "restored: ",
           "A tag, a removed connection, an archive, an item taken out of the archive or the bin and a purge are sent only if made after",
           "purges-let-go:restored: 1 purge",
-          `restored-binned:${own}: 1 row`,
+          `restored-binned:${own}: 2 rows`,
           (await rowIn(there, "binned")).id,
+          (await rowIn(there, "waits-old-bin", left)).id,
           `restored-made:${own}: 1 row`,
           `restored-changed:${own}: `,
           tagged,

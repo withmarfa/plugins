@@ -1139,6 +1139,77 @@ describe("where a kind's items can't be settled at once", () => {
     }
   });
 
+  it.each([
+    "restored",
+    "turned off and on",
+    "turned off and on before it left",
+  ])(
+    "keeps an item waiting for a word that a person chose, though it reads as the vendor's, where its kind is %s",
+    async (how) => {
+      await kinds("one");
+      harness.server.types.set(
+        todo,
+        typed(
+          todo,
+          false,
+          ["todo", "not_started"],
+          ["later", "not_started"],
+          ["done", "completed"],
+        ),
+      );
+      map(todo);
+      rewrite();
+      await run();
+      harness.server.edit(row("one").id, { status: "later" });
+      await run();
+      const offOn = async (type: string): Promise<void> => {
+        for (const enabled of [false, true]) {
+          map(type, enabled);
+          await run();
+        }
+      };
+      if (how === "turned off and on before it left") await offOn(todo);
+      map(own);
+      rewrite();
+      await run();
+      if (how === "restored") restore();
+      if (how === "turned off and on") await offOn(own);
+      for (const _again of [1, 2]) {
+        expect(await run()).toEqual([]);
+        expect(row("one")).toMatchObject({
+          type: todo,
+          properties: { status: "later" },
+        });
+      }
+      harness.server.edit(row("one").id, { status: "todo" });
+      expect(await run()).toEqual([]);
+      expect(row("one")).toMatchObject({
+        type: own,
+        properties: { status: "open" },
+      });
+    },
+  );
+
+  it("sends no trash from the backup once the kind is back on the type that its item was binned on", async () => {
+    await kinds("one", "two");
+    map(todo);
+    rewrite();
+    await run();
+    harness.server.trash(row("one").id);
+    restore();
+    map(own);
+    expect(await run()).toEqual([]);
+    map(todo);
+    expect(await run()).toEqual([]);
+    expect(harness.problems()[`restored-binned:${own}`]).toContain(
+      row("one").id,
+    );
+    pass(hour);
+    harness.server.trash(row("two").id);
+    expect(await run()).toEqual(["trashed v-two"]);
+    expect(await run()).toEqual([]);
+  });
+
   it("sends a purge here by the agreed link, not one that somebody typed in the backup on a type its kind left", async () => {
     await left("one", "two");
     harness.server.edit(row("one").id, { vendor_id: "v-other" });

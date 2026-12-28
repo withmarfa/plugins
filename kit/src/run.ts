@@ -7031,20 +7031,23 @@ export async function runOnce<E extends SettingsDeclaration>(
     };
     for (const [type, rows] of settledKinds)
       if (beganRestored(type)) for (const row of rows.values()) take(row);
-    const others = [...store.agreements()].flatMap(([id, { settled }]) => {
-      const row =
-        settled === unsettled || settled === fieldsUnsettled
-          ? inLane(id)
-          : undefined;
-      return row?.spec.twoWay === true &&
-        !isWaiting(id) &&
-        byType.get(row.item.type)?.has(id) !== true
-        ? [row.item]
-        : [];
-    });
-    const tagged = await setup.marfa.taggedMany(others.map(({ id }) => id));
-    // Without those in the bin, which are settled once they're out.
-    for (const row of tagged.values()) take(row);
+    const live: string[] = [];
+    // By type, since a bulk read leaves out the bin.
+    const binned = new Map<string, Set<string>>();
+    for (const [id, { settled }] of store.agreements()) {
+      if (settled !== unsettled && settled !== fieldsUnsettled) continue;
+      const row = inLane(id);
+      if (row?.spec.twoWay !== true || isWaiting(id)) continue;
+      const { type, state } = row.item;
+      if (byType.get(type)?.has(id) === true) continue;
+      if (state !== "trashed") live.push(id);
+      else if (settled === unsettled)
+        binned.set(type, (binned.get(type) ?? new Set()).add(id));
+    }
+    for (const row of (await setup.marfa.taggedMany(live)).values()) take(row);
+    for (const [type, ids] of binned)
+      for (const row of await setup.marfa.taggedRows(type))
+        if (ids.has(row.item.id)) take(row);
     for (const [type, rows] of byType)
       await settleRows(lane(type).spec, rows, logOf(type));
   };

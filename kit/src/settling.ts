@@ -137,14 +137,18 @@ export function settleRow(
     const { type } = agreement.paired;
     const vendor = lastVendorWord(agreement.paired);
     const word = literalOf(stoodIn(status), status);
-    // One never sent is no word the two sides agreed.
-    const agreed =
-      unsent[status] === undefined ? word : vendorBase(kind, agreement);
+    // The two sides agreed the vendor's word alone, also where the row's reads as
+    // the same one, unless the vendor's has no place or somebody has since
+    // written over the row's.
+    const theirs = vendorBase(kind, agreement);
+    const isKept =
+      stood.fields.has(status) ||
+      (theirs === null && unsent[status] === undefined);
     next.paired = {
       ...(vendor !== undefined && { vendor }),
       type,
       row: word,
-      base: agreed === undefined ? word : agreed,
+      base: theirs === undefined || isKept ? word : theirs,
     };
   }
   let differs =
