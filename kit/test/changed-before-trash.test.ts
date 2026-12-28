@@ -116,9 +116,11 @@ function service(
         return undefined;
       }
       if (kind !== "trashed") {
-        for (const field of ["title", "note"] as const)
+        for (const field of ["title", "note"] as const) {
+          const value = item.properties[field];
           if (changed.has(field))
-            page[field] = String(item.properties[field] ?? "");
+            page[field] = typeof value === "string" ? value : "";
+        }
         return entry(id, page);
       }
       const under = [...held].filter(([, one]) => one.under === id);

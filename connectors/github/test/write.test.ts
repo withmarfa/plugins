@@ -1205,7 +1205,7 @@ describe("a trash", () => {
     expect(
       github.comments
         .filter(({ deleted }) => !deleted)
-        .map(({ body }) => body?.split("\n")[0]),
+        .map(({ body }) => body.split("\n")[0]),
     ).toEqual(["Written on GitHub"]);
     expect(marfa.byId(id).properties["body"]).toBe("Written on GitHub");
   });
