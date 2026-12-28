@@ -207,7 +207,12 @@ export async function keepHeld(
           },
         )
       : detail &&
-        readwiseAnswer(change, { ...detail, note: theirs.note ?? "" }, {}, tags);
+        readwiseAnswer(
+          change,
+          { ...detail, note: theirs.note ?? "" },
+          {},
+          tags,
+        );
   const fields = only(
     properties({
       ...theirs,

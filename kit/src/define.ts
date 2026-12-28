@@ -706,9 +706,7 @@ export interface WatchContext<E extends SettingsDeclaration> {
   readonly keepBeforeTrash: (
     item: Pick<Item, "id">,
     value:
-      | JsonValue
-      | ((kept?: JsonValue) => JsonValue | undefined)
-      | undefined,
+      JsonValue | ((kept?: JsonValue) => JsonValue | undefined) | undefined,
     now?: Entry,
   ) => Promise<boolean>;
   /**

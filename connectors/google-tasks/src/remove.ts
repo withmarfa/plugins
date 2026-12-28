@@ -34,12 +34,7 @@ import {
   type Session,
   type WriteContext,
 } from "./session.js";
-import {
-  listEntry,
-  taskEntry,
-  taskSourceId,
-  untitledList,
-} from "./tasks.js";
+import { listEntry, taskEntry, taskSourceId, untitledList } from "./tasks.js";
 
 const versionOf = ({ etag, updated }: Task): string => etag ?? updated;
 

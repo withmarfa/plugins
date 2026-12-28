@@ -2226,6 +2226,40 @@ describe("a highlight", () => {
     });
   });
 
+  it("restored has the note that a person wrote in the bin, over the one Raindrop had", async () => {
+    const one = w.raindrop.bookmark("One");
+    const h = w.raindrop.highlight(one._id, "A passage", "teal");
+    await ok();
+    const { id } = rowOf(`highlight:${h._id}`);
+    Object.assign(h, { note: "Written in Raindrop", color: "pink" });
+    w.marfa.trash(id);
+    await ok();
+    // The two stand-ins' clocks start apart.
+    w.marfa.advance(Math.max(0, Date.now() - w.marfa.time) + 3_600_000);
+    w.marfa.edit(id, { note: "Mine" });
+    w.marfa.restore(id);
+    await ok();
+    await ok();
+    expect(w.raindrop.bookmarks.get(one._id)?.highlights).toMatchObject([
+      { note: "Mine", color: "pink" },
+    ]);
+    expect(w.marfa.byId(id).properties["note"]).toBe("Mine");
+  });
+
+  it("trashed stays in Raindrop where the note it was given there is too long to keep", async () => {
+    const one = w.raindrop.bookmark("One");
+    const h = w.raindrop.highlight(one._id, "A passage");
+    await ok();
+    const { id } = rowOf(`highlight:${h._id}`);
+    h.note = "n".repeat(9_000);
+    w.marfa.trash(id);
+    await ok();
+    expect(w.raindrop.bookmarks.get(one._id)?.highlights).toHaveLength(1);
+    expect(JSON.stringify(problems())).toContain(
+      `the vendor changed note of ${id} just before it went to the bin, which is too long to keep for a restore`,
+    );
+  });
+
   it("restored is made again on its bookmark as Raindrop made it again", async () => {
     const one = w.raindrop.bookmark("One");
     const h = w.raindrop.highlight(one._id, "A passage");

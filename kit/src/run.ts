@@ -5105,7 +5105,10 @@ export async function runOnce<E extends SettingsDeclaration>(
         compared,
       );
   };
-  const unkeptText = (id: string, { newer, tags }: { newer: Newer; tags?: unknown }): string => {
+  const unkeptText = (
+    id: string,
+    { newer, tags }: { newer: Newer; tags?: unknown },
+  ): string => {
     const named = [
       ...Object.keys(newer.properties),
       ...Object.keys(newer.connections ?? {}),
@@ -9072,6 +9075,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (
         found === undefined ||
         agreement === undefined ||
+        !found.spec.twoWay ||
         found.item.state === "trashed" ||
         isWaiting(id)
       )
@@ -9080,7 +9084,13 @@ export async function runOnce<E extends SettingsDeclaration>(
         tagged.set(id, { quiet: false });
       const { newer } = agreement;
       if (newer === undefined) continue;
-      if (!(await found.rows.takeNewer(id))) behind.add(id);
+      if (!(await found.rows.takeNewer(id))) {
+        behind.add(id);
+        raised.set(
+          `restore-waits:${id}`,
+          `the restore of ${id} waits for the next run, since what the vendor changed of it just before its trash, ${Object.keys(newer.properties).map(namedField).join(", ")}, could not be written to it in this one`,
+        );
+      }
       if (newer.connections === undefined) continue;
       await connections.takeNewer(id, newer.connections);
       const now = store.get(id);
@@ -9644,7 +9654,16 @@ export async function runOnce<E extends SettingsDeclaration>(
         const last = base.edited?.[field];
         if (last !== undefined) edited[field] = last;
       }
-    }
+    } else
+      // When an edit was made settles it with the vendor's later at the restore.
+      for (const field of Object.keys(
+        store.get(item.id)?.newer?.properties ?? {},
+      )) {
+        const [since, last] = [base?.waiting?.[field], base?.edited?.[field]];
+        if (since === undefined || last === undefined) continue;
+        waiting[field] = since;
+        edited[field] = last;
+      }
     store.set(
       item.id,
       settledConnections(

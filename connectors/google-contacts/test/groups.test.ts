@@ -217,7 +217,7 @@ test("a label renamed in Google just before the bin, which no run had read, has 
   w.soon();
   w.marfa.restore(id);
   await w.settled();
-  expect(w.group("Theirs").gone).toBeUndefined();
+  expect(w.row(w.group("Theirs")).id).toBe(id);
   expect(w.marfa.byId(id).properties["title"]).toBe("Theirs");
 });
 

@@ -402,6 +402,20 @@ class Unit {
     this.asides.add(value);
   }
 
+  // The service's user changed it last, or alone, and this isn't what they set.
+  losesTheirs(value: Value): boolean {
+    const wanted = this.wanted();
+    return (
+      !this.raced &&
+      !this.disputed &&
+      this.asides.size === 0 &&
+      wanted.length === 1 &&
+      wanted[0]?.side === "service" &&
+      wanted[0].value === this.here.service.value &&
+      wanted[0].value !== value
+    );
+  }
+
   // The service made the item again with this, whatever it held before. Where it
   // gave no answer, it may as well not have taken a connection.
   remade(value: Value, answered: boolean): void {
@@ -627,6 +641,10 @@ class Sequence {
         const one = this.named(item);
         return one && changed.size > 0 ? this.entry(one, changed) : undefined;
       };
+    this.held.last = ({ item }) => {
+      const one = this.restores === "made again" && this.named(item);
+      return one && one.open ? this.entry(one, new Set()) : undefined;
+    };
     this.held.answer = (change) => this.take(change);
     this.held.remaking = (change) => {
       this.remake(change);
@@ -867,18 +885,22 @@ class Sequence {
         // A status with no exact pair isn't among them, so the service gives what
         // it kept of the item before its trash.
         const kept = isField(name) && typeof given !== "string";
-        unit.remade(
-          kept
-            ? unit.value("service")
-            : isConnection(name)
-              ? connectedIn(change, name)
-              : isField(name)
-                ? String(given)
-                : name === favorite
-                  ? change.favorite === true
-                  : change.tags?.added.includes(name) === true,
-          failing === undefined,
-        );
+        const value = kept
+          ? unit.value("service")
+          : isConnection(name)
+            ? connectedIn(change, name)
+            : isField(name)
+              ? String(given)
+              : name === favorite
+                ? change.favorite === true
+                : change.tags?.added.includes(name) === true;
+        if (!one.waited && unit.losesTheirs(value))
+          this.find(
+            one,
+            lostAs(name, "service"),
+            `${name}: made again as ${String(value)}, not ${String(unit.value("service"))}`,
+          );
+        unit.remade(value, failing === undefined);
       }
     }
     if (failing === "killed") this.down = true;

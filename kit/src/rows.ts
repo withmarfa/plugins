@@ -33,7 +33,7 @@ import {
   type Merged,
   type Newer,
 } from "./agreement.js";
-import { namedField, stampStatus, type FieldMap } from "./mapping.js";
+import { namedField, stampStatus, unviewed, type FieldMap } from "./mapping.js";
 import {
   literalOf,
   lastVendorWord,
@@ -1679,10 +1679,14 @@ export class Rows {
         !field.startsWith("@"),
     );
     const said = Object.fromEntries(
-      this.movedIn(given, row, compared).map((field) => [
-        field,
-        given.properties[field] ?? null,
-      ]),
+      this.movedIn(given, row, compared).flatMap((field) => {
+        const value = given.properties[field] ?? null;
+        // Changed in Marfa alone, a field of the vendor's is only to be put back.
+        const isNews =
+          !mirrors(this.kind, field, row.properties) ||
+          mark(value) !== at(agreement.vendor, field);
+        return isNews ? [[field, value]] : [];
+      }),
     );
     const properties = {
       ...Object.fromEntries(
@@ -1724,7 +1728,8 @@ export class Rows {
     const settled = await this.settleCompared(
       {
         source_id: row.source_id ?? "",
-        properties: newer.properties,
+        // The whole item, since a kind's policy reads more of it than what changed.
+        properties: { ...unviewed(row.properties), ...newer.properties },
         ...(newer.changed_at !== undefined && { changed_at: newer.changed_at }),
       },
       id,
