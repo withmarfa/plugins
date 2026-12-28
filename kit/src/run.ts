@@ -13,7 +13,7 @@ import {
   changedInMarfa,
   connectionsIn,
   createKey,
-  fromArchive,
+  fieldsUnsettled,
   held,
   laterThan,
   mark,
@@ -38,7 +38,7 @@ import {
   type Agreement,
   type EdgeWrite,
   type Unsent,
-  stateAgreed,
+  unsettled,
 } from "./agreement.js";
 import { settingsRefused } from "./environment.js";
 import type {
@@ -1294,7 +1294,7 @@ async function settleMoved(
   if (moving === undefined || spec === undefined || spec.off !== undefined)
     return;
   const store = new Store(marfa, connectorId, process);
-  store.restoredAt = kept.restored?.at;
+  store.begunAt = kept.restored?.at;
   const carrying = carried[moving.type] ?? [];
   const now = carrying.at(-1);
   const since = kept.tagChoices?.[moving.type]?.since;
@@ -1996,7 +1996,8 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                 setup.signal,
               );
         const store = new Store(marfa, setup.connectorId, setup.process);
-        store.restoredAt = kept?.restored?.at;
+        store.begunAt =
+          (behind && kept?.carried?.[planned.own]?.since) ?? kept?.restored?.at;
         const savedAt = new Map<string, string>();
         await store.fetch(
           found
@@ -3268,7 +3269,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       loaded = applied.kept ?? (await store.load());
       if (applied.plan !== undefined)
         await takeOverState(given, applied.plan, loaded);
-      store.restoredAt = loaded.restored?.at;
+      store.begunAt = loaded.restored?.at;
       if (applied.plan !== undefined) {
         const before = await carriedBefore(given, loaded, specs, applied.plan);
         await takeUpAgain(given, loaded, before, applied.plan);
@@ -6769,6 +6770,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     spec: Spec,
     listed: ReadonlyMap<string, TaggedRow>,
     log?: LogRead,
+    isReadable = true,
   ): Promise<void> => {
     const { rows } = lane(spec.type);
     await rows.vetOwners([...listed.values()].map(({ item }) => item));
@@ -6788,7 +6790,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       const kind = forRow(spec, item);
       const link = rows.linkOf(item.properties);
       const held = store.get(id);
-      const isBrought = held?.settled === fromArchive;
+      const isBrought = restored !== undefined && held?.settled === unsettled;
       // Another instance's try of a create or remake is not finished here.
       const attempted = isBrought ? undefined : held?.attempted;
       if (
@@ -6858,11 +6860,12 @@ export async function runOnce<E extends SettingsDeclaration>(
           next,
           connected ?? [],
         );
-        const stood =
-          log === undefined || begun?.since === undefined
+        const stood: StoodAt = {
+          ...(log === undefined || begun?.since === undefined
             ? asItStands
             : {
                 ...(await stoodAt(kind, item, next, begun.since, log)),
+                ...(held?.settled === fieldsUnsettled && { state: held.state }),
                 connections: standingAt(
                   begun.since,
                   standing,
@@ -6870,7 +6873,9 @@ export async function runOnce<E extends SettingsDeclaration>(
                   connected ?? [],
                   log.edges.get(id) ?? [],
                 ),
-              };
+              }),
+          ...(!isReadable && { fieldsUnread: true }),
+        };
         const settled = settleRow(
           kind,
           row,
@@ -6901,9 +6906,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         // Left out where it doesn't fit: an agreement too large to save stops
         // every run, and a row with no mark is at most settled twice.
         const marked =
-          begun?.since === undefined || isUnread
+          begun?.since === undefined
             ? next
-            : { ...next, settled: begun.since };
+            : { ...next, settled: isUnread ? fieldsUnsettled : begun.since };
         if (fits(marked)) next = marked;
         store.set(id, next);
       }
@@ -6929,10 +6934,21 @@ export async function runOnce<E extends SettingsDeclaration>(
     const fields = watchedFields(kind).filter(
       (field) => !mirrors(kind, field, item.properties),
     );
+    const frames = log.rows.get(item.id)?.frames ?? [];
     const state = stateBefore(
       item,
       agreement.state,
-      log.rows.get(item.id),
+      {
+        purged: false,
+        // A type that the kind has left can be read from a place before the kind
+        // last began, and no log here from before a restore.
+        frames:
+          since === restored?.at
+            ? frames
+            : frames.filter(({ item: { updated_at: at } }) =>
+                laterThan(at, since),
+              ),
+      },
       since,
     );
     return {
@@ -6970,8 +6986,44 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     return written;
   };
-  // Each row that a restored archive brought is settled as a run first reads it
-  // on its kind's type, whenever that is.
+  // A row on a type that its kind has left is settled there, as any other of the
+  // kind.
+  const settleWaiting = async (
+    settledKinds: ReadonlyMap<string, unknown>,
+    edges: LogRead["edges"],
+  ): Promise<void> => {
+    for (const { own, type, plan, rows, log } of behinds) {
+      const { spec } = lane(own);
+      const begins = settledKinds.has(own);
+      const items = new Map(
+        rows.flatMap(({ item, isUnsettled }) =>
+          begins ||
+          (isUnsettled &&
+            (plan !== undefined ||
+              store.get(item.id)?.settled !== fieldsUnsettled))
+            ? [[item.id, item]]
+            : [],
+        ),
+      );
+      if (!spec.twoWay || items.size === 0) continue;
+      const listed = new Map(
+        (await given.marfa.taggedRows(type)).flatMap((row) => {
+          const { id } = row.raw;
+          const item = items.get(id);
+          return item === undefined || store.get(id) === undefined
+            ? []
+            : [[id, { ...row, ...log.tags.get(id)?.at(-1), item }]];
+        }),
+      );
+      await settleRows(
+        spec,
+        listed,
+        begins && !beganRestored(own) ? undefined : { ...log, edges },
+        plan !== undefined,
+      );
+    }
+  };
+  // Each other row that no run has settled, as this one reads it.
   const settleRestored = async (
     logOf: (type: string) => LogRead,
     settledKinds: ReadonlyMap<string, ReadonlyMap<string, TaggedRow>>,
@@ -6991,8 +7043,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     for (const [type, rows] of settledKinds)
       if (beganRestored(type)) for (const row of rows.values()) take(row);
     const others = [...store.agreements()].flatMap(([id, { settled }]) => {
-      const row = settled === fromArchive ? inLane(id) : undefined;
+      const row =
+        settled === unsettled || settled === fieldsUnsettled
+          ? inLane(id)
+          : undefined;
       return row?.spec.twoWay === true &&
+        !isWaiting(id) &&
         byType.get(row.item.type)?.has(id) !== true
         ? [row.item]
         : [];
@@ -9999,15 +10055,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
     }
     for (const { own, rows } of behinds)
-      for (const { item, agreed, isMoved, seen } of rows) {
-        lane(own).rows.adopt(item);
-        // A save of what is agreed would pass for the time of an edit's.
-        if (isMoved && agreed !== undefined && specs.get(own)?.twoWay === true)
-          read.rows.set(item.id, {
-            ...seen,
-            frames: [...seen.frames, { item }],
-          });
-      }
+      for (const { item } of rows) lane(own).rows.adopt(item);
     await readLoggedPurges();
     waitingIds = (await store.waiting(setup.signal)).filter(
       (id) => !isWaiting(id),
@@ -10064,27 +10112,24 @@ export async function runOnce<E extends SettingsDeclaration>(
         });
       else misplaced.set(id, { of, on });
     }
-    for (const { own, rows } of behinds) {
-      let differing = 0;
-      for (const { item } of rows) {
-        const agreement = store.get(item.id);
-        if (
-          agreement === undefined ||
-          !(
-            settledKinds.has(own) ||
-            (item.state === "trashed" &&
-              fromBefore(item.trashed_at ?? item.updated_at, carriedKinds[own]))
-          )
-        )
-          continue;
-        if (agreement.state !== agreedState(item.state)) differing += 1;
-        store.set(item.id, stateAgreed(agreement, item.state));
-      }
-      sayFromBefore(own, differing);
-    }
     const log = read;
-    if (restored !== undefined)
-      await settleRestored((type) => passedBy.get(type) ?? log, settledKinds);
+    await settleWaiting(settledKinds, log.edges);
+    await settleRestored((type) => passedBy.get(type) ?? log, settledKinds);
+    for (const { own, rows } of behinds)
+      for (const { item, seen } of rows) {
+        const agreement = store.get(item.id);
+        // A save of what is agreed would pass for the time of an edit's.
+        if (
+          lane(own).spec.twoWay &&
+          agreement?.link !== undefined &&
+          (agreement.state !== agreedState(item.state) ||
+            agreement.waiting?.[stateKey] !== undefined)
+        )
+          read.rows.set(item.id, {
+            ...seen,
+            frames: [...seen.frames, { item }],
+          });
+      }
     for (const id of waitingIds) {
       const agreement = store.get(id);
       const row = inLane(id);

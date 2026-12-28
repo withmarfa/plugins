@@ -21,9 +21,11 @@ export const unreadKey = "@unread";
 // Where an entry carries the values of the fields of `readsBack`.
 export const besideKey = "@beside";
 
-// In place of the time an agreement was settled for: a restored archive brought
-// it, and no run here has settled it.
-export const fromArchive = "archive";
+// In place of the time an agreement was settled for: it was last saved before its
+// kind began, or before the restore that brought it, and no run has settled it.
+export const unsettled = "unsettled";
+// Settled but for its fields, which can't be read while the row is in the bin.
+export const fieldsUnsettled = "fields";
 
 function named(
   properties: Readonly<Record<string, unknown>>,
@@ -191,8 +193,8 @@ export interface Agreement {
   // What the vendor held of a row in the bin, as `keepBeforeTrash` kept it.
   // `Store.set` carries it until the row is agreed out of the bin.
   beforeTrash?: JsonValue;
-  // The `since` of the beginning of its kind the row was settled for, or
-  // `fromArchive`.
+  // The `since` of the beginning of its kind the row was settled for,
+  // `unsettled` or `fieldsUnsettled`.
   settled?: string;
   // The `Carrying` the row was last settled for, the fields that settled, and
   // whether an entry was written since. One settled before the kit noted that
@@ -893,15 +895,6 @@ export function stateEdited(
 // Revoked counts as trashed.
 export function agreedState(state: string): AgreedState {
   return state === "active" || state === "archived" ? state : "trashed";
-}
-
-// Where the row stands is agreed, whoever put it there, and nothing of it is sent.
-export function stateAgreed(agreement: Agreement, state: string): Agreement {
-  const next: Agreement = { ...agreement, state: agreedState(state) };
-  const waiting = without(agreement.waiting, new Set([stateKey]));
-  for (const key of ["waiting", "doubted", "stateBy", "stateAt"] as const)
-    Reflect.deleteProperty(next, key);
-  return waiting === undefined ? next : { ...next, waiting };
 }
 
 // What an entry's policy has the row keep: whole, or by name.

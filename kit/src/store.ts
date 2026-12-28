@@ -3,11 +3,11 @@ import {
   agreedAs,
   agreementIn,
   at,
-  fromArchive,
   held,
   holdsSent,
   laterThan,
   stateKey,
+  unsettled,
   type Agreement,
   type Conflicts,
   type StoredAgreement,
@@ -729,8 +729,8 @@ export class Store {
   private readonly read = new Map<string, Agreement | null>();
   private readonly pending = new Map<string, Agreement | null>();
   readonly oversized = new Set<string>();
-  // As the state has it.
-  restoredAt: string | undefined;
+  // An agreement last saved by then is unsettled.
+  begunAt: string | undefined;
 
   constructor(
     private readonly marfa: Marfa,
@@ -771,11 +771,11 @@ export class Store {
   private agreementOf(record: unknown, savedAt: string): Agreement | undefined {
     const agreement = agreementOf(record);
     return agreement === undefined ||
-      this.restoredAt === undefined ||
-      agreement.settled === this.restoredAt ||
-      laterThan(savedAt, this.restoredAt)
+      this.begunAt === undefined ||
+      agreement.settled === this.begunAt ||
+      laterThan(savedAt, this.begunAt)
       ? agreement
-      : { ...agreement, settled: fromArchive };
+      : { ...agreement, settled: unsettled };
   }
 
   // When the instance kept it, by its own clock.

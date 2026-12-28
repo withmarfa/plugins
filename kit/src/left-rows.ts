@@ -1,7 +1,7 @@
 import {
-  agreedState,
+  fieldsUnsettled,
   laterThan,
-  stateKey,
+  unsettled,
   type Agreement,
 } from "./agreement.js";
 import { keyHash, packed, unpacked } from "./holds.js";
@@ -210,10 +210,9 @@ export class RowsBehind {
         item: under(item, as),
         link,
         agreed: as,
-        isMoved:
-          agreement !== undefined &&
-          (agreement.state !== agreedState(row.state) ||
-            agreement.waiting?.[stateKey] !== undefined),
+        isUnsettled:
+          agreement?.settled === unsettled ||
+          (agreement?.settled === fieldsUnsettled && row.state !== "trashed"),
         seen: {
           purged: false,
           ...(seen === undefined ? { frames: [] } : framed(seen, () => as)),
@@ -234,6 +233,10 @@ export class RowsBehind {
       lost: this.log.resync && this.from !== undefined,
       unproven: this.before.unproven === true,
       knownAs,
+      log: {
+        ...this.log,
+        rows: new Map(left.map(({ item, seen }) => [item.id, seen])),
+      },
       kept: {
         ...(this.log.cursor !== undefined && { from: this.log.cursor }),
         ...renamed.kept(),
@@ -249,8 +252,8 @@ export interface LeftRow {
   // The one that it holds, which the key can't change there.
   readonly link: string | undefined;
   readonly agreed: string | undefined;
-  // The vendor hasn't taken where it stands now.
-  readonly isMoved: boolean;
+  // Before this run settles it.
+  readonly isUnsettled: boolean;
   // What the log shows of it since it was last read.
   readonly seen: Seen;
 }
@@ -269,6 +272,8 @@ export interface Behind {
   readonly lost: boolean;
   readonly unproven: boolean;
   readonly knownAs: Readonly<Record<string, string>>;
+  // What it shows of `rows`.
+  readonly log: LogRead;
   readonly kept: LeftRows;
 }
 

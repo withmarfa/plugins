@@ -434,7 +434,9 @@ describe("where a kind's items can't be settled at once", () => {
     harness.server.trash(row("one").id);
     restore();
     expect(await run()).toEqual([]);
-    expect(said()).toContain(`${row("one").id} in the bin on ${todo}`);
+    expect(harness.problems()[`restored-binned:${own}`]).toContain(
+      row("one").id,
+    );
     harness.server.trash(row("two").id);
     harness.server.purgeById(row("two").id);
     harness.server.purgeById(row("one").id);
@@ -641,7 +643,7 @@ describe("where a kind's items can't be settled at once", () => {
   });
 
   it.each([false, true])(
-    "sends a trash made before the first run, or names it where that run stops and the kind then leaves its type (remapped: %s)",
+    "sends a trash made before the first run, also where that run stops and the kind then leaves its type (remapped: %s)",
     async (remapped) => {
       let stops = 0;
       for (let at = 1; ; at += 1) {
@@ -687,18 +689,14 @@ describe("where a kind's items can't be settled at once", () => {
         rewrite();
         expect([at, await run()]).toEqual([
           at,
-          isTakenOver ? ["purged v-two"] : [],
-        ]);
-        expect([at, said()]).toEqual([
-          at,
-          expect.stringContaining(`${row("one").id} in the bin on ${todo}`),
+          [...(isTakenOver ? ["purged v-two"] : []), "trashed v-one"],
         ]);
       }
       expect(stops).toBeGreaterThan(3);
     },
   );
 
-  it("names a trash made before the first run on a type whose kind the kit had stopped, once it leaves that type", async () => {
+  it("sends a trash made before the first run on a type whose kind the kit had stopped, once it leaves that type", async () => {
     await kinds("one", "two");
     map(todo);
     rewrite();
@@ -715,8 +713,7 @@ describe("where a kind's items can't be settled at once", () => {
     expect(said()).toContain("mapping-shared:entry");
     map(own);
     rewrite();
-    expect(await run()).toEqual([]);
-    expect(said()).toContain(`${row("one").id} in the bin on ${todo}`);
+    expect(await run()).toEqual(["trashed v-one"]);
   });
 
   it("sends a status set here over one from the backup, as its item moves back", async () => {
@@ -768,19 +765,17 @@ describe("where a kind's items can't be settled at once", () => {
     expect(await run()).toEqual(["updated v-one status"]);
   });
 
-  it("sends no purge here under a link that somebody typed in the backup on a type its kind left", async () => {
+  it("sends a purge here by the agreed link, not one that somebody typed in the backup on a type its kind left", async () => {
     await left("one", "two");
     harness.server.edit(row("one").id, { vendor_id: "v-other" });
     restore();
     expect(await run()).toEqual([]);
-    const { id: gone } = row("one");
     for (const { id: each } of [row("one"), row("two")]) {
       harness.server.trash(each);
       harness.server.purgeById(each);
     }
     held.entries = [];
-    expect(await run()).toEqual(["purged v-two"]);
-    expect(said()).toContain(`the purge of ${gone} is not carried`);
+    expect(await run()).toEqual(["purged v-one", "purged v-two"]);
   });
 
   it("sends no purge here under a link that somebody typed in the backup on the type its kind is on", async () => {

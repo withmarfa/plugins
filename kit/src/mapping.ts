@@ -676,6 +676,9 @@ export class TypeMap {
   ): Record<string, unknown> {
     const served = this.served.get(id);
     if (served === undefined) return { ...properties };
+    const left = this.left.get(served);
+    if (left !== undefined)
+      return left.map?.view(id, properties) ?? { ...properties };
     const view = this.onTarget.get(served)?.read(properties) ??
       this.onOwn.get(served)?.readUnmoved(properties) ?? { ...properties };
     return this.apart({ id, type: served, properties: view }).properties;
