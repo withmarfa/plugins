@@ -46,7 +46,6 @@ export function connector(options?: YoutubeOptions): Connector<Settings> {
     title: "YouTube",
     mark: "simple-icons:youtube",
     maker: "WithMarfa",
-    marfa: "0.0.145",
     description:
       "The videos you like, your playlists and the channels you subscribe to on YouTube, read only, through the YouTube Data API.",
     source,

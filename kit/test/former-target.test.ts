@@ -942,6 +942,458 @@ describe("a kind mapped onto a type that holds another kind's rows", () => {
     expect(harness.problems()).toEqual({});
   });
 
+  // Its link is that of an entry too, as of a service that numbers each kind.
+  const numbered = (of: number, link: number): Entry =>
+    entry(of, { vendor_id: `v${String(link)}` });
+  const sent = (): string[] =>
+    held.changes.map(
+      ({ kind, item }) =>
+        `${kind} ${item.type} ${String(item.properties["vendor_id"])}`,
+    );
+  // The entries leave the type for their own, and the notes take it.
+  async function changePlaces(more: Partial<KindMapping> = {}): Promise<void> {
+    carry(own);
+    carry(task, more, "note");
+    ask("entry", "note");
+    await ran();
+    expect([row(1).type, row(2).type]).toEqual([own, own]);
+  }
+  // Entry 2 stays on a type that it left before, so its request stays open.
+  async function keepOneBack(): Promise<void> {
+    carry(plan);
+    ask();
+    await ran();
+    harness.server.refuseWhere(
+      `PATCH /items/${row(2).id}`,
+      () => true,
+      400,
+      "validation_error",
+    );
+  }
+
+  it.each([
+    ["updated", (id: string) => harness.server.edit(id, { title: "Mine" })],
+    ["archived", (id: string) => harness.server.transition(id, "archived")],
+    ["trashed", (id: string) => harness.server.trash(id)],
+  ])(
+    "sends what is %s as of its own kind once the two change places",
+    async (kind, act) => {
+      held.notes = [numbered(8, 1), numbered(9, 3)];
+      carry(task);
+      await ran();
+      await changePlaces();
+      act(row(8).id);
+      act(row(9).id);
+      await ran();
+      expect(sent()).toEqual([`${kind} ${note} v1`, `${kind} ${note} v3`]);
+      await ran();
+      expect(sent()).toEqual([]);
+      expect(harness.server.mapping.rewrites).toEqual([]);
+      expect(harness.problems()).toEqual({});
+    },
+  );
+
+  it.each([false, true])(
+    "sends a purge as of the kind that is on the type, while an item of the kind that left it waits elsewhere (it has left too: %s)",
+    async (left) => {
+      held.notes = [numbered(9, 1)];
+      carry(task);
+      await ran();
+      await keepOneBack();
+      carry(own);
+      ask();
+      await ran();
+      carry(task, {}, "note");
+      ask("note");
+      await ran();
+      expect([row(1), row(2), row(9)].map(({ type }) => type)).toEqual([
+        own,
+        plan,
+        task,
+      ]);
+      harness.server.trash(row(9).id);
+      harness.server.purge("a:9");
+      held.notes = [];
+      if (left) {
+        carry(note, {}, "note");
+        ask("note", "entry");
+      }
+      await ran();
+      expect(sent()).toEqual([`purged ${note} v1`]);
+      await ran();
+      expect(sent()).toEqual([]);
+      expect(row(1).state).toBe("active");
+    },
+  );
+
+  it("keeps the type for a kind whose first row there a run wrote just before it stopped", async () => {
+    held.entries = [];
+    carry(task);
+    await ran();
+    held.entries = [entry(1)];
+    await harness.cutOff(held, () => harness.server.rows.length > 1);
+    expect(row(1).type).toBe(task);
+    carry(own);
+    ask();
+    carry(task, {}, "note");
+    ask("note");
+    await ran();
+    expect([row(1).type, row(9).type]).toEqual([own, note]);
+    await ran();
+    expect([row(1).type, row(9).type]).toEqual([own, task]);
+  });
+
+  it("sends nothing of an item that a person moved there from another kind's type, until it's back", async () => {
+    carry(task, {}, "note");
+    await ran();
+    const { id } = row(1);
+    harness.server.retype(id, task);
+    await ran();
+    harness.server.edit(id, { title: "Mine" });
+    await ran();
+    expect(sent()).toEqual([]);
+    expect(harness.problems()[`other-kind:${id}`]).toContain("the kind entry");
+    harness.server.trash(id);
+    await ran();
+    expect(sent()).toEqual([]);
+    harness.server.restore(id);
+    harness.server.retype(id, own);
+    await ran();
+    expect(sent()).toEqual([`updated ${own} v1`]);
+    expect(harness.problems()).toEqual({});
+  });
+
+  describe("where a person moved an item there from another kind's type", () => {
+    let id: string;
+    const other = (): string | undefined =>
+      harness.problems()[`other-kind:${id}`];
+    beforeEach(async () => {
+      carry(task, {}, "note");
+      await ran();
+      ({ id } = row(1));
+      harness.server.retype(id, task);
+      // From here on, nothing but the condition has a run read it.
+      held.entries = held.notes = [];
+      await ran();
+      expect(other()).toContain("the kind entry");
+    });
+    const stands = async (): Promise<void> => {
+      for (let at = 0; at < 2; at += 1) {
+        await ran();
+        expect(other(), String(at)).toContain("the kind entry");
+      }
+    };
+
+    it("names it until it's back", async () => {
+      await stands();
+      harness.server.retype(id, own);
+      await ran();
+      expect(harness.problems()).toEqual({});
+    });
+
+    it("names it until it's purged", async () => {
+      harness.server.trash(id);
+      await stands();
+      harness.server.purgeById(id);
+      await ran();
+      expect(sent()).toEqual([]);
+      expect(Object.keys(harness.problems())).toEqual([
+        `purge-unvouched:${id}`,
+      ]);
+    });
+
+    it("names it while a rewrite reads its type as one that the kind there has left", async () => {
+      harness.server.refuseWhere(
+        `PATCH /items/${row(9).id}`,
+        () => true,
+        400,
+        "validation_error",
+      );
+      carry(note, {}, "note");
+      ask("note");
+      await stands();
+      expect(harness.server.mapping.rewrites).toHaveLength(1);
+    });
+
+    it("names it while its type is closed to the key, until its own kind is mapped onto that", async () => {
+      carry(note, {}, "note");
+      ask("note");
+      await stands();
+      expect(harness.server.mapping.rewrites).toEqual([]);
+      carry(task);
+      await ran();
+      expect(harness.problems()).toEqual({});
+      harness.server.edit(id, { title: "Mine" });
+      await ran();
+      expect(sent()).toEqual([`updated ${own} v1`]);
+    });
+
+    it.each([true, false])(
+      "ends where the log has expired only if the run follows its type (closed to the key: %s)",
+      async (isClosed) => {
+        if (isClosed) {
+          carry(note, {}, "note");
+          ask("note");
+          await stands();
+        } else harness.server.purgeById(id);
+        harness.server.tooOld = true;
+        await ran();
+        harness.server.tooOld = false;
+        await ran();
+        expect(other() === undefined).toBe(!isClosed);
+      },
+    );
+
+    it("stops 30 days after a run last saw it, since its purge can't be seen then", async () => {
+      harness.server.retype(id, bug);
+      harness.server.purgeById(id);
+      await stands();
+      harness.clock.advance(31 * 24 * 3_600_000);
+      await ran();
+      expect(harness.problems()).toEqual({});
+    });
+
+    it("says nothing of it while its own kind is off", async () => {
+      carry(own, { enabled: false });
+      await ran();
+      expect(harness.problems()).toEqual({});
+      carry(own);
+      await stands();
+    });
+  });
+
+  it("sends no purge as of its own kind for an item that a person moved there just before", async () => {
+    carry(task, {}, "note");
+    await ran();
+    harness.server.edit(row(1).id, { title: "Mine" });
+    await ran();
+    const { id } = row(1);
+    harness.server.retype(id, task);
+    harness.server.trash(id);
+    harness.server.purgeById(id);
+    await ran();
+    expect(sent()).toEqual([]);
+    expect(harness.problems()[`purge-unvouched:${id}`]).toBeDefined();
+  });
+
+  it("holds the type for a kind until the purges of its items there are kept, whichever request the run is cut off at", async () => {
+    for (let at = 1; ; at += 1) {
+      await harness.close();
+      harness = await Harness.create();
+      for (const type of [task, plan])
+        harness.server.installType({
+          id: type,
+          fields: { title: { type: "string" }, note: { type: "string" } },
+        });
+      harness.server.types.set(note, { ...noteType });
+      harness.server.grants = {
+        type_permissions: { [own]: "write", [note]: "write" },
+      };
+      held.entries = [entry(1)];
+      carry(task);
+      await ran();
+      harness.server.trash(row(1).id);
+      harness.server.purge("a:1");
+      carry(own);
+      carry(task, {}, "note");
+      ask("entry", "note");
+      const seen: string[] = [];
+      let requests = 0;
+      held.changes.length = 0;
+      const code = await harness.cutOff(held, () => (requests += 1) === at);
+      seen.push(...sent());
+      for (let run = 0; run < 3; run += 1) {
+        await ran();
+        seen.push(...sent());
+      }
+      expect(new Set(seen), String(at)).toEqual(new Set([`purged ${own} v1`]));
+      if (code === 0) break;
+    }
+  });
+
+  it("holds the type for a kind that was mapped back onto it with another, since one of its items may leave the bin", async () => {
+    carry(task);
+    await ran();
+    harness.server.trash(row(1).id);
+    await ran();
+    carry(own);
+    ask();
+    await ran();
+    expect(row(1).type).toBe(task);
+    carry(task);
+    carry(task, {}, "note");
+    await ran();
+    carry(own);
+    harness.server.restore(row(1).id);
+    await ran();
+    expect(stopped()).toContain("the kind entry");
+    expect(row(9).type).toBe(note);
+  });
+
+  it("holds the type for a kind while an item that left the bin there can't move", async () => {
+    carry(task);
+    await ran();
+    harness.server.trash(row(1).id);
+    await ran();
+    carry(own);
+    carry(task, {}, "note");
+    ask("entry", "note");
+    await ran();
+    harness.server.restore(row(1).id);
+    harness.server.refuseWhere(
+      `PATCH /items/${row(1).id}`,
+      () => true,
+      400,
+      "validation_error",
+    );
+    for (let at = 0; at < 3; at += 1) {
+      await ran();
+      expect(stopped(), String(at)).toContain("the kind entry");
+      expect([row(1).type, row(9).type]).toEqual([task, note]);
+    }
+  });
+
+  describe("where one of the owner's items is there", () => {
+    const mine = { owner_items: true };
+    let id: string;
+    beforeEach(async () => {
+      held.direction = "both";
+      let made = 0;
+      held.vendorIdFor = ({ kind }) =>
+        kind === "created" ? `made${String((made += 1))}` : undefined;
+      carry(task, mine);
+      await ran();
+      ({ id } = harness.server.insert(undefined, { title: "O" }, task, "app"));
+      await ran();
+      expect(sent()).toEqual([`created ${own} undefined`]);
+    });
+    const other = (): string | undefined =>
+      harness.problems()[`other-kind:${id}`];
+
+    it.each([true, false])(
+      "leaves it alone, as an item of the first kind, until that is back (agreed by this release: %s)",
+      async (now) => {
+        if (!now) Reflect.deleteProperty(harness.agreement(id) ?? {}, "of");
+        await changePlaces(mine);
+        harness.server.edit(id, { title: "Mine" });
+        await ran();
+        expect(other()).toContain("the kind entry");
+        harness.server.transition(id, "archived");
+        await ran();
+        harness.server.trash(id);
+        await ran();
+        harness.server.restore(id);
+        await ran();
+        const { id: next } = harness.server.insert(
+          undefined,
+          { title: "New" },
+          task,
+          "app",
+        );
+        await ran();
+        expect(held.changes.map(({ item }) => item.id)).toEqual([next]);
+        expect(sent()).toEqual([`created ${note} undefined`]);
+        expect(harness.server.byId(id)).toMatchObject({
+          state: "active",
+          properties: { title: "Mine", vendor_id: "made1" },
+        });
+        carry(note, {}, "note");
+        carry(task, mine);
+        ask("note", "entry");
+        await ran();
+        await ran();
+        expect(sent()).toEqual([`updated ${own} made1`]);
+        expect(other()).toBeUndefined();
+      },
+    );
+
+    it.each([true, false])(
+      "sends no purge of it as of the kind there now (a run saw it there: %s)",
+      async (seen) => {
+        await changePlaces(mine);
+        if (seen) await ran();
+        harness.server.trash(id);
+        harness.server.purgeById(id);
+        await ran();
+        expect(sent()).toEqual([]);
+        await ran();
+        expect(sent()).toEqual([]);
+      },
+    );
+
+    it("sends no purge of it as of the kind that takes the type in the same run", async () => {
+      held.entries = [];
+      for (const of of [1, 2]) {
+        harness.server.trash(row(of).id);
+        harness.server.purge(`a:${String(of)}`);
+      }
+      await ran();
+      harness.server.edit(id, { title: "Mine" });
+      await ran();
+      expect(sent()).toEqual([`updated ${own} made1`]);
+      harness.server.trash(id);
+      harness.server.purgeById(id);
+      carry(own);
+      carry(task, mine, "note");
+      await ran();
+      expect(sent()).toEqual([]);
+      expect(harness.problems()["mapping-held:note"]).toBeUndefined();
+    });
+
+    it("says no more of it once the first kind is back without the owner's items", async () => {
+      await changePlaces(mine);
+      await ran();
+      expect(other()).toBeDefined();
+      carry(note, {}, "note");
+      carry(task);
+      ask("note", "entry");
+      await ran();
+      await ran();
+      expect(harness.problems()).toEqual({});
+    });
+
+    it("says so once for many", async () => {
+      for (let at = 0; at < 6; at += 1)
+        harness.server.insert(undefined, { title: "O" }, task, "app");
+      await ran();
+      await changePlaces(mine);
+      await ran();
+      expect(sent()).toEqual([]);
+      expect(Object.keys(harness.problems())).toEqual(["other-kinds"]);
+      expect(harness.problems()["other-kinds"]).toMatch(/^7 items /);
+      held.notes = [];
+      await ran();
+      expect(harness.problems()["other-kinds"]).toMatch(/^7 items /);
+      harness.server.purgeById(id);
+      await ran();
+      expect(harness.problems()["other-kinds"]).toMatch(/^6 items /);
+    });
+
+    it("says how many at least where there are more than the state names", async () => {
+      for (let at = 0; at < 500; at += 1)
+        harness.server.insert(undefined, { title: "O" }, task, "app");
+      await ran();
+      await changePlaces(mine);
+      for (let at = 0; at < 2; at += 1) {
+        await ran();
+        expect(harness.problems()["other-kinds"]).toMatch(
+          /^At least 500 items /,
+        );
+      }
+      expect(Object.keys(harness.kept()["misplaced"] ?? {})).toHaveLength(500);
+    });
+
+    it("doesn't take the link for one of the kind there now", async () => {
+      await changePlaces(mine);
+      held.notes = [entry(9), entry(7, { vendor_id: "made1" })];
+      await ran();
+      expect(row(7)).toMatchObject({ type: task, source: "test" });
+      harness.server.edit(row(7).id, { title: "Mine" });
+      await ran();
+      expect(sent()).toEqual([`updated ${note} made1`]);
+    });
+  });
+
   it("says how to end it where each is mapped onto the other's", async () => {
     carry(task);
     carry(bug, {}, "note");

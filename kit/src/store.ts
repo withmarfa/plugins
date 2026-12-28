@@ -1,15 +1,17 @@
 import { isDeepStrictEqual } from "node:util";
 import {
+  agreedAs,
   agreementIn,
   at,
   held,
   holdsSent,
+  laterThan,
   stateKey,
+  unsettled,
   type Agreement,
   type Conflicts,
   type StoredAgreement,
 } from "./agreement.js";
-import { readStatusReturn, type StatusReturn } from "./status-return.js";
 import { readHolds, unpacked, type KeptHolds } from "./holds.js";
 import { readJournal, type WaitingRow } from "./inbound-retry.js";
 import {
@@ -26,6 +28,7 @@ import type { JsonValue, Item } from "./define.js";
 import type { Marfa } from "./marfa.js";
 import { isMapping, type KindMapping, type Mapping } from "./mapping.js";
 import type { Carrying, LeftOut, Moving, Places } from "./carrying.js";
+import { restoredOf, withoutDropped, type Restored } from "./restored.js";
 import type { ChoiceSeen } from "./tags.js";
 import type { LeftRows } from "./left-rows.js";
 import type { KeptProof } from "./purge-proof.js";
@@ -96,6 +99,16 @@ export interface CarriedKind {
   since?: string;
 }
 
+export interface Misplaced {
+  // The own type of the kind that the vendor holds it as.
+  readonly of: string;
+  // The type that it was last on, as Marfa has it.
+  readonly on: string;
+  // Since when Marfa hasn't answered it to the key, which looks the same where
+  // it's purged as where it's on a type that the key can't read.
+  readonly unseen?: string;
+}
+
 export interface RowCount {
   // Not known where the last run of the kind there did not end.
   readonly live?: number;
@@ -105,7 +118,9 @@ export interface RowCount {
 export interface Kept extends KeptHolds, KeptProof {
   // The instance whose log `cursor` and every position here are of.
   instance?: string;
-  statusReturns?: StatusReturn[];
+  // When the instance saved it, by its own clock. No part of the document.
+  savedAt?: string;
+  restored?: Restored;
   statusWriters?: string[];
   // Key ids this connector has run as, newest first. A successor recognizes an
   // archive its predecessor wrote when the host replaced the key before the
@@ -167,6 +182,8 @@ export interface Kept extends KeptHolds, KeptProof {
   ownTombstones?: Record<string, string>;
   // As `Unanswered` keeps them.
   unanswered?: KeptUnanswered;
+  // By ID, the items on a type of another kind than the vendor holds each as.
+  misplaced?: Record<string, Misplaced>;
   // By a kind's own type, where in the log to begin reading for the purges of
   // rows with an unanswered write, since Marfa kept the kind's rows from the key.
   purgesFrom?: Record<string, string>;
@@ -175,7 +192,6 @@ export interface Kept extends KeptHolds, KeptProof {
 // The state document as the instance keeps it, without the conditions.
 export function stateOf(kept: Kept): Record<string, unknown> {
   return {
-    ...(kept.statusReturns?.length && { statusReturns: kept.statusReturns }),
     ...(kept.statusWriters?.length && { statusWriters: kept.statusWriters }),
     ...(kept.ownKeys?.length && { ownKeys: kept.ownKeys.slice(0, 8) }),
     ...(kept.outboundRetryAt !== undefined && {
@@ -222,7 +238,9 @@ export function stateOf(kept: Kept): Record<string, unknown> {
       }),
     ...(kept.unanswered !== undefined && { unanswered: kept.unanswered }),
     ...(kept.purgesFrom !== undefined && { purgesFrom: kept.purgesFrom }),
+    ...(kept.misplaced !== undefined && { misplaced: kept.misplaced }),
     ...(kept.instance !== undefined && { instance: kept.instance }),
+    ...(kept.restored !== undefined && { restored: kept.restored }),
     ...(kept.unagreed !== undefined && { unagreed: kept.unagreed }),
     ...(kept.agreedSince !== undefined && { agreedSince: kept.agreedSince }),
   };
@@ -238,14 +256,28 @@ export const stateCap = 512 * 1024;
 // The state without what a run can do without, where all of it has no room.
 export function fittedState(kept: Kept): Kept {
   if (stateBytes(kept) <= stateCap) return kept;
-  const { moving, leftOut, carrying, leftRows, buried, ...rest } = kept;
-  let fitted: Kept = rest;
+  const {
+    moving,
+    leftOut,
+    carrying,
+    leftRows,
+    buried,
+    misplaced,
+    restored,
+    ...rest
+  } = kept;
+  let fitted: Kept = {
+    ...rest,
+    ...(restored && { restored: withoutDropped(restored) }),
+  };
   for (const more of [
+    restored && { restored },
     moving && { moving },
     leftOut && { leftOut },
     carrying && { carrying },
     leftRows && { leftRows },
     buried && { buried },
+    misplaced && { misplaced },
   ])
     if (more && stateBytes({ ...fitted, ...more }) <= stateCap)
       fitted = { ...fitted, ...more };
@@ -340,21 +372,37 @@ function onTypesOf(value: unknown): Kept["onTypes"] {
 
 function leftRowsOf(value: unknown): Kept["leftRows"] {
   if (!isRecord(value)) return undefined;
-  const kinds = Object.entries(value).filter(
-    (entry): entry is [string, Record<string, LeftRows>] =>
-      isRecord(entry[1]) &&
-      Object.values(entry[1]).every(
-        (one) =>
-          isRecord(one) &&
-          [one["from"], one["untold"], one["renamed"]].every(
-            (part) => part === undefined || typeof part === "string",
-          ) &&
-          (one["knownAs"] === undefined ||
-            (isRecord(one["knownAs"]) &&
-              isTexts(Object.values(one["knownAs"])))),
-      ),
-  );
+  const kinds = Object.entries(value).flatMap(([own, types]) => {
+    if (!isRecord(types)) return [];
+    const left = Object.entries(types).flatMap(([type, one]) => {
+      if (!isRecord(one)) return [];
+      const { from, unproven, renamed, knownAs } = one;
+      const kept: LeftRows = {
+        ...(typeof from === "string" && { from }),
+        ...(unproven === true && { unproven }),
+        ...(typeof renamed === "string" && { renamed }),
+        ...(isRecord(knownAs) &&
+          isTexts(Object.values(knownAs)) && {
+            knownAs: knownAs as Record<string, string>,
+          }),
+      };
+      return [[type, kept] as const];
+    });
+    return [[own, Object.fromEntries(left)] as const];
+  });
   return kinds.length > 0 ? Object.fromEntries(kinds) : undefined;
+}
+
+function misplacedOf(value: unknown): Kept["misplaced"] {
+  if (!isRecord(value)) return undefined;
+  const items = Object.entries(value).filter(
+    (entry): entry is [string, Misplaced] =>
+      isRecord(entry[1]) &&
+      typeof entry[1]["of"] === "string" &&
+      typeof entry[1]["on"] === "string" &&
+      ["string", "undefined"].includes(typeof entry[1]["unseen"]),
+  );
+  return items.length > 0 ? Object.fromEntries(items) : undefined;
 }
 
 function rejoinedOf(value: unknown): Kept["rejoined"] {
@@ -413,7 +461,8 @@ function movingOf(value: unknown): Moving | undefined {
       (marks) => isRecord(marks) && isTexts(Object.values(marks)),
     ) &&
     isRecord(value["landed"]) &&
-    Object.values(value["landed"]).every(isLanded)
+    Object.values(value["landed"]).every(isLanded) &&
+    (value["unsent"] === undefined || isTexts(value["unsent"]))
     ? (value as unknown as Moving)
     : undefined;
 }
@@ -474,6 +523,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
   const onTypes = onTypesOf(kept["onTypes"]);
   const leftRows = leftRowsOf(kept["leftRows"]);
   const { buried } = kept;
+  const misplaced = misplacedOf(kept["misplaced"]);
   const rejoined = rejoinedOf(kept["rejoined"]);
   const heldBack = kept["heldBack"];
   const tagChoices = choicesSeenOf(kept["tagChoices"]);
@@ -481,6 +531,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
   const carrying = carryingIn(kept["carrying"]);
   const moving = movingOf(kept["moving"]);
   const leftOut = leftOutOf(kept["leftOut"]);
+  const restored = restoredOf(kept["restored"]);
   const ownerLinks =
     unpacked(kept["ownerLinks"]) === undefined
       ? undefined
@@ -520,9 +571,6 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...readHolds(kept),
     state,
     conditions,
-    ...(Array.isArray(kept["statusReturns"]) && {
-      statusReturns: kept["statusReturns"].map(readStatusReturn),
-    }),
     ...(Array.isArray(kept["statusWriters"]) &&
       kept["statusWriters"].every((id) => typeof id === "string") && {
         statusWriters: kept["statusWriters"],
@@ -576,6 +624,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...(carrying !== undefined && { carrying }),
     ...(moving !== undefined && { moving }),
     ...(leftOut !== undefined && { leftOut }),
+    ...(restored !== undefined && { restored }),
     ...(carried !== undefined && { carried }),
     ...(ownerLinks !== undefined && { ownerLinks }),
     ...(purges.length > 0 && { purges }),
@@ -590,6 +639,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...((Object.keys(relinked.rows).length > 0 ||
       relinked.overflowed === true) && { relinked }),
     ...(unanswered !== undefined && { unanswered }),
+    ...(misplaced !== undefined && { misplaced }),
     ...(isRecord(kept["purgesFrom"]) &&
       isTexts(Object.values(kept["purgesFrom"])) && {
         purgesFrom: kept["purgesFrom"] as Record<string, string>,
@@ -602,7 +652,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
   };
 }
 
-function agreementOf(value: unknown): Agreement | undefined {
+export function agreementOf(value: unknown): Agreement | undefined {
   if (!isRecord(value)) return undefined;
   const { vendor, marfa, state } = value;
   if (!isRecord(vendor) || !isRecord(marfa)) return undefined;
@@ -680,6 +730,8 @@ export class Store {
   private readonly read = new Map<string, Agreement | null>();
   private readonly pending = new Map<string, Agreement | null>();
   readonly oversized = new Set<string>();
+  // An agreement last saved by then is unsettled.
+  begunAt: string | undefined;
 
   constructor(
     private readonly marfa: Marfa,
@@ -691,6 +743,8 @@ export class Store {
       acknowledged(id: string): void;
       agreed(id: string, link: string, changed: boolean): void;
       unagreed(id: string): void;
+      // The own type of the kind that syncs it.
+      kindOf(id: string): string | undefined;
       check(): void;
     },
   ) {}
@@ -706,7 +760,23 @@ export class Store {
       )
     )
       throw new Error("invalid state snapshot");
-    return keptOf(snapshot["state"], snapshot["problems"]);
+    const { updated_at: savedAt } = snapshot;
+    return {
+      ...keptOf(snapshot["state"], snapshot["problems"]),
+      ...(typeof savedAt === "string" && { savedAt }),
+    };
+  }
+
+  // Marked as it is read, since the save of any part of it says it's this
+  // instance's.
+  private agreementOf(record: unknown, savedAt: string): Agreement | undefined {
+    const agreement = agreementOf(record);
+    return agreement === undefined ||
+      this.begunAt === undefined ||
+      agreement.settled === this.begunAt ||
+      laterThan(savedAt, this.begunAt)
+      ? agreement
+      : { ...agreement, settled: unsettled };
   }
 
   // When the instance kept it, by its own clock.
@@ -742,7 +812,10 @@ export class Store {
       const page = wanted.slice(at, at + perRequest);
       const found = (
         await this.marfa.lookupAgreements(this.connectorId, page)
-      ).map((row) => ({ ...row, agreement: agreementOf(row.record) }));
+      ).map((row) => ({
+        ...row,
+        agreement: this.agreementOf(row.record, row.updated_at),
+      }));
       for (const id of page) this.read.set(id, null);
       const unsure = found.flatMap(({ item_id: id, agreement }) =>
         agreement?.statusWrite === undefined ? [] : [id],
@@ -839,7 +912,10 @@ export class Store {
       const held = this.pending.has(id) || this.read.has(id);
       const agreement = held
         ? this.get(id)
-        : await this.recoverStatus(id, agreementOf(row.record));
+        : await this.recoverStatus(
+            id,
+            this.agreementOf(row.record, row.updated_at),
+          );
       if (agreement === undefined || !test(agreement)) continue;
       if (!held) this.read.set(id, agreement);
       found.add(id);
@@ -908,6 +984,8 @@ export class Store {
     ] as const)
       if (next[key] === undefined && was?.[key] !== undefined)
         Object.assign(next, { [key]: was[key] });
+    const of = (was && agreedAs(was)) ?? this.hooks?.kindOf(id);
+    if (of !== undefined) next.of = of;
     for (const key of ["byHand", "unsent", "wrote", "beside"] as const)
       if (Object.keys(next[key] ?? {}).length === 0)
         Reflect.deleteProperty(next, key);

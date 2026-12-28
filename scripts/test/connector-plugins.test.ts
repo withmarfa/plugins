@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { plan, stale } from "../connector-plugins.js";
+import { marfaRelease, plan, stale } from "../connector-plugins.js";
 
 const run = promisify(execFile);
 const root = resolve(import.meta.dirname, "../..");
@@ -179,7 +179,7 @@ describe("the generated plugin folder of each connector", () => {
       description: "The full connector.",
       mark: "lucide:box",
       maker: "WithMarfa",
-      marfa: "0.0.123",
+      marfa: marfaRelease,
       connector: {
         source: "full",
         source_name: "full source",
@@ -234,9 +234,6 @@ describe("the generated plugin folder of each connector", () => {
     const { settings } = manifest(
       made.get("connectors/lines/plugin/plugin.json"),
     ).connector;
-    expect(
-      manifest(made.get("connectors/lines/plugin/plugin.json"))["marfa"],
-    ).toBe("0.0.133");
     expect(settings[0]).toMatchObject({ name: "lines_key", multiline: true });
     expect(settings[1]).not.toHaveProperty("multiline");
     expect(settings[2]).not.toHaveProperty("multiline");
@@ -343,35 +340,28 @@ describe("the generated plugin folder of each connector", () => {
     expect(
       manifest(made.get("connectors/plain/plugin/plugin.json")).connector,
     ).not.toHaveProperty("inbound");
-    expect(
-      manifest(made.get("connectors/hooked/plugin/plugin.json"))["marfa"],
-    ).toBe("0.0.142");
     const unread = manifest(made.get("connectors/unread/plugin/plugin.json"));
     expect(unread.connector).toHaveProperty("inbound.unread", ["push"]);
-    expect(unread["marfa"]).toBe("0.0.147");
-    expect(
-      manifest(made.get("connectors/plain/plugin/plugin.json"))["marfa"],
-    ).toBe("0.0.123");
   });
 
-  it("writes the release a connector's runs need where its definition alone needs an older one", async () => {
+  it("writes the release a connector's runs need where it is later than the one every connector needs", async () => {
     const place = await repository({
-      newer: ["newer", { extra: `marfa: "0.0.145"` }],
+      newer: ["newer", { extra: `marfa: "0.0.999"` }],
       older: ["older", { extra: `marfa: "0.0.99"` }],
       ten: ["ten", { extra: `marfa: "0.1.0"` }],
     });
     const made = await written(place);
     const release = (folder: string): unknown =>
       manifest(made.get(`connectors/${folder}/plugin/plugin.json`))["marfa"];
-    expect(release("newer")).toBe("0.0.145");
-    expect(release("older")).toBe("0.0.123");
+    expect(release("newer")).toBe("0.0.999");
+    expect(release("older")).toBe(marfaRelease);
     expect(release("ten")).toBe("0.1.0");
   });
 
   it("writes runs.every_minutes for a definition that declares runEvery, and only runs.on without one", async () => {
     const place = await repository({
       daily: ["daily", { extra: `runEvery: 1440` }],
-      quick: ["quick", { extra: `runEvery: 5, marfa: "0.0.99"` }],
+      quick: ["quick", { extra: `runEvery: 5` }],
       plain: ["plain"],
     });
     const made = await written(place);
@@ -386,25 +376,6 @@ describe("the generated plugin folder of each connector", () => {
       every_minutes: 5,
     });
     expect(read("plain").connector.runs).toEqual({ on: "host" });
-    expect(read("daily")["marfa"]).toBe("0.0.129");
-    expect(read("plain")["marfa"]).toBe("0.0.123");
-  });
-
-  it("keeps the later release where a runEvery connector's other features need one", async () => {
-    const place = await repository({
-      multi: [
-        "multi",
-        {
-          extra: `runEvery: 60, settings: [{ name: "key", label: "Key", kind: "text", multiline: true }]`,
-        },
-      ],
-      later: ["later", { extra: `runEvery: 60, marfa: "0.0.145"` }],
-    });
-    const made = await written(place);
-    const release = (folder: string): unknown =>
-      manifest(made.get(`connectors/${folder}/plugin/plugin.json`))["marfa"];
-    expect(release("multi")).toBe("0.0.133");
-    expect(release("later")).toBe("0.0.145");
   });
 
   it("refuses a runEvery the server would refuse", async () => {

@@ -5,7 +5,7 @@ import { stateCap } from "./store.js";
 export interface KeptProof {
   // The items that hold a link nothing was agreed under.
   unagreed?: string;
-  // The items agreed since the log was last read, each with its link.
+  // The items agreed since the log was last read, each with its kind and link.
   agreedSince?: string;
 }
 
@@ -14,7 +14,7 @@ const keyBytes = 17;
 const hashBytes = 8;
 
 // About 53 KB, which a run that reads the whole vendor saves each time.
-const mostAgreed = 5_000;
+export const mostAgreed = 5_000;
 
 // How many hashes fit beside `rest` bytes of the rest of the state. Base64
 // takes 4 characters for every 3 bytes.
@@ -23,6 +23,9 @@ const roomFor = (rest: number): number =>
     0,
     Math.floor((Math.floor((stateCap - rest - keyBytes) / 4) * 3) / hashBytes),
   );
+
+const hashOf = (own: string, id: string, link: string): string =>
+  keyHash(`${own} ${id}`, link);
 
 // How the cursor that a state keeps came about: `listed` read every item.
 type LogPlace = "unread" | "passed" | "listed";
@@ -43,6 +46,8 @@ export class PurgeProof {
     stored: KeptProof,
     // Whether the connector carries anything to the vendor.
     private readonly carries: boolean,
+    // The own type of the kind that an item is agreed as.
+    private readonly kindOf: (id: string) => string | undefined,
   ) {
     this.names = unpacked(stored.unagreed) ?? new Set();
     this.agreedBefore = unpacked(stored.agreedSince) ?? new Set();
@@ -77,12 +82,13 @@ export class PurgeProof {
     return this.names.has(keyHash("", id));
   }
 
-  agreedSince(id: string, link: string): boolean {
+  // As an item of the kind with this own type.
+  agreedSince(own: string, id: string, link: string): boolean {
     const now = this.changed.get(id) ?? this.unchanged.get(id);
     if (now !== undefined) return now === link;
     return (
       !this.namedNow.has(keyHash("", id)) &&
-      this.agreedBefore.has(keyHash(id, link))
+      this.agreedBefore.has(hashOf(own, id, link))
     );
   }
 
@@ -117,7 +123,7 @@ export class PurgeProof {
     for (const list of closing ? [this.changed, this.unchanged] : [])
       for (const [id, link] of [...list].reverse()) {
         if (newest.length >= most) break;
-        newest.push(keyHash(id, link));
+        newest.push(hashOf(this.kindOf(id) ?? "", id, link));
       }
     if (log === "unread")
       newest.push(

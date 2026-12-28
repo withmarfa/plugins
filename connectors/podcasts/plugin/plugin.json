@@ -4,7 +4,7 @@
   "description": "The podcasts you follow, as shows and their episodes, read from each show's RSS feed.",
   "mark": "lucide:mic",
   "maker": "WithMarfa",
-  "marfa": "0.0.133",
+  "marfa": "0.0.178",
   "connector": {
     "source": "podcasts",
     "source_name": "Podcasts",

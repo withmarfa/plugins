@@ -18,6 +18,7 @@ const first = Number(process.env["RANDOM_SEED"] ?? Date.now() % 1_000_000);
 
 const faults = [
   "a value sent that no one typed",
+  "a status cleared that a person cleared where the service isn't told of it",
   "a person's edit lost to an older value",
   "the service's change lost to an older value",
   "a condition that names an edit no one made",
@@ -79,6 +80,7 @@ const kindType: TypeDefinition = {
 };
 // The other type's word where the kind says "started".
 const doing = "doing";
+const noStatus = "no status";
 
 function randomFrom(seed: number): () => number {
   let state = seed;
@@ -378,6 +380,9 @@ class Unit {
   mapped(): void {
     this.disputed ||= this.unwritten.size > 0;
   }
+
+  // Whether a person cleared it last, and where, by the item's type then.
+  clearedOn: string | undefined;
 
   // Set by a person, and no run is known to have carried it.
   waits(): boolean {
@@ -698,6 +703,10 @@ class Sequence {
         ? unit?.stated(at)
         : unit?.value("service");
     };
+    const given = (name: string) => {
+      const held = value(name);
+      return held === noStatus ? null : held;
+    };
     const note = this.on && value("note");
     if (note !== false && this.strays.get(one)?.value === note)
       this.strays.delete(one);
@@ -707,7 +716,7 @@ class Sequence {
         ...Object.fromEntries(
           this.fields
             .filter((name) => !kept.includes(name))
-            .map((name) => [name, value(name)]),
+            .map((name) => [name, given(name)]),
         ),
         vendor_id: linkOf(one),
       },
@@ -753,6 +762,11 @@ class Sequence {
     return name === "note" ? this.noteAt : name;
   }
 
+  // The service isn't told of it as a status of the other type.
+  private isInexact(status: Value): boolean {
+    return status === noStatus || (status === "started" && !this.asText);
+  }
+
   private isLeft(row: Row | undefined): boolean {
     return row?.type === other && this.onto !== other;
   }
@@ -772,7 +786,9 @@ class Sequence {
       ? "started"
       : typeof value === "string"
         ? value
-        : undefined;
+        : name === "status"
+          ? noStatus
+          : undefined;
   }
 
   private idOf(row: string | undefined): string {
@@ -985,16 +1001,22 @@ class Sequence {
             : name === "link"
               ? `https://${side}.example/${String(this.made)}`
               : name === "status" || (name === "note" && this.repeats)
-                ? this.pick(words.filter((word) => word !== now))
+                ? this.pick([
+                    ...words.filter((word) => word !== now),
+                    ...(name === "status" && side === "marfa"
+                      ? [noStatus]
+                      : []),
+                  ])
                 : `${side} ${String(this.made)}`);
     unit.set(side, value, this.now());
     if (side === "marfa") {
       unit.aside = undefined;
       const inexact =
         name === "status" &&
-        value === "started" &&
-        !this.asText &&
+        this.isInexact(value) &&
         (this.onto === other || row.type === other);
+      if (name === "status")
+        unit.clearedOn = value === noStatus ? row.type : undefined;
       if (!this.on || inexact) unit.setAside();
       if (this.begins) unit.asides.add((unit.unmade = value));
       if ((this.begins || !this.on) && !isField(name))
@@ -1009,12 +1031,14 @@ class Sequence {
     else if (isField(name))
       this.harness.server.edit(row.id, {
         [this.placeOn(row, name)]:
-          name === "status" &&
-          value === "started" &&
-          row.type === other &&
-          !this.asText
-            ? doing
-            : value,
+          value === noStatus
+            ? null
+            : name === "status" &&
+                value === "started" &&
+                row.type === other &&
+                !this.asText
+              ? doing
+              : value,
       });
     else {
       const tags = this.harness.server.tags.get(row.id) ?? [];
@@ -1075,8 +1099,7 @@ class Sequence {
       if (way === "back" || way === "with its rows") this.strays.delete(one);
       if (way.endsWith("type") || way.endsWith("rows")) {
         const status = unitOf(one, "status");
-        if (status.value("marfa") === "started" && !this.asText)
-          status.setAside();
+        if (this.isInexact(status.value("marfa"))) status.setAside();
       }
       if (way !== "to another field" || row?.type !== other) continue;
       note.setAside();
@@ -1175,7 +1198,10 @@ class Sequence {
     const sent: [string, Value][] = [
       ...[...change.changed].map((name): [string, Value] => [
         name,
-        String(change.item.properties[name]),
+        String(
+          (change.item.properties[name] as Value | null | undefined) ??
+            noStatus,
+        ),
       ]),
       ...(change.tags?.added ?? []).map((name): [string, Value] => [
         name,
@@ -1212,6 +1238,8 @@ class Sequence {
     if (failing === "before") throw new Unreachable("not sent");
     for (const [name, value] of sent) {
       const unit = unitOf(one, name);
+      if (value === noStatus && unit.clearedOn !== testType.id)
+        this.find(one, faults[1], `last cleared on ${String(unit.clearedOn)}`);
       // Over a write that raced it, the service gets its own value back.
       if (
         !unit.wasSet("marfa", value) &&
@@ -1333,11 +1361,17 @@ class Sequence {
   private saidUnsent(ended: boolean): void {
     this.naming = new Set();
     for (const line of this.harness.lines.slice(this.logged)) {
-      const [, id] =
-        /the vendor's change to status on (\S+) replaces/.exec(line) ?? [];
+      const [, isChange, id] =
+        /the vendor's (change to )?status on (\S+) replaces/.exec(line) ?? [];
       if (id === undefined) continue;
       this.replaced.add(`${this.idOf(id)} status`);
       this.steps.push(`  logs ${line}`);
+      if (isChange !== undefined) continue;
+      // The rewrite gave the row the service's word, whatever was set before.
+      const status = this.things.get(this.idOf(id))?.units.get("status");
+      if (status === undefined) continue;
+      status.aside = undefined;
+      status.settle();
     }
     for (const [key, message] of Object.entries(this.harness.problems())) {
       this.steps.push(`  says ${key}: ${message}`);
@@ -1413,7 +1447,8 @@ class Sequence {
           field === "status" &&
           !this.asText &&
           this.onto === other &&
-          unit?.aside === "started"
+          unit?.aside !== undefined &&
+          this.isInexact(unit.aside)
         )
           this.find(
             one,
@@ -1602,15 +1637,17 @@ class Sequence {
     const status = unitOf(one, "status");
     const [here, there] = [status.value("marfa"), status.value("service")];
     const said = `${row.state}, ${String(here)} here, ${String(there)} there`;
-    if (row.state === "trashed" && !one.open) return;
-    if (!this.rewriteNames(row))
+    const wantsOpen = row.state === "active";
+    if (one.open !== wantsOpen && !one.kept)
       this.find(
         one,
-        row.state === "active"
-          ? "an edit not sent that nothing names"
+        wantsOpen
+          ? "an item closed at the service though its row is active"
           : "an item open at the service though its row is in the bin or purged",
         said,
       );
+    if (wantsOpen && !this.rewriteNames(row))
+      this.find(one, "an edit not sent that nothing names", said);
   }
 
   private add(): void {

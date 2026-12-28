@@ -220,34 +220,41 @@ it("finishes a landed return after an agreement refusal and keeps a later edit",
   expect(sent()).toEqual([]);
 });
 
-it.each(["owner", "connector"])(
-  "holds an ambiguous gap after a %s write until a newer status edit identifies the choice",
-  async (writer) => {
-    const { id, run, sent, back, given } = await mapped();
-    if (writer === "owner") harness.server.edit(id, { status: "done" });
-    else {
-      given.entries = [entry("done")];
-      expect(await run()).toBe(0);
-      given.entries = [];
-    }
-    harness.server.edit(id, { title: "first title" });
-    harness.server.edit(id, { title: "second title" });
-    const history = harness.server.snapshots.get(id);
-    if (!history) throw new Error("expected retained versions");
-    // v1, v4 and the live row do not identify the writer of the status at v3.
-    history.splice(1, 2);
-    expect(await back()).toBe(0);
-    expect(harness.server.byId(id).type).toBe(target);
-    expect(harness.server.byId(id).properties["status"]).toBe("done");
-    expect(sent()).toEqual([]);
-    harness.server.edit(id, { status: "open" });
+async function acrossGap(writer: "owner" | "connector") {
+  const { id, run, sent, back, given } = await mapped();
+  if (writer === "owner") harness.server.edit(id, { status: "done" });
+  else {
+    given.entries = [entry("done")];
     expect(await run()).toBe(0);
-    expect(harness.server.byId(id).type).toBe(own);
-    expect(sent().filter((change) => change.includes("status"))).toHaveLength(
-      1,
-    );
-  },
-);
+    given.entries = [];
+  }
+  harness.server.edit(id, { title: "first title" });
+  harness.server.edit(id, { title: "second title" });
+  const history = harness.server.snapshots.get(id);
+  if (!history) throw new Error("expected retained versions");
+  // v1, v4 and the live row do not identify the writer of the status at v3.
+  history.splice(1, 2);
+  expect(await back()).toBe(0);
+  return { id, run, sent };
+}
+
+it("holds an ambiguous gap after an owner write until a newer status edit identifies the choice", async () => {
+  const { id, run, sent } = await acrossGap("owner");
+  expect(harness.server.byId(id).type).toBe(target);
+  expect(harness.server.byId(id).properties["status"]).toBe("done");
+  expect(sent()).toEqual([]);
+  harness.server.edit(id, { status: "open" });
+  expect(await run()).toBe(0);
+  expect(harness.server.byId(id).type).toBe(own);
+  expect(sent().filter((change) => change.includes("status"))).toHaveLength(1);
+});
+
+it("moves across such a gap by what was agreed after a connector write", async () => {
+  const { id, sent } = await acrossGap("connector");
+  expect(harness.server.byId(id).type).toBe(own);
+  expect(harness.server.byId(id).properties["status"]).toBe("done");
+  expect(sent().filter((change) => change.includes("status"))).toEqual([]);
+});
 
 function editAcrossGap(id: string, status: string, thin: boolean) {
   const day = 86_400_000;

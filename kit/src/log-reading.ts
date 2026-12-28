@@ -59,7 +59,7 @@ export function provenLink(
   overflowed: boolean,
 ): string | undefined {
   const own = linkOf(kind, properties);
-  if (own !== undefined && proof.agreedSince(id, own)) return own;
+  if (own !== undefined && proof.agreedSince(kind.type, id, own)) return own;
   return overflowed || proof.isUnagreed(id) ? undefined : vouched(kind, seen);
 }
 
@@ -154,7 +154,6 @@ export function readPurge(
   )
     return { ...rest, found: { is: "from before" } };
   if (!kind.twoWay || kind.link === undefined) return rest;
-  if (own === undefined && link === undefined) return rest;
   if (unchosenTrash(last))
     return known.notesTaken &&
       own !== undefined &&
@@ -165,7 +164,12 @@ export function readPurge(
           found: { is: "with another", link: own, position: seen.position },
         }
       : rest;
-  if (link === undefined) return { ...rest, found: { is: "unvouched" } };
+  // Without a link, only a natural key says that it came from the vendor.
+  if (link === undefined)
+    return own !== undefined ||
+      (last.source === kind.source && last.source_id !== undefined)
+      ? { ...rest, found: { is: "unvouched" } }
+      : rest;
   const purge = purgeOf(last, kind.link, link, known.keepsProperties);
   return {
     ...rest,
@@ -184,23 +188,21 @@ export function readUnagreed(
     readonly setAside: () => boolean;
     readonly begun: CarriedKind | undefined;
   },
-): Agreement | "unagreed" | undefined {
+): Agreement | "unagreed" | "from before" | undefined {
   const kind = forRow(spec, last);
   if (!kind.twoWay) return undefined;
   if (kind.link === undefined || linkOf(kind, last.properties) !== undefined)
     return known.setAside() ? undefined : "unagreed";
-  return last.state === "active" &&
-    known.inMarfa &&
-    !fromBefore(last.updated_at, known.begun)
-    ? {
-        vendor: {},
-        marfa: {},
-        state: "active",
-        waiting: {
-          [createKey]: frames[0]?.item.updated_at ?? last.updated_at,
-        },
-      }
-    : undefined;
+  if (last.state !== "active" || !known.inMarfa) return undefined;
+  if (fromBefore(last.updated_at, known.begun)) return "from before";
+  return {
+    vendor: {},
+    marfa: {},
+    state: "active",
+    waiting: {
+      [createKey]: frames[0]?.item.updated_at ?? last.updated_at,
+    },
+  };
 }
 
 export interface EditsRead {

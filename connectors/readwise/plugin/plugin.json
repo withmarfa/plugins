@@ -4,7 +4,7 @@
   "description": "Sources and complete highlights from one Readwise account, with changes carried both ways, and, when turned on, Reader documents and Readwise Books.",
   "mark": "lucide:highlighter",
   "maker": "WithMarfa",
-  "marfa": "0.0.123",
+  "marfa": "0.0.178",
   "connector": {
     "source": "readwise",
     "source_name": "Readwise",

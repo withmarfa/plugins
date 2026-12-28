@@ -21,6 +21,17 @@ export const unreadKey = "@unread";
 // Where an entry carries the values of the fields of `readsBack`.
 export const besideKey = "@beside";
 
+// In place of the time an agreement was settled for: it was last saved before its
+// kind began, or before the restore that brought it, and no run has settled it.
+export const unsettled = "unsettled";
+// Settled for the beginning at `since`, but for what no run could read of it: the
+// edit and the tags of a row in the bin, or the fields of one whose mapping no run
+// kept.
+const partly = "fields:";
+export const settledPartly = (since: string): string => `${partly}${since}`;
+export const isSettledPartly = ({ settled }: Agreement): boolean =>
+  settled?.startsWith(partly) === true;
+
 function named(
   properties: Readonly<Record<string, unknown>>,
   key: string,
@@ -52,6 +63,26 @@ export type AgreedLink = string & { readonly [agreed]: true };
 // Only for a link that the vendor sent, or that the connector wrote once the
 // vendor had made the item: never for the one a row is found to hold.
 export const agreedLink = (link: string): AgreedLink => link as AgreedLink;
+
+// The vendor gave the item this link where the key can't write it on the row.
+export const agreedUnder = (
+  agreement: Agreement,
+  field: string,
+  link: string,
+): Agreement => ({
+  ...agreement,
+  link: agreedLink(link),
+  vendor: { ...agreement.vendor, [field]: mark(link) },
+  marfa: { ...agreement.marfa, [field]: mark(link) },
+});
+
+// The kind that the vendor holds the item as, by its own type.
+export const agreedAs = ({
+  of,
+  link,
+  attempted,
+}: Agreement): string | undefined =>
+  link === undefined && attempted === undefined ? undefined : of;
 
 // Fields kept as Marfa has them over the vendor's change, and the reverse.
 export interface Conflicts {
@@ -121,6 +152,9 @@ export interface Agreement {
   // The vendor's marks from before the trash it took, `""` for none, of the
   // fields its answer to that trash moved. The row never took those.
   beforeBin?: Record<string, string>;
+  // The own type of the kind that it is agreed as, where the connector has more
+  // than one: the item can be on a type of another since.
+  of?: string;
   // A conflicted copy a kind never creates at the vendor, kept so removing its
   // tag does not have it created.
   copy?: true;
@@ -164,7 +198,8 @@ export interface Agreement {
   // What the vendor held of a row in the bin, as `keepBeforeTrash` kept it.
   // `Store.set` carries it until the row is agreed out of the bin.
   beforeTrash?: JsonValue;
-  // The `since` of the beginning of its kind the row was settled for.
+  // The `since` of the beginning of its kind the row was settled for, `unsettled`
+  // or as `settledPartly` answers.
   settled?: string;
   // The `Carrying` the row was last settled for, the fields that settled, and
   // whether an entry was written since. One settled before the kit noted that
@@ -221,6 +256,9 @@ export interface Unsent {
   // When a status was set that the mapping had no exact pair for, where it is
   // sent once the mapping has one.
   at?: string;
+  // What it is from before, so it is not to be sent as it stands: the backup that
+  // this instance was restored from, or the beginning of its kind.
+  before?: "backup" | "kind";
 }
 
 export type StoredAgreement = Omit<Agreement, "link"> & {

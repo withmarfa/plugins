@@ -2282,9 +2282,9 @@ describe.each(["paired", "marks only"])(
         mapping: "collapse",
         initial: "open",
         edit: null,
-        expected: undefined,
+        expected: "open",
         held: false,
-        writes: 1,
+        writes: 0,
       },
     ])(
       "returns a $mapping mapping from $initial after edit $edit",

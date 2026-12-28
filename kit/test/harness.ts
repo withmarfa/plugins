@@ -273,7 +273,12 @@ export interface Vendor {
   // The types the two-way connector carries back; every one where unset.
   carries?: string[] | undefined;
   carriesFrom?: string | undefined;
-  preflight?: ((inventory: { purges: readonly Change[] }) => void) | undefined;
+  preflight?:
+    | ((inventory: {
+        readonly purges: readonly Change[];
+        readonly trashes: readonly Change[];
+      }) => void)
+    | undefined;
 }
 
 export function vendor(entries: Entry[] = []): Vendor {
@@ -354,7 +359,16 @@ export function twoWayConnector(held: Vendor) {
       },
       ...(held.notes === undefined
         ? []
-        : [{ name: "note", type: noteType, fields: testFields }]),
+        : [
+            {
+              name: "note",
+              type: noteType,
+              fields: testFields,
+              ...(held.direction !== undefined && {
+                direction: held.direction,
+              }),
+            },
+          ]),
     ],
     ...(held.connections !== undefined && { connections: held.connections }),
     ...(held.retired !== undefined && { retired: held.retired }),

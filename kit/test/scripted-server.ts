@@ -677,6 +677,7 @@ export class ScriptedServer {
   >();
   readonly problems = new Map<string, Record<string, string>>();
   readonly states = new Map<string, Record<string, unknown>>();
+  private readonly statesAt = new Map<string, string>();
   private readonly agreementsBySource = new Map<string, Map<string, Held>>();
 
   get connectorState(): Record<string, unknown> | undefined {
@@ -1291,6 +1292,21 @@ export class ScriptedServer {
     };
   }
 
+  /** Restores an archive of everything held here into another Marfa, which then
+   *  answers in this one's place. */
+  restoreElsewhere(): void {
+    this.instanceId = "another-instance";
+    const at = this.now();
+    for (const source of this.states.keys()) this.statesAt.set(source, at);
+    for (const agreements of this.agreementsBySource.values())
+      for (const agreement of agreements.values()) agreement.updated_at = at;
+    this.problems.clear();
+    this.tombstones.clear();
+    this.log.length = 0;
+    for (const row of this.rows) this.announce("item.created", row);
+    for (const edge of this.edges) this.announceEdge("edge.created", edge);
+  }
+
   linkOf(row: Pick<Row, "type" | "properties">): string | undefined {
     const field = this.types.get(row.type)?.["link_field"];
     if (typeof field !== "string") return undefined;
@@ -1839,6 +1855,7 @@ export class ScriptedServer {
   }
 
   instanceId = "scripted-instance";
+  keyId = "key-1";
   tagWrites = 0;
   /** Runs once, as the next tag write arrives: another writer's change. */
   beforeTagWrite: ((id: string) => void) | undefined;
@@ -2021,7 +2038,7 @@ export class ScriptedServer {
     }
     if (method === "GET" && url.pathname === "/keys/current") {
       send(200, {
-        id: "key-1",
+        id: this.keyId,
         label: "scripted",
         source: this.keySource,
         sources: [],
@@ -2559,6 +2576,7 @@ export class ScriptedServer {
           this.keySource,
           structuredClone(state) as Record<string, unknown>,
         );
+        this.statesAt.set(this.keySource, this.now());
       }
       if (method === "PUT" && this.loseStateAnswer) {
         this.loseStateAnswer = false;
@@ -2574,7 +2592,10 @@ export class ScriptedServer {
       send(200, {
         state: this.connectorState ?? {},
         problems: this.problems.get(this.keySource) ?? {},
-        updated_at: this.connectorState === undefined ? null : this.now(),
+        updated_at:
+          this.connectorState === undefined
+            ? null
+            : (this.statesAt.get(this.keySource) ?? this.now()),
       });
       return;
     }
@@ -2923,7 +2944,7 @@ export class ScriptedServer {
     }
     if (method === "POST" && url.pathname === "/items/lookup") {
       const type = String(input["type"]);
-      if (this.closed(type)) {
+      if (this.permission(type) === "none") {
         refuse(403, "type_not_permitted", `Missing type.${type}:read`);
         return;
       }
@@ -3677,7 +3698,7 @@ export class ScriptedServer {
             : this.wire(row),
         ),
       tombstones:
-        ids === undefined && this.reachedByGrant(type)
+        ids === undefined && this.showsTombstones(type, input)
           ? this.tombstonesOf(this.tombstoneKeys(type, input))
           : [],
     };
@@ -4125,6 +4146,18 @@ export class ScriptedServer {
     return level === "read" || level === "write" ? level : "none";
   }
 
+  // `plugins/reach-tombstones-lookup` and `plugins/reach-former-tombstones`.
+  private showsTombstones(
+    type: string,
+    { source }: Record<string, unknown>,
+  ): boolean {
+    return (
+      this.reachedByGrant(type) ||
+      (source === this.keySource && this.permission(type) !== "none")
+    );
+  }
+
+  // `plugins/reach-agreements-own` and `plugins/reach-former-agreements`.
   private agreementVisible(id: string): boolean {
     const row = this.rows.find((one) => one.id === id);
     if (!row) return false;
@@ -4136,6 +4169,7 @@ export class ScriptedServer {
     return (
       grant === "read" ||
       grant === "write" ||
+      this.formerlyMapped(row.type) ||
       Object.values(this.mapping.kinds).some(
         (kind) => kind.enabled !== false && kind.target_type === row.type,
       )

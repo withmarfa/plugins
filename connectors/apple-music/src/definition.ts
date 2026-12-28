@@ -96,7 +96,6 @@ export function connectorWith(memory: Memory) {
       title: "Apple Music",
       mark: "simple-icons:applemusic",
       maker: "WithMarfa",
-      marfa: "0.0.145",
       description:
         "Songs, albums, playlists and folders from the Music app on a Mac, with playlists, loves and ratings kept in step both ways through the Apple bridge.",
       source,

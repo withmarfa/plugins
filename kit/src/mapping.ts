@@ -563,6 +563,13 @@ export class TypeMap {
   // A type the key reaches, to look rows up under by their IDs.
   private reached: string | undefined;
 
+  // The types that kinds have left and a rewrite lets the key read, each with
+  // what lays its rows out, where a run kept that.
+  private readonly left = new Map<
+    string,
+    { readonly own: string; readonly map: TypeMap | undefined }
+  >();
+
   constructor(
     kinds: Iterable<KindPlan>,
     private readonly closed: Pick<Closed, "has"> = new Map(),
@@ -609,8 +616,27 @@ export class TypeMap {
     return this.toOwn.get(type) ?? type;
   }
 
+  leave(type: string, own: string, map: TypeMap | undefined): void {
+    this.left.set(type, { own, map });
+  }
+
+  leftBy(own: string): string[] {
+    return [...this.left].flatMap(([type, one]) =>
+      one.own === own ? [type] : [],
+    );
+  }
+
+  // Whether the row is on a type that its kind has left, where the key writes
+  // nothing.
+  waits(id: string): boolean {
+    return this.left.has(this.served.get(id) ?? "");
+  }
+
   item<T extends Item>(item: T): T {
     this.served.set(item.id, item.type);
+    const left = this.left.get(item.type);
+    if (left !== undefined)
+      return left.map?.item(item) ?? { ...item, type: left.own };
     const type = this.toOwn.get(item.type);
     const onTarget = this.onTarget.get(item.type);
     const onOwn =
@@ -650,6 +676,9 @@ export class TypeMap {
   ): Record<string, unknown> {
     const served = this.served.get(id);
     if (served === undefined) return { ...properties };
+    const left = this.left.get(served);
+    if (left !== undefined)
+      return left.map?.view(id, properties) ?? { ...properties };
     const view = this.onTarget.get(served)?.read(properties) ??
       this.onOwn.get(served)?.readUnmoved(properties) ?? { ...properties };
     return this.apart({ id, type: served, properties: view }).properties;
@@ -706,6 +735,14 @@ export class TypeMap {
 
   servedAs(id: string): string | undefined {
     return this.served.get(id);
+  }
+
+  // The own type of the kind that the row was last answered as.
+  viewedAs(id: string): string | undefined {
+    const type = this.served.get(id);
+    return type === undefined
+      ? undefined
+      : (this.left.get(type)?.own ?? this.own(type));
   }
 }
 

@@ -265,6 +265,10 @@ export class TodoistStub {
     });
   }
 
+  forgetRefusals(): void {
+    this.refusals.length = 0;
+  }
+
   scriptCommand(type: string, status: CommandStatus, times = 1): void {
     this.scripted.set(type, { status, times });
   }

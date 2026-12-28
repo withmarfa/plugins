@@ -52,6 +52,7 @@ export const GROUPS = [
   { name: "youtube", instance: "hooks", statements: 7 },
   { name: "control", instance: "hooks", statements: 4, seconds: 3 },
   { name: "todoist-mapping", instance: "own", statements: 20, seconds: 45 },
+  { name: "restored-backup", instance: "own", statements: 8 },
   { name: "owner-items", instance: "own", statements: 11 },
   { name: "connector-host", instance: "own", statements: 10, seconds: 420 },
   {
@@ -65,7 +66,7 @@ export const GROUPS = [
   { name: "readwise-limited-sync", instance: "own", statements: 2 },
   { name: "readwise-part-read", instance: "own", statements: 2, seconds: 5 },
   { name: "sandbox", instance: "own", statements: 4 },
-  { name: "raindrop", instance: "own", statements: 21, seconds: 20 },
+  { name: "raindrop", instance: "own", statements: 22, seconds: 20 },
   { name: "apple-music", instance: "own", statements: 8, seconds: 15 },
   { name: "apple-notes", instance: "own", statements: 17, seconds: 11 },
   { name: "apple-reminders", instance: "own", statements: 9, seconds: 5 },

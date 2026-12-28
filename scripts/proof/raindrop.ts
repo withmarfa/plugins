@@ -1,6 +1,7 @@
+import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import type { MarfaClient } from "@withmarfa/client";
+import { createClient, type MarfaClient } from "@withmarfa/client";
 import { check } from "./check.js";
 import {
   ConnectorUnderProof,
@@ -14,6 +15,7 @@ import {
   trash,
   type Item,
 } from "./connector.js";
+import { installerKeyAt, installTypes } from "./install.js";
 import { png, RaindropStub, type StubBookmark } from "./raindrop-stub.js";
 
 const token = "raindrop-proof-token";
@@ -990,6 +992,82 @@ export async function proveRaindrop(
             `in the bin it was in ${String(binnedIn)}, and restored it is in ${String(kept.collection.$id)} in Raindrop and ${into.join() || "none"} in Marfa, not ${String(reading._id)}`,
           );
         return "in Raindrop's Trash while in the bin, then back in Reading on both sides";
+      },
+    );
+
+    await check(
+      "raindrop: where one save maps bookmarks back home and collections onto the type they leave, a collection renamed or binned meanwhile is so in Raindrop, and none is taken for a bookmark",
+      async () => {
+        const shared = "common.ticket.task";
+        await installTypes(url, "tickets");
+        const owner = createClient({
+          baseUrl: url,
+          credential: installerKeyAt(url),
+        });
+        const params = { path: { name: "raindrop" } };
+        const map = async (kinds: Record<string, string>): Promise<void> => {
+          const { data } = await owner.GET(
+            "/plugins/{name}/connector/mapping",
+            { params },
+          );
+          const { error } = await owner.PUT(
+            "/plugins/{name}/connector/mapping",
+            {
+              params,
+              body: {
+                version: must(data, "mapping").version,
+                kinds: Object.fromEntries(
+                  Object.entries(kinds).map(([kind, type]) => [
+                    kind,
+                    {
+                      enabled: true,
+                      target_type: type,
+                      fields: { title: { from: "title" } },
+                    },
+                  ]),
+                ),
+              },
+            },
+          );
+          if (error !== undefined)
+            throw new Error(
+              `the mapping was refused: ${JSON.stringify(error)}`,
+            );
+          const asked = await owner.POST(
+            "/plugins/{name}/connector/mapping/rewrite",
+            { params, body: { kinds: Object.keys(kinds) } },
+          );
+          if (asked.error !== undefined)
+            throw new Error(
+              `the rewrite was refused: ${JSON.stringify(asked.error)}`,
+            );
+        };
+        const renamed = raindrop.collection("To rename");
+        const deleted = raindrop.collection("To delete");
+        await map({ bookmark: shared });
+        await once();
+        await map({ bookmark: "raindrop.bookmark", collection: shared });
+        await once();
+        await edit(marfa, await collectionRow(renamed._id), {
+          title: "Renamed",
+        });
+        await trash(marfa, (await collectionRow(deleted._id)).id);
+        const sent = await sentDuring(once);
+        const later = await sentDuring(once);
+        assert.deepEqual(sent.toSorted(), [
+          `DELETE collection/${String(deleted._id)}`,
+          `PUT collection/${String(renamed._id)}`,
+        ]);
+        assert.deepEqual(later, []);
+        const onIt = await rowsOf(marfa, shared, "raindrop");
+        assert.equal(
+          onIt.get(`collection:${String(renamed._id)}`)?.properties["title"],
+          "Renamed",
+        );
+        assert.ok(
+          [...onIt.keys()].every((key) => key.startsWith("collection:")),
+        );
+        return `${sent.join(" and ")}, once, with no bookmark left on ${shared}`;
       },
     );
   } finally {
