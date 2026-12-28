@@ -80,6 +80,7 @@ import {
   Refusal,
   causeOf,
   limited,
+  agreementsPage,
   retryAfterOf,
   conflictedCopyTag,
   type Cause,
@@ -123,6 +124,8 @@ import { pointerNames } from "./pointer.js";
 import { cleaned, instant } from "./values.js";
 import {
   Holds,
+  keyHash,
+  unpacked,
   type ConfirmedDelete,
   type DeletesWaiting,
   type Settling,
@@ -541,6 +544,24 @@ const linkPutBack = (field: string, id: string): [string, string] => [
   `the ${field} of ${id} was changed in Marfa and put back, since it names the vendor's own item`,
 ];
 
+// A restore gives the state and every agreement one time, where a run saves each
+// at its own. A key's age alone says too little: a clock that ran ahead as this
+// Marfa was made does the same.
+async function cameWithAgreements<E extends SettingsDeclaration>(
+  { marfa, connectorId, signal }: RunSetup<E>,
+  savedAt: string,
+): Promise<boolean> {
+  let read = 0;
+  for await (const { updated_at: at } of marfa.agreements(
+    connectorId,
+    signal,
+  )) {
+    if (at !== savedAt) return false;
+    if ((read += 1) >= agreementsPage) break;
+  }
+  return read > 0;
+}
+
 // One save takes over a state that came with a restored archive, before anything
 // else is written: a run that stops leaves the state of one instance, whole.
 async function takeOverState<E extends SettingsDeclaration>(
@@ -551,6 +572,11 @@ async function takeOverState<E extends SettingsDeclaration>(
   const { connector, marfa, connectorId, process, signal } = setup;
   const { savedAt } = kept;
   if (savedAt === undefined || !isAnothers(kept, setup)) return;
+  if (
+    kept.instance === undefined &&
+    !(await cameWithAgreements(setup, savedAt))
+  )
+    return;
   // By any type that the key reads, since a kind may be off or its own type
   // closed to the key.
   const readable = [...kinds.values()].flatMap(({ own, target, off }) => [
@@ -559,7 +585,10 @@ async function takeOverState<E extends SettingsDeclaration>(
   ]);
   const from = await new Watch(marfa, readable, undefined, signal).head();
   const syncing = [...kinds.values()].flatMap(({ target, mapped }) =>
-    mapped?.owner_items === true ? [`${target}+owner`] : [],
+    // Any of the owner's items may be one of the creates left unnamed.
+    mapped?.owner_items === true || kept.unanswered?.more !== undefined
+      ? [`${target}+owner`]
+      : [],
   );
   takeOver(kept, {
     instance: setup.instance,
@@ -3295,7 +3324,8 @@ export async function runOnce<E extends SettingsDeclaration>(
   }
   const stored = loaded ?? { state: {}, conditions: {} };
   const { restored } = stored;
-  const dropped = new Dropped(restored?.dropped);
+  const dropped = new Dropped(restored?.dropped, stored.conditions);
+  const createsWaited = unpacked(restored?.creates);
   let droppedKept = dropped.size;
   // Nor does such a state name the items that nothing was agreed for.
   const unnamed = stored.cursor !== undefined && stored.instance === undefined;
@@ -6776,9 +6806,15 @@ export async function runOnce<E extends SettingsDeclaration>(
     ownersItem(spec, item) &&
     restored?.owners?.includes(
       `${applied.plan?.map.out(spec.type) ?? spec.type}+owner`,
-    ) !== true
+    ) !== true &&
+    createsWaited?.has(keyHash("", item.id)) !== true
       ? undefined
       : carriedKinds[spec.type];
+  const sayDropped = (): void => {
+    for (const [key, message] of dropped.conditions()) raised.set(key, message);
+  };
+  // A bulk read leaves out the bin, so nothing shows the tags of those.
+  const tagsUnread = new Set<string>();
   const settleRows = async (
     spec: Spec,
     listed: ReadonlyMap<string, TaggedRow>,
@@ -6898,7 +6934,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           stood,
           isRestored ? "backup" : "kind",
         );
-        const isUnread = stood.fieldsUnread === true;
+        const isUnread = stood.fieldsUnread === true || tagsUnread.has(id);
         if (isUnsettled) Reflect.deleteProperty(settled.next, "attempted");
         if (isUnsettled && !isUnread) settled.next = withoutMark(settled.next);
         if (settled.differs && held !== undefined) {
@@ -6930,6 +6966,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     // Kept first, since once a row is settled nothing else says what it held.
     if (dropped.size > droppedKept) {
       droppedKept = dropped.size;
+      sayDropped();
       await saveOutbound();
     }
     await store.flush([...listed.keys()], check);
@@ -6972,7 +7009,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         }),
       ...(state !== undefined && { state }),
       ...(tagged !== undefined && { tagged }),
-      tagsWritten: tagged === undefined && log.tagged.has(item.id),
+      tagsWritten:
+        tagsUnread.has(item.id) ||
+        (tagged === undefined && log.tagged.has(item.id)),
     };
   };
   const writtenTo = async (kind: Spec, item: Item): Promise<Written[]> => {
@@ -7044,23 +7083,31 @@ export async function runOnce<E extends SettingsDeclaration>(
     };
     for (const [type, rows] of settledKinds)
       if (beganRestored(type)) for (const row of rows.values()) take(row);
-    const live: string[] = [];
-    // By type, since a bulk read leaves out the bin.
-    const binned = new Map<string, Set<string>>();
-    for (const [id, { settled }] of store.agreements()) {
-      if (settled !== unsettled && settled !== fieldsUnsettled) continue;
-      const row = inLane(id);
-      if (row?.spec.twoWay !== true || isWaiting(id)) continue;
-      const { type, state } = row.item;
-      if (byType.get(type)?.has(id) === true) continue;
-      if (state !== "trashed") live.push(id);
-      else if (settled === unsettled)
-        binned.set(type, (binned.get(type) ?? new Set()).add(id));
+    const others = [...store.agreements()].flatMap(([id, { settled }]) => {
+      const row =
+        settled === unsettled || settled === fieldsUnsettled
+          ? inLane(id)
+          : undefined;
+      return row?.spec.twoWay === true &&
+        !isWaiting(id) &&
+        byType.get(row.item.type)?.has(id) !== true
+        ? [row.item]
+        : [];
+    });
+    const tagged = await setup.marfa.taggedMany(others.map(({ id }) => id));
+    for (const item of others) {
+      const row = tagged.get(item.id);
+      if (row !== undefined) take(row);
+      // One in the bin is settled once it's out, but for a trash that isn't to
+      // be sent. Settled again there, one made since would no longer wait.
+      else if (
+        store.get(item.id)?.state !== "trashed" &&
+        fromBefore(item.trashed_at ?? undefined, carriedKinds[item.type])
+      ) {
+        tagsUnread.add(item.id);
+        take({ item, raw: item, tags: [] });
+      }
     }
-    for (const row of (await setup.marfa.taggedMany(live)).values()) take(row);
-    for (const [type, ids] of binned)
-      for (const row of await setup.marfa.taggedRows(type))
-        if (ids.has(row.item.id)) take(row);
     for (const [type, rows] of byType)
       await settleRows(lane(type).spec, rows, logOf(type));
   };
@@ -10369,7 +10416,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       store.set(id, edits.next);
       if (carriable(edits.next.waiting)) order.add(id);
     }
-    for (const [key, message] of dropped.conditions()) raised.set(key, message);
+    sayDropped();
     for (const one of behinds) noteBehind(one, notSent);
     isBehindKept = true;
     for (const [own, { target, off }] of applied.plan?.kinds ?? []) {

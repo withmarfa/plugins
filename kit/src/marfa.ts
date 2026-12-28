@@ -46,6 +46,8 @@ export type RowBatchResult = components["schemas"]["RowBatchResult"];
 // Edges one bulk request carries, well inside the door's 5000.
 const edgePage = 1000;
 
+export const agreementsPage = 200;
+
 // The server's cap on the ids one bulk read names.
 const bulkGetIds = 100;
 
@@ -2176,7 +2178,7 @@ export class Marfa {
             path: { id },
             query: {
               ...(waiting && { waiting: true as const }),
-              limit: 200,
+              limit: agreementsPage,
               ...(cursor !== undefined && { cursor }),
             },
           },
