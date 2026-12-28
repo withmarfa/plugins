@@ -27,6 +27,8 @@ export interface Restored {
   // The types, as written, whose owner's items may have waited there to be made
   // at the vendor.
   readonly owners?: readonly string[];
+  // The items whose create had no answer there, as `packed` packs their hashes.
+  readonly creates?: string;
   readonly dropped?: KeptDropped;
 }
 
@@ -84,12 +86,13 @@ function droppedOf(value: unknown): KeptDropped | undefined {
 
 export function restoredOf(value: unknown): Restored | undefined {
   if (!isRecord(value) || typeof value["at"] !== "string") return undefined;
-  const { at, from, owners } = value;
+  const { at, from, owners, creates } = value;
   const dropped = droppedOf(value["dropped"]);
   return {
     at,
     ...(typeof from === "string" && { from }),
     ...(isTexts(owners) && { owners }),
+    ...(typeof creates === "string" && { creates }),
     ...(dropped !== undefined && { dropped }),
   };
 }
@@ -139,20 +142,22 @@ export function takeOver(
       change.kind === "purged" || purged !== undefined ? [change.item.id] : [],
     ),
   ]);
+  const creates = new Set([
+    ...Object.keys(kept.unanswered?.sent ?? {}),
+    ...(kept.outbound ?? []).filter(making).map(({ change }) => change.item.id),
+  ]);
   const waited: LetGo = {
     carries,
     purges: (kept.loggedPurges ?? []).reduce(
       (sum, { at: positions }) => sum + unpackPositions(positions).length,
       purges.size,
     ),
-    creates:
-      new Set([
-        ...Object.keys(kept.unanswered?.sent ?? {}),
-        ...(kept.outbound ?? [])
-          .filter(making)
-          .map(({ change }) => change.item.id),
-      ]).size + (kept.unanswered?.more?.count ?? 0),
+    creates: creates.size + (kept.unanswered?.more?.count ?? 0),
   };
+  const everWaited = new Set([
+    ...(unpacked(kept.restored?.creates) ?? []),
+    ...[...creates].map((id) => keyHash("", id)),
+  ]);
   for (const key of [
     "cursor",
     "outbound",
@@ -168,6 +173,7 @@ export function takeOver(
     at,
     ...(from !== undefined && { from }),
     ...(owners.length > 0 && { owners }),
+    ...(everWaited.size > 0 && { creates: packed(everWaited) }),
     dropped: { waited },
   };
   if (from !== undefined) kept.cursor = from;
@@ -275,10 +281,11 @@ function saidRows(
   type: string,
   first: readonly string[],
   rows: number,
+  atLeast: boolean,
 ): string {
-  const one = rows === 1;
+  const one = rows === 1 && !atLeast;
   const more = rows - first.length;
-  const named = `${String(rows)} ${one ? "row" : "rows"} of ${type} (${first.join(", ")}${more > 0 ? ` and ${String(more)} more` : ""})`;
+  const named = `${atLeast ? "at least " : ""}${String(rows)} ${rows === 1 ? "row" : "rows"} of ${type} (${first.join(", ")}${more > 0 ? ` and ${String(more)} more` : ""})`;
   switch (what) {
     case "binned":
       return `${named} went to the bin before ${backup}. No trash that waited there is sent, nor a purge of one now, so the vendor may still hold ${one ? "it" : "them"}. To delete one there, restore it, let the connector run, then put it in the bin again`;
@@ -294,10 +301,21 @@ const namedRows = 5;
 // What a restore keeps from the vendor, by the condition that says so.
 export class Dropped {
   private readonly waited: LetGo | undefined;
+  private readonly unnamed: ReadonlySet<string>;
   private readonly rows: Map<string, { first: string[]; ids: Set<string> }>;
 
-  constructor(kept: KeptDropped | undefined) {
+  constructor(
+    kept: KeptDropped | undefined,
+    // What the last run said, also of rows that the state had no room to name.
+    said: Kept["conditions"] = {},
+  ) {
     this.waited = kept?.waited;
+    this.unnamed = new Set(
+      Object.keys(said).filter(
+        (key) =>
+          !Object.hasOwn(kept?.rows ?? {}, key.slice("restored-".length)),
+      ),
+    );
     this.rows = new Map(
       Object.entries(kept?.rows ?? {}).map(([key, { first, ids }]) => [
         key,
@@ -326,9 +344,16 @@ export class Dropped {
       ...[...this.rows].map(([key, { first, ids }]): [string, string] => {
         const at = key.indexOf(":");
         const what = key.slice(0, at) as Drop;
+        const condition = `restored-${key}`;
         return [
-          `restored-${key}`,
-          saidRows(what, key.slice(at + 1), first, ids.size),
+          condition,
+          saidRows(
+            what,
+            key.slice(at + 1),
+            first,
+            ids.size,
+            this.unnamed.has(condition),
+          ),
         ];
       }),
     ];

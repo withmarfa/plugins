@@ -3,6 +3,7 @@ import type { Agreement } from "../src/agreement.js";
 import type { Entry, Item } from "../src/define.js";
 import type { StatusField } from "../src/mapping.js";
 import type { Edge, TaggedRow } from "../src/marfa.js";
+import { keyHash, packed } from "../src/holds.js";
 import { packPositions } from "../src/purges.js";
 import {
   asItStands,
@@ -440,6 +441,66 @@ describe("where a kind's items can't be settled at once", () => {
     harness.server.purgeById(row("one").id);
     held.entries = [];
     expect(await run()).toEqual(["purged v-two"]);
+  });
+
+  it.each([true, false])(
+    "sends no trash from the backup of an item on a type that its kind left and is mapped back to (left by the backup: %s)",
+    async (isLeft) => {
+      await kinds("one", "two", "three");
+      map(todo);
+      rewrite();
+      await run();
+      harness.server.trash(row("one").id);
+      const leave = (): void => {
+        map(own);
+        rewrite();
+      };
+      if (isLeft) {
+        leave();
+        held.unreachable = new Set([row("one").id]);
+        await run();
+        held.unreachable = undefined;
+      }
+      restore();
+      if (!isLeft) leave();
+      expect(await run()).toEqual([]);
+      expect(await run()).toEqual([]);
+      map(todo);
+      rewrite();
+      expect(await run()).toEqual([]);
+      expect(await run()).toEqual([]);
+      harness.server.trash(row("two").id);
+      expect(await run()).toEqual(["trashed v-two"]);
+    },
+  );
+
+  it("sends no tag from the backup of such an item, once it's out of the bin", async () => {
+    await kinds("one");
+    held.tagKind = { tags: true, favorite: true };
+    held.entries = [{ ...at("one"), tags: ["a"], favorite: false }];
+    await run();
+    map(todo);
+    rewrite();
+    await run();
+    const { id: one } = row("one");
+    harness.server.setTags(one, ["a", "old"]);
+    harness.server.trash(one);
+    held.unreachable = new Set([one]);
+    await run();
+    held.unreachable = undefined;
+    held.changes = [];
+    restore();
+    map(own);
+    rewrite();
+    expect(await run()).toEqual([]);
+    map(todo);
+    rewrite();
+    expect(await run()).toEqual([]);
+    harness.server.restore(one);
+    expect(await run()).toEqual(["restored v-one"]);
+    expect(await run()).toEqual([]);
+    harness.server.setTags(one, ["a", "old", "new"]);
+    expect(await run()).toEqual(["updated v-one +new"]);
   });
 
   it("says that it can't send the purge of an item on such a type that no run here had read", async () => {
@@ -1063,6 +1124,28 @@ describe("what the restore says", () => {
     expect(harness.kept()["restored"]).not.toHaveProperty("dropped");
   }, 60_000);
 
+  it("counts at least those that it drops after a run that stopped, where the state had no room to name them", async () => {
+    const names = Array.from({ length: 550 }, (_, at) => `t${String(at)}`);
+    await things(...names, "end", "hub");
+    for (const name of names) harness.server.trash(id(name));
+    restore();
+    harness.kept()["state"] = { text: "x".repeat(stateCap - 2_000) };
+    let batches = 0;
+    const stopped = await harness.cutOff(held, ({ method, path }) => {
+      if (method === "POST" && path.endsWith("/agreements")) batches += 1;
+      return batches >= 2;
+    });
+    expect([stopped, batches]).toEqual([1, 2]);
+    const binned = (): string | undefined =>
+      harness.problems()[`restored-binned:${own}`];
+    expect(harness.kept()["restored"]).not.toHaveProperty("dropped");
+    expect(binned()).toMatch(/^550 rows /);
+    expect(await run()).toEqual([]);
+    expect(binned()).toMatch(/^at least 50 rows .* and 45 more\)/);
+    await run();
+    expect(restoredKeys()).toEqual([]);
+  }, 60_000);
+
   it("ends once a run has said it, also while every kind is off", async () => {
     await things("one", "end", "hub");
     const { mapping } = harness.server;
@@ -1605,12 +1688,44 @@ describe("a backup whose state names no instance", () => {
     harness.server.restoreElsewhere();
     harness.server.instanceId = here;
     act("a trash", "two");
+    harness.server.requests = [];
     expect(await run()).toEqual(
       isAnothers ? ["trashed v-two"] : ["trashed v-two", "updated v-one title"],
     );
+    expect(
+      harness.server.requests.some(
+        ({ method, path, query }) =>
+          method === "GET" &&
+          path.endsWith("/agreements") &&
+          !query.has("waiting"),
+      ),
+    ).toBe(isAnothers);
     expect(Object.keys(harness.problems()).includes("restored")).toBe(
       isAnothers,
     );
+    expect(harness.kept()["instance"]).toBe(here);
+  });
+
+  it.each([
+    ["the times of its agreements differ from the state's", false],
+    ["it has no agreement", true],
+  ])("is not told apart where %s", async (_when, isEmpty) => {
+    await things("one", "two", "end", "hub");
+    pass(hour);
+    act("an edit", "one");
+    await waits[1]?.[1]();
+    held.changes = [];
+    pass(hour);
+    const kept = harness.kept();
+    Reflect.deleteProperty(kept, "instance");
+    kept["ownKeys"] = [before];
+    harness.server.instanceId = here;
+    if (isEmpty) harness.server.agreements.clear();
+
+    const sent = await run();
+    if (!isEmpty) expect(sent).toEqual(["updated v-one title"]);
+    expect(harness.kept()).not.toHaveProperty("restored");
+    expect(harness.problems()).not.toHaveProperty("restored");
     expect(harness.kept()["instance"]).toBe(here);
   });
 
@@ -1703,6 +1818,55 @@ describe("the owner's items", () => {
     expect(await run()).toEqual([]);
   });
 
+  it.each([[1], [600]])(
+    "are named where the vendor hadn't answered their create and the owner then turned them off (%s of them)",
+    async (count) => {
+      await mapped(true);
+      const waited = Array.from({ length: count }, (_, at) =>
+        mine(`waited${String(at)}`),
+      );
+      held.unreachable = new Set(waited);
+      await run();
+      held.unreachable = undefined;
+      mapTo(false);
+      await run();
+      held.changes = [];
+      restore();
+      expect(await run()).toEqual([]);
+      expect(said()).toContain(`${String(count)} new item`);
+      await run();
+      mapTo(true);
+      expect(await run()).toEqual([]);
+      expect(harness.problems()[`restored-made:${own}`]).toMatch(
+        new RegExp(`^${String(count)} rows? of ${own} \\(${waited[0] ?? ""}`),
+      );
+      harness.server.edit(waited[0] ?? "", { note: "Mine" });
+      expect(await run()).toEqual(["created waited0 note title"]);
+    },
+    60_000,
+  );
+
+  it("are not sent a trash from the backup once the owner turns them on again", async () => {
+    await mapped(true);
+    const linked = mine("linked");
+    const other = mine("other");
+    await run();
+    harness.server.trash(linked);
+    pass(hour);
+    restore();
+    pass(hour);
+    mapTo(false);
+    expect(await run()).toEqual([]);
+    expect(await run()).toEqual([]);
+    mapTo(true);
+    expect(await run()).toEqual([]);
+    expect(harness.problems()[`restored-binned:${own}`]).toContain(linked);
+    harness.server.trash(other);
+    expect(await run()).toEqual([`trashed v-${other}`]);
+    harness.server.restore(linked);
+    expect(await run()).toEqual([`restored v-${linked}`]);
+  });
+
   it("are named too where a backup of the restored Marfa is restored in turn", async () => {
     await mapped(true);
     const waited = mine("waited");
@@ -1735,6 +1899,7 @@ it("lets go of all that names another instance's log or waited to be sent", () =
     state: {},
     conditions: { "change-refused:a": "no" },
     instance: "one",
+    restored: { at: "then", creates: packed([keyHash("", "c")]) },
     cursor: "9",
     watched: [own],
     agreedSince: "AAAAAAAAAAA=",
@@ -1777,6 +1942,7 @@ it("lets go of all that names another instance's log or waited to be sent", () =
     restored: {
       at: "now",
       from: "2",
+      creates: packed(["c", "a", "b"].map((one) => keyHash("", one))),
       dropped: { waited: { carries: true, purges: 3, creates: 5 } },
     },
   });
