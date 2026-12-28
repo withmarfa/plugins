@@ -248,7 +248,7 @@ const saidWaited = ({
 }: LetGo): [string, string][] => [
   [
     "restored",
-    `the connector's state came with ${backup}${carries ? ", so nothing that waited there is sent to the vendor. An edit, a connection, a trash or a new item made here since is sent. A tag, a removed connection, an archive, an item taken out of the archive or the bin and a purge are sent only if made after the connector first ran here. Make an earlier one again, or make it at the vendor, which may also still hold an item purged just before the backup" : ""}`,
+    `the connector's state came with ${backup}${carries ? ", so nothing that waited there is sent to the vendor. An edit, a connection, a trash or a new item made here since is sent. A tag, a removed connection, an archive, an item taken out of the archive or the bin and a purge are sent only if made after the connector first ran here. For an earlier one, undo it, let the connector run and make it again. An item purged earlier may still be at the vendor" : ""}`,
   ],
   ...(purges === 0
     ? []
@@ -281,7 +281,7 @@ function saidRows(
   const named = `${String(rows)} ${one ? "row" : "rows"} of ${type} (${first.join(", ")}${more > 0 ? ` and ${String(more)} more` : ""})`;
   switch (what) {
     case "binned":
-      return `${named} went to the bin before ${backup}, and the vendor may still hold ${one ? "it" : "them"}, since a trash that waited there is not sent, and nor is a purge of one now. To delete one at the vendor, restore it and put it in the bin again`;
+      return `${named} went to the bin before ${backup}. No trash that waited there is sent, nor a purge of one now, so the vendor may still hold ${one ? "it" : "them"}. To delete one there, restore it, let the connector run, then put it in the bin again`;
     case "made":
       return `${named} may have waited in ${backup} to be made at the vendor, so ${one ? "it is" : "they are"} not made there until ${one ? "it changes" : "each changes"}. If the vendor made one meanwhile, it can come in as another item`;
     case "changed":
