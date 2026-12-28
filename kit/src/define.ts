@@ -688,16 +688,14 @@ export interface WatchContext<E extends SettingsDeclaration> {
    * any row in the bin, whichever change is carried.
    *
    * `now` is the object as read just before the delete, mapped as `run` maps it.
-   * The kit keeps each field, tag and connection of it that the vendor changed
-   * since the two sides last agreed, and a restore finds them on the row. Give it
-   * wherever the vendor deletes for good. Where there is no room for them, it
-   * throws, so that nothing is deleted: let the error through.
+   * A restore finds on the row what the vendor changed of it since the two sides
+   * last agreed. Give it wherever the vendor deletes for good. Where there is no
+   * room for that, it throws, so that nothing is deleted: let the error through.
    *
    * `value` is for what no field of the row holds: a restore has it as
    * `change.beforeTrash`, even where the trash got no answer. A function is given
    * what the row has kept, and answers what takes its place, or `undefined` to
-   * leave it. Where the vendor no longer shows the object as it was, leave what an
-   * earlier try kept.
+   * leave it, as where the vendor no longer shows the object as it was.
    *
    * `false` keeps nothing: with what `now` adds, the value is over 8 KiB, or the
    * row has no room for it beside what a restore adds, so decline a delete the
