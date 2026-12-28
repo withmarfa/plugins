@@ -1158,6 +1158,98 @@ it("removes a highlight only once its bookmark's move to Trash was answered", as
   expect(problems()).toEqual({});
 });
 
+describe("a bookmark whose move to Trash got no answer", () => {
+  let one: StubBookmark;
+  let row: string;
+  const moves = (): RegExp => new RegExp(`^PUT raindrop/${String(one._id)}$`);
+  const lit = (text: string): Row => {
+    const made = person(highlightType, { text });
+    w.marfa.drawEdge(made.id, row, "excerpt-of");
+    return made;
+  };
+  const texts = (): string[] =>
+    (w.raindrop.bookmarks.get(one._id)?.highlights ?? []).map(
+      (each) => each.text,
+    );
+  const ends = (space: number, state: string): void => {
+    expect(w.raindrop.bookmarks.get(one._id)?.collection.$id).toBe(space);
+    expect(w.marfa.byId(row).state).toBe(state);
+  };
+
+  beforeEach(async () => {
+    one = w.raindrop.bookmark("One");
+    await ok();
+    row = bookmarkRow(one._id).id;
+  });
+
+  it.each([1, 2])(
+    "still goes to Trash with %s of its highlights just made in Marfa",
+    async (count) => {
+      const made = ["First", "Second"].slice(0, count).map(lit);
+      w.marfa.trash(row);
+      w.raindrop.refuse(moves(), 503, undefined, 1 + count);
+      await ok();
+      expect(texts()).toEqual([]);
+      await ok();
+      await ok();
+      await ok();
+      ends(-99, "trashed");
+      expect(made.map(({ id }) => w.marfa.byId(id).state)).toEqual(
+        made.map(() => "active"),
+      );
+    },
+  );
+
+  it("still goes to Trash with a highlight restored in Marfa", async () => {
+    const first = w.raindrop.highlight(one._id, "First");
+    await ok();
+    const { id } = rowOf(`highlight:${first._id}`);
+    w.marfa.trash(id);
+    await ok();
+    expect(texts()).toEqual([]);
+    w.marfa.restore(id);
+    w.marfa.trash(row);
+    w.raindrop.refuse(moves(), 503, undefined, 2);
+    await ok();
+    expect(texts()).toEqual([]);
+    await ok();
+    await ok();
+    await ok();
+    ends(-99, "trashed");
+  });
+
+  it("still goes to Trash where a highlight that may have been made is binned too", async () => {
+    const { id } = lit("First");
+    w.raindrop.lose(moves());
+    await ok();
+    expect(texts()).toEqual(["First"]);
+    w.marfa.trash(id);
+    w.marfa.trash(row);
+    w.raindrop.refuse(moves(), 503, undefined, 2);
+    await ok();
+    expect(texts()).toEqual(["First"]);
+    await ok();
+    await ok();
+    await ok();
+    ends(-99, "trashed");
+    expect(texts()).toEqual([]);
+  });
+
+  it("brings its row back where somebody took it out of Trash, and then takes the highlight", async () => {
+    w.marfa.trash(row);
+    w.raindrop.lose(moves());
+    await ok();
+    ends(-99, "trashed");
+    w.raindrop.move(one._id, -1);
+    lit("First");
+    await ok();
+    await ok();
+    await ok();
+    ends(-1, "active");
+    expect(texts()).toEqual(["First"]);
+  });
+});
+
 it("reads on as usual while a purge stands that Raindrop refused after giving no answer", async () => {
   const one = w.raindrop.bookmark("One");
   const two = w.raindrop.bookmark("Two");
