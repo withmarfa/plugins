@@ -765,6 +765,176 @@ describe("where a kind's items can't be settled at once", () => {
     expect(await run()).toEqual(["updated v-one status"]);
   });
 
+  // Of an item that waits. The key can write no edit there, so one goes once
+  // the item moves.
+  const doing: readonly {
+    readonly name: string;
+    readonly before?: (name: string) => unknown;
+    readonly act: (name: string) => unknown;
+    readonly sent: string;
+    readonly edits?: true;
+    readonly dated?: true;
+  }[] = [
+    {
+      name: "an edit",
+      act: (name) => harness.server.edit(row(name).id, { note: "Mine" }),
+      sent: "updated v-x note",
+      edits: true,
+      dated: true,
+    },
+    {
+      name: "a tag",
+      act: (name) => {
+        harness.server.setTags(row(name).id, ["mine"]);
+      },
+      sent: "updated v-x +mine",
+      edits: true,
+    },
+    {
+      name: "a trash",
+      act: (name) => harness.server.trash(row(name).id),
+      sent: "trashed v-x",
+      dated: true,
+    },
+    {
+      name: "an item taken out of the bin",
+      before: (name) => harness.server.trash(row(name).id),
+      act: (name) => harness.server.restore(row(name).id),
+      sent: "restored v-x",
+    },
+    {
+      name: "an archive",
+      act: (name) => harness.server.transition(row(name).id, "archived"),
+      sent: "archived v-x",
+    },
+    {
+      name: "an item taken out of the archive",
+      before: (name) => harness.server.transition(row(name).id, "archived"),
+      act: (name) => harness.server.transition(row(name).id, "active"),
+      sent: "restored v-x",
+    },
+  ];
+  const plan = "my.plan";
+  // Where the item can go from the type that it waits on.
+  const goes: [string, () => void][] = [
+    [
+      "back",
+      () => {
+        for (const one of harness.server.rows)
+          if (one.type === todo && one.state !== "trashed")
+            harness.server.edit(one.id, { status: "todo" });
+      },
+    ],
+    [
+      "on",
+      () => {
+        harness.server.types.set(
+          plan,
+          typed(
+            plan,
+            false,
+            ["open", "not_started"],
+            ["doing", "in_progress"],
+            ["completed", "completed"],
+          ),
+        );
+        map(plan);
+        rewrite();
+      },
+    ],
+  ];
+  async function leftTagged(...names: string[]): Promise<void> {
+    await kinds(...names);
+    held.tagKind = { tags: true, favorite: true };
+    held.entries = held.entries.map((one) => ({ ...one, tags: [] }));
+    await run();
+    held.changes = [];
+    map(todo);
+    rewrite();
+    await run();
+    for (const name of names)
+      harness.server.edit(row(name).id, { status: "doing" });
+    await run();
+    map(own);
+    rewrite();
+    await run();
+    for (const name of names) expect(row(name).type).toBe(todo);
+  }
+  describe.each(goes)("an item that waits, and then moves %s", (_way, go) => {
+    it.each(
+      doing.flatMap((deed) =>
+        [false, true].map((asked) => ({ ...deed, asked })),
+      ),
+    )(
+      "sends nothing that waited, and what is done since: $name (asked: $asked)",
+      async ({ asked: wasAsked, ...deed }) => {
+        await leftTagged("old", "early", "late");
+        for (const name of ["old", "early", "late"]) deed.before?.(name);
+        await run();
+        deed.act("old");
+        if (wasAsked) {
+          held.unreachable = new Set(harness.server.rows.map((one) => one.id));
+          await run();
+          held.unreachable = undefined;
+        }
+        held.changes = [];
+        restore();
+        pass(hour);
+        deed.act("early");
+        const sent = (name: string): string =>
+          deed.sent.replace("v-x", `v-${name}`);
+        const first = await run();
+        deed.act("late");
+        const second = await run();
+        expect([first, second]).toEqual([
+          deed.edits || deed.dated !== true ? [] : [sent("early")],
+          deed.edits ? [] : [sent("late")],
+        ]);
+        go();
+        const moved = await run();
+        const after = await run();
+        expect([...moved, ...after]).toEqual(
+          deed.edits
+            ? [...(deed.dated ? [sent("early")] : []), sent("late")]
+            : [],
+        );
+        expect(await run()).toEqual([]);
+      },
+    );
+
+    it.each(
+      doing.flatMap((deed) =>
+        [false, true].map((later) => ({ ...deed, later })),
+      ),
+    )(
+      "sends nothing done while the kind was off, and what is done since: $name (its type read only later: $later)",
+      async ({ later, ...deed }) => {
+        await leftTagged("old", "late");
+        for (const name of ["old", "late"]) deed.before?.(name);
+        await run();
+        const { rewrites } = harness.server.mapping;
+        map(own, false);
+        if (later) rewrites.length = 0;
+        await run();
+        held.changes = [];
+        deed.act("old");
+        pass(hour);
+        map(own);
+        expect(await run()).toEqual([]);
+        pass(hour);
+        deed.act("late");
+        if (later) rewrite();
+        const sent = deed.sent.replace("v-x", "v-late");
+        const read = await run();
+        go();
+        expect([read, await run(), await run()]).toEqual(
+          deed.edits ? [[], [sent], []] : [[sent], [], []],
+        );
+        expect(said()).not.toContain("backup");
+      },
+    );
+  });
+
   it("sends a purge here by the agreed link, not one that somebody typed in the backup on a type its kind left", async () => {
     await left("one", "two");
     harness.server.edit(row("one").id, { vendor_id: "v-other" });
@@ -1461,7 +1631,7 @@ describe("what was done to an item since", () => {
         stateBefore(
           { state, ...(state === "trashed" && { trashed_at }) } as Item,
           agreed,
-          { frames, purged: false },
+          frames,
           since,
         ),
       ).toBe(before);
@@ -1472,7 +1642,7 @@ describe("what was done to an item since", () => {
       stateBefore(
         { state: "trashed", trashed_at },
         "trashed",
-        undefined,
+        [],
         since,
       );
     expect([at(earlier), at(later)]).toEqual([undefined, "active"]);

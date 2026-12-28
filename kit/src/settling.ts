@@ -171,9 +171,10 @@ export function settleRow(
     );
   }
   if (kind.tags?.sends !== true || stood.tagsWritten) return { next, differs };
+  const tagged = stood.tagged ?? row;
   const tags = apartTags(kind.tags, agreement.tags, {
-    tags: new Set(carriedTags(row, kind.tags)),
-    favorite: row.tags.includes(favoriteTag),
+    tags: new Set(carriedTags(tagged, kind.tags)),
+    favorite: tagged.tags.includes(favoriteTag),
   });
   differs ||= (tags.untaken ?? []).length > 0;
   Reflect.deleteProperty(next, "tags");

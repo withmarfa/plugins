@@ -7,7 +7,7 @@ import {
 import type { Item } from "./define.js";
 import { keyHash, packed, unpacked } from "./holds.js";
 import { withoutPlace, type LeftRows } from "./left-rows.js";
-import type { Edge } from "./marfa.js";
+import type { Edge, TaggedRow } from "./marfa.js";
 import { unpackPositions } from "./purges.js";
 import { making } from "./replay.js";
 import type { Spec } from "./rows.js";
@@ -15,7 +15,7 @@ import { wireOf } from "./shipped.js";
 import { rememberMove } from "./status.js";
 import type { CarriedKind, Kept } from "./store.js";
 import { backup, unsentMark } from "./unsent.js";
-import type { EdgeSeen, LogRead } from "./watch.js";
+import type { EdgeSeen, Frame } from "./watch.js";
 
 // What the state keeps of the restore that brought it.
 export interface Restored {
@@ -357,6 +357,7 @@ export interface StoodAt {
   // Where it moved since.
   readonly state?: Agreement["state"];
   readonly connections?: ReturnType<typeof standingAt>;
+  readonly tagged?: Pick<TaggedRow, "raw" | "tags">;
   // They were written since, and nothing shows what they were.
   readonly tagsWritten: boolean;
   // Marfa answers no version of a row in the bin, so its fields are settled once
@@ -400,12 +401,10 @@ const moves = new Set(["item.trashed", "item.restored", "item.state_changed"]);
 export function stateBefore(
   { state, trashed_at }: Pick<Item, "state" | "trashed_at">,
   agreed: Agreement["state"],
-  seen: ReturnType<LogRead["rows"]["get"]>,
+  frames: readonly Frame[],
   since: string,
 ): Agreement["state"] | undefined {
-  const moved = (seen?.frames ?? []).filter(({ event = "" }) =>
-    moves.has(event),
-  );
+  const moved = frames.filter(({ event = "" }) => moves.has(event));
   const first = moved[0]?.item;
   if (state === "trashed")
     return first === undefined && !laterThan(trashed_at ?? undefined, since)

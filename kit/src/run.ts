@@ -6934,23 +6934,21 @@ export async function runOnce<E extends SettingsDeclaration>(
     const fields = watchedFields(kind).filter(
       (field) => !mirrors(kind, field, item.properties),
     );
-    const frames = log.rows.get(item.id)?.frames ?? [];
+    // The log of a type that the kind has left can reach back to before the kind
+    // last began, and none here to before a restore.
+    const isBefore = (at: string): boolean =>
+      since !== restored?.at && !laterThan(at, since);
     const state = stateBefore(
       item,
       agreement.state,
-      {
-        purged: false,
-        // A type that the kind has left can be read from a place before the kind
-        // last began, and no log here from before a restore.
-        frames:
-          since === restored?.at
-            ? frames
-            : frames.filter(({ item: { updated_at: at } }) =>
-                laterThan(at, since),
-              ),
-      },
+      (log.rows.get(item.id)?.frames ?? []).filter(
+        (frame) => !isBefore(frame.item.updated_at),
+      ),
       since,
     );
+    const tagged = log.tags
+      .get(item.id)
+      ?.findLast(({ raw }) => isBefore(raw.updated_at));
     return {
       fields: isLater
         ? writtenSince(kind, fields, await writtenTo(kind, item), since)
@@ -6960,7 +6958,8 @@ export async function runOnce<E extends SettingsDeclaration>(
           fieldsUnread: true,
         }),
       ...(state !== undefined && { state }),
-      tagsWritten: log.tagged.has(item.id),
+      ...(tagged !== undefined && { tagged }),
+      tagsWritten: tagged === undefined && log.tagged.has(item.id),
     };
   };
   const writtenTo = async (kind: Spec, item: Item): Promise<Written[]> => {
