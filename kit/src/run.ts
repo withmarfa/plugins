@@ -1882,20 +1882,21 @@ async function keepLanding(
   await store.save(kept);
 }
 
-// Where the log is read on from for a kind's rows on a type of the owner's.
-function leftFrom(
+// How a kind's rows stand on a type of the owner's, with where the log is read on
+// from for them.
+function leftOf(
   { leftRows, watched, cursor, restored }: Kept,
   own: string,
   type: string,
-): string | undefined {
-  return (
-    leftRows?.[own]?.[type]?.from ??
-    (watched?.includes(type) === true ||
-    // No run here has followed any type yet.
-    (restored !== undefined && watched?.length === 0)
-      ? cursor
-      : undefined)
-  );
+): LeftRows {
+  const left = leftRows?.[own]?.[type];
+  if (left?.from !== undefined || cursor === undefined) return left ?? {};
+  if (watched?.includes(type) === true) return { ...left, from: cursor };
+  // The last run here followed no type, so it kept no link that a row was agreed
+  // under where the row holds another.
+  return restored !== undefined && watched?.length === 0
+    ? { ...left, from: cursor, unproven: true }
+    : (left ?? {});
 }
 
 // Moves every row a kind wrote, on each type the request's `from` names, under
@@ -2041,14 +2042,15 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             );
           continue;
         }
+        const before = kept && leftOf(kept, planned.own, former);
         const behind =
           former === planned.own
             ? undefined
             : await RowsBehind.read(
                 marfa,
                 former,
-                kept?.leftRows?.[planned.own]?.[former],
-                kept && leftFrom(kept, planned.own, former),
+                before,
+                before?.from,
                 setup.signal,
               );
         const store = new Store(marfa, setup.connectorId, setup.process);
@@ -3638,14 +3640,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     ])) {
       if (type === own) continue;
       // A purge made while the kind is off is never sent.
-      const from =
+      kept[type] =
         isOn && type !== planned.target
-          ? leftFrom(stored, own, type)
-          : undefined;
-      kept[type] = {
-        ...stored.leftRows?.[own]?.[type],
-        ...(from !== undefined && { from }),
-      };
+          ? leftOf(stored, own, type)
+          : (stored.leftRows?.[own]?.[type] ?? {});
     }
     leftRows.set(own, kept);
     if (isOn && planned.target !== own)

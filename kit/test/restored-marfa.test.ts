@@ -1473,6 +1473,46 @@ describe("where a kind's items can't be settled at once", () => {
       expect(said()).toContain(`the purge of ${each} is not carried`);
   });
 
+  it("sends no purge here under such a link where the kit stopped the kind after it left the type and came back", async () => {
+    await kinds("one", "two");
+    harness.server.types.set(noteType.id, { ...noteType });
+    harness.server.grants = {
+      type_permissions: { [own]: "write", [noteType.id]: "write" },
+    };
+    held.notes = [];
+    const { mapping } = harness.server;
+    const noteOnto = (type: string): void => {
+      mapping.kinds["note"] = { enabled: true, target_type: type };
+    };
+    map(todo);
+    rewrite();
+    await run();
+    // Neither moves home, which has no such word.
+    harness.server.edit(row("one").id, { status: "doing" });
+    harness.server.edit(row("two").id, { status: "doing" });
+    await run();
+    harness.server.edit(row("one").id, { vendor_id: "v-other" });
+    restore();
+    pass(hour);
+    noteOnto(todo);
+    map(own);
+    rewrite();
+    expect(await run()).toEqual([]);
+    map(todo);
+    expect(await run()).toEqual([]);
+    const typedOver = row("one").id;
+    for (const { id } of [row("one"), row("two")]) {
+      harness.server.trash(id);
+      harness.server.purgeById(id);
+    }
+    held.entries = [];
+    noteOnto(noteType.id);
+    map(own);
+    rewrite();
+    expect(await run()).toEqual(["purged v-two"]);
+    expect(said()).toContain(`the purge of ${typedOver} is not carried`);
+  });
+
   it("sends an archive made after a first run that stopped, where the key doesn't read the kind's own type", async () => {
     await kinds("one");
     map(todo);
