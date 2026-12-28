@@ -72,6 +72,23 @@ describe("shared Reader mapping", () => {
       references: [],
     });
   });
+  it("takes from a row what the export alone gives and what Marfa replaced, and nothing else", () => {
+    const highlight = { id: "hi", category: "highlight", content: "Text" };
+    const theirs = { rating: 4, shelf_mark: "QA 76" };
+    const replaced = { readwise_replaced: ["color:0123456789ab"] };
+    const { entry } = mapReaderHighlight("one", highlight, {
+      properties: { ...theirs, ...replaced, location: 7, asin: "theirs" },
+    });
+    expect(entry.properties).toMatchObject({ ...replaced, location: 7 });
+    for (const field of [...Object.keys(theirs), "asin"])
+      expect(entry.properties).not.toHaveProperty(field);
+    const source = mapReaderSource("one", document, {
+      properties: { ...theirs, asin: "B0EXAMPLE", location: "theirs" },
+    });
+    expect(source.entry.properties).toMatchObject({ asin: "B0EXAMPLE" });
+    for (const field of [...Object.keys(theirs), "location"])
+      expect(source.entry.properties).not.toHaveProperty(field);
+  });
   it("preserves over-limit text through explicit file plans and keeps orphans", () => {
     const text = "漢".repeat(100_001);
     const mapped = mapReaderHighlight("one", {
