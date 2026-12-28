@@ -13,7 +13,8 @@ import {
   changedInMarfa,
   connectionsIn,
   createKey,
-  fieldsUnsettled,
+  isSettledPartly,
+  settledPartly,
   held,
   laterThan,
   mark,
@@ -1953,6 +1954,11 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
     if (former === own) return;
     emptied.set(own, (emptied.get(own) ?? new Set()).add(former));
   };
+  const countOn = (own: string, former: string, count: RowCount): void => {
+    if (former === own) return;
+    const counts = leftOn.get(own) ?? new Map<string, RowCount>();
+    leftOn.set(own, counts.set(former, count));
+  };
   for (const rewrite of mapping.rewrites) {
     const unfinished = new RewriteWaits();
     const binned: { id: string; type: string }[] = [];
@@ -2021,8 +2027,10 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           (row) => row.type === former && row.source === connector.source,
         );
         if (others.length > 0) {
-          if (found.length === 0) nowEmpty(planned.own, former);
-          else if (
+          if (found.length === 0) {
+            nowEmpty(planned.own, former);
+            countOn(planned.own, former, { live: 0, binned: 0 });
+          } else if (
             found.some((row) => row.state !== "trashed") &&
             (stateless ||
               former === planned.own ||
@@ -2090,14 +2098,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           )
             binned.push({ id: row.id, type: former });
         }
-        if (former !== planned.own)
-          leftOn.set(
-            planned.own,
-            (leftOn.get(planned.own) ?? new Map<string, RowCount>()).set(
-              former,
-              count,
-            ),
-          );
+        countOn(planned.own, former, count);
         // None is left to move, so what was held back for them is read again.
         if (
           kept !== undefined &&
@@ -6914,7 +6915,9 @@ export async function runOnce<E extends SettingsDeclaration>(
             ? asItStands
             : {
                 ...(await stoodAt(kind, item, next, begun.since, log)),
-                ...(held?.settled === fieldsUnsettled && { state: held.state }),
+                ...(held?.settled === settledPartly(begun.since) && {
+                  state: held.state,
+                }),
                 connections: standingAt(
                   begun.since,
                   standing,
@@ -6957,7 +6960,10 @@ export async function runOnce<E extends SettingsDeclaration>(
         const marked =
           begun?.since === undefined
             ? next
-            : { ...next, settled: isUnread ? fieldsUnsettled : begun.since };
+            : {
+                ...next,
+                settled: isUnread ? settledPartly(begun.since) : begun.since,
+              };
         if (fits(marked)) next = marked;
         store.set(id, next);
       }
@@ -7083,9 +7089,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     };
     for (const [type, rows] of settledKinds)
       if (beganRestored(type)) for (const row of rows.values()) take(row);
-    const others = [...store.agreements()].flatMap(([id, { settled }]) => {
+    const others = [...store.agreements()].flatMap(([id, agreement]) => {
       const row =
-        settled === unsettled || settled === fieldsUnsettled
+        agreement.settled === unsettled || isSettledPartly(agreement)
           ? inLane(id)
           : undefined;
       return row?.spec.twoWay === true &&
@@ -10148,7 +10154,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       const isOver =
         seen?.purged === true ||
         (row === undefined
-          ? read.resync ||
+          ? (read.resync &&
+              watching.some((type) => readAs(type).includes(on))) ||
             applied.plan?.kinds.get(of)?.target === on ||
             (unseen !== undefined && isForgotten(unseen, clock.now()))
           : specs.get(row.type)?.otherKind?.(row) === undefined);

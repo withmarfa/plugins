@@ -24,9 +24,13 @@ export const besideKey = "@beside";
 // In place of the time an agreement was settled for: it was last saved before its
 // kind began, or before the restore that brought it, and no run has settled it.
 export const unsettled = "unsettled";
-// Settled but for what no run could read of it: the edit and the tags of a row
-// in the bin, or the fields of one whose mapping no run kept.
-export const fieldsUnsettled = "fields";
+// Settled for the beginning at `since`, but for what no run could read of it: the
+// edit and the tags of a row in the bin, or the fields of one whose mapping no run
+// kept.
+const partly = "fields:";
+export const settledPartly = (since: string): string => `${partly}${since}`;
+export const isSettledPartly = ({ settled }: Agreement): boolean =>
+  settled?.startsWith(partly) === true;
 
 function named(
   properties: Readonly<Record<string, unknown>>,
@@ -194,8 +198,8 @@ export interface Agreement {
   // What the vendor held of a row in the bin, as `keepBeforeTrash` kept it.
   // `Store.set` carries it until the row is agreed out of the bin.
   beforeTrash?: JsonValue;
-  // The `since` of the beginning of its kind the row was settled for,
-  // `unsettled` or `fieldsUnsettled`.
+  // The `since` of the beginning of its kind the row was settled for, `unsettled`
+  // or as `settledPartly` answers.
   settled?: string;
   // The `Carrying` the row was last settled for, the fields that settled, and
   // whether an entry was written since. One settled before the kit noted that

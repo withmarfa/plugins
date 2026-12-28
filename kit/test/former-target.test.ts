@@ -1128,6 +1128,22 @@ describe("a kind mapped onto a type that holds another kind's rows", () => {
       expect(sent()).toEqual([`updated ${own} v1`]);
     });
 
+    it.each([true, false])(
+      "ends where the log has expired only if the run follows its type (closed to the key: %s)",
+      async (isClosed) => {
+        if (isClosed) {
+          carry(note, {}, "note");
+          ask("note");
+          await stands();
+        } else harness.server.purgeById(id);
+        harness.server.tooOld = true;
+        await ran();
+        harness.server.tooOld = false;
+        await ran();
+        expect(other() === undefined).toBe(!isClosed);
+      },
+    );
+
     it("stops 30 days after a run last saw it, since its purge can't be seen then", async () => {
       harness.server.retype(id, bug);
       harness.server.purgeById(id);

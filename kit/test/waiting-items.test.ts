@@ -188,6 +188,19 @@ async function waiting(back = own): Promise<Row> {
   return row;
 }
 
+// Another waits too, so the request stays open whatever becomes of the first.
+async function twoWait(): Promise<Row> {
+  await ran();
+  carry(todo);
+  await ran();
+  for (const of of ["1", "2"]) set(of, { status: "doing" });
+  await ran();
+  carry(own);
+  await ran();
+  expect([only("1").type, only("2").type]).toEqual([todo, todo]);
+  return only("1");
+}
+
 describe("a purge of an item that waits for a rewrite", () => {
   it.each([own, plan])(
     "is sent, and nothing comes in again (%s)",
@@ -552,18 +565,6 @@ describe("an item in the bin on a type that its kind has left", () => {
 });
 
 describe("where an item that waits stands", () => {
-  // Another waits too, so the request stays open whatever becomes of the first.
-  async function twoWait(): Promise<Row> {
-    await ran();
-    carry(todo);
-    await ran();
-    for (const of of ["1", "2"]) set(of, { status: "doing" });
-    await ran();
-    carry(own);
-    await ran();
-    expect([only("1").type, only("2").type]).toEqual([todo, todo]);
-    return only("1");
-  }
   const again = (id: string, as = "9"): void => {
     held.gone = new Map([[id, as]]);
     // Asked again where a stopped run kept nothing of what it made.
@@ -2384,4 +2385,101 @@ it("goes on where another item's link was typed on an archived one, whose status
   });
   expect(only("1").properties["vendor_id"]).toBe("1");
   expect(harness.problems()).toHaveProperty([`edit-left:${id}`]);
+});
+
+// An earlier beginning settled the item but for what no run could then read.
+describe("an item that waits and was settled in part, once its kind is turned off and on again", () => {
+  const pass = (): void => {
+    harness.server.advance(60_000);
+    harness.clock.advance(60_000);
+  };
+  const passed = async (): Promise<void> => {
+    await ran();
+    pass();
+  };
+  const off = async (): Promise<void> => {
+    carry(own, false, { enabled: false });
+    await passed();
+  };
+  async function inPart(way: string, isRestored: boolean): Promise<string> {
+    const { id } = await twoWait();
+    pass();
+    const isBinned = way === "in the bin with an edit";
+    if (isBinned) {
+      if (!isRestored) await off();
+      harness.server.edit(id, { note: "mine" });
+      harness.server.trash(id);
+    } else Reflect.deleteProperty(harness.kept(), "landedUnder");
+    if (isRestored) harness.server.restoreElsewhere();
+    else {
+      if (!isBinned) await off();
+      carry(own, false);
+    }
+    pass();
+    await passed();
+    if (isBinned) {
+      harness.server.restore(id);
+      await passed();
+      expect(sent()).toEqual(["restored 1"]);
+    }
+    expect(harness.agreement(id)?.["settled"]).toMatch(/^fields/);
+    return id;
+  }
+  const act = {
+    "a trash": (id: string) => harness.server.trash(id),
+    "an archive": (id: string) => harness.server.transition(id, "archived"),
+  };
+  const ways = ["in the bin with an edit", "under a mapping that no run kept"];
+
+  it.each(
+    ways.flatMap((way) =>
+      [false, true].flatMap((isRestored) =>
+        (["a trash", "an archive"] as const).map(
+          (deed) => [way, isRestored, deed] as const,
+        ),
+      ),
+    ),
+  )(
+    "keeps what was done meanwhile in Marfa alone, and says so (%s, after a restore: %s, %s)",
+    async (way, isRestored, deed) => {
+      const id = await inPart(way, isRestored);
+      await off();
+      act[deed](id);
+      carry(own, false);
+      for (let at = 0; at < 2; at += 1) {
+        await passed();
+        expect(sent()).toEqual([]);
+        expect(`from-before:${own}` in harness.problems()).toBe(at === 0);
+      }
+    },
+  );
+
+  it.each(ways)(
+    "keeps it there too, and sends what is done once it's settled, whichever request the run that turns it on is cut off at (%s)",
+    async (way) => {
+      let settledBy = 0;
+      for (let at = 1; ; at += 1) {
+        await harness.close();
+        await fresh();
+        const id = await inPart(way, false);
+        await off();
+        act["an archive"](id);
+        carry(own, false);
+        let requests = 0;
+        held.changes.length = 0;
+        const code = await harness.cutOff(held, () => (requests += 1) === at);
+        expect([at, sent()]).toEqual([at, []]);
+        if (code === 0) break;
+        pass();
+        const isSettled = harness.agreement(id)?.["state"] === "archived";
+        if (isSettled) {
+          settledBy += 1;
+          harness.server.trash(id);
+        }
+        await passed();
+        expect([at, sent()]).toEqual([at, isSettled ? ["trashed 1"] : []]);
+      }
+      expect(settledBy).toBeGreaterThan(0);
+    },
+  );
 });

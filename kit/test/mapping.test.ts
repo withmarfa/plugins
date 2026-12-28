@@ -537,7 +537,7 @@ describe("a rewrite back from a former target", () => {
     expect(harness.server.byId(id).properties).toEqual(one.properties);
   });
 
-  it("moves no row from a type another kind's rows were landed on too, and keeps the request open saying why", async () => {
+  it("moves no row from a type another kind's rows were landed on too, and keeps the request open saying why until none is there", async () => {
     harness.server.installType({
       id: "common.ticket.bug",
       label: "Bug",
@@ -602,6 +602,14 @@ describe("a rewrite back from a former target", () => {
     expect(harness.problems()["rewrite:3"]).toContain(
       `the kind entry's rows on ${target} are not moved, since the rows of note may be there too`,
     );
+    for (const id of [entry, noted]) {
+      harness.server.trash(id);
+      harness.server.purgeById(id);
+    }
+    expect(await quiet(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+    expect(harness.server.rewritesDone).toEqual([1, 3]);
+    expect(harness.problems()).toEqual({});
   });
 
   it("succeeds where every row the vendor sends is out of the key's reach, and says where they wait", async () => {
