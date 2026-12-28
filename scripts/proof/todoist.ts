@@ -562,7 +562,7 @@ export async function proveTodoist(
     );
 
     await check(
-      "todoist: a restore in Marfa makes the deleted task again, and the row is linked to it",
+      "todoist: a restore in Marfa makes the deleted task again as Todoist last had it, and the row is linked to it and shows that",
       async () => {
         const target = await row("c");
         await restore(marfa, target.id);
@@ -578,8 +578,9 @@ export async function proveTodoist(
           madeId === "c" ||
           task === undefined ||
           task.is_deleted ||
-          task.content !== "Call back" ||
-          add?.args["content"] !== "Call back" ||
+          task.content !== "Call back, changed" ||
+          add?.args["content"] !== "Call back, changed" ||
+          back.properties["title"] !== "Call back, changed" ||
           !reported.includes("conflicts 0")
         ) {
           throw new Error(
@@ -600,12 +601,12 @@ export async function proveTodoist(
             `row c at url ${String(synced.properties["url"])}, then version ${String(synced.version)}→${String(settled.version)}, ${settled.state}, linked to ${String(settled.properties["todoist_id"])}`,
           );
         }
-        return `item_add sent, task ${madeId} made with "Call back"; row c active and linked to it; the next run brought its url ${String(synced.properties["url"])}, and the one after moved nothing; reported ${reported}`;
+        return `item_add sent, task ${madeId} made with "${task.content}"; row c active and linked to it; the next run brought its url ${String(synced.properties["url"])}, and the one after moved nothing; reported ${reported}`;
       },
     );
 
     await check(
-      "todoist: a labelled task trashed and restored in Marfa is made again with its labels, and its row keeps its tags",
+      "todoist: a labelled task trashed and restored in Marfa is made again with its labels, one that it was given in Todoist just before the trash too, and its row has them as tags",
       async () => {
         todoist.put(
           todoist.task("lab", {
@@ -616,6 +617,7 @@ export async function proveTodoist(
         await runOnce();
         const target = await row("lab");
         const before = (await tagsOf(marfa, target.id)).join();
+        todoist.edit("lab", { labels: ["Errands", "Home", "Late"] });
         await trash(marfa, target.id);
         await runOnce();
         if (todoist.tasks.get("lab")?.is_deleted !== true)
@@ -632,15 +634,15 @@ export async function proveTodoist(
           madeId === "lab" ||
           made === undefined ||
           made.is_deleted ||
-          made.labels.join() !== "Errands,Home" ||
+          made.labels.join() !== "Errands,Home,Late" ||
           add?.args["content"] !== "Labelled again" ||
           before !== "Errands,Home" ||
-          tags !== "Errands,Home"
+          tags !== "Errands,Home,Late"
         )
           throw new Error(
             `the made task ${JSON.stringify(made)} from ${JSON.stringify(add?.args)}; the row held ${before} and holds ${tags}`,
           );
-        return `item_add sent labels ${JSON.stringify(add.args["labels"])}; task ${madeId} holds ${made.labels.join()}; the row still has the tags ${tags}`;
+        return `item_add sent labels ${JSON.stringify(add.args["labels"])}; task ${madeId} holds ${made.labels.join()}; the row has the tags ${tags}`;
       },
     );
 
