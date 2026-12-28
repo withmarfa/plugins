@@ -1338,9 +1338,14 @@ describe("where a kind's items can't be settled at once", () => {
     },
   );
 
-  it.each(["entry", "note"])(
-    "sends a purge on a type that two kinds were mapped onto as the first's, where %s leaves it first",
-    async (first) => {
+  it.each([
+    ["entry", true],
+    ["note", true],
+    ["entry", false],
+    ["note", false],
+  ] as const)(
+    "sends a purge on a type that two kinds were mapped onto as the first's, where %s leaves it first (both mapped by the backup: %s)",
+    async (first, isShared) => {
       const list = "my.list";
       const { mapping } = harness.server;
       const onto = (kind: string, type: string): void => {
@@ -1370,10 +1375,16 @@ describe("where a kind's items can't be settled at once", () => {
       await run();
       onto("entry", list);
       await run();
-      onto("note", list);
-      await run();
+      if (isShared) {
+        onto("note", list);
+        await run();
+      }
       restore();
       expect(await run()).toEqual([]);
+      if (!isShared) {
+        onto("note", list);
+        expect(await run()).toEqual([]);
+      }
       const { id } = row("one");
       harness.server.trash(id);
       harness.server.purgeById(id);
@@ -1433,6 +1444,33 @@ describe("where a kind's items can't be settled at once", () => {
     held.entries = [];
     expect(await run()).toEqual(["purged v-two"]);
     expect(said()).toContain(`the purge of ${gone} is not carried`);
+  });
+
+  it("sends no purge here under such a link once the kind leaves, where the kit had stopped the kind at the first run", async () => {
+    await kinds("one", "two");
+    map(todo);
+    rewrite();
+    await run();
+    harness.server.edit(row("one").id, { vendor_id: "v-other" });
+    held.notes = [];
+    const { mapping } = harness.server;
+    mapping.version += 1;
+    mapping.kinds["note"] = { enabled: true, target_type: todo };
+    harness.server.saveMapping();
+    restore();
+    pass(hour);
+    expect(await run()).toEqual([]);
+    const gone = [row("one").id, row("two").id];
+    for (const each of gone) {
+      harness.server.trash(each);
+      harness.server.purgeById(each);
+    }
+    held.entries = [];
+    map(own);
+    rewrite();
+    expect(await run()).toEqual([]);
+    for (const each of gone)
+      expect(said()).toContain(`the purge of ${each} is not carried`);
   });
 
   it("sends an archive made after a first run that stopped, where the key doesn't read the kind's own type", async () => {
