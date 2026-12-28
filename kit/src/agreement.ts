@@ -24,7 +24,8 @@ export const besideKey = "@beside";
 // In place of the time an agreement was settled for: it was last saved before its
 // kind began, or before the restore that brought it, and no run has settled it.
 export const unsettled = "unsettled";
-// Settled but for its fields, which can't be read while the row is in the bin.
+// Settled but for what no run could read of it: the edit and the tags of a row
+// in the bin, or the fields of one whose mapping no run kept.
 export const fieldsUnsettled = "fields";
 
 function named(
