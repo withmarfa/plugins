@@ -2350,3 +2350,38 @@ it("keeps a finer status than the service's on the kind's own type where the new
     properties: { status: "planned" },
   });
 });
+
+it("goes on where another item's link was typed on an archived one, whose status was set while its kind was off", async () => {
+  const { server, clock } = harness;
+  const later = async (times = 1): Promise<void> => {
+    for (let at = 0; at < times; at += 1) {
+      await ran();
+      server.advance(60_000);
+      clock.advance(60_000);
+    }
+  };
+  await later();
+  const { id } = only("2");
+  carry(own, false, { enabled: false });
+  await later();
+  set("2", { status: "completed" });
+  await later();
+  carry(own, false);
+  await later();
+  service.delete("2");
+  server.transition(id, "archived");
+  await later();
+  carry(todo);
+  await later(2);
+  set("2", { vendor_id: "1" });
+  carry(own);
+  await later(4);
+  expect(only("2")).toMatchObject({
+    id,
+    type: own,
+    state: "archived",
+    properties: { status: "completed", vendor_id: "2" },
+  });
+  expect(only("1").properties["vendor_id"]).toBe("1");
+  expect(harness.problems()).toHaveProperty([`edit-left:${id}`]);
+});

@@ -19,6 +19,7 @@ import { fittedState, stateCap, type Kept } from "../src/store.js";
 import {
   Harness,
   linkedType,
+  noteType,
   testFields,
   vendor,
   type Vendor,
@@ -1298,6 +1299,106 @@ describe("where a kind's items can't be settled at once", () => {
     }
     expect(stops).toBeGreaterThan(10);
   });
+
+  describe.each(["was off", "came with the backup"])(
+    "where a status was set while its kind %s",
+    (how) => {
+      async function completed(): Promise<void> {
+        await kinds("one", "two");
+        if (how === "was off") {
+          map(own, false);
+          await run();
+        }
+        harness.server.edit(row("one").id, { status: "completed" });
+        if (how === "was off") map(own);
+        else restore();
+        expect(await run()).toEqual([]);
+        // The vendor sends only what changed.
+        held.entries = [];
+      }
+
+      it("keeps it, and names it, as rewrites move its item out and back", async () => {
+        await completed();
+        for (const [type, word] of [
+          [todo, "done"],
+          [own, "completed"],
+        ] as const) {
+          map(type);
+          rewrite();
+          for (let again = 0; again < 2; again += 1) {
+            expect(await run()).toEqual([]);
+            expect(row("one")).toMatchObject({
+              type,
+              properties: { status: word },
+            });
+          }
+          expect(said()).toContain(row("one").id);
+        }
+      });
+    },
+  );
+
+  it.each(["entry", "note"])(
+    "sends a purge on a type that two kinds were mapped onto as the first's, where %s leaves it first",
+    async (first) => {
+      const list = "my.list";
+      const { mapping } = harness.server;
+      const onto = (kind: string, type: string): void => {
+        mapping.version += 1;
+        mapping.kinds[kind] = { enabled: true, target_type: type };
+        harness.server.saveMapping();
+        asks += 1;
+        mapping.rewrites.push({
+          number: asks,
+          version: mapping.version,
+          kinds: [kind],
+          requested_at: "2026-09-25T09:00:00.000Z",
+        });
+      };
+      harness.server.types.set(noteType.id, { ...noteType });
+      harness.server.types.set(list, typed(list, false));
+      harness.server.grants = {
+        type_permissions: { [own]: "write", [noteType.id]: "write" },
+      };
+      held = vendor([at("one"), at("two")]);
+      held.direction = "both";
+      held.kindType = ownType as never;
+      held.kindFields = [...testFields, "status"];
+      held.notes = [
+        { source_id: "n", properties: { title: "Note", vendor_id: "v-n" } },
+      ];
+      await run();
+      onto("entry", list);
+      await run();
+      onto("note", list);
+      await run();
+      restore();
+      expect(await run()).toEqual([]);
+      const { id } = row("one");
+      harness.server.trash(id);
+      harness.server.purgeById(id);
+      held.entries = [at("two")];
+      expect(await run()).toEqual([]);
+      const home = { entry: own, note: noteType.id };
+      for (const kind of first === "entry"
+        ? (["entry", "note"] as const)
+        : (["note", "entry"] as const))
+        onto(kind, home[kind]);
+      const sent: string[] = [];
+      for (let again = 0; again < 3; again += 1) {
+        expect(await harness.twoWay(held)).toBe(0);
+        sent.push(
+          ...held.changes
+            .splice(0)
+            .map(
+              ({ kind, item }) =>
+                `${kind} ${item.type} ${String(item.properties["vendor_id"])}`,
+            ),
+        );
+      }
+      expect(sent).toEqual([`purged ${own} v-one`]);
+    },
+  );
 
   it("sends a purge here by the agreed link, not one that somebody typed in the backup on a type its kind left", async () => {
     await left("one", "two");
