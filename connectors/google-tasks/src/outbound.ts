@@ -196,9 +196,10 @@ async function madeBy(making: Making, session: Session): Promise<Made[]> {
   );
   const exact = found.filter((one) => holdsAs(one, making.body));
   const taken = exact.length > 0 ? exact : found.length === 1 ? found : [];
+  const wasDone = making.body["status"] === "completed";
   return taken.map((task) => ({
     id: task.id,
-    exact: exact.length > 0,
+    exact: exact.length > 0 && task.done === wasDone,
     live: !task.deleted,
     entry: (item) => createdEntry(item, task, list, session),
   }));

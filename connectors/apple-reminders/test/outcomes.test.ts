@@ -5,6 +5,7 @@ import {
   ok,
   person,
   problem,
+  problems,
   reminderRow,
   tagsOf,
   targets,
@@ -577,6 +578,49 @@ describe("a create sent again after its answer was lost", () => {
     expect(w.bridge.reminders.get(made)?.due?.date).toBe("2031-06-02");
     expect(w.bridge.reminders.size).toBe(1);
     expect(writes(w, /\/change$/)).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      "while Reminders couldn't be read",
+      () => (w.bridge.access = false),
+      () => (w.bridge.access = true),
+    ],
+    [
+      "after its create got no answer",
+      () => (w.bridge.loseNext = creates),
+      () => undefined,
+    ],
+  ])(
+    "completes a reminder that was ticked off in Marfa %s",
+    async (_when, begin, end) => {
+      await ok(w);
+      const row = person(w, reminderType, { title: "First" });
+      begin();
+      await ok(w);
+      end();
+      w.marfa.edit(row.id, { status: "completed" });
+      w.harness.clock.advance(60_000);
+      await ok(w);
+      await ok(w);
+      expect(w.bridge.reminders.size).toBe(1);
+      expect(w.bridge.reminders.get(firstMade())?.completed).toBe(true);
+      expect(w.marfa.byId(row.id).properties["status"]).toBe("completed");
+      expect(problems(w)).toEqual({});
+    },
+  );
+
+  it("completes one on the row that was ticked off on the phone in between", async () => {
+    await ok(w);
+    w.bridge.loseNext = creates;
+    const row = person(w, reminderType, { title: "First" });
+    await ok(w);
+    w.harness.clock.advance(1000);
+    w.bridge.edit(firstMade(), { completed: true });
+    await ok(w);
+    await ok(w);
+    expect(w.bridge.reminders.get(firstMade())?.completed).toBe(true);
+    expect(w.marfa.byId(row.id).properties["status"]).toBe("completed");
   });
 
   it("takes a list renamed on the phone in between", async () => {

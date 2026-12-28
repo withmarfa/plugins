@@ -32,6 +32,7 @@ import {
 } from "./agreement.js";
 import { namedField, stampStatus, type FieldMap } from "./mapping.js";
 import {
+  isUnheard,
   literalOf,
   lastVendorWord,
   pairedOn,
@@ -241,6 +242,8 @@ export interface Spec {
   readonly statusField?: string;
   readonly outboundStatusField?: string;
   readonly statusWords?: ReadonlySet<string>;
+  // Those of them that a new item starts at.
+  readonly startWords?: ReadonlySet<string>;
   // Only for a kind mapped onto another type, where the owner's items may sit.
   readonly ownerItems?: {
     readonly sync: boolean;
@@ -1977,7 +1980,8 @@ export class Rows {
     if (
       status === undefined ||
       next.paired === undefined ||
-      next.vendor[status] === agreement.vendor[status]
+      (next.vendor[status] === agreement.vendor[status] &&
+        next.marfa[status] === agreement.marfa[status])
     )
       return next;
     const word = Object.hasOwn(stated, statusVendorKey)
@@ -1990,6 +1994,42 @@ export class Rows {
         next.paired,
         typeof word === "string" ? word : null,
       ),
+    };
+  }
+
+  // The vendor's first word for an item that a create made is no change of its own
+  // where a new item starts at it, or where the item was handed over with it.
+  private asStarted(
+    { properties }: Entry,
+    row: Item,
+    agreement: Agreement,
+  ): Agreement {
+    const status = this.statusField();
+    const { paired } = agreement;
+    if (
+      status === undefined ||
+      paired === undefined ||
+      !isUnheard(agreement, status) ||
+      literalOf(row.properties, status) === paired.base
+    )
+      return agreement;
+    const word = held(properties, statusVendorKey) ?? held(properties, status);
+    const handed =
+      typeof paired.base === "string"
+        ? this.kind.fieldMap?.wordBack(paired.base)
+        : undefined;
+    if (
+      typeof word !== "string" ||
+      (word !== handed && this.kind.startWords?.has(word) !== true)
+    )
+      return agreement;
+    return {
+      ...agreement,
+      vendor: {
+        ...agreement.vendor,
+        [status]: mark(held(properties, status)),
+      },
+      paired: { ...paired, vendor: word },
     };
   }
 
@@ -2012,17 +2052,21 @@ export class Rows {
     const agreement =
       agreed === undefined
         ? undefined
-        : statusAsSeen(
-            this.kind.fieldMap,
-            this.asRead(
-              this.afterSent(
-                agreed,
-                row,
-                entry.properties,
-                (field) => !unstated.has(field),
+        : this.asStarted(
+            entry,
+            row,
+            statusAsSeen(
+              this.kind.fieldMap,
+              this.asRead(
+                this.afterSent(
+                  agreed,
+                  row,
+                  entry.properties,
+                  (field) => !unstated.has(field),
+                ),
               ),
+              row.properties,
             ),
-            row.properties,
           );
     const carriedBefore = this.again?.get(entry.source_id);
     const plain = merge({

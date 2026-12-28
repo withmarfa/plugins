@@ -907,7 +907,7 @@ describe("a one-way status", () => {
     expect(given.changes[0]?.item.properties["status"]).toBeUndefined();
   });
 
-  it("replays a remake with the live exact word, and drops it when status is only observed", async () => {
+  it("replays a remake with the word it was sent with, and drops it when status is only observed", async () => {
     use(identityOwn, identityTarget);
     mapFields(plain);
     const given = held(identityOwn, [entry("open")]);
@@ -926,10 +926,13 @@ describe("a one-way status", () => {
     harness.server.edit(id, { status: "done" });
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
     expect(given.remakes?.at(-1)?.change.item.properties["status"]).toBe(
-      "done",
+      "open",
     );
     expect(given.remakes?.at(-1)?.change.changed.has("status")).toBe(true);
-    expect(given.remakes?.at(-1)?.change.statusAsAgreed).toBeUndefined();
+    expect(given.remakes?.at(-1)?.change.statusAsAgreed).toBe(true);
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(sent(given)).toEqual([["status"]]);
+    expect(given.changes[0]?.item.properties["status"]).toBe("done");
 
     harness.server.trash(id);
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
@@ -2080,7 +2083,7 @@ describe("a source status mapped only to text", () => {
   });
 
   it.each(["update", "remake"])(
-    "takes the status of a journalled %s from where the mapping now keeps it",
+    "settles the status of a journalled %s whose field the mapping has moved",
     async (operation) => {
       use(identityOwn, namedTarget);
       mapFields({ ...textOnly, status: { from: "status" } });
@@ -2106,9 +2109,27 @@ describe("a source status mapped only to text", () => {
         operation === "remake"
           ? given.remakes?.at(-1)?.change
           : given.changes[0];
-      expect(change).toBeDefined();
-      expect(change?.item.properties["status"]).toBe("open");
+      expect(change?.item.properties["status"]).toBe(
+        operation === "remake" ? "done" : "open",
+      );
       expect(change?.item.properties["note"]).toBe("changed");
+      const link = operation === "remake" ? "v1-again" : "v1";
+      given.entries = [
+        {
+          source_id: "a:1",
+          properties: {
+            ...base,
+            note: "changed",
+            status: "done",
+            vendor_id: link,
+          },
+        },
+      ];
+      expect(await quiet(given)).toBe(0);
+      expect(await quiet(given)).toBe(0);
+      expect(sent(given)).toEqual([]);
+      expect(harness.server.byId(id).properties["state"]).toBe("done");
+      expect(harness.problems()).toEqual({});
     },
   );
 });

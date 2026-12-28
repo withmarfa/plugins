@@ -386,6 +386,7 @@ export function settleFields(
 export function keepCarrying(
   before: Agreement | undefined,
   answered: Agreement,
+  status: string | undefined,
 ): Agreement {
   if (before?.carriedAs === undefined) return answered;
   const settled = before.carriedAs.fields;
@@ -395,10 +396,14 @@ export function keepCarrying(
       Object.entries(before[of]).filter(([field]) => settled.includes(field)),
     ),
   });
-  return {
+  const next: Agreement = {
     ...answered,
     marfa: side("marfa"),
     vendor: side("vendor"),
     byHand: before.byHand ?? [],
   };
+  if (status === undefined || !settled.includes(status)) return next;
+  Reflect.deleteProperty(next, "paired");
+  if (before.paired !== undefined) next.paired = before.paired;
+  return next;
 }

@@ -163,7 +163,7 @@ export class FieldMap {
   readonly mark: string;
   private readonly landings = new Map<string, string>();
   private readonly readings = new Map<string, string>();
-  private readonly exactWords = new Set<string>();
+  readonly exactWords = new Set<string>();
   private readonly ownWords = new Set<string>();
   private readonly targetWords = new Set<string>();
   private readonly identity: boolean;

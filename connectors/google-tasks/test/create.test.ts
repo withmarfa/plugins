@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { Row } from "../../../kit/test/scripted-server.js";
-import { listType } from "../src/config.js";
+import { listType, taskType } from "../src/config.js";
 import { World } from "./world.js";
 
 let w: World;
@@ -11,6 +11,7 @@ beforeEach(async () => {
 afterEach(() => w.close());
 
 const insert = /^POST .*\/tasks$/;
+const ticket = "common.ticket.task";
 const insertList = /^POST .*\/lists$/;
 
 function landed(title: string, row: Row): void {
@@ -109,6 +110,120 @@ test("a create lost and then edited in Google is the same task, with Google's ed
     due_at: "2026-12-24",
   });
   expect(task.notes).toBe("Soya");
+});
+
+describe.each(["its own type", "a ticket", "a field of text"] as const)(
+  "the status of a task made on %s",
+  (on) => {
+    const field = on === "a field of text" ? "progress" : "status";
+    const type = on === "its own type" ? taskType : ticket;
+    let row: Row;
+    const tick = (): void => {
+      w.marfa.advance(1000);
+      w.marfa.edit(row.id, { [field]: "completed" });
+    };
+    const both = async (): Promise<void> => {
+      await w.settled();
+      const [task] = w.inGoogle("Milk");
+      expect(w.inGoogle("Milk")).toHaveLength(1);
+      expect([
+        task?.status,
+        w.marfa.byId(row.id).properties[field],
+        w.harness.problems(),
+      ]).toEqual(["completed", "completed", {}]);
+    };
+
+    beforeEach(async () => {
+      if (on !== "its own type") {
+        w.marfa.mapOntoTickets("task");
+        const mapped = w.marfa.mapping.kinds["task"];
+        if (mapped === undefined) throw new Error("not mapped");
+        mapped.owner_items = true;
+        if (on === "a field of text") {
+          const there = w.marfa.types.get(ticket);
+          if (there === undefined) throw new Error("no ticket");
+          w.marfa.types.set(ticket, {
+            ...there,
+            fields: { ...there.fields, progress: { type: "string" } },
+          });
+          mapped.fields = {
+            title: { from: "title" },
+            progress: { from: "status" },
+          };
+        }
+        w.marfa.saveMapping();
+        await w.once();
+      }
+      row = w.marfa.insert(
+        undefined,
+        { title: "Milk", [field]: "not_started" },
+        type,
+        "person",
+      );
+    });
+
+    test("reaches Google when it's set while Google makes the task", async () => {
+      w.tasks.onCall = (call) => {
+        if (!insert.test(call)) return;
+        w.tasks.onCall = undefined;
+        tick();
+      };
+      await w.once();
+      await both();
+    });
+
+    test.each(["lost", "garbled"] as const)(
+      "reaches Google when it's set after a create whose answer was %s",
+      async (kind) => {
+        w.tasks.arm(insert, { kind });
+        await w.once();
+        tick();
+        await both();
+      },
+    );
+
+    test.each(["before", "after"] as const)(
+      "reaches Google when it's set after a run that was killed %s it made the task",
+      async (when) => {
+        expect(await w.killedAt(insert, when)).toBe("killed");
+        tick();
+        await both();
+      },
+    );
+
+    test("reaches Marfa when it's set in Google after a create whose answer was lost", async () => {
+      w.tasks.arm(insert, { kind: "lost" });
+      await w.once();
+      const [task] = w.inGoogle("Milk");
+      if (task === undefined) throw new Error("not made");
+      w.later();
+      w.tasks.tick(task);
+      await both();
+    });
+  },
+);
+
+test("a task made again with no answer is ticked off in Google once it's ticked off in Marfa", async () => {
+  const task = w.tasks.add("Milk");
+  w.tasks.add("Witness");
+  await w.once();
+  const { id } = w.row(task);
+  w.marfa.trash(id);
+  await w.settled();
+  w.later();
+  // Google keeps no trace of it, so only another can be made.
+  w.tasks.tasks.delete(task.id);
+  w.marfa.restore(id);
+  w.tasks.arm(insert, { kind: "lost" });
+  await w.once();
+  w.marfa.advance(1000);
+  w.marfa.edit(id, { status: "completed" });
+  await w.settled();
+  expect(w.inGoogle("Milk").map((one) => one.status)).toEqual(["completed"]);
+  expect(w.row(w.inGoogle("Milk")[0])).toMatchObject({
+    id,
+    properties: { status: "completed" },
+  });
 });
 
 test("a create lost and then deleted in Google is archived and not made again", async () => {
