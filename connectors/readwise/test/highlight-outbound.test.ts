@@ -357,6 +357,14 @@ describe("an edit in Marfa", () => {
     await expect(sent).rejects.toThrow("no longer has this");
   });
 
+  it("goes nowhere from a row whose highlight Reader's link gives another", async () => {
+    run.links.set("primary:reader-highlight:hi-1", "original");
+    await expect(
+      run.change(edit("exported", { note: "Mine" })),
+    ).rejects.toBeInstanceOf(Refused);
+    expect(run.sent()).toEqual([]);
+  });
+
   it("to a color waits until Readwise has the highlight", async () => {
     await expect(
       run.change(edit("reader", { color: "blue", readwise_id: undefined })),
@@ -663,13 +671,45 @@ describe("the bin", () => {
     expect(highlight(21)?.is_deleted).toBe(true);
   });
 
-  it("deletes a highlight only its address says came from Reader there", async () => {
-    const item = row("exported", {
-      readwise_source: undefined,
-      url: "https://read.readwise.io/read/hi-1",
-    });
+  it("deletes a highlight only Readwise says came from Reader there", async () => {
+    const item = row("exported", { readwise_source: undefined });
     await run.change(bin(item, "purged"));
     expect(run.sent()).toEqual(["DELETE /v3/delete/hi-1/"]);
+  });
+
+  it("waits where Readwise does not say where a highlight is from", async () => {
+    const item = bin(row("exported", { readwise_source: undefined }), "purged");
+    run.vendor.fail("down", /GET .v2.export/);
+    await expect(run.change(item)).rejects.toBeInstanceOf(Unreachable);
+    expect(run.sent()).toEqual([]);
+    await run.change(item);
+    expect(run.sent()).toEqual(["DELETE /v3/delete/hi-1/"]);
+  });
+
+  it.each([
+    ["without a link", { canonical_key: undefined }],
+    ["linked by its Highlights ID", {}],
+  ])(
+    "leaves a highlight that Reader's link gives another row, %s",
+    async (_, more) => {
+      const item = row("exported", more);
+      run.links.set("primary:reader-highlight:hi-1", "original");
+      await run.change(bin(item));
+      await run.change(bin(item, "purged"));
+      expect(run.sent()).toEqual([]);
+
+      // Nothing but that other row held it back.
+      run.links.clear();
+      await run.change(bin(row("exported")));
+      expect(run.sent()).toEqual(["DELETE /v3/delete/hi-1/"]);
+    },
+  );
+
+  it("deletes nothing for a row without a link, whatever IDs it holds", async () => {
+    for (const of of ["kindle", "reader", "exported"])
+      for (const kind of ["trashed", "purged"] as const)
+        await run.change(bin(row(of, { canonical_key: undefined }), kind));
+    expect(run.vendor.requests).toEqual([]);
   });
 
   it("deletes nothing for an archived highlight", async () => {
@@ -806,7 +846,11 @@ describe("the bin", () => {
       bin(
         rowOf(
           "highlight",
-          { readwise_id: String(100 + at), readwise_source: "kindle" },
+          {
+            canonical_key: `primary:highlight:${String(100 + at)}`,
+            readwise_id: String(100 + at),
+            readwise_source: "kindle",
+          },
           { id: `row-${String(at)}` },
         ),
       ),

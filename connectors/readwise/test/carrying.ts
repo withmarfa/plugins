@@ -136,6 +136,14 @@ export async function carrying(env: Record<string, unknown> = {}) {
       return Promise.resolve();
     },
     linked: () => Promise.resolve({ rows: members, waiting: [] }),
+    inspect: (_type: string, { links: asked }: { links: string[] }) =>
+      Promise.resolve({
+        items: asked.flatMap((link) => {
+          const id = links.get(link);
+          return id === undefined ? [] : [{ id, state: "active" }];
+        }),
+        tombstones: [],
+      }),
     written: (type: string) => [
       ...(type === highlightType.id ? highlightFields : sourceFields),
       "@tags",

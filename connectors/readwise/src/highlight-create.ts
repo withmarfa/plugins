@@ -200,18 +200,23 @@ async function findHighlight(
 const dayMs = 24 * 60 * 60 * 1000;
 export const overlapMs = 5 * 60 * 1000;
 
-/** Takes what the create made, or what already stood there, unless it is another row's or holds another note. */
+/** Takes what the create made, or what already stood there, unless another row holds it, by this link or its other one, or it holds another note. */
 async function take(
   item: Item,
-  links: readonly string[],
+  link: string,
   theirNote: string | null | undefined,
   context: OutboundContext,
+  another?: string,
 ): Promise<void> {
   const own = text(item, "note").trim();
   const theirs = (theirNote ?? "").trim();
   if (own !== "" && theirs !== "" && own !== theirs) throw alreadyHeld();
+  if (another !== undefined) {
+    const { items } = await context.inspect(item.type, { links: [another] });
+    if (items.some(({ id }) => id !== item.id)) throw alreadyHeld();
+  }
   try {
-    for (const link of links) await context.setLink(item, link);
+    await context.setLink(item, link);
   } catch (error) {
     if (error instanceof LinkTaken) throw alreadyHeld();
     throw error;
@@ -237,8 +242,8 @@ async function send(
   const since = new Date().toISOString();
   if (attempt.api === "Reader") {
     const { id, made } = await vendor.reader.save(attempt.body);
-    const links = [readerIdentity(account, "highlight", id)];
     let note: string | null | undefined;
+    let another: string | undefined;
     if (!made) {
       note = (await readerHighlight(id, vendor))?.notes;
       // With Reader off, the row that holds it is linked by its Highlights ID.
@@ -252,9 +257,10 @@ async function send(
               (one) => one.external_id === id,
             );
       if (exported !== undefined)
-        links.unshift(identity(account, "highlight", exported.id));
+        another = identity(account, "highlight", exported.id);
     }
-    await take(item, links, note, context);
+    const link = readerIdentity(account, "highlight", id);
+    await take(item, link, note, context, another);
     return { op: "fill", api: "Reader", id, since };
   }
   const { sourceId, made } = await vendor.highlights.create(attempt.body);
@@ -269,7 +275,7 @@ async function send(
     if (held === undefined) throw alreadyHeld();
     ({ id, note } = held);
   }
-  await take(item, [identity(account, "highlight", id)], note, context);
+  await take(item, identity(account, "highlight", id), note, context);
   return { op: "fill", api: "Readwise", id, since };
 }
 
@@ -482,14 +488,15 @@ export async function remakeHighlight(
     const sent = await sentAgain(highlights, context, vendor);
     if (sent !== undefined) {
       const link = identity(vendor.config.account, "highlight", sent.id);
-      await take(change.item, [link], undefined, context);
+      await take(change.item, link, undefined, context);
       return false;
     }
   }
   try {
     await createHighlight(change, context, vendor, withHeld(change));
   } catch (error) {
-    if (!(error instanceof Refused)) throw error;
+    if (!(error instanceof Refused) || (reader ?? highlights) === undefined)
+      throw error;
     throw new Refused(
       `${error.message}; the highlight itself is gone from ${reader === undefined ? "Readwise" : "Reader"}`,
     );

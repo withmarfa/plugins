@@ -12,6 +12,7 @@ import { keepHeld } from "./before-trash.js";
 import {
   identitiesOf,
   keptIdentities,
+  none,
   type Identities,
 } from "./highlight-outbound.js";
 import { remember, remembered } from "./highlight-memory.js";
@@ -40,8 +41,6 @@ function doomed(change: Change, context: OutboundContext): Identities {
     ? { reader: step.id, highlights: undefined }
     : { reader: undefined, highlights: step.id };
 }
-
-const none: Identities = { reader: undefined, highlights: undefined };
 
 // Only the first try can have made anything, since the API refused any before it.
 async function unanswered(
