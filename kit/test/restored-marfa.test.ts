@@ -503,6 +503,30 @@ describe("where a kind's items can't be settled at once", () => {
     expect(await run()).toEqual(["updated v-one +new"]);
   });
 
+  it("settles such an item in the bin once, so an edit made there waits and is sent once it's out", async () => {
+    await kinds("one");
+    map(todo);
+    rewrite();
+    await run();
+    const { id: one } = row("one");
+    harness.server.trash(one);
+    pass(hour);
+    restore();
+    pass(hour);
+    for (const type of [own, todo]) {
+      map(type);
+      rewrite();
+      expect(await run()).toEqual([]);
+    }
+    harness.server.edit(one, { note: "Mine" });
+    for (let time = 0; time < 2; time += 1) {
+      expect(await run()).toEqual([]);
+      expect(harness.agreement(one)).toHaveProperty("waiting.note");
+    }
+    harness.server.restore(one);
+    expect(await run()).toEqual(["restored v-one note"]);
+  });
+
   it("says that it can't send the purge of an item on such a type that no run here had read", async () => {
     await left("one");
     // Marfa closes the type to the connector until a rewrite is asked for.
