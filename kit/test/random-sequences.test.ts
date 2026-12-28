@@ -421,7 +421,10 @@ class Unit {
   remade(value: Value, answered: boolean): void {
     const { marfa } = this.here;
     const since = marfa.from?.side === "marfa" ? marfa.from : undefined;
+    // The run that made it may be yet to say what it settled.
+    const disputed = this.disputed || this.contested();
     this.settle();
+    this.disputed = disputed;
     this.wasRemade = true;
     this.here.service = { value, from: undefined };
     const doubted = !answered && isConnection(this.name);

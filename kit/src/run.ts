@@ -5067,6 +5067,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (
       field === undefined ||
       laterRefused.get(change.item.id)?.values.has(field) === true ||
+      store.get(change.item.id)?.newer?.properties[field] !== undefined ||
       !(
         change.changed.has(field) ||
         (change.kind === "restored" &&
@@ -5107,14 +5108,10 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   const unkeptText = (
     id: string,
-    { newer, tags }: { newer: Newer; tags?: unknown },
+    { properties, connections: moved = {} }: Newer,
   ): string => {
-    const named = [
-      ...Object.keys(newer.properties),
-      ...Object.keys(newer.connections ?? {}),
-      ...(tags === undefined ? [] : ["tags"]),
-    ].join(", ");
-    return `the vendor changed ${named} of ${id} just before it went to the bin, which is too long to keep for a restore, so the item stays at the vendor. To delete it, restore it, let a run bring the change to Marfa, and delete it again`;
+    const named = [...Object.keys(properties), ...Object.keys(moved)];
+    return `the vendor changed ${named.join(", ") || "the tags"} of ${id} just before it went to the bin, which is too long to keep for a restore, so the item stays at the vendor. To delete it, restore it, let a run bring the change to Marfa, and delete it again`;
   };
   // What the vendor's entry has newer than a row in the bin, as its agreement keeps
   // it.
@@ -5132,17 +5129,11 @@ export async function runOnce<E extends SettingsDeclaration>(
         `the vendor connected ${id} to an item that Marfa doesn't hold yet, so its trash waits for a run that reads it`,
       );
     const tags = spec.tags && notedTags(spec.tags, agreement.tags, now);
-    const { connections: before, ...newer } = {
-      properties: {},
-      ...rows.newerOf(agreement, item, now),
-    };
-    return {
-      newer: {
-        ...newer,
-        connections: { ...(now.connections === undefined && before), ...moved },
-      },
-      ...(tags !== undefined && { tags }),
-    };
+    const newer = { properties: {}, ...rows.newerOf(agreement, item, now) };
+    if (now.connections !== undefined)
+      if (Object.keys(moved).length > 0) newer.connections = moved;
+      else Reflect.deleteProperty(newer, "connections");
+    return { newer, ...(tags !== undefined && { tags }) };
   };
   // Settles with the vendor's item what `holdIfMoved` found, as a read of it
   // would, and answers whether the rest of the row's change may go.
@@ -5431,7 +5422,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             : undefined;
         };
         if (newer !== undefined && !keeping({ ...newer, beforeTrash: null }))
-          throw new Refused(unkeptText(item.id, newer));
+          throw new Refused(unkeptText(item.id, newer.newer));
         const next = keeping({
           ...newer,
           ...(kept !== undefined && { beforeTrash: kept }),
@@ -5456,13 +5447,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       const found = await find(item.id);
       const agreement = store.get(item.id);
       if (found === undefined || agreement === undefined) return [];
-      const { newer } = agreement;
-      const next = found.rows.newerOf(
-        { ...agreement, ...(newer && { newer: { properties: {} } }) },
-        found.item,
-        now,
-      );
-      return Object.keys(next?.properties ?? {});
+      const asAgreed = { ...agreement, newer: { properties: {} } };
+      const newer = found.rows.newerOf(asAgreed, found.item, now);
+      return Object.keys(newer?.properties ?? {});
     },
     holdDeletes: (batch) => {
       if (!preflighting)
@@ -8202,17 +8189,18 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (item.state === "trashed" || isWaiting(item.id))
       return { item, changed: [], agreement: agreed, behind: [] };
     const { changed, agreement } = changesOf(kind, item, agreed);
-    const later = new Map([
-      ...Object.entries(agreed.newer?.properties ?? {}),
-      ...(lane(item.type).rows.laterRefused.get(item.id)?.values ?? []),
+    const refused = lane(item.type).rows.laterRefused.get(item.id)?.values;
+    const later = new Set([
+      ...Object.keys(agreed.newer?.properties ?? {}),
+      ...(refused?.keys() ?? []),
     ]);
     if (later.size === 0) return { item, changed, agreement, behind: [] };
-    const { properties } = withNewer(kind, item, agreed);
-    for (const [field, value] of later)
-      if (value === undefined) Reflect.deleteProperty(properties, field);
-      else if (value !== null) properties[field] = value;
+    const whole = withNewer(kind, item, agreed);
+    for (const [field, value] of refused ?? [])
+      if (value === undefined) Reflect.deleteProperty(whole.properties, field);
+      else whole.properties[field] = value;
     return {
-      item: { ...item, properties },
+      item: whole,
       changed: changed.filter((field) => !later.has(field)),
       agreement,
       behind: changed.filter((field) => later.has(field)),
@@ -8366,7 +8354,8 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   const saidBehind = (item: Item, fields: readonly string[]): void => {
     const named = fields.map(namedField).join(", ");
-    const why = lane(item.type).rows.refusedFor.get(item.id) ?? "";
+    const { laterRefused, refusedFor } = lane(item.type).rows;
+    const why = laterRefused.get(item.id)?.why ?? refusedFor.get(item.id) ?? "";
     raised.set(
       `conflict-held:${item.id}`,
       `the change made in Marfa to ${named} on ${item.id} is not sent, since the vendor changed ${fields.length === 1 ? "it" : "them"} later and Marfa refuses the vendor's change. To send yours, edit ${named} again in Marfa; to take the vendor's, correct what Marfa refuses, at the vendor or in the item's type. Marfa's reason: ${why}`,
@@ -9069,20 +9058,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     const behind = new Set<string>();
     const tagged = new Map<string, DueTags>();
     for (const id of ids) {
-      if (recovered.has(id)) continue;
+      const { newer, state, tags } = store.get(id) ?? {};
+      const isTagged = state === "trashed" && tags?.seen !== undefined;
+      if (recovered.has(id) || isWaiting(id) || !(newer || isTagged)) continue;
       const found = await find(id);
-      const agreement = store.get(id);
-      if (
-        found === undefined ||
-        agreement === undefined ||
-        !found.spec.twoWay ||
-        found.item.state === "trashed" ||
-        isWaiting(id)
-      )
-        continue;
-      if (agreement.state === "trashed" && agreement.tags?.seen !== undefined)
-        tagged.set(id, { quiet: false });
-      const { newer } = agreement;
+      if (!found?.spec.twoWay || found.item.state === "trashed") continue;
+      if (isTagged) tagged.set(id, { quiet: false });
       if (newer === undefined) continue;
       if (!(await found.rows.takeNewer(id))) {
         behind.add(id);
@@ -11004,10 +10985,11 @@ export async function runOnce<E extends SettingsDeclaration>(
                   suspend(reason ?? "the row changed state during replay");
                   break;
                 }
+                const kind = forRow(spec, current);
                 sending = replayedStatus(
-                  forRow(spec, current),
+                  kind,
                   change,
-                  current,
+                  withNewer(kind, current, base),
                   base,
                   remake,
                 );

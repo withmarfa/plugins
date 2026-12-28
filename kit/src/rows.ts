@@ -451,6 +451,7 @@ const saidByTrash = (
 ): boolean =>
   agreement?.state === "trashed" &&
   agreement.waiting?.[stateKey] !== undefined &&
+  agreement.newer?.properties[field] === undefined &&
   agreement.vendor[field] === merged.agreement.vendor[field];
 
 export function unreadableIn(
@@ -1657,7 +1658,12 @@ export class Rows {
       doubted: true,
     };
     const whole = { ...next, ...(newer !== undefined && { newer }) };
-    this.store.set(row.id, fits(whole, restoreBytes) ? whole : next);
+    this.store.set(
+      row.id,
+      fits(whole, restoreBytes)
+        ? whole
+        : { ...next, newer: { properties: {} } },
+    );
   }
 
   // What the vendor's entry has newer than the row in the bin, in place of what an
@@ -1783,6 +1789,7 @@ export class Rows {
       return false;
     }
     const merged = this.merged(entry, row, agreement);
+    if (merged.note !== undefined) this.hooks.note(merged.note);
     const rekey =
       this.kind.link === undefined && row.source_id !== entry.source_id
         ? entry.source_id
@@ -2119,7 +2126,8 @@ export class Rows {
     row: Item,
     agreed: Agreement | undefined,
     fields?: readonly string[],
-  ): Merged {
+    // What to say once it is written, since not every comparison is.
+  ): Merged & { readonly note?: string } {
     const kind = forRow(this.kind, row, entry);
     const unstated = leftAsHeld(entry);
     const agreement =
@@ -2199,10 +2207,10 @@ export class Rows {
     // What a person wrote in a field of text is no word of the item's own type.
     if (kind.fieldMap?.plainStatus === true && word !== null)
       return { ...settled, lost: [...settled.lost, status] };
-    this.hooks.note(
-      `the vendor's change to ${status} on ${row.id} replaces ${word ?? "none"}, which the vendor was not told of`,
-    );
-    return settled;
+    return {
+      ...settled,
+      note: `the vendor's change to ${status} on ${row.id} replaces ${word ?? "none"}, which the vendor was not told of`,
+    };
   }
 
   // Two of the vendor's words can read as one of the row's, so the marks miss a
