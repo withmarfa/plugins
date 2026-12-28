@@ -12,7 +12,7 @@ import {
   type PreflightContext,
 } from "@withmarfa/connector";
 import { didNothing } from "@withmarfa/google";
-import { isLabel, type Contact } from "./api.js";
+import { isLabel, starred, type Contact } from "./api.js";
 import { inCollection, personType, type Settings } from "./config.js";
 import {
   holdsMore,
@@ -54,8 +54,14 @@ export async function removePerson(
       );
     session.askAgain(link);
   } else if (contact !== undefined) {
-    if (kind !== "purged") await mustBringBack(item, contact, context, session);
-    else if (!isAsRead(item, contact))
+    if (kind !== "purged") {
+      await mustBringBack(item, contact, context, session);
+      await context.keepBeforeTrash(item, undefined, {
+        ...personEntry(session.account, contact),
+        favorite: contact.groups.includes(starred),
+        keep: ["image_url"],
+      });
+    } else if (!isAsRead(item, contact))
       throw new Declined(
         `Google Contacts still holds ${named(item)}, which was deleted for good in Marfa: it changed there since Marfa last read it. Delete it in Google Contacts if you don't want it.`,
       );
