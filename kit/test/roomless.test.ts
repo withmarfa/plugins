@@ -35,6 +35,7 @@ class Hub {
   readonly held: Vendor;
   // Reads a hub that changed once, and then says no more of it.
   position = 0;
+  isThere = true;
   others = "first";
 
   constructor(
@@ -62,7 +63,8 @@ class Hub {
           ? context.forScope("all").state.get("position")
           : context.state.get("position");
       await scope.upsert(own, [
-        ...(this.reads === "all" || Number(kept ?? -1) < this.position
+        ...(this.isThere &&
+        (this.reads === "all" || Number(kept ?? -1) < this.position)
           ? [this.entry()]
           : []),
         ...Array.from({ length: total }, (_, one): Entry => {
@@ -277,18 +279,27 @@ describe("what the vendor changed that Marfa has no room to agree", () => {
     expect(harness.problems()).toEqual({});
   });
 
-  it("makes a new item without the connections that don't fit", async () => {
-    const hub = new Hub(total);
-    expect(await hub.run()).toEqual([]);
-    expect(await hub.run()).toEqual([]);
-    expect(row().properties["title"]).toBe("Hub");
-    expect(targets()).toBe(0);
-    expect(harness.agreement(row().id)).toMatchObject({ link: "v0" });
-    hub.keepOnly(200);
-    expect(await hub.run()).toEqual([]);
-    expect(targets()).toBe(200);
-    expect(harness.problems()).toEqual({});
-  });
+  it.each([true, false])(
+    "makes a new item without the connections that don't fit (their ends there: %s)",
+    async (there) => {
+      const hub = new Hub(total);
+      // Their ends come first, so the create could connect to each.
+      if (there) {
+        hub.isThere = false;
+        await hub.run();
+        hub.isThere = true;
+      }
+      expect(await hub.run()).toEqual([]);
+      expect(await hub.run()).toEqual([]);
+      expect(row().properties["title"]).toBe("Hub");
+      expect(targets()).toBe(0);
+      expect(harness.agreement(row().id)).toMatchObject({ link: "v0" });
+      hub.keepOnly(200);
+      expect(await hub.run()).toEqual([]);
+      expect(targets()).toBe(200);
+      expect(harness.problems()).toEqual({});
+    },
+  );
 
   it("sends nothing that a person changed of it meanwhile, and keeps that", async () => {
     const hub = new Hub(380);

@@ -6254,35 +6254,20 @@ export async function runOnce<E extends SettingsDeclaration>(
   const journaled = ({ change }: OutboundRecord): Change =>
     restoreChange(change, store.get(change.item.id)?.beforeTrash);
   // The vendor took what Marfa has no room to agree on, as it was sent before
-  // that was known. What was last kept stands, with the link of what was made.
-  const keepLinkAlone = async (id: string, link?: string): Promise<boolean> => {
+  // that was known. What was last kept stands, where it names the vendor's item.
+  const standsAsKept = (id: string): boolean => {
+    const link = store.get(id)?.link;
     const kept = store.revert(id);
-    if (link === undefined || kept?.link === link) return true;
-    const item = inLane(id)?.item;
-    if (kept === undefined || item === undefined) return false;
-    const { spec } = lane(item.type);
-    const field = spec.link ?? "";
-    const next: Agreement = {
-      ...withoutWaiting(kept),
-      vendor: { ...kept.vendor, [field]: mark(link) },
-      marfa: { ...kept.marfa, [field]: mark(link) },
-      state: "active",
-      link: agreedLink(link),
-      made: kept.attempted ?? clock.now().toISOString(),
-    };
-    Reflect.deleteProperty(next, "attempted");
-    store.set(id, connections.unknownAtVendor(forRow(spec, item), next));
-    return !(await store.flush([id], check)).has(id);
+    return link === undefined || [kept?.link, kept?.linking].includes(link);
   };
   const finishOutbound = async (id: string): Promise<void> => {
     if (!outbound.has(id)) return;
     check();
     try {
-      const link = store.get(id)?.link;
       // Only the record then says what the vendor made, or took, of the item.
       if (
         (await store.flush([id], check)).has(id) &&
-        (store.skipped.has(id) || !(await keepLinkAlone(id, link)))
+        (store.skipped.has(id) || !standsAsKept(id))
       ) {
         suspendedOutbound.add(id);
         return;
