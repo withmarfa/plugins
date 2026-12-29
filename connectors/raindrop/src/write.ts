@@ -77,7 +77,7 @@ export const limits = { title: 1000, excerpt: 10_000, note: 10_000 } as const;
 const ownTags = new Set(["favorite", "conflicted-copy"]);
 
 interface Session {
-  // Without what changes a bookmark whose move to Trash has no answer, which `change`, `addTags` and `moveFromUnsorted` refuse.
+  // `change`, `addTags` and `moveFromUnsorted` stand in for these two, and refuse a bookmark whose move to Trash has no answer.
   readonly client: Omit<RaindropClient, "updateBookmark" | "write">;
   /** Changes a bookmark or its highlights. */
   change(
