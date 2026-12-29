@@ -821,6 +821,23 @@ describe("deleting and restoring a playlist", () => {
     ).toBe("Named in Music");
   });
 
+  it("makes a restored playlist again in the folder that Music moved it to just before the bin, which no run had read", async () => {
+    const [from, to] = [w.bridge.folder("Old"), w.bridge.folder("New")];
+    const list = w.bridge.playlist("Going", [], { folder: from.id });
+    w.bridge.playlist("Staying", []);
+    await ok(w);
+    const { id } = playlistRow(w, list.id);
+    list.folder = to.id;
+    w.marfa.trash(id);
+    await ok(w);
+    w.bridge.deleted.clear();
+    w.marfa.restore(id);
+    await ok(w);
+    await ok(w);
+    const link = String(w.marfa.byId(id).properties["playlist_id"]);
+    expect(w.bridge.playlists.get(link)?.folder).toBe(to.id);
+  });
+
   it("makes a restored playlist again, empty, where the bridge kept no copy", async () => {
     const [a, b] = songs("A", "B");
     if (!a || !b) throw new Error("no songs");
