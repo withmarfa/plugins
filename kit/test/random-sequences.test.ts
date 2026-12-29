@@ -37,6 +37,7 @@ const faults = [
   "an item closed at the service though its row is active",
   "an item open at the service though its row is in the bin or purged",
   "an item of the service's that is two in Marfa",
+  "an item in Marfa that took another's link",
   // The service told of its value once, as an edit in Marfa was the later one.
   "two sides that differ since a conflict was undone before it was sent",
   // The two sides agreed nothing yet, so the service's values stand.
@@ -531,6 +532,10 @@ class Sequence {
   // Maps the kind back and forth, and sets the status, more often than anything
   // else.
   private readonly returns: boolean;
+  // Makes items in Marfa whose create the service answers with one it holds, each
+  // by its row. They are chosen apart, so the rest of a sequence stays as it is.
+  private readonly twins = new Map<string, Thing>();
+  private readonly apart: () => number;
   private on = true;
   // Restored since the last run that ended well: a restore made as the kind is
   // turned off isn't sent, so the service has nothing to state the item for.
@@ -556,6 +561,7 @@ class Sequence {
     seed: number,
   ) {
     this.random = randomFrom(seed);
+    this.apart = randomFrom(~seed);
     this.timed = this.chance(0.6);
     this.answers = this.chance(0.7) ? "whole" : "none";
     this.delta = this.chance(0.5);
@@ -626,6 +632,13 @@ class Sequence {
       this.held.now = ({ item, changed }) => {
         const one = this.named(item);
         return one && changed.size > 0 ? this.entry(one, changed) : undefined;
+      };
+    if (this.apart() < 0.4)
+      this.held.vendorIdFor = ({ kind, item }) => {
+        const one = this.twins.get(item.id);
+        return kind === "created" && one !== undefined
+          ? linkOf(one)
+          : undefined;
       };
     this.held.answer = (change) => this.take(change);
     this.held.remaking = (change) => {
@@ -799,8 +812,54 @@ class Sequence {
     const { rows } = this.harness.server;
     return (
       rows.find(({ id }) => id === one.row) ??
-      rows.find(({ properties }) => properties["vendor_id"] === linkOf(one))
+      rows.find(
+        ({ id, properties }) =>
+          properties["vendor_id"] === linkOf(one) && !this.twins.has(id),
+      )
     );
+  }
+
+  // Makes an item that the service takes for one it holds, or edits, trashes or
+  // purges the last one made.
+  private twin(): void {
+    const { server } = this.harness;
+    if (this.held.vendorIdFor === undefined || !this.on || this.apart() < 0.5)
+      return;
+    const [id, twin] = [...this.twins].at(-1) ?? [];
+    if (id !== undefined && twin !== undefined && this.apart() < 0.7) {
+      const way = this.apart();
+      const { state } = server.byId(id);
+      if (way < 0.2) this.dropTwin(id);
+      else if (state === "trashed") server.restore(id);
+      else if (way < 0.5) server.trash(id);
+      else server.edit(id, { title: `twin ${String((this.made += 1))}` });
+      this.steps.push(`marfa changes the twin of ${twin.id}`);
+      return;
+    }
+    const all = [...this.things.values()].filter((one) => {
+      const row = this.row(one);
+      return (
+        one.open && !one.fresh && row?.state === "active" && row.id === one.row
+      );
+    });
+    const left = all.filter((one) => this.isLeft(this.row(one)));
+    const from = left.length > 0 ? left : all;
+    const one = from[Math.floor(this.apart() * from.length)];
+    const row = one && this.row(one);
+    if (one === undefined || row === undefined) return;
+    // Marfa copies the link too where the type holds it as a plain property.
+    const { id: made } =
+      this.onto === other && row.type === other
+        ? server.conflictedCopy(row.id, { title: "twin" })
+        : server.insert(undefined, { title: "twin" }, testType.id, "person");
+    server.setTags(made, []);
+    this.twins.set(made, one);
+    this.steps.push(`marfa makes a twin of ${one.id}`);
+  }
+
+  private dropTwin(id: string): void {
+    this.harness.server.purgeById(id);
+    this.twins.delete(id);
   }
 
   private named(item: Change["item"]): Thing | undefined {
@@ -1077,6 +1136,7 @@ class Sequence {
                 : ["onto another type", ...(active ? ["with its rows"] : [])]),
           ]);
     if (waiting && this.onto === other) return;
+    for (const id of this.twins.keys()) this.dropTwin(id);
     this.look();
     for (const one of this.things.values()) {
       const row = this.row(one);
@@ -1272,6 +1332,9 @@ class Sequence {
   private async sync(faulty: boolean): Promise<void> {
     const { server } = this.harness;
     this.look();
+    // The link of an item that a person purged is free for its twin to take.
+    for (const [id, one] of this.twins)
+      if (this.row(one) === undefined) this.dropTwin(id);
     this.held.gone = this.gone();
     this.faulty = faulty;
     let left = Infinity;
@@ -1348,6 +1411,12 @@ class Sequence {
         this.harness.lines.slice(-3).join("; "),
       ]);
     this.said(code === 0);
+    for (const [id, one] of this.twins)
+      if (one.links.includes(String(this.harness.agreement(id)?.["link"])))
+        this.found.push([
+          "an item in Marfa that took another's link",
+          `${one.id} is ${id} too`,
+        ]);
   }
 
   private find(one: Thing, fault: Fault, what: string): void {
@@ -1519,7 +1588,10 @@ class Sequence {
       const wantsOpen = row?.state === "active";
       const { rows } = this.harness.server;
       const links = rows
-        .filter(({ type }) => type === testType.id || type === other)
+        .filter(
+          ({ id, type }) =>
+            (type === testType.id || type === other) && !this.twins.has(id),
+        )
         .filter(({ properties }) =>
           one.links.includes(String(properties["vendor_id"])),
         );
@@ -1709,6 +1781,7 @@ class Sequence {
           this.edit(this.pick(["marfa", "service"]));
         if (this.chance(this.returns ? 0.5 : 0.3)) this.move();
         if (this.remaps && this.chance(this.returns ? 0.6 : 0.3)) this.remap();
+        this.twin();
         await this.sync(this.chance(0.7));
       }
       if (!this.on) this.remap();

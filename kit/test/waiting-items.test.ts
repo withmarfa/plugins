@@ -670,6 +670,33 @@ describe("where an item that waits stands", () => {
     expect([...(held.changes[0]?.changed ?? [])]).toEqual(["note"]);
   });
 
+  it("keeps its link from an item whose create the service answers with it", async () => {
+    const { id } = await twoWait();
+    const mine = harness.server.insert(
+      undefined,
+      { title: "Mine" },
+      own,
+      "person",
+    );
+    held.vendorIdFor = ({ kind }) => (kind === "created" ? "1" : undefined);
+    await ran();
+    expect(
+      harness.server.byId(mine.id).properties["vendor_id"],
+    ).toBeUndefined();
+    expect(harness.problems()[`change-refused:${mine.id}`]).toContain(id);
+  });
+
+  it("isn't given the link of another that waits", async () => {
+    const { id } = await twoWait();
+    harness.server.trash(id);
+    await ran();
+    harness.server.restore(id);
+    held.gone = new Map([[id, "2"]]);
+    await ran();
+    expect(harness.agreement(id)).toMatchObject({ link: "1" });
+    expect(harness.problems()[`change-refused:${id}`]).toContain(only("2").id);
+  });
+
   it("goes to the service by the agreed link where a person typed another", async () => {
     const { id } = await twoWait();
     set("1", { vendor_id: "3" });
