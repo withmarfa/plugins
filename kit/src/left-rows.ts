@@ -17,8 +17,8 @@ export interface LeftRows {
   readonly renamed?: string;
   // By the link that a row holds, the one that the vendor has since given it.
   readonly knownAs?: Readonly<Record<string, string>>;
-  // Nothing shows what the connector agreed of the rows by `from`, since a
-  // restored archive brought them.
+  // Since a restored archive brought the rows: the place is kept while the kit
+  // has stopped the kind.
   readonly unproven?: true;
 }
 
@@ -224,7 +224,6 @@ export class RowsBehind {
       purged,
       purgedCopies,
       lost: this.log.resync && this.from !== undefined,
-      unproven: this.before.unproven === true,
       knownAs,
       log: {
         ...this.log,
@@ -263,7 +262,6 @@ export interface Behind {
   readonly purgedCopies: readonly string[];
   // The log doesn't reach back to what happened to them.
   readonly lost: boolean;
-  readonly unproven: boolean;
   readonly knownAs: Readonly<Record<string, string>>;
   // What it shows of `rows`.
   readonly log: LogRead;

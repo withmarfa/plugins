@@ -65,14 +65,7 @@ import {
   type NewRow,
   type Tombstone,
 } from "./marfa.js";
-import {
-  AgreementBlocked,
-  besideOf,
-  fits,
-  fitsWhole,
-  theirsBytes,
-  type Store,
-} from "./store.js";
+import { besideOf, fits, fitsWhole, theirsBytes, type Store } from "./store.js";
 import type { OwnerLinks } from "./owner-links.js";
 import {
   agreeAnsweredTags,
@@ -130,6 +123,9 @@ export class LinkTaken extends Error {
     super(message);
   }
 }
+
+export const notKept = (id: string): string =>
+  `Marfa didn't keep what was agreed for ${id}, so its change waits`;
 
 /** Thrown by `onChange` or `remake` for a failure that may pass; `scope` names the part of the vendor changes wait on. See `Connector.onChange`. */
 export class Unreachable extends Error {
@@ -3982,17 +3978,13 @@ export class Rows {
     const agreement = this.store.get(id);
     if (agreement === undefined) return false;
     this.store.set(id, { ...agreement, copying });
-    try {
-      await this.store.flush([id], () => {
-        this.checkStopped();
-      });
-      return true;
-    } catch (error) {
-      if (!(error instanceof AgreementBlocked)) throw error;
-      keeping.refused = "the row's agreement could not be saved";
-      this.store.set(id, agreement);
-      return false;
-    }
+    const unkept = await this.store.flush([id], () => {
+      this.checkStopped();
+    });
+    if (!unkept.has(id)) return true;
+    keeping.refused = "the row's agreement could not be saved";
+    this.store.set(id, agreement);
+    return false;
   }
 
   // Saved before the vendor's value goes back, which drops the original's
@@ -4014,13 +4006,9 @@ export class Rows {
           }
         : { ...had, copy: true },
     );
-    try {
-      await this.store.flush([copy.id], () => {
-        this.checkStopped();
-      });
-    } catch (error) {
-      if (!(error instanceof AgreementBlocked)) throw error;
-    }
+    await this.store.flush([copy.id], () => {
+      this.checkStopped();
+    });
   }
 
   // A row made by hand with a link's value has not been told to the vendor.
@@ -4284,6 +4272,18 @@ export class Rows {
         linking: value,
       });
       await this.store.flush([item.id]);
+      // Purged since, or on a type closed to the key: the link goes with the
+      // answer in the journal, which is then all that names the vendor's item.
+      if (this.store.skipped.has(item.id)) {
+        const marks = { [link]: mark(value) };
+        this.store.set(item.id, {
+          vendor: marks,
+          marfa: marks,
+          state: "active",
+          link: agreedLink(value),
+        });
+        return;
+      }
     }
     this.marfa.ownLink(item.id, value);
     let written: Item;

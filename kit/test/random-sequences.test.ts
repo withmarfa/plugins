@@ -38,6 +38,7 @@ const faults = [
   "an item closed at the service though its row is active",
   "an item open at the service though its row is in the bin or purged",
   "an item of the service's that is two in Marfa",
+  "an item deleted at the service that nobody deleted",
   "a finer value that its row lost",
   "an item in Marfa that took another's link",
   // The service told of its value once, as an edit in Marfa was the later one.
@@ -505,6 +506,8 @@ class Sequence {
   readonly found: [Fault, string][] = [];
   private readonly random: () => number;
   private readonly things = new Map<string, Thing>();
+  // By each link, the items that went with an app's data, which nobody deleted.
+  private readonly removed = new Map<string, Thing>();
   private readonly held: Vendor = vendor();
   private readonly timed: boolean;
   private readonly answers: "whole" | "none";
@@ -1350,6 +1353,18 @@ class Sequence {
       server.purgeById(row.id);
       this.steps.push(`marfa purges ${one.id}`);
     };
+    if (
+      row.state === "active" &&
+      !one.fresh &&
+      this.things.size > 2 &&
+      this.chance(0.05)
+    ) {
+      server.removeWithApp(row.id);
+      for (const link of [one.id, ...one.links]) this.removed.set(link, one);
+      this.things.delete(one.id);
+      this.steps.push(`marfa removes ${one.id} with an app's data`);
+      return;
+    }
     if (this.isLeft(row) && row.state === "trashed" && this.chance(0.4)) {
       purge();
       return;
@@ -1383,10 +1398,19 @@ class Sequence {
   }
 
   private take(change: Change): Entry | undefined {
+    const deletes = change.kind === "trashed" || change.kind === "purged";
+    const removed = this.removed.get(
+      String(change.item.properties["vendor_id"]),
+    );
+    if (deletes && removed !== undefined)
+      this.find(
+        removed,
+        "an item deleted at the service that nobody deleted",
+        change.kind,
+      );
     const one = this.named(change.item);
     if (one === undefined) return undefined;
     this.look();
-    const deletes = change.kind === "trashed" || change.kind === "purged";
     const { id } = change.item;
     if (this.unanswered.delete(id) && change.kind === "updated") {
       this.steps.push(`  leaves what is sent again of ${one.id}`);

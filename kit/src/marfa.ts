@@ -48,6 +48,20 @@ const edgePage = 1000;
 
 export const agreementsPage = 200;
 
+export interface PurgedLink {
+  readonly item_id: string;
+  readonly link: string;
+  readonly restored_at: string | null;
+}
+
+interface AgreementRead {
+  readonly item_id: string;
+  readonly waiting: boolean;
+  readonly record: unknown;
+  readonly link: string | null;
+  readonly updated_at: string;
+}
+
 // The server's cap on the ids one bulk read names.
 const bulkGetIds = 100;
 
@@ -2185,20 +2199,44 @@ export class Marfa {
   async lookupAgreements(
     id: string,
     itemIds: readonly string[],
-  ): Promise<{ item_id: string; record: unknown; updated_at: string }[]> {
+  ): Promise<{
+    data: AgreementRead[];
+    purged: { item_id: string; link: string }[];
+  }> {
     const { data, error, response } = await this.client.POST(
       "/connectors/{id}/agreements/lookup",
       { params: { path: { id } }, body: { item_ids: [...itemIds] } },
     );
     if (data === undefined) throw refusal(response, error);
-    return data.data;
+    return data;
+  }
+
+  // Those a restore brought too, which the lookup leaves out.
+  purgedLinks(id: string, signal: AbortSignal): AsyncIterable<PurgedLink> {
+    return pages(async (cursor) => {
+      const { data, error, response } = await this.client.GET(
+        "/connectors/{id}/agreements/purged",
+        {
+          params: {
+            path: { id },
+            query: {
+              limit: agreementsPage,
+              ...(cursor !== undefined && { cursor }),
+            },
+          },
+          signal,
+        },
+      );
+      if (data === undefined) throw refusal(response, error);
+      return data;
+    });
   }
 
   agreements(
     id: string,
     signal: AbortSignal,
     { waiting = false }: { waiting?: boolean } = {},
-  ): AsyncIterable<{ item_id: string; record: unknown; updated_at: string }> {
+  ): AsyncIterable<AgreementRead> {
     return pages(async (cursor) => {
       const { data, error, response } = await this.client.GET(
         "/connectors/{id}/agreements",
@@ -2222,7 +2260,12 @@ export class Marfa {
   async writeAgreements(
     id: string,
     process: string,
-    set: readonly { item_id: string; waiting: boolean; record: object }[],
+    set: readonly {
+      item_id: string;
+      waiting: boolean;
+      record: object;
+      link?: string;
+    }[],
     clear: readonly string[],
   ): Promise<{ written: number; cleared: number; skipped: string[] }> {
     const { data, error, response } = await this.client.POST(

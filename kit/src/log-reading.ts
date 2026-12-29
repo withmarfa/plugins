@@ -14,8 +14,7 @@ import {
   type Agreement,
 } from "./agreement.js";
 import type { Item } from "./define.js";
-import { agreedIn, type OutboundRecord } from "./outbound.js";
-import type { PurgeProof } from "./purge-proof.js";
+import type { OutboundRecord } from "./outbound.js";
 import { changing, deleting, making, settles } from "./replay.js";
 import {
   carriable,
@@ -32,41 +31,6 @@ import { fromBefore } from "./settling.js";
 import { literalOf, pairedOn, statusAsSeen, statusUnsent } from "./status.js";
 import { purgeOf, type CarriedKind, type Purge } from "./store.js";
 import type { Seen } from "./watch.js";
-
-// Events that move a row between states and change none of its fields.
-const quiet = new Set([
-  "item.trashed",
-  "item.restored",
-  "item.state_changed",
-  "item.purged",
-]);
-
-// A link a person changed on a row purged before a run saw it would steer the
-// purge. The window's first frame vouches for the link it shows where it
-// changed no field; a later frame showing another link, or a first that may
-// have set it, vouches for none. Outside the window a differing link was kept.
-function vouched(kind: Spec, seen: Seen): string | undefined {
-  const [first, ...rest] = seen.frames;
-  if (first?.event === undefined || !quiet.has(first.event)) return undefined;
-  const link = linkOf(kind, first.item.properties);
-  return rest.every((frame) => linkOf(kind, frame.item.properties) === link)
-    ? link
-    : undefined;
-}
-
-// The link that a row without its agreement was agreed under, as far as the
-// state and the log's window show.
-export function provenLink(
-  kind: Spec,
-  seen: Seen,
-  { id, properties }: Item,
-  proof: PurgeProof,
-  overflowed: boolean,
-): string | undefined {
-  const own = linkOf(kind, properties);
-  if (own !== undefined && proof.agreedSince(kind.type, id, own)) return own;
-  return overflowed || proof.isUnagreed(id) ? undefined : vouched(kind, seen);
-}
 
 // A purge with where the log holds it, for a state with no room for the row.
 export function placedInLog(
@@ -91,10 +55,10 @@ export interface PurgeRead {
   // The row is an owner's item, whose vendor copy is known by this link.
   readonly ownersLink?: string;
   readonly letsGo?: true;
-  // Nothing shows that the connector agreed the row under the link it holds.
-  readonly doubted?: true;
   readonly found?:
-    | { readonly is: "overtaking" | "from before" | "unvouched" }
+    | {
+        readonly is: "overtaking" | "from before" | "unvouched" | "removed";
+      }
     | {
         readonly is: "with another";
         readonly link: string;
@@ -112,10 +76,9 @@ export function readPurge(
     readonly pending: OutboundRecord | undefined;
     // One of the owner's items names its link too.
     readonly shared: boolean;
-    // Kept for a row that held a link other than the agreed one.
-    readonly relinked: { readonly link?: string } | undefined;
-    readonly overflowed: boolean;
-    readonly proof: PurgeProof;
+    // The link that it was agreed under, and whether Marfa holds that.
+    readonly agreed: string | undefined;
+    readonly isHeld: boolean;
     readonly begun: CarriedKind | undefined;
     // Whether the run asks which rows were purged with another.
     readonly notesTaken: boolean;
@@ -123,7 +86,7 @@ export function readPurge(
   },
 ): PurgeRead {
   const kind = forRow(spec, last);
-  const { pending, shared, relinked, proof } = known;
+  const { pending, shared } = known;
   const own = linkOf(kind, last.properties);
   if (own !== undefined && shared && !making(pending) && !deleting(pending))
     return changing(pending) ? { letsGo: true } : {};
@@ -139,11 +102,15 @@ export function readPurge(
     return { ...read, letsGo: true };
   if (pending !== undefined && settles(pending, last))
     return { ...read, found: { is: "overtaking" } };
-  const link =
-    relinked !== undefined
-      ? relinked.link
-      : (provenLink(kind, seen, last, proof, known.overflowed) ??
-        (changing(pending) ? agreedIn(pending)?.link : undefined));
+  // Only an item in the bin can be deleted for good. One that goes from anywhere
+  // else goes with something else, such as the data of an app.
+  if (last.state !== "trashed")
+    return {
+      ...read,
+      letsGo: true,
+      ...(kind.twoWay && { found: { is: "removed" } }),
+    };
+  const link = known.agreed;
   const rest: PurgeRead = {
     ...read,
     ...((changing(pending) ||
@@ -151,12 +118,8 @@ export function readPurge(
         pending?.change.kind === "trashed" &&
         !pending.acknowledged &&
         !making(pending))) && { letsGo: true }),
-    ...(link !== own && { doubted: true }),
   };
-  if (
-    last.state === "trashed" &&
-    fromBefore(last.trashed_at ?? last.updated_at, known.begun)
-  )
+  if (fromBefore(last.trashed_at ?? last.updated_at, known.begun))
     return { ...rest, found: { is: "from before" } };
   if (!kind.twoWay || kind.link === undefined) return rest;
   if (unchosenTrash(last))
@@ -175,7 +138,10 @@ export function readPurge(
       (last.source === kind.source && last.source_id !== undefined)
       ? { ...rest, found: { is: "unvouched" } }
       : rest;
-  const purge = purgeOf(last, kind.link, link, known.keepsProperties);
+  const purge: Purge = {
+    ...purgeOf(last, kind.link, link, known.keepsProperties),
+    ...(known.isHeld && { held: true }),
+  };
   return {
     ...rest,
     found: { is: "purge", purge: placedInLog(kind, purge, seen), link },

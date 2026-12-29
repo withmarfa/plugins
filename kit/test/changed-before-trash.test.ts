@@ -930,8 +930,8 @@ describe("an item that nobody changed at the vendor", () => {
   it("goes though what it was connected to was purged", async () => {
     const f = service({ top: {}, a: { ...old, under: "top", near: ["top"] } });
     await f.once();
-    harness.server.purgeById(row("top").id);
     harness.server.trash(row("a").id);
+    harness.server.purgeById(row("top").id);
     f.held.set("top", {});
     await f.once();
     expect(f.held.has("a")).toBe(false);

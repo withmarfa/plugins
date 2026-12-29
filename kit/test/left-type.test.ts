@@ -218,12 +218,15 @@ it("stops saying it 30 days on for an item that was purged out of the key's sigh
   }
 });
 
-it("names the item whose agreement stops the run", async () => {
+it("goes on past an item whose agreement Marfa skips, and names it", async () => {
   const held = vendor([one]);
   held.read = async (context) => {
     await context.upsert(testType.id, held.entries);
     harness.server.retype(harness.server.row("a:1").id, "test.other");
   };
-  expect(await harness.once(held)).toBe(1);
-  expect(harness.lastRun().error).toContain(harness.server.row("a:1").id);
+  expect(await harness.once(held), harness.lines.join("\n")).toBe(0);
+  const { id } = harness.server.row("a:1");
+  expect(harness.problems()[`agreement-skipped:${id}`]).toContain(
+    "marfa plugins mapping rewrite test",
+  );
 });

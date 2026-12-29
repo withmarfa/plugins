@@ -135,6 +135,8 @@ export interface Agreement {
   // way the row then moves is carried. Gone once no state change waits.
   doubted?: true;
   link?: AgreedLink;
+  // When it was last saved, where the save since only gave Marfa its link.
+  savedAt?: string;
   changedAt?: string;
   // The one that the two sides last agreed on, or the one after it, where a person
   // completed that and then another.
