@@ -9952,6 +9952,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     const change = restoreChange(record.superseding ?? record.change);
     const id = change.item.id;
     const { spec, rows } = lane(change.item.type);
+    // Also where a trash or purge overtook the create, whose row has no link.
+    unanswered.settle(id);
     await toldVendor(
       change,
       record.superseding === undefined ? record.operation : "change",

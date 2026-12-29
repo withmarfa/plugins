@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   Harness,
   linkedType,
@@ -124,6 +124,96 @@ it("says nothing more of an unanswered create once its item is purged", async ()
   harness.server.purgeById(id);
   expect(await harness.twoWay(held)).toBe(0);
   expect(harness.problems()).toEqual({});
+});
+
+describe("a create whose run was killed before the answer, put in the bin before the next", () => {
+  let id: string;
+  let held: Vendor;
+  const named = (): string[] => Object.keys(harness.problems());
+  // Leaves the instance as it was at that moment of the run, as a killed one does.
+  const killed = async (): Promise<void> => {
+    let kept: [Map<string, unknown>, Map<string, unknown>] | undefined;
+    const { states, agreements } = harness.server;
+    // Asked once the change is journaled.
+    held.vendorIdFor = () => {
+      kept ??= structuredClone([states, agreements]) as typeof kept;
+      return undefined;
+    };
+    await harness.twoWay(held);
+    held.vendorIdFor = undefined;
+    if (kept === undefined) throw new Error("nothing was sent");
+    for (const [now, then] of [
+      [states, kept[0]],
+      [agreements, kept[1]],
+    ] as [Map<string, unknown>, Map<string, unknown>][]) {
+      now.clear();
+      for (const [key, value] of then) now.set(key, value);
+    }
+  };
+  const goes = {
+    trash: () => {
+      harness.server.trash(id);
+    },
+    purge: () => {
+      harness.server.trash(id);
+      harness.server.purgeById(id);
+    },
+  };
+
+  beforeEach(async () => {
+    held = { ...vendor([one]), journaled: true };
+    expect(await harness.twoWay(held)).toBe(0);
+    id = theirs();
+    await killed();
+    expect(harness.kept()["outbound"]).toHaveLength(1);
+    expect(harness.kept()["unanswered"]).toEqual({
+      sent: { [id]: expect.any(String) as string },
+    });
+  });
+
+  it.each(["trash", "purge"] as const)(
+    "is named no more once the connector has settled its %s",
+    async (way) => {
+      goes[way]();
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(held.changes.at(-1)).toMatchObject({
+        kind: { trash: "trashed", purge: "purged" }[way],
+        attempted: expect.any(String) as string,
+      });
+      for (let run = 0; run < 2; run += 1) {
+        expect(named()).toEqual([]);
+        expect(harness.kept()).not.toHaveProperty("unanswered");
+        expect(await harness.twoWay(held)).toBe(0);
+      }
+    },
+  );
+
+  it.each(["trash", "purge"] as const)(
+    "is named no more where the run that settled its %s was killed too",
+    async (way) => {
+      goes[way]();
+      await killed();
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(named()).toEqual([]);
+      expect(harness.kept()).not.toHaveProperty("unanswered");
+    },
+  );
+
+  it.each(["trash", "purge"] as const)(
+    "is named while the connector can't tell what to do with its %s",
+    async (way) => {
+      goes[way]();
+      held.unreachable = new Set([id]);
+      for (let run = 0; run < 3; run += 1) {
+        expect(await harness.twoWay(held)).toBe(0);
+        expect(named().join()).toContain(id);
+      }
+      held.unreachable = undefined;
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(named()).toEqual([]);
+    },
+  );
 });
 
 it("says so of a create whose connection dropped after the send", async () => {
