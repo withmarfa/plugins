@@ -3,8 +3,9 @@ import {
   completesNoOtherDay,
   completesOnceThroughTheBin,
   completesOnceInEveryForm,
+  keepsEditsThroughTheBin,
 } from "../../../kit/test/occurrence-table.js";
-import { repeating } from "./repeating.js";
+import { dueOnce, repeating } from "./repeating.js";
 
 completesOnceInEveryForm(
   "reminder",
@@ -33,4 +34,19 @@ describe("a repeating reminder is completed on the day that a person completed",
 
 describe("a repeating reminder that is binned and restored", () => {
   completesOnceThroughTheBin("reminder", () => repeating());
+});
+
+describe.each([
+  ["and restored", false],
+  ["for good there, and restored", true],
+])("a reminder due once that is binned %s", (_what, isForgotten) => {
+  keepsEditsThroughTheBin(() => dueOnce(isForgotten), {
+    "completes it": [{ status: "completed" }, false],
+    "cancels it": [{ status: "canceled" }, false],
+    "changes its zone": [{ timezone: "America/New_York" }, true],
+    "sets a time": [
+      { due_at: "2026-11-11T09:00:00.000Z", precision: "time" },
+      true,
+    ],
+  });
 });

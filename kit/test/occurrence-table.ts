@@ -288,6 +288,95 @@ export function completesNoOtherDay(
   );
 }
 
+/** Bins an item that is due once and restores it: a person's edit counts, whenever it was made, and so does what changed at the service before the trash. */
+export function keepsEditsThroughTheBin(
+  make: () => Promise<DatedItem>,
+  // Each with whether the service then has the item open.
+  edits: Readonly<Record<string, readonly [Record<string, unknown>, boolean]>>,
+): void {
+  const whens = [
+    "before the trash",
+    "in the bin",
+    "after the restore",
+    "after the restore and a run",
+  ] as const;
+  const changes = {
+    "sets another day": { day: setDay },
+    "renames it": { title: "Theirs" },
+  };
+  it.each(
+    Object.entries(changes).flatMap(([what, change]) =>
+      Object.entries(edits).flatMap(([edit, [properties, isOpen]]) =>
+        whens.map(
+          (when) => [what, edit, when, change, properties, isOpen] as const,
+        ),
+      ),
+    ),
+  )(
+    "where somebody %s at the service, and a person %s %s",
+    async (_what, _edit, when, change, properties, isOpen) => {
+      const item = await make();
+      const { marfa } = item;
+      const tick = (): void => {
+        marfa.advance(60_000);
+      };
+      const run = async (): Promise<void> => {
+        tick();
+        expect(await item.run(false)).toBe(0);
+        tick();
+      };
+      try {
+        await run();
+        const { id } = item.row();
+        const acts = (now: (typeof whens)[number]): void => {
+          if (now === when) marfa.edit(id, properties);
+          tick();
+        };
+        item.editThere(change);
+        tick();
+        acts("before the trash");
+        marfa.trash(id);
+        await run();
+        acts("in the bin");
+        marfa.restore(id);
+        tick();
+        acts("after the restore");
+        await run();
+        acts("after the restore and a run");
+        for (let runs = 0; runs < 3; runs += 1) await run();
+        const row = marfa.byId(id);
+        expect(row.properties).toMatchObject({
+          status: "not_started",
+          ...properties,
+        });
+        const day = item.dayOf(row);
+        expect(day).toBe(
+          properties["due_at"] === undefined && "day" in change
+            ? setDay
+            : item.dayOf({
+                ...row,
+                properties: { due_at: firstDay, ...properties },
+              }),
+        );
+        expect(item.there()).toEqual({
+          day,
+          title: row.properties["title"],
+          isOpen,
+        });
+        if ("title" in change)
+          expect(row.properties["title"]).toBe(change.title);
+        expect(
+          marfa.rows.filter((one) =>
+            marfa.tags.get(one.id)?.includes("conflicted-copy"),
+          ),
+        ).toEqual([]);
+      } finally {
+        await item.close();
+      }
+    },
+  );
+}
+
 type Step =
   | "run"
   | "unanswered run"

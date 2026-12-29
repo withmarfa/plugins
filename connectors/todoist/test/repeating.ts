@@ -15,26 +15,32 @@ interface Form {
   /** What follows the day in the due date, such as `T09:00:00`. */
   readonly time?: string;
   readonly timezone?: string;
+  readonly isOnce?: boolean;
 }
+
+/** A task due on the first day only. */
+export const dueOnce = (): Promise<DatedItem> =>
+  repeating({ time: "T08:00:00Z", timezone: "Europe/London", isOnce: true });
 
 /** A task that repeats each day from the first, with its due date in this form. */
 export async function repeating({
   time = "",
   timezone,
+  isOnce = false,
 }: Form = {}): Promise<DatedItem> {
-  const daily = (day: string) => ({
+  const dueOn = (day: string) => ({
     date: `${day}${time}`,
-    string: "every day",
+    string: isOnce ? day : "every day",
     lang: "en",
     timezone: timezone ?? null,
-    is_recurring: true,
+    is_recurring: !isOnce,
   });
   const marfa = await new ScriptedServer("todoist", {
     types: ["todoist.task"],
   }).start();
   const harness = new Harness(marfa);
   const todoist = await new TodoistStub(token).start();
-  todoist.put(todoist.task("r", { due: daily(firstDay) }));
+  todoist.put(todoist.task("r", { due: dueOn(firstDay) }));
   const completed: string[] = [];
   const known = new Set<string>();
   let last = todoist.tasks.get("r");
@@ -52,16 +58,20 @@ export async function repeating({
       known.add(uuid);
     }
   };
-  const editThere: RepeatingItem["editThere"] = (change) => {
+  const setClock = (): void => {
     todoist.now = new Date(marfa.time).toISOString().replace("Z", "000Z");
+  };
+  const editThere: RepeatingItem["editThere"] = (change) => {
+    setClock();
     todoist.edit(
       task().id,
-      "day" in change ? { due: daily(change.day) } : { content: change.title },
+      "day" in change ? { due: dueOn(change.day) } : { content: change.title },
     );
   };
   let row: string | undefined;
   return {
     marfa,
+    isOnce,
     row: () => marfa.byId((row ??= marfa.row(`${todoist.account}:r`).id)),
     // A whole day read from Todoist starts at midnight in the account's zone.
     dayOf: ({ properties: { due_at: due } }) =>
@@ -77,7 +87,9 @@ export async function repeating({
       isOpen: !task().checked,
     }),
     completeThere: () => {
-      editThere({ day: dayAfter(dayThere()) });
+      setClock();
+      if (isOnce) todoist.complete(task().id);
+      else editThere({ day: dayAfter(dayThere()) });
     },
     editThere,
     moveZone: () => {
@@ -86,7 +98,7 @@ export async function repeating({
     completed: () => completed,
     sends: () => todoist.commands().length,
     run: async (losesAnswers) => {
-      todoist.now = new Date(marfa.time).toISOString().replace("Z", "000Z");
+      setClock();
       const types = ["item_close", "item_update"];
       if (losesAnswers) for (const type of types) todoist.loseAnswer(type);
       const code = await start(

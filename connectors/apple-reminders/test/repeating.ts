@@ -8,23 +8,38 @@ interface Form {
   readonly time: string | null;
   readonly timeZone: string | null;
 }
+const eight: Form = { time: "08:00", timeZone: "Etc/UTC" };
+
+/** A reminder due on the first day only, which Reminders can delete for good at once. */
+export const dueOnce = (isForgotten = false): Promise<DatedItem> =>
+  repeating(eight, { isOnce: true, isForgotten });
 
 /** A reminder that repeats each day from the first, with its due date in this form. */
 export async function repeating(
-  form: Form = { time: "08:00", timeZone: "Etc/UTC" },
+  form = eight,
+  { isOnce = false, isForgotten = false } = {},
 ): Promise<DatedItem> {
   const dueOn = (date: string) => ({ date, ...form });
   const w = await world();
   const { marfa, bridge } = w;
   bridge.wall = () => marfa.time;
   const { id } = bridge.reminder("Daily", w.inbox, {
-    repeat: [{ frequency: 0, interval: 1 }],
+    repeat: isOnce ? null : [{ frequency: 0, interval: 1 }],
     due: dueOn(firstDay),
   });
+  let rowId: string | undefined;
+  const row = () => {
+    rowId ??= marfa.rows.find(
+      ({ source_id: key }) => key === reminderKey(id),
+    )?.id;
+    if (rowId === undefined) throw new Error("no row");
+    return marfa.byId(rowId);
+  };
   let last = bridge.reminders.get(id);
-  // As it was while it's deleted.
+  // Made again under another ID by a restore, and as it was while it's deleted.
   const there = () => {
-    last = bridge.reminders.get(id) ?? last;
+    const link = rowId === undefined ? id : row().properties["reminder_id"];
+    last = bridge.reminders.get(String(link)) ?? last;
     if (last === undefined) throw new Error("no reminder");
     return last;
   };
@@ -34,13 +49,8 @@ export async function repeating(
   const onPhone = new Set<string>();
   return {
     marfa,
-    row: () => {
-      const found = marfa.rows.find(
-        ({ source_id: key }) => key === reminderKey(id),
-      );
-      if (found === undefined) throw new Error("no row");
-      return found;
-    },
+    isOnce,
+    row,
     // A time on the day is read in London, where a day starts an hour early.
     dayOf: ({ properties: { due_at: due } }: Row) =>
       typeof due !== "string"
@@ -56,12 +66,12 @@ export async function repeating(
     }),
     completeThere: () => {
       const before = new Set(copies());
-      bridge.completeOnPhone(id);
+      bridge.completeOnPhone(there().id);
       for (const copy of copies()) if (!before.has(copy)) onPhone.add(copy.id);
     },
     editThere: (change) => {
       bridge.edit(
-        id,
+        there().id,
         "day" in change ? { due: dueOn(change.day) } : { title: change.title },
       );
     },
@@ -77,6 +87,8 @@ export async function repeating(
       bridge.loseNext = losesAnswers ? /\/change$/ : undefined;
       const code = await w.once();
       bridge.loseNext = undefined;
+      if (isForgotten)
+        for (const one of bridge.deleted.keys()) bridge.forget(one);
       return code;
     },
     close: () => w.close(),

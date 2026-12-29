@@ -3,8 +3,9 @@ import {
   completesNoOtherDay,
   completesOnceThroughTheBin,
   completesOnceInEveryForm,
+  keepsEditsThroughTheBin,
 } from "../../../kit/test/occurrence-table.js";
-import { repeating } from "./repeating.js";
+import { dueOnce, repeating } from "./repeating.js";
 
 completesOnceInEveryForm(
   "task",
@@ -32,4 +33,16 @@ describe("a repeating task is completed on the day that a person completed", () 
 
 describe("a repeating task that is binned and restored", () => {
   completesOnceThroughTheBin("task", () => repeating());
+});
+
+describe("a task due once that is binned and restored", () => {
+  keepsEditsThroughTheBin(dueOnce, {
+    "completes it": [{ status: "completed" }, false],
+    "cancels it": [{ status: "canceled" }, true],
+    "changes its zone": [{ timezone: "America/New_York" }, true],
+    "sets a time": [
+      { due_at: "2026-11-11T09:00:00.000Z", precision: "time" },
+      true,
+    ],
+  });
 });

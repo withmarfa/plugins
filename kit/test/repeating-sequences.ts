@@ -9,6 +9,8 @@ const first = Number(process.env["RANDOM_SEED"] ?? 1);
 /** One item that repeats each day, at a stand-in for a service, and its connector. */
 export interface RepeatingItem {
   readonly marfa: ScriptedServer;
+  /** It's due on one day only. */
+  readonly isOnce: boolean;
   readonly row: () => Row;
   /** The day that the row shows, on a type that has the date. */
   readonly dayOf: (row: Row) => string | undefined;
@@ -28,6 +30,7 @@ type Fault =
   | "a day completed that nobody completed in Marfa"
   | "a day completed other than the one completed in Marfa"
   | "a completion lost of an item that nobody changed at the service"
+  | "a completion lost of an item that is due once"
   | "a completion not sent with no word"
   | "a day that a person set lost with no copy"
   | "two sides that never agree"
@@ -118,7 +121,8 @@ async function sequence(
       `run ${how}: ${String(code)}, ${String(item.sends() - sends)} sent; row ${isOpen ? "open" : "completed"} ${shown()} ${String(row.properties["title"])}; there ${now.isOpen ? "open" : "completed"} ${now.day} ${now.title}`,
     );
     if (code !== 0 && how !== "killed") say("a run that failed");
-    for (const day of item.completed().slice(already)) {
+    const days = item.isOnce ? [] : item.completed().slice(already);
+    for (const day of days) {
       steps.push(`  completed ${day}`);
       if (moved?.day === day) moved.isTaken = true;
       // A date set once its completion was sent is no completion of that date.
@@ -131,7 +135,9 @@ async function sequence(
     }
     if (moved?.day === now.day) moved.isTaken = true;
     if (completion !== undefined && isOpen) {
-      if (completion.day !== last) {
+      // No step reopens it at the service.
+      if (item.isOnce) say("a completion lost of an item that is due once");
+      else if (completion.day !== last) {
         if (!completion.isApart)
           say(
             "a completion lost of an item that nobody changed at the service",
@@ -155,6 +161,11 @@ async function sequence(
   const edit = (properties: Record<string, unknown>): void => {
     marfa.edit(item.row().id, properties);
   };
+  const moveThere = (): void => {
+    item.editThere({ day: freshDay() });
+    setApart();
+    steps.push(`service moves to ${item.there().day}`);
+  };
   const act = async (at: number): Promise<void> => {
     const isCompleted = item.row().properties["status"] === "completed";
     const chance = random();
@@ -167,6 +178,7 @@ async function sequence(
         marfa.advance(60_000);
       };
       const { id } = item.row();
+      if (item.isOnce && random() < 0.5) moveThere();
       if (random() < 0.3) complete();
       steps.push("Marfa bins it");
       marfa.trash(id);
@@ -207,9 +219,7 @@ async function sequence(
       setApart();
       steps.push(`service completes, now ${item.there().day}`);
     } else if (chance < 0.58) {
-      item.editThere({ day: freshDay() });
-      setApart();
-      steps.push(`service moves to ${item.there().day}`);
+      moveThere();
     } else if (chance < 0.63) {
       item.editThere({ title: `service ${String(at)}` });
       steps.push(`service renames ${String(at)}`);
