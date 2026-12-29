@@ -988,6 +988,53 @@ describe("a kind that revives", () => {
 });
 
 describe("what the vendor changes of an item whose trash it didn't take, and says only once", () => {
+  it.each([
+    ["declined", 8192],
+    ["refused", 13_000],
+  ] as const)(
+    "is named, with the restore that brings it in, where there is no room for it: %s",
+    async (how, size) => {
+      const { server } = harness;
+      const item = { note: "Old", at: 1 };
+      const held: Vendor = { ...vendor(), revive: "delivered" };
+      held.twoWayRead = async (context) => {
+        if (item.at > Number(context.state.get("since") ?? 0))
+          await context.upsert(linkedType.id, [
+            {
+              source_id: "a:1",
+              properties: { ...one.properties, note: item.note },
+            },
+          ]);
+        context.state.set("since", String(item.at));
+      };
+      const run = async (): Promise<void> => {
+        expect(await harness.twoWay(held)).toBe(0);
+        server.advance(60_000);
+      };
+      await run();
+      const { id } = server.row("a:1");
+      const unkept = () => harness.problems()[`change-unkept:${id}`];
+      server.trash(id);
+      if (how === "refused") held.refused = new Map([[id, "not allowed"]]);
+      else held.declined = new Set([id]);
+      await run();
+      expect(unkept()).toBeUndefined();
+      Object.assign(item, { note: "n".repeat(size), at: 2 });
+      for (let each = 0; each < 2; each += 1) {
+        await run();
+        expect(unkept()).toBe(
+          `the vendor changed note of ${id} while it is in the bin, and Marfa has no room to keep that for a restore. To bring the change to Marfa, restore ${id}. Until then, each run reads the vendor from before that change`,
+        );
+      }
+      held.refused = held.declined = undefined;
+      server.restore(id);
+      await run();
+      await run();
+      expect(server.byId(id).properties["note"]).toBe(item.note);
+      expect(harness.problems()).toEqual({});
+    },
+  );
+
   const near = {
     id: "test.near",
     cardinality: "many-to-many" as const,

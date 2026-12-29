@@ -41,11 +41,17 @@ interface Service {
   readonly journaled?: boolean;
   // Starts an item made again without a status as it starts a new one.
   readonly restarts?: boolean;
+  // Brings the item back when it's restored, and answers its trash with the link.
+  readonly revives?: boolean;
+  // Is read once more just before a trash.
+  readonly rereads?: boolean;
 }
 
 // A service that is never told of a cleared status, nor of "doing", since the
 // owner's type has no exact pair for either.
-async function begin({ place, dated, delta, journaled, restarts }: Service) {
+async function begin(service: Service) {
+  const { place, dated, delta, journaled, restarts, revives, rereads } =
+    service;
   const { server } = harness;
   server.types.set(testType.id, { ...kindType });
   server.installType({
@@ -83,6 +89,7 @@ async function begin({ place, dated, delta, journaled, restarts }: Service) {
     kindType,
     kindFields: [...testFields, "status"],
     journaled: journaled === true,
+    revive: revives === true,
   };
   Object.assign(held, {
     twoWayRead: async (context) => {
@@ -90,12 +97,17 @@ async function begin({ place, dated, delta, journaled, restarts }: Service) {
         await context.upsert(testType.id, [entry()]);
     },
     answer: ({ kind, changed, item: { properties } }) => {
-      if (kind === "trashed") item.isThere = false;
+      if (kind === "trashed") {
+        item.isThere = false;
+        if (revives === true)
+          return { source_id: item.link, properties: { vendor_id: item.link } };
+      }
       if (!changed.has("status")) return undefined;
       sent.push(String(properties["status"]));
       Object.assign(item, { status: properties["status"], at: server.time });
       return undefined;
     },
+    last: () => (rereads === true && item.isThere ? entry() : undefined),
     remaking: ({ item: { properties } }) => {
       const { fails } = use;
       use.fails = undefined;
@@ -121,6 +133,7 @@ async function begin({ place, dated, delta, journaled, restarts }: Service) {
   await run();
   const { id } = server.row("v1");
   return {
+    id,
     item,
     use,
     sent,
@@ -230,6 +243,78 @@ describe("a word that the service isn't told of, on an item that it makes again"
     },
   );
 
+  it.each(
+    every<Omit<Service, "place"> & { word?: string | null }>(
+      [{ word: null }, { word: "Blocked" }],
+      [{ journaled: true }, { journaled: false }],
+      [{ dated: true }, { dated: false }],
+    ),
+  )(
+    "stands where the answer to the trash gives the link alone: %o",
+    async ({ word = null, ...service }) => {
+      const w = await begin({
+        place: "progress",
+        restarts: true,
+        revives: true,
+        ...service,
+      });
+      w.set(word);
+      await w.run();
+      await w.bin();
+      w.restore();
+      await w.run();
+      await w.run();
+      expect(w.item).toMatchObject({ isThere: true, status: "open" });
+      expect(w.here()).toBe(word);
+      expect(w.sent).toEqual([]);
+    },
+  );
+
+  const later = every<Omit<Service, "place"> & { inBin?: boolean }>(
+    [{ restarts: true }, { restarts: false }],
+    [{ journaled: true }, { journaled: false }],
+    [{ dated: true }, { dated: false }],
+    [{ inBin: true }, { inBin: false }],
+  );
+  it.each(later)(
+    "stays cleared over what the service set just before the trash: %o",
+    async ({ inBin, ...service }) => {
+      const w = await begin({ place: "progress", rereads: true, ...service });
+      w.changes("started");
+      if (inBin === true) w.set(null);
+      await w.bin();
+      w.restore();
+      if (inBin !== true) w.set(null);
+      for (let run = 0; run < 3; run += 1) {
+        await w.run();
+        expect(w.here()).toBeNull();
+      }
+      expect(w.item).toMatchObject({
+        isThere: true,
+        status: service.restarts === true ? "open" : "started",
+      });
+      expect(w.sent).toEqual([]);
+      w.changes("done");
+      await w.run();
+      expect(w.here()).toBe("done");
+    },
+  );
+
+  it.each(["Blocked", null])(
+    "gives way, from %s, to what the service set just before the trash, which only the remade item shows",
+    async (word) => {
+      const w = await begin({ place: "progress", revives: true });
+      w.set(word);
+      await w.run();
+      w.changes("started");
+      await w.bin();
+      w.restore();
+      await w.run();
+      await w.run();
+      expect([w.here(), w.item.status]).toEqual(["started", "started"]);
+    },
+  );
+
   it("is where the service started it, where no person set one", async () => {
     const w = await begin({ place: "status", restarts: true });
     w.changes("started");
@@ -245,22 +330,85 @@ describe("a word that the service isn't told of, on an item that it makes again"
 
 describe("a word that a person sets back once the service has gone on to another", () => {
   it.each(
-    every<Omit<Service, "restarts">>(
+    every<Omit<Service, "restarts"> & { between?: boolean }>(
       [{ place: "status" }, { place: "progress" }],
       [{ dated: true } as Service, { dated: false } as Service],
       [{ delta: true } as Service, { delta: false } as Service],
+      [
+        { between: true } as Service & { between: boolean },
+        { between: false } as Service & { between: boolean },
+      ],
     ),
-  )("goes to the service: %o", async (service) => {
+  )("goes to the service: %o", async ({ between, ...service }) => {
     const w = await begin(service);
-    w.changes("started");
+    if (between === true) w.changes("started");
     w.set(null);
     await w.run();
+    if (between !== true) w.changes("started");
     w.set("done");
     await w.run();
+    expect(w.here()).toBe("done");
     await w.run();
     expect(w.sent).toEqual(["done"]);
     expect(w.item.status).toBe("done");
     expect(w.here()).toBe("done");
     expect(unsent()).toBeUndefined();
+  });
+});
+
+describe("a status in a Marfa restored from a backup that has the item in the bin", () => {
+  const kept = (id: string): string | undefined =>
+    harness.problems()[`conflict-kept:${id}`];
+  const binned = async (
+    place: Service["place"],
+    when: "before" | "in the bin" | "since",
+    word: string | null,
+  ) => {
+    const w = await begin({ place, rereads: true, dated: true });
+    if (when === "before") {
+      w.set(word);
+      await w.run();
+    }
+    w.changes("started");
+    if (when === "in the bin") w.set(word);
+    await w.bin();
+    harness.server.restoreElsewhere();
+    w.restore();
+    if (when === "since") w.set(word);
+    w.sent.length = 0;
+    await w.run();
+    return w;
+  };
+
+  it("is said to stay in Marfa where its edit waited in the backup", async () => {
+    const w = await binned("status", "in the bin", "open");
+    expect(kept(w.id)).toBe(
+      `the change made in Marfa to status on ${w.id} is the later one, so the vendor's is not written and Marfa's stays in Marfa only`,
+    );
+    await w.run();
+    expect([w.here(), w.sent]).toEqual(["open", []]);
+  });
+
+  it("is said to be carried back where it was set since", async () => {
+    const w = await binned("status", "since", "open");
+    expect(kept(w.id)).toMatch(/ and Marfa's is carried back$/);
+    await w.run();
+    expect([w.here(), w.sent]).toEqual(["open", ["open"]]);
+  });
+
+  it.each(["before", "in the bin", "since"] as const)(
+    "keeps a text of the person's own that was set %s",
+    async (when) => {
+      const w = await binned("progress", when, "Blocked");
+      await w.run();
+      expect(w.here()).toBe("Blocked");
+      expect(w.sent).toEqual([]);
+      expect(unsent()).toBeDefined();
+    },
+  );
+
+  it("is the service's where nobody set one since", async () => {
+    const w = await binned("progress", "before", null);
+    expect(w.here()).toBe("started");
   });
 });

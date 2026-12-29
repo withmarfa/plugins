@@ -712,7 +712,8 @@ describe("the limit on an answer", () => {
       return limit.signal;
     });
     harness.server.accessToken = () => {
-      for (const limit of limits) limit.abort();
+      for (const limit of limits)
+        limit.abort(new DOMException("too long", "TimeoutError"));
       return { status: 200, body: {}, hang: true };
     };
     const lines: string[] = [];

@@ -5290,6 +5290,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       const change = await trashOf(over);
       if (change !== undefined)
         refuse(over, change, new Refused(unkeptText(id, news.named)));
+      else
+        raised.set(
+          `change-unkept:${id}`,
+          `the vendor changed ${news.named.map(namedField).join(", ")} of ${id} while it is in the bin, and Marfa has no room to keep that for a restore. To bring the change to Marfa, restore ${over}. Until then, each run reads the vendor from before that change`,
+        );
     }
     await store.keep(noted, check);
   };
@@ -7256,10 +7261,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     for (const [key, message] of dropped.conditions()) raised.set(key, message);
   };
   // A restore from before the first run here isn't sent, so nothing later brings the
-  // row what the vendor had changed before the trash.
+  // row what the vendor had changed before the trash. A status word that the vendor
+  // isn't told of stays, since nothing says whether a person set it since.
   const takeKept = async (
+    { fieldMap }: Spec,
     listed: ReadonlyMap<string, TaggedRow>,
   ): Promise<ReadonlyMap<string, TaggedRow>> => {
+    const status = fieldMap?.statusField();
     const back = [...listed].flatMap(([id, { item }]) => {
       const held = store.get(id);
       if (
@@ -7268,7 +7276,13 @@ export async function runOnce<E extends SettingsDeclaration>(
         held.newer === undefined
       )
         return [];
-      store.set(id, { ...held, newer: { ...held.newer, sought: true } });
+      const word = status && literalOf(item.properties, status);
+      const own = word && !fieldMap?.exactLiteral(word) ? [status] : [];
+      const properties = without(held.newer.properties, new Set(own)) ?? {};
+      store.set(id, {
+        ...held,
+        newer: { ...held.newer, properties, sought: true },
+      });
       return [id];
     });
     if (back.length === 0) return listed;
@@ -7286,7 +7300,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     const { rows } = lane(spec.type);
     await rows.vetOwners([...found.values()].map(({ item }) => item));
     await store.fetch(found.keys());
-    const listed = beganRestored(spec.type) ? await takeKept(found) : found;
+    const listed = beganRestored(spec.type)
+      ? await takeKept(spec, found)
+      : found;
     const begun = carriedKinds[spec.type];
     const edges = await connections.edgesOf(
       [...listed.keys()].filter((id) =>
@@ -7423,6 +7439,9 @@ export async function runOnce<E extends SettingsDeclaration>(
               };
         if (fits(marked)) next = marked;
         store.set(id, next);
+        // Said as the row took what the vendor had changed, so before it settled.
+        const { kept } = store.get(id)?.unsaid ?? {};
+        if (kept !== undefined) rows.sayKept(id, kept);
       }
       if (link !== next.link) keepAgreedLink(kind, item, next);
     }
@@ -7845,7 +7864,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             holdsAddress(error.unnamed) ||
             logger.redact(said).length > conditionCap
           ) {
-            said = `${find}look it up by that link`;
+            said = `${find}look it up by the link that ${id} held before${quoted(error.unnamed)}`;
           }
         }
         raised.set(`link-taken:${id}`, said);
@@ -10170,6 +10189,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   // What is agreed of the status of an item that the vendor made again by this. No
   // read says it of one that waits on another type.
   const withoutStatusOf = (
+    { fieldMap }: Spec,
     { changed }: Change,
     status: string | undefined,
     agreement: Agreement,
@@ -10181,7 +10201,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     before?.newer?.properties[status] !== undefined ||
     isWaiting(id)
       ? agreement
-      : madeWithout(agreement, status, properties);
+      : madeWithout(fieldMap, agreement, status, properties);
   // Of what an item was connected to, one made again is known to hold only what it
   // was handed. The vendor can bring back the rest, which a read tells.
   const connectedAsHanded = (
@@ -10350,7 +10370,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           base = { ...base, connections: agreed };
         }
         if (record.operation === "remake")
-          base = withoutStatusOf(change, status, base, before, live);
+          base = withoutStatusOf(kind, change, status, base, before, live);
         settle(
           kind,
           change.item,
@@ -11898,6 +11918,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         const status = kind.outboundStatusField;
         const vendor = { ...side };
         const unstated = withoutStatusOf(
+          kind,
           change,
           status,
           agreement,

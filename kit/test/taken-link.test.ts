@@ -480,16 +480,18 @@ describe("a kind mapped onto a shared type", () => {
   });
 
   it.each([
-    ["too long to show, rather than a cut one", long.padEnd(400, "Zm9v")],
-    ["that holds a person's address", "ada@example.com/e1"],
-  ])("gives no command for a link %s", async (_, link) => {
+    ["too long to show, rather than a cut one", long.padEnd(400, "Zm9v"), ""],
+    ["that holds a person's address", "ada@example.com/e1", " …/e1"],
+  ])("gives no command for a link %s", async (_, link, shown) => {
     const type = { ...linkedType, id: "common.entry" };
     const { held, id } = await mapped(type, false, link);
     expect(await run(held)).toEqual([]);
     expect(taken(id)).not.toContain(link);
     expect(taken(id)).not.toContain("marfa items lookup");
     expect(taken(id)).toMatch(
-      /delete that item permanently\. To find that item, look it up by that link$/,
+      new RegExp(
+        `delete that item permanently\\. To find that item, look it up by the link that ${id} held before${shown}$`,
+      ),
     );
   });
 

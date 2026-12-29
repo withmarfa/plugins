@@ -195,8 +195,9 @@ export function startedOn(
 }
 
 // The vendor made the item again without the word that a person set, so what it
-// says first is where it started it.
+// says first is where it started it, or the word that it last had.
 export function madeWithout(
+  map: StatusMap | undefined,
   agreement: Agreement,
   field: string,
   properties: Readonly<Record<string, unknown>>,
@@ -205,11 +206,21 @@ export function madeWithout(
   if (paired === undefined || literalOf(properties, field) === paired.base)
     return agreement;
   const vendor = { ...agreement.vendor };
-  const unheard = { ...paired };
+  const last = lastVendorWord(paired);
+  const unheard = {
+    ...paired,
+    ...(last !== undefined && { base: pairedOn(map, paired, last).base }),
+  };
   Reflect.deleteProperty(vendor, field);
   for (const key of ["vendor", "sent"] as const)
     Reflect.deleteProperty(unheard, key);
-  return { ...agreement, vendor, paired: unheard };
+  const next: Agreement = { ...agreement, vendor, paired: unheard };
+  // Else settling puts the word from before the trash back as the vendor's.
+  if (agreement.beforeBin !== undefined) {
+    next.beforeBin = { ...agreement.beforeBin };
+    Reflect.deleteProperty(next.beforeBin, field);
+  }
+  return next;
 }
 
 // The pair as it stood once the vendor took this word from the row, or states
@@ -308,18 +319,20 @@ export function settleInbound(input: {
   // The vendor's word moved while an edit, since undone, waited.
   const undone = !localEdit && input.agreement?.moved?.[field] !== undefined;
   const keepEdit =
-    localEdit &&
-    (input.preserveLocal === true ||
-      input.adopted === true ||
-      input.finer === true ||
-      (exact &&
-        (input.merged.kept.includes(field) ||
-          input.merged.merging.includes(field))));
+    // One set back to the agreed word is no `localEdit`, though the merge kept it.
+    (pending && exact && input.merged.kept.includes(field)) ||
+    (localEdit &&
+      (input.preserveLocal === true ||
+        input.adopted === true ||
+        input.finer === true ||
+        (exact &&
+          (input.merged.kept.includes(field) ||
+            input.merged.merging.includes(field)))));
   const adopted = input.finer === true || (input.adopted === true && !pending);
   const take =
     !adopted &&
     landing !== undefined &&
-    (previous === undefined || (isFirst && (!exact || !localEdit))
+    (previous === undefined || (isFirst && !localEdit)
       ? !keepFirst
       : undone
         ? input.merged.taken.includes(field)

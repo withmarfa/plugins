@@ -90,7 +90,7 @@ import {
   withOriginalTags,
   type TagChoice,
 } from "./tags.js";
-import { ownWord, unsentMark } from "./unsent.js";
+import { ownWord, permitsStatus, unsentMark } from "./unsent.js";
 import {
   cleaned,
   copied,
@@ -4094,9 +4094,25 @@ export class Rows {
 
   sayKept(id: string, fields: readonly string[]): void {
     const kept = this.store.settled(id, "kept", fields);
+    const left = kept.filter((field) => this.staysHere(id, field));
+    const goes =
+      left.length === kept.length
+        ? "stays in Marfa only"
+        : `is carried back${left.length === 0 ? "" : `, except for ${left.join(", ")}, which stays in Marfa only`}`;
     this.hooks.condition(
       `conflict-kept:${id}`,
-      `the change made in Marfa to ${kept.join(", ")} on ${id} is the later one, so the vendor's is not written and Marfa's is carried back`,
+      `the change made in Marfa to ${kept.join(", ")} on ${id} is the later one, so the vendor's is not written and Marfa's ${goes}`,
+    );
+  }
+
+  // The field was settled as it stood, or is a status that the vendor isn't told of.
+  private staysHere(id: string, field: string): boolean {
+    const row = this.known(id);
+    return (
+      row !== undefined &&
+      (this.store.get(id)?.unsent?.[field]?.mark ===
+        unsentMark(this.kind, row, field) ||
+        (field === this.statusField() && !permitsStatus(this.kind, row, field)))
     );
   }
 
