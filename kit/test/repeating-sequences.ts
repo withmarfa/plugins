@@ -6,10 +6,9 @@ import { coreTask, type Row, type ScriptedServer } from "./scripted-server.js";
 const count = Number(process.env["RANDOM_SEQUENCES"] ?? 8);
 const first = Number(process.env["RANDOM_SEED"] ?? 1);
 
-/** One item that repeats each day, at a stand-in for a service, and its connector. */
+/** One item that repeats each day, or is due once, at a stand-in for a service, and its connector. */
 export interface RepeatingItem {
   readonly marfa: ScriptedServer;
-  /** It's due on one day only. */
   readonly isOnce: boolean;
   readonly row: () => Row;
   /** The day that the row shows, on a type that has the date. */
