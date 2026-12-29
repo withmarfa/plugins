@@ -4,6 +4,7 @@ import {
   type Change,
   type ConnectionDefinition,
   type Entry,
+  type Item,
 } from "../src/define.js";
 import { Unreachable } from "../src/rows.js";
 import { Harness, linkedType, testFields } from "./harness.js";
@@ -14,8 +15,9 @@ beforeEach(async () => {
   harness = await Harness.create();
   harness.server.grants = {
     type_permissions: { [linkedType.id]: "write" },
-    edge_permissions: { "parent-of": "write" },
+    edge_permissions: { "parent-of": "write", [nearTo.id]: "write" },
   };
+  harness.server.installConnection(nearTo);
 });
 afterEach(() => harness.close());
 
@@ -27,12 +29,20 @@ const childOf: ConnectionDefinition = {
   to_type_constraints: [linkedType.id],
 };
 
+const nearTo: ConnectionDefinition = {
+  id: "near-to",
+  cardinality: "many-to-many",
+  from_type_constraints: [linkedType.id],
+  to_type_constraints: [linkedType.id],
+};
+
 interface Page {
   title?: string;
   note?: string;
   tags?: string[];
   favorite?: boolean;
   under?: string;
+  near?: string[];
   at?: string;
 }
 
@@ -50,8 +60,14 @@ function service(
     journals?: boolean;
     // Runs once the item is read for its delete.
     asRead?: () => void;
+    // Deletes with nothing read again.
+    blind?: boolean;
+    // What the connector keeps beside the entry.
+    value?: string;
   } = {};
   const made: Change[] = [];
+  const kept: boolean[] = [];
+  const since: (readonly string[])[] = [];
   const entry = (id: string, page: Page): Entry => ({
     source_id: id,
     properties: { title: page.title ?? id, note: page.note, vendor_id: id },
@@ -61,6 +77,10 @@ function service(
           page.under === undefined
             ? []
             : [{ type: linkedType.id, id: page.under }],
+        [nearTo.id]: (page.near ?? []).map((one) => ({
+          type: linkedType.id,
+          id: one,
+        })),
       },
     }),
     tags: page.tags ?? [],
@@ -72,7 +92,7 @@ function service(
   const connector = defineConnector({
     name: "test",
     source: "test",
-    ...(owns === undefined && { connections: [childOf] }),
+    ...(owns === undefined && { connections: [childOf, nearTo] }),
     types: [
       {
         name: "entry",
@@ -121,20 +141,37 @@ function service(
           if (changed.has(field))
             page[field] = typeof value === "string" ? value : "";
         }
+        const { [childOf.id]: moved, [nearTo.id]: beside } =
+          change.connections ?? {};
+        const links = (rows: readonly Item[] = []) =>
+          rows.map((one) => linkOf({ item: one }));
+        if (moved !== undefined) {
+          const [over] = links(moved.added);
+          Reflect.deleteProperty(page, "under");
+          if (over !== undefined) page.under = over;
+        }
+        if (beside !== undefined)
+          page.near = [
+            ...(page.near ?? []).filter(
+              (one) => !links(beside.removed).includes(one),
+            ),
+            ...links(beside.added),
+          ];
         return entry(id, page);
       }
       const under = [...held].filter(([, one]) => one.under === id);
       const { items } = await context.inspect(linkedType.id, {
         links: under.map(([one]) => one),
       });
-      for (const row of [item, ...items]) {
-        const one = held.get(linkOf({ item: row }));
-        if (one !== undefined)
-          await context.keepBeforeTrash(
-            row,
-            undefined,
-            entry(linkOf({ item: row }), one),
+      for (const row of use.blind === true ? [] : [item, ...items]) {
+        const link = linkOf({ item: row });
+        const one = held.get(link);
+        if (one === undefined) continue;
+        if (row.state === "trashed")
+          kept.push(
+            await context.keepBeforeTrash(row, use.value, entry(link, one)),
           );
+        else since.push(await context.changedSince(row, entry(link, one)));
       }
       use.asRead?.();
       await journal(() => {
@@ -176,6 +213,8 @@ function service(
     held,
     use,
     made,
+    kept,
+    since,
     run,
     once: async () => {
       const code = await run();
@@ -209,11 +248,17 @@ const theirs = { title: "One", note: "Theirs" };
 const known = new Set<string>();
 
 describe.each([
-  ["the run read", known],
-  ["only the connector read, just before the delete", new Set(["a"])],
-])("what the vendor changed before the trash, which %s", (_, unread) => {
+  ["the run read", known, false],
+  ["the run read, and the connector no more", known, true],
+  ["only the connector read, just before the delete", new Set(["a"]), false],
+])("what the vendor changed before the trash, which %s", (_, unread, blind) => {
+  const serving = (pages: Record<string, Page>) => {
+    const f = service(pages);
+    f.use.blind = blind;
+    return f;
+  };
   const changed = async (to: Page, from: Page = old) => {
-    const f = service({ a: { ...from, at: now() } });
+    const f = serving({ a: { ...from, at: now() } });
     await f.once();
     f.use.unread = unread;
     f.held.set("a", { ...to, at: now() });
@@ -240,11 +285,11 @@ describe.each([
     expect(row("a").properties["note"]).toBeUndefined();
   });
 
-  it("holds for tags, the favorite and a connection, beside what a person tagged", async () => {
-    const f = service({
+  it("holds for tags, the favorite and connections, beside what a person tagged", async () => {
+    const f = serving({
       top: {},
       other: {},
-      a: { ...old, tags: ["x", "y"], under: "top" },
+      a: { ...old, tags: ["x", "y"], under: "top", near: ["top"] },
     });
     await f.once();
     f.use.unread = unread;
@@ -253,6 +298,7 @@ describe.each([
       tags: ["y", "z"],
       favorite: true,
       under: "other",
+      near: ["other"],
     });
     harness.server.setTags(row("a").id, ["x", "y", "mine"]);
     await binned("a", f);
@@ -264,6 +310,10 @@ describe.each([
       row("a").id,
     ]);
     expect(harness.server.targetsOf(row("top").id, "parent-of")).toEqual([]);
+    expect(harness.server.targetsOf(row("a").id, nearTo.id)).toEqual([
+      row("other").id,
+    ]);
+    expect(said()).toEqual([]);
   });
 
   it.each([
@@ -272,7 +322,7 @@ describe.each([
   ])(
     "meets an edit made in Marfa %s, not yet sent, as in a read",
     async (when, wins, says) => {
-      const f = service({ a: { ...old, at: now() } });
+      const f = serving({ a: { ...old, at: now() } });
       await f.once();
       f.use.unread = unread;
       const { id } = row("a");
@@ -375,7 +425,7 @@ describe.each([
     await f.once();
     expect(f.held.get("a")?.note).toBe(note);
     expect(harness.problems()[`change-refused:${id}`]).toContain(
-      `the vendor changed note of ${id} just before it went to the bin, which is too long to keep for a restore, so the item stays at the vendor`,
+      `the vendor changed note of ${id} just before it went to the bin, and Marfa has no room to keep that for a restore, so the item stays at the vendor`,
     );
     delete f.use.unread;
     await restored("a", f);
@@ -385,6 +435,122 @@ describe.each([
     expect([...f.held]).toEqual([]);
     await restored("a", f);
     expect(f.held.get("a+")?.note).toBe(note);
+  });
+
+  it("isn't deleted with the item above it where it's too long to keep", async () => {
+    const note = "n".repeat(13_000);
+    const f = serving({ a: { ...old }, b: { ...old, under: "a" } });
+    await f.once();
+    f.use.unread = unread.size > 0 ? new Set(["a", "b"]) : known;
+    f.held.set("b", { title: "Two", note, under: "a" });
+    await binned("a", f);
+    await f.once();
+    expect([...f.held.keys()]).toEqual(["a", "b"]);
+    expect(harness.problems()[`change-refused:${row("a").id}`]).toContain(
+      `the vendor changed title, note of ${row("b").id} just before it went to the bin`,
+    );
+    delete f.use.unread;
+    await restored("a", f);
+    expect(row("b").properties["note"]).toBe(note);
+    await binned("a", f);
+    expect([...f.held]).toEqual([]);
+  });
+
+  it("is said where the item it moved under is in the bin, and the one it left takes it back", async () => {
+    const f = serving({ top: {}, other: {}, a: { ...old, under: "top" } });
+    await f.once();
+    f.use.unread = unread;
+    f.held.set("a", { ...old, under: "other" });
+    await binned("a", f);
+    await binned("other", f);
+    harness.server.restore(row("a").id);
+    await f.once();
+    const [a, other, top] = [row("a").id, row("other").id, row("top").id];
+    expect(harness.problems()).toEqual({
+      [`restored-apart:${a}:child-of`]: `the vendor had changed the child-of connections of ${a} just before its trash, to ${other}, which is in the bin, so its restore leaves it connected to ${top} instead`,
+    });
+    await f.once();
+    expect(f.held.get("a+")?.under).toBe("top");
+    expect(harness.server.targetsOf(top, "parent-of")).toEqual([a]);
+    expect(said()).toEqual([]);
+  });
+
+  it("is said where neither the item it moved under nor the one it left is there", async () => {
+    const f = serving({ top: {}, other: {}, a: { ...old, under: "top" } });
+    await f.once();
+    f.use.unread = unread;
+    f.held.set("a", { ...old, under: "other" });
+    await binned("a", f);
+    await binned("other", f);
+    harness.server.purgeById(row("top").id);
+    await f.once();
+    harness.server.restore(row("a").id);
+    await f.once();
+    const [a, other] = [row("a").id, row("other").id];
+    expect(harness.problems()).toEqual({
+      [`restored-apart:${a}:child-of`]: `the vendor had changed the child-of connections of ${a} just before its trash, to ${other}, which is in the bin, so its restore leaves it with none`,
+    });
+    await f.once();
+    expect(f.held.get("a+")).toMatchObject(old);
+    expect(f.held.get("a+")?.under).toBeUndefined();
+    expect(said()).toEqual([]);
+  });
+
+  it("is the item it moved under where that comes back in the same run", async () => {
+    const f = serving({ top: {}, other: {}, a: { ...old, under: "top" } });
+    await f.once();
+    f.use.unread = unread;
+    f.held.set("a", { ...old, under: "other" });
+    await binned("a", f);
+    await binned("other", f);
+    harness.server.restore(row("a").id);
+    harness.server.restore(row("other").id);
+    await f.once();
+    await f.once();
+    await f.once();
+    expect(f.held.get("a+")?.under).toBe("other+");
+    expect(said()).toEqual([]);
+  });
+
+  it("waits a run at its restore for an item that Marfa doesn't hold, then comes back without it", async () => {
+    const f = serving({ top: {}, a: { ...old, under: "top" } });
+    await f.once();
+    f.use.unread = unread;
+    f.held.set("a", { ...old, under: "ghost" });
+    await binned("a", f);
+    expect([...f.held.keys()]).toEqual(["top"]);
+    expect(said()).toEqual([]);
+    const [a, top] = [row("a").id, row("top").id];
+    harness.server.restore(a);
+    await f.once();
+    expect(harness.problems()).toEqual({
+      [`restore-waits:${a}`]: `the restore of ${a} waits for the next run, since the vendor had connected it to ghost just before its trash, which Marfa doesn't hold yet`,
+    });
+    expect([...f.held.keys()]).toEqual(["top"]);
+    await f.once();
+    expect(harness.problems()).toEqual({
+      [`restored-apart:${a}:child-of`]: `the vendor had changed the child-of connections of ${a} just before its trash, to ghost, which Marfa doesn't hold, so its restore leaves it connected to ${top} instead`,
+    });
+    await f.once();
+    expect(f.held.get("a+")?.under).toBe("top");
+    expect(said()).toEqual([]);
+  });
+
+  it("is an item that Marfa first holds after the trash", async () => {
+    const f = serving({ top: {}, a: { ...old, under: "top" } });
+    await f.once();
+    f.use.unread = new Set([...unread, "new"]);
+    f.held.set("new", {});
+    f.held.set("a", { ...old, under: "new" });
+    await binned("a", f);
+    expect([...f.held.keys()]).toEqual(["top", "new"]);
+    f.use.unread = known;
+    harness.server.restore(row("a").id);
+    await f.once();
+    await f.once();
+    await f.once();
+    expect(f.held.get("a+")?.under).toBe("new");
+    expect(said()).toEqual([]);
   });
 
   it("is dropped with a row purged from the bin", async () => {
@@ -399,7 +565,7 @@ describe.each([
   });
 
   it("comes back with each item that a trash took along", async () => {
-    const f = service({ a: { ...old }, b: { ...old, under: "a" } });
+    const f = serving({ a: { ...old }, b: { ...old, under: "a" } });
     await f.once();
     f.use.unread = unread.size > 0 ? new Set(["a", "b"]) : known;
     f.held.set("a", theirs);
@@ -576,4 +742,171 @@ it.each([false, true])(
       }
   },
   120_000,
+);
+
+describe("an item that nobody changed at the vendor", () => {
+  const goes = async (f: ReturnType<typeof service>, id = "a") => {
+    await binned(id, f);
+    expect(f.held.has(id)).toBe(false);
+    expect(said()).toEqual([]);
+  };
+
+  it.each([true, false])(
+    "goes though what it's connected to never reaches Marfa (read again: %s)",
+    async (again) => {
+      const f = service({ a: { ...old, under: "ghost", near: ["ghost"] } });
+      f.use.blind = !again;
+      await f.once();
+      await f.once();
+      await goes(f);
+    },
+  );
+
+  it("goes though Marfa refuses to connect it as the vendor does", async () => {
+    const f = service({ top: {}, a: { ...old, near: ["top"] } });
+    // Set as the connection is written, since a start checks the edge type.
+    harness.server.beforeAnswer = ({ path }) => {
+      const type = harness.server.edgeTypes.get(nearTo.id);
+      if (type !== undefined)
+        type["to_type_constraints"] = [
+          path.startsWith("/edges") ? "test.other" : linkedType.id,
+        ];
+    };
+    await f.once();
+    expect(harness.agreement(row("a").id)).toHaveProperty("refusals");
+    await binned("a", f);
+    expect(f.held.has("a")).toBe(false);
+  });
+
+  it("goes though what it was connected to was purged", async () => {
+    const f = service({ top: {}, a: { ...old, under: "top", near: ["top"] } });
+    await f.once();
+    harness.server.purgeById(row("top").id);
+    harness.server.trash(row("a").id);
+    f.held.set("top", {});
+    await f.once();
+    expect(f.held.has("a")).toBe(false);
+  });
+
+  it("goes though its agreement has no room for a restore", async () => {
+    const near = Array.from({ length: 330 }, (_, at) => `t${String(at)}`);
+    const f = service({
+      a: { ...old, near },
+      ...Object.fromEntries(near.map((one) => [one, {}])),
+    });
+    await f.once();
+    await f.once();
+    expect(
+      JSON.stringify(harness.agreement(row("a").id)).length,
+    ).toBeGreaterThan(12 * 1024);
+    await goes(f);
+  });
+
+  const tagged = (count: number, size: number): string[] =>
+    Array.from(
+      { length: count },
+      (_, at) => `${String(at)}-${"t".repeat(size)}`,
+    );
+  it.each([
+    [300, 30],
+    [500, 50],
+    [750, 10],
+  ])("goes with %i tags, more than Marfa holds", async (count, size) => {
+    const f = service({ a: { ...old, tags: tagged(count, size) } });
+    await f.once();
+    await goes(f);
+  });
+
+  it("goes with more tags than Marfa holds, agreed by a kit that kept no mark of them", async () => {
+    const f = service({ a: { ...old, tags: tagged(300, 30) } });
+    await f.once();
+    const { id } = row("a");
+    const agreement = harness.agreement(id) as { tags: { over?: string } };
+    expect(agreement.tags.over).toBeDefined();
+    delete agreement.tags.over;
+    await goes(f);
+  });
+
+  it("stays where one tag more was added past those that Marfa holds, until a run has said so", async () => {
+    const tags = tagged(300, 30);
+    const f = service({ a: { ...old, tags } });
+    await f.once();
+    const { id } = row("a");
+    f.held.set("a", { ...old, tags: [...tags, "new"] });
+    await binned("a", f);
+    expect(f.held.has("a")).toBe(true);
+    expect(harness.problems()[`change-refused:${id}`]).toContain(
+      `the vendor changed tags of ${id}`,
+    );
+    harness.server.restore(id);
+    await f.once();
+    expect(said()).toEqual([`tags-cap:${id}`]);
+    await goes(f);
+  });
+});
+
+it("is kept though the connector's own value has no room beside it", async () => {
+  const f = service({ a: old });
+  await f.once();
+  const note = "n".repeat(8_050);
+  f.use.unread = new Set(["a"]);
+  f.use.value = "v".repeat(500);
+  f.held.set("a", { title: "One", note });
+  await binned("a", f);
+  expect(f.kept).toEqual([false]);
+  await restored("a", f);
+  expect(f.held.get("a+")?.note).toBe(note);
+  expect(row("a").properties["note"]).toBe(note);
+});
+
+it("names each part of an active row that the vendor changed below the item trashed", async () => {
+  const f = service({
+    a: old,
+    b: { ...old, under: "a", tags: ["x"], near: ["a"] },
+    c: { ...old, under: "a" },
+  });
+  await f.once();
+  // The trash of the row above, with neither below it in the bin yet.
+  harness.server.trash(row("a").id);
+  for (const id of ["b", "c"]) harness.server.restore(row(id).id);
+  f.use.unread = new Set(["b"]);
+  f.held.set("b", {
+    title: "One",
+    note: "Theirs",
+    under: "a",
+    tags: ["x", "late"],
+    favorite: true,
+  });
+  await f.once();
+  expect(f.since).toEqual([["note", "tags", "favorite", nearTo.id], []]);
+});
+
+it.each([1, 2, 6])(
+  "waits with the restore where the row changed as it was written, %i times",
+  async (times) => {
+    const f = service({ a: old });
+    await f.once();
+    const { id } = row("a");
+    f.held.set("a", theirs);
+    await binned("a", f);
+    harness.server.restore(id);
+    for (let at = 0; at < times; at += 1)
+      harness.server.refuseWhere(
+        `PATCH /items/${id}`,
+        () => true,
+        409,
+        "version_conflict",
+      );
+    await f.once();
+    expect([...f.held]).toEqual([]);
+    expect(harness.problems()).toEqual({
+      [`restore-waits:${id}`]: `the restore of ${id} waits for the next run, since what the vendor changed of it just before its trash, note, could not be written to it in this one`,
+    });
+    harness.server.stopRefusing();
+    await f.once();
+    await f.once();
+    expect([...f.held.values()]).toMatchObject([theirs]);
+    expect(row("a").properties["note"]).toBe("Theirs");
+    expect(said()).toEqual([]);
+  },
 );

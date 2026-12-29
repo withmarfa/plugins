@@ -226,9 +226,15 @@ export interface Newer {
   // By the kind's own fields, `null` for one the vendor cleared.
   readonly properties: Readonly<Record<string, JsonValue>>;
   readonly changed_at?: string;
-  // The rows it is connected to, by each type that changed.
-  readonly connections?: Readonly<Record<string, readonly string[]>>;
+  // All that it is connected to, by each type that changed.
+  readonly connections?: Readonly<Record<string, readonly NewerTarget[]>>;
+  // A restore has waited for one of those that Marfa didn't hold.
+  readonly sought?: true;
 }
+
+// A row's ID, since its link can change before the restore, or the key of a target
+// that Marfa doesn't hold.
+export type NewerTarget = string | readonly [string, number];
 
 export interface EdgeWrite {
   readonly added: readonly string[];
@@ -566,6 +572,9 @@ export interface AgreedTags {
   // A mark of the tags `original_values` holds as the row was last settled;
   // absent for none.
   left?: string;
+  // A mark of the vendor's tags that a full row had no room for as it was last
+  // settled.
+  over?: string;
   seen?: { tags?: string[]; favorite?: boolean };
   due?: true;
   // As the fields' `writing`: onto a row last changed at `since`.

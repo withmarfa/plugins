@@ -39,7 +39,6 @@ import {
   withSentEdges,
   type Agreement,
   type EdgeWrite,
-  type Newer,
   type Unsent,
   unsettled,
 } from "./agreement.js";
@@ -120,6 +119,7 @@ import {
   type CopyKept,
   type OwnTombstone,
   type Purged,
+  type Unwritten,
   type Spec,
   specFor,
 } from "./rows.js";
@@ -285,7 +285,7 @@ import {
   carriedTags,
   favoriteTag,
   fitTags,
-  notedTags,
+  newerTags,
   remadeTags,
   tagsChanged,
   withHeldTags,
@@ -3826,6 +3826,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         `refused:${sourceId}`,
         `the server refused ${sourceId}: ${reason}`,
       ),
+    unwritten: (told: readonly Unwritten[]) => keepUnwritten(told),
     omitted: () => {
       if (activeScope !== undefined) activeScope.blocked = "row-refused";
     },
@@ -5106,34 +5107,103 @@ export async function runOnce<E extends SettingsDeclaration>(
         compared,
       );
   };
-  const unkeptText = (
-    id: string,
-    { properties, connections: moved = {} }: Newer,
-  ): string => {
-    const named = [...Object.keys(properties), ...Object.keys(moved)];
-    return `the vendor changed ${named.join(", ") || "the tags"} of ${id} just before it went to the bin, which is too long to keep for a restore, so the item stays at the vendor. To delete it, restore it, let a run bring the change to Marfa, and delete it again`;
+  const unkeptText = (id: string, named: readonly string[]): string =>
+    `the vendor changed ${named.map(namedField).join(", ")} of ${id} just before it went to the bin, and Marfa has no room to keep that for a restore, so the item stays at the vendor. To delete it, restore it, let a run bring the change to Marfa, and delete it again`;
+  interface News {
+    readonly named: readonly string[];
+    // The row's agreement with it, or none where that has no room for it.
+    readonly kept: Agreement | undefined;
+  }
+  // Without `theirs` where it has no room for that beside what a restore adds.
+  const withRoom = (agreement: Agreement): Agreement | undefined => {
+    const next = { ...agreement };
+    if (!fits(next, restoreBytes)) Reflect.deleteProperty(next, "theirs");
+    const kept = JSON.stringify([next.beforeTrash, next.newer]);
+    return Buffer.byteLength(kept) <= beforeTrashBytes &&
+      fits(next, restoreBytes)
+      ? next
+      : undefined;
   };
-  // What the vendor's entry has newer than a row in the bin, as its agreement keeps
-  // it.
-  const newerIn = async (
-    id: string,
+  // What an entry holds that is newer than what the two sides agreed on the row:
+  // nothing, what a restore is to have of it, or more than the row has room for.
+  // Whichever reading brings it, this alone decides whether a delete may go.
+  const newsOf = async (
+    { item, spec, rows }: { item: Item; spec: Spec; rows: Rows },
     agreement: Agreement,
-    now: Entry,
-  ): Promise<Pick<Agreement, "tags"> & { newer: Newer }> => {
-    const found = await find(id);
-    if (found === undefined) return { newer: { properties: {} } };
-    const { item, spec, rows } = found;
-    const moved = await connections.newerOf(agreement, spec, now.connections);
-    if (moved === undefined)
-      throw new Unreachable(
-        `the vendor connected ${id} to an item that Marfa doesn't hold yet, so its trash waits for a run that reads it`,
-      );
-    const tags = spec.tags && notedTags(spec.tags, agreement.tags, now);
-    const newer = { properties: {}, ...rows.newerOf(agreement, item, now) };
-    if (now.connections !== undefined)
-      if (Object.keys(moved).length > 0) newer.connections = moved;
-      else Reflect.deleteProperty(newer, "connections");
-    return { newer, ...(tags !== undefined && { tags }) };
+    entry: Entry,
+  ): Promise<News> => {
+    const { source_id } = entry;
+    const now = rows.isBehind(agreement, item, entry)
+      ? { source_id, properties: {}, keep: spec.fields }
+      : entry;
+    const { newer } = agreement;
+    const properties = rows.newerOf(item, agreement, now);
+    const connected = {
+      ...without(
+        newer?.connections,
+        new Set(Object.keys(now.connections ?? {})),
+      ),
+      ...(await connections.newerOf(item, spec, agreement, now.connections)),
+    };
+    const { named: tagged, tags = agreement.tags } =
+      spec.tags === undefined
+        ? { named: [] }
+        : newerTags(spec.tags, agreement.tags, now);
+    const named = [
+      ...Object.keys(properties),
+      ...tagged,
+      ...Object.keys(connected),
+    ];
+    const changedAt =
+      now.changed_at ??
+      (isDeepStrictEqual(properties, newer?.properties)
+        ? newer?.changed_at
+        : undefined);
+    const kept: Agreement = {
+      ...agreement,
+      ...((named.length > 0 || newer !== undefined) && {
+        newer: {
+          properties,
+          ...(changedAt !== undefined && { changed_at: changedAt }),
+          ...(Object.keys(connected).length > 0 && { connections: connected }),
+        },
+      }),
+      ...(tags !== undefined && { tags }),
+    };
+    return { named, kept: named.length === 0 ? kept : withRoom(kept) };
+  };
+  // The trashes whose delete would take what the vendor changed and a restore
+  // couldn't bring back.
+  const unkept = new Set<string>();
+  const keepUnwritten = async (told: readonly Unwritten[]): Promise<void> => {
+    await connections.know(told.map(({ given }) => given));
+    const noted: string[] = [];
+    for (const { row, given, isTold } of told) {
+      const { id } = row;
+      const found = inLane(id);
+      const agreement = store.get(id);
+      if (found === undefined || agreement === undefined) continue;
+      const news = await newsOf(found, agreement, given);
+      const kept = news.kept ?? { ...agreement, newer: { properties: {} } };
+      const isCascaded = agreement.stateBy === "cascade";
+      if (
+        !isDeepStrictEqual(kept, agreement) ||
+        (isTold && agreement.doubted !== true)
+      ) {
+        store.set(id, {
+          ...(isCascaded ? kept : stateEdited(kept, row)),
+          doubted: true,
+        });
+        noted.push(id);
+      }
+      if (news.kept !== undefined) continue;
+      const over = (isCascaded ? row.trashed_with : undefined) ?? id;
+      unkept.add(over);
+      const change = await trashOf(over);
+      if (change !== undefined)
+        refuse(over, change, new Refused(unkeptText(id, news.named)));
+    }
+    await store.keep(noted, check);
   };
   // Settles with the vendor's item what `holdIfMoved` found, as a read of it
   // would, and answers whether the rest of the row's change may go.
@@ -5387,56 +5457,61 @@ export async function runOnce<E extends SettingsDeclaration>(
       const { kind } = activeOutbound.change;
       outboundBusy = true;
       try {
-        await store.fetch([item.id]);
-        const agreement = store.get(item.id);
-        if (agreement === undefined) return false;
-        const wanted =
+        const { id } = item;
+        await store.fetch([id]);
+        const agreement = store.get(id);
+        if (agreement === undefined) {
+          if (now === undefined) return false;
+          throw new Refused(
+            `nothing is agreed on ${id} yet, so what the vendor changed of it isn't known, and the item stays at the vendor. To delete it, restore it, let a run bring it to Marfa, and delete it again`,
+          );
+        }
+        const { beforeTrash } = agreement;
+        const given =
           typeof value === "function"
-            ? value(structuredClone(agreement.beforeTrash))
+            ? value(structuredClone(beforeTrash))
             : value;
-        if (wanted === undefined && now === undefined) return true;
-        const kept =
-          wanted === undefined
-            ? agreement.beforeTrash
-            : (checkedJson(wanted) as JsonValue);
-        const newer = now && (await newerIn(item.id, agreement, now));
+        if (given === undefined && now === undefined) return true;
+        const wanted =
+          given === undefined ? undefined : (checkedJson(given) as JsonValue);
         const trashing = agreement.state !== "trashed";
         if (trashing && kind !== "trashed") return false;
         if (trashing && agreement.waiting?.[stateKey] === undefined)
           throw new Unreachable(
-            `${item.id} went to the bin after this run read Marfa, so the trash waits for the next run`,
+            `${id} went to the bin after this run read Marfa, so the trash waits for the next run`,
           );
-        // `undefined` where the row has no room for them.
-        const keeping = (values: Partial<Agreement>): Agreement | undefined => {
-          const next: Agreement = {
-            ...agreement,
-            ...values,
-            // Sent next, so it may land unanswered.
-            ...(trashing && { doubted: true as const }),
-          };
-          if (!fits(next, restoreBytes)) Reflect.deleteProperty(next, "theirs");
-          const size = JSON.stringify([next.beforeTrash, next.newer]);
-          return Buffer.byteLength(size) <= beforeTrashBytes &&
-            fits(next, restoreBytes)
-            ? next
-            : undefined;
+        const found = now && (await find(id));
+        const bare = { ...agreement };
+        Reflect.deleteProperty(bare, "beforeTrash");
+        const { named, kept } =
+          now === undefined || found === undefined
+            ? { named: [], kept: bare }
+            : await newsOf(found, bare, now);
+        const beside = (one: JsonValue | undefined): Agreement | undefined =>
+          kept && { ...kept, ...(one !== undefined && { beforeTrash: one }) };
+        const roomFor = (one: JsonValue | undefined): Agreement | undefined => {
+          const next = beside(one);
+          return next && withRoom(next);
         };
-        if (newer !== undefined && !keeping({ ...newer, beforeTrash: null }))
-          throw new Refused(unkeptText(item.id, newer.newer));
-        const next = keeping({
-          ...newer,
-          ...(kept !== undefined && { beforeTrash: kept }),
-        });
-        if (next === undefined) return false;
-        store.set(item.id, next);
+        const full = wanted === undefined ? undefined : roomFor(wanted);
+        const next =
+          full ??
+          (named.length === 0 ? beside(beforeTrash) : roomFor(beforeTrash));
+        if (next === undefined) throw new Refused(unkeptText(id, named));
+        // Sent next, so it may land unanswered.
+        const saved = { ...next, ...(trashing && { doubted: true as const }) };
+        if (!isDeepStrictEqual(saved, agreement)) store.set(id, saved);
         try {
-          await store.flush([item.id], check);
+          await store.flush([id], check);
         } catch (error) {
           if (!(error instanceof AgreementBlocked)) throw error;
-          store.set(item.id, agreement);
-          return false;
+          store.set(id, agreement);
+          if (named.length === 0) return false;
+          throw new Unreachable(
+            `Marfa kept nothing of what the vendor changed of ${id}, so its trash waits for the next run`,
+          );
         }
-        return true;
+        return wanted === undefined || full !== undefined;
       } finally {
         outboundBusy = false;
       }
@@ -5446,10 +5521,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       await store.fetch([item.id]);
       const found = await find(item.id);
       const agreement = store.get(item.id);
-      if (found === undefined || agreement === undefined) return [];
-      const asAgreed = { ...agreement, newer: { properties: {} } };
-      const newer = found.rows.newerOf(asAgreed, found.item, now);
-      return Object.keys(newer?.properties ?? {});
+      if (found === undefined) return [];
+      return agreement === undefined
+        ? Object.keys(now.properties)
+        : (await newsOf(found, agreement, now)).named;
     },
     holdDeletes: (batch) => {
       if (!preflighting)
@@ -9073,12 +9148,29 @@ export async function runOnce<E extends SettingsDeclaration>(
         );
       }
       if (newer.connections === undefined) continue;
-      await connections.takeNewer(id, newer.connections);
+      const unheld = await connections.takeNewer(
+        id,
+        newer.connections,
+        newer.sought === true,
+      );
+      if (unheld.length > 0) {
+        behind.add(id);
+        raised.set(
+          `restore-waits:${id}`,
+          `the restore of ${id} waits for the next run, since the vendor had connected it to ${unheld.join(", ")} just before its trash, which Marfa doesn't hold yet`,
+        );
+      }
       const now = store.get(id);
       if (now !== undefined)
         store.set(id, {
           ...now,
-          newer: { properties: now.newer?.properties ?? {} },
+          newer: {
+            properties: now.newer?.properties ?? {},
+            ...(unheld.length > 0 && {
+              connections: newer.connections,
+              sought: true,
+            }),
+          },
         });
     }
     if (tagged.size > 0) await tagSync(false).settleAll(tagged);
@@ -9222,6 +9314,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       return;
     if (!(await releaseRefused(change))) return;
     if (refusedBefore(current.id, agreement, change)) return;
+    if (changeKind === "trashed" && unkept.has(current.id)) return;
     if (declinedBefore(current.id, agreement, change)) return;
     if (waits) {
       leaves(current.id, moved, waitsToBeRead(current.id));

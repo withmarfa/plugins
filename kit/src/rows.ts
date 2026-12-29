@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import {
   agreeAnswered,
   agreedLink,
@@ -31,7 +30,6 @@ import {
   type Agreement,
   type AgreedTags,
   type Merged,
-  type Newer,
 } from "./agreement.js";
 import { namedField, stampStatus, unviewed, type FieldMap } from "./mapping.js";
 import {
@@ -64,7 +62,6 @@ import {
   besideOf,
   fits,
   fitsWhole,
-  restoreBytes,
   theirsBytes,
   type Store,
 } from "./store.js";
@@ -760,6 +757,7 @@ export interface Hooks {
   // Sets the entry aside, as the vendor gave it, unless there is no room.
   setAside?(type: string, given: Entry, error: Refusal): boolean;
   dealtWith?(type: string, entry: Entry): void;
+  unwritten?(rows: readonly Unwritten[]): Promise<void>;
   omitted?(): void;
   // A connection is not as the vendor has it, and nothing is kept to mend it.
   unresolved?(): void;
@@ -791,6 +789,15 @@ export interface Hooks {
   // Notes the tombstones the kit's purges left, each row with the parts its
   // purge took, of any type.
   purged?(purges: readonly Purged[]): Promise<void>;
+}
+
+// An entry of a row in the bin that a restore makes again, whose item the vendor
+// still has.
+export interface Unwritten {
+  readonly row: Item;
+  readonly given: Entry;
+  // It says something that the two sides haven't agreed.
+  readonly isTold: boolean;
 }
 
 export interface Purged {
@@ -860,6 +867,7 @@ export class Rows {
   ownersCopies = 0;
   revived = 0;
   private batch = batch();
+  private unwritten: Unwritten[] = [];
   private readonly buried = new Map<string, Tombstone>();
   private readonly asked = new Set<string>();
   readonly marked = new Set<string>();
@@ -1366,6 +1374,9 @@ export class Rows {
       if (write !== undefined) writes.set(found.id, write);
     }
     await this.writeAll(writes);
+    const { unwritten } = this;
+    this.unwritten = [];
+    if (unwritten.length > 0) await this.hooks.unwritten?.(unwritten);
     const making: Making[] = [];
     for (const [given, row] of creates) {
       const entry = await this.uploaded(given);
@@ -1631,51 +1642,48 @@ export class Rows {
   }
 
   // Of an entry the vendor may say only once, for a row in the bin whose own trash
-  // it hasn't taken: the tags wait for the restore, which asks for the rest again.
+  // it hasn't taken: the restore asks for what isn't kept here again.
   private keepUnwritten(row: Item, entry: Entry): void {
     const agreement = this.store.get(row.id);
     if (agreement === undefined) return;
     const isCascaded = agreement.stateBy === "cascade";
     if (agreement.state === "trashed" && !isCascaded) return;
-    const tags = this.tagsNoted(agreement, agreement.tags, entry);
     const isTold =
       laterThan(entry.changed_at, agreement.changedAt) ||
       !this.unchangedSince(agreement, entry);
     // Where a trash closes the item, what it says now can be the trash's own.
-    const newer =
-      this.kind.revive === false
-        ? this.newerOf(agreement, row, this.given.get(entry.source_id) ?? entry)
-        : agreement.newer;
-    if (
-      tags === undefined &&
-      (agreement.doubted === true || !isTold) &&
-      isDeepStrictEqual(newer, agreement.newer)
-    )
+    if (this.kind.revive === false) {
+      const given = this.given.get(entry.source_id) ?? entry;
+      this.unwritten.push({ row, given, isTold });
       return;
-    const next: Agreement = {
+    }
+    const tags = this.tagsNoted(agreement, agreement.tags, entry);
+    if (tags === undefined && (agreement.doubted === true || !isTold)) return;
+    this.store.set(row.id, {
       ...(isCascaded ? agreement : stateEdited(agreement, row)),
       ...(tags !== undefined && { tags }),
       doubted: true,
-    };
-    const whole = { ...next, ...(newer !== undefined && { newer }) };
-    this.store.set(
-      row.id,
-      fits(whole, restoreBytes)
-        ? whole
-        : { ...next, newer: { properties: {} } },
+    });
+  }
+
+  // Whether the entry is older than what is known of the vendor's item.
+  isBehind(agreement: Agreement, row: Item, given: Entry): boolean {
+    const { changedAt } = this.comparable(agreement, row, given);
+    return (
+      given.changed_at !== undefined &&
+      [changedAt, agreement.newer?.changed_at].some((known) =>
+        laterThan(known, given.changed_at),
+      )
     );
   }
 
-  // What the vendor's entry has newer than the row in the bin, in place of what an
-  // earlier one had. A field that it leaves out stays as that one had it.
-  newerOf(agreement: Agreement, row: Item, given: Entry): Newer | undefined {
-    const { newer } = agreement;
-    if (
-      newer !== undefined &&
-      given.changed_at !== undefined &&
-      laterThan(newer.changed_at, given.changed_at)
-    )
-      return newer;
+  // Each field of the row that the vendor changed since the two sides agreed, with
+  // its value there. One that the entry leaves out stays as an earlier one had it.
+  newerOf(
+    row: Item,
+    agreement: Agreement,
+    given: Entry,
+  ): Readonly<Record<string, JsonValue>> {
     const { link, derived } = this.kind;
     const compared = this.kind.fields.filter(
       (field) =>
@@ -1694,26 +1702,13 @@ export class Rows {
         return isNews ? [[field, value]] : [];
       }),
     );
-    const properties = {
+    return {
       ...Object.fromEntries(
-        Object.entries(newer?.properties ?? {}).filter(([field]) =>
+        Object.entries(agreement.newer?.properties ?? {}).filter(([field]) =>
           given.keep?.includes(field),
         ),
       ),
       ...(JSON.parse(JSON.stringify(said)) as Record<string, JsonValue>),
-    };
-    const left = newer?.connections;
-    if (Object.keys(properties).length === 0 && left === undefined)
-      return newer && { properties };
-    const changedAt =
-      given.changed_at ??
-      (isDeepStrictEqual(properties, newer?.properties)
-        ? newer?.changed_at
-        : undefined);
-    return {
-      properties,
-      ...(changedAt !== undefined && { changed_at: changedAt }),
-      ...(left !== undefined && { connections: left }),
     };
   }
 

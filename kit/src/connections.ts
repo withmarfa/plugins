@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import {
   agreedOnEdges,
   agreedPosition,
@@ -12,6 +11,7 @@ import {
   type Agreement,
   type EdgeWrite,
   type Newer,
+  type NewerTarget,
   type Refusals,
 } from "./agreement.js";
 import type {
@@ -53,6 +53,11 @@ function targetOf(key: string): Target {
   const at = key.indexOf(" ");
   return { type: key.slice(0, at), id: key.slice(at + 1) };
 }
+
+const placeOf = (target: NewerTarget): { at: string; position?: number } =>
+  typeof target === "string"
+    ? { at: target }
+    : { at: target[0], position: target[1] };
 
 // What the vendor names of a type and Marfa does not hold: each target by its
 // key, with the vendor's position of it, or of one drawn, not yet written.
@@ -2139,53 +2144,147 @@ export class Connections {
     }
   }
 
-  // The rows that the entry of a row in the bin connects it to, by each type that
-  // the vendor changed since the two sides agreed. None where one isn't known.
+  // Every target in one lookup, before each entry asks for its own.
+  async know(entries: readonly Entry[]): Promise<void> {
+    await this.resolve(
+      entries.flatMap(({ connections }) =>
+        Object.values(connections ?? {}).flat(),
+      ),
+    );
+  }
+
+  // All that the entry of a row connects it to, by each type that the vendor
+  // changed since the two sides agreed.
   async newerOf(
-    agreement: Agreement,
+    { id }: Pick<Item, "id">,
     spec: Spec,
+    agreement: Agreement,
     named: Entry["connections"] = {},
-  ): Promise<Newer["connections"]> {
-    const newer: Record<string, string[]> = {};
+  ): Promise<Readonly<Record<string, readonly NewerTarget[]>>> {
+    const newer: Record<string, NewerTarget[]> = {};
     for (const [type, targets] of Object.entries(named)) {
-      const readable = targets.filter((target) => !this.isOff(target.type));
-      if (!spec.connections.has(type) || readable.length < targets.length)
+      if (
+        !spec.connections.has(type) ||
+        targets.some((target) => this.isOff(target.type))
+      )
         continue;
-      const { found, purged } = await this.resolve(targets);
-      const ids: string[] = [];
+      const pending = agreement.pending?.[type] ?? [];
+      const { found, purged } = await this.resolve([
+        ...targets,
+        ...pending.filter((key) => key !== allKey).map(targetOf),
+      ]);
+      const rows = targets.flatMap((target) => found.get(keyOf(target)) ?? []);
+      if (this.symmetric.has(type))
+        await this.store.fetch(rows.map((row) => row.id));
+      const refused = agreement.refusals?.[type]?.targets ?? [];
+      const agreed = new Set(vendorConnections(agreement, type));
+      const now: NewerTarget[] = [];
+      let isMoved = false;
       for (const target of targets) {
-        const row = found.get(keyOf(target));
-        if (row !== undefined) ids.push(row.id);
-        else if (!purged.has(keyOf(target))) return undefined;
+        const key = keyOf(target);
+        const row = found.get(key)?.id;
+        if (row === undefined && purged.has(key)) continue;
+        // One that the other end holds is agreed there.
+        if (
+          row !== undefined &&
+          this.symmetric.has(type) &&
+          !agreed.has(row) &&
+          this.claims(row, type, id)
+        )
+          continue;
+        const { position } = target;
+        const isAgreed =
+          refused.includes(key) ||
+          (row === undefined ? pending.includes(key) : agreed.has(row));
+        const at =
+          (row && agreedPosition(agreement, type, row)?.vendor) ??
+          agreement.pendingAt?.[type]?.[key];
+        isMoved ||= !isAgreed || (position !== undefined && position !== at);
+        now.push(
+          position === undefined ? (row ?? key) : [row ?? key, position],
+        );
+        if (row !== undefined) agreed.delete(row);
       }
-      const agreed = vendorConnections(agreement, type) ?? [];
-      if (!isDeepStrictEqual(ids.sort(), agreed.sort())) newer[type] = ids;
+      // One that a purge took is no change of the vendor's.
+      if (!isMoved && agreed.size > 0)
+        isMoved = (await this.rows([...agreed])).size > 0;
+      if (isMoved) newer[type] = now;
     }
     return newer;
   }
 
-  // Connects a row, now out of the bin, as a read of the vendor would have.
+  // Connects a row, now out of the bin, as a read of the vendor would have, but
+  // leaves it the one that it may hold where Marfa can't draw the vendor's. Answers
+  // the targets that Marfa doesn't hold, with nothing done, unless it `gaveUp`.
   async takeNewer(
     id: string,
     newer: NonNullable<Newer["connections"]>,
-  ): Promise<void> {
-    await this.rows(Object.values(newer).flat());
-    const targets = (ids: readonly string[]): Target[] =>
-      ids.flatMap((one) => {
-        const key = this.keyOfRow(one);
-        return key === undefined ? [] : [targetOf(key)];
-      });
-    await this.connect(
-      new Map([
-        [
-          id,
-          Object.fromEntries(
-            Object.entries(newer).map(([type, ids]) => [type, targets(ids)]),
-          ),
-        ],
-      ]),
-      [],
+    gaveUp: boolean,
+  ): Promise<readonly string[]> {
+    const all = Object.values(newer).flat().map(placeOf);
+    const isKey = (at: string): boolean => at.includes(" ");
+    const rows = await this.rows(
+      all.flatMap(({ at }) => (isKey(at) ? [] : [at])),
     );
+    const { found, purged } = await this.resolve(
+      all.flatMap(({ at }) => (isKey(at) ? [targetOf(at)] : [])),
+    );
+    const unheld = all.filter(
+      ({ at }) => isKey(at) && !found.has(at) && !purged.has(at),
+    );
+    if (unheld.length > 0 && !gaveUp)
+      return unheld.map(({ at }) => targetOf(at).id);
+    const named: Record<string, Target[]> = {};
+    for (const [type, targets] of Object.entries(newer)) {
+      const kind = this.kinds.get(type);
+      if (kind === undefined) continue;
+      const live: Target[] = [];
+      const lost: string[] = [];
+      for (const { at, position } of targets.map(placeOf)) {
+        const row = rows.get(at) ?? found.get(at);
+        const key = row && this.keyOfRow(row.id);
+        if (row?.state === "trashed")
+          lost.push(`${row.id}, which is in the bin`);
+        else if (key !== undefined)
+          live.push({
+            ...targetOf(key),
+            ...(position !== undefined && { position }),
+          });
+        else
+          lost.push(
+            isKey(at) && !purged.has(at)
+              ? `${targetOf(at).id}, which Marfa doesn't hold`
+              : `${isKey(at) ? targetOf(at).id : at}, which was deleted for good`,
+          );
+      }
+      const keeps = lost.length > 0 && holdsOne(kind);
+      if (!keeps) named[type] = live;
+      if (lost.length === 0) continue;
+      const left = keeps ? await this.liveOf(id, type) : [];
+      this.hooks.condition(
+        `restored-apart:${id}:${type}`,
+        `the vendor had changed the ${type} connections of ${id} just before its trash, to ${lost.join(", and ")}, so its restore leaves ${
+          !keeps
+            ? `${lost.length > 1 ? "those" : "that one"} out`
+            : left.length > 0
+              ? `it connected to ${left.join(", ")} instead`
+              : "it with none"
+        }`,
+      );
+    }
+    if (Object.keys(named).length > 0)
+      await this.connect(new Map([[id, named]]), []);
+    return [];
+  }
+
+  private async liveOf(id: string, type: string): Promise<string[]> {
+    const edges = (await this.edgesOf([id])).get(id)?.edges ?? [];
+    const rows = await this.rows(
+      edges.flatMap((edge) => (edge.edge_type === type ? [edge.to_id] : [])),
+    );
+    return [...rows.values()]
+      .filter(({ state }) => state !== "trashed")
+      .map((row) => row.id);
   }
 
   private keyOfRow(id: string): string | undefined {
