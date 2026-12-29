@@ -10139,19 +10139,25 @@ export async function runOnce<E extends SettingsDeclaration>(
   // What is agreed of the status of an item that the vendor made again by this. No
   // read says it of one that waits on another type.
   const withoutStatusOf = (
-    { fieldMap }: Spec,
+    { fieldMap, startWords = new Set() }: Spec,
     { changed }: Change,
     status: string | undefined,
     agreement: Agreement,
     before: Agreement | undefined,
     { id, properties }: Item,
-  ): Agreement =>
-    status === undefined ||
-    changed.has(status) ||
-    before?.newer?.properties[status] !== undefined ||
-    isWaiting(id)
+  ): Agreement => {
+    // The answer to the trash gave it as a change, so said again it is no start.
+    const isGiven = (field: string): boolean =>
+      before?.beforeBin?.[field] !== undefined &&
+      [...startWords].some((word) => mark(word) === at(before.vendor, field));
+    return status === undefined ||
+      changed.has(status) ||
+      before?.newer?.properties[status] !== undefined ||
+      isGiven(status) ||
+      isWaiting(id)
       ? agreement
       : madeWithout(fieldMap, agreement, status, properties);
+  };
   // Of what an item was connected to, one made again is known to hold only what it
   // was handed. The vendor can bring back the rest, which a read tells.
   const connectedAsHanded = (

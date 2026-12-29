@@ -47,6 +47,8 @@ interface Service {
   readonly rereads?: boolean;
   // Leaves an item that the kit made again out of what changed.
   readonly skipsOwn?: boolean;
+  // Answers a trash with the item as it was.
+  readonly answers?: boolean;
 }
 
 // A service that is never told of a cleared status, nor of "doing", since the
@@ -54,7 +56,7 @@ interface Service {
 async function begin(service: Service) {
   const { place, dated, delta, journaled, restarts, revives, rereads } =
     service;
-  const { skipsOwn } = service;
+  const { skipsOwn, answers } = service;
   const { server } = harness;
   server.types.set(testType.id, { ...kindType });
   server.installType({
@@ -87,6 +89,11 @@ async function begin(service: Service) {
     properties: { title: "One", status: item.status, vendor_id: item.link },
     ...(dated === true && { changed_at: new Date(item.at).toISOString() }),
   });
+  const putOff = (): Unreachable =>
+    new Unreachable("busy", {
+      requestNotApplied: true,
+      retryAt: new Date(server.time + 1000).toISOString(),
+    });
   const held = {
     ...vendor(),
     kindType,
@@ -101,7 +108,11 @@ async function begin(service: Service) {
     },
     answer: ({ kind, changed, item: { properties } }) => {
       if (kind === "trashed") {
+        const { fails } = use;
+        use.fails = undefined;
+        if (fails === "put off") throw putOff();
         item.isThere = false;
+        if (answers === true) return entry();
         if (revives === true)
           return { source_id: item.link, properties: { vendor_id: item.link } };
       }
@@ -115,11 +126,7 @@ async function begin(service: Service) {
       const { fails } = use;
       use.fails = undefined;
       if (fails === "before") throw new Unreachable("not sent");
-      if (fails === "put off")
-        throw new Unreachable("busy", {
-          requestNotApplied: true,
-          retryAt: new Date(server.time + 1000).toISOString(),
-        });
+      if (fails === "put off") throw putOff();
       const { status = restarts === true ? "open" : item.status } = properties;
       const at = skipsOwn === true ? item.at : server.time;
       if (!item.isThere)
@@ -135,6 +142,9 @@ async function begin(service: Service) {
   };
   await run();
   const { id } = server.row("v1");
+  const comesBack = (): void => {
+    held.gone = new Map([[id, "v1+"]]);
+  };
   return {
     id,
     item,
@@ -155,8 +165,9 @@ async function begin(service: Service) {
       server.trash(id);
       await run();
       expect(item.isThere).toBe(false);
-      held.gone = new Map([[id, "v1+"]]);
+      comesBack();
     },
+    comesBack,
     restore: () => {
       server.advance(1000);
       server.restore(id);
@@ -343,6 +354,38 @@ describe("a word that the service isn't told of, on an item that it makes again"
       for (let run = 0; run < 3; run += 1) {
         await w.run();
         expect([w.here(), w.item.status]).toEqual(["started", "started"]);
+      }
+      expect(w.sent).toEqual([]);
+    },
+  );
+
+  it.each(
+    every<Omit<Service, "place">>(
+      [{ restarts: true }, { restarts: false }],
+      [{ journaled: true }, { journaled: false }],
+    ),
+  )(
+    "gives way to a later one that only the answer to the trash gave, also where that is one it starts items at: %o",
+    async (service) => {
+      const w = await begin({
+        place: "progress",
+        dated: true,
+        answers: true,
+        ...service,
+      });
+      w.set(null);
+      w.use.fails = "put off";
+      harness.server.trash(w.id);
+      await w.run();
+      expect(w.item.isThere).toBe(true);
+      w.changes("open");
+      await w.run();
+      expect(w.item.isThere).toBe(false);
+      w.comesBack();
+      w.restore();
+      for (let run = 0; run < 2; run += 1) {
+        await w.run();
+        expect([w.here(), w.item.status]).toEqual(["open", "open"]);
       }
       expect(w.sent).toEqual([]);
     },
