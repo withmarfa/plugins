@@ -1,6 +1,7 @@
-import { createServer, type Server } from "node:http";
+import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { crc32, deflateSync } from "node:zlib";
+import { createResettingServer } from "./resetting-server.js";
 
 export interface StubHighlight {
   _id: string;
@@ -145,7 +146,7 @@ export class RaindropStub {
   private nextHighlight = 1;
 
   constructor(readonly token: string) {
-    this.http = createServer((req, res) => {
+    this.http = createResettingServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on("data", (chunk: Buffer) => chunks.push(chunk));
       req.on("end", () => {

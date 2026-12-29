@@ -1,11 +1,8 @@
-import {
-  createServer,
-  type IncomingHttpHeaders,
-  type ServerResponse,
-} from "node:http";
+import { createServer, type IncomingHttpHeaders } from "node:http";
 import { spawn } from "node:child_process";
 import { connect, type AddressInfo, type Socket } from "node:net";
 import { gunzipSync } from "node:zlib";
+import { createResettingServer } from "../../scripts/proof/resetting-server.js";
 
 interface OtlpValue {
   stringValue?: string;
@@ -89,8 +86,7 @@ export async function startCollector(
   mode: "answer" | "hang" | "refuse" = "answer",
 ): Promise<Collector> {
   const posts: Post[] = [];
-  const held: ServerResponse[] = [];
-  const server = createServer((request, response) => {
+  const server = createResettingServer((request, response) => {
     void (async () => {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk as Buffer);
@@ -103,10 +99,7 @@ export async function startCollector(
             ? gunzipSync(raw).toString("utf8")
             : raw.toString("utf8"),
       });
-      if (mode === "hang") {
-        held.push(response);
-        return;
-      }
+      if (mode === "hang") return;
       response.writeHead(mode === "refuse" ? 503 : 200, {
         "Content-Type": "application/json",
       });
@@ -156,7 +149,6 @@ export async function startCollector(
       ),
     close: () =>
       new Promise((resolve) => {
-        for (const response of held.splice(0)) response.destroy();
         server.closeAllConnections();
         server.close(() => {
           resolve();

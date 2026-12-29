@@ -1,5 +1,6 @@
-import { createServer, type Server } from "node:http";
+import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { createResettingServer } from "./resetting-server.js";
 
 type Json = Record<string, unknown>;
 
@@ -53,7 +54,7 @@ export class CalendarStub {
   url = "";
 
   async start(): Promise<this> {
-    this.server = createServer((request, response) => {
+    this.server = createResettingServer((request, response) => {
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {

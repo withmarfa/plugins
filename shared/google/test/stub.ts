@@ -1,4 +1,4 @@
-import { createServer, type Server } from "node:http";
+import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
   AccessTokenRefused,
@@ -7,6 +7,7 @@ import {
   type State,
 } from "@withmarfa/connector";
 import type { GoogleContext } from "../src/google.js";
+import { createResettingServer } from "../../../scripts/proof/resetting-server.js";
 
 export interface Reply {
   status?: number;
@@ -63,7 +64,7 @@ export class GoogleStub {
   url = "";
 
   async start(): Promise<this> {
-    this.server = createServer((request, response) => {
+    this.server = createResettingServer((request, response) => {
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {

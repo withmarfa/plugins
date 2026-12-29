@@ -4,14 +4,10 @@ import {
   createVerify,
   generateKeyPairSync,
 } from "node:crypto";
-import {
-  createServer,
-  type IncomingMessage,
-  type Server,
-  type ServerResponse,
-} from "node:http";
+import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { NotificationsStub } from "./github-notifications-stub.js";
+import { createResettingServer } from "./resetting-server.js";
 
 export function appKey(): string {
   return generateKeyPairSync("rsa", {
@@ -329,7 +325,7 @@ export class GitHubStub {
   private unsettled: { from: Issue; to: Issue; comments: Comment[] }[] = [];
 
   async start(): Promise<this> {
-    const server = createServer((req, res) => {
+    const server = createResettingServer((req, res) => {
       void this.handle(req, res);
     });
     this.server = server;

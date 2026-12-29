@@ -1,5 +1,5 @@
-import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { createResettingServer } from "./resetting-server.js";
 export interface ReaderFixtureDocument {
   id: string;
   category: string;
@@ -468,7 +468,7 @@ export async function readwiseVendor({
     });
     return { status: 201, body: { id: "created" } };
   };
-  const server = createServer((request, response) => {
+  const server = createResettingServer((request, response) => {
     void (async () => {
       const url = new URL(request.url ?? "/", "http://fixture.invalid");
       requests.push(`${request.method ?? ""} ${url.pathname}${url.search}`);

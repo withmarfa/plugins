@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { createServer, type Server } from "node:http";
+import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
   answerSignature,
@@ -9,6 +9,7 @@ import {
   sorted,
   stubKey,
 } from "./apple-bridge-stub.js";
+import { createResettingServer } from "./resetting-server.js";
 
 // A stand-in for the Apple bridge, holding a Music library and taking writes as
 // the "Music library", "Music revision", "Music artwork" and "Music writes"
@@ -270,7 +271,7 @@ export class MusicStub {
   }
 
   async start(): Promise<this> {
-    this.server = createServer((request, response) => {
+    this.server = createResettingServer((request, response) => {
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {

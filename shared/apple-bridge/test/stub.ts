@@ -1,7 +1,8 @@
-import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { IncomingMessage, Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { portVariable } from "../src/port.js";
 import { canonicalResponse, keyBytesOf, sign } from "../src/wire.js";
+import { createResettingServer } from "../../../scripts/proof/resetting-server.js";
 
 export const vectorKey = "mab1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
 
@@ -67,7 +68,7 @@ export class BridgeStub {
 
   async start(): Promise<this> {
     const other = Buffer.alloc(32, 7);
-    this.server = createServer((request, response) => {
+    this.server = createResettingServer((request, response) => {
       response.once("close", () => {
         if (!response.writableFinished) this.abandoned += 1;
       });
