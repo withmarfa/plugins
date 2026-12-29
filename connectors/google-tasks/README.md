@@ -29,6 +29,8 @@ A task that you delete from Marfa and then restore in Google brings its row out 
 
 If Google never answers whether it deleted a task, the connector deletes it again only if the task is still as it was just before the delete. If someone restored or changed it in Google by then, it stays, and its row comes out of the bin the same way.
 
+If you restore a deleted task in Marfa and put it in the bin again before a run, and someone then restores it in Google, it stays there too, and its row comes out of the bin. A task that was already back in Google when you put it in the bin is deleted. An edit made in Google after that counts as a restore, because Google doesn't tell the two apart.
+
 When you delete a task for good in Marfa and it was edited in Google before the next run, it stays and comes back to Marfa, with a condition that names it. The same goes for a subtask you delete for good with the task above it: the connector takes it out from under the task before it deletes the task. What is below that subtask, and wasn't edited, is deleted.
 
 Google sends no notice of a change, and an edit to a task's title, details or date doesn't show on its list. So each run asks every list what changed in it, and between runs the connector asks the same and starts a run when someone changed something in Google. It asks once a minute, or less often for an account with more than 12 lists, so a day of asking stays near 20,000 requests: about every 4 minutes with 50 lists. With more than about 200 lists, changes in Google arrive at the next scheduled run. Once a day, and before it deletes tasks you put in the bin, the connector reads every list whole.

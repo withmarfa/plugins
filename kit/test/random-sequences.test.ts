@@ -1543,7 +1543,7 @@ class Sequence {
     const held = row.properties[this.noteAt];
     const value = typeof held === "string" ? held : noStatus;
     const asked = one.unmade?.asked;
-    const isThere = this.held.journaled || one.open;
+    const isThere = this.held.journaled === true || one.open;
     // One that stood there before the mapping filled the field isn't named.
     if (
       asked !== undefined &&
