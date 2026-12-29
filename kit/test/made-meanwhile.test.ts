@@ -504,7 +504,7 @@ describe.each(ways)(
 
       if (!journaled) {
         type Step = readonly ["here" | "there", Values];
-        const here = (status: string): Step => ["here", { status }];
+        const here = (status: string | null): Step => ["here", { status }];
         const there = (values: Values): Step => ["there", values];
         it.each<[string, string | undefined, Step[], string, string?]>([
           ["somebody's close", "open", [there({ status: "done" })], "done"],
@@ -529,6 +529,13 @@ describe.each(ways)(
             "dropped",
             "conflict-kept",
           ],
+          [
+            "none where a person emptied it last",
+            "open",
+            [there({ status: "done" }), here(null)],
+            "",
+            "conflict-kept",
+          ],
           ["an open one", "open", [], "open"],
         ])(
           "keeps %s where a status takes a second request",
@@ -549,8 +556,10 @@ describe.each(ways)(
               else service.set(values);
             }
             await run(4);
-            expect(row()["status"]).toBe(status);
-            expect(service.item?.["status"]).toBe(coarser[status] ?? status);
+            expect(row()["status"] ?? "").toBe(status);
+            expect(service.item?.["status"] ?? "").toBe(
+              coarser[status] ?? status,
+            );
             expect([...said]).toEqual(
               named === undefined ? [] : [`${named}:${id}`],
             );
