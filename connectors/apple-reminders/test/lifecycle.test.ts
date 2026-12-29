@@ -134,21 +134,65 @@ describe("a repeating reminder", () => {
     expect(reminderRow(w, series.id).properties["status"]).toBe("not_started");
   });
 
-  it("waits, with no occurrence known, until a run has read it", async () => {
-    const series = w.bridge.reminder("New", w.inbox, {
+  it("completed on both sides uses up one occurrence, though a change sent beside it waits for a later run", async () => {
+    const series = w.bridge.reminder("Stretch", w.inbox, {
       repeat: daily,
       due: firstDue,
     });
     await ok(w);
-    w.memory.staged = undefined;
-    w.memory.occurrences = new Map();
-    w.marfa.edit(reminderRow(w, series.id).id, { status: "completed" });
+    const row = reminderRow(w, series.id);
+    w.bridge.completeOnPhone(series.id);
+    w.marfa.edit(row.id, { status: "completed", title: "Stretch well" });
+    w.bridge.loseNext = /\/change$/;
     await ok(w);
-    expect(writes(w)).toEqual([]);
-    expect(problem(w, "")).toContain("waits for the next run");
     await ok(w);
-    expect(writes(w, /\/change$/)).toHaveLength(1);
-    expect(w.bridge.reminders.get(series.id)?.due?.date).toBe("2031-03-15");
+    await ok(w);
+    expect(w.bridge.reminders.get(series.id)).toMatchObject({
+      title: "Stretch well",
+      due: { date: "2031-03-15" },
+    });
+    expect(reminderRow(w, series.id).properties).toMatchObject({
+      status: "not_started",
+      due_at: "2031-03-15T08:00:00.000Z",
+    });
+  });
+
+  it("completed in Marfa uses up one occurrence once the answer is lost, and the next one after it", async () => {
+    const series = w.bridge.reminder("Bins", w.inbox, {
+      repeat: daily,
+      due: firstDue,
+    });
+    await ok(w);
+    const row = reminderRow(w, series.id);
+    for (const [day, lost] of [
+      ["2031-03-15", true],
+      ["2031-03-16", false],
+    ] as const) {
+      w.marfa.edit(row.id, { status: "completed" });
+      if (lost) w.bridge.loseNext = /\/change$/;
+      for (let runs = 0; runs < 3; runs += 1) await ok(w);
+      expect(w.bridge.reminders.get(series.id)?.due?.date).toBe(day);
+      expect(reminderRow(w, series.id).properties).toMatchObject({
+        status: "not_started",
+        due_at: `${day}T08:00:00.000Z`,
+      });
+    }
+  });
+
+  it("completed in Marfa after its date was moved there completes it on that date", async () => {
+    const series = w.bridge.reminder("Bins", w.inbox, {
+      repeat: daily,
+      due: firstDue,
+    });
+    await ok(w);
+    const row = reminderRow(w, series.id);
+    w.marfa.edit(row.id, { due_at: "2031-03-20T08:00:00.000Z" });
+    await ok(w);
+    w.marfa.edit(row.id, { status: "completed" });
+    await ok(w);
+    await ok(w);
+    expect(w.bridge.reminders.get(series.id)?.due?.date).toBe("2031-03-21");
+    expect(reminderRow(w, series.id).properties["status"]).toBe("not_started");
   });
 });
 

@@ -689,3 +689,67 @@ describe("a write saved and not shown", () => {
     expect(w.marfa.byId(row.id).state).toBe("active");
   });
 });
+
+describe("a finer word whose answer is lost", () => {
+  const words = [
+    ["status", "canceled", "completed", "not_started"],
+    ["priority", "urgent", "high", null],
+  ] as const;
+  const heldBy = (id: string, field: string): unknown =>
+    field === "status"
+      ? w.bridge.reminders.get(id)?.completed === true
+        ? "completed"
+        : "not_started"
+      : w.bridge.reminders.get(id)?.priority === 1
+        ? "high"
+        : null;
+  const sent = async (field: string, value: string) => {
+    const one = w.bridge.reminder("One", w.inbox);
+    await ok(w);
+    await ok(w);
+    const row = reminderRow(w, one.id);
+    w.marfa.edit(row.id, { [field]: value });
+    w.bridge.loseNext = /\/change$/;
+    await ok(w);
+    return { id: one.id, row: row.id };
+  };
+
+  it.each(words)(
+    "stays on its row, a %s of %s here, with no conflict",
+    async (field, finer, coarser) => {
+      const { id } = await sent(field, finer);
+      for (let runs = 0; runs < 2; runs += 1) {
+        await ok(w);
+        expect(w.harness.problems()).toEqual({});
+      }
+      expect(reminderRow(w, id).properties[field]).toBe(finer);
+      expect(heldBy(id, field)).toBe(coarser);
+      expect(
+        w.marfa.rows.filter(({ type }) => type === reminderType),
+      ).toHaveLength(1);
+    },
+  );
+
+  it.each(words)(
+    "is undone on both sides where the person takes back a %s of %s",
+    async (field, finer, _coarser, before) => {
+      const { id, row } = await sent(field, finer);
+      w.marfa.edit(row, { [field]: before });
+      await ok(w);
+      await ok(w);
+      expect(reminderRow(w, id).properties[field] ?? null).toBe(before);
+      expect(heldBy(id, field)).toBe(before);
+      expect(w.harness.problems()).toEqual({});
+    },
+  );
+
+  it("gives way to a later change on the phone", async () => {
+    const { id } = await sent("priority", "urgent");
+    w.harness.clock.advance(60_000);
+    w.bridge.edit(id, { priority: 9 });
+    await ok(w);
+    await ok(w);
+    expect(reminderRow(w, id).properties["priority"]).toBe("low");
+    expect(w.bridge.reminders.get(id)?.priority).toBe(9);
+  });
+});

@@ -1,5 +1,5 @@
 import type { Entry, TypeDefinition } from "@withmarfa/connector";
-import { fieldsOfDue } from "./dates.js";
+import { dueOfFields, fieldsOfDue } from "./dates.js";
 import type { Due, Library, List, Reminder, Repeat } from "./library.js";
 import reminderDefinition from "./apple.reminders.reminder.json" with { type: "json" };
 import listDefinition from "./apple.reminders.list.json" with { type: "json" };
@@ -62,6 +62,37 @@ export function finerFields(
     finer.push("priority");
   return finer;
 }
+
+type Properties = Readonly<Record<string, unknown>>;
+
+// The day and the time that a due date shows on a clock in its own zone.
+function shownAt(row: Properties, entry = row): string | undefined {
+  const zone = entry["timezone"];
+  try {
+    const due = dueOfFields(
+      row["due_at"],
+      row["precision"] ?? entry["precision"],
+      row["timezone"] ?? zone,
+      undefined,
+      typeof zone === "string" ? zone : "UTC",
+    );
+    return due === null ? undefined : `${due.date} ${due.time ?? ""}`;
+  } catch {
+    // A date that Reminders can't hold names no occurrence.
+    return undefined;
+  }
+}
+
+export const occurrences = {
+  of: (entry: Properties): string | undefined =>
+    typeof entry["repeats"] === "string" ? shownAt(entry) : undefined,
+  isShown: (row: Properties, entry: Properties): boolean =>
+    row["due_at"] === entry["due_at"] || shownAt(row, entry) === shownAt(entry),
+  completedBy: (row: Properties): readonly string[] =>
+    row["status"] === "completed" || row["status"] === "canceled"
+      ? ["status", "due_at", "precision", "timezone"]
+      : [],
+};
 
 export function readOnlyReasonOf(list: List | undefined): string | undefined {
   if (list === undefined) return "Reminders no longer lists its list.";

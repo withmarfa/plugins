@@ -28,7 +28,6 @@ import { UnsendableDate } from "@withmarfa/connector/zones";
 import { answerOf, uuidFor, type Answer, type NotApplied } from "./answers.js";
 import { dueOfFields, sameDue } from "./dates.js";
 import type { Due, Library, List, Reminder } from "./library.js";
-import { keptOccurrence, type Memory } from "./memory.js";
 import {
   childOf,
   inCollection,
@@ -50,7 +49,6 @@ export type WriteContext = WatchContext<Settings>;
 
 export interface Writing {
   readonly source: string;
-  readonly memory: Memory;
 }
 
 // Tags Marfa keeps for itself, never sent to Reminders.
@@ -368,7 +366,7 @@ export function carry(
   context: WriteContext,
   writing: Writing,
 ): Promise<Entry | undefined> {
-  const session = sessionFor(context, writing.memory);
+  const session = sessionFor(context);
   return guarded(change.item, context, session, (sending) =>
     carried(change, context, session, writing, sending),
   );
@@ -379,7 +377,7 @@ export function remake(
   context: WriteContext,
   writing: Writing,
 ): Promise<boolean> {
-  const session = sessionFor(context, writing.memory);
+  const session = sessionFor(context);
   return guarded(change.item, context, session, (sending) =>
     remade(change, context, session, writing, sending),
   );
@@ -987,21 +985,17 @@ async function changeReminder(
   const set = setOf(change, current, library, context);
 
   let occurrence: Due | undefined;
-  let repeating = false;
   if (change.changed.has("status")) {
     const status = item.properties["status"];
     const done = status === "completed" || status === "canceled";
     if (done && current.repeat !== null && !current.completed) {
-      // A completion names the occurrence the person saw, so one made on the
-      // phone as well between two runs uses up one occurrence, not two.
-      repeating = true;
-      delete set["due"];
-      const kept = keptOccurrence(writing.memory, current.id);
-      if (kept === undefined)
-        throw new Unreachable(
-          `${named(item)} repeats, and its occurrence is known once a run has read it, so the completion waits for the next run`,
+      context.holdIfMoved(change, reminderEntry(current, library), ["status"]);
+      if (current.due === null)
+        throw new Refused(
+          `${named(item)} repeats with no due date in Reminders, so there is no occurrence to complete`,
         );
-      if (sameDue(kept, current.due)) occurrence = kept;
+      delete set["due"];
+      occurrence = current.due;
     } else if (done !== current.completed) {
       set["completed"] = done;
     }
@@ -1060,7 +1054,7 @@ async function changeReminder(
     tags === undefined &&
     occurrence === undefined
   )
-    return repeating ? undefined : reminderEntry(current, library);
+    return reminderEntry(current, library);
 
   const body: Record<string, JsonValue> = {
     request: uuidFor(
@@ -1092,7 +1086,7 @@ async function changeReminder(
     );
   // A repeating reminder's completion is answered by the next read, which
   // brings the series back open on its next date.
-  if (repeating || answer.reminder === null) return undefined;
+  if (occurrence !== undefined || answer.reminder === null) return undefined;
   return reminderEntry(answer.reminder, await session.library());
 }
 
@@ -1352,10 +1346,9 @@ export async function preflight(
     readonly trashes: readonly Change[];
   },
   context: PreflightContext<Settings>,
-  writing: Writing,
 ): Promise<void> {
   if (context.env.apple_reminders_read_only) return;
-  const session = sessionFor(context, writing.memory);
+  const session = sessionFor(context);
   const library = await session.library();
   const seen = new Set<string>();
   const inLibrary: Deleting[] = [];
