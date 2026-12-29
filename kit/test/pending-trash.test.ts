@@ -74,6 +74,7 @@ function fixture(under: readonly string[] = []) {
     },
     async remake({ item }, context) {
       calls.push(["remake", context.outbound.get(item.id)?.request]);
+      sent.push(`remake ${String(item.source_id)}`);
       if (vendor.has("vendor-one")) return false;
       vendor.add("again");
       await context.setLink(item, "again");
@@ -218,6 +219,40 @@ it.each(["trashed", "archived"] as const)(
     expect(sent[0]).toBe("updated one");
     expect(sent.filter((one) => one === `${state} one`)).toHaveLength(1);
     expect(harness.kept()["outbound"]).toBeUndefined();
+  },
+);
+
+it.each([
+  ["with the item above it", false],
+  ["by Marfa's own clean-up", true],
+])(
+  "is asked to be made again where an edit's replay is left while Marfa has the row in the bin %s, and it is restored",
+  async (_, isMarfas) => {
+    const f = fixture();
+    expect(await f.once()).toBe(0);
+    const [{ id }, root] = [
+      harness.server.row("one"),
+      harness.server.row("root"),
+    ];
+    harness.server.edit(id, { title: "Mine" });
+    f.use.answer = () => {
+      throw new Unreachable("no answer");
+    };
+    expect(await f.once()).toBe(0);
+    if (isMarfas) harness.server.cascadeTrash(id, id, null);
+    else {
+      harness.server.trash(root.id);
+      harness.server.cascadeTrash(id, root.id);
+    }
+    f.use.answer = ({ kind }) => {
+      if (kind === "updated") throw new Declined("later", { leave: true });
+    };
+    f.sent();
+    expect(await f.once()).toBe(0);
+    expect(f.sent()).not.toContain("trashed one");
+    harness.server.restore(isMarfas ? id : root.id);
+    expect(await f.once()).toBe(0);
+    expect(f.sent()).toContain("remake one");
   },
 );
 

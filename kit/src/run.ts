@@ -7905,7 +7905,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       edited: { ...agreement.edited, ...noted.edited },
     };
     Reflect.deleteProperty(next, "declined");
-    const state = agreedState(carried.state);
+    // A trash that nobody chose isn't the vendor's to take, so its marks stay.
+    const state = unchosenTrash(item)
+      ? agreement.state
+      : agreedState(carried.state);
     if (state !== agreement.state) {
       next.state = state;
       Reflect.deleteProperty(next, "stateBy");
