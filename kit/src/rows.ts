@@ -36,6 +36,7 @@ import {
 import { namedField, stampStatus, unviewed, type FieldMap } from "./mapping.js";
 import {
   isUnheard,
+  pairedAsMade,
   literalOf,
   startedOn,
   lastVendorWord,
@@ -1712,8 +1713,14 @@ export class Rows {
     given: Entry,
   ): Readonly<Record<string, JsonValue>> {
     const { link, derived } = this.kind;
+    // As the vendor made it, which it does again.
+    const isAsMade =
+      agreement.begun !== undefined &&
+      given.changed_at !== undefined &&
+      isWithin(agreement.begun, given.changed_at);
     const compared = this.kind.fields.filter(
       (field) =>
+        !isAsMade &&
         field !== link &&
         !derived.has(field) &&
         !fileFields.includes(field) &&
@@ -2145,8 +2152,17 @@ export class Rows {
     agreement: Agreement,
     states: (field: string) => boolean,
   ): Agreement {
-    const { begun, byHand, paired, vendor } = agreement;
+    const { attempted, begun, byHand, vendor } = agreement;
     const status = this.statusField();
+    const paired =
+      agreement.paired ??
+      (attempted === undefined || status === undefined
+        ? undefined
+        : // Its create was never settled, so nothing was agreed.
+          pairedAsMade(this.kind.fieldMap, status, {
+            type: row.type,
+            properties: {},
+          }));
     const isAsMade = begun !== undefined && isWithin(begun, changed_at);
     const next = !isAsMade
       ? agreement
@@ -2166,7 +2182,7 @@ export class Rows {
     if (
       status === undefined ||
       paired === undefined ||
-      !isUnheard(agreement, status) ||
+      !isUnheard({ ...agreement, paired }, status) ||
       literalOf(row.properties, status) === paired.base
     )
       return next;

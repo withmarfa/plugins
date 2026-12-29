@@ -120,8 +120,8 @@ export interface Agreement {
   // When the create that made and linked the row was first sent, until a change
   // is carried: its fields were never agreed.
   made?: string;
-  // When a create with no answer was sent and taken, until the next agreement: an
-  // item last changed between the two is as the vendor made it.
+  // When a create that gave no answer was sent and when it ended, until the next
+  // agreement: an item last changed between the two is as the vendor made it.
   begun?: { from: string; to: string };
   // The conflicted copy a declined edit, or one the vendor's later change
   // replaces, is kept in, saved before it is asked for so a retry after a

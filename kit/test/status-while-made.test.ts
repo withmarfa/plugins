@@ -59,6 +59,8 @@ type Place = (typeof places)[number];
 interface Service extends Vendor {
   readonly things: ReadonlyMap<string, Record<string, unknown>>;
   put(id: string, properties: Record<string, unknown>): void;
+  drop(id: string): void;
+  seen(id: string): Entry | undefined;
   // What it gives an item that is made without them.
   starts: Readonly<Record<string, string>>;
   // How far its clock runs ahead of Marfa's, in milliseconds.
@@ -89,6 +91,10 @@ function service(answers: boolean, journaled: boolean): Service {
     ...vendor(),
     things,
     put,
+    drop: (id) => {
+      things.delete(id);
+    },
+    seen: (id) => (things.has(id) ? entryOf(id) : undefined),
     starts: { status: "open" },
     ahead: 0,
     isStrict: false,
@@ -287,6 +293,130 @@ describe.each(ways)(
     it("stays as the service has it where nobody set it", async () => {
       await agree("open");
       expect(held.changes).toHaveLength(1);
+    });
+  },
+);
+
+describe.each(ways)(
+  "an item that a trash deletes for good before a read, $place, answers $answers, journaled $journaled, first $first",
+  ({ place, answers, journaled, first }) => {
+    let held: Service;
+    let id: string;
+    beforeEach(async () => {
+      carry(place);
+      held = service(answers, journaled);
+      held.starts = { status: "open", note: "Started" };
+      held.gone = new Map();
+      const { answer } = held;
+      const linkOf = ({ item }: Change) => `made-${item.id}`;
+      // As it reads the item before it deletes it.
+      held.last = (change) => held.seen(linkOf(change));
+      held.answer = (change) => {
+        if (change.kind !== "trashed") return answer?.(change);
+        held.drop(linkOf(change));
+        held.gone?.set(change.item.id, linkOf(change));
+        return undefined;
+      };
+      held.remaking = ({ item }) => {
+        held.put(`made-${item.id}`, {
+          ...held.starts,
+          ...Object.fromEntries(
+            ["title", "note", "status"].flatMap((name) => {
+              const value = item.properties[name];
+              return value == null ? [] : [[name, value]];
+            }),
+          ),
+        });
+      };
+      await runs(held);
+      id = person(place, first);
+    });
+
+    // The mapping leaves the note out.
+    const isWhole = place === "own";
+    const edits = (): void => {
+      harness.server.advance(1000);
+      harness.server.edit(id, {
+        [field(place)]: "done",
+        ...(isWhole && { note: "Mine" }),
+      });
+    };
+    const unread = async (): Promise<void> => {
+      const { twoWayRead } = held;
+      held.twoWayRead = () => Promise.resolve();
+      await runs(held);
+      held.duringChange = undefined;
+      if (twoWayRead) held.twoWayRead = twoWayRead;
+    };
+    const binned = async (): Promise<void> => {
+      harness.server.advance(1000);
+      harness.server.trash(id);
+      await runs(held, 2);
+      expect(held.things.size).toBe(0);
+    };
+    const restored = async (status: string, note: string): Promise<void> => {
+      harness.server.advance(1000);
+      harness.server.restore(id);
+      for (let run = 0; run < 2; run += 1) {
+        await runs(held);
+        expect(harness.problems()).toEqual({});
+      }
+      expect(both(held, place, id)).toEqual([status, status]);
+      if (isWhole) {
+        expect(held.things.get(`made-${id}`)?.["note"]).toBe(note);
+        expect(harness.server.byId(id).properties["note"]).toBe(note);
+      }
+      const sent = held.changes.length;
+      await runs(held);
+      expect(held.changes).toHaveLength(sent);
+    };
+
+    it.each(["before", "after", undefined] as const)(
+      "is made again with what a person set as it was made (lost %s)",
+      async (loses) => {
+        held.loses = loses;
+        held.duringChange = ({ kind }) => {
+          if (kind === "created") edits();
+        };
+        await unread();
+        await binned();
+        await restored("done", "Mine");
+      },
+    );
+
+    it("is made again with the status set after a run was killed as it made it", async () => {
+      expect(await harness.cutOff(held, () => held.things.size > 0)).not.toBe(
+        0,
+      );
+      held.ahead = 60_000;
+      held.put(`made-${id}`, held.things.get(`made-${id}`) ?? {});
+      set(place, id, "done");
+      await binned();
+      await restored("done", "Started");
+    });
+
+    it.each(["before", "after", undefined] as const)(
+      "is made again with what a person set in the bin (lost %s)",
+      async (loses) => {
+        held.loses = loses;
+        await unread();
+        await binned();
+        edits();
+        await restored("done", "Mine");
+      },
+    );
+
+    it("is made again with what the service set last", async () => {
+      await unread();
+      held.put(`made-${id}`, { title: "One", status: "done", note: "Theirs" });
+      await binned();
+      await restored("done", "Theirs");
+    });
+
+    it("is made again as the service started it where nobody set it", async () => {
+      await unread();
+      await binned();
+      await restored("open", "Started");
     });
   },
 );

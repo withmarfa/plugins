@@ -6025,6 +6025,15 @@ export async function runOnce<E extends SettingsDeclaration>(
         `${change.item.id} holds a link the vendor didn't agree, so nothing of it is sent`,
       );
     const deletes = change.kind === "trashed" || change.kind === "purged";
+    const from = clock.now().toISOString();
+    const noteBegun = (): void => {
+      const agreement = store.get(change.item.id);
+      if (change.kind === "created" && agreement !== undefined)
+        store.set(change.item.id, {
+          ...agreement,
+          begun: { from, to: clock.now().toISOString() },
+        });
+    };
     activeOutbound = {
       change: structuredClone(change),
       operation,
@@ -6040,6 +6049,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           ? new Refused(error.message)
           : error;
       });
+      noteBegun();
       checkDurability();
       if (outboundBusy || phase.rootInFlight > 0) {
         phase.unfinishedOperations = true;
@@ -6059,6 +6069,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       return result;
     } catch (error) {
       if (noRoom !== undefined) throw noRoom;
+      if (!saysNotTaken(error)) noteBegun();
       const held = outbound.get(change.item.id);
       const isOpen = held !== undefined && !held.acknowledged;
       // A refused trash leaves the create it overtook unrefused.
@@ -8306,8 +8317,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     (item.state === "trashed") !== (state === "trashed");
   // Each row's agreement from before this run marked more of it as sent.
   const sentBefore = new Map<string, Agreement>();
-  // When this run sent each create.
-  const creating = new Map<string, string>();
   // Keeps what is about to be sent of these rows, in one request, so the next
   // run knows an answer that was lost. Answers the rows that must not be sent.
   const keepSent = async (
@@ -9347,11 +9356,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       // answer and the link says so to the next.
       // The first try's time: a later one's would miss what the first made.
       sentBefore.set(current.id, agreement);
-      const now = clock.now().toISOString();
-      creating.set(current.id, now);
       store.set(current.id, {
         ...withSentEdges(agreement, edges),
-        attempted: agreement.attempted ?? now,
+        attempted: agreement.attempted ?? clock.now().toISOString(),
       });
       await store.flush([current.id]);
     }
@@ -9666,9 +9673,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         ),
       }),
     });
-    const from = creates ? creating.get(item.id) : undefined;
-    if (from !== undefined && answered === undefined)
-      next.begun = { from, to: clock.now().toISOString() };
+    const begun = creates ? store.get(item.id)?.begun : undefined;
+    if (begun !== undefined && answered === undefined) next.begun = begun;
     const previous =
       creates && field !== undefined
         ? pairedAsMade(kind.fieldMap, field, item)
@@ -11169,8 +11175,6 @@ export async function runOnce<E extends SettingsDeclaration>(
             const unsent = store.get(id);
             if (unsent !== undefined) sentBefore.set(id, unsent);
             markJournaled(outbound.get(id) ?? record);
-            if (change.kind === "created")
-              creating.set(id, clock.now().toISOString());
             if (remake)
               await invoke(sending, "remake", () => callRemake(sending));
             else
