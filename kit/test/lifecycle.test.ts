@@ -328,7 +328,11 @@ describe("a kind that revives", () => {
         harness.server.installType({
           ...linkedType,
           id: "my.thing",
-          fields: { ...linkedType.fields, summary: { type: "string" } },
+          fields: {
+            ...linkedType.fields,
+            summary: { type: "string" },
+            abstract: { type: "string" },
+          },
         });
         held = vendor([noted("Theirs")]);
         held.revive = revive;
@@ -350,6 +354,18 @@ describe("a kind that revives", () => {
           expect(await harness.twoWay(held)).toBe(0);
         expect(now()).toEqual(["active", "Theirs", "Theirs"]);
         expect(kinds(held.changes)).toEqual(["trashed a:1", "restored a:1"]);
+      });
+
+      it("has the field where its restore got no answer before the mapping moved it again", async () => {
+        held.journaled = true;
+        harness.server.restore(id);
+        held.pushFail = { id, error: new Unreachable("no answer") };
+        await harness.twoWay(held);
+        map("abstract");
+        for (let run = 0; run < 2; run += 1)
+          expect(await harness.twoWay(held)).toBe(0);
+        const { state, properties } = harness.server.byId(id);
+        expect([state, properties["abstract"]]).toEqual(["active", "Theirs"]);
       });
 
       it("comes back once the vendor changes the field", async () => {

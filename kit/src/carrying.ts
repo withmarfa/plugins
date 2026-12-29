@@ -3,6 +3,7 @@ import {
   at,
   held,
   mark,
+  outOfBin,
   sideOf,
   unreadKey,
   without,
@@ -403,10 +404,11 @@ export function keepCarrying(
 ): Agreement {
   if (before?.carriedAs === undefined) return answered;
   const settled = before.carriedAs.fields;
+  const now = answered.state === "trashed" ? before : outOfBin(before);
   const side = (of: "marfa" | "vendor"): Record<string, string> => ({
     ...without(answered[of], new Set(settled)),
     ...Object.fromEntries(
-      Object.entries(before[of]).filter(([field]) => settled.includes(field)),
+      Object.entries(now[of]).filter(([field]) => settled.includes(field)),
     ),
   });
   const next: Agreement = {
