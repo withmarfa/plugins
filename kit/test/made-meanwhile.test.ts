@@ -450,6 +450,17 @@ describe.each(ways)(
         await quiet();
       });
 
+      it("goes on where the mapping moved a field that every object answers", async () => {
+        const { entry } = harness.server.mapping.kinds;
+        Object.assign(entry?.fields ?? {}, { summary: { from: "toString" } });
+        harness.server.mapping.version += 1;
+        harness.server.saveMapping();
+        await run(4);
+        expect(row()).toMatchObject({ note: "Words", vendor_id: "v1" });
+        expect([...said]).toEqual([]);
+        await quiet();
+      });
+
       it("names an edit made before the mapping moved its field", async () => {
         edit({ note: "Mine" });
         placed(place, { note: "summary" });

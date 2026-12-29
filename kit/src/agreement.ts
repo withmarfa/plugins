@@ -962,10 +962,10 @@ export function withSent(
 }
 
 export const lastSent = (
-  { sent }: Agreement,
+  { sent = {} }: Agreement,
   field: string,
 ): string | undefined => {
-  const last = sent?.[field]?.at(-1);
+  const last = Object.hasOwn(sent, field) ? sent[field]?.at(-1) : undefined;
   return last === undefined ? undefined : markOfSent(last);
 };
 
