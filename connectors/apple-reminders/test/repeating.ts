@@ -21,10 +21,12 @@ export async function repeating(
     repeat: [{ frequency: 0, interval: 1 }],
     due: dueOn(firstDay),
   });
+  let last = bridge.reminders.get(id);
+  // As it was while it's deleted.
   const there = () => {
-    const held = bridge.reminders.get(id);
-    if (held === undefined) throw new Error("the reminder is gone");
-    return held;
+    last = bridge.reminders.get(id) ?? last;
+    if (last === undefined) throw new Error("no reminder");
+    return last;
   };
   // Reminders keeps a completed copy of each occurrence.
   const copies = () =>

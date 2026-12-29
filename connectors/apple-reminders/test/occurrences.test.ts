@@ -1,6 +1,7 @@
 import { describe } from "vitest";
 import {
   completesNoOtherDay,
+  completesOnceThroughTheBin,
   completesOnceInEveryForm,
 } from "../../../kit/test/occurrence-table.js";
 import { repeating } from "./repeating.js";
@@ -28,4 +29,8 @@ completesOnceInEveryForm(
 
 describe("a repeating reminder is completed on the day that a person completed", () => {
   completesNoOtherDay("reminder", () => repeating());
+});
+
+describe("a repeating reminder that is binned and restored", () => {
+  completesOnceThroughTheBin("reminder", () => repeating());
 });

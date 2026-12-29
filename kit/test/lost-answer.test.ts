@@ -61,6 +61,8 @@ class Service {
   readonly held: Vendor = vendor();
   private at = harness.server.time;
   private down = false;
+  private link = "v1";
+  private isGone = false;
 
   constructor(journaled: boolean) {
     Object.assign(this.held, {
@@ -86,14 +88,28 @@ class Service {
       },
       now: () => this.entry(),
       twoWayRead: (context: Parameters<NonNullable<Vendor["twoWayRead"]>>[0]) =>
-        context.upsert(testType.id, [this.entry()]),
+        context.upsert(testType.id, this.isGone ? [] : [this.entry()]),
+      gone: new Map<string, string>(),
+      last: () => this.entry(),
+      remaking: ({ item }: Change) => {
+        this.link = "v2";
+        this.isGone = false;
+        this.hold(
+          Object.fromEntries(
+            Object.keys(this.values).map((field) => [
+              field,
+              (item.properties[field] ?? null) as string | null,
+            ]),
+          ),
+        );
+      },
     });
   }
 
   entry(): Entry {
     return {
-      source_id: "a:1",
-      properties: { ...this.values, vendor_id: "v1" },
+      source_id: this.link === "v1" ? "a:1" : "a:2",
+      properties: { ...this.values, vendor_id: this.link },
       changed_at: new Date(this.at).toISOString(),
     };
   }
@@ -105,7 +121,12 @@ class Service {
     Object.assign(this.values, values);
   }
 
-  private take({ item, changed }: Change): void {
+  private take({ item, changed, kind }: Change): void {
+    if (kind === "trashed") {
+      this.held.gone?.set(item.id, "v2");
+      this.isGone = true;
+      return;
+    }
     const values = Object.fromEntries(
       [...changed].map((field) => [
         field,
@@ -116,6 +137,13 @@ class Service {
     const { fails } = this;
     this.fails = undefined;
     if (fails === "before") throw new Unreachable("not sent");
+    this.hold(values);
+    this.down = fails === "killed";
+    if (fails === "after") throw new Unreachable("no answer");
+  }
+
+  // Each value as the service has it.
+  private hold(values: Values): void {
     const taken = Object.fromEntries(
       Object.entries(values).map(([field, value]) => [
         field,
@@ -129,8 +157,6 @@ class Service {
       taken["due"] = this.next(taken["due"] ?? this.values["due"] ?? "");
     }
     this.set(taken);
-    this.down = fails === "killed";
-    if (fails === "after") throw new Unreachable("no answer");
   }
 
   next(due: string): string {
@@ -169,7 +195,9 @@ class Service {
 }
 
 const row = () =>
-  harness.server.rows.find(({ source_id }) => source_id === "a:1");
+  harness.server.rows.find(({ source_id }) =>
+    ["a:1", "a:2"].includes(source_id ?? ""),
+  );
 const valueOf = (field: string): unknown => row()?.properties[field] ?? null;
 function edit(values: Values): void {
   harness.server.advance(1000);
@@ -332,6 +360,91 @@ it("tells an emptied text from none by neither side's form", async () => {
   await service.run();
   settled(service, { note: "Theirs" });
 });
+
+describe.each([
+  ["directly", false],
+  ["through the journal", true],
+])(
+  "an item that goes to the bin and comes back, sent %s",
+  (_what, journaled) => {
+    const move = async (to: "trash" | "restore"): Promise<void> => {
+      harness.server.advance(1000);
+      harness.server[to](row()?.id ?? "");
+      await service.runs(to === "trash" ? 2 : 3);
+    };
+    const newer = (): unknown =>
+      (
+        harness.server.agreements.get(row()?.id ?? "")?.record as
+          Values | undefined
+      )?.["newer"];
+    let service: Service;
+    beforeEach(async () => {
+      service = new Service(journaled);
+      service.values["note"] = "Words";
+      await service.runs(2);
+    });
+
+    const instant = "2026-10-05T09:00:00+01:00";
+    it.each<[Values, Values]>([
+      [{ note: "" }, { note: null }],
+      [{ note: "urgent" }, { note: "high" }],
+      [{ status: "dropped" }, { status: "done" }],
+      [{ due: instant }, { due: "2026-10-05T08:00:00.000Z" }],
+    ])(
+      "has nothing newer where the service took %j, which it holds as %j, without an answer",
+      async (sent, there) => {
+        await service.lose(sent);
+        expect(service.values).toMatchObject(there);
+        await move("trash");
+        expect(newer()).toBeUndefined();
+        await move("restore");
+        settled(service, sent, there);
+      },
+    );
+
+    it.each<[Values, Values]>([
+      [{ note: "" }, { note: "Theirs" }],
+      [{ note: "urgent" }, { note: "low" }],
+      [{ status: "started" }, { status: "done" }],
+      [{ due: instant }, { due: "2026-10-06T08:00:00.000Z" }],
+    ])(
+      "has what the service changed once it took %j without an answer: %j",
+      async (sent, since) => {
+        await service.lose(sent);
+        service.set(since);
+        await move("trash");
+        expect(newer()).toMatchObject({ properties: since });
+        await move("restore");
+        for (const [field, value] of Object.entries(since))
+          expect(valueOf(field)).toBe(value);
+        expect(service.values).toMatchObject(since);
+      },
+    );
+
+    it("keeps a word that the service reads back as another", async () => {
+      Object.assign(service.held, {
+        finer: undefined,
+        readBack: { dropped: "done" },
+      });
+      await service.lose({ status: "dropped" });
+      await move("trash");
+      expect(newer()).toBeUndefined();
+      await move("restore");
+      settled(service, { status: "dropped" }, { status: "done" });
+    });
+
+    it("holds an empty text that the service states as no value", async () => {
+      service.set({ note: "" });
+      await service.runs(2);
+      service.set({ note: null, title: "Two" });
+      await move("trash");
+      expect(newer()).toMatchObject({ properties: { title: "Two" } });
+      expect(newer()).not.toHaveProperty("properties.note");
+      await move("restore");
+      settled(service, { title: "Two" });
+    });
+  },
+);
 
 describe("one occurrence of an item that repeats", () => {
   let service: Service;

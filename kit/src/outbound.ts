@@ -1,6 +1,7 @@
 import {
   agreementIn,
   type Agreement,
+  type Newer,
   type StoredAgreement,
 } from "./agreement.js";
 import type { Carried } from "./connections.js";
@@ -93,11 +94,12 @@ export interface OriginalStep {
 
 // What `keepBeforeTrash` kept stays in the row's agreement in Marfa alone: the
 // state that holds the journal has no room for one a row.
-export function withoutKept<Holds extends { beforeTrash?: JsonValue }>(
-  holds: Holds,
-): Holds {
+export function withoutKept<
+  Holds extends { beforeTrash?: JsonValue; newer?: Newer },
+>(holds: Holds): Holds {
   const left = { ...holds };
   Reflect.deleteProperty(left, "beforeTrash");
+  Reflect.deleteProperty(left, "newer");
   return left;
 }
 

@@ -12,6 +12,7 @@ export interface DatedItem extends RepeatingItem {
 }
 
 const setDay = "2026-10-20";
+const nextDay = dayAfter(firstDay);
 const everyField = ["title", "status", "due_at", "precision", "timezone"];
 const withoutZone = ["title", "status", "due_at"];
 const withoutDate = ["title", "status"];
@@ -147,7 +148,10 @@ export function completesOnceInEveryForm(
   });
 }
 
-type Edits = readonly (readonly [string, (item: DatedItem) => object])[];
+type Edits = readonly (readonly [
+  string,
+  (item: DatedItem) => Record<string, unknown>,
+])[];
 const tick = ["completes it", () => ({ status: "completed" })] as const;
 const untick = ["reopens it", () => ({ status: "not_started" })] as const;
 const move = [
@@ -164,11 +168,10 @@ export function completesNoOtherDay(
   kind: string,
   make: () => Promise<DatedItem>,
 ): void {
-  const nextDay = dayAfter(firstDay);
   const using = async (
     use: (
       item: DatedItem,
-      edit: (properties: object) => void,
+      edit: (properties: Record<string, unknown>) => void,
       run: () => Promise<void>,
     ) => Promise<void>,
   ): Promise<void> => {
@@ -283,4 +286,123 @@ export function completesNoOtherDay(
       });
     },
   );
+}
+
+type Step =
+  | "run"
+  | "unanswered run"
+  | "ticked"
+  | "completed there"
+  | "binned"
+  | "restored";
+
+/** Bins the item and restores it: a completion still counts for its own day alone. */
+export function completesOnceThroughTheBin(
+  kind: string,
+  make: () => Promise<DatedItem>,
+): void {
+  const trash: readonly Step[] = ["binned", "run", "restored"];
+  // `isNoted` where the report says that a completion wasn't sent.
+  const cases: readonly {
+    steps: readonly Step[];
+    completes: number;
+    isNoted?: true;
+  }[] = [
+    { steps: trash, completes: 0 },
+    { steps: ["ticked", ...trash], completes: 1 },
+    { steps: [...trash, "ticked"], completes: 1 },
+    { steps: ["completed there", ...trash], completes: 0 },
+    {
+      steps: ["completed there", ...trash, "run", "run", "ticked"],
+      completes: 1,
+    },
+    {
+      steps: ["completed there", "ticked", ...trash],
+      completes: 0,
+      isNoted: true,
+    },
+    {
+      steps: ["ticked", "completed there", ...trash],
+      completes: 0,
+      isNoted: true,
+    },
+    {
+      steps: ["completed there", ...trash, "ticked"],
+      completes: 0,
+      isNoted: true,
+    },
+    { steps: ["ticked", "run", ...trash], completes: 1 },
+    {
+      steps: ["ticked", "unanswered run", ...trash],
+      completes: 1,
+      isNoted: true,
+    },
+  ];
+  describe.each([
+    ["with every field", undefined],
+    ["with its date alone", withoutZone],
+    ["without its date", withoutDate],
+  ])("%s", (_what, fields) => {
+    it.each(cases.map((one) => [one.steps.join(", "), one] as const))(
+      "%s",
+      async (_steps, { steps, completes, isNoted = false }) => {
+        const item = await make();
+        const { marfa } = item;
+        const isDated = fields?.includes("due_at") !== false;
+        const run = (losesAnswers = false) => item.run(losesAnswers);
+        try {
+          if (fields !== undefined) mapOntoTask(marfa, kind, fields);
+          await run();
+          const { id } = item.row();
+          const act: Record<Step, () => unknown> = {
+            run,
+            "unanswered run": () => run(true),
+            ticked: () => {
+              marfa.edit(id, { status: "completed" });
+            },
+            "completed there": item.completeThere,
+            binned: () => {
+              marfa.trash(id);
+            },
+            restored: () => {
+              marfa.restore(id);
+            },
+          };
+          for (const step of steps) {
+            marfa.advance(60_000);
+            await act[step]();
+          }
+          marfa.advance(60_000);
+          await run();
+          expect(
+            [...marfa.problems.values()]
+              .flatMap((problems) => Object.keys(problems))
+              .filter((key) => key.startsWith("restore-waits")),
+          ).toEqual([]);
+          for (let runs = 0; runs < 2; runs += 1) {
+            marfa.advance(60_000);
+            await run();
+          }
+          expect(item.completed()).toHaveLength(completes);
+          const row = marfa.byId(id);
+          expect(row).toMatchObject({
+            state: "active",
+            properties: { status: "not_started" },
+          });
+          const moves = completes + (steps.includes("completed there") ? 1 : 0);
+          if (isDated)
+            expect(item.dayOf(row)).toBe(
+              [firstDay, nextDay, dayAfter(nextDay)][moves],
+            );
+          expect(
+            marfa.runs.some(({ summary }) =>
+              String(summary).includes("was completed in Marfa"),
+            ),
+          ).toBe(isNoted);
+        } finally {
+          await item.close();
+        }
+      },
+    );
+  });
 }

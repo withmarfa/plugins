@@ -5,7 +5,7 @@ import {
   type Item,
   type RunContext,
 } from "@withmarfa/connector";
-import { isLabel, isShown, starred, type Contact, type Group } from "./api.js";
+import { isLabel, isShown, type Contact } from "./api.js";
 import {
   groupType,
   inCollection,
@@ -13,8 +13,8 @@ import {
   type Settings,
 } from "./config.js";
 import { isOther } from "./contact.js";
-import { groupEntry, personEntry } from "./entry.js";
-import { connectionsTo } from "./groups.js";
+import { groupEntry } from "./entry.js";
+import { contactEntry } from "./groups.js";
 import { isJson, text } from "./json.js";
 import { stepOf } from "./outbound.js";
 import { Pictures } from "./pictures.js";
@@ -247,12 +247,11 @@ class Reader {
       const { id } = contact;
       const row = rows.get(id);
       seen.handed.set(id, contact.updated);
-      const entry = personEntry(account, contact);
+      const entry = contactEntry(account, contact, listed, held?.get(id));
       return this.pictures.add(
         id,
         {
           ...entry,
-          favorite: contact.groups.includes(starred),
           properties: {
             ...entry.properties,
             image_url:
@@ -260,10 +259,6 @@ class Reader {
                 ? pictured.get(id)
                 : textOf(row, "image_url")) ?? null,
           },
-          connections: connectionsTo([
-            ...contact.groups.filter((one) => isIn(listed.get(one))),
-            ...(held?.get(id) ?? []),
-          ]),
           ...(contact.previous.length > 0 && {
             movedFrom: contact.previous,
           }),
@@ -300,6 +295,3 @@ class Reader {
     return found;
   }
 }
-
-const isIn = (group: Group | undefined): boolean =>
-  group !== undefined && isLabel(group);

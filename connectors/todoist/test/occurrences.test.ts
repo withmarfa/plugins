@@ -1,6 +1,7 @@
 import { describe } from "vitest";
 import {
   completesNoOtherDay,
+  completesOnceThroughTheBin,
   completesOnceInEveryForm,
 } from "../../../kit/test/occurrence-table.js";
 import { repeating } from "./repeating.js";
@@ -27,4 +28,8 @@ completesOnceInEveryForm(
 
 describe("a repeating task is completed on the day that a person completed", () => {
   completesNoOtherDay("task", () => repeating());
+});
+
+describe("a repeating task that is binned and restored", () => {
+  completesOnceThroughTheBin("task", () => repeating());
 });

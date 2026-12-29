@@ -22,7 +22,7 @@ import {
   type Properties,
 } from "./contact.js";
 import { personEntry } from "./entry.js";
-import { heldOf } from "./groups.js";
+import { contactEntry, heldOf } from "./groups.js";
 import {
   isAsRead,
   linkOf,
@@ -54,8 +54,15 @@ export async function removePerson(
       );
     session.askAgain(link);
   } else if (contact !== undefined) {
-    if (kind !== "purged") await mustBringBack(item, contact, context, session);
-    else if (!isAsRead(item, contact))
+    if (kind !== "purged") {
+      await mustBringBack(item, contact, context, session);
+      const kept = await heldOf(item, session.seen.gone ?? [], context);
+      const listed = await session.groups();
+      await context.keepBeforeTrash(item, undefined, {
+        ...contactEntry(session.account, contact, listed, kept),
+        keep: ["image_url"],
+      });
+    } else if (!isAsRead(item, contact))
       throw new Declined(
         `Google Contacts still holds ${named(item)}, which was deleted for good in Marfa: it changed there since Marfa last read it. Delete it in Google Contacts if you don't want it.`,
       );

@@ -354,3 +354,155 @@ describe("a highlight binned and restored under a mapping", () => {
     },
   );
 });
+
+describe("a highlight that Readwise changed just before the bin, which no run had read", () => {
+  async function changed(to: Partial<typeof full>, kind?: Kind) {
+    const run = await mapped(full, kind);
+    if (kind === undefined) {
+      delete run.marfa.mapping.kinds["highlight"];
+      run.marfa.saveMapping();
+    }
+    await run.once();
+    const id = rowIn(run, kind ? "my.quote" : "readwise.highlight");
+    const held = run.vendor.sources[0]?.highlights[0];
+    if (held === undefined) throw new Error("no highlight");
+    Object.assign(held, to);
+    return { run, id };
+  }
+  const theirs = {
+    note: "Written in Readwise",
+    color: "pink",
+    tags: [{ name: "Home" }, { name: "New" }],
+  };
+
+  it("has its note, color and tags, on its row too", async () => {
+    const { run, id } = await changed(theirs);
+    await binned(run, id);
+    expect(standing(run)).toEqual([]);
+    await restored(run, id);
+    await run.once();
+    const [made] = standing(run);
+    expect(made).toMatchObject({
+      ...theirs,
+      text: full.text,
+      tags: expect.arrayContaining(["Home", "New"]) as string[],
+    });
+    expect(made?.tags).not.toContain("Work");
+    expect(run.marfa.byId(id).properties).toMatchObject({
+      note: theirs.note,
+      readwise_color: "pink",
+    });
+    expect(run.marfa.tags.get(id)).not.toContain("Work");
+  });
+
+  it.each(["before", "after"])(
+    "goes by the later note where a person wrote one %s Readwise's",
+    async (when) => {
+      const { run, id } = await changed({});
+      run.marfa.advance(Math.max(0, Date.now() - run.marfa.time) + 5_000);
+      const write = {
+        mine: () => run.marfa.edit(id, { note: "Mine" }),
+        theirs: () =>
+          Object.assign(run.vendor.sources[0]?.highlights[0] ?? {}, {
+            note: "Readwise's",
+            updated_at: new Date(run.marfa.time).toISOString(),
+          }),
+      };
+      write[when === "before" ? "mine" : "theirs"]();
+      run.marfa.advance(60_000);
+      write[when === "before" ? "theirs" : "mine"]();
+      run.marfa.advance(60_000);
+      await binned(run, id);
+      await restored(run, id);
+      const [says, wins] =
+        when === "before"
+          ? ["conflict-lost", "Readwise's"]
+          : ["conflict-kept", "Mine"];
+      expect(conditions(run)).toContain(`${says}:${id}`);
+      await run.once();
+      await run.once();
+      expect(standing(run)).toMatchObject([{ note: wins }]);
+      expect(run.marfa.byId(id).properties["note"]).toBe(wins);
+    },
+  );
+
+  it("is without the note that Readwise cleared", async () => {
+    const { run, id } = await changed({ note: "" });
+    await binned(run, id);
+    await restored(run, id);
+    await run.once();
+    expect(standing(run)).toMatchObject([{ text: full.text, note: "" }]);
+    expect(run.marfa.byId(id).properties["note"] ?? "").toBe("");
+  });
+
+  it("goes by the note a person wrote in the bin", async () => {
+    const { run, id } = await changed(theirs);
+    await binned(run, id);
+    run.marfa.edit(id, { note: "Mine" });
+    await restored(run, id);
+    expect(standing(run)).toMatchObject([{ note: "Mine", color: "pink" }]);
+  });
+
+  it("has it all where a mapping carries the note and leaves the color out", async () => {
+    const { run, id } = await changed(theirs, {
+      fields: { text: { from: "text" }, note: { from: "note" } },
+      tags: "none",
+    });
+    await binned(run, id);
+    await restored(run, id);
+    await run.once();
+    expect(standing(run)).toMatchObject([
+      { note: theirs.note, color: theirs.color },
+    ]);
+    expect(run.marfa.byId(id).properties["note"]).toBe(theirs.note);
+  });
+
+  it("has it where the answer to the delete was lost and it was sent again", async () => {
+    const { run, id } = await changed(theirs);
+    run.marfa.trash(id);
+    run.vendor.uncertain();
+    await run.once();
+    expect(standing(run)).toEqual([]);
+    await run.once();
+    await restored(run, id);
+    expect(standing(run)).toMatchObject([{ note: theirs.note }]);
+  });
+
+  it("stays in Readwise where the note is too long to keep", async () => {
+    const note = "é".repeat(5000);
+    const { run, id } = await changed({ note });
+    await binned(run, id);
+    expect(standing(run)).toMatchObject([{ note }]);
+    expect(conditions(run)).toContain(
+      `the vendor changed note of ${id} just before it went to the bin, and Marfa has no room to keep that for a restore`,
+    );
+  });
+
+  it("has the note that Reader changed", async () => {
+    const run = await fixture(readerOn);
+    const article = run.vendor.documents.get("doc-1");
+    const document = run.vendor.documents.get("hi-1");
+    if (!article || !document) throw new Error("no highlight");
+    article.html_content = "<p>Reader passage</p>";
+    await run.once();
+    await run.once();
+    const row = run
+      .rows("readwise.highlight")
+      .find(({ properties }) =>
+        String(properties["canonical_key"]).endsWith(":hi-1"),
+      );
+    if (row === undefined) throw new Error("no row");
+    document.notes = "Written in Reader";
+    await binned(run, row.id);
+    expect(run.vendor.documents.has("hi-1")).toBe(false);
+    await restored(run, row.id);
+    expect([...run.vendor.documents.values()]).toContainEqual(
+      expect.objectContaining({
+        category: "highlight",
+        content: "Reader passage",
+        notes: "Written in Reader",
+      }),
+    );
+    expect(run.marfa.byId(row.id).properties["note"]).toBe("Written in Reader");
+  });
+});

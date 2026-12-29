@@ -29,7 +29,7 @@ A connector is a small folder: `src/definition.ts` says what the connector is an
     - A field that both sides add to, such as a list or a note, goes in the kind's [`merges`](../kit/README.md#the-definition), so that neither side's change is lost.
     - A field that a later run reads off the connector's own rows, such as a file's address, goes in the kind's [`readsBack`](../kit/README.md#fields-a-connector-reads-back).
     - Where the vendor deletes for good, a restored row's item is gone, and the example's restore is refused. To make the item again, write [`remake`](../kit/README.md#remake), and give its create an idempotency key of its own, so that the vendor doesn't answer with the item it deleted.
-    - Where a delete at the vendor destroys something that the row doesn't hold, `onChange` keeps it for a restore with [`keepBeforeTrash`](../kit/README.md#what-the-vendor-held-before-a-trash).
+    - Where the vendor deletes for good, `onChange` reads the item just before the delete and hands that reading to [`keepBeforeTrash`](../kit/README.md#what-the-vendor-held-before-a-trash), so that a restore brings back what changed there since the last run. The same call keeps what the row doesn't hold.
 
 ## Generate the plugin folder
 

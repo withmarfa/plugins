@@ -89,6 +89,8 @@ export class TodoistStub {
   >();
   private readonly lost = new Map<string, number>();
   private losing = false;
+  // The next delta is answered with every active task, as Todoist may.
+  answersInFull = false;
   private made = 0;
   private readonly held = new Map<string, StubProject>();
   private readonly projectChanged = new Map<string, number>();
@@ -395,7 +397,9 @@ export class TodoistStub {
   // the projects in use and the tasks in them; a delta lists a project
   // archived, unarchived or deleted with its flags, and a task changed in an
   // archived project (seen live in October 2026).
-  private delta(syncToken: string, resources: readonly string[]): unknown {
+  private delta(asked: string, resources: readonly string[]): unknown {
+    const syncToken = this.answersInFull && asked !== "*" ? "*" : asked;
+    if (syncToken !== asked) this.answersInFull = false;
     const since =
       syncToken === "*" ? 0 : Number(syncToken.replace("token-", ""));
     const items = [...this.tasks.values()].filter((task) =>

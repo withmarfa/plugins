@@ -686,21 +686,39 @@ export interface WatchContext<E extends SettingsDeclaration> {
   readonly isRevived: (item: Item) => Promise<boolean>;
   /**
    * Keeps what a restore needs of the vendor's object and the row does not
-   * hold, before the trash being carried is sent. A restore of the row then has
-   * it as `change.beforeTrash`, even where the trash got no answer. `item` is
-   * the row trashed, or any row in the bin, whichever change is carried.
+   * hold, before the trash being carried is sent. `item` is the row trashed, or
+   * any row in the bin, whichever change is carried.
    *
-   * A function is given what the row has kept, and answers what takes its
-   * place, or `undefined` to leave it. Where the vendor no longer shows the
-   * object as it was, leave what an earlier try kept.
+   * `now` is the object as read just before the delete, mapped as `run` maps it.
+   * Give it wherever the vendor deletes for good: a restore then has what the
+   * vendor changed since the two sides agreed. Without room for that, or anything
+   * agreed yet, it throws, so that nothing is deleted: let the error through.
    *
-   * `false` keeps nothing: the value is over 8 KiB, or the row has no room for
-   * it beside what a restore adds, so decline a delete the vendor cannot undo.
+   * `value` is for what no field of the row holds: a restore has it as
+   * `change.beforeTrash`, even where the trash got no answer. A function is given
+   * what the row has kept, and answers what takes its place, or `undefined` to
+   * leave it, as where the vendor no longer shows the object as it was.
+   *
+   * `false` means that `value` alone was not kept: with what `now` adds, it is
+   * over 8 KiB, or the row has no room for it beside what a restore adds, so
+   * decline a delete the vendor cannot undo.
    */
   readonly keepBeforeTrash: (
     item: Pick<Item, "id">,
-    value: JsonValue | ((kept?: JsonValue) => JsonValue | undefined),
+    value:
+      JsonValue | ((kept?: JsonValue) => JsonValue | undefined) | undefined,
+    now?: Entry,
   ) => Promise<boolean>;
+  /**
+   * The names of the fields and connections that the vendor changed since the two
+   * sides last agreed on the row, with `tags` and `favorite`, by an entry of the
+   * vendor's item as just read. The row holds an older value of each, so a delete
+   * of the item loses the newer one.
+   */
+  readonly changedSince: (
+    item: Pick<Item, "id">,
+    now: Entry,
+  ) => Promise<readonly string[]>;
   /**
    * As `RunContext.linked` does, for the rows whose connection ends at the one
    * being carried, which `change.connections` does not name, such as a list's

@@ -538,12 +538,13 @@ const everyField: TodoistItem = {
   parent_id: "-",
 };
 
-// What Todoist held as the run began, for the deletes it sends.
+// What Todoist held at `sync_token`, for the deletes the run sends.
 interface Survey {
+  sync_token: string;
   // Without a task the run has sent a change to since.
   readonly tasks: Map<string, TodoistItem>;
   readonly children: Map<string, string[]>;
-  readonly gone: ReadonlySet<string>;
+  readonly gone: Set<string>;
   // Projects whose completed tasks Todoist refused to list.
   readonly unlisted: ReadonlySet<string>;
   readonly rows: ReadonlyMap<string, Item>;
@@ -562,7 +563,7 @@ async function reading(
   going: ReadonlyMap<string, boolean>,
   todoist: Door,
 ): Promise<Account> {
-  const { items, projects } = await todoist.everything();
+  const { items, projects, sync_token } = await todoist.everything();
   const open = new Map(
     items
       .filter((task) => task.is_deleted !== true)
@@ -606,7 +607,44 @@ async function reading(
     if (siblings === undefined) children.set(task.parent_id, [task.id]);
     else siblings.push(task.id);
   }
-  return { tasks: known, children, gone, unlisted, open, named };
+  return { tasks: known, children, gone, unlisted, open, named, sync_token };
+}
+
+// What changed in Todoist since, to the task about to go or to one below it, would go with it.
+async function reread(
+  taskId: string,
+  survey: Survey,
+  todoist: Door,
+): Promise<void> {
+  const { items, sync_token, full_sync } = await todoist.since(
+    survey.sync_token,
+  );
+  survey.sync_token = sync_token;
+  for (const task of items) {
+    if (task.is_deleted === true) {
+      survey.tasks.delete(task.id);
+      survey.gone.add(task.id);
+      continue;
+    }
+    survey.tasks.set(task.id, task);
+    if (typeof task.parent_id !== "string") continue;
+    const siblings = survey.children.get(task.parent_id) ?? [];
+    if (!siblings.includes(task.id)) siblings.push(task.id);
+    survey.children.set(task.parent_id, siblings);
+  }
+  if (full_sync !== true) return;
+  // Todoist may answer a delta in full, with active tasks only (developer.todoist.com/api/v1, read 2026-12-19).
+  const active = new Set(items.map(({ id }) => id));
+  const going = [taskId];
+  for (const id of going) {
+    going.push(
+      ...(survey.children.get(id) ?? []).filter((one) => !going.includes(one)),
+    );
+    if (active.has(id) || survey.tasks.get(id)?.checked === true) continue;
+    const found = await todoist.task(id);
+    if (typeof found !== "string") survey.tasks.set(id, found);
+    else survey.tasks.delete(id);
+  }
 }
 
 function deleting(
@@ -731,7 +769,9 @@ async function carried(
 
   if (deleting) {
     if (kind === "trashed" && !made) {
-      await keepHeld(item, taskId, context, todoist);
+      const survey = surveys.get(context);
+      if (survey !== undefined) await reread(taskId, survey, todoist);
+      await keepHeld(item, taskId, timeZone, context, todoist);
     }
     // A trash deletes: closing a recurring task would move it to its next
     // occurrence. The id is per row and task so a purge resends the same
@@ -827,6 +867,7 @@ function isPast(
 async function keepHeld(
   item: Item,
   taskId: string,
+  timeZone: string,
   context: WatchContext<OutboundSettings>,
   todoist: Door,
 ): Promise<void> {
@@ -835,10 +876,19 @@ async function keepHeld(
   const task = survey?.tasks.get(taskId) ?? (await todoist.task(taskId));
   // Gone since a trash whose answer was lost, which kept what it held.
   if (typeof task === "string") return;
+  const entry = (one: TodoistItem): Entry =>
+    entryOf(String(context.state.get("account")), timeZone, one);
   if (survey !== undefined) {
-    await vouchBelow(task, taskId, survey, context, todoist, (row, id) =>
-      keepHeld(row, id, context, todoist),
-    );
+    await vouchBelow(task, taskId, survey, context, todoist, {
+      binned: (row, { id }) => keepHeld(row, id, timeZone, context, todoist),
+      active: async (row, one) => {
+        const changed = await context.changedSince(row, entry(one));
+        if (changed.length === 0) return;
+        throw new Unreachable(
+          `${staying(taskId)} until Marfa has what changed in Todoist on its subtask ${one.id}: ${changed.join(", ")}`,
+        );
+      },
+    });
     if (survey.uncounted.has(taskId)) {
       throw new Unreachable(
         `${staying(taskId)} until the next run, because its subtasks changed during this one`,
@@ -846,8 +896,9 @@ async function keepHeld(
     }
   }
   const written = context.written(todoistTask.id);
-  const kept = jsonOf(beforeTrash(task, item, written));
-  if (await context.keepBeforeTrash(item, kept)) return;
+  const now = entry(task);
+  const kept = jsonOf(beforeTrash(task, item, written, now));
+  if (await context.keepBeforeTrash(item, kept, now)) return;
   const lost = leftOut(task, written);
   if (lost.length > 0) {
     throw new Refused(
@@ -868,9 +919,9 @@ async function vouched(
   const vouch = async (id: string): Promise<void> => {
     const task = survey.tasks.get(id);
     if (task === undefined) return;
-    await vouchBelow(task, id, survey, context, todoist, (_row, child) =>
-      vouch(child),
-    );
+    await vouchBelow(task, id, survey, context, todoist, {
+      binned: (_row, child) => vouch(child.id),
+    });
   };
   try {
     await vouch(taskId);
@@ -888,7 +939,10 @@ async function vouchBelow(
   survey: Survey,
   context: WatchContext<OutboundSettings>,
   todoist: Door,
-  binned: (row: Item, id: string) => Promise<void>,
+  each: Readonly<
+    Record<"binned", (row: Item, task: TodoistItem) => Promise<void>> &
+      Partial<Record<"active", (row: Item, task: TodoistItem) => Promise<void>>>
+  >,
 ): Promise<void> {
   const stays = staying(taskId);
   for (const id of survey.children.get(parent.id) ?? []) {
@@ -901,7 +955,7 @@ async function vouchBelow(
     }
     const row = survey.rows.get(id);
     if (row?.state === "trashed") {
-      await binned(row, id);
+      await each.binned(row, one);
       continue;
     }
     const lost = leftOut(one, context.written(todoistTask.id));
@@ -920,7 +974,8 @@ async function vouchBelow(
         `${stays}: its subtask ${id} is completed in Todoist and not in Marfa, so Marfa couldn't bring it back as it is; to delete it anyway, complete the subtask in Marfa or delete task ${taskId} in Todoist`,
       );
     }
-    await vouchBelow(one, taskId, survey, context, todoist, binned);
+    await each.active?.(row, one);
+    await vouchBelow(one, taskId, survey, context, todoist, each);
   }
 }
 
@@ -1663,7 +1718,11 @@ class Door {
   }
 
   everything(): Promise<SyncAnswer> {
-    return syncTodoist(this.base, this.token, firstSync, this.signal);
+    return this.since(firstSync);
+  }
+
+  since(syncToken: string): Promise<SyncAnswer> {
+    return syncTodoist(this.base, this.token, syncToken, this.signal);
   }
 
   completed(project: string): Promise<TodoistItem[] | "forbidden"> {

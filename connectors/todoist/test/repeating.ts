@@ -37,8 +37,15 @@ export async function repeating({
   todoist.put(todoist.task("r", { due: daily(firstDay) }));
   const completed: string[] = [];
   const known = new Set<string>();
-  const dayThere = (): string =>
-    String(todoist.tasks.get("r")?.due?.["date"]).slice(0, 10);
+  let last = todoist.tasks.get("r");
+  // Made again under another ID by a restore, and as it was while it's deleted.
+  const task = () => {
+    last =
+      [...todoist.tasks.values()].findLast((one) => !one.is_deleted) ?? last;
+    if (last === undefined) throw new Error("no task");
+    return last;
+  };
+  const dayThere = (): string => String(task().due?.["date"]).slice(0, 10);
   todoist.before = ({ commands = [] }) => {
     for (const { type, uuid } of commands) {
       if (type === "item_close" && !known.has(uuid)) completed.push(dayThere());
@@ -48,13 +55,14 @@ export async function repeating({
   const editThere: RepeatingItem["editThere"] = (change) => {
     todoist.now = new Date(marfa.time).toISOString().replace("Z", "000Z");
     todoist.edit(
-      "r",
+      task().id,
       "day" in change ? { due: daily(change.day) } : { content: change.title },
     );
   };
+  let row: string | undefined;
   return {
     marfa,
-    row: () => marfa.row(`${todoist.account}:r`),
+    row: () => marfa.byId((row ??= marfa.row(`${todoist.account}:r`).id)),
     // A whole day read from Todoist starts at midnight in the account's zone.
     dayOf: ({ properties: { due_at: due } }) =>
       typeof due !== "string"
@@ -65,8 +73,8 @@ export async function repeating({
     dateOn: (day) => ({ due_at: day }),
     there: () => ({
       day: dayThere(),
-      title: String(todoist.tasks.get("r")?.content),
-      isOpen: todoist.tasks.get("r")?.checked === false,
+      title: task().content,
+      isOpen: task().checked === false,
     }),
     completeThere: () => {
       editThere({ day: dayAfter(dayThere()) });

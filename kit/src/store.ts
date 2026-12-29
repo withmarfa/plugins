@@ -984,6 +984,7 @@ export class Store {
       "unsent",
       "wrote",
       "beforeTrash",
+      "newer",
       "beside",
       "occurrence",
       "unsaid",
@@ -999,8 +1000,18 @@ export class Store {
       next.state !== "trashed" &&
       next.waiting?.[stateKey] === undefined &&
       this.hooks?.isUnanswered(id) !== true
-    )
+    ) {
       Reflect.deleteProperty(next, "beforeTrash");
+      Reflect.deleteProperty(next, "newer");
+    }
+    if (
+      Object.keys({
+        ...next.newer?.properties,
+        ...next.newer?.movedOn,
+        ...next.newer?.connections,
+      }).length === 0
+    )
+      Reflect.deleteProperty(next, "newer");
     const waits = Object.entries(next.edited ?? {}).filter(
       ([key]) => next.waiting?.[key] !== undefined,
     );

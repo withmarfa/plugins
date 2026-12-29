@@ -73,6 +73,7 @@ async function sequence(
   const fails = seed % 2 === 0;
   const hasDate = seed % 4 < 3;
   const completesAgain = seed % 4 === 2;
+  const bins = seed % 8 > 5;
   const item = await make();
   const { marfa } = item;
   if (!hasDate) mapOntoTask(marfa, kind, ["title", "status"]);
@@ -144,9 +145,11 @@ async function sequence(
       }
       completion = undefined;
     }
-    if (code === 0) {
+    // No run brings a row in the bin what the service has.
+    if (code === 0 && row.state !== "trashed") {
       isApart = false;
-      seen = from;
+      // A row that is open again after its completion went shows what comes next.
+      seen = isOpen && item.completed().length > already ? now.day : from;
     }
   };
   const edit = (properties: Record<string, unknown>): void => {
@@ -155,7 +158,28 @@ async function sequence(
   const act = async (at: number): Promise<void> => {
     const isCompleted = item.row().properties["status"] === "completed";
     const chance = random();
-    if (chance < 0.22) {
+    if (bins && chance < 0.12) {
+      const complete = (): void => {
+        if (item.row().properties["status"] === "completed") return;
+        completion = { day: shown(), isApart };
+        steps.push(`Marfa completes ${completion.day}`);
+        edit({ status: "completed" });
+        marfa.advance(60_000);
+      };
+      const { id } = item.row();
+      if (random() < 0.3) complete();
+      steps.push("Marfa bins it");
+      marfa.trash(id);
+      const isUnsure = fails && random() < 0.4;
+      await run(isUnsure ? "unanswered" : "well");
+      if (isUnsure) await run("well");
+      marfa.advance(60_000);
+      steps.push("Marfa restores it");
+      marfa.restore(id);
+      marfa.advance(60_000);
+      if (random() < 0.3) complete();
+      await run("well");
+    } else if (chance < 0.22) {
       if (isCompleted) {
         if (!completesAgain) return;
         steps.push("Marfa reopens");
