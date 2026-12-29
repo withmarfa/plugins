@@ -47,7 +47,6 @@ import {
   viewOnlyOf,
 } from "./rows.js";
 import { Unclaimed, type Kind } from "./journal.js";
-import { apartFromLit } from "./lit.js";
 import { pack, unpack } from "./seen.js";
 import { heldThumbnails, makeThumbnails, type Covers } from "./thumbnails.js";
 
@@ -75,8 +74,6 @@ interface Shared {
   readonly unclaimed: Unclaimed;
   /** When the oldest bookmark last changed that was left out, itself or a highlight, since a create with no answer may have made it. */
   left: string | undefined;
-  /** The bookmark as last changed by anything but the connector's highlights. */
-  readonly apart: (bookmark: RaindropBookmark) => RaindropBookmark;
   // A bookmark whose move to Trash got no answer is read again by the run that
   // finds out whether it was restored since.
   readonly undecided: boolean;
@@ -210,7 +207,6 @@ export async function read(
     hinted: context.hints !== undefined,
     unclaimed: new Unclaimed(context.pendingOutbound()),
     left: kept.left,
-    apart: (bookmark) => apartFromLit(bookmark, context.state),
     undecided: context
       .pendingOutbound()
       .some(
@@ -790,7 +786,7 @@ async function write(
     : new Set<number>();
   const bookmarks = fresh.map((item) => {
     const bookmark = bookmarkOf(
-      shared.apart(item),
+      item,
       shared.account,
       viewOnly,
       wasIn.get(String(item._id)),
