@@ -395,6 +395,30 @@ describe.each(ways)(
       },
     );
 
+    if (isWhole)
+      it("says that the service's may be a change in the next run, where the one that settles it stops", async () => {
+        held.loses = "after";
+        held.duringChange = ({ kind }) => {
+          if (kind === "created") edits();
+        };
+        await unread();
+        await binned();
+        harness.server.advance(1000);
+        harness.server.restore(id);
+        let isSettled = false;
+        const code = await harness.cutOff(held, ({ body }) => {
+          const isNext = isSettled;
+          isSettled ||= JSON.stringify(body ?? {}).includes('"doubted"');
+          return isNext;
+        });
+        expect([isSettled, code]).toEqual([true, 1]);
+        await runs(held);
+        expect(harness.problems()).toHaveProperty(`conflict-doubted:${id}`);
+        await runs(held);
+        expect(held.things.get(`made-${id}`)?.["note"]).toBe("Mine");
+        expect(harness.server.byId(id).properties["note"]).toBe("Mine");
+      });
+
     it("is made again with the status set after a run was killed as it made it", async () => {
       expect(await harness.cutOff(held, () => held.things.size > 0)).not.toBe(
         0,
