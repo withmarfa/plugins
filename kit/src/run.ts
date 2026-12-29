@@ -5258,27 +5258,21 @@ export async function runOnce<E extends SettingsDeclaration>(
   const keepUnwritten = async (told: readonly Unwritten[]): Promise<void> => {
     await connections.know(told.map(({ given }) => given));
     const noted: string[] = [];
-    for (const { row, given, isTold, ifRefused } of told) {
+    for (const { row, given, isTold } of told) {
       const { id } = row;
-      if (ifRefused === true) {
-        const trash = await untakenTrash(id);
-        if (trash === undefined || !isRefusedTrash(trash)) continue;
-      }
       const found = inLane(id);
       const agreement = store.get(id);
       if (found === undefined || agreement === undefined) continue;
       const news = await newsOf(found, agreement, given);
       const kept = news.kept ?? { ...agreement, newer: { properties: {} } };
       const isCascaded = agreement.stateBy === "cascade";
-      // The vendor declined its trash, so nothing of that waits.
-      const isAgreed = agreement.state === "trashed" && !isCascaded;
       if (
         !isDeepStrictEqual(kept, agreement) ||
-        (isTold && !isAgreed && agreement.doubted !== true)
+        (isTold && agreement.doubted !== true)
       ) {
         store.set(id, {
-          ...(isCascaded || isAgreed ? kept : stateEdited(kept, row)),
-          ...(!isAgreed && { doubted: true as const }),
+          ...(isCascaded ? kept : stateEdited(kept, row)),
+          doubted: true,
         });
         noted.push(id);
       }
@@ -5290,11 +5284,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       const change = await trashOf(over);
       if (change !== undefined)
         refuse(over, change, new Refused(unkeptText(id, news.named)));
-      else
-        raised.set(
-          `change-unkept:${id}`,
-          `the vendor changed ${news.named.map(namedField).join(", ")} of ${id} while it is in the bin, and Marfa has no room to keep that for a restore. To bring the change to Marfa, restore ${over}. Until then, each run reads the vendor from before that change`,
-        );
     }
     await store.keep(noted, check);
   };
@@ -7260,49 +7249,17 @@ export async function runOnce<E extends SettingsDeclaration>(
   const sayDropped = (): void => {
     for (const [key, message] of dropped.conditions()) raised.set(key, message);
   };
-  // A restore from before the first run here isn't sent, so nothing later brings the
-  // row what the vendor had changed before the trash. A status word that the vendor
-  // isn't told of stays, since nothing says whether a person set it since.
-  const takeKept = async (
-    { fieldMap }: Spec,
-    listed: ReadonlyMap<string, TaggedRow>,
-  ): Promise<ReadonlyMap<string, TaggedRow>> => {
-    const status = fieldMap?.statusField();
-    const back = [...listed].flatMap(([id, { item }]) => {
-      const held = store.get(id);
-      if (
-        item.state === "trashed" ||
-        held?.state !== "trashed" ||
-        held.newer === undefined
-      )
-        return [];
-      const word = status && literalOf(item.properties, status);
-      const own = word && !fieldMap?.exactLiteral(word) ? [status] : [];
-      const properties = without(held.newer.properties, new Set(own)) ?? {};
-      store.set(id, {
-        ...held,
-        newer: { ...held.newer, properties, sought: true },
-      });
-      return [id];
-    });
-    if (back.length === 0) return listed;
-    await takeNewer(back);
-    return new Map([...listed, ...(await setup.marfa.taggedMany(back))]);
-  };
   // A bulk read leaves out the bin, so nothing shows the tags of those.
   const tagsUnread = new Set<string>();
   const settleRows = async (
     spec: Spec,
-    found: ReadonlyMap<string, TaggedRow>,
+    listed: ReadonlyMap<string, TaggedRow>,
     log?: LogRead,
     isReadable = true,
   ): Promise<void> => {
     const { rows } = lane(spec.type);
-    await rows.vetOwners([...found.values()].map(({ item }) => item));
-    await store.fetch(found.keys());
-    const listed = beganRestored(spec.type)
-      ? await takeKept(spec, found)
-      : found;
+    await rows.vetOwners([...listed.values()].map(({ item }) => item));
+    await store.fetch(listed.keys());
     const begun = carriedKinds[spec.type];
     const edges = await connections.edgesOf(
       [...listed.keys()].filter((id) =>
@@ -7439,9 +7396,6 @@ export async function runOnce<E extends SettingsDeclaration>(
               };
         if (fits(marked)) next = marked;
         store.set(id, next);
-        // Said as the row took what the vendor had changed, so before it settled.
-        const { kept } = store.get(id)?.unsaid ?? {};
-        if (kept !== undefined) rows.sayKept(id, kept);
       }
       if (link !== next.link) keepAgreedLink(kind, item, next);
     }
@@ -8577,13 +8531,6 @@ export async function runOnce<E extends SettingsDeclaration>(
   // waiting agreements name: a row only a refusal names is not read, and one
   // trashed since waits for the next preflight.
   const trashOf = async (id: string): Promise<Change | undefined> => {
-    const change = await untakenTrash(id);
-    return change === undefined || isRefusedTrash(change) ? undefined : change;
-  };
-  const isRefusedTrash = (change: Change): boolean =>
-    refusalStands(change) ||
-    store.get(change.item.id)?.refused?.change === sending(change);
-  const untakenTrash = async (id: string): Promise<Change | undefined> => {
     const agreement = store.get(id);
     if (agreement === undefined) return undefined;
     if (agreement.waiting === undefined && !refusedOutbound.has(id))
@@ -8600,7 +8547,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (plan.skip !== undefined || plan.changeKind !== "trashed")
       return undefined;
     if (sharesLink(id)) return undefined;
-    return changeOf(plan, settled, [], undefined);
+    const change = await changeOf(plan, settled, [], undefined);
+    if (refusalStands(change) || agreement.refused?.change === sending(change))
+      return undefined;
+    return change;
   };
   // The row with what the vendor held of it before its trash that the row can't
   // take: a field that its mapping has since left out, or a value Marfa refuses.

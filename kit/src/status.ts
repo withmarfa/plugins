@@ -332,7 +332,8 @@ export function settleInbound(input: {
   const take =
     !adopted &&
     landing !== undefined &&
-    (previous === undefined || (isFirst && !localEdit)
+    (previous === undefined ||
+    (isFirst && !localEdit && !(exact && input.merged.lost.includes(field)))
       ? !keepFirst
       : undone
         ? input.merged.taken.includes(field)

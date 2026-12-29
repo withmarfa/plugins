@@ -4,7 +4,6 @@ import { Declined, Unreachable } from "../src/rows.js";
 import {
   Harness,
   linkedType,
-  noteType,
   twoWayConnector,
   vendor,
   type Vendor,
@@ -447,34 +446,6 @@ describe("a kind that revives", () => {
       });
     },
   );
-
-  it("keeps a row's own text where an edit was refused before the trash that closed the item with no answer", async () => {
-    const held = vendor([one]);
-    held.revive = "delivered";
-    await harness.twoWay(held);
-    const { id } = harness.server.row("a:1");
-    harness.server.edit(id, { title: "Mine" });
-    held.refused = new Map([[id, "not allowed"]]);
-    await harness.twoWay(held);
-    held.refused = undefined;
-    harness.server.trash(id);
-    held.answer = ({ kind }) => {
-      if (kind !== "trashed") return undefined;
-      held.entries = [closed];
-      throw new Unreachable("no answer");
-    };
-    await harness.twoWay(held);
-    held.unreachable = new Set([id]);
-    await harness.twoWay(held);
-    held.unreachable = undefined;
-    held.answer = undefined;
-    harness.server.restore(id);
-    held.changes.length = 0;
-    held.entries = [];
-    await harness.twoWay(held);
-    expect(kinds(held.changes)).toContain("restored a:1");
-    expect(harness.server.byId(id).properties["note"]).toBeUndefined();
-  });
 
   it.each([
     [true, "active"],
@@ -985,140 +956,6 @@ describe("a kind that revives", () => {
     expect(await harness.twoWay(held)).toBe(0);
     expect(harness.server.row("a:1").state).toBe("trashed");
   });
-});
-
-describe("what the vendor changes of an item whose trash it didn't take, and says only once", () => {
-  it.each([
-    ["declined", 8192],
-    ["refused", 13_000],
-  ] as const)(
-    "is named, with the restore that brings it in, where there is no room for it: %s",
-    async (how, size) => {
-      const { server } = harness;
-      const item = { note: "Old", at: 1 };
-      const held: Vendor = { ...vendor(), revive: "delivered" };
-      held.twoWayRead = async (context) => {
-        if (item.at > Number(context.state.get("since") ?? 0))
-          await context.upsert(linkedType.id, [
-            {
-              source_id: "a:1",
-              properties: { ...one.properties, note: item.note },
-            },
-          ]);
-        context.state.set("since", String(item.at));
-      };
-      const run = async (): Promise<void> => {
-        expect(await harness.twoWay(held)).toBe(0);
-        server.advance(60_000);
-      };
-      await run();
-      const { id } = server.row("a:1");
-      const unkept = () => harness.problems()[`change-unkept:${id}`];
-      server.trash(id);
-      if (how === "refused") held.refused = new Map([[id, "not allowed"]]);
-      else held.declined = new Set([id]);
-      await run();
-      expect(unkept()).toBeUndefined();
-      Object.assign(item, { note: "n".repeat(size), at: 2 });
-      for (let each = 0; each < 2; each += 1) {
-        await run();
-        expect(unkept()).toBe(
-          `the vendor changed note of ${id} while it is in the bin, and Marfa has no room to keep that for a restore. To bring the change to Marfa, restore ${id}. Until then, each run reads the vendor from before that change`,
-        );
-      }
-      held.refused = held.declined = undefined;
-      server.restore(id);
-      await run();
-      await run();
-      expect(server.byId(id).properties["note"]).toBe(item.note);
-      expect(harness.problems()).toEqual({});
-    },
-  );
-
-  const near = {
-    id: "test.near",
-    cardinality: "many-to-many" as const,
-    from_type_constraints: [linkedType.id],
-    to_type_constraints: [noteType.id],
-  };
-  const ways = ([false, true, "delivered"] as const).flatMap((revive) =>
-    (["refused", "declined"] as const).flatMap((how) =>
-      (["note", "connections"] as const).flatMap((what) =>
-        [true, false].map((dated) => ({ revive, how, what, dated })),
-      ),
-    ),
-  );
-  it.each(
-    // Of any other kind, nothing tells a declined trash from one that was taken.
-    ways.filter(
-      ({ revive, how }) => how === "refused" || revive === "delivered",
-    ),
-  )(
-    "reaches its row at the restore: $what, $how, dated: $dated, with revive as $revive",
-    async ({ revive, how, what, dated }) => {
-      const { server } = harness;
-      server.installConnection({ ...near, from_type_constraints: ["*"] });
-      server.types.set(noteType.id, { ...noteType });
-      server.grants = {
-        type_permissions: { [linkedType.id]: "write", [noteType.id]: "write" },
-        edge_permissions: { [near.id]: "write" },
-      };
-      const item = { note: "Old", near: "P1" };
-      let says = true;
-      const held: Vendor = { ...vendor(), revive, connections: [near] };
-      held.notes = [];
-      held.twoWayRead = async (context) => {
-        await context.upsert(
-          noteType.id,
-          ["P1", "P2"].map((id) => ({
-            source_id: id,
-            properties: { title: id, vendor_id: id },
-          })),
-        );
-        if (says)
-          await context.upsert(linkedType.id, [
-            {
-              source_id: "a:1",
-              properties: { ...one.properties, note: item.note },
-              connections: {
-                [near.id]: [{ type: noteType.id, id: item.near }],
-              },
-              ...(dated && { changed_at: new Date(server.time).toISOString() }),
-            },
-          ]);
-        says = false;
-      };
-      const run = async (): Promise<void> => {
-        expect(await harness.twoWay(held)).toBe(0);
-        server.advance(60_000);
-      };
-      await run();
-      const { id } = server.row("a:1");
-      server.trash(id);
-      if (how === "refused") held.refused = new Map([[id, "not allowed"]]);
-      else held.declined = new Set([id]);
-      await run();
-      Object.assign(
-        item,
-        what === "note" ? { note: "Theirs" } : { near: "P2" },
-      );
-      says = true;
-      await run();
-      await run();
-      expect(server.byId(id).state).toBe("trashed");
-      held.refused = held.declined = undefined;
-      server.restore(id);
-      await run();
-      await run();
-      expect([
-        server.byId(id).properties["note"],
-        server
-          .targetsOf(id, near.id)
-          .map((target) => server.byId(target).source_id),
-      ]).toEqual([item.note, [item.near]]);
-      expect(harness.problems()).toEqual({});
-    },
-  );
 });
 
 describe("a row the connector archived", () => {

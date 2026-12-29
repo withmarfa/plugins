@@ -895,8 +895,6 @@ export interface Unwritten {
   readonly given: Entry;
   // It says something that the two sides haven't agreed.
   readonly isTold: boolean;
-  // Only where the vendor refused the row's trash, and not an edit before it.
-  readonly ifRefused?: true;
 }
 
 export interface Purged {
@@ -1780,24 +1778,16 @@ export class Rows {
     const agreement = this.store.get(row.id);
     if (agreement === undefined) return;
     const isCascaded = agreement.stateBy === "cascade";
-    const { revive } = this.kind;
-    const isDeclined =
-      agreement.state === "trashed" &&
-      revive === "delivered" &&
-      agreement.delivered === undefined;
-    if (agreement.state === "trashed" && !isCascaded && !isDeclined) return;
+    if (agreement.state === "trashed" && !isCascaded) return;
     const isTold =
       laterThan(entry.changed_at, agreement.changedAt) ||
       !this.unchangedSince(agreement, entry);
-    const given = this.given.get(entry.source_id) ?? entry;
-    // Where a trash closes the item, what it says now can be the trash's own, but
-    // for one that the vendor declined, or refused, as the run then checks.
-    if (revive === false || (isDeclined && !isCascaded)) {
+    // Where a trash closes the item, what it says now can be the trash's own.
+    if (this.kind.revive === false) {
+      const given = this.given.get(entry.source_id) ?? entry;
       this.unwritten.push({ row, given, isTold });
       return;
     }
-    if (agreement.refused !== undefined)
-      this.unwritten.push({ row, given, isTold, ifRefused: true });
     const tags = this.tagsNoted(agreement, agreement.tags, entry);
     if (tags === undefined && (agreement.doubted === true || !isTold)) return;
     const next: Agreement = {

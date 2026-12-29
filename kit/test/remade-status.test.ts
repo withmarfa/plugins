@@ -45,6 +45,8 @@ interface Service {
   readonly revives?: boolean;
   // Is read once more just before a trash.
   readonly rereads?: boolean;
+  // Leaves an item that the kit made again out of what changed.
+  readonly skipsOwn?: boolean;
 }
 
 // A service that is never told of a cleared status, nor of "doing", since the
@@ -52,6 +54,7 @@ interface Service {
 async function begin(service: Service) {
   const { place, dated, delta, journaled, restarts, revives, rereads } =
     service;
+  const { skipsOwn } = service;
   const { server } = harness;
   server.types.set(testType.id, { ...kindType });
   server.installType({
@@ -118,7 +121,7 @@ async function begin(service: Service) {
           retryAt: new Date(server.time + 1000).toISOString(),
         });
       const { status = restarts === true ? "open" : item.status } = properties;
-      const at = server.time;
+      const at = skipsOwn === true ? item.at : server.time;
       if (!item.isThere)
         Object.assign(item, { link: "v1+", status, at, isThere: true });
       if (fails === "after") throw new Unreachable("no answer");
@@ -315,6 +318,36 @@ describe("a word that the service isn't told of, on an item that it makes again"
     },
   );
 
+  it.each(
+    every<Omit<Service, "place">>(
+      [{ restarts: true }, { restarts: false }],
+      [{ journaled: true }, { journaled: false }],
+    ),
+  )(
+    "gives way to what the service set after the person went back to its word, with no run between: %o",
+    async (service) => {
+      const w = await begin({
+        place: "progress",
+        dated: true,
+        delta: true,
+        skipsOwn: true,
+        ...service,
+      });
+      w.set(null);
+      await w.run();
+      await w.bin();
+      w.restore();
+      await w.run();
+      w.set("done");
+      w.changes("started");
+      for (let run = 0; run < 3; run += 1) {
+        await w.run();
+        expect([w.here(), w.item.status]).toEqual(["started", "started"]);
+      }
+      expect(w.sent).toEqual([]);
+    },
+  );
+
   it("is where the service started it, where no person set one", async () => {
     const w = await begin({ place: "status", restarts: true });
     w.changes("started");
@@ -353,62 +386,5 @@ describe("a word that a person sets back once the service has gone on to another
     expect(w.item.status).toBe("done");
     expect(w.here()).toBe("done");
     expect(unsent()).toBeUndefined();
-  });
-});
-
-describe("a status in a Marfa restored from a backup that has the item in the bin", () => {
-  const kept = (id: string): string | undefined =>
-    harness.problems()[`conflict-kept:${id}`];
-  const binned = async (
-    place: Service["place"],
-    when: "before" | "in the bin" | "since",
-    word: string | null,
-  ) => {
-    const w = await begin({ place, rereads: true, dated: true });
-    if (when === "before") {
-      w.set(word);
-      await w.run();
-    }
-    w.changes("started");
-    if (when === "in the bin") w.set(word);
-    await w.bin();
-    harness.server.restoreElsewhere();
-    w.restore();
-    if (when === "since") w.set(word);
-    w.sent.length = 0;
-    await w.run();
-    return w;
-  };
-
-  it("is said to stay in Marfa where its edit waited in the backup", async () => {
-    const w = await binned("status", "in the bin", "open");
-    expect(kept(w.id)).toBe(
-      `the change made in Marfa to status on ${w.id} is the later one, so the vendor's is not written and Marfa's stays in Marfa only`,
-    );
-    await w.run();
-    expect([w.here(), w.sent]).toEqual(["open", []]);
-  });
-
-  it("is said to be carried back where it was set since", async () => {
-    const w = await binned("status", "since", "open");
-    expect(kept(w.id)).toMatch(/ and Marfa's is carried back$/);
-    await w.run();
-    expect([w.here(), w.sent]).toEqual(["open", ["open"]]);
-  });
-
-  it.each(["before", "in the bin", "since"] as const)(
-    "keeps a text of the person's own that was set %s",
-    async (when) => {
-      const w = await binned("progress", when, "Blocked");
-      await w.run();
-      expect(w.here()).toBe("Blocked");
-      expect(w.sent).toEqual([]);
-      expect(unsent()).toBeDefined();
-    },
-  );
-
-  it("is the service's where nobody set one since", async () => {
-    const w = await binned("progress", "before", null);
-    expect(w.here()).toBe("started");
   });
 });
