@@ -34,8 +34,9 @@ Completing a repeating task in Marfa completes the date that the task shows, and
 
 - **Completed in both places.** If the same date was also completed in Todoist, or Todoist took the change and its answer was lost, the connector completes nothing more. The task comes back open on the next date.
 - **Moved in Todoist.** The connector can't tell a completion in Todoist from a new date there, because both only change the due date. So if you give the task any other date in Todoist before the run, a later or an earlier one, or another time on the same day, the connector doesn't complete it. The task comes back open on that date, and you can complete it again.
-- **What the run says.** Whenever the connector leaves a completion out in this way, the run's summary names the item, the date that you completed and the date that Todoist has.
+- **What the run says.** When the connector leaves a completion out in this way, the run's summary names the item and the date that Todoist has. It also names the date that you completed, if your mapping keeps the due date.
 - **A new date with it.** If you change the date and complete the task before the next run, the task moves to your date and is completed there, so the next date follows yours. If the date changed in Todoist as well, the task isn't completed, and the later of the two dates wins, as for [any change on both sides](#a-change-made-in-both-places).
+- **A repeat that Todoist can't read.** If you change the repeat and complete the task before the next run, and Todoist can't read the new words, the connector gives the task its old repeat again before it completes it. So the task moves to its next date, and a condition says what Todoist couldn't read. A task that didn't repeat before stays open until you correct the words.
 - **What can still happen.** Todoist completes a task, not a date of it, so the connector reads the task again right before it completes it. If you complete the task in Todoist in the moment between the two, the task moves on by two dates.
 
 ## The bin and a restore

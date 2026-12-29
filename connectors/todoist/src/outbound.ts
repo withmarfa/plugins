@@ -769,27 +769,59 @@ async function carried(
   );
   const finishes =
     statusChanged && isCompleted(item) !== (task.checked === true);
-  let now: TodoistItem | undefined = task;
+  const rules = made || changed.has("recurrence_text");
+  const isNext =
+    updated &&
+    (finishes || rules || destination(item, task, changed) !== undefined);
   // The next command is decided on the task as the update left it: a close takes a repeating task on from whatever date it is at.
-  if (updated && (finishes || destination(item, task, changed) !== undefined)) {
+  let now = isNext ? await held(taskId, kind, todoist) : task;
+  if (now === undefined) return;
+  const unread = rules ? unreadRule(item, now) : undefined;
+  const before = recurrenceTextOf(task.due);
+  if (unread !== undefined && before !== undefined) {
+    await putBack(item, now, before, task.due, todoist);
     now = await held(taskId, kind, todoist);
     if (now === undefined) return;
+  }
+  if (isNext)
     context.holdIfMoved(change, entered(now), [
       "status",
       "project_id",
       "section_id",
     ]);
-  }
   const isNew = made || unfinished;
-  // Nothing was agreed of a new task, so only its row says which date the person completed.
-  const isPast =
-    isNew &&
-    now.due?.is_recurring === true &&
-    typeof item.properties["due_at"] === "string" &&
-    !occurrences.isShown(item.properties, entered(now).properties);
-  if (finishes && !isPast) await finish(item, now, isNew, todoist);
+  // A close would end what was to repeat.
+  const stays =
+    finishes &&
+    isCompleted(item) &&
+    unread !== undefined &&
+    before === undefined;
+  if (finishes && !stays && !(isNew && isPast(item, entered(now), context)))
+    await finish(item, now, isNew, todoist);
   await move(item, now, changed, unfinished, todoist);
-  await readBack(item, made ? undefined : changed, taskId, task.due, todoist);
+  if (unread !== undefined) throw unreadable(unread, now, stays, before);
+}
+
+// Nothing was agreed of a new task, so only its row says which date the person completed.
+function isPast(
+  item: Item,
+  { properties: there }: Entry,
+  context: WatchContext<OutboundSettings>,
+): boolean {
+  const { id, properties } = item;
+  const now = occurrences.of(there);
+  if (
+    !isCompleted(item) ||
+    now === undefined ||
+    typeof properties["due_at"] !== "string" ||
+    occurrences.isShown(properties, there)
+  )
+    return false;
+  const then = occurrences.of({ ...there, ...properties });
+  context.remark(
+    `${id} was completed in Marfa${then === undefined ? "" : ` for ${then}`}, but Todoist has it at ${now}, so no completion is sent now`,
+  );
+  return true;
 }
 
 async function keepHeld(
@@ -1002,7 +1034,12 @@ async function remade(
     (change.statusAsAgreed !== true || kept === undefined)
       ? isCompleted(item)
       : wasDone;
-  if (done && task.checked !== true) {
+  const unread = unreadRule(row, task);
+  const entry = entryOf(String(context.state.get("account")), timeZone, task);
+  const finishes = done && task.checked !== true;
+  // A close would end what was to repeat.
+  const stays = finishes && !wasDone && unread !== undefined;
+  if (finishes && !stays && (wasDone || !isPast(row, entry, context))) {
     // A close would move a repeating task that was completed to its next occurrence.
     const [type, args] = wasDone
       ? [
@@ -1040,7 +1077,7 @@ async function remade(
     }
   }
   placedElsewhere(row, change.changed, task, context);
-  await readBack(row, undefined, made, task.due, todoist);
+  if (unread !== undefined) throw unreadable(unread, task, stays);
   return true;
 }
 
@@ -1264,43 +1301,50 @@ async function move(
 }
 
 // Todoist keeps text it cannot read as a recurrence, sent with a date, as a
-// task due once rather than refusing it (seen live in October 2026), so a
-// task made with the row's recurrence, or sent one the row changed, is read
-// back once the other fields have landed. A task that repeated before is
-// given its recurrence again, on the date it holds now.
-async function readBack(
+// task due once rather than refusing it (seen live in October 2026).
+function unreadRule(
+  { properties: { recurrence_text: text } }: Item,
+  task: TodoistItem,
+): string | undefined {
+  return typeof text === "string" &&
+    text !== "" &&
+    task.due?.is_recurring !== true
+    ? text
+    : undefined;
+}
+
+// Goes before a close, which would end the series of a task that is due once.
+async function putBack(
   item: Item,
-  changed: ReadonlySet<string> | undefined,
-  taskId: string,
+  task: TodoistItem,
+  rule: string,
   before: TodoistItem["due"],
   todoist: Door,
 ): Promise<void> {
-  const { recurrence_text } = item.properties;
-  if (typeof recurrence_text !== "string" || recurrence_text === "") return;
-  if (changed !== undefined && !changed.has("recurrence_text")) return;
-  const task = await todoist.task(taskId);
-  if (typeof task !== "object" || task.due?.is_recurring === true) return;
-  const kept = recurrenceTextOf(before);
-  if (kept === undefined) {
-    throw new Refused(
-      `Todoist could not read the recurrence "${recurrence_text}", so task ${taskId} is due once`,
-    );
-  }
   const args = {
-    id: taskId,
+    id: task.id,
     due: recurring(
       heldDue(task.due),
-      kept,
+      rule,
       typeof before?.lang === "string" ? before.lang : undefined,
     ),
   };
   const uuid = commandId(item, "item_update", args, task);
   const answer = await todoist.one("item_update", uuid, args);
   if (answer !== "ok") {
-    throw notTaken(answer, `putting back the recurrence of task ${taskId}`);
+    throw notTaken(answer, `putting back the recurrence of task ${task.id}`);
   }
-  throw new Refused(
-    `Todoist could not read the recurrence "${recurrence_text}", so task ${taskId} keeps repeating "${kept}"`,
+}
+
+function unreadable(
+  text: string,
+  { id }: TodoistItem,
+  stays: boolean,
+  kept?: string,
+): Refused {
+  const left = kept === undefined ? "is due once" : `keeps repeating "${kept}"`;
+  return new Refused(
+    `Todoist could not read the recurrence "${text}", so task ${id} ${left}${stays ? " and isn't completed" : ""}`,
   );
 }
 

@@ -794,13 +794,22 @@ export function finerFields(row: Properties, entry: Properties): string[] {
   return isSameDate(row, entry) ? [...finer, "due_at"] : finer;
 }
 
-// The same day or instant in another form. A day given as an instant is not, as it moves with the account's zone.
+// The same day or instant in another form. The start of a day in the row's zone is not, as Todoist's moves with the account's.
 function isSameDate(row: Properties, entry: Properties): boolean {
   const [mine, theirs] = [row["due_at"], entry["due_at"]];
   if (typeof mine !== "string" || typeof theirs !== "string") return false;
-  return entry["precision"] === "day"
-    ? mine === shownAt(entry)
-    : Date.parse(mine) === Date.parse(theirs);
+  if (Date.parse(mine) === Date.parse(theirs)) return true;
+  if (
+    entry["precision"] !== "day" ||
+    shownAt({ ...entry, due_at: mine }) !== shownAt(entry)
+  )
+    return false;
+  const zone = zoneNamed(row["timezone"]);
+  return (
+    dayOf(mine) === mine ||
+    (zone !== undefined &&
+      !wallTimeAt(Date.parse(mine), zone).endsWith("T00:00:00"))
+  );
 }
 
 export const occurrences = {
@@ -813,7 +822,7 @@ export const occurrences = {
       precision: row["precision"] ?? entry["precision"],
       timezone: row["timezone"] ?? entry["timezone"],
     }) === shownAt(entry),
-  dates: ["due_at", "precision", "timezone"],
+  dates: ["due_at", "precision", "timezone"] as const,
   completedBy: (row: Properties): readonly string[] =>
     row["status"] === "completed" ? ["status", "completed_at"] : [],
 };
