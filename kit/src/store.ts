@@ -764,7 +764,9 @@ export class Store {
   private readonly conflicts = new Map<string, Conflicts>();
   private readonly read = new Map<string, Agreement | null>();
   private readonly pending = new Map<string, Agreement | null>();
-  readonly oversized = new Set<string>();
+  // Each item that Marfa has no room to agree on, and whose change it was: what
+  // the vendor holds, what a person changed, or neither, as an edit's own time.
+  readonly oversized = new Map<string, "vendor" | "person" | "unsaved">();
   // Marfa kept nothing of these: each is gone, or on a type closed to the key.
   readonly skipped = new Set<string>();
   // As Marfa answers them, by the purged item's ID.
@@ -1017,6 +1019,22 @@ export class Store {
 
   set(id: string, agreement: Agreement): void {
     this.hooks?.changed(id);
+    this.pending.set(id, this.settledFrom(id, agreement));
+  }
+
+  // Asked before what it says is written or sent: a write that Marfa keeps no
+  // agreement of would pass for a person's own.
+  hasRoomFor(id: string, agreement: Agreement): boolean {
+    return fits(this.settledFrom(id, agreement));
+  }
+
+  // Back to what Marfa last kept of it.
+  revert(id: string): Agreement | undefined {
+    this.pending.delete(id);
+    return this.get(id);
+  }
+
+  private settledFrom(id: string, agreement: Agreement): Agreement {
     // An agreement rebuilt for its fields keeps the row's agreed tags, when it
     // was settled, who wrote what, what the vendor held before its trash, what
     // the connector reads back, the occurrence it is at, and what is yet to be
@@ -1080,7 +1098,7 @@ export class Store {
     for (const key of ["unsent", "theirs", "edited", "moved"] as const)
       if (next[key] !== undefined && !fits(next))
         Reflect.deleteProperty(next, key);
-    this.pending.set(id, next);
+    return next;
   }
 
   // A purged row's agreement goes with it on the instance.
@@ -1135,13 +1153,13 @@ export class Store {
     const set: AgreementWrite[] = [];
     const clear: string[] = [];
     for (const [id, agreement] of snapshot) {
-      this.oversized.delete(id);
+      if (this.oversized.get(id) === "unsaved") this.oversized.delete(id);
       if (agreement === null) {
         clear.push(id);
         continue;
       }
       if (!fits(agreement)) {
-        this.oversized.add(id);
+        if (!this.oversized.has(id)) this.oversized.set(id, "unsaved");
         unkept.add(id);
         this.hooks?.acknowledged(id);
         continue;

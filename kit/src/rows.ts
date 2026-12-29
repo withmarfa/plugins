@@ -704,6 +704,10 @@ interface Adoption {
 const gone = (id: string): Refusal =>
   new Refusal(404, "item_not_found", `${id} is gone`);
 
+// What an agreement adds to the values and connections of a new row, such as its
+// tags.
+const madeBytes = 1024;
+
 function batch(): Batch {
   return { tried: 0, refused: 0, setAside: 0, codes: new Map() };
 }
@@ -1612,6 +1616,16 @@ export class Rows {
       }
     }
     if (found.state === "trashed" || reopen) {
+      const back: Item = { ...found, state: "active" };
+      const { agreement: next } = this.merged(
+        entry,
+        back,
+        agreement && { ...outOfBin(agreement), state: "active" },
+      );
+      if (!this.hasRoom(back, next, entry)) {
+        this.leaveRoomless(found, entry);
+        return undefined;
+      }
       this.checkStopped();
       this.batch.tried += 1;
       try {
@@ -1885,6 +1899,10 @@ export class Rows {
       this.kind.link === undefined && row.source_id !== entry.source_id
         ? entry.source_id
         : undefined;
+    if (!this.hasRoom(row, merged.agreement, entry, kind.adopt, part)) {
+      this.leaveRoomless(row, entry, part);
+      return false;
+    }
     const wanted = row.source === this.kind.source ? markOf(entry) : undefined;
     const readOnlyReason =
       wanted !== undefined && wanted !== (row.read_only_reason ?? null)
@@ -1897,6 +1915,35 @@ export class Rows {
     this.report(row.id, merged);
     this.count(row.id, moved ? "updated" : "unchanged");
     return true;
+  }
+
+  private hasRoom(
+    row: Item,
+    agreement: Agreement,
+    entry: Entry,
+    adopt?: Adopt,
+    part?: readonly string[],
+  ): boolean {
+    return this.store.hasRoomFor(
+      row.id,
+      this.agreedWith(row.id, agreement, entry, adopt, part),
+    );
+  }
+
+  // The entry is read again from where it was until what it says can be agreed.
+  private leaveRoomless(
+    row: Item,
+    entry: Entry,
+    part?: readonly string[],
+  ): void {
+    this.store.oversized.set(row.id, "vendor");
+    this.counts.skipped += 1;
+    // Fewer connections make room for the rest.
+    if (part === undefined && row.state !== "trashed")
+      this.connects(row.id, entry);
+    if (this.again) return;
+    this.hooks.inboundRefused?.();
+    this.held += 1;
   }
 
   private statusField(): string | undefined {
@@ -2834,16 +2881,32 @@ export class Rows {
       this.hooks.dealtWith?.(this.kind.type, entry);
       this.laterRefused.delete(id);
     }
+    if (this.kind.tags !== undefined && part === undefined)
+      this.tagged.set(id, entry);
+    this.vendorSaid.set(id, entry);
+    this.store.set(id, this.agreedWith(id, agreement, entry, adopt, part));
+    const value =
+      part === undefined ? this.linkOf(cleaned(entry.properties)) : undefined;
+    if (value !== undefined) this.byLink.set(value, id);
+    if (carriable(agreement.waiting)) this.marked.add(id);
+    this.connects(id, entry);
+  }
+
+  private agreedWith(
+    id: string,
+    agreement: Agreement,
+    entry: Entry,
+    adopt?: Adopt,
+    part?: readonly string[],
+  ): Agreement {
     const value =
       part === undefined ? this.linkOf(cleaned(entry.properties)) : undefined;
     const was = this.store.get(id);
     const file = this.files.get(entry) ?? was?.file;
-    let tags: AgreedTags | undefined;
-    if (this.kind.tags !== undefined && part === undefined) {
-      this.tagged.set(id, entry);
-      tags = this.tagsNoted(agreement, was?.tags, entry, adopt);
-    }
-    this.vendorSaid.set(id, entry);
+    const tags =
+      part === undefined
+        ? this.tagsNoted(agreement, was?.tags, entry, adopt)
+        : undefined;
     const theirs = this.theirsOf(agreement, entry, was);
     const occurrence = this.occurrenceSettled(entry, part);
     // Kept with nothing beside the row, so what stands in its place there can
@@ -2854,7 +2917,7 @@ export class Rows {
         !Object.hasOwn(was?.beside ?? {}, field) &&
         at(agreement.marfa, field) !== "",
     );
-    this.store.set(id, {
+    return {
       ...agreement,
       ...(occurrence !== undefined && { occurrence }),
       // The entry is later than what was kept of the vendor before the row's trash.
@@ -2890,10 +2953,7 @@ export class Rows {
           ...(entry.properties[besideKey] as Record<string, JsonValue>),
         },
       }),
-    });
-    if (value !== undefined) this.byLink.set(value, id);
-    if (carriable(agreement.waiting)) this.marked.add(id);
-    this.connects(id, entry);
+    };
   }
 
   private connects(id: string, entry: Entry): void {
@@ -3088,11 +3148,19 @@ export class Rows {
     const tags =
       this.kind.tags === undefined ? [] : tagsOfNew(entry, this.kind.tags);
     const edges = this.hooks.connectionsOfNew?.(entry) ?? {};
+    // Drawn afterwards otherwise, as far as they can be agreed.
+    const hasRoom = fits(
+      Object.entries(edges).reduce(
+        (made, [type, ids]) => withConnections(made, type, ids, ids),
+        this.agreementOf(this.asMade("", row)),
+      ),
+      madeBytes,
+    );
     return {
       row: {
         ...row,
         ...(tags.length > 0 && { tags }),
-        ...(Object.keys(edges).length > 0 && { edges }),
+        ...(Object.keys(edges).length > 0 && hasRoom && { edges }),
       },
       entry,
     };

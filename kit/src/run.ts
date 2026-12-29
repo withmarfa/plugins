@@ -3,6 +3,7 @@ import {
   agreedUnder,
   agreedAs,
   agreedLink,
+  marksOf,
   agreedPosition,
   agreeWritten,
   asAgreedSince,
@@ -552,6 +553,8 @@ const givenUpNamed = 5;
 
 const mostMisplaced = 500;
 const mostUnkept = 500;
+// What is left in the agreement of an item to be made for the vendor's link.
+const linkRoom = 512;
 // What a condition shows of each of the vendor's IDs, which can be an address.
 const nameBytes = 60;
 
@@ -5886,7 +5889,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const roomless = [
       ...new Set([
         ...(isPassed ? [] : (stored.unkept ?? [])),
-        ...store.oversized,
+        ...store.oversized.keys(),
       ]),
     ].slice(0, mostUnkept);
     Object.assign(rest, {
@@ -6250,12 +6253,37 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   const journaled = ({ change }: OutboundRecord): Change =>
     restoreChange(change, store.get(change.item.id)?.beforeTrash);
+  // The vendor took what Marfa has no room to agree on, as it was sent before
+  // that was known. What was last kept stands, with the link of what was made.
+  const keepLinkAlone = async (id: string, link?: string): Promise<boolean> => {
+    const kept = store.revert(id);
+    if (link === undefined || kept?.link === link) return true;
+    const item = inLane(id)?.item;
+    if (kept === undefined || item === undefined) return false;
+    const { spec } = lane(item.type);
+    const field = spec.link ?? "";
+    const next: Agreement = {
+      ...withoutWaiting(kept),
+      vendor: { ...kept.vendor, [field]: mark(link) },
+      marfa: { ...kept.marfa, [field]: mark(link) },
+      state: "active",
+      link: agreedLink(link),
+      made: kept.attempted ?? clock.now().toISOString(),
+    };
+    Reflect.deleteProperty(next, "attempted");
+    store.set(id, connections.unknownAtVendor(forRow(spec, item), next));
+    return !(await store.flush([id], check)).has(id);
+  };
   const finishOutbound = async (id: string): Promise<void> => {
     if (!outbound.has(id)) return;
     check();
     try {
+      const link = store.get(id)?.link;
       // Only the record then says what the vendor made, or took, of the item.
-      if ((await store.flush([id], check)).has(id)) {
+      if (
+        (await store.flush([id], check)).has(id) &&
+        (store.skipped.has(id) || !(await keepLinkAlone(id, link)))
+      ) {
         suspendedOutbound.add(id);
         return;
       }
@@ -9429,6 +9457,27 @@ export async function runOnce<E extends SettingsDeclaration>(
     trashesUnsent[why] += 1;
     raised.set("trashes-unsent", unsentOf(["trash", "trashes"], trashesUnsent));
   };
+  // Whether Marfa has room for what is agreed once the vendor takes a change.
+  const hasRoomOnceSent = (
+    { fields, link }: Spec,
+    { id, properties }: Item,
+    agreement: Agreement,
+    changed: readonly string[],
+    moved: Carried | undefined,
+  ): boolean => {
+    if (store.oversized.has(id)) return false;
+    const isMade = agreement.link === undefined && link !== undefined;
+    const sent = marksOf(isMade ? fields : changed, properties);
+    const next: Agreement = {
+      ...settledConnections(withoutWaiting(agreement), moved),
+      vendor: { ...agreement.vendor, ...sent },
+      marfa: { ...agreement.marfa, ...sent },
+      ...(isMade && { link: agreedLink("x".repeat(linkRoom)) }),
+    };
+    if (store.hasRoomFor(id, next)) return true;
+    store.oversized.set(id, "person");
+    return false;
+  };
   const carry = async (
     item: Item,
     agreement: Agreement,
@@ -9544,6 +9593,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       store.set(current.id, settledConnections(next, moved));
       return;
     }
+    if (
+      changeKind !== "trashed" &&
+      !hasRoomOnceSent(kind, current, agreement, changed, moved)
+    )
+      return;
     const change = await changeOf(planned, agreement, changed, moved);
     const waits =
       changeKind !== "created" &&
@@ -11605,6 +11659,8 @@ export async function runOnce<E extends SettingsDeclaration>(
           heldBack(id);
           return "waits";
         }
+        if (!hasRoomOnceSent(kind, item, agreement, edited, placed))
+          return "waits";
         if (!(await releaseRefused(change))) return "waits";
         if (refusedBefore(id, agreement, change)) return "waits";
         sentBefore.set(id, agreement);
@@ -12166,11 +12222,14 @@ export async function runOnce<E extends SettingsDeclaration>(
   const all = [...lanes.values()].map(({ rows }) => rows);
   const seeded = all.reduce((sum, rows) => sum + rows.seeded, 0);
   const held = all.reduce((sum, rows) => sum + rows.held, 0);
-  for (const id of store.oversized)
+  for (const [id, whose] of store.oversized) {
+    const has = (inLane(id)?.spec.connections.size ?? 0) > 0;
+    const less = has ? "fewer connections" : "less";
     raised.set(
       `oversized:${id}`,
-      `what was agreed for ${id} is larger than Marfa keeps, so nothing changed in Marfa is sent of it, and a connection that waited for its other end can be lost. It syncs again once it holds less, such as fewer connections`,
+      `${whose === "vendor" ? `not all that the vendor changed of ${id} is written, and nothing changed of it in Marfa is sent` : `what changed in Marfa of ${id} isn't sent`}, since Marfa keeps at most 16 KiB of what the two sides agreed for one item. It syncs again once the item has ${less} ${whose === "person" ? "in Marfa" : "at the vendor"}`,
     );
+  }
   const skipped = [...new Set([...store.skipped, ...answeredUnseen])];
   if (skipped.length > 0 && !fenced) await saySkipped(skipped);
   for (const [scope, { message, ids }] of waiting) {
