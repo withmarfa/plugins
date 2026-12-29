@@ -2012,6 +2012,74 @@ describe("connections that the two sides were settled apart on", () => {
   });
 });
 
+it("keeps a connection that a person draws while a stopped run's remake is finished, whenever they do", async () => {
+  // Answers how many requests the run made that finished the remake.
+  const drawnAt = async (at: number): Promise<number> => {
+    await harness.close();
+    await begin();
+    held.journaled = true;
+    await agreed({ a: { [blocks.id]: ["one"] }, one: {} });
+    const [{ id }, { id: one }] = [row("a"), row("one")];
+    harness.server.trash(id);
+    await run();
+    harness.server.restore(id);
+    erase("a", blocks.id);
+    held.gone = new Map([[id, "a"]]);
+    held.remaking = () => {
+      if (!service.has("a")) put("a");
+    };
+    await cutOff(() => service.has("a"));
+    held.gone = new Map([[id, "a"]]);
+    let asked = 0;
+    harness.server.beforeAnswer = () => {
+      asked += 1;
+      if (asked === at) harness.server.drawEdge(id, one, blocks.id);
+    };
+    await run();
+    harness.server.beforeAnswer = undefined;
+    held.gone = new Map();
+    await run();
+    await run();
+    return asked;
+  };
+  const requests = await drawnAt(0);
+  expect(targetsOf("a", blocks.id)).toEqual([]);
+  for (let at = 1; at <= requests; at += 1) {
+    await drawnAt(at);
+    expect([targetsOf("a", blocks.id), atService("a", blocks.id), at]).toEqual([
+      ["one"],
+      ["one"],
+      at,
+    ]);
+  }
+});
+
+it.each([true, false])(
+  "takes out a connection that a person removed before the trash, where the service brings it back with the item (journaled: %s)",
+  async (journaled) => {
+    held.journaled = journaled;
+    await agreed({
+      a: { [inList.id]: ["one"], [blocks.id]: ["one"] },
+      one: {},
+    });
+    const { id } = row("a");
+    erase("a", inList.id);
+    erase("a", blocks.id);
+    harness.server.trash(id);
+    await run();
+    harness.server.restore(id);
+    held.gone = new Map([[id, "a"]]);
+    held.remaking = () => {
+      put("a", { [inList.id]: ["one"], [blocks.id]: ["one"] });
+    };
+    await run();
+    await run();
+    for (const { id: type } of [inList, blocks])
+      expect([targetsOf("a", type), atService("a", type)]).toEqual([[], []]);
+    expect(await run()).toEqual([]);
+  },
+);
+
 it("keeps a connection that the person draws again beside one that Marfa refused before", async () => {
   await agreed({ a: { [blocks.id]: ["x"] }, x: {}, z: {}, w: {} });
   const served = harness.server.edgeTypes.get(blocks.id) ?? {};

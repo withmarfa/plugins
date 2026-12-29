@@ -532,3 +532,62 @@ describe.each(ways)(
     );
   },
 );
+
+it.each([
+  ["put it off", true, []],
+  ["gave no answer", false, ["conflict-kept"]],
+])(
+  "takes what an answer with no time says of a later try for its own start only where the service %s before",
+  async (_, requestNotApplied, conflicts) => {
+    let note = "Filled in";
+    let isMade = false;
+    const entry = (): Entry => ({
+      source_id: "a:1",
+      properties: { title: "One", note, vendor_id: "v1" },
+    });
+    const held: Vendor = {
+      ...vendor(),
+      journaled: true,
+      direction: "both",
+      vendorIdFor: ({ kind }) => (kind === "created" ? "v1" : undefined),
+      answer: ({ item, changed }) => {
+        isMade = true;
+        if (changed.has("note")) note = String(item.properties["note"]);
+        return entry();
+      },
+      twoWayRead: async (context) => {
+        if (isMade) await context.upsert(own, [entry()]);
+      },
+    };
+    const { server } = harness;
+    server.mapping.kinds["entry"] = {
+      enabled: true,
+      target_type: own,
+      owner_items: true,
+    };
+    server.saveMapping();
+    const { id } = server.insert(undefined, { title: "One" }, own, "person");
+    held.pushFail = {
+      id,
+      error: new Unreachable("busy", {
+        ...(requestNotApplied && {
+          requestNotApplied: true as const,
+          retryAt: new Date(server.time + 1000).toISOString(),
+        }),
+      }),
+    };
+    await harness.twoWay(held);
+    server.advance(60_000);
+    server.edit(id, { note: "Mine" });
+    const said = new Set<string>();
+    for (let run = 0; run < 3; run += 1) {
+      server.advance(60_000);
+      expect(await harness.twoWay(held)).toBe(0);
+      for (const key of Object.keys(harness.problems()))
+        said.add(key.replace(/:.*/, ""));
+    }
+    expect([...said]).toEqual(conflicts);
+    expect(note).toBe("Mine");
+    expect(server.byId(id).properties["note"]).toBe("Mine");
+  },
+);

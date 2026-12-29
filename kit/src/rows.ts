@@ -71,7 +71,14 @@ import {
   type NewRow,
   type Tombstone,
 } from "./marfa.js";
-import { besideOf, fits, fitsWhole, theirsBytes, type Store } from "./store.js";
+import {
+  besideOf,
+  fits,
+  fitsWhole,
+  quoted,
+  theirsBytes,
+  type Store,
+} from "./store.js";
 import type { OwnerLinks } from "./owner-links.js";
 import {
   agreeAnsweredTags,
@@ -888,6 +895,8 @@ export interface Unwritten {
   readonly given: Entry;
   // It says something that the two sides haven't agreed.
   readonly isTold: boolean;
+  // Only where the vendor refused the row's trash, and not an edit before it.
+  readonly ifRefused?: true;
 }
 
 export interface Purged {
@@ -1690,6 +1699,13 @@ export class Rows {
         Reflect.deleteProperty(agreement, "stateAt");
       }
     }
+    // Out of the bin before its trash was sent, so no restore's answer settles it.
+    if (
+      agreement?.state === row.state &&
+      agreement.doubted !== true &&
+      agreement.waiting?.[stateKey] === undefined
+    )
+      agreement = outOfBin(agreement);
     if (agreed.fresh) {
       const loaded = await this.uploaded(entry);
       if (loaded === undefined) return undefined;
@@ -1764,16 +1780,24 @@ export class Rows {
     const agreement = this.store.get(row.id);
     if (agreement === undefined) return;
     const isCascaded = agreement.stateBy === "cascade";
-    if (agreement.state === "trashed" && !isCascaded) return;
+    const { revive } = this.kind;
+    const isDeclined =
+      agreement.state === "trashed" &&
+      revive === "delivered" &&
+      agreement.delivered === undefined;
+    if (agreement.state === "trashed" && !isCascaded && !isDeclined) return;
     const isTold =
       laterThan(entry.changed_at, agreement.changedAt) ||
       !this.unchangedSince(agreement, entry);
-    // Where a trash closes the item, what it says now can be the trash's own.
-    if (this.kind.revive === false) {
-      const given = this.given.get(entry.source_id) ?? entry;
+    const given = this.given.get(entry.source_id) ?? entry;
+    // Where a trash closes the item, what it says now can be the trash's own, but
+    // for one that the vendor declined, or refused, as the run then checks.
+    if (revive === false || (isDeclined && !isCascaded)) {
       this.unwritten.push({ row, given, isTold });
       return;
     }
+    if (agreement.refused !== undefined)
+      this.unwritten.push({ row, given, isTold, ifRefused: true });
     const tags = this.tagsNoted(agreement, agreement.tags, entry);
     if (tags === undefined && (agreement.doubted === true || !isTold)) return;
     const next: Agreement = {
@@ -4480,7 +4504,7 @@ export class Rows {
         held !== before?.linking
       ) {
         throw new LinkTaken(
-          `${item.id} already holds the link ${held}, which is not the ${value} the connector was about to write, so it is left as it is`,
+          `${item.id} already holds the link${quoted(held)}, which is not the one${quoted(value)} the connector was about to write, so it is left as it is`,
         );
       }
     };
@@ -4522,7 +4546,7 @@ export class Rows {
       const holder = error.details["existing_id"];
       const named = typeof holder === "string";
       return new LinkTaken(
-        `the link ${value} is already carried by ${named ? holder : "another row"}, so it is not written onto ${item.id}`,
+        `the link${quoted(value)} is already carried by ${named ? holder : "another row"}, so it is not written onto ${item.id}`,
         named ? undefined : value,
       );
     };
@@ -4824,7 +4848,7 @@ export class Rows {
     held.set(id, other);
     this.hooks.condition(
       `owner-item-link-held:${id}`,
-      `${id}, one of the owner's items, names the link ${link}, which ${other} also holds, so the kit leaves ${id} alone until one of them names another. If ${other} is purged, the vendor's item is kept and ${id} syncs with it`,
+      `${id}, one of the owner's items, names the link${quoted(link)}, which ${other} also holds, so the kit leaves ${id} alone until one of them names another. If ${other} is purged, the vendor's item is kept and ${id} syncs with it`,
     );
   }
 

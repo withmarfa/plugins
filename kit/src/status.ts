@@ -194,6 +194,24 @@ export function startedOn(
   };
 }
 
+// The vendor made the item again without the word that a person set, so what it
+// says first is where it started it.
+export function madeWithout(
+  agreement: Agreement,
+  field: string,
+  properties: Readonly<Record<string, unknown>>,
+): Agreement {
+  const { paired } = agreement;
+  if (paired === undefined || literalOf(properties, field) === paired.base)
+    return agreement;
+  const vendor = { ...agreement.vendor };
+  const unheard = { ...paired };
+  Reflect.deleteProperty(vendor, field);
+  for (const key of ["vendor", "sent"] as const)
+    Reflect.deleteProperty(unheard, key);
+  return { ...agreement, vendor, paired: unheard };
+}
+
 // The pair as it stood once the vendor took this word from the row, or states
 // `word` for the finer one that it was sent.
 export function pairedOn(
@@ -311,10 +329,14 @@ export function settleInbound(input: {
           (!repeat && !keepEdit));
 
   const literal = take ? landing : physical;
+  // Set back to the word from before the vendor's moved, it waits against that one.
+  const isBack = pending && previous !== undefined && !localEdit && exact;
   const baseline = take
     ? literal
     : previous !== undefined && !adopted
-      ? previous.base
+      ? isBack && landing !== undefined
+        ? landing
+        : previous.base
       : exact &&
           pending &&
           input.agreement === undefined &&
@@ -483,13 +505,20 @@ export function narrowStatus(input: {
   }
   const exact =
     literal === null ? input.map.sendsClear() : input.map.exactLiteral(literal);
+  const last = paired && lastVendorWord(paired);
+  // The word that was agreed before the vendor's moved is a choice too.
+  const isChosen =
+    paired !== undefined &&
+    (paired.choice === literal ||
+      (last !== undefined &&
+        pairedOn(input.map, paired, last).base !== literal));
   if (
     exact &&
     input.carriable(field) &&
-    (paired === undefined
-      ? input.agreement.marfa[field] === undefined &&
-        input.agreement.vendor[field] === undefined
-      : paired.choice === literal)
+    (isChosen ||
+      (paired === undefined &&
+        input.agreement.marfa[field] === undefined &&
+        input.agreement.vendor[field] === undefined))
   ) {
     // An edit made after the log was read isn't among those waiting yet.
     if (paired !== undefined && agreement.waiting?.[field] === undefined)

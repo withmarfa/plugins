@@ -247,6 +247,37 @@ describe("an item whose link another item took", () => {
   });
 });
 
+// Conditions and errors go to the log and to telemetry.
+it("isn't named by the address that its link holds", async () => {
+  const address = "ada@example.com";
+  const event = {
+    source_id: "a:1",
+    properties: { title: "T1", vendor_id: `${address}/e1` },
+  };
+  const held = vendor([event]);
+  await run(held);
+  const { id } = harness.server.row("a:1");
+  const other = take(id, `${address}/e1`);
+  await run(held);
+  said(id, other);
+  expect(taken(id)).toContain("vendor_id …/e1,");
+  harness.server.edit(other, { vendor_id: undefined });
+  await run(held);
+  held.vendorIdFor = () => `${address}/e1`;
+  const second = harness.server.insert(
+    undefined,
+    { title: "Second" },
+    linkedType.id,
+    "person",
+  );
+  await run(held);
+  harness.server.edit(second.id, { title: "Later" });
+  await run(held);
+  const all = JSON.stringify([harness.problems(), harness.lines]);
+  expect(all).toContain(`the link …/e1 is already carried by ${id}`);
+  expect(all).not.toContain(address);
+});
+
 describe("an item in the bin whose link was typed over", () => {
   // Made in Marfa, so the vendor's entry finds it by nothing but its link.
   async function binned(down: boolean) {
@@ -448,10 +479,14 @@ describe("a kind mapped onto a shared type", () => {
     );
   });
 
-  it("gives no command rather than a cut one for a link too long to show", async () => {
+  it.each([
+    ["too long to show, rather than a cut one", long.padEnd(400, "Zm9v")],
+    ["that holds a person's address", "ada@example.com/e1"],
+  ])("gives no command for a link %s", async (_, link) => {
     const type = { ...linkedType, id: "common.entry" };
-    const { held, id } = await mapped(type, false, long.padEnd(400, "Zm9v"));
+    const { held, id } = await mapped(type, false, link);
     expect(await run(held)).toEqual([]);
+    expect(taken(id)).not.toContain(link);
     expect(taken(id)).not.toContain("marfa items lookup");
     expect(taken(id)).toMatch(
       /delete that item permanently\. To find that item, look it up by that link$/,
