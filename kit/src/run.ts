@@ -1139,6 +1139,16 @@ function changesOf(
   );
 }
 
+// Completing an item that repeats uses up a date, which no later edit gives back.
+const isReopened = (
+  { occurrences }: Spec,
+  { properties }: Item,
+  now: Item,
+): boolean =>
+  occurrences?.of(properties) !== undefined &&
+  occurrences.completedBy(properties).length > 0 &&
+  occurrences.completedBy(now.properties).length === 0;
+
 function replayedStatus(
   kind: Spec,
   change: Change,
@@ -11257,7 +11267,7 @@ export async function runOnce<E extends SettingsDeclaration>(
                   sending = replayedStatus(
                     kind,
                     change,
-                    making(record)
+                    making(record) && !isReopened(kind, change.item, current)
                       ? change.item
                       : withNewer(kind, current, base),
                     base,

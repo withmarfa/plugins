@@ -19,7 +19,7 @@ const words: StatusField["words"] = [
   { value: "doing", group: "in_progress" },
   { value: "done", group: "completed" },
 ];
-const typed = (id: string): TypeDefinition => {
+const typed = (id: string, states = words): TypeDefinition => {
   const type: TypeDefinition = {
     ...linkedType,
     id,
@@ -29,7 +29,7 @@ const typed = (id: string): TypeDefinition => {
       status: {
         type: "status",
         status_values: [
-          ...words,
+          ...states,
           ...(id === own
             ? []
             : [{ value: "later", group: "completed" } as const]),
@@ -296,6 +296,42 @@ describe.each(ways)(
       await agree("open");
       expect(held.changes).toHaveLength(1);
     });
+  },
+);
+
+it.each(
+  (["own", "mapped"] as const).flatMap((place) => [
+    { place, status: "open", said: [] },
+    { place, status: "done", said: ["conflict-doubted"] },
+  ]),
+)(
+  "names a doubt on a status only where the two differ, with $status set as the create loses its answer, $place",
+  async ({ place, status, said }) => {
+    // The service starts an item at a word outside `not_started`, as GitHub does a pull request.
+    const begun: typeof words = words.map(({ value, group }) => ({
+      value,
+      group: value === "open" ? "in_progress" : group,
+    }));
+    harness.server.types.set(own, typed(own, begun));
+    harness.server.types.set(target, typed(target, begun));
+    carry(place);
+    const held = service(false, true);
+    held.kindType = typed(own, begun);
+    await runs(held);
+    const id = person(place);
+    held.loses = "after";
+    held.duringChange = ({ kind }) => {
+      if (kind === "created") set(place, id, status);
+    };
+    await runs(held);
+    held.duringChange = undefined;
+    const raised = new Set<string>();
+    for (let run = 0; run < 3; run += 1) {
+      await runs(held);
+      for (const key of Object.keys(harness.problems())) raised.add(key);
+    }
+    expect([...raised]).toEqual(said.map((key) => `${key}:${id}`));
+    expect(both(held, place, id)).toEqual([status, status]);
   },
 );
 

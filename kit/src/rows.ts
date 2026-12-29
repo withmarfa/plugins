@@ -2350,7 +2350,11 @@ export class Rows {
     return {
       agreement: startedOn({ ...next, paired }, status, word, properties),
       doubted:
-        isStartWord || made?.lost !== true ? doubted : [...doubted, status],
+        isStartWord ||
+        made?.lost !== true ||
+        literalOf(row.properties, status) === held(properties, status)
+          ? doubted
+          : [...doubted, status],
     };
   }
 

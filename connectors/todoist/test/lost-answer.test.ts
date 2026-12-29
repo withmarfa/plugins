@@ -1116,3 +1116,42 @@ describe("fields emptied in both ways in one edit", () => {
     expect(problems()).toEqual({});
   });
 });
+
+it.each(["got no answer", "was put off by a rate limit"])(
+  "a repeating task that a person made completed and reopened stays on its date, where its create %s",
+  async (when) => {
+    const { id } = marfa.insert(
+      undefined,
+      {
+        title: "Water",
+        due_at: "2026-10-05",
+        precision: "day",
+        recurrence_text: "every day",
+        ...done,
+      },
+      "todoist.task",
+      "person",
+    );
+    if (when === "got no answer") todoist.loseAnswer("item_add");
+    else
+      todoist.refuseNext(429, {
+        when: ({ commands = [] }) =>
+          commands.some(({ type }) => type === "item_add"),
+      });
+    await once();
+    later();
+    marfa.edit(id, { status: "not_started", completed_at: null });
+    for (let runs = 0; runs < 4; runs += 1) {
+      later();
+      await once();
+    }
+    expect(todoist.commands("item_close")).toEqual([]);
+    expect([...todoist.tasks.values()]).toMatchObject([
+      { checked: false, due: { date: "2026-10-05" } },
+    ]);
+    expect(marfa.byId(id).properties).toMatchObject({
+      status: "not_started",
+      due_at: "2026-10-05",
+    });
+  },
+);
