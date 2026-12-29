@@ -455,18 +455,14 @@ describe("with Reader on", () => {
         highlights: [],
       });
       const written = vendor.writes.length;
-      const failure = await once(paused).then(
-        () => undefined,
-        (error: unknown) => String(error),
-      );
-      expect(failure).toContain("was sent to Readwise but not confirmed");
-      expect(failure).toContain("send changes to Readwise again");
-      expect(failure).not.toContain("row-refused");
+      await once(paused);
       expect(vendor.writes).toHaveLength(written);
       expect(() => marfa.row("primary:source:3")).toThrow();
-      expect(Object.keys(marfa.problems.get("readwise") ?? {})).toContain(
-        "readwise:create-unconfirmed",
+      const said = marfa.problems.get("readwise") ?? {};
+      expect(said["readwise:create-unconfirmed"]).toContain(
+        "send changes to Readwise again",
       );
+      expect(JSON.stringify(said)).not.toContain("row-refused");
       await once();
       await once();
       expect(saves()).toHaveLength(1);

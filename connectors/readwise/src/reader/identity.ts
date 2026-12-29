@@ -1117,16 +1117,14 @@ export class ReaderIdentities {
       ]),
     );
     const purged =
-      linked.tombstones.length > 0 ||
-      keyed.tombstones.length > 0 ||
-      (multiple &&
-        kind === "highlight" &&
-        candidates.size === 0 &&
-        (await this.deletedInMarfa(type, aliases)));
-    if (candidates.size > 1 || (purged && candidates.size > 0))
-      throw new Error(
-        "Reader identity conflict across existing states or tombstones",
-      );
+      candidates.size === 0 &&
+      (linked.tombstones.length > 0 ||
+        keyed.tombstones.length > 0 ||
+        (multiple &&
+          kind === "highlight" &&
+          (await this.deletedInMarfa(type, aliases))));
+    if (candidates.size > 1)
+      throw new Error("Reader identity conflict across existing rows");
     const row = candidates.values().next().value;
     if (row === undefined && !purged && rows.length > 0)
       throw new Error(

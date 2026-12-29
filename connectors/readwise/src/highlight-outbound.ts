@@ -339,6 +339,10 @@ async function updateInReader(
   const before = await readerHighlight(id, vendor);
   if (before === undefined) throw gone("Reader");
   const document = await sendToReader(before, wanted.note, change, vendor);
+  const over: Partial<Record<Written, string>> = {};
+  const note = (before.notes ?? "").trim();
+  if (wanted.note !== undefined && ![wanted.note, ""].includes(note))
+    over.note = note;
   const known = highlights ?? (await exportIdOf(item, context));
   let detail: HighlightDetail | undefined;
   if (wanted.color !== undefined) {
@@ -347,26 +351,30 @@ async function updateInReader(
         ? undefined
         : await vendor.highlights.highlight(known);
     if (detail === undefined) throw colorWaits();
-    if (detail.color !== wanted.color)
+    if (detail.color !== wanted.color) {
+      if (detail.color !== "") over.color = detail.color;
       detail = await vendor.highlights.update(detail.id, {
         color: wanted.color,
       });
+    }
   }
+  const kept = await withReadBack(item, ["readwise_replaced"], context);
+  const replaced = { readwise_replaced: replacedWith(kept, over) };
   if (isReaderManaged(item.type, item.properties))
     return readerAnswer(change, document, vendor, {
       ...item.properties,
+      ...replaced,
       ...(detail !== undefined && { readwise_color: detail.color }),
     });
   detail ??=
     known === undefined ? undefined : await vendor.highlights.highlight(known);
-  return (
-    detail &&
-    readwiseAnswer(
-      change,
-      { ...detail, note: document.notes ?? "" },
-      {},
-      change.tags && Object.keys(document.tags ?? {}),
-    )
+  if (detail === undefined)
+    return { source_id: linkOf(item), properties: properties(replaced) };
+  return readwiseAnswer(
+    change,
+    { ...detail, note: document.notes ?? "" },
+    replaced,
+    change.tags && Object.keys(document.tags ?? {}),
   );
 }
 
