@@ -12,17 +12,20 @@ afterEach(() => {
   }
 });
 
+type Create = (listener: RequestListener) => Server;
+
+// Unless told how, it never answers, so the connection stays open until one side ends it.
 async function connected(
-  create: (listener: RequestListener) => Server,
+  create: Create,
+  listener: RequestListener = () => undefined,
 ): Promise<{ server: Server; client: Socket }> {
-  // Never answers, so the connection stays open until one side ends it.
-  const server = create(() => undefined);
+  const server = create(listener);
   running.push(server);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const { port } = server.address() as AddressInfo;
   const client = connect({ host: "127.0.0.1", port, allowHalfOpen: true });
-  client.write("GET / HTTP/1.1\r\nHost: test\r\n\r\n");
+  client.write("GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n");
   await once(server, "request");
   return { server, client };
 }
@@ -59,5 +62,15 @@ describe.each([
     const ended = ending(client);
     server.closeAllConnections();
     expect(await ended).toBe(how);
+  });
+
+  it("closes a connection that it was ending when it stopped", async () => {
+    await new Promise<void>((closed, failed) => {
+      connected(create, (request, response) => {
+        request.socket.on("close", closed);
+        response.on("finish", () => running[0]?.closeAllConnections());
+        response.end();
+      }).catch(failed);
+    });
   });
 });

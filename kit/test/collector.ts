@@ -6,6 +6,7 @@ import {
 import { spawn } from "node:child_process";
 import { connect, type AddressInfo, type Socket } from "node:net";
 import { gunzipSync } from "node:zlib";
+import { createResettingServer } from "../../scripts/proof/resetting-server.js";
 
 interface OtlpValue {
   stringValue?: string;
@@ -90,7 +91,7 @@ export async function startCollector(
 ): Promise<Collector> {
   const posts: Post[] = [];
   const held: ServerResponse[] = [];
-  const server = createServer((request, response) => {
+  const server = createResettingServer((request, response) => {
     void (async () => {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk as Buffer);

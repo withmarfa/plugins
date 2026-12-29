@@ -1,5 +1,5 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
-import { createServer, type Server } from "node:http";
+import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
   answerSignature,
@@ -9,6 +9,7 @@ import {
   sorted,
   stubKey,
 } from "../../../scripts/proof/apple-bridge-stub.js";
+import { createResettingServer } from "../../../scripts/proof/resetting-server.js";
 
 // A stand-in for the Apple bridge that serves Voice Memos as the wire format of
 // the bridge's "Voice Memos" routes says. It signs and checks requests by the
@@ -82,7 +83,7 @@ export class VoiceMemosStub {
   }
 
   async start(): Promise<this> {
-    this.server = createServer((request, response) => {
+    this.server = createResettingServer((request, response) => {
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
