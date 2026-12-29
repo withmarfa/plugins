@@ -560,8 +560,9 @@ export interface Change {
   readonly was?: "trashed" | "archived";
   /**
    * On a trash of a kind with `revive: "delivered"`, that the vendor took an
-   * earlier trash of the row. Where it still has the item deleted, answer an
-   * entry as that trash did, or the row can no longer come back.
+   * earlier trash of the row, or may have, where its answer was lost. Where it
+   * has the item deleted, answer an entry as for that trash, or the row can no
+   * longer come back.
    */
   readonly delivered?: true;
   /** On a remake, that nobody has changed the status in Marfa since the vendor last had it: `changed` names it all the same, for a vendor that starts from nothing. */

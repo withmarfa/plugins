@@ -11217,11 +11217,13 @@ export async function runOnce<E extends SettingsDeclaration>(
           if (outcome.does === "restored") {
             const { row } = outcome;
             const held = agreement ?? agreedIn(record);
+            const { trashed_at: delivered } = captured.item;
             if (held !== undefined)
-              store.set(
-                id,
-                restoredOver(held, row, read?.rows.get(id)?.frames ?? []),
-              );
+              store.set(id, {
+                ...restoredOver(held, row, read?.rows.get(id)?.frames ?? []),
+                ...(lane(row.type).spec.revive === "delivered" &&
+                  typeof delivered === "string" && { delivered }),
+              });
             await finishOutbound(id);
             carryAgain(row);
             return;

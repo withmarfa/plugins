@@ -1875,6 +1875,31 @@ describe("a trash, restore and purge", () => {
       },
     );
 
+    it.each(["before the next run", "after it"] as const)(
+      "stays where its row is restored and binned again, and somebody then restores it in Google %s",
+      async (when) => {
+        await lose();
+        server.advance(3_600_000);
+        server.restore(id);
+        google.onUserinfo = () => ({ status: 503, json: {} });
+        await once();
+        google.onUserinfo = () => undefined;
+        server.advance(3_600_000);
+        server.trash(id);
+        if (when === "after it") await landed();
+        server.advance(3_600_000);
+        restore();
+        await landed();
+        await landed();
+        expect([status(), server.byId(id).state]).toEqual([
+          "confirmed",
+          "active",
+        ]);
+        await landed();
+        expect(conditions()).toEqual({});
+      },
+    );
+
     it("stays once restored where its row was purged, and a condition names it", async () => {
       await lose();
       restore();

@@ -1152,6 +1152,27 @@ describe("a task whose delete got no answer", () => {
     },
   );
 
+  test.each(["before the next run", "after it"] as const)(
+    "stays where its row is restored and binned again, and somebody then restores it in Google %s",
+    async (when) => {
+      w.marfa.trash(id);
+      await lose();
+      w.later();
+      w.marfa.restore(id);
+      w.google.onUserinfo = () => ({ status: 503, json: {} });
+      await w.once();
+      w.google.onUserinfo = () => undefined;
+      w.later();
+      w.marfa.trash(id);
+      if (when === "after it") await w.settled();
+      restore();
+      await w.settled();
+      await w.settled();
+      expect([task.deleted, state(task)]).toEqual([false, "active"]);
+      expect(w.harness.problems()).toEqual({});
+    },
+  );
+
   test("stays once restored where the process ended before anything was saved", async () => {
     w.marfa.trash(id);
     expect(await w.killedAt(on, "after")).toBe("killed");
