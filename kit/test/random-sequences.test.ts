@@ -227,7 +227,10 @@ class Unit {
   // The service gives it this, as nothing was asked for. One that a person cleared
   // before then changed nothing.
   starts(value: Value): void {
-    if (this.here.marfa.value === noStatus) this.settle();
+    if (this.here.marfa.value === noStatus) {
+      this.settle();
+      this.aside = undefined;
+    }
     this.here.service = { value, from: undefined };
   }
 
@@ -263,7 +266,7 @@ class Unit {
     this.lost.add(value);
   }
 
-  sent(value: Value, answered: boolean): void {
+  sent(value: Value, answered: boolean, unread = false): void {
     this.answered = answered;
     this.heard = answered ? value : undefined;
     if (isField(this.name) && this.aside === value) this.aside = undefined;
@@ -271,7 +274,7 @@ class Unit {
     // One that the service's user set to the very value is taken for this.
     if (
       theirs !== undefined &&
-      (theirs.at > this.read || theirs.value === value)
+      (unread || theirs.at > this.read || theirs.value === value)
     )
       this.raced = true;
     if (theirs?.value !== value && this.last("marfa") === undefined)
@@ -976,7 +979,7 @@ class Sequence {
         // It starts an item with no status as open.
         if (value === noStatus) unit.starts("open");
         else if (unit.value("service") !== value || unit.waits())
-          unit.sent(value, true);
+          unit.sent(value, true, true);
       }
     }
     // No read has handed it over, however long ago it was made.
