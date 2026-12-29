@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Change, Entry } from "../src/define.js";
-import { Unreachable } from "../src/rows.js";
-import { Harness, linkedType, vendor, type Vendor } from "./harness.js";
+import { Declined, Unreachable } from "../src/rows.js";
+import {
+  Harness,
+  linkedType,
+  twoWayConnector,
+  vendor,
+  type Vendor,
+} from "./harness.js";
+import { start } from "./installed.js";
 
 let harness: Harness;
 beforeEach(async () => {
@@ -556,6 +563,76 @@ describe("a kind that revives", () => {
         expect(kinds(held.changes)).toEqual([
           then === "restored" ? "restored a:1" : "trashed a:1",
         ]);
+      },
+    );
+  });
+
+  describe("a second trash after a change that the connector leaves", () => {
+    let held: Vendor;
+    let id: string;
+    // Reads only what changed, and has no remake, whose question would settle the restore first.
+    const once = (): Promise<number> => {
+      const connector = { ...twoWayConnector(held) };
+      Reflect.deleteProperty(connector, "remake");
+      return start(connector, harness.runtime(["--once"]));
+    };
+    const leaves = (kind: Change["kind"]): void => {
+      held.answer = (change) => {
+        if (change.kind === kind) throw new Declined("later", { leave: true });
+        return change.kind === "trashed" ? one : undefined;
+      };
+    };
+    beforeEach(async () => {
+      held = vendor([one]);
+      held.revive = "delivered";
+      held.journaled = true;
+      takes(held);
+      await once();
+      ({ id } = harness.server.row("a:1"));
+      harness.server.trash(id);
+      await once();
+      held.entries = [];
+      harness.server.restore(id);
+    });
+
+    it.each(["restored", "updated"] as const)(
+      "is sent once where the change is %s and sent again after no answer",
+      async (kind) => {
+        if (kind === "updated") {
+          await once();
+          harness.server.edit(id, { title: "Mine" });
+        }
+        held.answer = () => {
+          throw new Unreachable("no answer");
+        };
+        await once();
+        harness.server.trash(id);
+        leaves(kind);
+        held.changes.length = 0;
+        for (let run = 0; run < 3; run += 1) expect(await once()).toBe(0);
+        expect(kinds(held.changes)).toEqual([`${kind} a:1`, "trashed a:1"]);
+      },
+    );
+
+    it.each([
+      ["left in the bin", ["trashed a:1"]],
+      ["restored", []],
+    ])(
+      "is known as unsent after a failed run, with the row %s",
+      async (then, sent) => {
+        held.journaled = false;
+        leaves("restored");
+        await once();
+        harness.server.trash(id);
+        held.preflight = () => {
+          throw new Unreachable("the vendor is down");
+        };
+        expect(await once()).not.toBe(0);
+        held.preflight = undefined;
+        held.changes.length = 0;
+        if (then === "restored") harness.server.restore(id);
+        for (let run = 0; run < 2; run += 1) expect(await once()).toBe(0);
+        expect(kinds(held.changes)).toEqual(sent);
       },
     );
   });

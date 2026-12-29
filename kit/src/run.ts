@@ -7952,8 +7952,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       : agreedState(carried.state);
     if (state !== agreement.state) {
       next.state = state;
-      Reflect.deleteProperty(next, "stateBy");
-      Reflect.deleteProperty(next, "stateAt");
+      for (const key of ["stateBy", "stateAt", "delivered"] as const)
+        Reflect.deleteProperty(next, key);
       if (state === agreedState(item.state))
         Reflect.deleteProperty(waiting, stateKey);
     }
