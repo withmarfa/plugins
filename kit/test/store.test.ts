@@ -39,7 +39,7 @@ describe("the store", () => {
       ["small"],
     ]);
     expect(store.get("large")).toEqual(large);
-    expect([...store.oversized]).toEqual(["large"]);
+    expect([...store.oversized.keys()]).toEqual(["large"]);
   });
 });
 

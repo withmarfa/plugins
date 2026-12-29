@@ -495,6 +495,15 @@ interface Thing {
   waited: boolean;
 }
 
+// An item made in Marfa: whether the service has it, may have more of it than it
+// answered, and whether it went with an app's data.
+interface Mine {
+  readonly thing: string;
+  atService: boolean;
+  unanswered: boolean;
+  removed: boolean;
+}
+
 function unitOf({ id, units }: Thing, name: string): Unit {
   const unit = units.get(name);
   if (unit === undefined) throw new Error(`${id} holds no ${name}`);
@@ -566,7 +575,12 @@ class Sequence {
   // Makes items in Marfa whose create the service answers with one it holds, each
   // by its row. They are chosen apart, so the rest of a sequence stays as it is.
   private readonly twins = new Map<string, Thing>();
+  private readonly twinned: boolean;
   private readonly twinDraw: () => number;
+  // Items made in Marfa, each by its row, which the service makes once it is told
+  // of them and never lists. They are drawn apart too.
+  private readonly mine = new Map<string, Mine>();
+  private readonly mineDraw: () => number;
   // Leaves an edit that is sent again after no answer, for a later read to settle.
   private readonly leaves: boolean;
   private readonly unanswered = new Set<string>();
@@ -600,6 +614,7 @@ class Sequence {
   ) {
     this.random = randomFrom(seed);
     this.twinDraw = randomFrom(~seed);
+    this.mineDraw = randomFrom(seed ^ 0x5bd1e995);
     this.timed = this.chance(0.6);
     this.answers = this.chance(0.7) ? "whole" : "none";
     this.delta = this.chance(0.5);
@@ -680,13 +695,15 @@ class Sequence {
         const one = this.named(item);
         return one && changed.size > 0 ? this.entry(one, changed) : undefined;
       };
-    if (this.twinDraw() < 0.4)
-      this.held.vendorIdFor = ({ kind, item }) => {
-        const one = this.twins.get(item.id);
-        return kind === "created" && one !== undefined
-          ? linkOf(one)
-          : undefined;
-      };
+    this.twinned = this.twinDraw() < 0.4;
+    this.held.vendorIdFor = (change) => {
+      const mine = this.mine.get(change.item.id);
+      if (mine !== undefined) return this.takeMine(change, mine);
+      const one = this.twins.get(change.item.id);
+      return change.kind === "created" && one !== undefined
+        ? linkOf(one)
+        : undefined;
+    };
     this.held.last = ({ item }) => {
       const one =
         this.rereads && this.restores === "made again" && this.named(item);
@@ -886,12 +903,7 @@ class Sequence {
   // purges the last one made.
   private twin(): void {
     const { server } = this.harness;
-    if (
-      this.held.vendorIdFor === undefined ||
-      !this.on ||
-      this.twinDraw() < 0.5
-    )
-      return;
+    if (!this.twinned || !this.on || this.twinDraw() < 0.5) return;
     const [id, twin] = [...this.twins].at(-1) ?? [];
     if (id !== undefined && twin !== undefined && this.twinDraw() < 0.7) {
       const way = this.twinDraw();
@@ -922,6 +934,78 @@ class Sequence {
     server.setTags(made, []);
     this.twins.set(made, one);
     this.steps.push(`marfa makes a twin of ${one.id}`);
+  }
+
+  // Makes an item in Marfa, puts one in the bin or takes it out, deletes one for
+  // good, or removes one with the data of its app.
+  private changeMine(): void {
+    if (!this.on) return;
+    const { server } = this.harness;
+    if (this.mineDraw() < 0.2) {
+      const thing = `made in marfa ${String(this.mine.size + 1)}`;
+      const { id } = server.insert(
+        undefined,
+        { title: thing },
+        this.onto,
+        "person",
+      );
+      this.mine.set(id, {
+        thing,
+        atService: false,
+        unanswered: false,
+        removed: false,
+      });
+      this.steps.push(`marfa makes ${thing}`);
+    }
+    for (const [id, one] of this.mine) {
+      const row = server.rows.find((each) => each.id === id);
+      const way = this.mineDraw();
+      if (row === undefined || (way > 0.5 && !one.unanswered)) continue;
+      this.now();
+      if (one.unanswered && way > 0.5) {
+        if (row.state === "trashed") server.restore(id);
+        server.removeWithApp(id);
+        one.removed = true;
+        this.steps.push(`marfa removes ${one.thing} with an app's data`);
+      } else if (row.state === "trashed") {
+        if (way < 0.3) server.restore(id);
+        else server.purgeById(id);
+        this.steps.push(
+          `marfa ${way < 0.3 ? "restores" : "purges"} ${one.thing}`,
+        );
+      } else if (way < 0.2) {
+        server.trash(id);
+        this.steps.push(`marfa trashes ${one.thing}`);
+      } else if (way < 0.35) {
+        server.removeWithApp(id);
+        one.removed = true;
+        this.steps.push(`marfa removes ${one.thing} with an app's data`);
+      }
+    }
+  }
+
+  private takeMine({ kind }: Change, one: Mine): string | undefined {
+    const failing =
+      this.faulty && this.mineDraw() < 0.4
+        ? this.mineDraw() < 0.5
+          ? "after"
+          : "killed"
+        : undefined;
+    this.steps.push(
+      `  sent ${kind} ${one.thing}${failing === undefined ? "" : `, fails ${failing}`}`,
+    );
+    const deletes = kind === "trashed" || kind === "purged";
+    if (deletes && one.removed && one.atService)
+      this.found.push([
+        "an item deleted at the service that nobody deleted",
+        `${one.thing}: ${kind}`,
+      ]);
+    if (kind === "created" || kind === "restored") one.atService = true;
+    if (deletes) one.atService = false;
+    one.unanswered = failing !== undefined;
+    if (failing === "killed") this.down = true;
+    if (failing === "after") throw new Unreachable("no answer");
+    return kind === "created" ? one.thing : undefined;
   }
 
   private dropTwin(id: string): void {
@@ -1353,12 +1437,7 @@ class Sequence {
       server.purgeById(row.id);
       this.steps.push(`marfa purges ${one.id}`);
     };
-    if (
-      row.state === "active" &&
-      !one.fresh &&
-      this.things.size > 2 &&
-      this.chance(0.05)
-    ) {
+    if (row.state === "active" && this.things.size > 2 && this.chance(0.05)) {
       server.removeWithApp(row.id);
       for (const link of [one.id, ...one.links]) this.removed.set(link, one);
       this.things.delete(one.id);
@@ -1403,11 +1482,10 @@ class Sequence {
       String(change.item.properties["vendor_id"]),
     );
     if (deletes && removed !== undefined)
-      this.find(
-        removed,
+      this.found.push([
         "an item deleted at the service that nobody deleted",
-        change.kind,
-      );
+        `${removed.id} ${change.kind}`,
+      ]);
     const one = this.named(change.item);
     if (one === undefined) return undefined;
     this.look();
@@ -1984,6 +2062,7 @@ class Sequence {
         if (this.parts && this.chance(0.3)) this.binPart();
         if (this.remaps && this.chance(this.returns ? 0.6 : 0.3)) this.remap();
         this.twin();
+        this.changeMine();
         await this.sync(this.chance(0.7));
       }
       if (!this.on) this.remap();

@@ -49,7 +49,7 @@ class Hub {
         kind === "created"
           ? `made ${String(item.properties["title"])}`
           : undefined,
-      answer: (change) => this.take(change),
+      answer: (change) => { this.take(change); },
     };
     this.held.twoWayRead = async (context) => {
       const scope =
@@ -114,7 +114,6 @@ class Hub {
     for (const one of added) this.at.add(idOf(one));
     for (const one of removed) this.at.delete(idOf(one));
     if (changed.has("title")) this.title = String(item.properties["title"]);
-    if (changed.has("note")) this.note = String(item.properties["note"] ?? "");
   }
 
   async run(): Promise<string[]> {
@@ -201,6 +200,9 @@ describe("what the vendor changed that Marfa has no room to agree", () => {
         expect(row().properties).toMatchObject({ title: "Hub" });
         expect(row().properties["note"]).toBeUndefined();
         expect(said()).toContain("at the vendor");
+        expect(harness.kept()["state"]).toEqual(
+          reads === "all" ? {} : { position: 0 },
+        );
         // The rest of what the run read is there.
         expect(harness.server.row("a:7").properties["title"]).toBe("second 7");
         hub.title = "Third";

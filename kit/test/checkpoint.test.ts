@@ -470,7 +470,7 @@ it.each([
   },
 );
 
-it("moves on past an agreement that connections to missing targets take past its cap, and names the item", async () => {
+it("holds back only the scope of an item whose connections to missing targets have no room, and names the item", async () => {
   harness.server.grants = {
     type_permissions: { "test.entry": "write" },
     edge_permissions: { "test.blocks": "write" },
@@ -498,19 +498,21 @@ it("moves on past an agreement that connections to missing targets take past its
         },
       },
     ]);
-    expect(await a.state.checkpoint("A", 1)).toEqual({ committed: true });
+    expect(await a.state.checkpoint("A", 1)).toEqual({
+      committed: false,
+      reason: "connection-unresolved",
+    });
     expect(await context.forScope("B").state.checkpoint("B", 1)).toEqual({
       committed: true,
     });
-    expect(
-      harness.server.requestsTo("POST", "/connectors/connector-1/agreements"),
-    ).toHaveLength(0);
   };
   expect(await harness.once(held), harness.lines.join("\n")).toBe(0);
-  expect(harness.kept()["state"]).toEqual({ A: 1, B: 1 });
+  expect(harness.kept()["state"]).toEqual({ B: 1 });
   const { id } = harness.server.row("source");
-  expect(harness.problems()[`oversized:${id}`]).toContain("larger than");
+  expect(harness.problems()[`oversized:${id}`]).toContain("at the vendor");
   expect(harness.kept()["unkept"]).toEqual([id]);
+  expect(harness.agreement(id)).toBeDefined();
+  expect(harness.agreement(id)).not.toHaveProperty("connections");
 });
 
 it.each([{}, { state: { wrong: true }, updated_at: null }])(

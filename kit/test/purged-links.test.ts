@@ -999,38 +999,30 @@ describe("an item whose agreement Marfa skips", () => {
   );
 });
 
-it.each(["purged", "too large"])(
-  "a scope that writes an item %s since the log was read still moves on",
-  async (why) => {
-    const service = new Service("a", "b");
-    const { held } = service;
-    held.twoWayRead = async (context) => {
-      const scope = context.forScope("all");
-      await scope.upsert(own, [...service.records].map(entry));
-      expect(await scope.state.checkpoint("page", held.runs)).toEqual({
-        committed: true,
-      });
-    };
-    await service.run();
-    const id = idOf("a");
-    harness.server.setTags(id, ["mine"]);
-    harness.server.edit(id, { title: "b" });
-    harness.server.edit(id, { title: "a" });
-    if (why === "purged")
-      harness.server.beforeAnswer = (request) => {
-        if (!writesAgreements(request)) return;
-        harness.server.beforeAnswer = undefined;
-        harness.server.trash(id);
-        harness.server.purgeById(id);
-      };
-    else {
-      const record = harness.agreement(id) ?? {};
-      record["positions"] = { "test.near": { ["x".repeat(16_300)]: 1 } };
-    }
-    await service.run();
-    expect(harness.kept()["state"]).toEqual({ page: 2 });
-  },
-);
+it("a scope that writes an item purged since the log was read still moves on", async () => {
+  const service = new Service("a", "b");
+  const { held } = service;
+  held.twoWayRead = async (context) => {
+    const scope = context.forScope("all");
+    await scope.upsert(own, [...service.records].map(entry));
+    expect(await scope.state.checkpoint("page", held.runs)).toEqual({
+      committed: true,
+    });
+  };
+  await service.run();
+  const id = idOf("a");
+  harness.server.setTags(id, ["mine"]);
+  harness.server.edit(id, { title: "b" });
+  harness.server.edit(id, { title: "a" });
+  harness.server.beforeAnswer = (request) => {
+    if (!writesAgreements(request)) return;
+    harness.server.beforeAnswer = undefined;
+    harness.server.trash(id);
+    harness.server.purgeById(id);
+  };
+  await service.run();
+  expect(harness.kept()["state"]).toEqual({ page: 2 });
+});
 
 it("compares an item whose agreement had no room again, once it has", async () => {
   const service = new Service("a");
@@ -1056,7 +1048,7 @@ it("compares an item whose agreement had no room again, once it has", async () =
   });
   harness.server.edit(id, { title: "Mine" });
   await service.run();
-  expect(harness.problems()[`oversized:${id}`]).toContain("larger than");
+  expect(harness.problems()[`oversized:${id}`]).toContain("isn't sent");
   expect(service.held.changes).toEqual([]);
   expect(harness.kept()["unkept"]).toEqual([id]);
   // No frame of the log names it from here on.
