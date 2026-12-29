@@ -9148,28 +9148,20 @@ export async function runOnce<E extends SettingsDeclaration>(
         );
       }
       if (newer.connections === undefined) continue;
-      const unheld = await connections.takeNewer(
+      const waits = await connections.takeNewer(
         id,
         newer.connections,
         newer.sought === true,
       );
-      if (unheld.length > 0) {
-        behind.add(id);
-        raised.set(
-          `restore-waits:${id}`,
-          `the restore of ${id} waits for the next run, since the vendor had connected it to ${unheld.join(", ")} just before its trash, which Marfa doesn't hold yet`,
-        );
-      }
+      const isBehind = Object.keys(waits).length > 0;
+      if (isBehind) behind.add(id);
       const now = store.get(id);
       if (now !== undefined)
         store.set(id, {
           ...now,
           newer: {
             properties: now.newer?.properties ?? {},
-            ...(unheld.length > 0 && {
-              connections: newer.connections,
-              sought: true,
-            }),
+            ...(isBehind && { connections: waits, sought: true }),
           },
         });
     }

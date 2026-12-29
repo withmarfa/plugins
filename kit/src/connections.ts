@@ -2215,13 +2215,13 @@ export class Connections {
   }
 
   // Connects a row, now out of the bin, as a read of the vendor would have, but
-  // leaves it as it is where Marfa can draw none of the vendor's. Answers the
-  // targets that Marfa doesn't hold, with nothing done, unless it `gaveUp`.
+  // leaves it as it is where Marfa can draw none of the vendor's. Answers those
+  // left for a later run, as Marfa doesn't hold a target yet, unless it `gaveUp`.
   async takeNewer(
     id: string,
     newer: NonNullable<Newer["connections"]>,
     gaveUp: boolean,
-  ): Promise<readonly string[]> {
+  ): Promise<NonNullable<Newer["connections"]>> {
     const all = Object.values(newer).flat().map(placeOf);
     const isKey = (at: string): boolean => at.includes(" ");
     const rows = await this.rows(
@@ -2230,37 +2230,58 @@ export class Connections {
     const { found, purged } = await this.resolve(
       all.flatMap(({ at }) => (isKey(at) ? [targetOf(at)] : [])),
     );
-    const unheld = all.filter(
-      ({ at }) => isKey(at) && !found.has(at) && !purged.has(at),
-    );
-    if (unheld.length > 0 && !gaveUp)
-      return unheld.map(({ at }) => targetOf(at).id);
+    const isUnheld = (at: string): boolean =>
+      isKey(at) && !found.has(at) && !purged.has(at);
+    const rowOf = (at: string): Item | undefined =>
+      rows.get(at) ?? found.get(at);
+    const isApart = all.some(({ at }) => rowOf(at)?.state !== "active");
+    const edges = isApart
+      ? ((await this.edgesOf([id])).get(id)?.edges ?? [])
+      : [];
+    const ends = await this.rows(edges.map((edge) => edge.to_id));
     const named: Record<string, Target[]> = {};
+    const waits: Record<string, readonly NewerTarget[]> = {};
     for (const [type, targets] of Object.entries(newer)) {
       if (!this.kinds.has(type)) continue;
-      const live: Target[] = [];
+      const unheld = targets.map(placeOf).filter(({ at }) => isUnheld(at));
+      if (unheld.length > 0 && !gaveUp) {
+        waits[type] = targets;
+        this.hooks.condition(
+          `restore-waits:${id}`,
+          `the restore of ${id} waits for the next run, since the vendor had connected it to ${unheld.map(({ at }) => targetOf(at).id).join(", ")} just before its trash, which Marfa doesn't hold yet`,
+        );
+        continue;
+      }
+      const held = edges.flatMap((edge) =>
+        edge.edge_type === type ? [edge.to_id] : [],
+      );
+      const stated: Target[] = [];
       const lost: string[] = [];
       for (const { at, position } of targets.map(placeOf)) {
-        const row = rows.get(at) ?? found.get(at);
+        const row = rowOf(at);
         const key = row && this.keyOfRow(row.id);
-        if (row?.state === "trashed")
+        const name = isKey(at) ? targetOf(at).id : at;
+        // An edge stays on the row while its other end is in the bin.
+        if (row?.state === "trashed" && !held.includes(row.id))
           lost.push(`${row.id}, which is in the bin`);
         else if (key !== undefined)
-          live.push({
+          stated.push({
             ...targetOf(key),
             ...(position !== undefined && { position }),
           });
         else
           lost.push(
-            isKey(at) && !purged.has(at)
-              ? `${targetOf(at).id}, which Marfa doesn't hold`
-              : `${isKey(at) ? targetOf(at).id : at}, which was deleted for good`,
+            isUnheld(at)
+              ? `${name}, which Marfa doesn't hold`
+              : `${name}, which is gone from Marfa`,
           );
       }
-      const keeps = lost.length > 0 && live.length === 0;
-      if (!keeps) named[type] = live;
+      const keeps = lost.length > 0 && stated.length === 0;
+      if (!keeps) named[type] = stated;
       if (lost.length === 0) continue;
-      const left = keeps ? await this.liveOf(id, type) : [];
+      const left = held.filter(
+        (one) => (ends.get(one)?.state ?? "trashed") !== "trashed",
+      );
       this.hooks.condition(
         `restored-apart:${id}:${type}`,
         `the vendor had changed the ${type} connections of ${id} just before its trash, to ${lost.join(", and ")}, so its restore leaves ${
@@ -2274,17 +2295,7 @@ export class Connections {
     }
     if (Object.keys(named).length > 0)
       await this.connect(new Map([[id, named]]), []);
-    return [];
-  }
-
-  private async liveOf(id: string, type: string): Promise<string[]> {
-    const edges = (await this.edgesOf([id])).get(id)?.edges ?? [];
-    const rows = await this.rows(
-      edges.flatMap((edge) => (edge.edge_type === type ? [edge.to_id] : [])),
-    );
-    return [...rows.values()]
-      .filter(({ state }) => state !== "trashed")
-      .map((row) => row.id);
+    return waits;
   }
 
   private keyOfRow(id: string): string | undefined {
