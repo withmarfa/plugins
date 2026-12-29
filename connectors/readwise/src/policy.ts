@@ -136,7 +136,8 @@ function keptColor(
   item: Item,
   { properties }: Entry,
 ): string[] {
-  const { readwise_color: color } = properties;
+  // A mapped type can hold only one of the two.
+  const color = properties["readwise_color"] ?? properties["color"];
   const { color: held, readwise_color: other } = item.properties;
   const isMine =
     keepMine &&
@@ -165,26 +166,31 @@ function keptFromReader(
   ];
 }
 
+const withBothColors = (fields: readonly string[]): string[] => [
+  ...fields,
+  ...(fields.includes("color") ? ["readwise_color"] : []),
+];
+
 function settling(
   config: PolicyConfig,
   item: Item,
   entry: Entry,
 ): Pick<RowPolicy, "adopt"> {
   const returned = entry.movedFrom !== undefined;
-  if (fromReader(item, entry))
-    return returned ? { adopt: keptFromReader(config, item, entry) } : {};
-  const fields: readonly string[] = returned
-    ? writableHighlightFields
-    : config.keepMine
-      ? putBack(item, entry.properties)
-      : [];
-  return {
-    adopt: [
-      ...fields,
-      ...(fields.includes("color") ? ["readwise_color"] : []),
-      ...(returned ? ["tags", "favorite"] : []),
-    ],
-  };
+  const older = () => putBack(item, entry.properties);
+  if (fromReader(item, entry)) {
+    if (returned) return { adopt: keptFromReader(config, item, entry) };
+    // Readwise passes a change on from Reader late, and until it has, its copy still holds what Marfa replaced.
+    const at = entry.properties["readwise_updated_at"];
+    const isUnchanged =
+      at !== undefined && at === item.properties["readwise_updated_at"];
+    return isUnchanged ? { adopt: withBothColors(older()) } : {};
+  }
+  if (returned)
+    return {
+      adopt: [...withBothColors(writableHighlightFields), "tags", "favorite"],
+    };
+  return { adopt: config.keepMine ? withBothColors(older()) : [] };
 }
 
 // No API changes the text of a highlight from Reader, so an edit to it stays in Marfa and is never put back.

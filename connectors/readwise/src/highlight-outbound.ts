@@ -7,6 +7,7 @@ import {
   type Entry,
   type Item,
   type JsonValue,
+  type OutboundIntent,
 } from "@withmarfa/connector";
 import { readwisePassageLimit } from "./display.js";
 import { everyPage } from "./highlight-create.js";
@@ -213,7 +214,83 @@ function updateOf(request: JsonValue | undefined): Update | undefined {
   return saved?.op === "update" ? (saved as Update) : undefined;
 }
 
-/** Journals what the edit replaces before it is sent, since once it lands Readwise no longer says. */
+const isJournaled = ({ item }: Change, { outbound }: OutboundContext) =>
+  updateOf(outbound.get(item.id)?.request) !== undefined;
+
+const overtaken = (api: string) =>
+  new Declined(
+    `${api} changed this highlight since an edit to it was sent, so the next read settles the two`,
+    { leave: true },
+  );
+
+interface Sending {
+  /** What the edit changes there, less what is as it asks already. */
+  changes: Partial<Record<Written, string>>;
+  replaced: string[] | undefined;
+  intent: OutboundIntent | undefined;
+}
+
+/** Journals what the edit replaces before it is sent, since once it lands the service no longer says. */
+async function journaled(
+  change: Change,
+  wanted: Partial<Record<Written, string>>,
+  held: Partial<Record<Written, string>>,
+  api: string,
+  context: OutboundContext,
+): Promise<Sending> {
+  const { outbound } = context;
+  const { item, agreed } = change;
+  let intent = outbound.get(item.id);
+  const saved = updateOf(intent?.request);
+  const there = (field: Written) => held[field] ?? "";
+  const fields = Object.keys(wanted) as Written[];
+  const differing = fields.filter(
+    (field) => there(field).trim() !== wanted[field],
+  );
+  if (
+    saved !== undefined &&
+    differing.some((field) => digestOf(there(field)) !== saved.before[field])
+  )
+    throw overtaken(api);
+  // A part that landed while the rest waited shows only in what was agreed.
+  const was = (field: Written) => {
+    if (differing.includes(field)) return there(field);
+    const before = agreed?.[field];
+    return typeof before === "string" ? before : "";
+  };
+  const kept = await withReadBack(item, ["readwise_replaced"], context);
+  const replaced =
+    saved?.replaced ??
+    replacedWith(
+      kept,
+      Object.fromEntries(
+        fields
+          .map((field) => [field, was(field)] as const)
+          .filter(
+            ([field, value]) => !["", wanted[field]].includes(value.trim()),
+          ),
+      ),
+    );
+  if (
+    intent === undefined &&
+    replaced !== undefined &&
+    differing.length > 0 &&
+    !isDeepStrictEqual(replaced, kept.properties["readwise_replaced"])
+  ) {
+    const before = Object.fromEntries(
+      differing.map((field) => [field, digestOf(there(field))]),
+    );
+    const request = { op: "update", before, replaced };
+    intent = await outbound.save(change, { request, baseline: null });
+  }
+  if (intent?.requestNotApplied === true)
+    await outbound.prepareRetry(item.id, intent.token);
+  const changes = Object.fromEntries(
+    differing.map((field) => [field, wanted[field]]),
+  );
+  return { changes, replaced, intent };
+}
+
 async function updateInReadwise(
   change: Change,
   id: number,
@@ -223,56 +300,22 @@ async function updateInReadwise(
   const { outbound } = context;
   const { item } = change;
   const wanted = wantedOf(change);
-  const kept = await withReadBack(item, ["readwise_replaced"], context);
-  let intent = outbound.get(item.id);
-  const saved = updateOf(intent?.request);
   const before = await highlights.highlight(id);
-  const changes = Object.fromEntries(
-    Object.entries(wanted).filter(
-      ([field, value]) => before?.[field as Written].trim() !== value,
-    ),
-  ) as Partial<Record<Written, string>>;
-  const differing = Object.keys(changes) as Written[];
-  if (
-    saved !== undefined &&
-    (before === undefined ||
-      differing.some(
-        (field) => digestOf(before[field]) !== saved.before[field],
-      ))
-  )
-    throw new Declined(
-      "Readwise changed this highlight since an edit to it was sent, so the next read settles the two",
-      { leave: true },
-    );
-  if (before === undefined) throw gone("Readwise");
-  const replaced =
-    saved?.replaced ??
-    replacedWith(
-      kept,
-      Object.fromEntries(
-        differing
-          .filter((field) => before[field].trim() !== "")
-          .map((field) => [field, before[field]]),
-      ),
-    );
-  if (
-    intent === undefined &&
-    replaced !== undefined &&
-    !isDeepStrictEqual(replaced, kept.properties["readwise_replaced"])
-  ) {
-    const request = {
-      op: "update",
-      before: Object.fromEntries(
-        differing.map((field) => [field, digestOf(before[field])]),
-      ),
-      replaced,
-    };
-    intent = await outbound.save(change, { request, baseline: null });
-  }
-  if (intent?.requestNotApplied === true)
-    await outbound.prepareRetry(item.id, intent.token);
+  if (before === undefined)
+    throw isJournaled(change, context)
+      ? overtaken("Readwise")
+      : gone("Readwise");
+  const { changes, replaced, intent } = await journaled(
+    change,
+    wanted,
+    before,
+    "Readwise",
+    context,
+  );
   const after =
-    differing.length > 0 ? await highlights.update(id, changes) : before;
+    Object.keys(changes).length > 0
+      ? await highlights.update(id, changes)
+      : before;
   const tags =
     change.tags && (await highlights.retag("highlights", id, change.tags));
   const answer = readwiseAnswer(
@@ -337,43 +380,63 @@ async function updateInReader(
   const { item } = change;
   const wanted = wantedOf(change);
   const before = await readerHighlight(id, vendor);
-  if (before === undefined) throw gone("Reader");
-  const document = await sendToReader(before, wanted.note, change, vendor);
-  const over: Partial<Record<Written, string>> = {};
-  const note = (before.notes ?? "").trim();
-  if (wanted.note !== undefined && ![wanted.note, ""].includes(note))
-    over.note = note;
   const known = highlights ?? (await exportIdOf(item, context));
-  let detail: HighlightDetail | undefined;
-  if (wanted.color !== undefined) {
-    detail =
-      known === undefined
-        ? undefined
-        : await vendor.highlights.highlight(known);
-    if (detail === undefined) throw colorWaits();
-    if (detail.color !== wanted.color) {
-      if (detail.color !== "") over.color = detail.color;
-      detail = await vendor.highlights.update(detail.id, {
-        color: wanted.color,
-      });
-    }
+  let detail =
+    known === undefined || wanted.color === undefined
+      ? undefined
+      : await vendor.highlights.highlight(known);
+  const waits = wanted.color !== undefined && detail === undefined;
+  if ((before === undefined || waits) && isJournaled(change, context))
+    throw overtaken("Reader");
+  if (before === undefined) throw gone("Reader");
+  if (waits) {
+    // Not journaled, since that would keep the row from the read that brings its new ID.
+    await sendToReader(before, wanted.note, change, vendor);
+    throw colorWaits();
   }
-  const kept = await withReadBack(item, ["readwise_replaced"], context);
-  const replaced = { readwise_replaced: replacedWith(kept, over) };
+  const { changes, replaced, intent } = await journaled(
+    change,
+    wanted,
+    { note: before.notes ?? "", color: detail?.color ?? "" },
+    "Reader",
+    context,
+  );
+  const document = await sendToReader(before, wanted.note, change, vendor);
+  if (detail !== undefined && changes.color !== undefined)
+    detail = await vendor.highlights.update(detail.id, {
+      color: changes.color,
+    });
+  detail ??=
+    known === undefined || isReaderManaged(item.type, item.properties)
+      ? undefined
+      : await vendor.highlights.highlight(known);
+  const answer = answerFromReader(change, document, detail, replaced, vendor);
+  if (intent !== undefined)
+    await context.outbound.acknowledge(item.id, intent.token, answer);
+  return answer;
+}
+
+function answerFromReader(
+  change: Change,
+  document: ReaderDocument,
+  detail: HighlightDetail | undefined,
+  replaced: string[] | undefined,
+  vendor: Vendor,
+): Entry | undefined {
+  const { item } = change;
+  const more = { readwise_replaced: replaced };
   if (isReaderManaged(item.type, item.properties))
     return readerAnswer(change, document, vendor, {
       ...item.properties,
-      ...replaced,
+      ...more,
       ...(detail !== undefined && { readwise_color: detail.color }),
     });
-  detail ??=
-    known === undefined ? undefined : await vendor.highlights.highlight(known);
   if (detail === undefined)
-    return { source_id: linkOf(item), properties: properties(replaced) };
+    return { source_id: linkOf(item), properties: properties(more) };
   return readwiseAnswer(
     change,
     { ...detail, note: document.notes ?? "" },
-    replaced,
+    more,
     change.tags && Object.keys(document.tags ?? {}),
   );
 }

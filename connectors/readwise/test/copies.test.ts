@@ -620,9 +620,11 @@ it.each([
     await change("First", before);
     expect(problems(run)).toContain("readwise:coexistence:1");
     run.marfa.purgeById(copy.id);
-    await change("Second", after);
-    expect(run.marfa.byId(id).properties["note"]).toBe("Second");
-    expect(problems(run)).toEqual([]);
+    for (const note of ["Second", "Third", "Fourth"]) {
+      await change(note, after);
+      expect(run.marfa.byId(id).properties["note"]).toBe(note);
+      expect(problems(run)).toEqual([]);
+    }
   },
 );
 

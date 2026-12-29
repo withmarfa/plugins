@@ -32,6 +32,7 @@ import {
   parseReaderPage,
 } from "./readwise.js";
 import { Found, type Inspection, type Named } from "./found.js";
+import { date } from "./mapping.js";
 import { untilNextRun } from "./page.js";
 import { nothingHeld, ProgressNotSaved, type Held } from "./held.js";
 import { madeFrom, ownSourceType, ownSourceValues } from "./own-source.js";
@@ -90,6 +91,16 @@ export class SharedRows {
       this.fetched.set(id, value);
     }
     return value;
+  }
+  /** Undefined where Reader doesn't say, so that an edit in Marfa stays. */
+  private async changedInReader(id: string): Promise<string | undefined> {
+    try {
+      return date((await this.document(id))?.updated_at);
+    } catch (error) {
+      this.context.signal?.throwIfAborted();
+      if (error instanceof ReadwiseThrottleError) throw error;
+      return undefined;
+    }
   }
   private async listing(rows: readonly { row: Item }[]): Promise<void> {
     const wanted = new Set<string>();
@@ -256,7 +267,6 @@ export class SharedRows {
     const current = found.items[0];
     if (
       found.items.length !== 1 ||
-      found.tombstones.length > 0 ||
       current?.id !== held.id ||
       current.source_id !== held.source_id ||
       current.properties["canonical_key"] !==
@@ -494,6 +504,8 @@ export class SharedRows {
       /** The source a highlight of Marfa's own source goes to where Marfa does not know it. */
       under?: string;
       row?: Item;
+      /** Whether that row has an edit to send. */
+      isEdited?: boolean;
       /** Whether an earlier read can have made its row. */
       isOld?: boolean;
     } = {},
@@ -531,6 +543,7 @@ export class SharedRows {
           kept["readwise_source_id"] !==
             entry.properties["readwise_source_id"]));
     if (held?.source_id != null) entry.source_id = held.source_id;
+    const isRenewed = to.row !== undefined && source.source === "reader";
     if (to.row !== undefined) entry.movedFrom = String(link);
     // Its row can wait on a type the kind left, known there by its Reader ID alone.
     else if (held === undefined && to.isOld && named.readerLink !== undefined)
@@ -561,7 +574,16 @@ export class SharedRows {
             : [{ type: sourceType.id, id: under }],
       }),
     };
-    return entry;
+    if (!isRenewed) return entry;
+    // Readwise's time is when it gave the new ID, not when anyone changed the highlight.
+    delete entry.changed_at;
+    const { external_id: external } = highlight;
+    return to.isEdited === true && external
+      ? async () => ({
+          ...entry,
+          changed_at: await this.changedInReader(external),
+        })
+      : entry;
   }
   /** Of the IDs Readwise deleted, those an active row or a refused write still names, with those an unsettled write keeps apart. */
   async deleted(

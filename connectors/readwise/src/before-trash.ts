@@ -172,10 +172,15 @@ export async function keepHeld(
   const marks = reader !== undefined && text(item, "reader_passage") === "";
   const detail = await inReadwise(change, identities, context, vendor);
   const isManaged = isReaderManaged(item.type, item.properties);
-  // Reader takes far fewer reads a minute, but Highlights can lag behind it.
+  const isRenewed =
+    reader !== undefined &&
+    detail !== undefined &&
+    identities.highlights !== undefined &&
+    identities.highlights !== detail.id;
+  // Reader takes far fewer reads a minute, but Highlights can lag behind it, and its time for a new ID is when it gave that.
   const fromReader =
     reader !== undefined &&
-    (detail === undefined || !nothing(left) || isManaged);
+    (detail === undefined || !nothing(left) || isManaged || isRenewed);
   const document = fromReader
     ? await readerHighlight(reader, vendor)
     : undefined;
@@ -193,14 +198,11 @@ export async function keepHeld(
       }
     : { text: detail?.text, note: detail?.note };
   // Readwise can leave the color out when it gives a highlight a new ID.
-  const isColorUnsaid =
-    detail?.color === "" &&
-    identities.highlights !== undefined &&
-    identities.highlights !== detail.id;
+  const isColorUnsaid = isRenewed && detail.color === "";
   const color = isColorUnsaid
     ? text(item, "color") || text(item, "readwise_color")
     : detail?.color;
-  const changedAt = date(detail?.updated);
+  const changedAt = date(isRenewed ? document?.updated_at : detail?.updated);
   const tags = document
     ? Object.keys(document.tags ?? {})
     : detail

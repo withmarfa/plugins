@@ -59,6 +59,7 @@ export interface ReadContext extends SharedContext {
   waitUntil: RunContext<typeof settings>["waitUntil"];
   hints: RunContext<typeof settings>["hints"];
   log: RunContext<typeof settings>["log"];
+  unsent: RunContext<typeof settings>["unsent"];
   written: RunContext<typeof settings>["written"];
   known?: RunContext<typeof settings>["known"];
   linked?: RunContext<typeof settings>["linked"];
@@ -361,6 +362,12 @@ async function write(
       })),
   );
   const found = await shared.findHighlights(placed.map(({ source }) => source));
+  const isRenewed = ({ source, highlights }: Source): boolean =>
+    source === "reader" &&
+    highlights.some(({ id }) => typeof returns.fate(id) === "object");
+  const unsent = results.some(isRenewed)
+    ? (await context.unsent()).get(highlightType.id)
+    : undefined;
   const wanted = ({ id, is_deleted: deleted }: Highlight): boolean =>
     deleted !== true && returns.fate(id) !== "aside";
   await put(
@@ -372,7 +379,12 @@ async function write(
           source,
           entry: () =>
             shared.highlight(source, highlight, found, {
-              ...(typeof fate === "object" && fate),
+              ...(typeof fate === "object" && {
+                row: fate.row,
+                isEdited:
+                  unsent?.has(String(fate.row.properties["canonical_key"])) ===
+                  true,
+              }),
               ...(under !== undefined && { under }),
               isOld: returns.older(highlight, saved),
             }),

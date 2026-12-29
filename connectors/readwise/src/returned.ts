@@ -203,6 +203,7 @@ export class Returns {
     if (
       this.keepMine &&
       row !== undefined &&
+      entry.properties["readwise_source"] !== "reader" &&
       row.properties["readwise_updated_at"] !==
         entry.properties["readwise_updated_at"] &&
       putBack(row, entry.properties).length > 0
