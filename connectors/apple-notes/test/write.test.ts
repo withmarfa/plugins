@@ -1545,7 +1545,8 @@ describe("a note put in the bin in Marfa", () => {
         const fails = ["dropNext", "loseNext"] as const;
         let seen = 0;
         w.bridge.beforeWrite = (path) => {
-          const next = post.test(path) ? fails[seen] : undefined;
+          const isCreate = path.endsWith("/v1/notes/notes");
+          const next = isCreate ? fails[seen] : undefined;
           seen += 1;
           if (next !== undefined) w.bridge[next] = post;
         };

@@ -461,7 +461,7 @@ describe.each(ways)(
       });
 
       it("ends with no text where a person empties the field that the mapping moved it to", async () => {
-        service.item = undefined;
+        Reflect.deleteProperty(service, "item");
         placed(place, { note: "summary" });
         edit({ summary: "Reworded" });
         service.loses = "after";
