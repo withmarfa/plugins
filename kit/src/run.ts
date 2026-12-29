@@ -19,7 +19,7 @@ import {
   settledPartly,
   held,
   isSince,
-  lastSent,
+  firstSent,
   laterThan,
   mark,
   noteEdited,
@@ -31,7 +31,6 @@ import {
   stateKey,
   unreadKey,
   vendorConnections,
-  wasSent,
   withConnections,
   withPosition,
   holdsSent,
@@ -5172,23 +5171,22 @@ export async function runOnce<E extends SettingsDeclaration>(
         compared,
       );
   };
-  // The word that the last try sent of a status, where one of the type's has its mark.
+  // The word that the first try sent of a status, where one of the type's has its mark.
   const statusSent = (
     { fieldMap, statusWords = new Set() }: Spec,
     status: string,
     { properties }: Item,
     tries: Agreement,
   ): string | null | undefined => {
-    if (wasSent(tries, status, properties)) {
-      const word = properties[status];
-      return typeof word === "string" && word !== "" ? word : null;
-    }
-    const last = lastSent(tries, status);
-    return last === ""
+    const first = firstSent(tries, status);
+    const held = properties[status];
+    return first === ""
       ? null
-      : [...statusWords, ...(fieldMap?.exactWords ?? [])].find(
-          (word) => mark(word) === last,
-        );
+      : [
+          ...(typeof held === "string" ? [held] : []),
+          ...statusWords,
+          ...(fieldMap?.exactWords ?? []),
+        ].find((word) => mark(word) === first);
   };
   const settleFound = (
     { attempted, item }: Change,
@@ -5212,21 +5210,19 @@ export async function runOnce<E extends SettingsDeclaration>(
       const marks: Record<string, string> = {};
       let word: string | null | undefined;
       for (const field of sent) {
-        const last = lastSent(tries, field);
-        if (last === undefined || !spec.fields.includes(field)) continue;
+        const first = firstSent(tries, field);
+        if (first === undefined || !spec.fields.includes(field)) continue;
         if (field === status) {
           word = statusSent(spec, field, item, tries);
           if (word === undefined) continue;
         }
-        marks[field] = wasSent(tries, field, properties)
-          ? markOf(properties, field)
-          : last;
+        marks[field] = first;
       }
       // Of a row that never held one, what the vendor has is news.
       for (const [field, value] of Object.entries(started)) {
         const isEmpty =
           markOf(properties, field) === "" &&
-          (lastSent(tries, field) ?? "") === "";
+          (firstSent(tries, field) ?? "") === "";
         if (!spec.fields.includes(field) || isEmpty) continue;
         if (field === status) word = value;
         marks[field] = mark(
@@ -7719,7 +7715,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       const fresh = freshOn(kind, raw.properties, agreement, before, after);
       // What a create with no answer sent of the field.
       const asked = (field: string): string | undefined =>
-        agreement.link === undefined ? lastSent(agreement, field) : undefined;
+        agreement.link === undefined ? firstSent(agreement, field) : undefined;
       const isEmptyIn = (places: Places, field: string): boolean => {
         const place = placeIn(places, field);
         return place !== undefined && markOf(raw.properties, place) === "";
@@ -9791,10 +9787,16 @@ export async function runOnce<E extends SettingsDeclaration>(
       // answer and the link says so to the next.
       // The first try's time: a later one's would miss what the first made.
       sentBefore.set(current.id, agreement);
+      const { sent } = agreement;
+      const unsent =
+        sent === undefined
+          ? []
+          : [...changed].filter((field) => !Object.hasOwn(sent, field));
       store.set(current.id, {
         ...withSentEdges(
           withSent(
-            agreement,
+            // Those that no earlier try sent.
+            withSent(agreement, marksOf(unsent, {})),
             sentValues(
               kind,
               // One that an earlier try sent, and this one sends empty, too.

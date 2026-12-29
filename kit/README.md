@@ -618,7 +618,7 @@ A create whose answer was lost can have made the item all the same. Where a conn
 1. Find the item, and write its ID to the row with `setLink`.
 2. Change nothing at the vendor. Call `settleFound` with the item as it is now, mapped to an entry by the function that `run` uses, and with the names of the fields that a create sends. Let what it throws through.
 
-- **What happens then.** The kit knows what each try sent of these fields. A field that differs from it at the vendor was changed there, and one that differs from it in the row was changed in Marfa. The first comes into the row and the second goes to the vendor, as an update that `onChange` is handed in the same run. Where both changed, the later change wins, as in any read.
+- **What happens then.** The kit knows what each try sent of these fields. A field that no try sent as the vendor has it was changed there, and one that differs from the first try in the row was changed in Marfa. The first comes into the row and the second goes to the vendor, as an update that `onChange` is handed in the same run. Where both changed, the later change wins, as in any read.
 - **A field that a create doesn't send,** such as a status that takes a second request, goes with the update. Leave it out of `sent`, and give what the vendor starts a new item with in `started`, in the vendor's own words, such as `{ status: "open" }`. Without that, the kit can't tell the start from a change that somebody made there, so a status set on either side since can be lost.
 - **A field that a person emptied** since that create counts from when they emptied it, so a later change at the vendor wins, as over any other edit.
 - **A field that the mapping has moved since** comes into its new place.

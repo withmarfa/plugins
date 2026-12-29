@@ -864,7 +864,7 @@ export function noteWaiting(
     agreement.link === undefined &&
     agreement.attempted !== undefined &&
     mark(held(properties, field)) === "" &&
-    (lastSent(agreement, field) ?? "") !== "";
+    (firstSent(agreement, field) ?? "") !== "";
   return noteEdited(
     agreement,
     fields.filter((field) => changed.includes(field) || isEmptied(field)),
@@ -969,12 +969,14 @@ export function withSent(
   return { ...agreement, sent: Object.fromEntries(sent) };
 }
 
-export const lastSent = (
+// By the first try, since a later one may have made nothing: what it sent anew is
+// still an edit, which the vendor's change is in conflict with.
+export const firstSent = (
   { sent = {} }: Agreement,
   field: string,
 ): string | undefined => {
-  const last = Object.hasOwn(sent, field) ? sent[field]?.at(-1) : undefined;
-  return last === undefined ? undefined : markOfSent(last);
+  const first = Object.hasOwn(sent, field) ? sent[field]?.[0] : undefined;
+  return first === undefined ? undefined : markOfSent(first);
 };
 
 export const wasSent = (

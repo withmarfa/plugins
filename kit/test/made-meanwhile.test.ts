@@ -480,10 +480,47 @@ describe.each(ways)(
           await run(4);
           expect(service.item?.["note"] ?? "").toBe(theirs ?? mine);
           expect(row()["note"] ?? "").toBe(theirs ?? mine);
-          // With no journal, that run may have sent it too, for theirs to follow.
           expect([...said]).toEqual(
-            theirs !== undefined && journaled ? [`conflict-lost:${id}`] : [],
+            theirs === undefined ? [] : [`conflict-lost:${id}`],
           );
+          await quiet();
+        },
+      );
+
+      it("keeps a person's text over an earlier one of the service's though a run came between", async () => {
+        service.set({ note: "Theirs" });
+        harness.server.advance(3_600_000);
+        edit({ note: "Mine" });
+        service.held.unreachable = new Set([id]);
+        await run();
+        service.held.unreachable = undefined;
+        await run(4);
+        expect(service.item?.["note"]).toBe("Mine");
+        expect(row()["note"]).toBe("Mine");
+        expect([...said]).toEqual([`conflict-kept:${id}`]);
+        await quiet();
+      });
+
+      it.each([
+        ["the person's, over what the service filled in", { due: "filled in" }],
+        ["the person's, where the service gave none", {}],
+      ])(
+        "ends with a date that no earlier try sent, though a run came between: %s",
+        async (_, there) => {
+          Reflect.deleteProperty(service, "item");
+          harness.server.purgeById(id);
+          make({ note: "Words" });
+          service.loses = "after";
+          await run();
+          service.set(there);
+          harness.server.advance(3_600_000);
+          edit({ due: "day 2" });
+          service.held.unreachable = new Set([id]);
+          await run();
+          service.held.unreachable = undefined;
+          await run(4);
+          expect(service.item).toMatchObject({ note: "Words", due: "day 2" });
+          expect(row()).toMatchObject({ note: "Words", due: "day 2" });
           await quiet();
         },
       );
