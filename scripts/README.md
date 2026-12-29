@@ -46,7 +46,7 @@ Run it once at a time, with a thousand sequences at most: each run of the connec
 
 It prints the seed it began at. Set `RANDOM_SEED` to that number to run the same sequences again, and `RANDOM_SHOW` to how many examples of each fault to print, with their steps.
 
-`connectors/todoist/test/random.test.ts` and `connectors/apple-reminders/test/random.test.ts` do the same for one item that repeats each day, and for one that is due once, with `kit/test/repeating-sequences.ts`. The item is completed, moved, renamed, binned and restored, in half of the sequences with answers that are lost and runs that are killed, and in a quarter with a mapping that leaves the date out. Each fails where a day is completed that nobody completed in Marfa, a completion or a date that a person set is lost with no word, or the two sides end apart. They run eight sequences by default, in CI too, and take `RANDOM_SEQUENCES` and `RANDOM_SEED`.
+`connectors/todoist/test/random.test.ts` and `connectors/apple-reminders/test/random.test.ts` do the same for one item that repeats each day, and for one that is due once, with `kit/test/repeating-sequences.ts`. The item is completed, moved and renamed on both sides. Half of the sequences have answers that are lost and runs that are killed, a quarter have a mapping that leaves the date out, and a quarter bin the item and restore it. Each fails where a day is completed that nobody completed in Marfa, a completion or a date that a person set is lost with no word, or the two sides end apart. They run eight sequences by default, in CI too, and take `RANDOM_SEQUENCES` and `RANDOM_SEED`.
 
 ## What each job runs
 
