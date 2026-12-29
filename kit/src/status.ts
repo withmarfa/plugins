@@ -238,29 +238,6 @@ export function pairedOn(
   return pairedOf(word, row, type, row);
 }
 
-// The vendor's word as the row's view has it, which can be another of the kind's.
-export function asViewed(
-  map: StatusMap | undefined,
-  word: string | null,
-): string | null {
-  const landing = word === null ? undefined : map?.word(word);
-  return (landing === undefined ? undefined : map?.wordBack(landing)) ?? word;
-}
-
-// The pair as the vendor stands at this word and the row was agreed with it, by a
-// finer one of the row's own where that reads as it.
-export function pairedAt(
-  map: StatusMap | undefined,
-  field: string,
-  item: Pick<Item, "type" | "properties">,
-  word: string | null,
-): PairedStatus {
-  const made = pairedAsMade(map, field, item);
-  return mark(held(item.properties, field)) === mark(asViewed(map, word))
-    ? { ...made, vendor: word }
-    : pairedOn(map, made, word);
-}
-
 function atWord(paired: PairedStatus, row: string | null): PairedStatus {
   const next = { ...paired, row, choice: row };
   if (row === paired.base) Reflect.deleteProperty(next, "choice");

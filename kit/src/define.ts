@@ -679,25 +679,6 @@ export interface WatchContext<E extends SettingsDeclaration> {
     sends?: Iterable<string>,
   ) => void;
   /**
-   * Ends a create that finds what a try with no answer made, by throwing. Link the
-   * row to the item first, change nothing there, and let the error through.
-   *
-   * The kit settles the row with `now` as a read of it would, against what that try
-   * was sent, and calls `onChange` with what the person has changed since, as an
-   * update. So a change made at the vendor meanwhile is never replaced unseen.
-   *
-   * `now` is the vendor's item as just read, mapped as `run` maps it. Name in `sent`
-   * the fields that a create sends, whichever of them the row holds, and in `started`
-   * what the vendor gives a new item of those that take a request of their own, such
-   * as an open status.
-   */
-  readonly settleFound: (
-    change: Change,
-    now: Entry,
-    sent: Iterable<string>,
-    started?: Readonly<Record<string, string>>,
-  ) => never;
-  /**
    * Whether the row left the bin because the vendor brought it back, or the
    * row whose trash took it, and not because a person restored it.
    */

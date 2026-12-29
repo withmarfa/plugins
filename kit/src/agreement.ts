@@ -329,8 +329,6 @@ export interface Unsent {
   // When a status was set that the mapping had no exact pair for, where it is
   // sent once the mapping has one.
   at?: string;
-  // A create that got no answer sent it, so it's unsent only once that made nothing.
-  asked?: true;
   // What it is from before, so it is not to be sent as it stands: the backup that
   // this instance was restored from, or the beginning of its kind.
   before?: "backup" | "kind";
@@ -857,17 +855,9 @@ export function noteWaiting(
   properties: Readonly<Record<string, unknown>>,
   seenAt: string,
 ): Noted {
-  const changed = changedInMarfa(agreement, fields, properties);
-  // Nothing is agreed of a create that got no answer, so only what it sent tells that
-  // a field was emptied since.
-  const isEmptied = (field: string): boolean =>
-    agreement.link === undefined &&
-    agreement.attempted !== undefined &&
-    mark(held(properties, field)) === "" &&
-    (firstSent(agreement, field) ?? "") !== "";
   return noteEdited(
     agreement,
-    fields.filter((field) => changed.includes(field) || isEmptied(field)),
+    changedInMarfa(agreement, fields, properties),
     properties,
     seenAt,
   );
@@ -968,16 +958,6 @@ export function withSent(
     sent.set(field, [...(sent.get(field) ?? []), value]);
   return { ...agreement, sent: Object.fromEntries(sent) };
 }
-
-// By the first try, since a later one may have made nothing: what it sent anew is
-// still an edit, which the vendor's change is in conflict with.
-export const firstSent = (
-  { sent = {} }: Agreement,
-  field: string,
-): string | undefined => {
-  const first = Object.hasOwn(sent, field) ? sent[field]?.[0] : undefined;
-  return first === undefined ? undefined : markOfSent(first);
-};
 
 export const wasSent = (
   { sent }: Agreement,

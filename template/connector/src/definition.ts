@@ -6,7 +6,6 @@ import {
   SettingsRefused,
   Unreachable,
   type Change,
-  type Entry,
   type Item,
   type TypeDefinition,
 } from "@withmarfa/connector";
@@ -133,27 +132,12 @@ function linkOf(item: Pick<Item, "properties">): string | undefined {
   return typeof id === "string" && id !== "" ? id : undefined;
 }
 
-// Every entry carries the link; the kit refuses one without it.
-const entryOf = (item: VendorItem, key: string): Entry => ({
-  source_id: key,
-  properties: {
-    example_id: item.id,
-    title: item.title,
-    url: item.url,
-    note: item.note,
-  },
-  occurred_at: item.created,
-  changed_at: item.updated,
-});
-
-const sentFields = ["title", "url", "note"];
-
 // The owner's mapping can leave a field out of the row, so a field the row lacks
 // is empty only where the change's `changed` or the context's `written` names it.
 function bodyOf(item: Item, fields: Iterable<string>): Record<string, unknown> {
   const named = new Set(fields);
   return Object.fromEntries(
-    sentFields
+    ["title", "url", "note"]
       .filter((field) => named.has(field))
       .map((field) => [field, item.properties[field] ?? null]),
   );
@@ -293,11 +277,22 @@ export function connector() {
       // An edit sent over an item this run did not hand over could replace a
       // newer change at the vendor, so it waits.
       unread(exampleItem.id, [...unshown, ...untitled.map((item) => item.id)]);
+      // Every entry carries the link; the kit refuses one without it.
       await context.upsert(
         exampleItem.id,
         live
           .filter((item) => item.title !== undefined)
-          .map((item) => entryOf(item, key(item))),
+          .map((item) => ({
+            source_id: key(item),
+            properties: {
+              example_id: item.id,
+              title: item.title,
+              url: item.url,
+              note: item.note,
+            },
+            occurred_at: item.created,
+            changed_at: item.updated,
+          })),
       );
       // Archive matches the link value when the type has a `link_field`, else
       // the source id: a read-only copy that drops `link_field` must archive by
@@ -372,20 +367,14 @@ export function connector() {
         } else if (linked === undefined) {
           const id = await create();
           // Linked first, so what follows changes this item and never makes
-          // another.
+          // another. A create sent again may be answered with what the first
+          // try made, since changed in Marfa or deleted with the row.
           await context.setLink(item, id);
-          if (attempted === undefined) return;
-          // What the first try made may have gone with the row, and been changed
-          // since on either side, which the kit settles.
-          const made = (await call(
-            env,
-            signal,
-            "GET",
-            pathOf(id),
-          )) as VendorItem;
-          if (made.deleted === true)
-            await call(env, signal, "PUT", pathOf(id), { deleted: false });
-          context.settleFound(change, entryOf(made, id), sentFields);
+          if (attempted !== undefined)
+            await call(env, signal, "PUT", pathOf(id), {
+              ...whole,
+              deleted: false,
+            });
         } else {
           await call(env, signal, "PUT", pathOf(linked), {
             ...bodyOf(item, changed),

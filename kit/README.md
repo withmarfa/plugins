@@ -479,7 +479,7 @@ What happens to that value depends on who wrote it. While the mapping doesn't fi
 - **Tags kept in a field** merge with the vendor's tags where a person wrote that field, and take the vendor's tags otherwise.
 - **A row whose agreement is full** keeps no mark, and its new fields aren't settled where that wouldn't fit either.
 - **The link and the row's own time** don't depend on the mapping, so nothing changes for them.
-- **A row not made at the vendor yet** is still created there as it stands. A create in the [outbound journal](#outbound-journal) is sent again as it was, with what the row held where the mapping kept each field then. The vendor's value then fills the field's new place, and that the new place was empty isn't taken for an edit. So it does for a connector that keeps no such journal, where that hands what it finds to [`settleFound`](#settling-what-an-earlier-create-made). A field that a person emptied before the mapping moved it goes to the vendor as an edit.
+- **A row not made at the vendor yet** is still created there as it stands. A create in the [outbound journal](#outbound-journal) is sent again as it was, with what the row held where the mapping kept each field then. The vendor's value then fills the field's new place, and that the new place was empty isn't taken for an edit.
 - **A row in the bin** stays there. What the vendor holds for a new field isn't a change of the vendor's, so it doesn't bring the row back under [`revive`](#type-options). The row takes it once it's restored.
 - **A run that stops** before every row is settled finishes on the next run, and leaves the rows already settled as they are.
 
@@ -587,7 +587,7 @@ Throw one of three errors, so that nothing is agreed, the row keeps the person's
 - A trash the vendor refuses leaves the journal at once, since the row's agreement keeps the refusal.
 - While a refusal stands, `change.refused` marks it. A refused write made nothing, so a create sent after one takes an idempotency key of its own from it, where a key kept across a lost answer would have the vendor answer the refusal again.
 - The reason kept with the row is cut to 200 bytes, and dropped where the row's agreement has no room for it beside the refusal. Where it has no room even for the refusal's mark, which the instance's cap on one agreement decides, nothing is remembered and the change is sent again each run, as its condition says.
-- Where a create is sent again after a try whose answer was lost, the vendor answers with what that try made, from the values the row held then. Don't send what the row holds now over it, since somebody can have changed it there: hand it to [`settleFound`](#settling-what-an-earlier-create-made).
+- Where a create is sent again after a try whose answer was lost, the vendor answers with what that try made, from the values the row held then. Link the row to that item first, then send what the row holds now over it, so a refused update leaves a linked row and the next change goes out as an edit.
 - Make the idempotency key of any other change from what is sent and from the vendor's item as it was when you decided to send it, such as its `etag`. A change that somebody undid at the vendor then goes under a new key, where the row's version alone would have the vendor answer that it's done and do nothing. If the vendor doesn't promise that every change moves such a mark, add the row's version. Otherwise a change that a person makes, takes back and makes again could go under its first key. Don't rely on the key for a change that isn't safe to make twice, because the version moves when a run writes onto the row. An item that repeats needs [`occurrences`](#the-definition).
 
 #### Settling an edit the vendor has overtaken
@@ -610,20 +610,6 @@ A connector often has the vendor's item in hand just before it writes, because i
 - **A trash, a purge and a create** are never compared. A trash wins over the vendor's changes, and none of the three replaces a field that was agreed. The rest of a create that a stopped run left unfinished, which `change.made` names, isn't compared either, because nothing was agreed yet.
 - **A journaled edit** that finds the row changed at the vendor leaves the [journal](#outbound-journal), and the same run then carries it like any other. Call `holdIfMoved` on a replay too, before the request is sent again.
 - **What it needs.** The entry has to be the one a read would give. A value that the two map differently looks like a change at the vendor, and the kit writes it to the row.
-
-#### Settling what an earlier create made
-
-A create whose answer was lost can have made the item all the same. Where a connector keeps no [outbound journal](#outbound-journal) of its creates, `change.attempted` tells it to look for that item first, such as by a mark or an idempotency key. By then, somebody might have changed the item at the vendor, and a person might have changed the row, so neither may be written over the other. `context.settleFound(change, entry, sent, started)` leaves that to the kit.
-
-1. Find the item, and write its ID to the row with `setLink`.
-2. Change nothing at the vendor. Call `settleFound` with the item as it is now, mapped to an entry by the function that `run` uses, and with the names of the fields that a create sends. Let what it throws through.
-
-- **What happens then.** The kit knows what each try sent of these fields. A field that no try sent as the vendor has it was changed there, and one that differs from the first try in the row was changed in Marfa. The first comes into the row and the second goes to the vendor, as an update that `onChange` is handed in the same run. Where both changed, the later change wins, as in any read.
-- **A field that a create doesn't send,** such as a status that takes a second request, goes with the update. Leave it out of `sent`, and give what the vendor starts a new item with in `started`, in the vendor's own words, such as `{ status: "open" }`. Without that, the kit can't tell the start from a change that somebody made there, so a status set on either side since can be lost.
-- **A field that a person emptied** since that create counts from when they emptied it, so a later change at the vendor wins, as over any other edit.
-- **A field that the mapping has moved since** comes into its new place.
-- **In `remake`,** what is left of the restore waits for the next run, which finds the item by its link.
-- **Where nothing was made,** make the item from `change.item` as it stands.
 
 The vendor can still change the item in the moment between that lookup and the write. Where the vendor takes a precondition, such as an `etag`, send it as well.
 

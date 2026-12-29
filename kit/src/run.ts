@@ -5,7 +5,6 @@ import {
   agreedLink,
   marksOf,
   agreedPosition,
-  agreedOn,
   agreeWritten,
   asAgreedSince,
   agreedState,
@@ -19,7 +18,6 @@ import {
   settledPartly,
   held,
   isSince,
-  firstSent,
   laterThan,
   mark,
   noteEdited,
@@ -196,9 +194,7 @@ import {
   startedOn,
   statusUnsent,
   lastVendorWord,
-  asViewed,
   pairedAsMade,
-  pairedAt,
   rememberMove,
   statusLiteralKey,
   literalOf,
@@ -5171,91 +5167,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         compared,
       );
   };
-  // The word that the first try sent of a status, where one of the type's has its mark.
-  const statusSent = (
-    { fieldMap, statusWords = new Set() }: Spec,
-    status: string,
-    { properties }: Item,
-    tries: Agreement,
-  ): string | null | undefined => {
-    const first = firstSent(tries, status);
-    const held = properties[status];
-    return first === ""
-      ? null
-      : [
-          ...(typeof held === "string" ? [held] : []),
-          ...statusWords,
-          ...(fieldMap?.exactWords ?? []),
-        ].find((word) => mark(word) === first);
-  };
-  const settleFound = (
-    { attempted, item }: Change,
-    now: Entry,
-    sent: Iterable<string>,
-    started: Readonly<Record<string, string>> = {},
-  ): never => {
-    const { id, properties, type } = item;
-    const { rows, spec } = lane(type);
-    let agreement = store.get(id);
-    // Those of this try say nothing of what an earlier one made. The two sides have
-    // agreed on what a remake is of.
-    const tries =
-      activeOutbound?.operation === "remake"
-        ? undefined
-        : attempted === undefined
-          ? agreement
-          : sentBefore.get(id);
-    if (agreement !== undefined && tries !== undefined) {
-      const status = statusOf(spec);
-      const marks: Record<string, string> = {};
-      let word: string | null | undefined;
-      for (const field of sent) {
-        const first = firstSent(tries, field);
-        if (first === undefined || !spec.fields.includes(field)) continue;
-        if (field === status) {
-          word = statusSent(spec, field, item, tries);
-          if (word === undefined) continue;
-        }
-        marks[field] = first;
-      }
-      // Of a row that never held one, what the vendor has is news.
-      for (const [field, value] of Object.entries(started)) {
-        const isEmpty =
-          markOf(properties, field) === "" &&
-          (firstSent(tries, field) ?? "") === "";
-        if (!spec.fields.includes(field) || isEmpty) continue;
-        if (field === status) word = value;
-        marks[field] = mark(
-          field === status ? asViewed(spec.fieldMap, value) : value,
-        );
-      }
-      agreement = agreedOn(agreement, marks);
-      Reflect.deleteProperty(agreement, "made");
-      if (status !== undefined)
-        agreement.paired =
-          word === undefined
-            ? pairedAsMade(spec.fieldMap, status, { type, properties: {} })
-            : pairedAt(spec.fieldMap, status, item, word);
-    }
-    if (agreement?.unsent !== undefined)
-      agreement = {
-        ...agreement,
-        unsent: Object.fromEntries(
-          Object.entries(agreement.unsent).filter(([, { asked }]) => !asked),
-        ),
-      };
-    if (agreement !== undefined) store.set(id, agreement);
-    // Its marks come back as this ends, and a create marks these but sends none.
-    const before = sentBefore.get(id);
-    if (before !== undefined)
-      sentBefore.set(id, withoutSent(before, new Set(Object.keys(started))));
-    rows.reached.add(id);
-    throw new Moved(
-      `the vendor already has ${id} from a create that got no answer, and what was changed since could not be settled in this run; the next run settles it`,
-      now,
-      spec.fields,
-    );
-  };
   const unkeptText = (id: string, named: readonly string[]): string =>
     `the vendor changed ${named.map(namedField).join(", ")} of ${id} just before it went to the bin, and Marfa has no room to keep that for a restore, so the item stays at the vendor. To delete it, restore it, let a run bring the change to Marfa, and delete it again`;
   interface News {
@@ -5631,7 +5542,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         );
     },
     holdIfMoved,
-    settleFound,
     isRevived,
     keepBeforeTrash: async (item, value, now) => {
       check();
@@ -7692,14 +7602,14 @@ export async function runOnce<E extends SettingsDeclaration>(
         }
       }
       const agreed = store.get(item.id);
-      // A create sends the row as it stands, but what one sent before may have made
-      // holds what the row held under the mapping of then.
+      // A create sends the row as it stands, but one in the journal holds what the
+      // row held under the mapping of then.
       if (
         agreed === undefined ||
         kind.owned === false ||
         (kind.link !== undefined &&
           agreed.link === undefined &&
-          agreed.attempted === undefined) ||
+          outbound.get(item.id)?.change.kind !== "created") ||
         agreed.carriedAs?.id === last.id
       )
         continue;
@@ -7711,25 +7621,15 @@ export async function runOnce<E extends SettingsDeclaration>(
         },
       ]);
       const written = writtenIn(kind, agreement, before);
-      const after = placesOn(last, raw.type);
-      const fresh = freshOn(kind, raw.properties, agreement, before, after);
-      // What a create with no answer sent of the field.
-      const asked = (field: string): string | undefined =>
-        agreement.link === undefined ? firstSent(agreement, field) : undefined;
-      const isEmptyIn = (places: Places, field: string): boolean => {
-        const place = placeIn(places, field);
-        return place !== undefined && markOf(raw.properties, place) === "";
-      };
-      // One emptied since that create is empty in its new place too, so it's still
-      // an edit to send.
-      const quiet = fresh.quiet.filter(
-        (field) =>
-          (asked(field) ?? "") === "" ||
-          !isEmptyIn(before, field) ||
-          !isEmptyIn(after, field),
+      const fresh = freshOn(
+        kind,
+        raw.properties,
+        agreement,
+        before,
+        placesOn(last, raw.type),
       );
       const unsent = { ...agreement.unsent };
-      for (const field of [...quiet, ...fresh.byHand]) {
+      for (const field of [...fresh.quiet, ...fresh.byHand]) {
         const place = placeIn(before, field);
         if (
           place !== undefined &&
@@ -7738,14 +7638,8 @@ export async function runOnce<E extends SettingsDeclaration>(
           !mirrors(kind, field, item.properties) &&
           agreement.byHand?.includes(field) !== true &&
           markOf(raw.properties, place) !== written(place)
-        ) {
-          const mark = markOf(raw.properties, place);
-          unsent[field] = {
-            mark,
-            place,
-            ...(mark === asked(field) && { asked: true as const }),
-          };
-        }
+        )
+          unsent[field] = { mark: markOf(raw.properties, place), place };
       }
       store.set(
         item.id,
@@ -7754,7 +7648,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           item,
           raw.properties,
           { ...agreement, unsent },
-          { ...fresh, quiet },
+          fresh,
           last.id,
           (key, message) => raised.set(key, message),
         ),
@@ -8135,7 +8029,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       const standing = Object.fromEntries(
         Object.entries(unsent).filter(
           ([field, edit]) =>
-            (edit.asked !== true || next.attempted === undefined) &&
             (word === undefined || field !== status) &&
             next.waiting?.[field] === undefined &&
             !sendsAgain(id, field, edit) &&
@@ -9787,25 +9680,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       // answer and the link says so to the next.
       // The first try's time: a later one's would miss what the first made.
       sentBefore.set(current.id, agreement);
-      const { sent } = agreement;
-      const unsent =
-        sent === undefined
-          ? []
-          : [...changed].filter((field) => !Object.hasOwn(sent, field));
       store.set(current.id, {
-        ...withSentEdges(
-          withSent(
-            // Those that no earlier try sent.
-            withSent(agreement, marksOf(unsent, {})),
-            sentValues(
-              kind,
-              // One that an earlier try sent, and this one sends empty, too.
-              new Set([...changed, ...Object.keys(agreement.sent ?? {})]),
-              current.properties,
-            ),
-          ),
-          edges,
-        ),
+        ...withSentEdges(agreement, edges),
         attempted: agreement.attempted ?? clock.now().toISOString(),
       });
       if ((await store.flush([current.id])).has(current.id)) return;
@@ -10508,15 +10384,10 @@ export async function runOnce<E extends SettingsDeclaration>(
           throw new Error("outbound settlement has no agreement");
         const { waiting, edited } = noteWaiting(
           // The write's own row does not hold an edit made since.
-          // Its time is what the log said, since the link moved the row's own.
           {
             ...agreed,
-            waiting: {
-              ...base.waiting,
-              ...agreed.waiting,
-              ...before?.waiting,
-            },
-            edited: { ...base.edited, ...agreed.edited, ...before?.edited },
+            waiting: { ...base.waiting, ...agreed.waiting },
+            edited: { ...base.edited, ...agreed.edited },
           },
           watchedFields(kind),
           live.properties,
