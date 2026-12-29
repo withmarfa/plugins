@@ -1298,6 +1298,8 @@ class Sequence {
   // there stands until one side changes it.
   private empty(one: Thing, note: Unit, row: Row): void {
     one.standing = row.properties[this.otherPlace];
+    if (this.strays.get(one)?.place === this.otherPlace)
+      this.strays.delete(one);
     note.carried("marfa", noStatus);
     this.emptied.add(one);
   }
@@ -1317,6 +1319,7 @@ class Sequence {
       const row = this.row(one);
       return this.isLeft(row) || (this.returns && row?.state === "trashed");
     });
+    if (all.length === 0) return;
     const one = this.pick(first.length > 0 && this.chance(0.7) ? first : all);
     const row = this.row(one);
     const { server } = this.harness;
