@@ -54,8 +54,11 @@ import {
   bookmarkMadeBy,
   collectionMadeBy,
   highlightsMadeBy,
+  isAsMade,
+  isMadeAt,
   requestOf,
   sameCollection,
+  Unclaimed,
   type Filling,
   type Kind,
   type Making,
@@ -68,6 +71,7 @@ export type WriteContext = WatchContext<typeof settings>;
 
 export interface Writing {
   readonly pacerFor: (perMinute: number) => Pacer;
+  readonly now: () => Date;
 }
 
 // The most characters Raindrop keeps in each bookmark field.
@@ -105,6 +109,7 @@ interface Session {
   checked(): Promise<string>;
   collections(): Promise<readonly RaindropCollection[]>;
   forget(): void;
+  now(): string;
 }
 
 const sessions = new WeakMap<object, Session>();
@@ -176,6 +181,7 @@ function sessionFor(context: WriteContext, writing: Writing): Session {
     forget() {
       collections = undefined;
     },
+    now: () => writing.now().toISOString(),
   };
   sessions.set(context, session);
   return session;
@@ -388,7 +394,10 @@ async function make(
   if (making.kind === "highlight")
     afterTrashOf(change.item, isOf(making.bookmark), context);
   const held = await context.outbound.save(change, {
-    request: await placed(making, context, session),
+    request: {
+      ...(await placed(making, context, session)),
+      sent: session.now(),
+    },
     baseline: null,
   });
   return settle(held, change, context, session, true);
@@ -428,7 +437,6 @@ async function settle(
   if (request.op === "fill") {
     // A trash of the collection above it deleted what the first try made.
     sending = await collectionMaking(change, context, session);
-    await advance(sending);
   } else if (held.requestNotApplied === true) {
     // Read first: a failed read leaves the journal saying the create was
     // never applied, so no later run looks for what it made.
@@ -437,7 +445,6 @@ async function settle(
         ? await collectionMaking(change, context, session)
         : await placed(await readBefore(request, session), context, session);
     await context.outbound.prepareRetry(item.id, token);
-    await advance(sending);
   } else if (fresh) {
     sending = request;
   } else {
@@ -467,11 +474,14 @@ async function settle(
         request.kind === "collection"
           ? await collectionMaking(change, context, session)
           : await placed(request, context, session);
-      await advance(sending);
     }
   }
   const isFound = found !== undefined;
   if (found === undefined) {
+    if (!fresh) {
+      sending = { ...sending, sent: session.now() };
+      await advance(sending);
+    }
     found = await send(item, sending, session);
     await context.setLink(item, found.id);
   }
@@ -494,6 +504,14 @@ async function settle(
 interface Made {
   readonly id: string;
   readonly entry: Entry;
+}
+
+interface Match extends Made {
+  /** Whether the create made it, as far as Raindrop shows. */
+  readonly isOurs: boolean;
+  readonly isInTrash?: boolean;
+  /** Whether another item's unanswered create may have made it too. */
+  readonly isClaimed: (others: Unclaimed) => boolean;
 }
 
 const sentAs = {
@@ -622,7 +640,7 @@ function highlightMade(
 }
 
 // Each is matched to the request as it was kept when sent, never to the row as it is now, and only one Raindrop did not hold before the create counts.
-async function candidates(request: Making, session: Session): Promise<Made[]> {
+async function candidates(request: Making, session: Session): Promise<Match[]> {
   const { client } = session;
   const account = await session.account();
   switch (request.kind) {
@@ -630,7 +648,7 @@ async function candidates(request: Making, session: Session): Promise<Made[]> {
       const link = request.body["link"];
       if (typeof link !== "string") return [];
       const before = new Set(request.before);
-      const found: Made[] = [];
+      const found: Match[] = [];
       for (const id of await client.exists([link])) {
         if (before.has(String(id))) continue;
         const one = await client.bookmark(String(id));
@@ -639,18 +657,27 @@ async function candidates(request: Making, session: Session): Promise<Made[]> {
             id: String(one._id),
             entry: bookmarkOf(one, account, await viewOnlyIn(session, one))
               .entry,
+            isOurs: isMadeAt(one, request.sent) && isAsMade(request, one),
+            isInTrash: spaceOf(one) === trash,
+            isClaimed: (others) => others.bookmark(one),
           });
         }
       }
       return found;
     }
     case "collection": {
-      const found: Made[] = [];
-      for (const one of await client.collections()) {
+      const found: Match[] = [];
+      const listed = await client.collections();
+      for (const one of listed) {
         if (collectionMadeBy(request, one)) {
           found.push({
             id: String(one._id),
             entry: await collectionEntry(one, session),
+            isOurs:
+              isMadeAt(one, request.sent) &&
+              one.count === 0 &&
+              descendantsOf(one._id, listed).length === 0,
+            isClaimed: (others) => others.collection(one),
           });
         }
       }
@@ -659,9 +686,11 @@ async function candidates(request: Making, session: Session): Promise<Made[]> {
     case "highlight": {
       const bookmark = await client.bookmark(request.bookmark);
       if (bookmark === undefined) return [];
-      return highlightsMadeBy(bookmark, request).map((one) =>
-        highlightMade(one, request.bookmark, account),
-      );
+      return highlightsMadeBy(bookmark, request).map((one) => ({
+        ...highlightMade(one, request.bookmark, account),
+        isOurs: isMadeAt(one, request.sent),
+        isClaimed: (others) => others.highlightsOf(bookmark).has(one._id),
+      }));
     }
   }
 }
@@ -741,15 +770,24 @@ function unsure(
   request: Making,
   ids: readonly string[],
 ): Unreachable {
-  const what =
-    request.kind === "bookmark"
-      ? "bookmarks"
-      : request.kind === "collection"
-        ? "collections"
-        : "highlights";
   return new Unreachable(
-    `The create of ${named(item)} got no answer, and Raindrop holds ${what} it may have made (${ids.join(", ")}) that Marfa cannot tell from the owner's, so it changes and links none of them; remove the one that is not wanted in Raindrop`,
+    `The create of ${named(item)} got no answer, and Raindrop holds ${request.kind}s it may have made (${ids.join(", ")}) that Marfa cannot tell from the owner's, so it changes and links none of them; remove the one that is not wanted in Raindrop`,
   );
+}
+
+/** Whether another item in Marfa holds what a trash is to delete, or takes it once its own create is answered. */
+async function isAnothers(
+  item: Item,
+  id: string,
+  isClaimed: (others: Unclaimed) => boolean,
+  context: WriteContext,
+): Promise<boolean> {
+  const others = context.outbound
+    .pending()
+    .filter(({ change }) => change.item.id !== item.id);
+  if (isClaimed(new Unclaimed(others))) return true;
+  const { items } = await context.inspect(item.type, { links: [id] });
+  return items.some((one) => one.id !== item.id);
 }
 
 // Raindrop's own Trash keeps a bookmark it deleted, so the next read brings it in as an archived row.
@@ -771,15 +809,17 @@ async function overtaken(
   let token = held.token;
   if (request.op === "delete") {
     undoing = request;
-  } else if (request.op === "fill") {
-    undoing = { op: "delete", kind: "collection", made: request.made };
   } else {
-    const made = await recovered(item, request, session);
+    const made =
+      request.op === "fill" ||
+      (request.kind === "bookmark" && request.made !== undefined)
+        ? request.made
+        : await madeAlone(request, change, context, session);
     if (made !== undefined) {
       undoing = {
         op: "delete",
         kind: request.kind,
-        made: made.id,
+        made,
         ...(request.kind === "highlight" && { bookmark: request.bookmark }),
       };
       const next = await context.outbound.advance(item.id, token, {
@@ -796,6 +836,34 @@ async function overtaken(
   return undefined;
 }
 
+/** What a create without an answer made that no other item has. Throws where that may be the owner's own. */
+async function madeAlone(
+  request: Making,
+  change: Change,
+  context: WriteContext,
+  session: Session,
+): Promise<string | undefined> {
+  const { item } = change;
+  const isPurge = change.kind === "purged";
+  const deletes = isPurge && context.env.raindrop_purge_deletes;
+  // A create that 0.0.61 saved says only when it was first sent.
+  const timed = { sent: change.attempted ?? "", ...request };
+  const found: Match[] = [];
+  for (const one of await candidates(timed, session))
+    if (
+      (one.isInTrash !== true || deletes) &&
+      !(await isAnothers(item, one.id, one.isClaimed, context))
+    )
+      found.push(one);
+  const [one] = found;
+  if (one === undefined || (found.length === 1 && one.isOurs)) return one?.id;
+  const why = `its create got no answer, and Raindrop holds ${request.kind}s that it may have made or that may be yours (${found.map(({ id }) => id).join(", ")}), so none is deleted. Delete what you don't want there`;
+  if (isPurge) throw decline(item, why);
+  throw new Unreachable(
+    `The trash of ${named(item)} waits: ${why}, or restore this one to keep it`,
+  );
+}
+
 async function undo(
   change: Change,
   undoing: Undoing,
@@ -803,33 +871,45 @@ async function undo(
   session: Session,
 ): Promise<void> {
   const { client } = session;
+  const { item } = change;
+  const { made } = undoing;
+  // Right before each delete, since another item can have taken it meanwhile.
   switch (undoing.kind) {
     case "bookmark": {
-      const found = await client.bookmark(undoing.made);
-      if (found === undefined) return;
-      await toTrash(
-        undoing.made,
-        found,
-        change.kind === "purged",
-        context,
-        session,
-      );
+      const found = await client.bookmark(made);
+      if (
+        found === undefined ||
+        (await isAnothers(item, made, (all) => all.bookmark(found), context))
+      )
+        return;
+      await toTrash(made, found, change.kind === "purged", context, session);
       return;
     }
     case "collection": {
-      const found = await client.collection(undoing.made);
-      if (found === undefined) return;
+      const found = await client.collection(made);
+      if (
+        found === undefined ||
+        (await isAnothers(item, made, (all) => all.collection(found), context))
+      )
+        return;
       await deleteCollection(change, found, context, session);
       return;
     }
     case "highlight": {
       if (undoing.bookmark === undefined) return;
       const found = await client.bookmark(undoing.bookmark);
-      if (!(found?.highlights ?? []).some((one) => one._id === undoing.made)) {
+      if (
+        found?.highlights?.some((one) => one._id === made) !== true ||
+        (await isAnothers(
+          item,
+          made,
+          (all) => all.highlightsOf(found).has(made),
+          context,
+        ))
+      )
         return;
-      }
-      await session.change(change.item, undoing.bookmark, {
-        highlights: [{ _id: undoing.made, text: "" }],
+      await session.change(item, undoing.bookmark, {
+        highlights: [{ _id: made, text: "" }],
       });
       return;
     }
@@ -1971,17 +2051,11 @@ export async function preflight(
       ) {
         continue;
       }
-      let takes: string[] = [];
-      if (request.kind === "collection") {
-        if (request.op !== "create") {
-          takes = await nestedIn(Number(request.made));
-        } else {
-          const made = (await fresh()).filter((one) =>
-            collectionMadeBy(request, one),
-          );
-          for (const one of made) takes.push(...(await nestedIn(one._id)));
-        }
-      }
+      // One that its create may have made is deleted only while it holds nothing.
+      const takes =
+        request.kind === "collection" && request.op !== "create"
+          ? await nestedIn(Number(request.made))
+          : [];
       planned.push({
         delete: {
           id: item.id,

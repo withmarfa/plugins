@@ -182,7 +182,7 @@ async function settled(env: Record<string, unknown> = {}): Promise<string> {
 }
 
 function mapped(
-  kind: "issue" | "comment",
+  kind: "issue" | "comment" | "discussion",
   entry: Record<string, unknown>,
 ): void {
   const target_type = `github.${kind}`;
@@ -1595,13 +1595,21 @@ describe("what the write review found", () => {
   });
 
   describe("found again after its create lost its answer", () => {
-    const issue = {
+    interface Found {
+      readonly type: "issue" | "comment" | "discussion";
+      readonly made: Readonly<Record<string, unknown>>;
+      /** What it is made in, and by which connection. */
+      readonly on: () => readonly [node: string, connection: string];
+      readonly there: () => readonly { node: string; body?: string | null }[];
+    }
+    const issue: Found = {
+      type: "issue",
       made: { title: "Made once", body: "What I wrote", labels: ["bug"] },
       on: () => [repository.node, "github.in-repository"],
       there: () => github.issues,
-    } as const;
+    };
     const kinds = {
-      issue: { type: "issue", ...issue },
+      issue,
       discussion: {
         type: "discussion",
         made: { title: "Made once", body: "What I wrote", category: "General" },
@@ -1620,13 +1628,13 @@ describe("what the write review found", () => {
         on: () => [github.addDiscussion(repository).node, "comments-on"],
         there: () => github.discussionComments,
       },
-    } as const;
+    } satisfies Record<string, Found>;
     type Named = keyof typeof kinds;
     const named = Object.keys(kinds) as Named[];
 
     // Takes each of these fields to a new place, which the owner has just added.
     function move(name: Named, fields: readonly string[]): void {
-      const { type: kind, made } = kinds[name];
+      const { type: kind, made }: Found = kinds[name];
       const id = `github.${kind}`;
       const type = marfa.owned.get(id)?.own;
       const aside = (field: string) => `${field}_aside`;
@@ -1657,7 +1665,7 @@ describe("what the write review found", () => {
     }
 
     async function lost(name: Named, more: Record<string, unknown> = {}) {
-      const { type, made, on } = kinds[name];
+      const { type, made, on }: Found = kinds[name];
       const [node, connection] = on();
       await ok();
       const item = marfa.insert(

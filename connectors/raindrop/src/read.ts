@@ -46,7 +46,7 @@ import {
   placementOf,
   viewOnlyOf,
 } from "./rows.js";
-import { Unclaimed } from "./journal.js";
+import { Unclaimed, type Kind } from "./journal.js";
 import { pack, unpack } from "./seen.js";
 import { heldThumbnails, makeThumbnails, type Covers } from "./thumbnails.js";
 
@@ -60,6 +60,7 @@ type Scope = Pick<
   | "log"
   | "signal"
   | "inspect"
+  | "known"
   | "unread"
   | "stillThere"
 >;
@@ -453,7 +454,11 @@ async function readHinted(
       goneCollections.push(id);
       continue;
     }
-    if (shared.unclaimed.collection(collection)) continue;
+    if (
+      shared.unclaimed.collection(collection) &&
+      (await leftOut(scope, shared, "collection", [id])).size > 0
+    )
+      continue;
     // Raindrop named the parent, so it is taken as there.
     const parent = collection.parent?.$id;
     const present = new Set(typeof parent === "number" ? [parent] : []);
@@ -621,12 +626,33 @@ async function oneOf<T>(
   }
 }
 
+const typeOf: Record<Kind, string> = {
+  bookmark: bookmarkType.id,
+  collection: collectionType.id,
+  highlight: highlightType.id,
+};
+
+/** Those of these, which pending creates may have made, that no item in Marfa has. */
+async function leftOut(
+  scope: Scope,
+  { unclaimed }: Pick<Shared, "unclaimed">,
+  kind: Kind,
+  ids: readonly string[],
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const known = await scope.known(typeOf[kind], ids);
+  return new Set(
+    ids.filter((id) => !known.has(id) || unclaimed.undoes(kind, id)),
+  );
+}
+
 async function readCollections(
   scope: Scope,
   client: RaindropClient,
-  { account, unclaimed, collections: listed, refused }: Shared,
+  shared: Shared,
   user: RaindropUser,
 ): Promise<void> {
+  const { account, unclaimed, collections: listed, refused } = shared;
   const collections = await listed();
   const present = new Set(collections.map((collection) => collection._id));
   const placement = placementOf(user.groups);
@@ -648,10 +674,18 @@ async function readCollections(
     }
     return entry;
   };
+  const left = await leftOut(
+    scope,
+    shared,
+    "collection",
+    collections
+      .filter((collection) => unclaimed.collection(collection))
+      .map(({ _id }) => String(_id)),
+  );
   await scope.upsert(
     collectionType.id,
     collections
-      .filter((collection) => !unclaimed.collection(collection))
+      .filter(({ _id }) => !left.has(String(_id)))
       .map((collection) => entryOf(collection, present)),
   );
 
@@ -704,8 +738,17 @@ async function write(
       .filter((item) => spaceOf(item) !== trash)
       .map(({ _id }) => String(_id)),
   );
+  const { unclaimed } = shared;
+  const left = await leftOut(
+    scope,
+    shared,
+    "bookmark",
+    items
+      .filter((item) => unclaimed.bookmark(item))
+      .map(({ _id }) => String(_id)),
+  );
   const fresh = items.filter(
-    (item) => !seen.has(item._id) && !shared.unclaimed.bookmark(item),
+    ({ _id }) => !seen.has(_id) && !left.has(String(_id)),
   );
   for (const item of fresh) seen.add(item._id);
   if (fresh.length === 0) return;
@@ -719,6 +762,12 @@ async function write(
   const viewOnly = fresh.some((item) => spaceOf(item) > 0)
     ? viewOnlyOf(await shared.collections())
     : new Set<number>();
+  const leftHighlights = await leftOut(
+    scope,
+    shared,
+    "highlight",
+    fresh.flatMap((item) => [...unclaimed.highlightsOf(item)]),
+  );
   const bookmarks = fresh.map((item) => {
     const bookmark = bookmarkOf(
       item,
@@ -726,16 +775,13 @@ async function write(
       viewOnly,
       wasIn.get(String(item._id)),
     );
-    const unclaimed = shared.unclaimed.highlightsOf(item);
-    return unclaimed.size === 0
-      ? bookmark
-      : {
-          ...bookmark,
-          highlights: bookmark.highlights.filter(
-            (highlight) =>
-              !unclaimed.has(String(highlight.properties["highlight_id"])),
-          ),
-        };
+    return {
+      ...bookmark,
+      highlights: bookmark.highlights.filter(
+        ({ properties }) =>
+          !leftHighlights.has(String(properties["highlight_id"])),
+      ),
+    };
   });
   await scope.upsert(
     bookmarkType.id,
