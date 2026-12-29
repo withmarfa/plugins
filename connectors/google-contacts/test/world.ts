@@ -90,7 +90,8 @@ export const minute = 60_000;
 export const later = 25 * 60 * minute;
 
 export class World {
-  private processes = 0;
+  // Over every test of a file, since a later one can get an earlier one's port.
+  private static processes = 0;
   /** The photos that were fetched. */
   readonly pictured: string[] = [];
   /** Called where the connector waits before a request. */
@@ -159,7 +160,7 @@ export class World {
         };
       }),
     });
-    const process = String((this.processes += 1));
+    const process = String((World.processes += 1));
     return () =>
       connectorWith(
         {

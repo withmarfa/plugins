@@ -36,7 +36,8 @@ function coreTypes(marfa: ScriptedServer): void {
 export const later = 25 * 3_600_000;
 
 export class World {
-  private processes = 0;
+  // Over every test of a file, since a later one can get an earlier one's port.
+  private static processes = 0;
   private connector = this.fresh();
 
   private constructor(
@@ -75,7 +76,7 @@ export class World {
   /** What another process would start with: nothing but what Marfa holds. */
   private fresh() {
     const memory = new Memory();
-    const process = String((this.processes += 1));
+    const process = String((World.processes += 1));
     return () =>
       connectorWith(
         {
