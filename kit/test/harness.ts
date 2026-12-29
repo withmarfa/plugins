@@ -533,7 +533,7 @@ export function twoWayConnector(held: Vendor) {
         );
       }
       const pending = context.outbound.get(change.item.id);
-      const intent =
+      let intent =
         held.journaled === true && held.gone?.has(change.item.id) === true
           ? (pending ??
             (await context.outbound.save(change, {
@@ -541,6 +541,8 @@ export function twoWayConnector(held: Vendor) {
               baseline: null,
             })))
           : pending;
+      if (intent?.requestNotApplied === true)
+        await context.outbound.prepareRetry(change.item.id, intent.token);
       if (held.unreachable?.has(change.item.id) === true) {
         throw new Unreachable(`${change.item.id} cannot be reached`);
       }
@@ -566,6 +568,11 @@ export function twoWayConnector(held: Vendor) {
       held.gone?.delete(change.item.id);
       held.duringRemake?.();
       await context.setLink(change.item, id);
+      if (intent !== undefined && held.steps === true)
+        intent = await context.outbound.advance(change.item.id, intent.token, {
+          request: { id: change.item.id, step: 2 },
+          baseline: null,
+        });
       if (intent !== undefined)
         await context.outbound.acknowledge(
           change.item.id,

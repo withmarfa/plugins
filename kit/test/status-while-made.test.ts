@@ -193,9 +193,11 @@ describe.each(ways)(
     let held: Service;
     let id: string;
     const agree = async (status = "done"): Promise<void> => {
-      await runs(held, 2);
+      for (let run = 0; run < 2; run += 1) {
+        await runs(held);
+        expect(harness.problems()).toEqual({});
+      }
       expect(both(held, place, id)).toEqual([status, status]);
-      expect(harness.problems()).toEqual({});
       const sent = held.changes.length;
       await runs(held);
       expect(held.changes).toHaveLength(sent);
@@ -283,7 +285,10 @@ describe("a word of the item's own type, with no exact pair", () => {
         if (kind === "created" && item.id === moved)
           set("mapped", moved, "doing");
       };
-      await runs(held, 3);
+      for (let run = 0; run < 3; run += 1) {
+        await runs(held);
+        expect(harness.problems()).toEqual({});
+      }
       expect(both(held, "mapped", kept)).toEqual(["done", "later"]);
       expect(both(held, "mapped", moved)).toEqual(["doing", "doing"]);
       expect(harness.problems()).toEqual({});
@@ -327,6 +332,22 @@ describe.each(["mapped", "text"] as const)(
       await runs(held);
       expect(both(held, place, id)).toEqual(["doing", "doing"]);
       expect(harness.problems()).toEqual({});
+    });
+
+    it("sends a change to a word that waited to be sent", async () => {
+      unpaired((record) => {
+        for (const side of ["marfa", "vendor"])
+          Reflect.deleteProperty(record[side] as object, "status");
+        Object.assign(record, {
+          waiting: { status: harness.server.byId(id).updated_at },
+          edited: { status: mark("open") },
+        });
+      });
+      set(place, id, "doing");
+      await runs(held);
+      expect(harness.problems()).toEqual({});
+      await runs(held);
+      expect(both(held, place, id)).toEqual(["doing", "doing"]);
     });
 
     it("leaves a word that neither side is known to have agreed", async () => {

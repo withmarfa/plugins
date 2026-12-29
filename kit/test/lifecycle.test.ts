@@ -436,6 +436,35 @@ describe("a kind that revives", () => {
     );
   });
 
+  it("sends no restore for an item made again, binned and restored since a run that ended with its link", async () => {
+    const held = vendor([one]);
+    held.revive = "delivered";
+    takes(held);
+    await harness.twoWay(held);
+    const { id } = harness.server.row("a:1");
+    harness.server.trash(id);
+    await harness.twoWay(held);
+    harness.server.restore(id);
+    held.gone = new Map([[id, "v1-again"]]);
+    await harness.cutOff(
+      held,
+      () => harness.server.byId(id).properties["vendor_id"] === "v1-again",
+    );
+    held.entries = [];
+    held.changes.length = 0;
+    harness.server.trash(id);
+    held.preflight = () => {
+      throw new Unreachable("the vendor is down");
+    };
+    expect(await harness.twoWay(held)).not.toBe(0);
+    held.preflight = undefined;
+    harness.server.restore(id);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+    expect(held.remakes).toHaveLength(1);
+    expect(harness.server.byId(id).state).toBe("active");
+  });
+
   it("asks a declined second trash once, though it reads the log from the start", async () => {
     const held = vendor([one]);
     held.revive = "delivered";

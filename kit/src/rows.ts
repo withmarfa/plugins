@@ -1651,12 +1651,7 @@ export class Rows {
     const agreement = this.store.get(row.id);
     if (agreement === undefined) return;
     const isCascaded = agreement.stateBy === "cascade";
-    if (
-      agreement.state === "trashed" &&
-      !isCascaded &&
-      !isBinnedAgain(agreement, row)
-    )
-      return;
+    if (agreement.state === "trashed" && !isCascaded) return;
     const tags = this.tagsNoted(agreement, agreement.tags, entry);
     const isTold =
       laterThan(entry.changed_at, agreement.changedAt) ||

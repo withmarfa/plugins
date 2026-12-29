@@ -2098,7 +2098,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             spec.twoWay &&
             row.source_id !== undefined &&
             row.state === "trashed" &&
-            (agreement.state !== "trashed" || isBinnedAgain(agreement, row)) &&
+            agreement.state !== "trashed" &&
             chosenTrash(row) &&
             !fromBefore(
               row.trashed_at ?? row.updated_at,
