@@ -717,6 +717,24 @@ export function capBytes(text: string, bytes: number): string {
   return kept;
 }
 
+// What a condition shows of each of the vendor's IDs.
+const nameBytes = 60;
+// A condition goes to the log and to telemetry, and a link can hold a person's
+// address, as a calendar's ID does, or a text or a web address that they typed.
+const addresses = /[^/]+@[^/]+/g;
+export const shownLink = (link: string): string | undefined =>
+  /\s|^https?:/i.test(link)
+    ? undefined
+    : capBytes(link.replace(addresses, "…"), nameBytes);
+export const holdsAddress = (link: string): boolean =>
+  link.search(addresses) >= 0;
+
+// After the words that name it, or nothing where it can't be shown.
+export const quoted = (link: string | undefined): string => {
+  const shown = link && shownLink(link);
+  return shown ? ` ${shown}` : "";
+};
+
 // `Store.set` gives these up where it has no room, so nothing else is given up
 // for them.
 export function fits(agreement: Agreement, spare = 0): boolean {

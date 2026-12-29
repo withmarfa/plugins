@@ -422,6 +422,22 @@ describe("a kind that revives", () => {
         );
       });
 
+      it("has the field where it's restored before any run reached the vendor", async () => {
+        harness.server.trash(id);
+        map("summary");
+        held.preflight = () => {
+          throw new Unreachable("down");
+        };
+        expect(await harness.twoWay(held)).not.toBe(0);
+        expect(now()).toEqual(["trashed", "Theirs", undefined]);
+        held.preflight = undefined;
+        harness.server.restore(id);
+        for (let run = 0; run < 2; run += 1)
+          expect(await harness.twoWay(held)).toBe(0);
+        expect(now()).toEqual(["active", "Theirs", "Theirs"]);
+        expect(held.changes).toEqual([]);
+      });
+
       it("comes back once the vendor changes the field", async () => {
         await moved();
         held.entries = [noted("Changed")];
