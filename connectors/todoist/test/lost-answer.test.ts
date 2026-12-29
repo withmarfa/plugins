@@ -1,0 +1,693 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { resolve } from "node:path";
+import { promisify } from "node:util";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  coreTask,
+  ScriptedServer,
+  type Row,
+} from "../../../kit/test/scripted-server.js";
+import { TodoistStub } from "../../../scripts/proof/todoist-stub.js";
+import { readShape, syncResources, taskFields } from "../src/todoist.js";
+
+const run = promisify(execFile);
+const built = resolve(import.meta.dirname, "../dist/main.js");
+const token = "todoist-test-token-value";
+
+let marfa: ScriptedServer;
+let todoist: TodoistStub;
+
+beforeEach(async () => {
+  marfa = await new ScriptedServer("todoist", {
+    types: ["todoist.task"],
+  }).start();
+  todoist = await new TodoistStub(token).start();
+});
+
+afterEach(async () => {
+  await marfa.stop();
+  await todoist.close();
+});
+
+async function once(): Promise<void> {
+  await run("node", [built, "--once"], {
+    env: marfa.processEnv({
+      PATH: process.env["PATH"],
+      MARFA_API_URL: marfa.url,
+      MARFA_API_KEY: marfa.key,
+      todoist_api_token: token,
+      todoist_api_url: todoist.url,
+    }),
+  });
+}
+
+const rowOf = (id: string): Row => marfa.row(`${todoist.account}:${id}`);
+const valueOf = (id: string, field: string): unknown =>
+  rowOf(id).properties[field];
+const problems = () => marfa.problems.get("todoist") ?? {};
+const dateOf = (id: string): unknown => todoist.tasks.get(id)?.due?.["date"];
+const copies = (): Row[] =>
+  marfa.rows.filter((row) =>
+    (marfa.tags.get(row.id) ?? []).includes("conflicted-copy"),
+  );
+
+const daily = (date: string, string = "every day") => ({
+  date,
+  string,
+  lang: "en",
+  timezone: null,
+  is_recurring: true,
+});
+
+// Todoist's clock, moved on so that a change there is later than the last.
+let minute = 0;
+const later = (): void => {
+  minute += 1;
+  todoist.now = `2026-09-26T12:${String(minute % 60).padStart(2, "0")}:00.000000Z`;
+};
+
+const done = {
+  status: "completed",
+  completed_at: "2026-09-25T10:00:00.000Z",
+};
+
+async function repeating(id = "r", due = daily("2026-10-05")): Promise<Row> {
+  todoist.projects = new Set(["inbox", "p-home"]);
+  todoist.put(todoist.task(id, { due }));
+  await once();
+  return rowOf(id);
+}
+
+function openOn(id: string, day: string): void {
+  expect(dateOf(id)).toBe(day);
+  expect(rowOf(id).properties).toMatchObject({
+    status: "not_started",
+    due_at: new Date(`${day}T00:00:00+01:00`).toISOString(),
+  });
+  expect(rowOf(id).properties).not.toHaveProperty("completed_at");
+  expect(copies()).toEqual([]);
+}
+
+describe("one date of a repeating task completed in Marfa", () => {
+  it("moves the task on by one date, and the next date after it", async () => {
+    const row = await repeating();
+    marfa.edit(row.id, done);
+    await once();
+    await once();
+    openOn("r", "2026-10-06");
+    marfa.edit(row.id, done);
+    await once();
+    await once();
+    openOn("r", "2026-10-07");
+    expect(problems()).toEqual({});
+  });
+
+  it("is not completed again where Todoist completed it as well", async () => {
+    const row = await repeating();
+    later();
+    todoist.edit("r", { due: daily("2026-10-06") });
+    marfa.edit(row.id, done);
+    await once();
+    openOn("r", "2026-10-06");
+    await once();
+    openOn("r", "2026-10-06");
+    expect(todoist.commands("item_close")).toEqual([]);
+    expect(problems()).toEqual({});
+
+    marfa.edit(row.id, done);
+    await once();
+    await once();
+    openOn("r", "2026-10-07");
+  });
+
+  it("is not completed again once Todoist's answer is lost", async () => {
+    const row = await repeating();
+    marfa.edit(row.id, done);
+    later();
+    todoist.loseAnswer("item_close");
+    await once();
+    await once();
+    await once();
+    openOn("r", "2026-10-06");
+    expect(problems()).toEqual({});
+
+    marfa.edit(row.id, done);
+    await once();
+    await once();
+    openOn("r", "2026-10-07");
+  });
+
+  it("is not completed again once a move sent with it gets no answer", async () => {
+    const row = await repeating();
+    marfa.edit(row.id, { ...done, project_id: "p-home" });
+    later();
+    todoist.loseAnswer("item_move");
+    await once();
+    await once();
+    await once();
+    openOn("r", "2026-10-06");
+    expect(todoist.tasks.get("r")?.project_id).toBe("p-home");
+    expect(valueOf("r", "project_id")).toBe("p-home");
+  });
+
+  it("is not completed again once Todoist refuses a move sent with it", async () => {
+    const row = await repeating();
+    marfa.edit(row.id, { ...done, project_id: "p-gone" });
+    later();
+    await once();
+    expect(marfa.runs.at(-1)?.summary).toContain("no project p-gone");
+    await once();
+    openOn("r", "2026-10-06");
+    marfa.edit(row.id, { project_id: "p-home" });
+    await once();
+    await once();
+    openOn("r", "2026-10-06");
+    expect(todoist.tasks.get("r")?.project_id).toBe("p-home");
+  });
+});
+
+// As if the run had been killed once Todoist took the command.
+function killOnce(type: string): void {
+  todoist.before = ({ commands = [] }) => {
+    if (!commands.some((command) => command.type === type)) return;
+    todoist.before = undefined;
+    marfa.beforeAnswer = ({ method, path }) => {
+      // A hold not let go keeps the next run from starting.
+      if (path.endsWith("/hold")) return;
+      marfa.refuseWhere(`${method} ${path}`, () => true, 503, "unavailable");
+    };
+  };
+}
+
+function revive(): void {
+  marfa.beforeAnswer = undefined;
+  marfa.stopRefusing();
+}
+
+describe("a repeating task completed in Marfa when something else goes wrong or changes", () => {
+  const completes = (): number => todoist.commands("item_close").length;
+
+  it("moves on by one date once the run is killed after the close", async () => {
+    const row = await repeating();
+    marfa.edit(row.id, done);
+    later();
+    killOnce("item_close");
+    await expect(once()).rejects.toThrow();
+    expect(dateOf("r")).toBe("2026-10-06");
+    revive();
+    await once();
+    await once();
+    openOn("r", "2026-10-06");
+  });
+
+  it.each([429, 503])(
+    "is completed by a later run where Todoist answered %i",
+    async (status) => {
+      const row = await repeating();
+      marfa.edit(row.id, done);
+      const closing = {
+        when: ({ commands = [] }: { commands?: { type: string }[] }) =>
+          commands.some(({ type }) => type === "item_close"),
+        headers: { "retry-after": "0" },
+      };
+      for (let times = 0; times < 20; times += 1)
+        todoist.refuseNext(status, closing);
+      await once();
+      expect(dateOf("r")).toBe("2026-10-05");
+      expect(rowOf("r").properties["status"]).toBe("completed");
+      todoist.forgetRefusals();
+      await once();
+      await once();
+      openOn("r", "2026-10-06");
+      expect(
+        new Set(todoist.commands("item_close").map((c) => c.uuid)).size,
+      ).toBe(1);
+    },
+  );
+
+  it("moves on by one date where the answer is lost twice, the first time before Todoist took it", async () => {
+    const row = await repeating();
+    marfa.edit(row.id, done);
+    todoist.answerNothing("item_close");
+    await once();
+    expect(dateOf("r")).toBe("2026-10-05");
+    later();
+    todoist.loseAnswer("item_close");
+    await once();
+    await once();
+    await once();
+    openOn("r", "2026-10-06");
+    expect(completes()).toBe(2);
+  });
+
+  it.each([
+    ["", false],
+    [", though the close got no answer", true],
+  ])(
+    "moves on once from the date a person gave it with the tick%s",
+    async (_what, loses) => {
+      const row = await repeating();
+      marfa.edit(row.id, { ...done, due_at: "2026-10-09" });
+      later();
+      if (loses) todoist.loseAnswer("item_close");
+      await once();
+      await once();
+      await once();
+      openOn("r", "2026-10-10");
+      expect(completes()).toBe(1);
+      expect(problems()).toEqual({});
+    },
+  );
+
+  it("is completed on the date a person gave it, though the date was sent without the close", async () => {
+    const row = await repeating();
+    marfa.edit(row.id, { ...done, due_at: "2026-10-09" });
+    later();
+    todoist.answerNothing("item_close");
+    await once();
+    expect(dateOf("r")).toBe("2026-10-09");
+    await once();
+    await once();
+    openOn("r", "2026-10-10");
+  });
+
+  it("is completed on the date a person gave it before the tick, though no run has read that date", async () => {
+    const row = await repeating();
+    marfa.edit(row.id, { due_at: "2026-10-09" });
+    later();
+    await once();
+    marfa.edit(row.id, done);
+    await once();
+    await once();
+    openOn("r", "2026-10-10");
+  });
+
+  it("keeps its date in Todoist where it was reopened before the run", async () => {
+    const row = await repeating();
+    marfa.edit(row.id, done);
+    marfa.edit(row.id, { status: "not_started", completed_at: null });
+    await once();
+    await once();
+    openOn("r", "2026-10-05");
+    expect(completes()).toBe(0);
+  });
+
+  it("stays on the next date where it was reopened after the answer was lost", async () => {
+    const row = await repeating();
+    marfa.edit(row.id, done);
+    later();
+    todoist.loseAnswer("item_close");
+    await once();
+    marfa.edit(row.id, { status: "not_started", completed_at: null });
+    await once();
+    await once();
+    openOn("r", "2026-10-06");
+    expect(completes()).toBe(1);
+  });
+
+  it("moves on once where its next date counts from the completion and comes before the last", async () => {
+    const row = await repeating("r", daily("2026-10-05", "every! day"));
+    marfa.edit(row.id, done);
+    later();
+    todoist.loseAnswer("item_close");
+    await once();
+    await once();
+    await once();
+    openOn("r", "2026-09-27");
+    expect(completes()).toBe(1);
+    // Ticked again on the same day, which leaves the date as it is.
+    marfa.edit(row.id, done);
+    later();
+    await once();
+    await once();
+    openOn("r", "2026-09-27");
+    expect(completes()).toBe(2);
+  });
+
+  it("is not completed again where Todoist completes it once the run has read it", async () => {
+    const row = await repeating();
+    marfa.edit(row.id, { ...done, title: "Renamed" });
+    later();
+    // The run reads the task by its id right before it writes.
+    todoist.before = ({ path }) => {
+      if (!path.endsWith("/tasks/r")) return;
+      todoist.before = undefined;
+      todoist.edit("r", { due: daily("2026-10-06") });
+    };
+    await once();
+    await once();
+    openOn("r", "2026-10-06");
+    expect(completes()).toBe(0);
+    expect(todoist.tasks.get("r")?.content).toBe("Renamed");
+  });
+
+  it("is not completed again where Todoist completes it between the edit sent with it and the close", async () => {
+    const row = await repeating();
+    marfa.edit(row.id, { ...done, title: "Renamed" });
+    later();
+    todoist.before = ({ commands = [] }) => {
+      if (!commands.some(({ type }) => type === "item_update")) return;
+      todoist.before = undefined;
+      todoist.edit("r", { due: daily("2026-10-06") });
+    };
+    await once();
+    await once();
+    openOn("r", "2026-10-06");
+    expect(completes()).toBe(0);
+    expect(todoist.tasks.get("r")?.content).toBe("Renamed");
+  });
+
+  it("keeps a tick made in Marfa while the run writes the next date onto the row", async () => {
+    const row = await repeating();
+    later();
+    todoist.edit("r", { due: daily("2026-10-06") });
+    marfa.beforeAnswer = ({ method, path }) => {
+      if (method !== "PATCH" || !path.endsWith(row.id)) return;
+      marfa.beforeAnswer = undefined;
+      marfa.edit(row.id, done);
+    };
+    await once();
+    await once();
+    openOn("r", "2026-10-06");
+    expect(completes()).toBe(0);
+  });
+
+  it("stays on its date where the account moves to another time zone", async () => {
+    const row = await repeating();
+    marfa.edit(row.id, done);
+    todoist.renameZone("America/New_York");
+    await once();
+    await once();
+    expect(dateOf("r")).toBe("2026-10-06");
+    expect(completes()).toBe(1);
+  });
+
+  it("is completed by a person's tick alone where Todoist changed only its title", async () => {
+    const row = await repeating();
+    later();
+    todoist.edit("r", { content: "Renamed there" });
+    marfa.edit(row.id, done);
+    await once();
+    await once();
+    openOn("r", "2026-10-06");
+    expect(rowOf("r").properties["title"]).toBe("Renamed there");
+  });
+
+  it("completes once each of several dates, however the runs fall", async () => {
+    const row = await repeating();
+    for (const day of ["2026-10-06", "2026-10-07", "2026-10-08"]) {
+      marfa.edit(row.id, done);
+      later();
+      todoist.loseAnswer("item_close");
+      await once();
+      await once();
+      openOn("r", day);
+    }
+    expect(completes()).toBe(3);
+  });
+});
+
+const kept = (): Row => {
+  const found = marfa.rows.find(({ type }) => type === coreTask.id);
+  if (found === undefined) throw new Error("no row");
+  return found;
+};
+
+async function mapped(fields: readonly string[]): Promise<Row> {
+  marfa.store(coreTask);
+  marfa.mapping.version = 1;
+  marfa.mapping.kinds["task"] = {
+    enabled: true,
+    target_type: coreTask.id,
+    tier: "feed",
+    fields: Object.fromEntries(fields.map((one) => [one, { from: one }])),
+  };
+  marfa.saveMapping();
+  todoist.put(todoist.task("r", { due: daily("2026-10-05") }));
+  await once();
+  return kept();
+}
+
+describe("a repeating task on another type of the owner's", () => {
+  const places = [
+    ["with the date left out", ["title", "status"]],
+    ["with the repeat left out", ["title", "status", "due_at", "precision"]],
+    [
+      "with its zone left out",
+      ["title", "status", "due_at", "recurrence_text"],
+    ],
+  ] as const;
+  it.each(places)("uses up one date %s", async (_what, fields) => {
+    const row = await mapped(fields);
+    later();
+    todoist.edit("r", { due: daily("2026-10-06") });
+    marfa.edit(row.id, { status: "completed" });
+    await once();
+    await once();
+    expect(dateOf("r")).toBe("2026-10-06");
+    expect(kept().properties["status"]).toBe("not_started");
+
+    marfa.edit(row.id, { status: "completed" });
+    later();
+    todoist.loseAnswer("item_close");
+    await once();
+    await once();
+    await once();
+    expect(dateOf("r")).toBe("2026-10-07");
+    expect(kept().properties["status"]).toBe("not_started");
+  });
+});
+
+describe("a repeating task whose create got no answer", () => {
+  const made = () => [...todoist.tasks.values()];
+  const create = (dated = { due_at: "2026-10-05", precision: "day" }): Row =>
+    marfa.insert(
+      undefined,
+      {
+        title: "Water the plants",
+        ...dated,
+        recurrence_text: "every day",
+        ...done,
+      },
+      "todoist.task",
+      "person",
+    );
+
+  it.each(["item_add", "item_close"])(
+    "is made once and completed once where %s loses its answer",
+    async (type) => {
+      const row = create();
+      todoist.loseAnswer(type);
+      for (let runs = 0; runs < 4; runs += 1) {
+        await once();
+        later();
+      }
+      expect(made()).toHaveLength(1);
+      expect(made()[0]?.due?.["date"]).toBe("2026-10-06");
+      expect(marfa.byId(row.id).properties).toMatchObject({
+        status: "not_started",
+      });
+    },
+  );
+
+  it("is completed once where only Todoist gave it a date", async () => {
+    create({} as never);
+    todoist.loseAnswer("item_close");
+    await once();
+    const next = dateOf("made-1");
+    for (let runs = 0; runs < 3; runs += 1) await once();
+    expect(todoist.commands("item_close").length).toBeGreaterThan(1);
+    expect(dateOf("made-1")).toBe(next);
+  });
+
+  it("is not completed again where somebody completed it in Todoist before the next run", async () => {
+    create();
+    todoist.loseAnswer("item_add");
+    await once();
+    later();
+    todoist.edit("made-1", { due: daily("2026-10-06") });
+    for (let runs = 0; runs < 3; runs += 1) await once();
+    expect(made()).toHaveLength(1);
+    expect(dateOf("made-1")).toBe("2026-10-06");
+  });
+});
+
+describe("what the connector's last release saved", () => {
+  // It kept no occurrence, and what it read had another shape.
+  const asReleased = (): void => {
+    for (const { record } of marfa.agreements.values())
+      delete (record["vendor"] as Record<string, unknown>)["@occurrence"];
+    const state = marfa.connectorState?.["state"] as Record<string, unknown>;
+    state["read_shape"] = "of the last release";
+  };
+
+  it("has another shape for the same fields, so the first run reads every task", () => {
+    const released = createHash("sha256")
+      .update(JSON.stringify({ fields: taskFields, resources: syncResources }))
+      .digest("hex");
+    expect(released.startsWith(readShape(taskFields))).toBe(false);
+  });
+
+  it("completes a task on its date once, before a new run has read it", async () => {
+    const row = await repeating();
+    asReleased();
+    marfa.edit(row.id, done);
+    await once();
+    await once();
+    openOn("r", "2026-10-06");
+  });
+
+  it("completes no date twice once a run has read each task again, though the mapping leaves the date out", async () => {
+    const row = await mapped(["title", "status"]);
+    asReleased();
+    await once();
+    later();
+    todoist.edit("r", { due: daily("2026-10-06") });
+    marfa.edit(row.id, { status: "completed" });
+    await once();
+    await once();
+    expect(dateOf("r")).toBe("2026-10-06");
+    expect(kept().properties["status"]).toBe("not_started");
+  });
+
+  it.each([
+    ["somebody completed in Todoist too", false],
+    ["whose close got no answer", true],
+  ])("completes no date after one %s", async (_what, loses) => {
+    const row = await repeating();
+    marfa.edit(row.id, done);
+    later();
+    if (loses) {
+      todoist.loseAnswer("item_close");
+      await once();
+    } else todoist.edit("r", { due: daily("2026-10-06") });
+    asReleased();
+    await once();
+    await once();
+    openOn("r", "2026-10-06");
+  });
+});
+
+describe("a change that Todoist took without an answer, undone there", () => {
+  it.each([
+    ["a title", "item_update", "title", "New", { content: "Old" }],
+    ["a completion", "item_close", "status", "completed", { checked: false }],
+    ["a move", "item_move", "project_id", "p-home", { project_id: "inbox" }],
+  ])("leaves %s alike on both sides", async (_what, type, field, to, back) => {
+    todoist.projects = new Set(["inbox", "p-home"]);
+    todoist.put(todoist.task("a", { content: "Old" }));
+    await once();
+    marfa.edit(rowOf("a").id, { [field]: to });
+    later();
+    todoist.loseAnswer(type);
+    await once();
+    later();
+    todoist.edit("a", back);
+    await once();
+    await once();
+    const held = todoist.tasks.get("a");
+    const there = {
+      title: held?.content,
+      status: held?.checked === true ? "completed" : "not_started",
+      project_id: held?.project_id,
+    };
+    expect(rowOf("a").properties).toMatchObject(there);
+    // Todoist shows another value than the one sent, so Marfa's stands.
+    expect(there).toMatchObject({ [field]: to });
+    expect(todoist.commands(type)).toHaveLength(2);
+  });
+});
+
+describe("a text emptied in Marfa", () => {
+  it.each([[""], [null]])(
+    "as %j gives way to the one typed while a run sends it",
+    async (emptied) => {
+      todoist.put(todoist.task("a", { description: "Words" }));
+      await once();
+      await once();
+      marfa.advance(Math.max(0, Date.now() - marfa.time));
+      marfa.edit(rowOf("a").id, { description: emptied });
+      marfa.advance(1000);
+      todoist.before = ({ commands }) => {
+        if (commands === undefined) return;
+        todoist.before = undefined;
+        const typed = marfa.edit(rowOf("a").id, {
+          description: "The new text",
+        }).updated_at;
+        // Todoist takes the command a second later.
+        todoist.now = new Date(Date.parse(typed) + 1000)
+          .toISOString()
+          .replace("Z", "000Z");
+      };
+      await once();
+      await once();
+      expect(valueOf("a", "description")).toBe("The new text");
+      expect(todoist.tasks.get("a")?.description).toBe("The new text");
+      expect(copies()).toEqual([]);
+    },
+  );
+});
+
+describe("a change without an answer that a person takes back in Marfa", () => {
+  it.each([
+    ["title", "New", "Old", "item_update"],
+    ["description", "", "Words", "item_update"],
+    ["description", null, "Words", "item_update"],
+    ["status", "completed", "not_started", "item_close"],
+    ["project_id", "p-home", "inbox", "item_move"],
+  ])(
+    "leaves %s, set to %j, as %j on both sides",
+    async (field, to, back, type) => {
+      todoist.projects = new Set(["inbox", "p-home"]);
+      todoist.put(todoist.task("a", { content: "Old", description: "Words" }));
+      await once();
+      marfa.edit(rowOf("a").id, { [field]: to });
+      later();
+      todoist.loseAnswer(type);
+      await once();
+      marfa.edit(rowOf("a").id, { [field]: back });
+      later();
+      await once();
+      await once();
+      const held = todoist.tasks.get("a");
+      const there: Record<string, unknown> = {
+        title: held?.content,
+        description: held?.description,
+        status: held?.checked === true ? "completed" : "not_started",
+        project_id: held?.project_id,
+      };
+      expect(there[field]).toBe(back);
+      expect(valueOf("a", field)).toBe(back);
+      expect(copies()).toEqual([]);
+      expect(problems()).toEqual({});
+    },
+  );
+});
+
+describe("fields emptied in both ways in one edit", () => {
+  it("end empty on both sides after a lost answer, with no conflict", async () => {
+    todoist.put(
+      todoist.task("a", {
+        description: "Words",
+        due: { ...daily("2026-10-05"), string: "5 Oct", is_recurring: false },
+      }),
+    );
+    await once();
+    marfa.edit(rowOf("a").id, { description: "", due_at: null });
+    later();
+    todoist.loseAnswer("item_update");
+    await once();
+    await once();
+    await once();
+    expect(todoist.tasks.get("a")).toMatchObject({
+      description: "",
+      due: null,
+    });
+    expect(valueOf("a", "description") ?? "").toBe("");
+    expect(valueOf("a", "due_at")).toBeUndefined();
+    expect(todoist.commands("item_update")).toHaveLength(1);
+    expect(copies()).toEqual([]);
+    expect(problems()).toEqual({});
+  });
+});

@@ -628,7 +628,7 @@ export class TodoistStub {
         // Todoist closes a recurring task by moving it to its next
         // occurrence, open, rather than completing it.
         if (task.due?.["is_recurring"] === true) {
-          this.edit(task.id, { due: nextOccurrence(task.due) });
+          this.edit(task.id, { due: nextOccurrence(task.due, this.now) });
           return { status: "ok" };
         }
         if (!task.checked) this.complete(task.id);
@@ -819,9 +819,14 @@ function today(zone: string): string {
   }).format(new Date());
 }
 
-function nextOccurrence(due: Record<string, unknown>): Record<string, unknown> {
+// `every!` counts from the day of the completion, and `every` from the date.
+function nextOccurrence(
+  due: Record<string, unknown>,
+  now: string,
+): Record<string, unknown> {
   const date = typeof due["date"] === "string" ? due["date"] : "";
-  const next = new Date(`${date.slice(0, 10)}T00:00:00.000Z`);
+  const from = /^every!/i.test(String(due["string"])) ? now : date;
+  const next = new Date(`${from.slice(0, 10)}T00:00:00.000Z`);
   next.setUTCDate(next.getUTCDate() + 1);
-  return { ...due, date: next.toISOString().slice(0, 10) };
+  return { ...due, date: next.toISOString().slice(0, 10) + date.slice(10) };
 }
