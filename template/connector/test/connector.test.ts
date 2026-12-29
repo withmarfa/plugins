@@ -673,6 +673,44 @@ describe("the template, run as a process", () => {
     ]);
   });
 
+  it("keeps at the vendor a field that the owner's mapping moved after a create with no answer", async () => {
+    const note = "https://example.com/mine";
+    const mapped = (fields: Record<string, { from: string }>): void => {
+      marfa.mapping = {
+        version: marfa.mapping.version + 1,
+        kinds: {
+          item: {
+            enabled: true,
+            target_type: "example.item",
+            tier: "feed",
+            fields,
+          },
+        },
+        rewrites: [],
+      };
+      marfa.saveMapping();
+    };
+    mapped({ title: { from: "title" }, note: { from: "note" } });
+    const { id } = marfa.insert(
+      undefined,
+      { title: "Mine", note },
+      "example.item",
+      "person",
+    );
+    loseNext = "POST";
+    expect((await once()).code).toBe(0);
+    mapped({ title: { from: "title" }, url: { from: "note" } });
+    marfa.edit(id, { title: "Mine, edited" });
+    expect((await once()).code).toBe(0);
+    expect(items).toMatchObject([
+      { id: "made-1", title: "Mine, edited", note },
+    ]);
+    expect(marfa.byId(id).properties).toMatchObject({
+      example_id: "made-1",
+      url: note,
+    });
+  });
+
   it("counts a plain edit as no conflict when the vendor lists the item unchanged", async () => {
     items = [
       {

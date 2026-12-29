@@ -332,13 +332,14 @@ export function connector() {
       hold(deletes, present.size - gone.size);
     },
     async onChange(change, context) {
-      const { kind, item, changed, attempted, refused } = change;
+      const { kind, item, changed, attempted, refused, remapped } = change;
       const { env, signal } = context;
       // The vendor has no state for a row set aside: only what changed beside
       // it travels.
       if (kind === "archived" && changed.size === 0) return;
       const linked = linkOf(item);
-      const whole = bodyOf(item, context.written(exampleItem.id));
+      const written = context.written(exampleItem.id);
+      const whole = bodyOf(item, written);
       // The vendor answers a key it has seen with the item the first try made,
       // so a create sent again makes no second one. A refused create made
       // nothing, so the next takes a key of its own.
@@ -368,11 +369,15 @@ export function connector() {
           const id = await create();
           // Linked first, so what follows changes this item and never makes
           // another. A create sent again may be answered with what the first
-          // try made, since changed in Marfa or deleted with the row.
+          // try made, since changed in Marfa or deleted with the row. A field
+          // the mapping has moved since stays as the vendor has it.
           await context.setLink(item, id);
           if (attempted !== undefined)
             await call(env, signal, "PUT", pathOf(id), {
-              ...whole,
+              ...bodyOf(
+                item,
+                written.filter((field) => remapped?.has(field) !== true),
+              ),
               deleted: false,
             });
         } else {
