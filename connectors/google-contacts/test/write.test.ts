@@ -875,3 +875,50 @@ test("a contact with only a phonetic name is read, edited and made again", async
   ]);
   expect(w.harness.problems()).toEqual({});
 });
+
+describe("an edit whose answer is lost", () => {
+  const lose = async (
+    person: StubPerson,
+    values: Record<string, unknown>,
+  ): Promise<void> => {
+    w.soon();
+    w.marfa.edit(w.row(person).id, values);
+    w.people.arm(edit, { kind: "lost" });
+    await w.once();
+  };
+
+  test.each([
+    ["stay in Marfa", "she/her", undefined],
+    ["go where a person takes them back", undefined, null],
+  ])("pronouns with no gender %s", async (_what, kept, since) => {
+    const person = w.people.add(named("Ada King"));
+    await w.once();
+    await lose(person, { pronouns: "she/her", job_title: "Countess" });
+    if (since !== undefined) {
+      w.soon();
+      w.marfa.edit(w.row(person).id, { pronouns: since });
+    }
+    await w.settled();
+    expect(w.row(person).properties["pronouns"]).toBe(kept);
+    expect(w.row(person).properties["job_title"]).toBe("Countess");
+    expect(w.harness.problems()).toEqual({});
+  });
+
+  test.each(["", null])(
+    "notes emptied as %j are back on both sides where a person puts them back",
+    async (emptied) => {
+      const person = w.people.add({
+        ...named("Ada King"),
+        biographies: [{ value: "Words" }],
+      });
+      await w.once();
+      await lose(person, { notes: emptied });
+      w.soon();
+      w.marfa.edit(w.row(person).id, { notes: "Words" });
+      await w.settled();
+      expect(w.row(person).properties["notes"]).toBe("Words");
+      expect(person.fields["biographies"]).toMatchObject([{ value: "Words" }]);
+      expect(w.harness.problems()).toEqual({});
+    },
+  );
+});

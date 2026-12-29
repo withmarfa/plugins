@@ -134,6 +134,25 @@ describe("a time set in Marfa for the first time", () => {
     await w.once();
   });
 
+  test.each([
+    ["stays where the answer is lost", undefined],
+    ["goes where a person then takes it back", "2026-12-20"],
+  ])("%s", async (_what, back) => {
+    w.marfa.edit(w.row(task).id, set);
+    w.tasks.arm(/^PATCH /, { kind: "lost" });
+    await w.once();
+    expect(task.due).toBe(google("2026-12-24"));
+    w.later();
+    const plain = { due_at: back, precision: "day", timezone: null };
+    if (back !== undefined) w.marfa.edit(w.row(task).id, plain);
+    await w.settled();
+    expect(dated(task)).toMatchObject(
+      back === undefined ? set : { due_at: back, precision: "day" },
+    );
+    expect(task.due).toBe(google(back ?? "2026-12-24"));
+    expect(w.harness.problems()).toEqual({});
+  });
+
   test.each<[string, Partial<StubTask>, object]>([
     ["nothing since", {}, set],
     [
