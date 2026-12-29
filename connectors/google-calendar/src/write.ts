@@ -1010,7 +1010,7 @@ async function settle(
   return entry;
 }
 
-// Google already holding the id means an earlier try landed and its answer was lost; a deleted event comes back with the row's values.
+// Google already holding the id means an earlier try landed and its answer was lost; a deleted event comes back as the create was sent.
 async function insertOnce(
   item: Item,
   calendar: CalendarInfo,
