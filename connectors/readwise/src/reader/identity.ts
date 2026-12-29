@@ -236,9 +236,13 @@ export async function exportIdOf(
   if (another !== undefined) return undefined;
   if (id !== undefined) return Number(id);
   // Several claims of which none is active name no one highlight.
-  return aliases.length > 0
-    ? undefined
-    : readwiseId(await withReadBack(row, ["readwise_id"], context));
+  if (aliases.length > 0) return undefined;
+  const held = await withReadBack(row, ["readwise_id", "external_id"], context);
+  const linked = readerIdOf(row.type, row.properties);
+  // A copy with a highlight of its own can still hold the IDs of its original.
+  return linked === undefined || held.properties["external_id"] === linked
+    ? readwiseId(held)
+    : undefined;
 }
 type RowsByKey = ReadonlyMap<string, readonly Item[]>;
 const severalOf = (key: string) => `several ${key}`;
@@ -266,7 +270,6 @@ export class ReaderIdentities {
     private readonly state: CheckpointState,
     endpoint: string,
     stored: unknown,
-    private readonly keepMine: boolean,
   ) {
     this.lifecycleReady = state.get("lifecycle-ready") === catalogVersion;
     if (stored === undefined) {
@@ -339,7 +342,6 @@ export class ReaderIdentities {
     endpoint: string,
     context: IdentityContext,
     state: CheckpointState,
-    keepMine = true,
   ): Promise<ReaderIdentities> {
     const result = new ReaderIdentities(
       account,
@@ -347,7 +349,6 @@ export class ReaderIdentities {
       state,
       endpoint,
       state.get("identities"),
-      keepMine,
     );
     for (const intent of context.pendingOutbound())
       if (!intent.acknowledged && intent.change.kind === "created")
@@ -1083,7 +1084,8 @@ export class ReaderIdentities {
         ).properties;
     }
     const linked = await this.context.inspect(type, { links: [canonical] });
-    const existing = (held.get(canonical) ?? []).filter(
+    const rows = held.get(canonical) ?? [];
+    const existing = rows.filter(
       (row) =>
         !multiple ||
         row.source_id === alias?.natural ||
@@ -1117,8 +1119,7 @@ export class ReaderIdentities {
     const purged =
       linked.tombstones.length > 0 ||
       keyed.tombstones.length > 0 ||
-      (this.keepMine &&
-        multiple &&
+      (multiple &&
         kind === "highlight" &&
         candidates.size === 0 &&
         (await this.deletedInMarfa(type, aliases)));
@@ -1127,6 +1128,10 @@ export class ReaderIdentities {
         "Reader identity conflict across existing states or tombstones",
       );
     const row = candidates.values().next().value;
+    if (row === undefined && !purged && rows.length > 0)
+      throw new Error(
+        "Reader identity waits until the export read moves its row to the active ID",
+      );
     // A row made in Marfa has no natural key, and its link alone names it.
     const natural =
       row?.source_id ??
@@ -1200,7 +1205,8 @@ export class ReaderIdentities {
       purged,
       ...(row ? { previousProperties: row.properties } : {}),
       enrichment: {
-        sourceId: natural ?? waiting?.source_id ?? canonical,
+        // A row this key can't see, on a type the kind left, was made under the export's key.
+        sourceId: natural ?? waiting?.source_id ?? alias?.natural ?? canonical,
         properties,
         ...(exported === undefined && { written }),
       },

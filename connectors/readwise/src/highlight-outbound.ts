@@ -9,7 +9,9 @@ import {
   type JsonValue,
 } from "@withmarfa/connector";
 import { readwisePassageLimit } from "./display.js";
+import { everyPage } from "./highlight-create.js";
 import type { HighlightDetail } from "./highlights-client.js";
+import { ReadFailed } from "./http.js";
 import { colorFields, properties } from "./mapping.js";
 import {
   linkOf,
@@ -22,6 +24,7 @@ import {
 import {
   isReaderManaged,
   mapReaderHighlight,
+  validId,
   type ReaderDocument,
 } from "./reader.js";
 import { exportIdOf } from "./reader/identity.js";
@@ -44,26 +47,27 @@ export interface Identities {
   reader: string | undefined;
   highlights: number | undefined;
 }
-export function identitiesOf(change: Change): Identities {
-  const { item } = change;
-  const link = text(item, "canonical_key") || (item.source_id ?? "");
-  const [, api, id = ""] = /:(reader-)?highlight:(.+)$/.exec(link) ?? [];
+export const none: Identities = { reader: undefined, highlights: undefined };
+
+/** The highlight the row's link names: the kit gives only the link agreed for that row, and Marfa copies every other field into a conflicted copy. */
+export function identitiesOf({ item }: Change): Identities {
+  const [, api, id] =
+    /:(reader-)?highlight:(.+)$/.exec(text(item, "canonical_key")) ?? [];
+  if (id === undefined) return none;
   const named = readwiseId(item);
-  if (api !== undefined) return { reader: id, highlights: named };
-  const highlights = id === "" ? named : Number(id);
-  const external = text(item, "external_id");
-  const origin =
-    item.properties["readwise_source"] ??
-    sourceOf(change)?.properties["readwise_source"] ??
-    // A purge can come without the source, which leaves only the address to tell.
-    (text(item, "url") === `https://read.readwise.io/read/${external}`
-      ? "reader"
-      : undefined);
+  if (api !== undefined)
+    return {
+      reader: id,
+      // A copy with a highlight of its own can still hold the IDs of its original.
+      highlights: text(item, "external_id") === id ? named : undefined,
+    };
+  const highlights = Number(id);
   return {
     // Until a highlight made again is next read, only its link names it: the other IDs are the deleted one's.
     reader:
-      (origin === "reader" && highlights === named ? external : "") ||
-      undefined,
+      (item.properties["readwise_source"] === "reader" && highlights === named
+        ? text(item, "external_id")
+        : "") || undefined,
     highlights,
   };
 }
@@ -82,34 +86,60 @@ export async function sentAgain(
   return undefined;
 }
 
-const originFields = ["readwise_id", "external_id", "readwise_source", "url"];
+/** The Reader ID Readwise gives a highlight, undefined for one that is not from Reader. */
+async function readerIdOf(
+  id: number,
+  context: OutboundContext,
+  vendor: Vendor,
+): Promise<string | undefined> {
+  const detail =
+    (await vendor.highlights.highlight(id)) ??
+    (await sentAgain(id, context, vendor));
+  if (detail === undefined) return undefined;
+  const sources = await everyPage(vendor.highlights, {
+    sourceId: detail.book_id,
+  });
+  for (const { source, highlights } of sources)
+    for (const one of highlights)
+      if (one.id === detail.id)
+        return source === "reader" && validId(one.external_id)
+          ? one.external_id
+          : undefined;
+  throw new ReadFailed("Readwise did not list a highlight it has");
+}
 
-/** The highlight's IDs, from what the connector keeps beside the row where its type says less. */
+/** The other rows that go by one of the links, in the bin or not. */
+export async function otherHolders(
+  item: Item,
+  links: readonly string[],
+  { inspect }: Pick<OutboundContext, "inspect">,
+): Promise<Item[]> {
+  if (links.length === 0) return [];
+  const { items } = await inspect(item.type, { links });
+  return items.filter(({ id }) => id !== item.id);
+}
+
+/** The highlight's IDs, from what the connector keeps beside the row, or Readwise itself, where its type says less. */
 export async function keptIdentities(
   change: Change,
   context: OutboundContext,
   vendor: Vendor,
 ): Promise<Identities> {
-  const item = await withReadBack(change.item, originFields, context);
+  const item = await withReadBack(
+    change.item,
+    ["readwise_id", "external_id", "readwise_source"],
+    context,
+  );
   const known = identitiesOf({ ...change, item });
   if (
     known.reader !== undefined ||
     known.highlights === undefined ||
-    change.kind !== "purged" ||
-    context.written(item.type).includes("readwise_source")
+    !["", "reader"].includes(text(item, "readwise_source"))
   )
     return known;
-  // A purge takes what was kept along, so only the address Readwise holds still says.
-  const detail =
-    (await vendor.highlights.highlight(known.highlights)) ??
-    (await sentAgain(known.highlights, context, vendor));
-  const [, id] =
-    /^https:\/\/read\.readwise\.io\/read\/([^/?#]+)$/.exec(detail?.url ?? "") ??
-    [];
-  const named = id === undefined ? undefined : await vendor.reader.document(id);
   return {
     ...known,
-    reader: named?.category === "highlight" ? id : undefined,
+    reader: await readerIdOf(known.highlights, context, vendor),
   };
 }
 
@@ -300,6 +330,7 @@ export const colorWaits = () =>
 async function updateInReader(
   change: Change,
   id: string,
+  highlights: number | undefined,
   context: OutboundContext,
   vendor: Vendor,
 ): Promise<Entry | undefined> {
@@ -308,7 +339,7 @@ async function updateInReader(
   const before = await readerHighlight(id, vendor);
   if (before === undefined) throw gone("Reader");
   const document = await sendToReader(before, wanted.note, change, vendor);
-  const known = readwiseId(item) ?? (await exportIdOf(item, context));
+  const known = highlights ?? (await exportIdOf(item, context));
   let detail: HighlightDetail | undefined;
   if (wanted.color !== undefined) {
     detail =
@@ -371,7 +402,7 @@ export async function updateHighlight(
   refuseLongTags(change);
   const { reader, highlights } = await keptIdentities(change, context, vendor);
   if (reader !== undefined)
-    return updateInReader(change, reader, context, vendor);
+    return updateInReader(change, reader, highlights, context, vendor);
   if (highlights === undefined)
     throw new Refused("This highlight names nothing at Readwise to change");
   return updateInReadwise(change, highlights, context, vendor);

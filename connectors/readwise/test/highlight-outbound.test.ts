@@ -108,6 +108,7 @@ const rows: Record<string, (more?: Record<string, unknown>) => Item> = {
         reader_managed: true,
         reader_id: "hi-1",
         reader_parent_id: "doc-1",
+        external_id: "hi-1",
         readwise_id: "11",
         readwise_source_id: "1",
         readwise_source: "reader",
@@ -587,8 +588,9 @@ describe("a highlight made in Marfa", () => {
 
     run.links.clear();
     run.links.set("primary:highlight:11", "other");
+    const second = { text: "Reader passage", note: undefined };
     await expect(
-      run.change(made(article, { text: "Reader passage", note: undefined })),
+      run.change(made(article, second, {}, "second")),
     ).rejects.toThrow("already has");
   });
 
@@ -663,13 +665,26 @@ describe("the bin", () => {
     expect(highlight(21)?.is_deleted).toBe(true);
   });
 
-  it("deletes a highlight only its address says came from Reader there", async () => {
-    const item = row("exported", {
-      readwise_source: undefined,
-      url: "https://read.readwise.io/read/hi-1",
-    });
+  it("deletes a highlight only Readwise says came from Reader there", async () => {
+    const item = row("exported", { readwise_source: undefined });
     await run.change(bin(item, "purged"));
     expect(run.sent()).toEqual(["DELETE /v3/delete/hi-1/"]);
+  });
+
+  it("waits where Readwise does not say where a highlight is from", async () => {
+    const item = bin(row("exported", { readwise_source: undefined }), "purged");
+    run.vendor.fail("down", /GET .v2.export/);
+    await expect(run.change(item)).rejects.toBeInstanceOf(Unreachable);
+    expect(run.sent()).toEqual([]);
+    await run.change(item);
+    expect(run.sent()).toEqual(["DELETE /v3/delete/hi-1/"]);
+  });
+
+  it("deletes nothing for a row without a link, whatever IDs it holds", async () => {
+    for (const of of ["kindle", "reader", "exported"])
+      for (const kind of ["trashed", "purged"] as const)
+        await run.change(bin(row(of, { canonical_key: undefined }), kind));
+    expect(run.vendor.requests).toEqual([]);
   });
 
   it("deletes nothing for an archived highlight", async () => {
@@ -760,6 +775,40 @@ describe("the bin", () => {
       expect(run.intents.size).toBe(0);
     });
 
+    it.each([
+      [
+        "leaves the person's own newer highlight of the passage where Reader refused it",
+        false,
+      ],
+      [
+        "deletes what a try before made, whatever Reader said to a later one",
+        true,
+      ],
+    ])("%s", async (_, isMade) => {
+      const change = made(article, {}, { connections: {} });
+      Object.assign(change.item.properties, {
+        reader_parent_id: "doc-1",
+        readwise_source: "reader",
+      });
+      if (isMade) {
+        run.vendor.fail("lost", /^POST/);
+        await expect(run.change(change)).rejects.toBeInstanceOf(Unreachable);
+      }
+      run.vendor.fail("missing", /^POST/);
+      await expect(run.change(change)).rejects.toBeInstanceOf(Refused);
+      if (!isMade)
+        run.vendor.documents.set("theirs", {
+          id: "theirs",
+          category: "highlight",
+          parent_id: "doc-1",
+          content: "a new passage",
+          created_at: new Date().toISOString(),
+        });
+      await run.change(bin(change.item));
+      expect(left()).toHaveLength(isMade ? 0 : 1);
+      expect(run.intents.size).toBe(0);
+    });
+
     it("leaves the person's own older highlight of the passage in Reader", async () => {
       run.vendor.documents.set("theirs", {
         id: "theirs",
@@ -773,20 +822,34 @@ describe("the bin", () => {
       expect(run.intents.size).toBe(0);
     });
 
-    it("waits where the highlight in Reader may be the person's", async () => {
-      const item = await lose(article);
-      const [held] = left();
-      Object.assign(held ?? {}, {
-        created_at: new Date(Date.now() - 60_000).toISOString(),
-      });
-      await expect(run.change(bin(item))).rejects.toThrow("may be yours");
-      expect(left()).toHaveLength(1);
-      expect(run.intents.size).toBe(1);
+    it.each([
+      ["made a minute before", -60_000, {}, undefined],
+      ["made ten minutes after", 600_000, {}, undefined],
+      ["with a note", 0, { notes: "Theirs" }, undefined],
+      ["with a tag", 0, { tags: { theirs: { name: "theirs" } } }, undefined],
+      ["in a color", 0, {}, "blue"],
+    ])(
+      "waits where the highlight in Reader, %s, may be the person's",
+      async (_, offset, more, color) => {
+        const item = await lose(article);
+        const held = [...run.vendor.documents.values()].at(-1);
+        Object.assign(held ?? {}, {
+          ...more,
+          created_at: new Date(Date.now() + offset).toISOString(),
+        });
+        const exported = run.vendor.sources
+          .flatMap(({ highlights }) => highlights)
+          .find((one) => one.external_id === held?.id);
+        Object.assign(exported ?? {}, { color });
+        await expect(run.change(bin(item))).rejects.toThrow("may be yours");
+        expect(left()).toHaveLength(1);
+        expect(run.intents.size).toBe(1);
 
-      run.vendor.documents.delete(String(held?.id));
-      await run.change(bin(item));
-      expect(run.intents.size).toBe(0);
-    });
+        run.vendor.documents.delete(String(held?.id));
+        await run.change(bin(item));
+        expect(run.intents.size).toBe(0);
+      },
+    );
 
     it.each([
       [book, /GET .v2.export/],
@@ -806,7 +869,11 @@ describe("the bin", () => {
       bin(
         rowOf(
           "highlight",
-          { readwise_id: String(100 + at), readwise_source: "kindle" },
+          {
+            canonical_key: `primary:highlight:${String(100 + at)}`,
+            readwise_id: String(100 + at),
+            readwise_source: "kindle",
+          },
           { id: `row-${String(at)}` },
         ),
       ),

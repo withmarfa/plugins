@@ -158,6 +158,29 @@ it("follows Reader again where the claims saved for a document say one of its so
   });
 });
 
+it("keeps one row of a highlight with a second ID where Reader is read and the export isn't", async () => {
+  const run = await fixture({}, true);
+  const [source] = run.vendor.sources;
+  if (!source) throw new Error("no source");
+  Object.assign(source, {
+    is_deleted: false,
+    highlights: [highlight(11, old)],
+  });
+  await run.once();
+  source.highlights = [highlight(11, now(), true), highlight(12, now())];
+  run.vendor.fail("down", /GET \/v2\/export/);
+  await run.once(readerOn).catch(() => undefined);
+  const held = () =>
+    run
+      .rows("readwise.highlight")
+      .filter(({ properties }) => properties["external_id"] === "hi-1")
+      .map(({ state, properties }) => [state, properties["canonical_key"]]);
+  expect(held()).toEqual([["active", "primary:highlight:11"]]);
+  await run.once(readerOn);
+  await run.once(readerOn);
+  expect(held()).toEqual([["active", "primary:reader-highlight:hi-1"]]);
+});
+
 it("keeps one row of a highlight that came back with a second ID before Reader first listed it", async () => {
   const run = await fixture(readerOn, true);
   const { vendor } = run;
@@ -196,7 +219,7 @@ it("keeps one row of a highlight that came back with a second ID before Reader f
 it.each([
   ["put in the bin", "Keep mine", 0],
   ["deleted for good", "Keep mine", 0],
-  ["put in the bin", "Take the source's copy", 1],
+  ["put in the bin", "Take the source's copy", 0],
   ["deleted for good", "Take the source's copy", 1],
 ] as const)(
   "of a highlight %s before Reader first listed it, and with %s, brings in %i once it has a second ID",

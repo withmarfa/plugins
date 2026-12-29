@@ -292,6 +292,57 @@ describe("a book both ways", () => {
     return { run, book, id: row.id };
   }
 
+  it.each(["trashed", "purged"] as const)(
+    "keeps a book for its item on another type, and leaves it when a second one like it is %s",
+    async (way) => {
+      const run = await shelves();
+      const fields = ["title", "author", "review"];
+      run.marfa.types.set("owner.book", {
+        id: "owner.book",
+        fields: Object.fromEntries(
+          fields.map((name) => [name, { type: "string" }]),
+        ),
+      });
+      run.marfa.mapping.version = 1;
+      run.marfa.mapping.kinds["book"] = {
+        enabled: true,
+        target_type: "owner.book",
+        tier: "feed",
+        owner_items: true,
+        fields: Object.fromEntries(
+          fields.map((name) => [name, { from: name }]),
+        ),
+      };
+      const named = { title: "Paper", author: "Ines Varga" };
+      const book = run.books.book(named);
+      await run.once();
+      const [row] = run.rows("owner.book");
+      if (row === undefined) throw new Error("no row");
+      const { id } = run.marfa.insert(
+        undefined,
+        { ...named, review: "Mine" },
+        "owner.book",
+        "person",
+      );
+      await run.once();
+      expect(run.problems()[`change-refused:${id}`]).toContain(row.id);
+      run.marfa.edit(id, { review: "Mine again" });
+      await run.once();
+      const leave = (item: string) => {
+        run.marfa.trash(item);
+        if (way === "purged") run.marfa.purgeById(item);
+      };
+      leave(id);
+      await run.once();
+      await run.once();
+      expect(run.sent()).toEqual([]);
+
+      leave(row.id);
+      await run.once();
+      expect(book.status).toBe("deleted");
+    },
+  );
+
   it("puts a restored book back on its shelf when the mapping has no shelf", async () => {
     const { run, book, id } = await unshelved("finished");
     run.marfa.restore(id);

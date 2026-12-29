@@ -188,6 +188,14 @@ export async function keepHeld(
         reader_parent_id: document.parent_id,
       }
     : { text: detail?.text, note: detail?.note };
+  // Readwise can leave the color out when it gives a highlight a new ID.
+  const isColorUnsaid =
+    detail?.color === "" &&
+    identities.highlights !== undefined &&
+    identities.highlights !== detail.id;
+  const color = isColorUnsaid
+    ? text(item, "color") || text(item, "readwise_color")
+    : detail?.color;
   const changedAt = date(detail?.updated);
   const tags = document
     ? Object.keys(document.tags ?? {})
@@ -204,13 +212,13 @@ export async function keepHeld(
           vendor,
           {
             ...item.properties,
-            ...(detail !== undefined && { readwise_color: detail.color }),
+            ...(color !== undefined && { readwise_color: color }),
           },
         )
       : detail && {
           ...readwiseAnswer(
             change,
-            { ...detail, note: theirs.note ?? "" },
+            { ...detail, note: theirs.note ?? "", color: color ?? "" },
             {},
             tags,
           ),

@@ -362,35 +362,13 @@ function mapped(
   enrichment: ReaderEnrichment,
 ): ReaderMapping {
   const canonical = readerIdentity(account, kind, row.id);
-  // Export-only fields survive Reader refreshes; Reader's own fields are replaced below.
   const old = enrichment.properties ?? {};
+  // A row holds a person's own fields too, and the kit refuses an entry that carries one.
   const kept = Object.fromEntries(
-    Object.entries(old).filter(
-      ([key]) =>
-        !key.startsWith("reader_") &&
-        // The kit's own marks on a mapped row, which say that an entry holds no word of the vendor's.
-        !key.startsWith("@") &&
-        !(kind === "highlight" && key === "body") &&
-        ![
-          "canonical_key",
-          "text",
-          "note",
-          "title",
-          "author",
-          "description",
-          "notes",
-          "tags",
-          "is_favorite",
-          "url",
-          "image_url",
-          "category",
-          "language",
-          "published_at",
-          "locator_type",
-          "start_location",
-          "end_location",
-        ].includes(key),
-    ),
+    (kind === "document"
+      ? exportedFields.source
+      : [...exportedFields.highlight, "readwise_replaced"]
+    ).map((field) => [field, old[field]]),
   );
   // On a type without a place for it, a row says nothing of where its document was.
   const listed =
