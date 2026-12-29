@@ -100,6 +100,7 @@ function fixture() {
     signal: new AbortController().signal,
     waitUntil: () => Promise.resolve(),
     hints: undefined,
+    unsent: () => Promise.resolve(new Map()),
     inspect: (type, { links = [] }) =>
       Promise.resolve({
         items: written

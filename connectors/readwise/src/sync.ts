@@ -141,25 +141,22 @@ async function thumbnailPass(
   }
 }
 
-function explained(context: Context, held: Held, error: unknown): unknown {
-  if (
-    !held.unlinkedCreate ||
-    !(error instanceof ProgressNotSaved) ||
-    error.reason !== "row-refused"
-  )
-    return error;
-  context.log.condition("readwise:create-unconfirmed", unconfirmedSave);
-  return new Error(unconfirmedSave);
-}
-
 async function read(
   context: Context,
   held: Held,
   config: ReturnType<typeof parseConfig>,
 ): Promise<void> {
   const options = { held, keepMine: config.keepMine };
-  const explain = (error: unknown): never => {
-    throw explained(context, held, error);
+  const unconfirmed = (error: unknown): undefined => {
+    if (
+      !held.unlinkedCreate ||
+      !(error instanceof ProgressNotSaved) ||
+      error.reason !== "row-refused" ||
+      error.refusal !== undefined
+    )
+      throw error;
+    context.log.unreached({ prefixes: ["readwise:"] });
+    context.log.condition("readwise:create-unconfirmed", unconfirmedSave);
   };
   const { reader: readerListing } = config;
   const pictures =
@@ -174,14 +171,16 @@ async function read(
   await inTurn(
     context,
     async () => {
-      got.export = await exportSync(context, {
-        ...options,
-        readerListing,
-        ...(pictures !== undefined && { pictures }),
-      }).catch(explain);
+      got.export =
+        (await exportSync(context, {
+          ...options,
+          readerListing,
+          ...(pictures !== undefined && { pictures }),
+        }).catch(unconfirmed)) ?? "part";
     },
     async () => {
-      if (readerListing) got.reader = await readerSync(context).catch(explain);
+      if (readerListing)
+        got.reader = (await readerSync(context).catch(unconfirmed)) ?? false;
     },
   );
   if (context.hints !== undefined) return;

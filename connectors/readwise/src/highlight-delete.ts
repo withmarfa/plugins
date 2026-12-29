@@ -1,4 +1,5 @@
 import {
+  journaledDelete,
   sendDelete,
   settleDelete,
   Unreachable,
@@ -136,6 +137,8 @@ export async function deleteHighlight(
   const step = pendingStep(change, context);
   const pending = context.outbound.get(change.item.id);
   const named = doomedId(doomed(change, context));
+  // Once Readwise gives the highlight a new ID, its row can say nothing of where it is in Reader.
+  const inReader = journaledDelete(pending)?.["reader"];
   const isDeleted = (id: string | undefined) =>
     id !== undefined && remembered("deleted", context).includes(id);
   const { reader, highlights } =
@@ -144,7 +147,9 @@ export async function deleteHighlight(
         ? none
         : await unanswered(change, step, context, vendor)
       : step === undefined && !isDeleted(named)
-        ? await keptIdentities(change, context, vendor)
+        ? typeof inReader === "string"
+          ? { ...identitiesOf(change), reader: inReader }
+          : await keptIdentities(change, context, vendor)
         : doomed(change, context);
   const id = doomedId({ reader, highlights });
   if (id !== undefined && !isDeleted(id)) {
@@ -163,7 +168,7 @@ export async function deleteHighlight(
       await sendDelete(
         change,
         context,
-        { version: id },
+        { version: id, ...(reader !== undefined && { reader }) },
         { send, isRefused: (error) => error instanceof WriteRefused },
       );
     } else await send();

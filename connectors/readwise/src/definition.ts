@@ -107,6 +107,7 @@ export function connector() {
         favorite: true,
         holdArchives: true,
         carriesFrom,
+        agreedBase: true,
         readOnly: [
           ...highlightFields.filter(
             (field) =>

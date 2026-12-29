@@ -33,7 +33,7 @@ export class ProgressNotSaved extends Error {
 }
 
 export const unconfirmedSave =
-  "Something made in Marfa was sent to Readwise but not confirmed, so Readwise cannot record its progress and imports nothing new. Let the connector send changes to Readwise again, and it settles once; the next run then imports again. Nothing is lost.";
+  "Something made in Marfa was sent to Readwise but not confirmed, so nothing new is imported until it is settled. If you turned off sending or Reader, let the connector send changes to Readwise again. If your highlights moved to another type, ask for the rewrite that the condition mapping-former:highlight names. If the item itself has another type now, give it its type back. The next run then settles it once and imports again. If you deleted the item for good, the wait ends 30 days after it was sent, and if Readwise made it, it then comes in as a new highlight.";
 
 /** The rows a write under way still speaks for, which a read must not write over or make a second time. */
 export function heldRows(

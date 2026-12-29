@@ -443,6 +443,39 @@ describe("a highlight kind on another type", () => {
   });
 });
 
+it.each([
+  ["in Reader's words, Reader on", readerOn, alike],
+  ["in Reader's words, Reader off", {}, alike],
+  ["in the export's words, Reader on", readerOn, () => undefined],
+])(
+  "a copy refused %s, becomes the other passage its text is cut to",
+  async (_, settings, prepare) => {
+    const run = await library(settings, (one) => {
+      prepare(one);
+      Object.assign(one.vendor.documents.get("doc-1") ?? {}, {
+        html_content: "<p>Reader passage</p>",
+      });
+    });
+    const { id } = rowOf(run, "hi-1");
+    const copy = run.marfa.conflictedCopy(id, { note: "From my phone" });
+    untag(run, copy.id);
+    await run.once();
+    expect(problems(run)).toEqual([`change-refused:${copy.id}`]);
+    run.marfa.edit(copy.id, { text: "passage" });
+    await run.once();
+    await run.once();
+    expect([...run.vendor.documents.values()]).toMatchObject([
+      { id: "doc-1" },
+      { id: "hi-1", content: "Reader passage", notes: "Note" },
+      { content: "passage", notes: "From my phone" },
+    ]);
+    expect(problems(run)).toEqual([]);
+    run.marfa.trash(copy.id);
+    await run.once();
+    expect([...run.vendor.documents.keys()]).toEqual(["doc-1", "hi-1"]);
+  },
+);
+
 describe("a copy whose create Reader answered with the original", () => {
   /** The copy refused, then its original deleted in Reader and the same words marked there again. */
   async function marked(settings: Record<string, unknown>) {
@@ -554,6 +587,46 @@ function rename({ vendor }: Run) {
   source.highlights.push({ ...first, id: 12, ...at });
   Object.assign(first, { is_deleted: true, ...at });
 }
+
+it.each([
+  ["on", readerOn, readerOn, "primary:highlight:11"],
+  ["off", {}, {}, "primary:reader-highlight:hi-1"],
+  ["turned on then", {}, readerOn, "primary:reader-highlight:hi-1"],
+])(
+  "the original follows Readwise again once a copy linked to it is purged with sending off, Reader %s",
+  async (_, before, after, link) => {
+    const run = await library(
+      { ...before, readwise_reader_inbound_only: true },
+      alike,
+    );
+    const { id } = rowOf(run, "hi-1");
+    const agreed = run.marfa.agreements.get(id);
+    if (agreed === undefined) throw new Error("no agreement");
+    // As earlier releases could leave a copy.
+    const copy = run.marfa.conflictedCopy(id, { note: "From my phone" });
+    copy.properties["canonical_key"] = link;
+    run.marfa.agreements.set(copy.id, structuredClone(agreed));
+    const change = async (note: string, reader: Record<string, unknown>) => {
+      const theirs = { updated_at: new Date().toISOString() };
+      Object.assign(run.vendor.sources[0]?.highlights[0] ?? {}, theirs, {
+        note,
+      });
+      Object.assign(run.vendor.documents.get("hi-1") ?? {}, theirs, {
+        notes: note,
+      });
+      await run.once(reader);
+      await run.once(reader);
+    };
+    await change("First", before);
+    expect(problems(run)).toContain("readwise:coexistence:1");
+    run.marfa.purgeById(copy.id);
+    for (const note of ["Second", "Third", "Fourth"]) {
+      await change(note, after);
+      expect(run.marfa.byId(id).properties["note"]).toBe(note);
+      expect(problems(run)).toEqual([]);
+    }
+  },
+);
 
 describe("a highlight that Readwise has given a second ID, before a run read it", () => {
   async function renamed() {

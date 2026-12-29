@@ -217,13 +217,13 @@ it("keeps one row of a highlight that came back with a second ID before Reader f
 });
 
 it.each([
-  ["put in the bin", "Keep mine", 0],
-  ["deleted for good", "Keep mine", 0],
-  ["put in the bin", "Take the source's copy", 0],
-  ["deleted for good", "Take the source's copy", 1],
-] as const)(
-  "of a highlight %s before Reader first listed it, and with %s, brings in %i once it has a second ID",
-  async (how, readwise_returned_highlights, brought) => {
+  ["put in the bin", "Keep mine"],
+  ["deleted for good", "Keep mine"],
+  ["put in the bin", "Take the source's copy"],
+  ["deleted for good", "Take the source's copy"],
+])(
+  "of a highlight %s before Reader first listed it, and with %s, brings in none once it has a second ID, and deletes it in Reader",
+  async (how, readwise_returned_highlights) => {
     const run = await fixture(
       { ...readerOn, readwise_returned_highlights },
       true,
@@ -253,7 +253,8 @@ it.each([
           (row) =>
             row.state === "active" && row.properties["external_id"] === "hi-1",
         ),
-    ).toHaveLength(brought);
+    ).toEqual([]);
+    expect(vendor.documents.has("hi-1")).toBe(false);
     expect(marfa.problems.get("readwise")).not.toHaveProperty(
       "readwise:reader-waiting",
     );

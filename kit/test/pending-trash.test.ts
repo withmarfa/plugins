@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { defineConnector, type Change } from "../src/define.js";
 import { start } from "./installed.js";
-import { Refused, Unreachable } from "../src/rows.js";
+import { Declined, Refused, Unreachable } from "../src/rows.js";
 import { Harness, linkedType, noteType } from "./harness.js";
 
 let harness: Harness;
@@ -74,6 +74,7 @@ function fixture(under: readonly string[] = []) {
     },
     async remake({ item }, context) {
       calls.push(["remake", context.outbound.get(item.id)?.request]);
+      sent.push(`remake ${String(item.source_id)}`);
       if (vendor.has("vendor-one")) return false;
       vendor.add("again");
       await context.setLink(item, "again");
@@ -196,6 +197,64 @@ it.each([
   expect(harness.agreement(id)?.["state"]).toBe("active");
   expect(harness.problems()).toEqual({});
 });
+
+it.each(["trashed", "archived"] as const)(
+  "is carried for a row %s after an edit without an answer, whose replay leaves the edit",
+  async (state) => {
+    const f = fixture();
+    expect(await f.once()).toBe(0);
+    const { id } = harness.server.row("one");
+    harness.server.edit(id, { title: "Mine" });
+    f.use.answer = () => {
+      throw new Unreachable("no answer");
+    };
+    expect(await f.once()).toBe(0);
+    harness.server.transition(id, state);
+    f.use.answer = ({ kind }) => {
+      if (kind === "updated") throw new Declined("later", { leave: true });
+    };
+    f.sent();
+    for (let at = 0; at < 3; at++) expect(await f.once()).toBe(0);
+    const sent = f.sent();
+    expect(sent[0]).toBe("updated one");
+    expect(sent.filter((one) => one === `${state} one`)).toHaveLength(1);
+    expect(harness.kept()["outbound"]).toBeUndefined();
+  },
+);
+
+it.each([
+  ["with the item above it", false],
+  ["by Marfa's own clean-up", true],
+])(
+  "is asked to be made again where an edit's replay is left while Marfa has the row in the bin %s, and it is restored",
+  async (_, isMarfas) => {
+    const f = fixture();
+    expect(await f.once()).toBe(0);
+    const [{ id }, root] = [
+      harness.server.row("one"),
+      harness.server.row("root"),
+    ];
+    harness.server.edit(id, { title: "Mine" });
+    f.use.answer = () => {
+      throw new Unreachable("no answer");
+    };
+    expect(await f.once()).toBe(0);
+    if (isMarfas) harness.server.cascadeTrash(id, id, null);
+    else {
+      harness.server.trash(root.id);
+      harness.server.cascadeTrash(id, root.id);
+    }
+    f.use.answer = ({ kind }) => {
+      if (kind === "updated") throw new Declined("later", { leave: true });
+    };
+    f.sent();
+    expect(await f.once()).toBe(0);
+    expect(f.sent()).not.toContain("trashed one");
+    harness.server.restore(isMarfas ? id : root.id);
+    expect(await f.once()).toBe(0);
+    expect(f.sent()).toContain("remake one");
+  },
+);
 
 it("has its restored row made again where the delete landed and the run died before it saved that", async () => {
   const { f, id } = await unanswered();

@@ -44,6 +44,7 @@ export type Fate = { row: Item } | "aside";
 export class Returns {
   private recognition: Promise<Recognition | undefined> | undefined;
   private fromReader: Promise<ReadonlyMap<string, number>> | undefined;
+  private exported: Promise<Map<number, Exported>> | undefined;
   private fates = new Map<number, Fate>();
   private linked = new Map<string, Item>();
   // The deleted highlights that nothing says the look of.
@@ -104,11 +105,14 @@ export class Returns {
       else this.fromReader ??= this.readReaderIds();
     const recognition = await this.recognition;
     const fromReader = await this.fromReader;
+    const unheld: Highlight[] = [];
     for (const { source, highlight } of unknown) {
       if (!this.keepMine) {
         // Readwise can give a highlight of Reader's a new ID, and in Reader it is the same one.
         const held = fromReader?.get(highlight.external_id ?? "");
         if (held !== undefined) pairs.set(highlight.id, held);
+        else if (saved.completed !== undefined && this.older(highlight, saved))
+          unheld.push(highlight);
         continue;
       }
       const match = recognition?.find(source, highlight) ?? "new";
@@ -119,9 +123,12 @@ export class Returns {
       if (match === "held back") waiting.push(highlight.id);
       if (typeof match === "number") {
         pairs.set(highlight.id, match);
-        countReturned(saved, this.now());
+        // Readwise gave it a new ID: Reader sent nothing again.
+        if (source.source !== "reader") countReturned(saved, this.now());
       } else this.fates.set(highlight.id, "aside");
     }
+    for (const [id, held] of await this.purgedInReader(unheld))
+      pairs.set(id, held);
     if (fresh && this.unknown.size > 0)
       this.untold =
         noteUnknown(saved, this.unknown.size, this.now()) || this.untold;
@@ -196,6 +203,7 @@ export class Returns {
     if (
       this.keepMine &&
       row !== undefined &&
+      entry.properties["readwise_source"] !== "reader" &&
       row.properties["readwise_updated_at"] !==
         entry.properties["readwise_updated_at"] &&
       putBack(row, entry.properties).length > 0
@@ -252,6 +260,24 @@ export class Returns {
         found.set(external, id);
     }
     return found;
+  }
+
+  /** The earlier Highlights ID, of a row deleted for good, that each of these from Reader had. */
+  private async purgedInReader(
+    highlights: readonly Highlight[],
+  ): Promise<Map<number, number>> {
+    if (highlights.length === 0) return new Map();
+    const ids = new Map<string, number[]>();
+    for (const [id, { one }] of await (this.exported ??= this.readExport()))
+      if (validId(one.external_id))
+        ids.set(one.external_id, [...(ids.get(one.external_id) ?? []), id]);
+    const earlier = highlights.flatMap(({ id, external_id: external }) =>
+      (ids.get(external ?? "") ?? [])
+        .filter((was) => was !== id)
+        .map((was) => [id, was] as const),
+    );
+    const purged = await this.purged(earlier.map(([, was]) => this.link(was)));
+    return new Map(earlier.filter(([, was]) => purged.has(this.link(was))));
   }
 
   private async readLibrary(
