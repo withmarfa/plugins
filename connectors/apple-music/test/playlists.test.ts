@@ -661,6 +661,32 @@ describe("a write whose answer is lost", () => {
       w.marfa.rows.filter((one) => one.type === playlistType),
     ).toHaveLength(1);
   });
+
+  it.each([
+    ["Music", "Marfa"],
+    ["Marfa", "Music"],
+  ])(
+    "says that both sides set a description since, in %s and then in %s, of which Music gives no time",
+    async (...order) => {
+      await ok(w);
+      const { id } = made("Road trip");
+      w.bridge.lostAnswers.push(/^\/v1\/music\/playlists$/);
+      await ok(w);
+      const [list] = [...w.bridge.playlists.values()];
+      if (list === undefined) throw new Error("no playlist");
+      for (const side of order) {
+        w.marfa.advance(3_600_000);
+        w.harness.clock.advance(3_600_000);
+        if (side === "Marfa") w.marfa.edit(id, { description: "Mine" });
+        else list.description = "Theirs";
+      }
+      await ok(w);
+      expect(problems(w)).toHaveProperty(`conflict-kept:${id}`);
+      await ok(w);
+      expect(list.description).toBe("Mine");
+      expect(w.marfa.byId(id).properties["description"]).toBe("Mine");
+    },
+  );
 });
 
 describe("a write kept for an answer that was lost", () => {

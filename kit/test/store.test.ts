@@ -41,6 +41,14 @@ it.each<[string, Partial<Agreement>]>([
   ["what the vendor moved", { moved: { note: "2" } }],
   ["the marks of what waits", { edited: { note: "2" } }],
   ["a conflict yet to be said", { unsaid: { kept: ["note"] } }],
+  [
+    "the tries of a create",
+    {
+      begun: [
+        { from: "2026-09-28T10:00:00.000Z", to: "2026-09-28T10:00:30.000Z" },
+      ],
+    },
+  ],
 ])("leaves out %s where the agreement has no room for it", async (_, extra) => {
   const bare: Agreement = {
     vendor: { note: "1" },

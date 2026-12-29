@@ -75,6 +75,14 @@ export function occurrenceOf(
 
 export type AgreedState = "active" | "archived" | "trashed";
 
+// When it was sent and when it ended.
+interface Try {
+  readonly from: string;
+  readonly to: string;
+  // It ended with no answer, so somebody can have changed the item before then.
+  readonly lost?: true;
+}
+
 export interface PairedStatus {
   // Omitted until the original vendor word is known; null is an observed clear.
   vendor?: string | null;
@@ -116,6 +124,7 @@ export const agreedAs = ({
 // Fields kept as Marfa has them over the vendor's change, and the reverse.
 export interface Conflicts {
   readonly kept?: readonly string[];
+  readonly doubted?: readonly string[];
   readonly lost?: readonly string[];
   readonly replaced?: readonly string[];
 }
@@ -152,9 +161,9 @@ export interface Agreement {
   // When the create that made and linked the row was first sent, until a change
   // is carried: its fields were never agreed.
   made?: string;
-  // When a create that gave no answer was sent and when it ended, until the next
-  // agreement: an item last changed between the two is as the vendor made it.
-  begun?: { from: string; to: string };
+  // The last tries of a create whose answer didn't say what it made, until the next
+  // agreement: an item last changed within one of them is as the vendor made it.
+  begun?: Try[];
   // The conflicted copy a declined edit, or one the vendor's later change
   // replaces, is kept in, saved before it is asked for so a retry after a
   // crash asks for the same one: the copy's id and a mark of the person's
@@ -718,16 +727,27 @@ export function laterThan(
 }
 
 // A vendor can state its times to the second.
-export function isWithin(
-  { from, to }: { readonly from: string; readonly to: string },
+export const isSince = (time: string, from: string): boolean =>
+  Date.parse(time) >= Math.floor(Date.parse(from) / 1000) * 1000;
+
+// The try that the item was last changed within.
+export const madeIn = (
+  { begun }: Agreement,
   time: string | undefined,
-): boolean {
-  if (time === undefined) return true;
-  const at = Date.parse(time);
-  return (
-    at >= Math.floor(Date.parse(from) / 1000) * 1000 && at <= Date.parse(to)
-  );
-}
+): Try | undefined =>
+  time === undefined
+    ? undefined
+    : begun?.find(
+        ({ from, to }) =>
+          isSince(time, from) && Date.parse(time) <= Date.parse(to),
+      );
+
+const triesKept = 4;
+
+export const withTry = (agreement: Agreement, last: Try): Agreement => ({
+  ...agreement,
+  begun: [...(agreement.begun ?? []), last].slice(-triesKept),
+});
 
 // The fields the entry says nothing of, which the row keeps as it holds them.
 export function leftAsHeld(
@@ -870,19 +890,21 @@ export function agreedOn(
   };
 }
 
-// The vendor started the item with these, which the row has yet to take: no change
-// of the vendor's, so an edit of one is carried over it.
+// The vendor started the item with these, no change of the vendor's: an edit of one
+// is carried over it, and the row takes one where it was agreed to hold none.
 export function startedWith(
   agreement: Agreement,
   marks: Readonly<Record<string, string>>,
 ): Agreement {
-  if (Object.keys(marks).length === 0) return agreement;
+  const fields = Object.keys(marks);
+  if (fields.length === 0) return agreement;
+  const untaken = fields.filter((field) => at(agreement.marfa, field) === "");
   return {
     ...agreement,
     vendor: { ...agreement.vendor, ...marks },
     moved: {
       ...agreement.moved,
-      ...Object.fromEntries(Object.keys(marks).map((field) => [field, ""])),
+      ...Object.fromEntries(untaken.map((field) => [field, ""])),
     },
   };
 }
@@ -1122,6 +1144,9 @@ export interface Merged {
   readonly agreement: Agreement;
   readonly lost: readonly string[];
   readonly kept: readonly string[];
+  // Kept over a value that the vendor started the item with, or was changed to
+  // while its create got no answer.
+  readonly doubted?: readonly string[];
   // Changed by both sides and carried for `onChange` to merge.
   readonly merging: readonly string[];
   readonly putBack: readonly string[];

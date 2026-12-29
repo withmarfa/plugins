@@ -18,6 +18,15 @@ afterEach(async () => {
   await w.close();
 });
 
+// Moves the three clocks on together, which each start at a time of their own.
+function later(ms: number): void {
+  w.harness.clock.advance(ms);
+  const now = w.harness.clock.now().getTime();
+  w.marfa.advance(now - w.marfa.time);
+  // The stub moves its own a minute on before each change.
+  w.raindrop.setClock(new Date(now - 60_000).toISOString());
+}
+
 const bookmarkType = "raindrop.bookmark";
 const collectionType = "raindrop.collection";
 const highlightType = "raindrop.highlight";
@@ -179,6 +188,42 @@ describe("a create whose answer was lost", () => {
       w.marfa.rows.filter((one) => one.type === bookmarkType),
     ).toHaveLength(1);
   });
+
+  it.each([
+    { order: ["raindrop", "marfa"], ends: "Mine", said: "conflict-kept" },
+    { order: ["marfa", "raindrop"], ends: "Theirs", said: "conflict-lost" },
+  ] as const)(
+    "leaves a note that both sides set since to the later of them: $order",
+    async ({ order, ends, said }) => {
+      await ok();
+      later(0);
+      w.raindrop.lose(/^POST raindrop$/);
+      const { id } = person(bookmarkType, {
+        url: "https://example.org/both",
+        title: "Both",
+      });
+      await run();
+      const [made] = [...w.raindrop.bookmarks.keys()];
+      const sets = {
+        raindrop: () => {
+          w.raindrop.edit(made ?? 0, { note: "Theirs" });
+        },
+        marfa: () => {
+          w.marfa.edit(id, { notes: "Mine" });
+        },
+      };
+      for (const side of order) {
+        later(3_600_000);
+        sets[side]();
+      }
+      later(60_000);
+      await ok();
+      expect(problems()).toHaveProperty(`${said}:${id}`);
+      await ok();
+      expect(w.raindrop.bookmarks.get(made ?? 0)?.note).toBe(ends);
+      expect(w.marfa.byId(id).properties["notes"]).toBe(ends);
+    },
+  );
 
   // Sets Raindrop's clock so the next thing it makes is stamped `skew` from Marfa's clock.
   function skewed(skew: number): void {

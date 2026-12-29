@@ -65,6 +65,7 @@ interface Service extends Vendor {
   starts: Readonly<Record<string, string>>;
   // How far its clock runs ahead of Marfa's, in milliseconds.
   ahead: number;
+  isTimed: boolean;
   // Takes from a create only what it names as changed.
   isStrict: boolean;
   // Fails the next change before the service takes it, or after.
@@ -80,7 +81,7 @@ function service(answers: boolean, journaled: boolean): Service {
   const entryOf = (id: string): Entry => ({
     source_id: `a:${id}`,
     properties: { ...things.get(id), vendor_id: id },
-    changed_at: changed.get(id) ?? "2026-09-25T00:00:00.000Z",
+    ...(held.isTimed && { changed_at: changed.get(id) }),
   });
   const put = (id: string, properties: Record<string, unknown>): void => {
     things.set(id, properties);
@@ -97,6 +98,7 @@ function service(answers: boolean, journaled: boolean): Service {
     seen: (id) => (things.has(id) ? entryOf(id) : undefined),
     starts: { status: "open" },
     ahead: 0,
+    isTimed: true,
     isStrict: false,
     loses: undefined,
     journaled,
@@ -354,13 +356,17 @@ describe.each(ways)(
       await runs(held, 2);
       expect(held.things.size).toBe(0);
     };
-    const restored = async (status: string, note: string): Promise<void> => {
+    const restored = async (
+      status: string,
+      note: string,
+      said: string[] = [],
+    ): Promise<void> => {
       harness.server.advance(1000);
       harness.server.restore(id);
-      for (let run = 0; run < 2; run += 1) {
-        await runs(held);
-        expect(harness.problems()).toEqual({});
-      }
+      await runs(held);
+      expect(Object.keys(harness.problems())).toEqual(said);
+      await runs(held);
+      expect(harness.problems()).toEqual({});
       expect(both(held, place, id)).toEqual([status, status]);
       if (isWhole) {
         expect(held.things.get(`made-${id}`)?.["note"]).toBe(note);
@@ -380,7 +386,12 @@ describe.each(ways)(
         };
         await unread();
         await binned();
-        await restored("done", "Mine");
+        const isDoubtful = isWhole && loses === "after";
+        await restored(
+          "done",
+          "Mine",
+          isDoubtful ? [`conflict-doubted:${id}`] : [],
+        );
       },
     );
 
@@ -402,7 +413,13 @@ describe.each(ways)(
         await unread();
         await binned();
         edits();
-        await restored("done", "Mine");
+        // The service's note may be a change from before the create gave up.
+        const isDoubtful = isWhole && loses === "after";
+        await restored(
+          "done",
+          "Mine",
+          isDoubtful ? [`conflict-kept:${id}`] : [],
+        );
       },
     );
 
@@ -418,6 +435,38 @@ describe.each(ways)(
       await binned();
       await restored("open", "Started");
     });
+
+    it.each([10_000, 40_000])(
+      "is made again with what the service set %d ms after it made it, for a create that gave up after 30 s",
+      async (after) => {
+        const { vendorIdFor } = held;
+        const theirs = (): void => {
+          held.put(`made-${id}`, {
+            ...held.things.get(`made-${id}`),
+            note: "Theirs",
+          });
+        };
+        held.loses = "after";
+        held.vendorIdFor = (change) => {
+          try {
+            return vendorIdFor?.(change);
+          } catch (error) {
+            harness.server.advance(10_000);
+            if (after < 30_000) theirs();
+            harness.server.advance(20_000);
+            throw error;
+          }
+        };
+        await unread();
+        held.vendorIdFor = vendorIdFor;
+        if (after > 30_000) {
+          harness.server.advance(10_000);
+          theirs();
+        }
+        await binned();
+        await restored("open", "Theirs");
+      },
+    );
   },
 );
 
@@ -730,6 +779,177 @@ describe.each(
       edits(null);
       await agree(given);
     });
+  },
+);
+
+describe.each(
+  unfilled.flatMap((one) =>
+    [true, false].map((answers) => ({ ...one, answers })),
+  ),
+)(
+  "a $name that both sides set before a later try finds the item, $place, answers $answers",
+  ({ place, name, given, edit, answers }) => {
+    const shown = name === "status" ? field(place) : name;
+    const theirs = name === "status" ? "off" : "Theirs";
+    let held: Service;
+    let id: string;
+    const sets = {
+      marfa: (): void => {
+        harness.server.edit(id, { [shown]: edit });
+      },
+      service: (): void => {
+        held.put(`made-${id}`, {
+          ...held.things.get(`made-${id}`),
+          [name]: theirs,
+        });
+      },
+    };
+    const agree = async (value: string, said: string): Promise<void> => {
+      await runs(held);
+      const first = harness.problems();
+      await runs(held);
+      expect(Object.keys({ ...first, ...harness.problems() })).toEqual([
+        `${said}:${id}`,
+      ]);
+      await runs(held);
+      expect(harness.problems()).toEqual({});
+      expect([
+        held.things.get(`made-${id}`)?.[name],
+        harness.server.byId(id).properties[shown],
+      ]).toEqual([value, value]);
+    };
+
+    beforeEach(async () => {
+      harness.server.types.set(own, plain);
+      const mapped = { ...plain, id: target };
+      delete mapped.link_field;
+      harness.server.types.set(target, mapped);
+      carry(place);
+      if (place === "mapped")
+        Object.assign(harness.server.mapping.kinds["entry"]?.fields ?? {}, {
+          note: { from: "note" },
+        });
+      held = service(answers, true);
+      held.kindType = plain;
+      held.starts = { [name]: given };
+      await runs(held);
+      id = person(place);
+    });
+
+    const lost = async (): Promise<void> => {
+      held.loses = "after";
+      await runs(held);
+    };
+    const edits = (...order: readonly (keyof typeof sets)[]): void => {
+      for (const side of order) {
+        harness.server.advance(3_600_000);
+        sets[side]();
+      }
+    };
+
+    it.each(["", ", for a state that names no try"])(
+      "goes to the later of the two, and the run says so%s",
+      async (state) => {
+        for (const order of [
+          ["service", "marfa"],
+          ["marfa", "service"],
+        ] as const) {
+          await lost();
+          edits(...order);
+          const saved = harness.agreement(id);
+          if (state !== "" && saved !== undefined)
+            Reflect.deleteProperty(saved, "begun");
+          if (order[1] === "marfa") await agree(edit, "conflict-kept");
+          else await agree(theirs, "conflict-lost");
+          id = person(place);
+        }
+      },
+    );
+
+    it.each([
+      { when: "the first", tries: 0 },
+      { when: "a second", tries: 1 },
+    ])(
+      "goes to the service where it was set in Marfa as $when try with no answer made the item, and the run says that it may have changed there",
+      async ({ tries }) => {
+        for (let left = tries; left > 0; left -= 1) {
+          held.loses = "before";
+          await runs(held);
+        }
+        held.duringChange = ({ kind }) => {
+          if (kind === "created") sets.marfa();
+        };
+        await lost();
+        held.duringChange = undefined;
+        await agree(edit, "conflict-doubted");
+      },
+    );
+
+    it("stays as set in Marfa where the service names no time, and the run says so", async () => {
+      held.isTimed = false;
+      await lost();
+      edits("marfa", "service");
+      await agree(edit, "conflict-kept");
+    });
+
+    it("is a conflict too where the service held the item before the create", async () => {
+      const { twoWayRead } = held;
+      held.twoWayRead = () => Promise.resolve();
+      held.put(`made-${id}`, { title: "One", [name]: theirs });
+      harness.server.advance(60_000);
+      held.duringChange = ({ kind }) => {
+        harness.server.advance(1000);
+        if (kind === "created") sets.marfa();
+      };
+      await runs(held);
+      held.duringChange = undefined;
+      if (twoWayRead) held.twoWayRead = twoWayRead;
+      await agree(edit, "conflict-kept");
+    });
+  },
+);
+
+describe.each(["mapped", "text"] as const)(
+  "a status and a note set while the kind was off, on an item that no run has read, %s",
+  (place) => {
+    it.each([undefined, "open", "later"])(
+      "stay in Marfa, and the run says that they weren't sent (first %s)",
+      async (first) => {
+        carry(place);
+        const kind = harness.server.mapping.kinds["entry"];
+        if (kind === undefined) throw new Error("not mapped");
+        Object.assign(kind.fields ?? {}, { note: { from: "note" } });
+        const held = service(false, true);
+        held.starts = { status: "open", note: "Started" };
+        await runs(held);
+        const id = person(place, first);
+        const { twoWayRead } = held;
+        held.twoWayRead = () => Promise.resolve();
+        await runs(held);
+        if (twoWayRead) held.twoWayRead = twoWayRead;
+        const turn = async (enabled: boolean): Promise<void> => {
+          kind.enabled = enabled;
+          harness.server.mapping.version += 1;
+          harness.server.saveMapping();
+          await runs(held);
+        };
+        await turn(false);
+        harness.server.advance(1000);
+        harness.server.edit(id, { [field(place)]: "done", note: "Mine" });
+        await turn(true);
+        for (let run = 0; run < 2; run += 1) {
+          const said = Object.keys(harness.problems());
+          expect(said).toContain(`edit-left:${id}`);
+          expect(said.filter((key) => key.startsWith("conflict"))).toEqual([]);
+          expect(harness.server.byId(id).properties).toMatchObject({
+            [field(place)]: "done",
+            note: "Mine",
+          });
+          await runs(held);
+        }
+        expect(held.changes).toHaveLength(1);
+      },
+    );
   },
 );
 

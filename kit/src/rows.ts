@@ -29,7 +29,7 @@ import {
   withoutSent,
   withoutWriting,
   earlier,
-  isWithin,
+  madeIn,
   type Adopt,
   type Agreement,
   type AgreedTags,
@@ -1791,14 +1791,8 @@ export class Rows {
     given: Entry,
   ): Readonly<Record<string, JsonValue>> {
     const { link, derived } = this.kind;
-    // As the vendor made it, which it does again.
-    const isAsMade =
-      agreement.begun !== undefined &&
-      given.changed_at !== undefined &&
-      isWithin(agreement.begun, given.changed_at);
     const compared = this.kind.fields.filter(
       (field) =>
-        !isAsMade &&
         field !== link &&
         !derived.has(field) &&
         !fileFields.includes(field) &&
@@ -2279,14 +2273,16 @@ export class Rows {
 
   // What a read first says of a field that a create made the item without is where
   // the vendor started it, if the item is as it was made. A status says so by its
-  // word too: one that a new item starts at, or that it was handed over with.
+  // word too: one that a new item starts at, or that it was handed over with. After
+  // a try with no answer it can be a change instead, so an edit made before it is
+  // `doubted`, and one made since is any conflict's.
   private asStarted(
     { changed_at, properties }: Entry,
     row: Item,
     agreement: Agreement,
     states: (field: string) => boolean,
-  ): Agreement {
-    const { attempted, begun, byHand, vendor } = agreement;
+  ): { agreement: Agreement; doubted: readonly string[] } {
+    const { attempted, byHand, edited, vendor, waiting } = agreement;
     const status = this.statusField();
     const paired =
       agreement.paired ??
@@ -2297,38 +2293,63 @@ export class Rows {
             type: row.type,
             properties: {},
           }));
-    const isAsMade = begun !== undefined && isWithin(begun, changed_at);
-    const next = !isAsMade
-      ? agreement
-      : startedWith(
-          agreement,
-          sideOf(
-            this.kind.fields.filter(
-              (field) =>
-                field !== status &&
-                states(field) &&
-                at(vendor, field) === "" &&
-                byHand?.includes(field) !== true,
-            ),
-            cleaned(properties),
+    const made = madeIn(agreement, changed_at);
+    const isEdited = (field: string): boolean =>
+      changedInMarfa(agreement, [field], row.properties).length > 0;
+    const isStart = (field: string): boolean =>
+      made !== undefined &&
+      (made.lost !== true ||
+        !isEdited(field) ||
+        laterThan(
+          changed_at,
+          lastEdited(
+            waiting?.[field],
+            edited?.[field],
+            mark(held(row.properties, field)),
+            row.updated_at,
           ),
-        );
+        ));
+    const starts = sideOf(
+      this.kind.fields.filter(
+        (field) =>
+          field !== status &&
+          isStart(field) &&
+          states(field) &&
+          at(vendor, field) === "" &&
+          byHand?.includes(field) !== true,
+      ),
+      cleaned(properties),
+    );
+    const next = startedWith(agreement, starts);
+    const doubted =
+      made?.lost === true
+        ? Object.keys(starts).filter(
+            (field) =>
+              isEdited(field) &&
+              starts[field] !== mark(held(row.properties, field)),
+          )
+        : [];
     if (
       status === undefined ||
       paired === undefined ||
       !isUnheard({ ...agreement, paired }, status) ||
       literalOf(row.properties, status) === paired.base
     )
-      return next;
+      return { agreement: next, doubted };
     const word = held(properties, statusVendorKey) ?? held(properties, status);
     const handed =
       typeof paired.base === "string"
         ? this.kind.fieldMap?.wordBack(paired.base)
         : undefined;
-    return typeof word === "string" &&
-      (isAsMade || word === handed || this.kind.startWords?.has(word) === true)
-      ? startedOn({ ...next, paired }, status, word, properties)
-      : next;
+    const isStartWord =
+      word === handed || this.kind.startWords?.has(String(word)) === true;
+    if (typeof word !== "string" || !(isStartWord || isStart(status)))
+      return { agreement: next, doubted };
+    return {
+      agreement: startedOn({ ...next, paired }, status, word, properties),
+      doubted:
+        isStartWord || made?.lost !== true ? doubted : [...doubted, status],
+    };
   }
 
   // The occurrence that the vendor states follows the dates that it was sent.
@@ -2505,9 +2526,9 @@ export class Rows {
     const kind = forRow(this.kind, row, entry);
     const unstated = leftAsHeld(entry);
     const states = (field: string): boolean => !unstated.has(field);
-    const agreement =
+    const { agreement, doubted = [] } =
       agreed === undefined
-        ? undefined
+        ? {}
         : this.asStarted(
             entry,
             row,
@@ -2562,6 +2583,7 @@ export class Rows {
       ),
       ...(plain.passed.length > 0 &&
         passes && { notCompleted: passes.notCompleted }),
+      doubted,
     };
     if (agreement === undefined) return merged;
     const replaces = (field: string): boolean =>
@@ -2691,7 +2713,8 @@ export class Rows {
       return [];
     const entry = this.partOf(given, item, fields);
     const merged = this.merged(entry, item, agreement);
-    const moved = new Set([...merged.kept, ...merged.taken]);
+    const { kept, taken, doubted = [] } = merged;
+    const moved = new Set([...kept, ...taken, ...doubted]);
     // Two of the vendor's words can read as one of the row's.
     const status = this.kind.fieldMap?.statusField();
     const word = entry.properties[statusVendorKey];
@@ -2868,7 +2891,8 @@ export class Rows {
 
   private report(id: string, merged: Merged, keeping: CopyKept = {}): void {
     if (merged.seeded.length > 0) this.seeded += 1;
-    if (merged.lost.length > 0 || merged.kept.length > 0) {
+    const { doubted = [] } = merged;
+    if (merged.lost.length + merged.kept.length + doubted.length > 0) {
       this.counts.conflicts += 1;
     }
     if (merged.lost.length > 0) {
@@ -2886,6 +2910,7 @@ export class Rows {
     if (merged.kept.length > 0) {
       this.sayKept(id, merged.kept);
     }
+    if (doubted.length > 0) this.sayDoubted(id, doubted);
     if (merged.putBack.length > 0) {
       this.hooks.condition(`put-back:${id}`, putBackText(id, merged.putBack));
     }
@@ -3960,6 +3985,14 @@ export class Rows {
     this.hooks.condition(
       `conflict-kept:${id}`,
       `the change made in Marfa to ${kept.join(", ")} on ${id} is the later one, so the vendor's is not written and Marfa's is carried back`,
+    );
+  }
+
+  sayDoubted(id: string, fields: readonly string[]): void {
+    const doubted = this.store.settled(id, "doubted", fields);
+    this.hooks.condition(
+      `conflict-doubted:${id}`,
+      `the create of ${id} got no answer, so the vendor may have made it with the ${doubted.map(namedField).join(", ")} that it holds, or changed that since; the change made in Marfa is carried over it`,
     );
   }
 

@@ -284,6 +284,10 @@ describe("what an event was made without, and a person set before Google's was r
     starts_at: "2026-11-02T09:00:00Z",
     ends_at: "2026-11-02T10:00:00Z",
   };
+  // One clock, so a time of Google's says whether the create made the event.
+  beforeEach(() => {
+    harness.clock.now = () => new Date(server.time);
+  });
   const insert = (call: Call): boolean => call.method === "POST";
   const inGoogle = (id: string): unknown[] => {
     const event = calendar.event(me, eventIdFor(id));
@@ -333,6 +337,43 @@ describe("what an event was made without, and a person set before Google's was r
       const count = writes().length;
       await landed();
       expect(writes()).toHaveLength(count);
+    },
+  );
+
+  it.each([
+    { order: ["google", "marfa"], ends: "From Marfa", said: "conflict-kept" },
+    { order: ["marfa", "google"], ends: "From Google", said: "conflict-lost" },
+  ] as const)(
+    "gives way to what somebody set in Google after a create with no answer, where that is the later: $order",
+    async ({ order, ends, said }) => {
+      await landed();
+      const { id } = made(planning);
+      const event = eventIdFor(id);
+      calendar.loseAnswer(insert);
+      await landed();
+      const sets = {
+        google: () => {
+          calendar.put(me, {
+            ...calendar.event(me, event),
+            description: "From Google",
+          });
+        },
+        marfa: () => {
+          server.edit(id, { description: "From Marfa" });
+        },
+      };
+      for (const side of order) {
+        server.advance(3_600_000);
+        sets[side]();
+      }
+      server.advance(60_000);
+      await landed();
+      expect(Object.keys(conditions())).toEqual([`${said}:${id}`]);
+      await landed();
+      await landed();
+      expect(conditions()).toEqual({});
+      expect(calendar.event(me, event)?.["description"]).toBe(ends);
+      expect(server.byId(id).properties["description"]).toBe(ends);
     },
   );
 });

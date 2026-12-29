@@ -16,6 +16,7 @@ import {
   isSettledPartly,
   settledPartly,
   held,
+  isSince,
   laterThan,
   mark,
   noteEdited,
@@ -37,6 +38,7 @@ import {
   withSentAs,
   type SentValue,
   withSentEdges,
+  withTry,
   type Agreement,
   type EdgeWrite,
   type Unsent,
@@ -6069,6 +6071,8 @@ export async function runOnce<E extends SettingsDeclaration>(
   // Whether this run sent a delete the vendor took, or may have taken.
   let deleteSent = false;
   let deleteTaken = false;
+  // The creates of this run whose answer is the item as they made it.
+  const asMade = new Set<string>();
   const invoke = async <T>(
     given: Change,
     operation: "change" | "remake",
@@ -6086,13 +6090,19 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
     const deletes = change.kind === "trashed" || change.kind === "purged";
     const from = clock.now().toISOString();
-    const noteBegun = (): void => {
+    const isAgain =
+      change.attempted !== undefined || outbound.has(change.item.id);
+    const noteTry = (isLost: boolean): void => {
       const agreement = store.get(change.item.id);
       if (change.kind === "created" && agreement !== undefined)
-        store.set(change.item.id, {
-          ...agreement,
-          begun: { from, to: clock.now().toISOString() },
-        });
+        store.set(
+          change.item.id,
+          withTry(agreement, {
+            from,
+            to: clock.now().toISOString(),
+            ...(isLost && { lost: true }),
+          }),
+        );
     };
     activeOutbound = {
       change: structuredClone(change),
@@ -6109,7 +6119,6 @@ export async function runOnce<E extends SettingsDeclaration>(
           ? new Refused(error.message)
           : error;
       });
-      noteBegun();
       checkDurability();
       if (outboundBusy || phase.rootInFlight > 0) {
         phase.unfinishedOperations = true;
@@ -6119,17 +6128,24 @@ export async function runOnce<E extends SettingsDeclaration>(
       // One left unsettled under a trash or purge waits, named by the replay.
       if (pending !== undefined && !pending.acknowledged && !supersedes)
         throw new Error("outbound success requires a durable acknowledgment");
+      const given = result as Entry | undefined;
+      const answer = pending === undefined ? given : pending.answer;
+      // A later try can find the item, and somebody can have changed that since.
+      if (answer === undefined) noteTry(false);
+      else if (
+        change.kind === "created" &&
+        (answer.changed_at === undefined
+          ? !isAgain
+          : isSince(answer.changed_at, from))
+      )
+        asMade.add(change.item.id);
       if (operation === "change" || result !== false)
-        await toldVendor(
-          change,
-          operation,
-          pending?.answer ?? (result as Entry | undefined),
-        );
+        await toldVendor(change, operation, answer ?? given);
       if (deletes) deleteSent = deleteTaken = true;
       return result;
     } catch (error) {
       if (noRoom !== undefined) throw noRoom;
-      if (!saysNotTaken(error)) noteBegun();
+      if (!saysNotTaken(error)) noteTry(true);
       const held = outbound.get(change.item.id);
       const isOpen = held !== undefined && !held.acknowledged;
       // A refused trash leaves the create it overtook unrefused.
@@ -9715,6 +9731,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     const base = capturedBase ?? store.get(item.id);
     const creates = changeKind === "created";
+    const isStart = creates && asMade.has(item.id);
     const field = kind.fieldMap?.statusField() ?? kind.statusField;
     // A vendor makes a row live; a state beside the create is carried next.
     const later = creates && item.state !== "active";
@@ -9726,7 +9743,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       state: later ? "active" : agreedState(item.state),
       changed,
       answered,
-      ...(creates && {
+      ...(isStart && {
         unfilled: kind.fields.filter(
           (one) =>
             one !== kind.link &&
@@ -9739,8 +9756,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       coarsely: (properties) => finerOf(kind, { properties }, answered),
       occurrences: kind.occurrences,
     });
-    const begun = creates ? store.get(item.id)?.begun : undefined;
-    if (begun !== undefined && answered === undefined) next.begun = begun;
+    const begun = creates
+      ? !isStart && store.get(item.id)?.begun
+      : changeKind === "trashed" && base?.begun;
+    if (begun) next.begun = begun;
     const previous =
       creates && field !== undefined
         ? pairedAsMade(kind.fieldMap, field, item)
@@ -9791,7 +9810,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         else next.vendor[field] = known;
       }
       if (
-        creates &&
+        isStart &&
         !changed.includes(field) &&
         answered !== undefined &&
         word !== undefined
@@ -10620,8 +10639,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       const agreement = store.get(id);
       const type = inLane(id)?.item.type;
       if (agreement?.unsaid === undefined || type === undefined) continue;
-      const { kept, lost, replaced } = agreement.unsaid;
+      const { kept, doubted, lost, replaced } = agreement.unsaid;
       if (kept !== undefined) lane(type).rows.sayKept(id, kept);
+      if (doubted !== undefined) lane(type).rows.sayDoubted(id, doubted);
       if (lost !== undefined) lane(type).rows.sayLost(id, lost);
       if (replaced !== undefined) lane(type).rows.sayReplaced(id, replaced);
     }
