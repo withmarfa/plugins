@@ -652,6 +652,8 @@ export interface WatchContext<E extends SettingsDeclaration> {
   /** Acknowledges a vendor retry deadline before waiting; restart honors it. */
   readonly waitUntil: (retryAt: string) => Promise<void>;
   readonly log: Log;
+  /** Something the run did that needs nothing of the owner, such as a completion it left out. Its report says so where there is room, and nothing stands after it. */
+  readonly remark: (message: string) => void;
   readonly secret: Secret;
   /** Writes the vendor's id onto the link property at the change's version, retrying once if the row moved. A value another row carries is refused, naming both. */
   readonly setLink: (item: Item, value: string) => Promise<void>;
@@ -952,8 +954,8 @@ export interface Kind<K extends string = string> {
           row: Readonly<Record<string, unknown>>,
           entry: Readonly<Record<string, unknown>>,
         ) => boolean;
-        /** The fields that name the occurrence, such as the date and its time zone. */
-        readonly dates: readonly string[];
+        /** The fields that name the occurrence, the date itself first, such as the date and its time zone. */
+        readonly dates: readonly [string, ...string[]];
         /** The fields by which the row is completed, such as the status and its time, or none for a row that isn't. One of `dates` is refused. */
         readonly completedBy: (
           row: Readonly<Record<string, unknown>>,

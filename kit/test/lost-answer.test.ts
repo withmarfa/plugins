@@ -46,7 +46,11 @@ const coarser: Record<string, string> = {
   dropped: "done",
 };
 
-// A service with fewer words than Marfa, which answers an empty text as none.
+const inItsForm = (value: string): string =>
+  /^\d{4}-.*T/.test(value) ? new Date(value).toISOString() : value;
+
+// A service with fewer words than Marfa, which answers an empty text as none and
+// an instant in one form.
 class Service {
   values: Values = { title: "One", note: null, status: "open", due: null };
   repeats = false;
@@ -115,7 +119,9 @@ class Service {
     const taken = Object.fromEntries(
       Object.entries(values).map(([field, value]) => [
         field,
-        value === null || value === "" ? null : (coarser[value] ?? value),
+        value === null || value === ""
+          ? null
+          : (coarser[value] ?? inItsForm(value)),
       ]),
     );
     if (taken["status"] === "done" && this.repeats) {
@@ -199,6 +205,25 @@ describe.each([
         await service.lose(finer, fails);
         await service.runs();
         settled(service, finer, { ...service.values, ...there });
+      });
+
+      it.each(["2026-10-05T08:00:00Z", "2026-10-05T09:00:00+01:00"])(
+        "takes %s for the instant that the service gives back",
+        async (due) => {
+          await service.lose({ due }, fails);
+          service.set({ title: "Two" });
+          await service.runs();
+          settled(service, { due, title: "Two" }, { due: inItsForm(due) });
+        },
+      );
+
+      it("takes an instant that is later by less than a millisecond for another", async () => {
+        await service.lose({ due: "2026-10-05T08:00:00.123Z" }, fails);
+        service.set({ due: "2026-10-05T08:00:00.123456Z" });
+        await service.run();
+        await service.run();
+        expect(valueOf("due")).toBe("2026-10-05T08:00:00.123456Z");
+        expect(service.values["due"]).toBe("2026-10-05T08:00:00.123456Z");
       });
 
       it.each([
@@ -487,6 +512,83 @@ describe("one occurrence of an item that repeats", () => {
     expect(service.sent).toEqual([]);
   });
 
+  it("is not completed where the service moved back from the date that it was sent", async () => {
+    edit({ due: "day 5" });
+    await service.run();
+    service.set({ due: "day 1" });
+    edit({ status: "done" });
+    await service.run();
+    expect(said()).toContain("was completed in Marfa for day 5");
+    await service.runs();
+    settled(service, { status: "open", due: "day 1" });
+    expect(completions()).toBe(0);
+  });
+
+  it.each<[string, Fails | undefined, number]>([
+    ["answered", undefined, 2],
+    ["not answered", "after", 2],
+    ["taken by a run that was then killed", "killed", 2],
+    ["not taken", "before", 2],
+  ])(
+    "is completed on a new date though the row was reopened since one %s",
+    async (_what, fails, sends) => {
+      if (fails === undefined) {
+        edit({ status: "done" });
+        await service.run();
+      } else await service.lose({ status: "done" }, fails);
+      edit({ status: "open" });
+      edit({ due: "day 9" });
+      edit({ status: "done" });
+      await service.runs();
+      expect(service.values).toMatchObject({ status: "open", due: "day 10" });
+      expect([valueOf("status"), valueOf("due")]).toEqual(["open", "day 10"]);
+      expect(completions()).toBe(sends);
+    },
+  );
+
+  it("is completed once where the row was reopened and completed again on the same date", async () => {
+    edit({ status: "done" });
+    await service.run();
+    edit({ status: "open" });
+    edit({ status: "done" });
+    await service.runs();
+    settled(service, { status: "open", due: "day 2" });
+    expect(completions()).toBe(1);
+  });
+
+  it("is not completed on the service's date by a tick made while a run settles another", async () => {
+    service.held.conflictedCopy = { create: false };
+    edit({ due: "day 20" });
+    service.held.now = () => {
+      service.held.now = () => service.entry();
+      edit({ status: "done" });
+      service.set({ due: "day 2" });
+      return service.entry();
+    };
+    await service.runs();
+    expect(service.values).toMatchObject({ status: "open", due: "day 2" });
+    expect([valueOf("status"), valueOf("due")]).toEqual(["open", "day 2"]);
+    expect(copies().map(({ properties }) => properties["due"])).toEqual([
+      "day 20",
+    ]);
+    expect(completions()).toBe(0);
+  });
+
+  it("is not completed on the date that the service answers another edit with", async () => {
+    const answers = service.held.answer;
+    service.held.answer = (change) => {
+      service.held.answer = answers;
+      answers?.(change);
+      edit({ status: "done" });
+      service.set({ due: "day 2" });
+      return service.entry();
+    };
+    edit({ title: "Two" });
+    await service.runs();
+    settled(service, { status: "open", due: "day 2", title: "Two" });
+    expect(completions()).toBe(0);
+  });
+
   it("keeps a date that a person sets once the completion was sent", async () => {
     edit({ status: "done" });
     await service.run();
@@ -571,7 +673,7 @@ describe("an agreement saved by the last release", () => {
     service.values["due"] = "day 1";
     await service.runs(2);
     await service.lose({ status: "done" });
-    delete saved()["vendor"]?.["@occurrence"];
+    delete saved()["occurrence"];
     await service.runs();
     settled(service, { status: "open", due: "day 2" });
   });
@@ -582,7 +684,7 @@ describe("an agreement saved by the last release", () => {
     service.values["due"] = "day 1";
     await service.runs(2);
     await service.lose({ status: "done" }, "before");
-    delete saved()["vendor"]?.["@occurrence"];
+    delete saved()["occurrence"];
     edit({ title: "Two" });
     await service.runs();
     settled(service, { status: "open", due: "day 2", title: "Two" });
@@ -598,7 +700,7 @@ describe("an agreement saved by the last release", () => {
     service.set({ due: "day 2" });
     edit({ due: "day 2" });
     const { vendor: theirs, marfa } = saved();
-    delete theirs?.["@occurrence"];
+    delete saved()["occurrence"];
     const day = createHash("sha1").update('"day 2"').digest("hex").slice(0, 16);
     Object.assign(theirs ?? {}, { due: day });
     Object.assign(marfa ?? {}, { due: day });

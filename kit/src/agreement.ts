@@ -24,9 +24,6 @@ export const besideKey = "@beside";
 // Where an entry carries what it stated before the mapping left any of it out.
 export const statedKey = "@stated";
 
-// Where an agreement carries the mark of the occurrence that an item was at.
-export const occurrenceKey = "@occurrence";
-
 // In place of the time an agreement was settled for: it was last saved before its
 // kind began, or before the restore that brought it, and no run has settled it.
 export const unsettled = "unsettled";
@@ -48,6 +45,25 @@ function named(
       ? value.filter((one): one is string => typeof one === "string")
       : [],
   );
+}
+
+// The values of `occurrences.dates`, as the vendor stated them or was sent them.
+export type Occurrence = Readonly<Record<string, JsonValue>>;
+
+export const nextOccurrence = "next";
+
+// None where the item shows no date, as a cleared one leaves an item that
+// repeats where it is.
+export function occurrenceOf(
+  dates: readonly string[],
+  properties: Readonly<Record<string, unknown>>,
+): Occurrence | undefined {
+  const shown = cleaned(
+    Object.fromEntries(dates.map((field) => [field, held(properties, field)])),
+  );
+  return dates[0] !== undefined && mark(held(shown, dates[0])) !== ""
+    ? (shown as Occurrence)
+    : undefined;
 }
 
 export type AgreedState = "active" | "archived" | "trashed";
@@ -113,6 +129,9 @@ export interface Agreement {
   doubted?: true;
   link?: AgreedLink;
   changedAt?: string;
+  // The one that the two sides last agreed on, whether or not the item repeated,
+  // or the one after it, where a person completed that and then another.
+  occurrence?: Occurrence | typeof nextOccurrence;
   // When the value each of these holds in Marfa was last changed.
   waiting?: Record<string, string>;
   // The mark of that value, by which a later run tells an edit made since from
@@ -845,6 +864,15 @@ export function withSent(
   return { ...agreement, sent: Object.fromEntries(sent) };
 }
 
+export const wasSent = (
+  { sent }: Agreement,
+  field: string,
+  properties: Readonly<Record<string, unknown>>,
+): boolean =>
+  sent?.[field]?.some(
+    (one) => markOfSent(one) === mark(held(properties, field)),
+  ) === true;
+
 export const holdsSent = (agreement: Agreement | undefined): boolean =>
   agreement?.sent !== undefined ||
   agreement?.tags?.sent !== undefined ||
@@ -1331,6 +1359,9 @@ export function merge(input: MergeInput): Merged {
       agreement?.stateAt !== undefined && { stateAt: agreement.stateAt }),
     ...(agreement?.link !== undefined && { link: agreement.link }),
     ...(changedAt !== undefined && { changedAt }),
+    ...(agreement?.occurrence !== undefined && {
+      occurrence: agreement.occurrence,
+    }),
     ...(Object.keys(waiting).length > 0 && { waiting, edited }),
     ...(Object.keys(moved).length > 0 && { moved }),
     ...(sent.length > 0 && { sent: Object.fromEntries(sent) }),
@@ -1385,6 +1416,7 @@ export function asAgreedSince(
     "file",
     "unsaid",
     "changedAt",
+    "occurrence",
     ...(carries.status ? [] : (["paired"] as const)),
     ...(carries.connections ? [] : connectionParts),
   ] as const) {
@@ -1457,6 +1489,7 @@ export interface CarriedInput {
   readonly changed: readonly string[];
   readonly answered: Entry | undefined;
   readonly coarsely?: StatedCoarsely;
+  readonly dates?: readonly string[] | undefined;
 }
 
 export function carried(input: CarriedInput): Agreement {
@@ -1532,10 +1565,20 @@ export function carried(input: CarriedInput): Agreement {
     agreement?.sent,
     new Set(changed.filter((field) => !mayBeCoarser(field))),
   );
+  const { dates = [] } = input;
+  const occurrence = dates.some((field) => changed.includes(field))
+    ? occurrenceOf(
+        dates,
+        Object.fromEntries(
+          fields.map((field) => [field, held(properties, field)]),
+        ),
+      )
+    : undefined;
   return {
     vendor,
     marfa,
     state,
+    ...(occurrence !== undefined && { occurrence }),
     ...(Object.keys(moved).length > 0 && { moved }),
     ...(sent !== undefined && { sent }),
     ...(beforeBin !== undefined && { beforeBin }),

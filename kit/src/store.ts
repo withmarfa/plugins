@@ -968,7 +968,8 @@ export class Store {
     this.hooks?.changed(id);
     // An agreement rebuilt for its fields keeps the row's agreed tags, when it
     // was settled, who wrote what, what the vendor held before its trash, what
-    // the connector reads back, and what is yet to be said.
+    // the connector reads back, the occurrence it is at, and what is yet to be
+    // said.
     const was = this.get(id);
     const next: Agreement = { ...agreement };
     for (const key of [
@@ -980,6 +981,7 @@ export class Store {
       "wrote",
       "beforeTrash",
       "beside",
+      "occurrence",
       "unsaid",
     ] as const)
       if (next[key] === undefined && was?.[key] !== undefined)

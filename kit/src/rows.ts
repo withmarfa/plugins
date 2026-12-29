@@ -15,6 +15,7 @@ import {
   mark,
   marksOf,
   merge,
+  type MergeInput,
   outOfBin,
   saidSinceBin,
   sideOf,
@@ -30,7 +31,8 @@ import {
   type Agreement,
   type AgreedTags,
   type Merged,
-  occurrenceKey,
+  nextOccurrence,
+  occurrenceOf,
   sentIn,
   statedKey,
   type SentValue,
@@ -81,7 +83,14 @@ import {
   type TagChoice,
 } from "./tags.js";
 import { ownWord, unsentMark } from "./unsent.js";
-import { cleaned, copied, instant, uuidV7 } from "./values.js";
+import {
+  cleaned,
+  copied,
+  instant,
+  isInstant,
+  isOtherForm,
+  uuidV7,
+} from "./values.js";
 
 export interface Counts {
   created: number;
@@ -419,6 +428,10 @@ export function finerOf(
   const names = [
     ...(kind.finer?.(item.properties, entry.properties) ?? []),
     ...(status === undefined ? [] : [status]),
+    // Marfa keeps the form that an instant was written in, and a vendor its own.
+    ...kind.fields.filter((field) =>
+      isOtherForm(held(item.properties, field), held(entry.properties, field)),
+    ),
   ];
   for (const name of names)
     if (!kind.fields.includes(name) && !kind.omitted.has(name))
@@ -444,7 +457,7 @@ export function sentValues(
       const value = held(properties, field) as JsonValue | undefined;
       return [
         field,
-        isKept &&
+        (isKept || isInstant(value)) &&
         marked !== "" &&
         value !== undefined &&
         JSON.stringify(value).length <= finerLength
@@ -2021,7 +2034,13 @@ export class Rows {
       row.properties,
       entry,
     );
-    const next = agreeAnswered(agreement, taken, row, stated);
+    const next = this.withOccurrenceSent(
+      agreeAnswered(agreement, taken, row, stated),
+      agreement,
+      row,
+      entry,
+      taken,
+    );
     const status = this.statusField();
     const sent = status === undefined ? undefined : taken.get(status);
     if (
@@ -2048,15 +2067,49 @@ export class Rows {
     };
   }
 
+  // The occurrence that the vendor states follows the dates that it was sent.
+  private withOccurrenceSent(
+    next: Agreement,
+    before: Agreement,
+    { properties }: Item,
+    entry: Entry,
+    taken: ReturnType<typeof sentIn>,
+  ): Agreement {
+    const { occurrences, fields } = this.kind;
+    const stated = this.repeatingIn(entry);
+    if (
+      occurrences === undefined ||
+      stated === undefined ||
+      !occurrences.dates.some((field) => taken.has(field))
+    )
+      return next;
+    // A date that was sent can move the others with it.
+    const asSent = { ...properties };
+    for (const [field, { value }] of taken) asSent[field] = value;
+    const isAsSent =
+      occurrences.isShown(asSent, stated) ||
+      occurrences.dates.every(
+        (field) =>
+          !fields.includes(field) ||
+          taken.has(field) ||
+          unchangedAtVendor(before, [field], entry),
+      );
+    const occurrence = occurrenceOf(occurrences.dates, stated);
+    return isAsSent && occurrence !== undefined
+      ? { ...next, occurrence }
+      : next;
+  }
+
   // The fields by which the row completes an occurrence that the vendor isn't at,
   // where a completion sent now would use up another, and what to say of it.
+  // `lost` names the fields that go to the vendor's later value.
   private passesIn(
     row: Item,
     entry: Entry,
     agreement: Agreement,
-    agreed: Agreement,
+    lost: readonly string[],
   ): { fields: ReadonlySet<string>; notCompleted: string } | undefined {
-    const { occurrences } = this.kind;
+    const { occurrences, fields } = this.kind;
     const { properties } = row;
     const stated = this.repeatingIn(entry);
     const status = this.statusField();
@@ -2077,68 +2130,69 @@ export class Rows {
         throw new Error(
           `${field} is a date of an occurrence, not a completion`,
         );
-    if (
-      completes.length === 0 ||
-      !this.isElsewhere(row, entry, stated, agreed, status)
-    )
-      return undefined;
-    const now = occurrences.of(stated) ?? "";
-    const shown = Object.fromEntries(
-      dates
-        .filter((field) => held(properties, field) !== undefined)
-        .map((field) => [field, properties[field]]),
+    if (completes.length === 0) return undefined;
+    const isShown = occurrences.isShown(properties, stated);
+    const isDated = fields.includes(dates[0]);
+    const completedAt = lastEdited(
+      agreement.waiting?.[status],
+      agreement.edited?.[status],
+      mark(held(properties, status)),
+      row.updated_at,
     );
-    const then =
-      Object.keys(shown).length === 0
-        ? undefined
-        : occurrences.of({ ...stated, ...shown });
+    // Where no occurrence was kept, what the vendor changed after the completion
+    // can have come onto the row beside it, its next date too.
+    const isUnsure =
+      agreement.occurrence === undefined &&
+      (isShown || !isDated) &&
+      laterThan(agreement.changedAt, completedAt);
+    const isDateSet =
+      changedInMarfa(
+        agreement,
+        dates.filter((field) => fields.includes(field)),
+        properties,
+      ).length > 0;
+    const isStillThere =
+      (agreement.occurrence === nextOccurrence
+        ? isDateSet
+        : this.isAsAgreed(agreement, entry, stated)) &&
+      // The person completed the date that they set, which the vendor's replaces.
+      !lost.some((field) => dates.includes(field));
+    if (!isUnsure && (isShown || isStillThere)) return undefined;
+    const now = occurrences.of(stated) ?? "";
+    const then = !isDated
+      ? undefined
+      : occurrences.of({
+          ...stated,
+          ...(isDateSet || agreement.occurrence === nextOccurrence
+            ? occurrenceOf(dates, properties)
+            : agreement.occurrence),
+        });
     return {
       fields: new Set(completes),
       notCompleted: `${row.id} was completed in Marfa${then === undefined || then === now ? "" : ` for ${then}`}, but the vendor has it at ${now}, so no completion is sent now`,
     };
   }
 
-  // Whether the vendor went on to an occurrence that the row was not completed
-  // for, by a completion there or a new date, which look the same.
-  private isElsewhere(
-    { properties, updated_at }: Item,
+  // Whether the vendor is still at the occurrence that the two sides last agreed
+  // on. It leaves one by a completion there or a new date, which look the same.
+  private isAsAgreed(
+    agreement: Agreement,
     entry: Entry,
     stated: Readonly<Record<string, unknown>>,
-    agreed: Agreement,
-    status: string,
   ): boolean {
     const { occurrences, fields } = this.kind;
-    if (occurrences === undefined) return false;
-    const last = at(agreed.vendor, occurrenceKey);
-    const completedAt = lastEdited(
-      agreed.waiting?.[status],
-      agreed.edited?.[status],
-      mark(held(properties, status)),
-      updated_at,
-    );
-    // Where none was kept, what the vendor changed after the completion can have
-    // come onto the row beside it, its next date too.
-    const isUnsure = last === "" && laterThan(agreed.changedAt, completedAt);
-    if (occurrences.isShown(properties, stated)) return isUnsure;
-    // A row can hold the date only where the owner's mapping keeps it.
-    if (!occurrences.isShown(entry.properties, stated))
-      return last === ""
-        ? isUnsure ||
-            entry.changed_at === undefined ||
-            entry.changed_at !== agreed.changedAt
-        : last !== mark(occurrences.of(stated));
+    if (occurrences === undefined) return true;
+    // Where the completion that was sent took it isn't known.
+    if (agreement.occurrence === nextOccurrence) return false;
+    if (agreement.occurrence !== undefined)
+      return occurrences.isShown(agreement.occurrence, stated);
+    if (
+      entry.changed_at !== undefined &&
+      entry.changed_at === agreement.changedAt
+    )
+      return true;
     const dates = occurrences.dates.filter((field) => fields.includes(field));
-    const sent = this.sentTaken(agreed, dates, properties, entry);
-    const isAsLeft = dates.every(
-      (field) =>
-        sent.has(field) ||
-        unchangedAtVendor(agreed, [field], { properties: entry.properties }),
-    );
-    if (isAsLeft) return false;
-    // A date that was sent can move the others with it.
-    const asSent = { ...properties };
-    for (const [field, { value }] of sent) asSent[field] = value;
-    return !occurrences.isShown(asSent, stated);
+    return dates.length > 0 && unchangedAtVendor(agreement, dates, entry);
   }
 
   // What the entry states of an item that repeats.
@@ -2200,9 +2254,7 @@ export class Rows {
             row.properties,
           );
     const carriedBefore = this.again?.get(entry.source_id);
-    const passes =
-      agreed && agreement && this.passesIn(row, entry, agreement, agreed);
-    const plain = merge({
+    const merging: MergeInput = {
       fields: (fields ?? kind.fields).filter((field) =>
         kind.fields.includes(field),
       ),
@@ -2218,7 +2270,6 @@ export class Rows {
       finer: kind.finerNow,
       readBack: readBackIn(kind, row, entry),
       merges: kind.merges,
-      passes: passes?.fields,
       asAgreed: carriedBefore && new Set(carriedBefore),
       agreement,
       row: {
@@ -2228,7 +2279,14 @@ export class Rows {
         state: row.state,
       },
       entry,
-    });
+    };
+    const usual = merge(merging);
+    const passes =
+      agreement && this.passesIn(row, entry, agreement, usual.lost);
+    const plain =
+      passes === undefined
+        ? usual
+        : merge({ ...merging, passes: passes.fields });
     const merged = {
       ...this.withStatus(
         entry,
@@ -2389,11 +2447,12 @@ export class Rows {
   async settleCompared(
     given: Entry,
     id: string,
-    fields: readonly string[],
+    compared: readonly string[],
   ): Promise<readonly string[]> {
     const row = this.known(id);
     const agreement = this.store.get(id);
     if (row === undefined || agreement === undefined) return [];
+    const fields = this.withCompletion(compared, row);
     const entry = this.partOf(given, row, fields);
     // As for what the kit sends again, a refusal holds no progress back.
     this.again = new Map();
@@ -2411,6 +2470,27 @@ export class Rows {
     return kept.length > 0 && kept.length < fields.length
       ? this.settleCompared(given, id, kept)
       : [];
+  }
+
+  // A date that goes to the row alone would have a completion of the date before,
+  // which a person can still make until the row is written, count for it.
+  private withCompletion(
+    fields: readonly string[],
+    { properties }: Item,
+  ): readonly string[] {
+    const { occurrences, statusWords = [] } = this.kind;
+    const status = this.statusField();
+    if (
+      status === undefined ||
+      occurrences?.dates.some((field) => fields.includes(field)) !== true
+    )
+      return fields;
+    const completes = [...statusWords].flatMap((word) =>
+      occurrences.completedBy({ ...properties, [status]: word }),
+    );
+    return [
+      ...new Set([...fields, ...occurrences.dates, status, ...completes]),
+    ].filter((field) => this.kind.fields.includes(field));
   }
 
   private withStatus(
@@ -2566,7 +2646,7 @@ export class Rows {
     }
     this.vendorSaid.set(id, entry);
     const theirs = this.theirsOf(agreement, entry, was);
-    const stated = this.repeatingIn(entry);
+    const stated = statedIn(entry);
     const { occurrences } = this.kind;
     // What was settled of the row alone, without its date, leaves it at the last.
     const settles =
@@ -2576,10 +2656,8 @@ export class Rows {
       );
     const occurrence =
       stated !== undefined && settles
-        ? mark(occurrences?.of(stated))
-        : entry.keep === undefined
-          ? undefined
-          : was?.vendor[occurrenceKey];
+        ? occurrenceOf(occurrences?.dates ?? [], stated)
+        : agreement.occurrence;
     // Kept with nothing beside the row, so what stands in its place there can
     // be another field's still.
     const unsaid = this.kind.readsBack.some(
@@ -2590,9 +2668,7 @@ export class Rows {
     );
     this.store.set(id, {
       ...agreement,
-      ...(occurrence !== undefined && {
-        vendor: { ...agreement.vendor, [occurrenceKey]: occurrence },
-      }),
+      ...(occurrence !== undefined && { occurrence }),
       ...(theirs !== undefined && { theirs }),
       ...(tags !== undefined && { tags }),
       ...(value !== undefined && { link: agreedLink(value) }),
@@ -3869,8 +3945,16 @@ export class Rows {
       this.hooks.condition(key, message);
     const said = cleaned(answered.properties);
     const finer = finerOf(this.kind, row, answered);
+    // A read settles the next occurrence together with a completion of this one.
+    const { occurrences } = this.kind;
+    const left: readonly string[] =
+      occurrences?.of(said) !== undefined &&
+      !this.isAsAgreed(known, answered, said)
+        ? occurrences.dates
+        : [];
     const taken = kind.fields.filter(
       (field) =>
+        !left.includes(field) &&
         known.byHand?.includes(field) !== true &&
         unsent[field] === undefined &&
         field !== this.kind.link &&

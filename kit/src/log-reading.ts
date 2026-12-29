@@ -1,11 +1,15 @@
 import {
+  agreedOn,
   agreedState,
   changedInMarfa,
   createKey,
   lastEdited,
   laterThan,
+  marksOf,
+  nextOccurrence,
   noteWaiting,
   stateKey,
+  wasSent,
   type Agreement,
 } from "./agreement.js";
 import type { Item } from "./define.js";
@@ -24,7 +28,7 @@ import {
   type Spec,
 } from "./rows.js";
 import { fromBefore } from "./settling.js";
-import { statusAsSeen, statusUnsent } from "./status.js";
+import { literalOf, pairedOn, statusAsSeen, statusUnsent } from "./status.js";
 import { purgeOf, type CarriedKind, type Purge } from "./store.js";
 import type { Seen } from "./watch.js";
 
@@ -273,16 +277,62 @@ export function readEdits(
   return { agreed, next, own, ...(remade !== undefined && { remade }) };
 }
 
+// An item that repeats is open again once the vendor took a completion of it. A
+// row that a person reopened, gave another date and completed again, before a
+// read showed that, holds the word that was sent, though for that other date.
+function completedAgain(
+  kind: Spec,
+  { frames }: Seen,
+  agreement: Agreement,
+): Agreement {
+  const { fieldMap, fields } = kind;
+  const { completedBy, dates } = kind.occurrences ?? {};
+  const field = fieldMap?.statusField() ?? kind.statusField;
+  const latest = frames.at(-1)?.item;
+  if (
+    completedBy === undefined ||
+    dates === undefined ||
+    field === undefined ||
+    latest === undefined ||
+    agreement.occurrence === undefined
+  )
+    return agreement;
+  const isDone = ({ properties }: Item): boolean =>
+    completedBy(properties).length > 0;
+  const open = frames.findLast(({ item }) => !isDone(item))?.item;
+  const isChanged = (names: readonly string[]): boolean =>
+    changedInMarfa(
+      agreement,
+      names.filter((name) => fields.includes(name)),
+      latest.properties,
+    ).length > 0;
+  if (open === undefined || !isDone(latest) || !isChanged(dates))
+    return agreement;
+  const next: Agreement = { ...agreement, occurrence: nextOccurrence };
+  if (isChanged([field]))
+    return wasSent(agreement, field, latest.properties) ? next : agreement;
+  const { paired } = agreement;
+  return {
+    ...agreedOn(next, marksOf([field], open.properties)),
+    ...(paired !== undefined && {
+      paired: pairedOn(fieldMap, paired, literalOf(open.properties, field)),
+    }),
+  };
+}
+
 export function observe(
   kind: Spec,
   seen: Seen,
   agreed: Agreement,
 ): { next: Agreement; own: number } {
   const latest = seen.frames.at(-1)?.item;
-  const agreement =
+  const agreement = completedAgain(
+    kind,
+    seen,
     latest === undefined
       ? agreed
-      : statusAsSeen(kind.fieldMap, agreed, latest.properties);
+      : statusAsSeen(kind.fieldMap, agreed, latest.properties),
+  );
   const waiting: Record<string, string> = { ...agreement.waiting };
   Reflect.deleteProperty(waiting, stateKey);
   let edited = agreement.edited;

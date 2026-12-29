@@ -21,7 +21,6 @@ import {
   noteEdited,
   noteWaiting,
   occurredKey,
-  occurrenceKey,
   outOfBin,
   sideOf,
   stateEdited,
@@ -1686,8 +1685,7 @@ function returning(
   const vendor: Record<string, string> = {};
   for (const [field, mark] of Object.entries(agreement.vendor))
     if (
-      (!field.startsWith("@") ||
-        [occurredKey, occurrenceKey].includes(field)) &&
+      (!field.startsWith("@") || field === occurredKey) &&
       !older.includes(field)
     )
       vendor[field] = restored[field] ?? mark;
@@ -3231,6 +3229,10 @@ export async function runOnce<E extends SettingsDeclaration>(
   ];
   const raised = new Map<string, string>(applied.conditions);
   const remarks = new Set<string>();
+  const remark = (message: string): void => {
+    logger.info(message);
+    remarks.add(message);
+  };
   for (const [key, condition] of setup.narrowed?.conditions ?? []) {
     raised.set(key, condition);
   }
@@ -3870,10 +3872,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     note: (message: string): void => {
       logger.info(message);
     },
-    remark: (message: string): void => {
-      logger.info(message);
-      remarks.add(message);
-    },
+    remark,
     dealtWith: (type: string, entry: Entry): void => {
       aside.letGo({ type, entry, link: linkIn(type, entry) });
     },
@@ -5347,6 +5346,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       },
     },
     log,
+    remark,
     secret,
     setLink: async (item, value) => {
       const { rows, spec } = lane(item.type);
@@ -9470,6 +9470,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       changed,
       answered,
       coarsely: (properties) => finerOf(kind, { properties }, answered),
+      dates: kind.occurrences?.dates,
     });
     if (base?.paired !== undefined) next.paired = { ...base.paired };
     const taken = answered === undefined ? undefined : item.trashed_at;
