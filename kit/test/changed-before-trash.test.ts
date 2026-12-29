@@ -15,9 +15,14 @@ beforeEach(async () => {
   harness = await Harness.create();
   harness.server.grants = {
     type_permissions: { [linkedType.id]: "write" },
-    edge_permissions: { "parent-of": "write", [nearTo.id]: "write" },
+    edge_permissions: {
+      "parent-of": "write",
+      [nearTo.id]: "write",
+      [relatedTo.id]: "write",
+    },
   };
   harness.server.installConnection(nearTo);
+  harness.server.installConnection(relatedTo);
 });
 afterEach(() => harness.close());
 
@@ -34,6 +39,13 @@ const nearTo: ConnectionDefinition = {
   cardinality: "many-to-many",
   from_type_constraints: [linkedType.id],
   to_type_constraints: [linkedType.id],
+  property_schema: { position: { type: "number" } },
+};
+const relatedTo: ConnectionDefinition = {
+  id: "related-to",
+  cardinality: "many-to-many",
+  from_type_constraints: [linkedType.id],
+  to_type_constraints: [linkedType.id],
 };
 
 interface Page {
@@ -43,6 +55,9 @@ interface Page {
   favorite?: boolean;
   under?: string;
   near?: string[];
+  // The place of each of those, where the vendor keeps one.
+  places?: number[];
+  related?: string[];
   at?: string;
 }
 
@@ -77,7 +92,12 @@ function service(
           page.under === undefined
             ? []
             : [{ type: linkedType.id, id: page.under }],
-        [nearTo.id]: (page.near ?? []).map((one) => ({
+        [nearTo.id]: (page.near ?? []).map((one, at) => ({
+          type: linkedType.id,
+          id: one,
+          ...(page.places !== undefined && { position: page.places[at] ?? 0 }),
+        })),
+        [relatedTo.id]: (page.related ?? []).map((one) => ({
           type: linkedType.id,
           id: one,
         })),
@@ -92,7 +112,10 @@ function service(
   const connector = defineConnector({
     name: "test",
     source: "test",
-    ...(owns === undefined && { connections: [childOf, nearTo] }),
+    ...(owns === undefined && {
+      connections: [childOf, nearTo, relatedTo],
+      symmetric: [relatedTo.id],
+    }),
     types: [
       {
         name: "entry",
@@ -496,6 +519,35 @@ describe.each([
     expect(said()).toEqual([]);
   });
 
+  it("keeps a connection to an item in the bin that the vendor had not changed, beside one that it added", async () => {
+    const f = serving({ x: {}, y: {}, a: { ...old, near: ["x"] } });
+    await f.once();
+    f.use.unread = unread;
+    f.held.set("a", { ...old, near: ["x", "y"] });
+    await binned("a", f);
+    harness.server.trash(row("x").id);
+    await restored("a", f);
+    expect(harness.server.targetsOf(row("a").id, nearTo.id).sort()).toEqual(
+      [row("x").id, row("y").id].sort(),
+    );
+    expect(said()).toEqual([]);
+  });
+
+  it("stands over an older reading that lags behind it", async () => {
+    const at = now();
+    const f = serving({ a: { ...old, at } });
+    await f.once();
+    f.use.unread = unread;
+    f.held.set("a", { ...theirs, tags: ["late"], at: now() });
+    f.use.fault = "before";
+    await binned("a", f);
+    f.held.set("a", { ...old, at });
+    await f.once();
+    expect([...f.held]).toEqual([]);
+    await restored("a", f);
+    expect(f.held.get("a+")).toMatchObject({ ...theirs, tags: ["late"] });
+  });
+
   it("is the item it moved under where that comes back in the same run", async () => {
     const f = serving({ top: {}, other: {}, a: { ...old, under: "top" } });
     await f.once();
@@ -692,20 +744,27 @@ it("is made again as the vendor had it where Marfa refuses the value, which the 
   expect(row("a").properties).toMatchObject({ title: "New", note: "Theirs" });
 });
 
-it.each([false, true])(
-  "is on both sides wherever the run of the trash or the restore stops (journaled: %s)",
-  async (journals) => {
+it.each([
+  ["", {}],
+  [", journaled", { journals: true }],
+  [", for a connector that reads nothing more", { blind: true }],
+])(
+  "is on both sides, with what is below it, wherever the run of the trash or the restore stops%s",
+  async (_how, uses) => {
     for (const moves of ["trash", "restore"] as const)
       for (let left = 1; ; left += 1) {
         const f = service({ a: { ...old } });
-        f.use.journals = journals;
+        Object.assign(f.use, uses);
         const link = `${moves}-${String(left)}`;
         const page = f.held.get("a") ?? {};
         f.held.clear();
         f.held.set(link, page);
+        f.held.set(`${link}-below`, { ...page, under: link });
         await f.once();
         const { id } = row(link);
+        const below = row(`${link}-below`).id;
         f.held.set(link, theirs);
+        f.held.set(`${link}-below`, { ...theirs, under: link });
         const stops = async (): Promise<boolean> => {
           let asked = 0;
           harness.server.beforeAnswer = ({ method, path }) => {
@@ -733,9 +792,12 @@ it.each([false, true])(
         await f.once();
         await f.once();
         const at = `${moves} after ${String(left)}`;
-        expect([...f.held.values()], at).toMatchObject([theirs]);
-        expect(harness.server.byId(id).properties["note"], at).toBe("Theirs");
-        harness.server.purgeById(id);
+        expect([...f.held.values()], at).toMatchObject([theirs, theirs]);
+        for (const one of [id, below])
+          expect(harness.server.byId(one).properties["note"], at).toBe(
+            "Theirs",
+          );
+        for (const one of [below, id]) harness.server.purgeById(one);
         f.held.clear();
         await f.once();
         if (!stopped) break;
@@ -743,6 +805,30 @@ it.each([false, true])(
   },
   120_000,
 );
+
+it("isn't deleted where the row has no room for the refusal either", async () => {
+  const f = service({});
+  f.use.blind = true;
+  const full = 16 * 1024;
+  for (let left = 0; left <= 400; left += 20) {
+    const link = `left-${String(left)}`;
+    f.held.set(link, { ...old });
+    await f.once();
+    const agreement = harness.agreement(row(link).id) as {
+      wrote?: Record<string, string>;
+    };
+    agreement.wrote = { pad: "" };
+    const size = JSON.stringify(agreement).length;
+    agreement.wrote = { pad: "p".repeat(full - left - size) };
+    f.held.set(link, { title: "One", note: "n".repeat(9_000) });
+    harness.server.trash(row(link).id);
+    await f.run();
+    expect(f.held.has(link), link).toBe(true);
+    f.held.clear();
+    harness.server.purgeById(row(link).id);
+    await f.run();
+  }
+});
 
 describe("an item that nobody changed at the vendor", () => {
   const goes = async (f: ReturnType<typeof service>, id = "a") => {
@@ -794,6 +880,23 @@ describe("an item that nobody changed at the vendor", () => {
     f.held.set("top", {});
     await f.once();
     expect(f.held.has("a")).toBe(false);
+    expect(harness.agreement(row("a").id)).not.toHaveProperty("newer");
+  });
+
+  it("has nothing newer where the vendor names a connection on both its items, and it's agreed on the other", async () => {
+    const f = service({
+      a: { ...old, related: ["b"] },
+      b: { ...old, related: ["a"] },
+    });
+    f.use.fault = "before";
+    await f.once();
+    const [a, b] = [row("a").id, row("b").id];
+    const holds = harness.server.targetsOf(a, relatedTo.id).length > 0;
+    const [holder, other] = holds ? [a, b] : [b, a];
+    expect(harness.server.targetsOf(holder, relatedTo.id)).toEqual([other]);
+    harness.server.trash(other);
+    await f.once();
+    expect(harness.agreement(other)).not.toHaveProperty("newer");
   });
 
   it("goes though its agreement has no room for a restore", async () => {
@@ -851,6 +954,34 @@ describe("an item that nobody changed at the vendor", () => {
     expect(said()).toEqual([`tags-cap:${id}`]);
     await goes(f);
   });
+});
+
+it("has the places that the vendor gave what it's connected to just before the trash", async () => {
+  const f = service({
+    x: {},
+    y: {},
+    a: { ...old, near: ["x", "y"], places: [1, 2] },
+  });
+  await f.once();
+  const places = () =>
+    harness.server.edges
+      .filter(({ edge_type: type }) => type === nearTo.id)
+      .map(({ to_id: to, properties }) => [to, properties["position"]])
+      .sort();
+  const [x, y] = [row("x").id, row("y").id];
+  expect(places()).toEqual([
+    [x, 1],
+    [y, 2],
+  ]);
+  f.held.set("a", { ...old, near: ["x", "y"], places: [2, 1] });
+  await binned("a", f);
+  harness.server.restore(row("a").id);
+  f.use.remakes = "down";
+  await f.run();
+  expect(places()).toEqual([
+    [x, 2],
+    [y, 1],
+  ]);
 });
 
 it("is kept though the connector's own value has no room beside it", async () => {
