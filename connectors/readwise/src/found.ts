@@ -63,14 +63,13 @@ export class Found {
         ...(keyed === undefined ? [] : [keyed]),
       ].map((item) => [item.id, item]),
     );
-    const purged = links.some((link) => this.purged.has(link));
-    if (items.size > 1 || (items.size > 0 && purged))
-      throw new Error(
-        "Readwise identity conflict across existing rows or tombstones",
-      );
-    if (purged) return "purged";
+    if (items.size > 1)
+      throw new Error("Readwise identity conflict across existing rows");
     const item = items.values().next().value;
-    if (item !== undefined && ofAnotherAccount(item, this.account))
+    // A row still held outlasts one deleted for good beside it, such as a copy that was linked to the same highlight.
+    if (item === undefined)
+      return links.some((link) => this.purged.has(link)) ? "purged" : undefined;
+    if (ofAnotherAccount(item, this.account))
       throw new Error("Readwise identity conflict across accounts");
     return item;
   }

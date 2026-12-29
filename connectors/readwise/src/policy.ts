@@ -130,34 +130,67 @@ function fromReader(item: Item | undefined, entry: Entry | undefined): boolean {
   return (entry ?? item)?.properties["readwise_source"] === "reader";
 }
 
-function settling(
+// Readwise alone has the color of a highlight from Reader, and can give a new ID without it or with its own yellow.
+function keptColor(
   { keepMine }: PolicyConfig,
+  item: Item,
+  { properties }: Entry,
+): string[] {
+  // A mapped type can hold only one of the two.
+  const color = properties["readwise_color"] ?? properties["color"];
+  const { color: held, readwise_color: other } = item.properties;
+  const isMine =
+    keepMine &&
+    ((color === "yellow" && (held ?? other) !== undefined) ||
+      putBack(item, properties).includes("color"));
+  return color === undefined || isMine ? ["color", "readwise_color"] : [];
+}
+
+/** What a highlight from Reader keeps where Readwise gives it a new ID. */
+function keptFromReader(
+  config: PolicyConfig,
+  item: Item,
+  entry: Entry,
+): string[] {
+  const { properties, tags = [], favorite } = entry;
+  const color = keptColor(config, item, entry);
+  const kept = favorite === true ? color : [...color, "favorite"];
+  if (!config.keepMine) return kept;
+  const isNoteMine =
+    !properties["note"] || putBack(item, properties).includes("note");
+  return [
+    ...kept,
+    "text",
+    ...(isNoteMine ? ["note"] : []),
+    ...(tags.length === 0 ? ["tags"] : []),
+  ];
+}
+
+const withBothColors = (fields: readonly string[]): string[] => [
+  ...fields,
+  ...(fields.includes("color") ? ["readwise_color"] : []),
+];
+
+function settling(
+  config: PolicyConfig,
   item: Item,
   entry: Entry,
 ): Pick<RowPolicy, "adopt"> {
   const returned = entry.movedFrom !== undefined;
-  if (returned && !keepMine && fromReader(item, entry))
+  const older = () => putBack(item, entry.properties);
+  if (fromReader(item, entry)) {
+    if (returned) return { adopt: keptFromReader(config, item, entry) };
+    // Readwise passes a change on from Reader late, and until it has, its copy still holds what Marfa replaced.
+    const at = entry.properties["readwise_updated_at"];
+    const isUnchanged =
+      at !== undefined && at === item.properties["readwise_updated_at"];
+    return isUnchanged ? { adopt: withBothColors(older()) } : {};
+  }
+  if (returned)
     return {
-      // Reader has the note and tags, but Readwise alone the color and favorite, so a copy can come without them.
-      adopt: [
-        ...(entry.properties["readwise_color"] === undefined
-          ? ["color", "readwise_color"]
-          : []),
-        ...(entry.favorite === true ? [] : ["favorite"]),
-      ],
+      adopt: [...withBothColors(writableHighlightFields), "tags", "favorite"],
     };
-  const fields: readonly string[] = returned
-    ? writableHighlightFields
-    : keepMine
-      ? putBack(item, entry.properties)
-      : [];
-  return {
-    adopt: [
-      ...fields,
-      ...(fields.includes("color") ? ["readwise_color"] : []),
-      ...(returned ? ["tags", "favorite"] : []),
-    ],
-  };
+  return { adopt: config.keepMine ? withBothColors(older()) : [] };
 }
 
 // No API changes the text of a highlight from Reader, so an edit to it stays in Marfa and is never put back.
@@ -175,12 +208,21 @@ function highlightPolicy(
     writableHighlightFields,
     config.inboundOnly ? "observe" : "sync",
   );
-  if (managed || incoming || fromReader(item, entry))
+  // A conflicted copy holds what its original says of where it is from, and has no link until it is made.
+  const isUnmade =
+    entry === undefined && item?.properties["canonical_key"] === undefined;
+  if (managed || incoming || (!isUnmade && fromReader(item, entry)))
     fields["text"] = "observe";
   if (!managed && !incoming)
     return { fields, ...(item && entry && settling(config, item, entry)) };
+  const isRenewed =
+    item?.properties["readwise_id"] !== undefined &&
+    item.properties["readwise_id"] !== entry?.properties["readwise_id"];
   return {
     firstAgreement: "hold",
+    ...(config.keepMine &&
+      entry !== undefined &&
+      isRenewed && { adopt: keptColor(config, item, entry) }),
     fields: config.reader
       ? fields
       : { ...exportPolicy(type, item, entry).fields, ...fields },

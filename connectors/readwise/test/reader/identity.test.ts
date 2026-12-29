@@ -752,9 +752,7 @@ it("retains a historical canonical holder rather than replacing it with the acti
   const before = structuredClone(f.rows);
   const identities = await f.load();
   await identities.prepare(f.client, 5);
-  await expect(identities.resolve(f.document)).rejects.toThrow(
-    /existing states|tombstones/,
-  );
+  await expect(identities.resolve(f.document)).rejects.toThrow(/existing rows/);
   expect(f.rows).toEqual(before);
 });
 
@@ -834,7 +832,7 @@ it("requires complete paginated export evidence after an identity-cache restart"
   ).toBeGreaterThanOrEqual(2);
 });
 
-it("does not admit the active row through a retained canonical tombstone", async () => {
+it("goes on with the active row beside one deleted for good under the canonical link", async () => {
   const f = lifecycleFixture();
   const inspect = f.context.inspect;
   vi.spyOn(f.context, "inspect").mockImplementation(async (type, query) => {
@@ -854,7 +852,10 @@ it("does not admit the active row through a retained canonical tombstone", async
   });
   const identities = await f.load();
   await identities.prepare(f.client, 5);
-  await expect(identities.resolve(f.document)).rejects.toThrow(/tombstones/);
+  await expect(identities.resolve(f.document)).resolves.toMatchObject({
+    purged: false,
+    enrichment: { sourceId: "one:highlight:42" },
+  });
 });
 
 it.each(["active", "archived", "trashed"] as const)(

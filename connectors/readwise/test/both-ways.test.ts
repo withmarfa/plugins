@@ -107,6 +107,64 @@ describe("a highlight made in Marfa", () => {
   });
 });
 
+it("goes on carrying edits, and says what to do, where the highlights moved to a third type before a create was answered", async () => {
+  const run = await library({
+    ...book,
+    highlights: [{ id: 21, text: "Kindle passage" }],
+  });
+  const string = { type: "string" };
+  const onto = (id: string) => {
+    run.marfa.types.set(id, { id, fields: { text: string, note: string } });
+    run.marfa.mapping.version += 1;
+    run.marfa.mapping.kinds["highlight"] = {
+      enabled: true,
+      target_type: id,
+      tier: "feed",
+      fields: { text: { from: "text" }, note: { from: "note" } },
+    };
+    run.marfa.saveMapping();
+  };
+  onto("my.quote");
+  await run.once();
+  const source = run.marfa.row("primary:source:2").id;
+  const { id } = run.marfa.insert(undefined, { text: "Mine" }, "my.quote");
+  run.marfa.drawEdge(id, source, excerpt);
+  run.vendor.fail("lost", /^POST/);
+  await run.once();
+  expect(posted(run)).toBe(1);
+
+  onto("my.clipping");
+  run.vendor.sources[0]?.highlights.push({ id: 22, text: "Marked since" });
+  run.marfa.edit(source, { title: "Renamed" });
+  await run.once();
+  await run.once();
+  expect(run.vendor.sources[0]?.title).toBe("Renamed");
+  expect(run.rows("my.clipping")).toEqual([]);
+  expect(
+    run.marfa.problems.get("readwise")?.["readwise:create-unconfirmed"],
+  ).toContain("mapping-former:highlight");
+
+  run.marfa.mapping.rewrites = [
+    {
+      number: 1,
+      version: run.marfa.mapping.version,
+      kinds: ["highlight"],
+      requested_at: new Date().toISOString(),
+    },
+  ];
+  await run.once();
+  await run.once();
+  expect(posted(run)).toBe(2);
+  expect(
+    run
+      .rows("my.clipping")
+      .map(({ properties }) => properties["text"])
+      .sort(),
+  ).toEqual(["Kindle passage", "Marked since", "Mine"]);
+  expect(run.vendor.sources.at(-1)?.highlights).toHaveLength(1);
+  expect(problems(run)).toEqual([]);
+});
+
 it("a highlight made in Marfa comes in once where Readwise put off its note and its item left the type", async () => {
   const run = await library({ ...book, highlights: [] });
   await run.once();
@@ -117,8 +175,9 @@ it("a highlight made in Marfa comes in once where Readwise put off its note and 
   expect(posted(run)).toBe(1);
   run.marfa.retype(id, "test.other");
   pastTheLimit();
-  await expect(run.once()).rejects.toThrow("not confirmed");
+  await run.once();
   expect(run.rows("readwise.highlight")).toEqual([]);
+  expect(problems(run)).toContain("readwise:create-unconfirmed");
   expect(problems(run)).toContain(`outbound-pending:${id}`);
   run.marfa.retype(id, "readwise.highlight");
   await run.once();

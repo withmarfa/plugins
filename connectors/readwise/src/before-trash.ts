@@ -6,7 +6,7 @@ import {
   type JsonValue,
 } from "@withmarfa/connector";
 import { plainPassage, readwisePassageLimit } from "./display.js";
-import { everyPage } from "./highlight-create.js";
+import { everyPage, passedOn } from "./highlight-create.js";
 import {
   readerAnswer,
   readerHighlight,
@@ -137,22 +137,26 @@ async function noteOf(
   ).note;
 }
 
-// A row in the bin takes no new ID, so where Reader has the highlight too, Readwise can hold it under a later one than the row names.
+// A row in the bin takes no ID, so where Reader has the highlight too, Readwise can hold it under one that the row doesn't name.
 async function inReadwise(
-  item: Item,
+  change: Change,
   { reader, highlights }: Identities,
   context: OutboundContext,
   vendor: Vendor,
 ): Promise<HighlightDetail | undefined> {
+  const { item } = change;
   const known =
     reader === undefined
       ? highlights
       : ((await exportIdOf(item, context)) ?? highlights);
   const held =
     known === undefined ? undefined : await vendor.highlights.highlight(known);
-  return reader === undefined
-    ? held
-    : (held ?? (await sentAgain(known, context, vendor)));
+  if (reader === undefined || held !== undefined) return held;
+  const again = await sentAgain(known, context, vendor);
+  if (again !== undefined) return again;
+  const since = Date.parse(item.created_at);
+  const passed = await passedOn(reader, since, change, context, vendor);
+  return passed && (await vendor.highlights.highlight(passed.id));
 }
 
 export async function keepHeld(
@@ -166,12 +170,17 @@ export async function keepHeld(
   const left = unsaid(context);
   // Reader marks a document only by a passage it holds, which a row edited in Marfa may not have.
   const marks = reader !== undefined && text(item, "reader_passage") === "";
-  const detail = await inReadwise(item, identities, context, vendor);
+  const detail = await inReadwise(change, identities, context, vendor);
   const isManaged = isReaderManaged(item.type, item.properties);
-  // Reader takes far fewer reads a minute, but Highlights can lag behind it.
+  const isRenewed =
+    reader !== undefined &&
+    detail !== undefined &&
+    identities.highlights !== undefined &&
+    identities.highlights !== detail.id;
+  // Reader takes far fewer reads a minute, but Highlights can lag behind it, and its time for a new ID is when it gave that.
   const fromReader =
     reader !== undefined &&
-    (detail === undefined || !nothing(left) || isManaged);
+    (detail === undefined || !nothing(left) || isManaged || isRenewed);
   const document = fromReader
     ? await readerHighlight(reader, vendor)
     : undefined;
@@ -189,14 +198,11 @@ export async function keepHeld(
       }
     : { text: detail?.text, note: detail?.note };
   // Readwise can leave the color out when it gives a highlight a new ID.
-  const isColorUnsaid =
-    detail?.color === "" &&
-    identities.highlights !== undefined &&
-    identities.highlights !== detail.id;
+  const isColorUnsaid = isRenewed && detail.color === "";
   const color = isColorUnsaid
     ? text(item, "color") || text(item, "readwise_color")
     : detail?.color;
-  const changedAt = date(detail?.updated);
+  const changedAt = date(isRenewed ? document?.updated_at : detail?.updated);
   const tags = document
     ? Object.keys(document.tags ?? {})
     : detail

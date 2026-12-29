@@ -302,6 +302,51 @@ describe("a highlight binned and restored under a mapping", () => {
   });
 
   it.each([
+    ["on", "text", readerOn, ["text"]],
+    ["off", "text", {}, ["text"]],
+    ["off", "text and ID", {}, ["text", "readwise_id"]],
+  ] as const)(
+    "leaves Reader once Readwise says its color, made in Marfa and binned before then, with Reader %s and a type of its %s",
+    async (_, __, settings, names) => {
+      const run = await fixture(settings);
+      quotes(run, {
+        fields: Object.fromEntries(names.map((from) => [from, { from }])),
+      });
+      Object.assign(run.vendor.documents.get("doc-1") ?? {}, {
+        html_content: "<p>Made in Marfa</p>",
+      });
+      await run.once();
+      const { id } = run.marfa.insert(
+        undefined,
+        { text: "Made in Marfa" },
+        "my.quote",
+      );
+      const source = run.marfa.row("primary:source:1").id;
+      run.marfa.drawEdge(id, source, "excerpt-of");
+      run.vendor.readerReaches(false);
+      await run.once();
+      await binned(run, id);
+      const made = () =>
+        [...run.vendor.documents.values()].filter(
+          ({ content }) => content === "Made in Marfa",
+        );
+      expect(made()).toHaveLength(1);
+      run.vendor.readerReaches(true);
+      const [passed] = run.vendor.sources[0]?.highlights.slice(-1) ?? [];
+      Object.assign(passed ?? {}, { color: "pink" });
+      await run.once();
+      await run.once();
+      expect(made()).toEqual([]);
+      expect(conditions(run)).not.toContain("later run");
+      await restored(run, id);
+      await run.once();
+      expect(standing(run)).toContainEqual(
+        expect.objectContaining({ text: "Made in Marfa", color: "pink" }),
+      );
+    },
+  );
+
+  it.each([
     ["with", "Note"],
     ["in a document of its own under", undefined],
   ])(

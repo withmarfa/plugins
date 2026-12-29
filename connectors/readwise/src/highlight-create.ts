@@ -103,7 +103,7 @@ function documentOf(source: Item): string {
 }
 
 /** Where the highlight can be made, in the order to try: in Reader under its document, then in a source of Marfa's own. */
-function triesFor(change: Change): Try[] {
+function triesFor(change: Change, isRemake: boolean): Try[] {
   const { item } = change;
   refuseLong(item, "note");
   refuseLongTags(change);
@@ -121,13 +121,17 @@ function triesFor(change: Change): Try[] {
   const parent =
     text(item, "reader_parent_id") || (source ? documentOf(source) : "");
   if (parent !== "" && (row["readwise_source"] ?? "reader") === "reader") {
-    const passages = new Set([
+    const plain = plainPassage(passage);
+    const original = [
       text(item, "reader_passage"),
-      // Ahead of the text, which an edit can have cut to another passage Reader would find.
       plainPassage(text(item, "readwise_text")),
-      passage,
-      plainPassage(passage),
-    ]);
+    ];
+    // An edit can cut the text to another passage Reader would find. Made again, the highlight is still the original one, but a copy's original has a highlight already.
+    const isOther =
+      !isRemake &&
+      plain !== "" &&
+      !original.some((one) => plainPassage(one) === plain);
+    const passages = new Set([...(isOther ? [] : original), passage, plain]);
     for (const content of passages)
       if (fits(content))
         tries.push({ api: "Reader", body: { parent_id: parent, content } });
@@ -243,6 +247,24 @@ export async function exportedSource(
 ): Promise<number | undefined> {
   const source = sourceOf(change);
   return readwiseId(source) ?? (source && (await exportIdOf(source, context)));
+}
+
+/** The highlight Readwise made of one of Reader's, among those changed since `since` where no source of it is known. */
+export async function passedOn(
+  readerId: string,
+  since: number,
+  change: Change,
+  context: OutboundContext,
+  vendor: Vendor,
+): Promise<Highlight | undefined> {
+  const sourceId = await exportedSource(change, context);
+  return findHighlight(
+    vendor,
+    sourceId === undefined
+      ? { updatedAfter: new Date(since - overlapMs).toISOString() }
+      : { sourceId },
+    (one) => one.external_id === readerId,
+  );
 }
 
 async function send(
@@ -385,15 +407,8 @@ async function fillInReader(
   const color = wantedColor(item);
   let colored = false;
   if (color !== undefined) {
-    const sourceId = await exportedSource(change, context);
     const since = Date.parse(step.since);
-    const found = await findHighlight(
-      vendor,
-      sourceId === undefined
-        ? { updatedAfter: new Date(since - overlapMs).toISOString() }
-        : { sourceId },
-      (one) => one.external_id === step.id,
-    );
+    const found = await passedOn(step.id, since, change, context, vendor);
     if (found !== undefined) {
       if (found.color !== color)
         await vendor.highlights.update(found.id, { color });
@@ -457,7 +472,7 @@ export async function createHighlight(
   let step: Step = saved ?? {
     op: "create",
     since: new Date().toISOString(),
-    tries: triesFor(making),
+    tries: triesFor(making, remade !== undefined),
   };
   let held =
     found === undefined || saved === undefined
