@@ -68,6 +68,8 @@ class Service {
   item: Values | undefined;
   readonly starts: Values = {};
   repeats = false;
+  // Makes an item open, and takes its status by a second request.
+  isApart = false;
   loses: Loses;
   readonly completed: string[] = [];
   readonly edits: Values[] = [];
@@ -111,7 +113,13 @@ class Service {
           !this.journaled &&
           this.isFound &&
           now !== undefined
-          ? { now, sent: names }
+          ? this.isApart
+            ? {
+                now,
+                sent: names.filter((name) => name !== "status"),
+                started: { status: "open" },
+              }
+            : { now, sent: names }
           : undefined;
       },
       answer: (change) => this.take(change),
@@ -186,7 +194,12 @@ class Service {
     const asked = this.journaled ? first : values;
     const loses = this.fail();
     this.isFound = this.item !== undefined;
-    if (this.item === undefined) this.hold({ ...this.starts, ...asked });
+    if (this.item === undefined)
+      this.hold({
+        ...this.starts,
+        ...asked,
+        ...(this.isApart && { status: "open" }),
+      });
     if (loses === "after") throw new Unreachable("no answer");
     return "v1";
   }
@@ -424,6 +437,57 @@ describe.each(ways)(
         },
       );
 
+      it.each([
+        ["the service's", "lost", "Theirs"],
+        ["the person's", "kept", null],
+      ] as const)(
+        "goes by when a person emptied a text that both changed, %s last",
+        async (_, end, text) => {
+          const acts = [
+            () => {
+              edit({ note: "" });
+            },
+            () => {
+              service.set({ note: "Theirs" });
+            },
+          ];
+          for (const act of end === "lost" ? acts : acts.reverse()) {
+            harness.server.advance(3_600_000);
+            act();
+          }
+          await run(4);
+          expect(service.item?.["note"] ?? null).toBe(text);
+          expect(row()["note"] || null).toBe(text);
+          expect([...said]).toEqual([`conflict-${end}:${id}`]);
+          await quiet();
+        },
+      );
+
+      it.each([
+        ["Mine", "Theirs"],
+        ["Mine", undefined],
+        ["", "Theirs"],
+        ["", undefined],
+      ])(
+        "goes by when a person set a text to %j though a run came between, with %s there since",
+        async (mine, theirs) => {
+          edit({ note: mine });
+          service.held.unreachable = new Set([id]);
+          await run();
+          service.held.unreachable = undefined;
+          harness.server.advance(3_600_000);
+          if (theirs !== undefined) service.set({ note: theirs });
+          await run(4);
+          expect(service.item?.["note"] ?? "").toBe(theirs ?? mine);
+          expect(row()["note"] ?? "").toBe(theirs ?? mine);
+          // With no journal, that run may have sent it too, for theirs to follow.
+          expect([...said]).toEqual(
+            theirs !== undefined && journaled ? [`conflict-lost:${id}`] : [],
+          );
+          await quiet();
+        },
+      );
+
       it("takes the text that a person sets again while the run finds it", async () => {
         edit({ note: "Mine" });
         service.set({ note: "Theirs" });
@@ -437,6 +501,63 @@ describe.each(ways)(
         expect([...said]).toEqual([`conflict-kept:${id}`]);
         await quiet();
       });
+
+      if (!journaled) {
+        type Step = readonly ["here" | "there", Values];
+        const here = (status: string): Step => ["here", { status }];
+        const there = (values: Values): Step => ["there", values];
+        it.each<[string, string | undefined, Step[], string, string?]>([
+          ["somebody's close", "open", [there({ status: "done" })], "done"],
+          ["a close of none", undefined, [there({ status: "done" })], "done"],
+          [
+            "a person's close",
+            "open",
+            [here("done"), there({ title: "Theirs" })],
+            "done",
+          ],
+          ["what it was made at", "done", [], "done"],
+          [
+            "somebody's close of what a person opened again",
+            "done",
+            [here("open"), there({ status: "done" })],
+            "done",
+          ],
+          [
+            "the later of two",
+            "done",
+            [there({ status: "done" }), here("dropped")],
+            "dropped",
+            "conflict-kept",
+          ],
+          ["an open one", "open", [], "open"],
+        ])(
+          "keeps %s where a status takes a second request",
+          async (_, made, steps, status, named) => {
+            Reflect.deleteProperty(service, "item");
+            harness.server.purgeById(id);
+            service.isApart = true;
+            make({
+              note: "Words",
+              ...(made !== undefined && { status: made }),
+            });
+            service.loses = "after";
+            await run();
+            expect(service.item?.["status"]).toBe("open");
+            for (const [side, values] of steps) {
+              harness.server.advance(3_600_000);
+              if (side === "here") edit(values);
+              else service.set(values);
+            }
+            await run(4);
+            expect(row()["status"]).toBe(status);
+            expect(service.item?.["status"]).toBe(coarser[status] ?? status);
+            expect([...said]).toEqual(
+              named === undefined ? [] : [`${named}:${id}`],
+            );
+            await quiet();
+          },
+        );
+      }
 
       if (place === "own") return;
 
@@ -486,6 +607,19 @@ describe.each(ways)(
     });
 
     if (place === "mapped") {
+      it("names no edit where the mapping has moved all that a lost create sent", async () => {
+        make({});
+        service.loses = "after";
+        await run();
+        placed(place, { title: "summary" });
+        service.set({ title: "Theirs" });
+        await run(4);
+        expect(service.item).toMatchObject({ title: "Theirs" });
+        expect(row()).toMatchObject({ title: "One", summary: "Theirs" });
+        expect([...said]).toEqual([]);
+        await quiet();
+      });
+
       it.each([
         ["once", [{ note: "summary" }]],
         [

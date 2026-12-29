@@ -1706,7 +1706,12 @@ describe("what the write review found", () => {
           expect(properties[`${field}_aside`], field).toEqual(
             properties[field],
           );
-        expect(output).not.toContain("edit-left");
+        expect(output).not.toContain("a change made in Marfa");
+        expect(
+          Object.keys(marfa.problems.get("github") ?? {}).filter((one) =>
+            one.startsWith("edit"),
+          ),
+        ).toEqual([]);
         if (name === "issue")
           expect(github.issues[0]).toMatchObject({
             title: "Made once",
@@ -1827,6 +1832,76 @@ describe("what the write review found", () => {
       });
       expect(marfa.byId(id).properties["status"]).toBe("completed");
     });
+
+    const closes = {
+      issue: () => {
+        const one = github.issues[0];
+        if (one !== undefined)
+          github.edit(one, { state: "closed", state_reason: "completed" });
+      },
+      discussion: () => {
+        const one = github.discussions[0];
+        if (one !== undefined) github.editDiscussion(one, { state: "closed" });
+      },
+    };
+    const words = { issue: "completed", discussion: "closed" };
+
+    describe.each(["issue", "discussion"] as const)(
+      "the status of its %s",
+      (name) => {
+        const state = () =>
+          (name === "issue" ? github.issues : github.discussions)[0]?.state;
+        const status = (id: string) => marfa.byId(id).properties["status"];
+
+        it.each(["open", undefined])(
+          "is closed here where somebody closed it there, and was made as %s",
+          async (made) => {
+            const id = await lost(name, { status: made });
+            closes[name]();
+            const before = github.writes().length;
+            const output = await settled();
+            expect(state()).toBe("closed");
+            expect(status(id)).toBe(words[name]);
+            expect(github.writes().slice(before)).toEqual([]);
+            expect(output).toContain("conflicts 0");
+          },
+        );
+
+        it.each(["open", undefined])(
+          "is closed there where the person closed it here, and made it as %s",
+          async (made) => {
+            const id = await lost(name, { status: made });
+            marfa.edit(id, { status: words[name] });
+            // The one time that GitHub gives the item is then later than the close.
+            edits(name, "What they wrote");
+            const output = await settled();
+            expect(state()).toBe("closed");
+            expect(status(id)).toBe(words[name]);
+            expect(output).toContain("conflicts 0");
+          },
+        );
+
+        it("is closed there where it was made closed", async () => {
+          const id = await lost(name, { status: words[name] });
+          expect(state()).toBe("open");
+          const output = await settled();
+          expect(state()).toBe("closed");
+          expect(status(id)).toBe(words[name]);
+          expect(output).toContain("conflicts 0");
+        });
+
+        it("stays open where the person opened what they made closed", async () => {
+          const id = await lost(name, { status: words[name] });
+          marfa.edit(id, { status: "open" });
+          const before = github.writes().length;
+          const output = await settled();
+          expect(state()).toBe("open");
+          expect(status(id)).toBe("open");
+          expect(github.writes().slice(before)).toEqual([]);
+          expect(output).toContain("conflicts 0");
+        });
+      },
+    );
 
     it("sends a text emptied before the mapping moved its field", async () => {
       const id = await lost("issue");

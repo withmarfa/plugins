@@ -342,10 +342,12 @@ async function createRow(
   const { attempted } = change;
   // Somebody can have changed what it finds since, so nothing is written over it.
   const settle = ({ discussion }: { discussion: Discussion }): never =>
-    context.settleFound(change, discussionAnswer(context, discussion), [
-      "title",
-      "body",
-    ]);
+    context.settleFound(
+      change,
+      discussionAnswer(context, discussion),
+      ["title", "body"],
+      { status: "open" },
+    );
   let where: Place | undefined;
   if (attempted !== undefined) {
     let made: { discussion: Discussion } | undefined;

@@ -196,7 +196,9 @@ import {
   startedOn,
   statusUnsent,
   lastVendorWord,
+  asViewed,
   pairedAsMade,
+  pairedAt,
   rememberMove,
   statusLiteralKey,
   literalOf,
@@ -5181,8 +5183,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     { properties }: Item,
     tries: Agreement,
   ): string | null | undefined => {
-    if (wasSent(tries, status, properties))
-      return literalOf(properties, status);
+    if (wasSent(tries, status, properties)) {
+      const word = properties[status];
+      return typeof word === "string" && word !== "" ? word : null;
+    }
     const last = lastSent(tries, status);
     return last === ""
       ? null
@@ -5194,10 +5198,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     { attempted, item }: Change,
     now: Entry,
     sent: Iterable<string>,
+    started: Readonly<Record<string, string>> = {},
   ): never => {
     const { id, properties, type } = item;
     const { rows, spec } = lane(type);
-    const agreement = store.get(id);
+    let agreement = store.get(id);
     // Those of this try say nothing of what an earlier one made. The two sides have
     // agreed on what a remake is of.
     const tries =
@@ -5206,7 +5211,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         : attempted === undefined
           ? agreement
           : sentBefore.get(id);
-    if (agreement !== undefined && tries?.sent !== undefined) {
+    if (agreement !== undefined && tries !== undefined) {
       const status = statusOf(spec);
       const marks: Record<string, string> = {};
       let word: string | null | undefined;
@@ -5221,21 +5226,37 @@ export async function runOnce<E extends SettingsDeclaration>(
           ? markOf(properties, field)
           : last;
       }
-      const next = agreedOn(agreement, marks);
-      Reflect.deleteProperty(next, "made");
-      next.unsent = Object.fromEntries(
-        Object.entries(next.unsent ?? {}).filter(([, { asked }]) => !asked),
-      );
+      // Of a row that never held one, what the vendor has is news.
+      for (const [field, value] of Object.entries(started)) {
+        const isEmpty =
+          markOf(properties, field) === "" &&
+          (lastSent(tries, field) ?? "") === "";
+        if (!spec.fields.includes(field) || isEmpty) continue;
+        if (field === status) word = value;
+        marks[field] = mark(
+          field === status ? asViewed(spec.fieldMap, value) : value,
+        );
+      }
+      agreement = agreedOn(agreement, marks);
+      Reflect.deleteProperty(agreement, "made");
       if (status !== undefined)
-        next.paired = {
-          ...pairedAsMade(spec.fieldMap, status, {
-            type,
-            properties: { [status]: word },
-          }),
-          ...(word !== undefined && { sent: word }),
-        };
-      store.set(id, next);
+        agreement.paired =
+          word === undefined
+            ? pairedAsMade(spec.fieldMap, status, { type, properties: {} })
+            : pairedAt(spec.fieldMap, status, item, word);
     }
+    if (agreement?.unsent !== undefined)
+      agreement = {
+        ...agreement,
+        unsent: Object.fromEntries(
+          Object.entries(agreement.unsent).filter(([, { asked }]) => !asked),
+        ),
+      };
+    if (agreement !== undefined) store.set(id, agreement);
+    // Its marks come back as this ends, and a create marks these but sends none.
+    const before = sentBefore.get(id);
+    if (before !== undefined)
+      sentBefore.set(id, withoutSent(before, new Set(Object.keys(started))));
     rows.reached.add(id);
     throw new Moved(
       `the vendor already has ${id} from a create that got no answer, and what was changed since could not be settled in this run; the next run settles it`,

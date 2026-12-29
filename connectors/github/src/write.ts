@@ -1320,11 +1320,12 @@ async function foundIssue(
     throw new Unreachable(
       `GitHub lists the issue that it made of ${change.item.id}, but doesn't show it yet, so the change waits`,
     );
-  return context.settleFound(change, entryNow(context, found), [
-    "title",
-    "body",
-    ...listFields,
-  ]);
+  return context.settleFound(
+    change,
+    entryNow(context, found),
+    ["title", "body", ...listFields],
+    { status: "open" },
+  );
 }
 
 async function placeIssue(

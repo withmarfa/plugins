@@ -254,6 +254,29 @@ class Unit {
     this.isStarted = value !== noStatus;
     this.started = this.isStarted ? value : undefined;
   }
+  // As `starts`, whatever a person made the item with, which is then to be sent.
+  startsApart(value: Value): void {
+    this.starts(value);
+    const { marfa } = this.here;
+    if (
+      marfa.from !== undefined ||
+      areAlike(marfa.value, noStatus) ||
+      areAlike(marfa.value, value)
+    )
+      return;
+    marfa.from = {
+      side: "marfa",
+      value: marfa.value,
+      at: 0,
+      over: undefined,
+      beneath: undefined,
+      before: value,
+      reached: false,
+      known: false,
+    };
+    this.made.push(marfa.from);
+  }
+
   // Holds what the service gave it, unless its user has set another since.
   isStarted = false;
   private started: Value | undefined;
@@ -628,6 +651,8 @@ class Sequence {
   private readonly states: boolean;
   // Gives an item that is made without a note one of its own.
   private readonly fills: boolean;
+  // Makes each item open, and takes its status by a second request.
+  private readonly separates: boolean;
   // Makes items in Marfa whose create the service answers with one it holds, each
   // by its row. They are chosen apart, so the rest of a sequence stays as it is.
   private readonly twins = new Map<string, Thing>();
@@ -688,6 +713,7 @@ class Sequence {
     this.fills = !this.remaps && apart() < 0.7;
     this.states = apart() < 0.7;
     this.leaves = apart() < 0.5;
+    const separates = apart() < 0.5;
     if (this.refines)
       this.held.finer = (row, entry) =>
         row["note"] === finer && entry["note"] === coarser ? ["note"] : [];
@@ -722,6 +748,7 @@ class Sequence {
       harness.server.saveMapping();
     }
     this.held.journaled = this.chance(0.5);
+    this.separates = separates && !this.held.journaled;
     // One made again is journaled, as a lost answer leaves its name unknown.
     this.restores = this.pick([
       "reopened",
@@ -777,7 +804,15 @@ class Sequence {
       this.finds = undefined;
       return kind !== "created" || finds === undefined
         ? undefined
-        : { now: this.entry(finds, new Set(this.fields)), sent: this.fields };
+        : {
+            now: this.entry(finds, new Set(this.fields)),
+            ...(this.separates
+              ? {
+                  sent: this.fields.filter((name) => name !== "status"),
+                  started: { status: "open" },
+                }
+              : { sent: this.fields }),
+          };
     };
     this.held.last = ({ item }) => {
       const one =
@@ -813,7 +848,7 @@ class Sequence {
       );
     };
     this.steps.push(
-      `seed ${String(seed)}: ${this.timed ? "timed" : "untimed"}, answers ${this.answers}, ${this.held.journaled ? "journaled" : "direct"}${this.delta ? ", reads what changed" : ""}${this.repeats ? ", repeats words" : ""}${compares ? ", compared before each write" : ""}${this.remaps ? ", mapped anew" : ""}${this.asText ? " with its status as text" : ""}${this.returns ? ", over and over" : ""}${this.connects ? ", mostly connections" : ""}${this.refines ? ", a finer word" : ""}${this.empties ? ", empties the note" : ""}${this.leaves && this.held.journaled ? ", leaves an edit sent again" : ""}${this.fills ? ", fills in a note" : ""}${this.states ? ", states what a create finds" : ""}${this.parts ? ", with parts missing" : ""}${this.makes ? `, made in Marfa on ${this.onto}${this.asText ? " with the status as text" : ""}` : ""}${this.held.revive === undefined ? "" : ", revives"}, ${this.restores} on a restore${this.rereads ? "" : " from what a run read"}`,
+      `seed ${String(seed)}: ${this.timed ? "timed" : "untimed"}, answers ${this.answers}, ${this.held.journaled ? "journaled" : "direct"}${this.delta ? ", reads what changed" : ""}${this.repeats ? ", repeats words" : ""}${compares ? ", compared before each write" : ""}${this.remaps ? ", mapped anew" : ""}${this.asText ? " with its status as text" : ""}${this.returns ? ", over and over" : ""}${this.connects ? ", mostly connections" : ""}${this.refines ? ", a finer word" : ""}${this.empties ? ", empties the note" : ""}${this.leaves && this.held.journaled ? ", leaves an edit sent again" : ""}${this.fills ? ", fills in a note" : ""}${this.separates ? ", takes a status apart" : ""}${this.states ? ", states what a create finds" : ""}${this.parts ? ", with parts missing" : ""}${this.makes ? `, made in Marfa on ${this.onto}${this.asText ? " with the status as text" : ""}` : ""}${this.held.revive === undefined ? "" : ", revives"}, ${this.restores} on a restore${this.rereads ? "" : " from what a run read"}`,
     );
   }
 
@@ -1241,13 +1276,14 @@ class Sequence {
     if (one.unmade === undefined)
       throw new Error(`${change.item.id} is made twice`);
     this.look();
-    const isFilled =
-      this.fills && areAlike(unitOf(one, "note").value("marfa"), noStatus);
+    const isStarting =
+      this.separates ||
+      (this.fills && areAlike(unitOf(one, "note").value("marfa"), noStatus));
     const failing =
       this.failing === "refused"
         ? undefined
         : (this.failing ??
-          (isFilled && this.faulty && !one.open && this.chance(0.7)
+          (isStarting && this.faulty && !one.open && this.chance(0.7)
             ? "after"
             : undefined));
     this.failing = undefined;
@@ -1274,6 +1310,12 @@ class Sequence {
       one.changed = this.now();
       for (const [name, value] of Object.entries(asked)) {
         const unit = unitOf(one, name);
+        if (name === "status" && this.separates) {
+          unit.startsApart("open");
+          if (failing === undefined && !areAlike(value, noStatus))
+            unit.sent(value, true, true);
+          continue;
+        }
         // It starts an item with no status as open.
         if (areAlike(value, noStatus))
           unit.starts(
@@ -2427,18 +2469,19 @@ class Sequence {
         // What the service filled in is often set, on one side or both, before a
         // later try finds the item.
         for (const { id, open, unmade, units } of [...this.things.values()])
-          if (
-            open &&
-            unmade?.asked !== undefined &&
-            units.get("note")?.isStarted === true
-          )
-            for (const side of this.pick<Side[]>([
-              ["marfa", "service"],
-              ["service", "marfa"],
-              ["marfa"],
-              [],
-            ]))
-              this.edit(side, { id, name: "note" });
+          for (const name of this.separates ? ["note", "status"] : ["note"])
+            if (
+              open &&
+              unmade?.asked !== undefined &&
+              units.get(name)?.isStarted === true
+            )
+              for (const side of this.pick<Side[]>([
+                ["marfa", "service"],
+                ["service", "marfa"],
+                [name === "note" ? "marfa" : "service"],
+                [],
+              ]))
+                this.edit(side, { id, name });
         // Undone or edited again, set by the service's user as well, or both.
         this.untaken = this.untaken.filter((named) => {
           const held = this.things.get(named.id)?.units.get(named.name);

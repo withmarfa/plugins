@@ -687,12 +687,15 @@ export interface WatchContext<E extends SettingsDeclaration> {
    * update. So a change made at the vendor meanwhile is never replaced unseen.
    *
    * `now` is the vendor's item as just read, mapped as `run` maps it. Name in `sent`
-   * the fields that a create sends, whichever of them the row holds.
+   * the fields that a create sends, whichever of them the row holds, and in `started`
+   * what the vendor gives a new item of those that take a request of their own, such
+   * as an open status.
    */
   readonly settleFound: (
     change: Change,
     now: Entry,
     sent: Iterable<string>,
+    started?: Readonly<Record<string, string>>,
   ) => never;
   /**
    * Whether the row left the bin because the vendor brought it back, or the

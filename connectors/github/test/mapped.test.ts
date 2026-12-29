@@ -327,6 +327,142 @@ describe("a kind mapped onto a type its connections do not take", () => {
     });
   });
 
+  // An issue's open status has another name there. A discussion's status is no
+  // status to Marfa, so its words stand in a field of text as they are.
+  describe.each([
+    {
+      kind: "issue",
+      open: "todo",
+      closed: "completed",
+      status: {
+        type: "status",
+        status_values: [
+          { value: "todo", group: "not_started" },
+          { value: "someday", group: "not_started" },
+          { value: "completed", group: "completed" },
+        ],
+      },
+    },
+    { kind: "discussion", open: "open", closed: "closed", status: text },
+  ] as const)(
+    "the status of the owner's own item that a lost create made an $kind of",
+    ({ kind, open, closed, status }) => {
+      const there = () =>
+        kind === "issue" ? github.issues : github.discussions;
+
+      async function lost(made?: string): Promise<string> {
+        const fields = {
+          title: text,
+          body: text,
+          repository: text,
+          url: text,
+          category: text,
+          status,
+        };
+        map(
+          kind,
+          { id: "owner.job", fields },
+          Object.fromEntries(
+            Object.keys(fields)
+              .filter((field) => field !== "category" || kind !== "issue")
+              .map((field) => [field, { from: field }]),
+          ),
+        );
+        Object.assign(marfa.mapping.kinds[kind] ?? {}, { owner_items: true });
+        marfa.saveMapping();
+        github.addRepository("someone/tracker");
+        await ok();
+        const { id } = marfa.insert(
+          undefined,
+          {
+            title: "Made once",
+            body: "What I wrote",
+            repository: "someone/tracker",
+            category: "General",
+            ...(made !== undefined && { status: made }),
+          },
+          "owner.job",
+          "person",
+        );
+        github.loseNextCreate = true;
+        github.listLate = true;
+        expect(await ok()).toContain("waits");
+        expect(there()).toHaveLength(1);
+        return id;
+      }
+
+      function edits(fields: { state?: "closed"; title?: string }): void {
+        const [issue] = github.issues;
+        const [discussion] = github.discussions;
+        if (issue !== undefined)
+          github.edit(issue, {
+            ...fields,
+            ...(fields.state !== undefined && { state_reason: "completed" }),
+          });
+        if (discussion !== undefined) github.editDiscussion(discussion, fields);
+      }
+
+      async function ends(id: string, state: string, word: string) {
+        const output = [await ok(), await ok()].join("\n");
+        const before = github.writes().length;
+        await ok();
+        expect(github.writes().slice(before)).toEqual([]);
+        expect(there()[0]?.state).toBe(state);
+        expect(marfa.byId(id).properties["status"]).toBe(word);
+        expect(output).not.toContain("the later one");
+        expect(problems()).toEqual([]);
+      }
+
+      it.each([open, undefined])(
+        "is closed here where somebody closed it there, and was made as %s",
+        async (made) => {
+          const id = await lost(made);
+          edits({ state: "closed" });
+          const before = github.writes().length;
+          await ends(id, "closed", closed);
+          expect(github.writes().slice(before)).toEqual([]);
+        },
+      );
+
+      it.each([open, undefined])(
+        "is closed there where the person closed it here, and made it as %s",
+        async (made) => {
+          const id = await lost(made);
+          marfa.edit(id, { status: closed });
+          // The one time that GitHub gives the item is then later than the close.
+          edits({ title: "Renamed" });
+          await ends(id, "closed", closed);
+        },
+      );
+
+      it("is closed there where it was made closed", async () => {
+        await ends(await lost(closed), "closed", closed);
+      });
+
+      it("stays open where nobody closed it", async () => {
+        const id = await lost(open);
+        const before = github.writes().length;
+        await ends(id, "open", open);
+        expect(github.writes().slice(before)).toEqual([]);
+      });
+
+      if (kind !== "issue") return;
+
+      it("keeps the owner's finer word for open, until somebody closes it there", async () => {
+        const id = await lost("someday");
+        await ends(id, "open", "someday");
+        edits({ state: "closed" });
+        await ends(id, "closed", closed);
+      });
+
+      it("is closed here where it was made at a finer word and somebody closed it since", async () => {
+        const id = await lost("someday");
+        edits({ state: "closed" });
+        await ends(id, "closed", closed);
+      });
+    },
+  );
+
   it("keeps an issue that is a ticket, and its comments, when it is transferred", async () => {
     map("issue");
     const source = github.addRepository("someone/source");
