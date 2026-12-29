@@ -10,6 +10,7 @@ import {
   vendor,
   type Vendor,
 } from "./harness.js";
+import { randomFrom } from "./random.js";
 import type { Row } from "./scripted-server.js";
 
 // `RANDOM_SEQUENCES` is how many to run, and `RANDOM_SEED` where to begin.
@@ -88,16 +89,6 @@ const coarser = "high";
 const inService = (value: Value): Value => (value === finer ? coarser : value);
 const areAlike = (one: Value, other: Value): boolean =>
   inService(one) === inService(other);
-
-function randomFrom(seed: number): () => number {
-  let state = seed;
-  return () => {
-    state = (state + 0x6d2b79f5) | 0;
-    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
-    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
-    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
-  };
-}
 
 const lostAs = (name: string, side: Side): Fault => {
   if (isField(name))
