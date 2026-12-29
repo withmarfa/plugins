@@ -299,17 +299,17 @@ function completedAgain(
     return agreement;
   const isDone = ({ properties }: Item): boolean =>
     completedBy(properties).length > 0;
-  const open = frames.findLast(({ item }) => !isDone(item))?.item;
-  const isChanged = (names: readonly string[]): boolean =>
-    changedInMarfa(
-      agreement,
-      names.filter((name) => fields.includes(name)),
-      latest.properties,
-    ).length > 0;
-  if (open === undefined || !isDone(latest) || !isChanged(dates))
+  const opened = frames.findLastIndex(({ item }) => !isDone(item));
+  const open = frames[opened]?.item;
+  // A date set after the completion isn't the one that it was for.
+  const again = frames[opened + 1]?.item;
+  const isChanged = (name: string, { properties }: Item): boolean =>
+    fields.includes(name) &&
+    changedInMarfa(agreement, [name], properties).length > 0;
+  if (open === undefined || again === undefined || !isChanged(dates[0], again))
     return agreement;
   const next: Agreement = { ...agreement, occurrence: nextOccurrence };
-  if (isChanged([field]))
+  if (isChanged(field, latest))
     return wasSent(agreement, field, latest.properties) ? next : agreement;
   const { paired } = agreement;
   return {

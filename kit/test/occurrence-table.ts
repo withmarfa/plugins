@@ -146,3 +146,141 @@ export function completesOnceInEveryForm(
     });
   });
 }
+
+type Edits = readonly (readonly [string, (item: DatedItem) => object])[];
+const tick = ["completes it", () => ({ status: "completed" })] as const;
+const untick = ["reopens it", () => ({ status: "not_started" })] as const;
+const move = [
+  "sets another day",
+  (item: DatedItem) => item.dateOn(setDay),
+] as const;
+const zone = [
+  "changes its zone",
+  () => ({ timezone: "America/New_York" }),
+] as const;
+
+/** Completes a day only for a completion that a person made for it. */
+export function completesNoOtherDay(
+  kind: string,
+  make: () => Promise<DatedItem>,
+): void {
+  const nextDay = dayAfter(firstDay);
+  const using = async (
+    use: (
+      item: DatedItem,
+      edit: (properties: object) => void,
+      run: () => Promise<void>,
+    ) => Promise<void>,
+  ): Promise<void> => {
+    const item = await make();
+    const { marfa } = item;
+    try {
+      await use(
+        item,
+        (properties) => {
+          marfa.advance(60_000);
+          marfa.edit(item.row().id, properties);
+        },
+        async () => {
+          marfa.advance(60_000);
+          await item.run(false);
+        },
+      );
+    } finally {
+      await item.close();
+    }
+  };
+  const ends = (item: DatedItem, completed: string[], day: string): void => {
+    expect(item.completed()).toEqual(completed);
+    expect(item.there()).toMatchObject({ day, isOpen: true });
+    expect(item.row().properties["status"]).toBe("not_started");
+  };
+
+  const cases: readonly (readonly [Edits, string[], string])[] = [
+    [[untick, tick, move], [firstDay], setDay],
+    [[move], [firstDay], setDay],
+    [[untick, zone, tick], [firstDay], nextDay],
+    // The witnesses: a completion of the day that was set.
+    [[untick, move, tick], [firstDay, setDay], dayAfter(setDay)],
+    [[move, untick, tick], [firstDay, setDay], dayAfter(setDay)],
+  ];
+  it.each(
+    cases.map(
+      ([edits, ...rest]) =>
+        [edits.map(([what]) => what).join(", "), edits, ...rest] as const,
+    ),
+  )(
+    "once a completion was sent, where a person %s",
+    async (_what, edits, completed, day) => {
+      await using(async (item, edit, run) => {
+        await run();
+        edit({ status: "completed" });
+        await run();
+        for (const [, properties] of edits) edit(properties(item));
+        await run();
+        await run();
+        ends(item, completed, day);
+        expect(item.dayOf(item.row())).toBe(day);
+      });
+    },
+  );
+
+  it("where it was completed right after another edit while a run was under way, and moved later", async () => {
+    await using(async (item, edit, run) => {
+      const { marfa } = item;
+      await run();
+      edit({ title: "One" });
+      marfa.beforeAnswer = ({ method, path }) => {
+        // The run has read the log, and not yet the row.
+        if (method !== "GET" || !path.endsWith("/agreements")) return;
+        marfa.beforeAnswer = undefined;
+        edit({ title: "Two" });
+        edit({ status: "completed" });
+      };
+      await run();
+      expect(item.completed()).toEqual([firstDay]);
+      edit(item.dateOn(setDay));
+      await run();
+      await run();
+      ends(item, [firstDay], setDay);
+    });
+  });
+
+  it.each([
+    ["with its date", everyField],
+    ["without its date", withoutDate],
+  ])(
+    "and the next one too, where a run stopped right after it wrote the row %s",
+    async (_what, fields) => {
+      await using(async (item, edit, run) => {
+        const { marfa } = item;
+        mapOntoTask(marfa, kind, fields);
+        await run();
+        edit({ status: "completed" });
+        await run();
+        marfa.beforeAnswer = ({ method, path }) => {
+          // A hold not let go keeps the next run from starting.
+          if (
+            path.endsWith("/hold") ||
+            item.row().properties["status"] === "completed"
+          )
+            return;
+          marfa.refuseWhere(
+            `${method} ${path}`,
+            () => true,
+            503,
+            "unavailable",
+          );
+        };
+        await run();
+        marfa.beforeAnswer = undefined;
+        marfa.stopRefusing();
+        ends(item, [firstDay], nextDay);
+        edit({ status: "completed" });
+        await run();
+        await run();
+        ends(item, [firstDay, nextDay], dayAfter(nextDay));
+      });
+    },
+  );
+}

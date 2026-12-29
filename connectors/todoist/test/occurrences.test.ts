@@ -1,4 +1,8 @@
-import { completesOnceInEveryForm } from "../../../kit/test/occurrence-table.js";
+import { describe } from "vitest";
+import {
+  completesNoOtherDay,
+  completesOnceInEveryForm,
+} from "../../../kit/test/occurrence-table.js";
 import { repeating } from "./repeating.js";
 
 completesOnceInEveryForm(
@@ -20,3 +24,7 @@ completesOnceInEveryForm(
     "a day": (day) => ({ due_at: day }),
   },
 );
+
+describe("a repeating task is completed on the day that a person completed", () => {
+  completesNoOtherDay("task", () => repeating());
+});

@@ -72,6 +72,7 @@ async function sequence(
   const random = randomFrom(seed);
   const fails = seed % 2 === 0;
   const hasDate = seed % 4 < 3;
+  const completesAgain = seed % 4 === 2;
   const item = await make();
   const { marfa } = item;
   if (!hasDate) mapOntoTask(marfa, kind, ["title", "status"]);
@@ -119,7 +120,8 @@ async function sequence(
     for (const day of item.completed().slice(already)) {
       steps.push(`  completed ${day}`);
       if (moved?.day === day) moved.isTaken = true;
-      if (completion === undefined)
+      // A date set once its completion was sent is no completion of that date.
+      if (completion === undefined || (completion.day === last && day !== last))
         say("a day completed that nobody completed in Marfa");
       else if (![completion.day, before].includes(day))
         say("a day completed other than the one completed in Marfa");
@@ -154,7 +156,12 @@ async function sequence(
     const isCompleted = item.row().properties["status"] === "completed";
     const chance = random();
     if (chance < 0.22) {
-      if (isCompleted) return;
+      if (isCompleted) {
+        if (!completesAgain) return;
+        steps.push("Marfa reopens");
+        edit({ status: "not_started" });
+        marfa.advance(1_000);
+      }
       completion = { day: shown(), isApart };
       steps.push(`Marfa completes ${completion.day}`);
       edit({ status: "completed" });
