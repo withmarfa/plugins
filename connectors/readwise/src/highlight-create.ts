@@ -13,7 +13,7 @@ import type { Query } from "./export-client.js";
 import type { Highlight, Source } from "./export.js";
 import type { NewHighlight } from "./highlights-client.js";
 import { ReadFailed } from "./http.js";
-import { colorFields, identity, properties, webUrl } from "./mapping.js";
+import { colorFields, date, identity, properties, webUrl } from "./mapping.js";
 import {
   readwiseId,
   refuseLongTags,
@@ -305,8 +305,17 @@ function wantedColor(item: Item): string | undefined {
   );
 }
 
+/** When a highlight that Readwise already held was last changed, by which the kit can tell it from one just made. */
+const foundAt = (
+  updated: string | null | undefined,
+  since: string,
+): Pick<Entry, "changed_at"> =>
+  updated != null && Date.parse(updated) < Date.parse(since)
+    ? { changed_at: date(updated) }
+    : {};
+
 async function fillInReadwise(
-  id: number,
+  { id, since }: Extract<Fill, { api: "Readwise" }>,
   change: Change,
   context: OutboundContext,
   vendor: Vendor,
@@ -353,6 +362,7 @@ async function fillInReadwise(
   return {
     ...answer,
     source_id: item.source_id ?? link,
+    ...foundAt(before.updated, since),
   };
 }
 
@@ -416,7 +426,11 @@ async function fillInReader(
       ...answer.properties,
       reader_passage: document.content,
     };
-  delete answer?.connections;
+  if (answer !== undefined) {
+    delete answer.connections;
+    // From before what this sent, so the kit can tell a highlight that Reader already held.
+    answer.changed_at = date(before.updated_at);
+  }
   return answer;
 }
 
@@ -480,7 +494,7 @@ export async function createHighlight(
   const answer =
     step.api === "Reader"
       ? await fillInReader(step, making, context, vendor)
-      : await fillInReadwise(step.id, making, context, vendor);
+      : await fillInReadwise(step, making, context, vendor);
   await context.outbound.acknowledge(
     id,
     held.token,
