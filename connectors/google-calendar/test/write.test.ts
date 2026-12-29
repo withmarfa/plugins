@@ -1143,6 +1143,31 @@ describe("an edit made in Marfa", () => {
     expect(conditions()).toEqual({});
   });
 
+  it.each([
+    ["2026-11-03T12:00:00.000Z", "2026-11-03T13:00:00.000Z"],
+    ["2026-11-03T13:00:00+01:00", "2026-11-03T14:00:00+01:00"],
+  ])(
+    "takes %s for the time that Google gives back once an answer was lost",
+    async (starts_at, ends_at) => {
+      const one = await read();
+      server.edit(one.id, { starts_at, ends_at });
+      calendar.loseAnswer((call) => call.method === "PATCH");
+      calendar.advance(60 * 86_400);
+      await once();
+      await landed();
+      expect(conditions()).toEqual({});
+      await landed();
+      expect(writes("PATCH")).toHaveLength(1);
+      expect(calendar.event(me, "e1")?.["start"]).toMatchObject({
+        dateTime: "2026-11-03T12:00:00Z",
+      });
+      expect(server.byId(one.id).properties).toMatchObject({
+        starts_at,
+        ends_at,
+      });
+    },
+  );
+
   it("switches an event between timed and all day, clearing the key Google held", async () => {
     const one = await read();
 

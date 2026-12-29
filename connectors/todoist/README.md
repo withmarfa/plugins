@@ -28,6 +28,17 @@ When you change a task in Marfa and Todoist changes the same field before the ne
 
 The connector asks Todoist for the task again just before it sends a change. If the same field changed there since the run read it, the later change wins in the same way. If Todoist changes the field once more in that moment, your change waits for the next run, and a condition names the task.
 
+## A repeating task
+
+Completing a repeating task in Marfa completes the date that the task shows, and Todoist moves the task to its next date. The next run brings that date into Marfa with the task open again.
+
+- **Completed in both places.** If the same date was also completed in Todoist, or Todoist took the change and its answer was lost, the connector completes nothing more. The task comes back open on the next date.
+- **Moved in Todoist.** The connector can't tell a completion in Todoist from a new date there, because both only change the due date. So if you give the task any other date in Todoist before the run, a later or an earlier one, or another time on the same day, the connector doesn't complete it. The task comes back open on that date, and you can complete it again.
+- **What the run says.** When the connector leaves a completion out in this way, the run's summary names the item and the date that Todoist has. It also names the date that you completed, if your mapping keeps the due date.
+- **A new date with it.** If you change the date and complete the task before the next run, the task moves to your date and is completed there, so the next date follows yours. If the date changed in Todoist as well, the task isn't completed, and the later of the two dates wins, as for [any change on both sides](#a-change-made-in-both-places).
+- **A repeat that Todoist can't read.** If you change the repeat and complete the task before the next run, and Todoist can't read the new words, the connector gives the task its old repeat again before it completes it. So the task moves to its next date, and a condition says what Todoist couldn't read. A task that didn't repeat before stays open until you correct the words.
+- **What can still happen.** Todoist completes a task, not a date of it, so the connector reads the task again right before it completes it. If you complete the task in Todoist in the moment between the two, the task moves on by two dates.
+
 ## The bin and a restore
 
 A task you put in the bin in Marfa is deleted in Todoist, which has no bin of its own. Just before the delete, the connector reads the task again. It keeps what someone changed in Todoist since the last run, and what your mapping leaves out of Marfa. When you restore the task, the connector makes it again in Todoist from the row and from what it kept, and the row shows the changes too.
@@ -56,6 +67,10 @@ marfa plugins settings todoist --set todoist_confirm_deletes=<value>
 ```
 
 The batch is deleted at the next scheduled run, or at once with `marfa plugins run todoist`. The value confirms that batch once. A later batch needs the new value its own condition names, even if you leave the setting as it is. To keep the tasks instead, restore all their rows from the bin in Marfa. If you restore only some, the rest still wait, however few, and the condition names a new value for them.
+
+## When Todoist's answer to a change is lost
+
+Todoist skips a command whose `uuid` it already ran, even after somebody undoes the change. The connector makes the `uuid` of a change from what it sends, from the version of the item in Marfa and from the task as Todoist holds it. So a change that Todoist never got is sent again as the same command, unless the item changed since. If you undo a change in Todoist before the next run, the change you made in Marfa is a new command, and both sides end up the same.
 
 ## When Todoist's answer to a create is lost
 

@@ -652,6 +652,8 @@ export interface WatchContext<E extends SettingsDeclaration> {
   /** Acknowledges a vendor retry deadline before waiting; restart honors it. */
   readonly waitUntil: (retryAt: string) => Promise<void>;
   readonly log: Log;
+  /** Something the run did that needs nothing of the owner, such as a completion it left out. Its report says so where there is room, and nothing stands after it. */
+  readonly remark: (message: string) => void;
   readonly secret: Secret;
   /** Writes the vendor's id onto the link property at the change's version, retrying once if the row moved. A value another row carries is refused, naming both. */
   readonly setLink: (item: Item, value: string) => Promise<void>;
@@ -948,6 +950,36 @@ export interface Kind<K extends string = string> {
    * where an answer was lost or a person's change waits.
    */
   readonly readBack?: Readonly<Record<string, string>> | undefined;
+  /**
+   * For items that repeat, such as a task that goes to its next date once it is
+   * completed. A person completes the occurrence that the row shows.
+   *
+   * Where the vendor went on to another one, no completion is sent, the row takes
+   * the vendor's values of `completedBy`, and the run's report says so. A date
+   * that the person set as well is an edit like any other.
+   *
+   * `onChange` hands `holdIfMoved` the vendor's item right before the write, for
+   * one that moved on since the run read it.
+   */
+  readonly occurrences?:
+    | {
+        /** Names the occurrence an entry is at, such as its date, in the words of the run's report. `undefined` for an item that doesn't repeat. */
+        readonly of: (
+          entry: Readonly<Record<string, unknown>>,
+        ) => string | undefined;
+        /** Whether the row shows the occurrence the entry is at, however a person wrote its date. The entry is whole, and the row lacks what the owner's mapping leaves out. */
+        readonly isShown: (
+          row: Readonly<Record<string, unknown>>,
+          entry: Readonly<Record<string, unknown>>,
+        ) => boolean;
+        /** The fields that name the occurrence, the date itself first, such as the date and its time zone. */
+        readonly dates: readonly [string, ...string[]];
+        /** The fields by which the row is completed, such as the status and its time, or none for a row that isn't. One of `dates` is refused. */
+        readonly completedBy: (
+          row: Readonly<Record<string, unknown>>,
+        ) => readonly string[];
+      }
+    | undefined;
   /**
    * Fields `onChange` merges, such as a list both sides add to. One changed in
    * Marfa and at the vendor is carried whichever side was later, and is no

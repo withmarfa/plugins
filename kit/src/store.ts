@@ -871,6 +871,10 @@ export class Store {
       vendor: { ...agreement.vendor },
       marfa: { ...agreement.marfa },
       paired: intended.paired,
+      ...(landed &&
+        intended.occurrence !== undefined && {
+          occurrence: intended.occurrence,
+        }),
     };
     delete next.statusWrite;
     for (const [side, value] of [
@@ -968,7 +972,8 @@ export class Store {
     this.hooks?.changed(id);
     // An agreement rebuilt for its fields keeps the row's agreed tags, when it
     // was settled, who wrote what, what the vendor held before its trash, what
-    // the connector reads back, and what is yet to be said.
+    // the connector reads back, the occurrence it is at, and what is yet to be
+    // said.
     const was = this.get(id);
     const next: Agreement = { ...agreement };
     for (const key of [
@@ -981,6 +986,7 @@ export class Store {
       "beforeTrash",
       "newer",
       "beside",
+      "occurrence",
       "unsaid",
     ] as const)
       if (next[key] === undefined && was?.[key] !== undefined)
@@ -999,8 +1005,11 @@ export class Store {
       Reflect.deleteProperty(next, "newer");
     }
     if (
-      Object.keys({ ...next.newer?.properties, ...next.newer?.connections })
-        .length === 0
+      Object.keys({
+        ...next.newer?.properties,
+        ...next.newer?.movedOn,
+        ...next.newer?.connections,
+      }).length === 0
     )
       Reflect.deleteProperty(next, "newer");
     const waits = Object.entries(next.edited ?? {}).filter(

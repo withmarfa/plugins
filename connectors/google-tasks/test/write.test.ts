@@ -119,6 +119,18 @@ describe.each([
     expect(w.harness.problems()).toEqual({});
   });
 
+  test("goes back on both sides where a person takes it back", async () => {
+    w.later();
+    w.marfa.edit(w.row(task).id, {
+      status: after === "completed" ? "completed" : "not_started",
+    });
+    await w.settled();
+    expect(status()).toBe(after);
+    expect(task.status).toBe(was);
+    expect(w.marfa.rows).toHaveLength(2);
+    expect(w.harness.problems()).toEqual({});
+  });
+
   test("gives way to the change a person then makes in Google", async () => {
     await w.once();
     w.tasks.edit(task, {
@@ -128,6 +140,34 @@ describe.each([
     await w.settled();
     expect(status()).toBe(after);
     expect(task.status).toBe(was);
+  });
+});
+
+describe.each(["", null])("notes emptied as %j, the answer lost", (emptied) => {
+  let task: StubTask;
+  beforeEach(async () => {
+    task = w.tasks.add("Task", { notes: "Words" });
+    await w.once();
+    w.marfa.edit(w.row(task).id, { body: emptied });
+    w.tasks.arm(/^PATCH /, { kind: "lost" });
+    await w.once();
+    expect(task.notes ?? "").toBe("");
+  });
+
+  test("stay empty, with no conflict", async () => {
+    await w.settled();
+    expect(w.row(task).properties["body"] ?? "").toBe("");
+    expect(task.notes ?? "").toBe("");
+    expect(w.harness.problems()).toEqual({});
+  });
+
+  test("are back on both sides where a person puts them back", async () => {
+    w.later();
+    w.marfa.edit(w.row(task).id, { body: "Words" });
+    await w.settled();
+    expect(w.row(task).properties["body"]).toBe("Words");
+    expect(task.notes).toBe("Words");
+    expect(w.harness.problems()).toEqual({});
   });
 });
 

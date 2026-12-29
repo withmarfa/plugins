@@ -4461,8 +4461,8 @@ describe("a recurrence", () => {
     expect(summary()).toContain(
       `the change to ${row.id} was refused, so it waits until the row changes in Marfa: Todoist could not read the recurrence "zzqx blorp", so task r is due once`,
     );
-    // The next read brings the title it carried, which sends what still
-    // differs once more under the same command id, which Todoist runs once.
+    // The next read brings the title it carried, so what still differs is
+    // another command, sent once more.
     await landed();
     await landed();
     const updates = todoist.commands("item_update");
@@ -4473,7 +4473,7 @@ describe("a recurrence", () => {
         due: { string: "zzqx blorp", lang: "en", date: "2026-10-05" },
       },
     ]);
-    expect(updates[1]?.uuid).toBe(updates[0]?.uuid);
+    expect(updates[1]?.uuid).not.toBe(updates[0]?.uuid);
     expect(summary()).toContain('could not read the recurrence "zzqx blorp"');
     expect(marfa.byId(row.id).properties["recurrence_text"]).toBe("zzqx blorp");
   });

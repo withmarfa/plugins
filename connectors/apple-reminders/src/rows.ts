@@ -1,5 +1,5 @@
 import type { Entry, TypeDefinition } from "@withmarfa/connector";
-import { fieldsOfDue } from "./dates.js";
+import { dueOfFields, fieldsOfDue, sameDue } from "./dates.js";
 import type { Due, Library, List, Reminder, Repeat } from "./library.js";
 import reminderDefinition from "./apple.reminders.reminder.json" with { type: "json" };
 import listDefinition from "./apple.reminders.list.json" with { type: "json" };
@@ -47,7 +47,7 @@ export function priorityNumber(word: unknown): number {
   }
 }
 
-// Reminders holds a reminder open or completed, and a priority only as low, medium or high.
+// Reminders holds a reminder open or completed, and a priority only as low, medium or high. It gives a due date back in one form, whichever it was sent in.
 export function finerFields(
   row: Readonly<Record<string, unknown>>,
   entry: Readonly<Record<string, unknown>>,
@@ -60,8 +60,64 @@ export function finerFields(
   if (open || closed) finer.push("status");
   if (entry["priority"] === "high" && row["priority"] === "urgent")
     finer.push("priority");
+  if (isSameDate(row, entry)) finer.push("due_at");
   return finer;
 }
+
+type Properties = Readonly<Record<string, unknown>>;
+
+function isSameDate(row: Properties, entry: Properties): boolean {
+  // Reminders took the time away.
+  if (row["precision"] === "time" && entry["precision"] === "day") return false;
+  const zone = entry["timezone"];
+  const macZone = typeof zone === "string" ? zone : "UTC";
+  const due = (dueAt: unknown): Due | null =>
+    dueOfFields(dueAt, entry["precision"], zone, undefined, macZone);
+  try {
+    const mine = due(row["due_at"]);
+    return mine !== null && sameDue(mine, due(entry["due_at"]));
+  } catch {
+    // A date that Reminders can't hold is no form of one that it holds.
+    return false;
+  }
+}
+
+// The day that a due date shows on a clock in its own zone. A rule repeats by the
+// day at the shortest (EventKit, EKRecurrenceFrequency), so a completion always
+// moves the day, and another time on the same day is no other occurrence. One
+// that can't be read may repeat within a day, so there the time counts.
+function shownAt(row: Properties, entry = row): string | undefined {
+  const zone = entry["timezone"];
+  try {
+    const due = dueOfFields(
+      row["due_at"],
+      row["precision"] ?? entry["precision"],
+      row["timezone"] ?? zone,
+      undefined,
+      typeof zone === "string" ? zone : "UTC",
+    );
+    if (due === null) return undefined;
+    const isWithinDay = String(entry["repeats"]).includes(unreadableRule);
+    return isWithinDay && due.time !== null
+      ? `${due.date} ${due.time}`
+      : due.date;
+  } catch {
+    // A date that Reminders can't hold names no occurrence.
+    return undefined;
+  }
+}
+
+export const occurrences = {
+  of: (entry: Properties): string | undefined =>
+    typeof entry["repeats"] === "string" ? shownAt(entry) : undefined,
+  isShown: (row: Properties, entry: Properties): boolean =>
+    row["due_at"] === entry["due_at"] || shownAt(row, entry) === shownAt(entry),
+  dates: ["due_at", "precision", "timezone"] as const,
+  completedBy: (row: Properties): readonly string[] =>
+    row["status"] === "completed" || row["status"] === "canceled"
+      ? ["status"]
+      : [],
+};
 
 export function readOnlyReasonOf(list: List | undefined): string | undefined {
   if (list === undefined) return "Reminders no longer lists its list.";
@@ -82,6 +138,7 @@ export function readLists(library: Library): List[] {
 }
 
 const units = ["day", "week", "month", "year"] as const;
+const unreadableRule = "Repeats by a rule Marfa can't read in full";
 
 function hasParts(rule: Repeat["rules"][number]): boolean {
   return [
@@ -99,8 +156,7 @@ export function repeatsOf(repeat: Repeat | null): string | null {
   if (repeat === null) return null;
   const said = repeat.rules.map((rule) => {
     const unit = rule.frequency === null ? undefined : units[rule.frequency];
-    if (!repeat.decoded || unit === undefined)
-      return "Repeats by a rule Marfa can't read in full";
+    if (!repeat.decoded || unit === undefined) return unreadableRule;
     const every = rule.interval ?? 1;
     let words =
       every === 1 ? `Every ${unit}` : `Every ${String(every)} ${unit}s`;

@@ -288,6 +288,24 @@ describe("an issue changed in Marfa", () => {
     ]);
   });
 
+  it.each(["", null])(
+    "keeps a body put back once an emptied one, sent as %j, lost its answer",
+    async (emptied) => {
+      const issue = github.addIssue(repository, { title: "One", body: "Old" });
+      await ok();
+      marfa.edit(row(issue.node).id, { body: emptied });
+      github.losesEdits = true;
+      await ok();
+      expect(issue.body ?? "").toBe("");
+      github.losesEdits = false;
+      marfa.edit(row(issue.node).id, { body: "Old" });
+      await ok();
+      await settled();
+      expect(row(issue.node).properties["body"]).toBe("Old");
+      expect(issue.body).toBe("Old");
+    },
+  );
+
   it("sends an assignee by name", async () => {
     const issue = github.addIssue(repository, { title: "Owned" });
     await ok();
