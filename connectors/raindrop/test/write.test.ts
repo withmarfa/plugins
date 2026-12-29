@@ -2868,6 +2868,83 @@ describe("a trash that overtakes a create with no answer", () => {
   );
 });
 
+describe("a purge of a bookmark in the run that first changes one of its highlights", () => {
+  let one: StubBookmark;
+  let row: string;
+  let first: Row;
+  const changes = (): RegExp => new RegExp(`^PUT raindrop/${String(one._id)}$`);
+  const purge = (): void => {
+    later(600_000);
+    w.marfa.trash(row);
+    w.marfa.purgeById(row);
+    later(600_000);
+  };
+  const make = (text: string): void => {
+    const made = person(highlightType, { text });
+    w.marfa.drawEdge(made.id, row, "excerpt-of");
+  };
+
+  beforeEach(async () => {
+    later(0);
+    one = w.raindrop.bookmark("One");
+    const lit = w.raindrop.highlight(one._id, "First");
+    await ok();
+    row = bookmarkRow(one._id).id;
+    first = rowOf(`highlight:${lit._id}`);
+  });
+
+  it.each([
+    ["one made", 1],
+    ["two made", 2],
+    ["one removed", 0],
+  ])("still goes to Trash, with %s", async (_, made) => {
+    for (const text of ["Second", "Third"].slice(0, made)) make(text);
+    if (made === 0) w.marfa.trash(first.id);
+    w.raindrop.refuse(changes(), 503, undefined, Math.max(1, made));
+    await run();
+    const sent = w.raindrop.requests.length;
+    purge();
+    await ok();
+    // A trash of a highlight isn't journaled, so it goes after the read.
+    if (made > 0)
+      expect(
+        w.raindrop.requests
+          .slice(sent)
+          .find(({ method, path }) => changes().test(`${method} ${path}`))
+          ?.body,
+      ).toHaveProperty("highlights");
+    await ok();
+    expect(w.raindrop.bookmarks.get(one._id)?.collection.$id).toBe(-99);
+    expect(problems()).not.toHaveProperty("purges-let-go:returned");
+  });
+
+  it.each(["before", "after"])(
+    "is let go where somebody changes the bookmark in Raindrop %s the highlight",
+    async (when) => {
+      make("Second");
+      w.raindrop.refuse(changes(), 503);
+      await run();
+      purge();
+      const edit = (): void => {
+        w.raindrop.edit(one._id, { note: "Mine" });
+      };
+      if (when === "before") edit();
+      else
+        between(
+          (method, path) => method === "GET" && path === "raindrops/0",
+          edit,
+        );
+      await ok();
+      await ok();
+      expect(w.raindrop.bookmarks.get(one._id)?.collection.$id).toBe(-1);
+      expect(
+        w.marfa.rows.find(({ properties }) => properties["notes"] === "Mine")
+          ?.state,
+      ).toBe("active");
+    },
+  );
+});
+
 describe("a token for another account", () => {
   it("sends no create before the run checks the account", async () => {
     w.raindrop.bookmark("One");

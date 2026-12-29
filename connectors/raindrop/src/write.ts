@@ -65,6 +65,7 @@ import {
   type Making,
   type Undoing,
 } from "./journal.js";
+import { noteLit } from "./lit.js";
 import { progressOf } from "./progress.js";
 import type { settings } from "./settings.js";
 
@@ -82,8 +83,12 @@ export const limits = { title: 1000, excerpt: 10_000, note: 10_000 } as const;
 const ownTags = new Set(["favorite", "conflicted-copy"]);
 
 interface Session {
-  // `change`, `addTags` and `moveFromUnsorted` stand in for these two, and refuse a bookmark whose move to Trash has no answer.
-  readonly client: Omit<RaindropClient, "updateBookmark" | "write">;
+  // `change`, `addTags` and `moveFromUnsorted` stand in for two of these, and refuse a bookmark whose move to Trash has no answer. `bookmark` stands in for the third.
+  readonly client: Omit<
+    RaindropClient,
+    "bookmark" | "updateBookmark" | "write"
+  >;
+  bookmark(id: string): Promise<RaindropBookmark | undefined>;
   /** Changes a bookmark or its highlights. */
   change(
     item: Item,
@@ -130,11 +135,27 @@ function sessionFor(context: WriteContext, writing: Writing): Session {
   });
   let user: Promise<RaindropUser> | undefined;
   let collections: Promise<RaindropCollection[]> | undefined;
+  // When each bookmark last changed, as last read.
+  const changed = new Map<string, string | undefined>();
   const session: Session = {
     client,
+    async bookmark(id) {
+      const found = await client.bookmark(id);
+      changed.set(id, found?.lastUpdate);
+      return found;
+    },
     async change(item, bookmark, ...sent) {
       afterTrashOf(item, isOf(bookmark), context);
-      return client.updateBookmark(bookmark, ...sent);
+      const after = await client.updateBookmark(bookmark, ...sent);
+      if (Object.hasOwn(sent[0], "highlights"))
+        noteLit(
+          bookmark,
+          changed.get(bookmark),
+          after?.lastUpdate,
+          context.state,
+        );
+      changed.set(bookmark, after?.lastUpdate);
+      return after;
     },
     async addTags(item, bookmark, space, tags) {
       afterTrashOf(item, isOf(bookmark), context);
@@ -332,7 +353,7 @@ async function remade(
   const { client } = session;
   switch (what) {
     case "bookmark": {
-      if ((await client.bookmark(link)) !== undefined) return false;
+      if ((await session.bookmark(link)) !== undefined) return false;
       const target = await restoredTo(change, context, session);
       await make(
         change,
@@ -361,7 +382,7 @@ async function remade(
       if (bookmark === undefined) {
         throw decline(item, "it is on no bookmark Raindrop knows");
       }
-      const found = await client.bookmark(bookmark);
+      const found = await session.bookmark(bookmark);
       if (found === undefined) {
         throw decline(item, "Raindrop no longer has its bookmark");
       }
@@ -559,7 +580,6 @@ async function inPlace(
   context: WriteContext,
   session: Session,
 ): Promise<Entry> {
-  const { client } = session;
   const { body, into } = sent;
   const { $id } = body["collection"] as { $id: number };
   if (
@@ -569,7 +589,7 @@ async function inPlace(
     return entry;
   // What follows can fail or wait, and the owner can rename it meanwhile.
   await advance({ ...sent, made: id });
-  const now = await client.bookmark(id);
+  const now = await session.bookmark(id);
   if (now === undefined || spaceOf(now) !== unsorted) return entry;
   const wanted = madeAgain(into ?? $id, context);
   if ((await placeIn(wanted, id, context, session)) !== wanted) return entry;
@@ -652,7 +672,7 @@ async function candidates(request: Making, session: Session): Promise<Match[]> {
       const found: Match[] = [];
       for (const id of await client.exists([link])) {
         if (before.has(String(id))) continue;
-        const one = await client.bookmark(String(id));
+        const one = await session.bookmark(String(id));
         if (one !== undefined && bookmarkMadeBy(request, one)) {
           found.push({
             id: String(one._id),
@@ -685,7 +705,7 @@ async function candidates(request: Making, session: Session): Promise<Match[]> {
       return found;
     }
     case "highlight": {
-      const bookmark = await client.bookmark(request.bookmark);
+      const bookmark = await session.bookmark(request.bookmark);
       if (bookmark === undefined) return [];
       return highlightsMadeBy(bookmark, request).map((one) => ({
         ...highlightMade(one, request.bookmark, account),
@@ -728,7 +748,7 @@ async function readBefore(
       before: await heldBefore("bookmark", request.body, session),
     };
   }
-  const bookmark = await session.client.bookmark(request.bookmark);
+  const bookmark = await session.bookmark(request.bookmark);
   if (bookmark === undefined) {
     throw new Refused(
       `Raindrop no longer has the bookmark ${request.bookmark}, so the highlight is not made`,
@@ -747,7 +767,7 @@ async function recovered(
   session: Session,
 ): Promise<Made | undefined> {
   if (request.kind === "bookmark" && request.made !== undefined) {
-    const one = await session.client.bookmark(request.made);
+    const one = await session.bookmark(request.made);
     return (
       one && {
         id: request.made,
@@ -876,7 +896,7 @@ async function undo(
   // Right before each delete, since another item can have taken it meanwhile.
   switch (undoing.kind) {
     case "bookmark": {
-      const found = await client.bookmark(made);
+      const found = await session.bookmark(made);
       if (
         found === undefined ||
         (await isAnothers(item, made, (all) => all.bookmark(found), context))
@@ -897,7 +917,7 @@ async function undo(
     }
     case "highlight": {
       if (undoing.bookmark === undefined) return;
-      const found = await client.bookmark(undoing.bookmark);
+      const found = await session.bookmark(undoing.bookmark);
       if (
         found?.highlights?.some((one) => one._id === made) !== true ||
         (await isAnothers(
@@ -946,7 +966,7 @@ async function create(
       if (bookmark === undefined) {
         throw new Refused(`${named(item)} is on no bookmark Raindrop knows`);
       }
-      const found = await session.client.bookmark(bookmark);
+      const found = await session.bookmark(bookmark);
       if (found === undefined) {
         throw new Refused(
           `Raindrop no longer has the bookmark of ${named(item)}`,
@@ -1273,13 +1293,12 @@ async function carryTags(
   change: NonNullable<Change["tags"]>,
   session: Session,
 ): Promise<RaindropBookmark | undefined> {
-  const { client } = session;
   const added = change.added.filter((tag) => !ownTags.has(tag));
   const removed = new Set(change.removed.filter((tag) => !ownTags.has(tag)));
   if (removed.size === 0) {
     if (added.length === 0) return undefined;
     const modified = await session.addTags(item, link, space, added);
-    const after = await client.bookmark(link);
+    const after = await session.bookmark(link);
     if (after === undefined) throw gone(item);
     if (modified !== 1 && !added.every((tag) => after.tags?.includes(tag))) {
       throw new Unreachable(
@@ -1288,7 +1307,7 @@ async function carryTags(
     }
     return after;
   }
-  const held = await client.bookmark(link);
+  const held = await session.bookmark(link);
   if (held === undefined) throw gone(item);
   const kept = (held.tags ?? []).filter((tag) => !removed.has(tag));
   for (const tag of added) if (!kept.includes(tag)) kept.push(tag);
@@ -1299,7 +1318,7 @@ async function carryTags(
     return held;
   }
   await session.change(item, link, { tags: kept });
-  const after = await client.bookmark(link);
+  const after = await session.bookmark(link);
   if (after === undefined) throw gone(item);
   const left = (after.tags ?? []).filter((tag) => removed.has(tag));
   if (left.length > 0) {
@@ -1317,9 +1336,8 @@ async function carriedBookmark(
   session: Session,
 ): Promise<Entry | undefined> {
   const { item, kind } = change;
-  const { client } = session;
   const account = await session.account();
-  const current = await client.bookmark(link);
+  const current = await session.bookmark(link);
   if (kind === "trashed" || kind === "purged") {
     if (current === undefined) return settleDelete(change, context);
     const space = spaceOf(current);
@@ -1904,13 +1922,12 @@ async function carriedHighlight(
   session: Session,
 ): Promise<Entry | undefined> {
   const { item, kind } = change;
-  const { client } = session;
   const bookmark = bookmarkOfHighlight(change);
   if (bookmark === undefined) {
     throw new Refused(`${named(item)} is on no bookmark Raindrop knows`);
   }
   afterTrashOf(item, isOf(bookmark), context);
-  const found = await client.bookmark(bookmark);
+  const found = await session.bookmark(bookmark);
   const held = found?.highlights?.find((one) => one._id === link);
   if (kind === "trashed" || kind === "purged") {
     if (found === undefined || held === undefined) return undefined;
@@ -2126,7 +2143,7 @@ export async function preflight(
     }
     let found: RaindropBookmark | undefined;
     try {
-      found = await client.bookmark(one.bookmark.link);
+      found = await session.bookmark(one.bookmark.link);
     } catch (error) {
       // Raindrop refused this one bookmark: it counts in the library, and its own carry is refused.
       if (!(error instanceof RaindropFailed && error.status === 403)) {
