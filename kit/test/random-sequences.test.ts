@@ -665,7 +665,8 @@ class Sequence {
       "taken out",
       this.held.journaled ? "made again" : "taken out",
     ]);
-    this.rereads = this.chance(0.5);
+    // Of a kind that revives, the kit keeps nothing that a run read.
+    this.rereads = this.chance(0.5) || this.held.revive !== undefined;
     this.parts = !this.remaps && this.chance(0.5);
     this.held.tagKind = { tags: true, favorite: true };
     this.held.notes = [];
@@ -742,6 +743,8 @@ class Sequence {
 
   static async run(seed: number): Promise<Sequence> {
     const harness = await Harness.create();
+    // One clock, so what a create says of when it was sent can be compared.
+    harness.clock.now = () => new Date(harness.server.time);
     const one = new Sequence(harness, seed);
     try {
       await one.play();
@@ -1240,6 +1243,8 @@ class Sequence {
                 : `${side} ${String(this.made)}`);
     if (side === "marfa" && name === list && this.isBinned(String(value)))
       return;
+    // A service that starts an item at a status has no way to clear it.
+    if (side === "service" && value === noStatus) return;
     unit.set(side, value, this.now());
     if (side === "marfa") {
       unit.aside = undefined;
@@ -1618,7 +1623,7 @@ class Sequence {
     if (code !== 0)
       for (const [unit, value] of this.limited) unit.unheard(value, this.now());
     this.limited = [];
-    this.harness.clock.advance(60_000);
+    server.advance(60_000);
     if (code === 0) {
       const waiting = JSON.stringify(this.harness.kept()["outbound"] ?? []);
       for (const one of this.things.values()) {
@@ -1838,7 +1843,13 @@ class Sequence {
         this.checkLeft(one, row);
         continue;
       }
-      if (one.open !== wantsOpen && !one.kept)
+      // Any new one may be what a create with no answer made, so none comes in.
+      const isHeld =
+        row === undefined &&
+        Object.keys(this.harness.problems()).some((key) =>
+          key.startsWith("outbound-pending:"),
+        );
+      if (one.open !== wantsOpen && !one.kept && !isHeld)
         this.find(
           one,
           wantsOpen
