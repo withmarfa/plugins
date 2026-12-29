@@ -1,5 +1,5 @@
 import type { Entry, TypeDefinition } from "@withmarfa/connector";
-import { dueOfFields, fieldsOfDue } from "./dates.js";
+import { dueOfFields, fieldsOfDue, sameDue } from "./dates.js";
 import type { Due, Library, List, Reminder, Repeat } from "./library.js";
 import reminderDefinition from "./apple.reminders.reminder.json" with { type: "json" };
 import listDefinition from "./apple.reminders.list.json" with { type: "json" };
@@ -47,7 +47,7 @@ export function priorityNumber(word: unknown): number {
   }
 }
 
-// Reminders holds a reminder open or completed, and a priority only as low, medium or high.
+// Reminders holds a reminder open or completed, and a priority only as low, medium or high. It gives a due date back in one form, whichever it was sent in.
 export function finerFields(
   row: Readonly<Record<string, unknown>>,
   entry: Readonly<Record<string, unknown>>,
@@ -60,10 +60,25 @@ export function finerFields(
   if (open || closed) finer.push("status");
   if (entry["priority"] === "high" && row["priority"] === "urgent")
     finer.push("priority");
+  if (isSameDate(row, entry)) finer.push("due_at");
   return finer;
 }
 
 type Properties = Readonly<Record<string, unknown>>;
+
+function isSameDate(row: Properties, entry: Properties): boolean {
+  const zone = entry["timezone"];
+  const macZone = typeof zone === "string" ? zone : "UTC";
+  const due = (dueAt: unknown): Due | null =>
+    dueOfFields(dueAt, entry["precision"], zone, undefined, macZone);
+  try {
+    const mine = due(row["due_at"]);
+    return mine !== null && sameDue(mine, due(entry["due_at"]));
+  } catch {
+    // A date that Reminders can't hold is no form of one that it holds.
+    return false;
+  }
+}
 
 // The day that a due date shows on a clock in its own zone. A rule repeats by the
 // day at the shortest (EventKit, EKRecurrenceFrequency), so a completion always
@@ -95,7 +110,7 @@ export const occurrences = {
     typeof entry["repeats"] === "string" ? shownAt(entry) : undefined,
   isShown: (row: Properties, entry: Properties): boolean =>
     row["due_at"] === entry["due_at"] || shownAt(row, entry) === shownAt(entry),
-  dates: ["due_at", "precision", "timezone"],
+  dates: ["due_at", "precision", "timezone"] as const,
   completedBy: (row: Properties): readonly string[] =>
     row["status"] === "completed" || row["status"] === "canceled"
       ? ["status"]
