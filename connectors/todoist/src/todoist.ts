@@ -813,10 +813,9 @@ export const occurrences = {
       precision: row["precision"] ?? entry["precision"],
       timezone: row["timezone"] ?? entry["timezone"],
     }) === shownAt(entry),
+  dates: ["due_at", "precision", "timezone"],
   completedBy: (row: Properties): readonly string[] =>
-    row["status"] === "completed"
-      ? ["status", "completed_at", "due_at", "precision", "timezone"]
-      : [],
+    row["status"] === "completed" ? ["status", "completed_at"] : [],
 };
 
 export function entryOf(

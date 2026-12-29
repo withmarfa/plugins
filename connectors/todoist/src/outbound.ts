@@ -412,15 +412,16 @@ function isCompleted(item: Item): boolean {
   return item.properties["status"] === "completed";
 }
 
-// Todoist skips a uuid that it ran, even once somebody undid what it did (Sync API, Command UUID, read 2026-12-29), so it is of what is sent and the task as it was decided on. The reference doesn't promise that every change moves `updated_at`.
+// Todoist skips a uuid that it ran, even once somebody undid what it did (Sync API, Command UUID, read 2026-12-29), so it is of what is sent and the task as it was decided on. The reference doesn't promise that every change moves `updated_at`, so it is of the row's version too: a task completed, reopened and completed again can look as it did at first.
 function commandId(
-  { id }: Item,
+  { id, version }: Item,
   type: string,
   args: Readonly<Record<string, unknown>>,
   task: TodoistItem,
 ): string {
   return uuidFor(
     id,
+    String(version),
     type,
     JSON.stringify(args),
     JSON.stringify([
@@ -1232,7 +1233,7 @@ async function finish(
   const answer = await todoist.one(
     type,
     // A repeating task is open again after its close, so a create sent again can't tell whether that landed. One uuid for the task's life lets Todoist tell.
-    closes && isNew
+    closes && isNew && task.due?.is_recurring === true
       ? uuidFor(item.id, task.id, type)
       : commandId(item, type, args, task),
     args,
