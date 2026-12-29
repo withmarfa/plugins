@@ -33,6 +33,7 @@ function fixture(journal?: "change" | "remake", ownership = false) {
   let primaryTitle = "Original";
   const attempts: string[] = [];
   const healthy: string[] = [];
+  const extra: string[] = [];
   let reads = 0;
   let connected: boolean | undefined;
   const entry = (id: string, title: string): Entry => ({
@@ -106,7 +107,10 @@ function fixture(journal?: "change" | "remake", ownership = false) {
     carries: () => carried,
     async run(context) {
       reads += 1;
-      await context.upsert(linkedType.id, [entry("one", primaryTitle)]);
+      await context.upsert(linkedType.id, [
+        entry("one", primaryTitle),
+        ...extra.map((id) => entry(id, "Extra")),
+      ]);
       if (first) await context.upsert(otherType.id, [entry("two", "Healthy")]);
       first = false;
     },
@@ -131,6 +135,9 @@ function fixture(journal?: "change" | "remake", ownership = false) {
     },
     sourceTitle: (title: string) => {
       primaryTitle = title;
+    },
+    adds: (id: string) => {
+      extra.push(id);
     },
     attempts,
     healthy,
@@ -264,7 +271,7 @@ it.each(["change", "remake"] as const)(
   },
 );
 
-it("withholds a kind's inbound rows when an uncertain create has no vendor identity", async () => {
+it("withholds a kind's new inbound rows when an uncertain create has no vendor identity, and none agreed before", async () => {
   const f = fixture("change");
   await f.once();
   const manual = harness.server.insert(
@@ -278,6 +285,7 @@ it("withholds a kind's inbound rows when an uncertain create has no vendor ident
   harness.server.edit(manual.id, { title: "Newer local value" });
   harness.server.edit(harness.server.row("two").id, { title: "Healthy edit" });
   f.sourceTitle("Remote value");
+  f.adds("three");
   f.allow([otherType.id]);
   expect(await f.once()).toBe(0);
   expect(f.attempts).toHaveLength(1);
@@ -286,7 +294,10 @@ it("withholds a kind's inbound rows when an uncertain create has no vendor ident
   expect(harness.server.row("manual").properties["title"]).toBe(
     "Newer local value",
   );
-  expect(harness.server.row("one").properties["title"]).toBe("Original");
+  expect(harness.server.row("one").properties["title"]).toBe("Remote value");
+  expect(harness.server.rows.map(({ source_id }) => source_id)).not.toContain(
+    "three",
+  );
 });
 
 it.each([false, true])(

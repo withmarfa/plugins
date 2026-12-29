@@ -16,6 +16,7 @@ import {
   isSettledPartly,
   settledPartly,
   held,
+  isSince,
   laterThan,
   mark,
   noteEdited,
@@ -37,6 +38,7 @@ import {
   withSentAs,
   type SentValue,
   withSentEdges,
+  withTry,
   type Agreement,
   type EdgeWrite,
   type Unsent,
@@ -96,6 +98,7 @@ import {
   carriable,
   chosenTrash,
   forRow,
+  isBinnedAgain,
   isTold,
   keyUnder,
   linkOf,
@@ -183,8 +186,10 @@ import {
   narrowStatus,
   statusAsSeen,
   statusBeforeMove,
+  startedOn,
   statusUnsent,
   lastVendorWord,
+  pairedAsMade,
   rememberMove,
   statusLiteralKey,
   literalOf,
@@ -790,6 +795,11 @@ export function specsOf<E extends SettingsDeclaration>(
             statusWords: new Set(
               planned.ownStatus.words.map(({ value }) => value),
             ),
+            startWords: new Set(
+              planned.ownStatus.words.flatMap(({ value, group }) =>
+                group === "not_started" ? [value] : [],
+              ),
+            ),
           }),
         },
       ];
@@ -1128,6 +1138,16 @@ function changesOf(
     changedInMarfa(agreement, carriable, item.properties),
   );
 }
+
+// Completing an item that repeats uses up a date, which no later edit gives back.
+const isReopened = (
+  { occurrences }: Spec,
+  { properties }: Item,
+  now: Item,
+): boolean =>
+  occurrences?.of(properties) !== undefined &&
+  occurrences.completedBy(properties).length > 0 &&
+  occurrences.completedBy(now.properties).length === 0;
 
 function replayedStatus(
   kind: Spec,
@@ -5091,6 +5111,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const { laterRefused } = lane(change.item.type).rows;
     if (
       field === undefined ||
+      change.kind === "created" ||
       laterRefused.get(change.item.id)?.values.has(field) === true ||
       store.get(change.item.id)?.newer?.properties[field] !== undefined ||
       !(
@@ -5405,7 +5426,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         };
         keepRecord(record);
         await saveOutbound();
-        await verifyStatus(activeOutbound.change);
+        if (!making(held)) await verifyStatus(activeOutbound.change);
         return publicIntent(record);
       },
       prepareRetry: async (id, token) => {
@@ -5425,7 +5446,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         Reflect.deleteProperty(next, "requestNotApplied");
         outbound.set(id, next);
         await saveOutbound();
-        await verifyStatus(activeOutbound.change);
+        if (!making(held)) await verifyStatus(activeOutbound.change);
       },
       acknowledge: async (id, token, answer) => {
         check();
@@ -6060,6 +6081,8 @@ export async function runOnce<E extends SettingsDeclaration>(
   // Whether this run sent a delete the vendor took, or may have taken.
   let deleteSent = false;
   let deleteTaken = false;
+  // The creates of this run whose answer is the item as they made it.
+  const asMade = new Set<string>();
   const invoke = async <T>(
     given: Change,
     operation: "change" | "remake",
@@ -6076,6 +6099,21 @@ export async function runOnce<E extends SettingsDeclaration>(
         `${change.item.id} holds a link the vendor didn't agree, so nothing of it is sent`,
       );
     const deletes = change.kind === "trashed" || change.kind === "purged";
+    const from = clock.now().toISOString();
+    const isAgain =
+      change.attempted !== undefined || outbound.has(change.item.id);
+    const noteTry = (isLost: boolean): void => {
+      const agreement = store.get(change.item.id);
+      if (change.kind === "created" && agreement !== undefined)
+        store.set(
+          change.item.id,
+          withTry(agreement, {
+            from,
+            to: clock.now().toISOString(),
+            ...(isLost && { lost: true }),
+          }),
+        );
+    };
     activeOutbound = {
       change: structuredClone(change),
       operation,
@@ -6100,16 +6138,24 @@ export async function runOnce<E extends SettingsDeclaration>(
       // One left unsettled under a trash or purge waits, named by the replay.
       if (pending !== undefined && !pending.acknowledged && !supersedes)
         throw new Error("outbound success requires a durable acknowledgment");
+      const given = result as Entry | undefined;
+      const answer = pending === undefined ? given : pending.answer;
+      // A later try can find the item, and somebody can have changed that since.
+      if (answer === undefined) noteTry(false);
+      else if (
+        change.kind === "created" &&
+        (answer.changed_at === undefined
+          ? !isAgain
+          : isSince(answer.changed_at, from))
+      )
+        asMade.add(change.item.id);
       if (operation === "change" || result !== false)
-        await toldVendor(
-          change,
-          operation,
-          pending?.answer ?? (result as Entry | undefined),
-        );
+        await toldVendor(change, operation, answer ?? given);
       if (deletes) deleteSent = deleteTaken = true;
       return result;
     } catch (error) {
       if (noRoom !== undefined) throw noRoom;
+      if (!saysNotTaken(error)) noteTry(true);
       const held = outbound.get(change.item.id);
       const isOpen = held !== undefined && !held.acknowledged;
       // A refused trash leaves the create it overtook unrefused.
@@ -6166,21 +6212,23 @@ export async function runOnce<E extends SettingsDeclaration>(
       },
       agreement,
     );
+  // The fields that the mapping has moved since the write was journaled.
+  const remappedSince = (
+    { agreement: sentOn }: OutboundRecord,
+    { carriedAs }: Pick<Agreement, "carriedAs"> = {},
+  ): readonly string[] =>
+    carriedAs?.id === sentOn?.carriedAs?.id ? [] : (carriedAs?.fields ?? []);
   // The journal keeps what these hold, so they need no save of their own.
-  const markJournaled = ({
-    change,
-    agreement: sentOn,
-    moved: connected,
-  }: OutboundRecord): void => {
+  const markJournaled = (record: OutboundRecord): void => {
+    const { change, moved: connected } = record;
     const { id, properties } = change.item;
     const agreement = store.get(id);
     if (agreement === undefined) return;
-    const { tags, favorite } = change;
-    const { carriedAs } = agreement;
-    // The item holds none of a field that the mapping has moved since.
-    const moved =
-      carriedAs?.id === sentOn?.carriedAs?.id ? [] : (carriedAs?.fields ?? []);
-    const sent = [...change.changed].filter((field) => !moved.includes(field));
+    // The item holds none of these.
+    const remapped = remappedSince(record, agreement);
+    const { favorite } = change;
+    const tags = remapped.includes(tagsKey) ? undefined : change.tags;
+    const sent = change.changed.filter((field) => !remapped.includes(field));
     store.set(id, {
       ...withSentEdges(
         withSent(
@@ -7367,11 +7415,14 @@ export async function runOnce<E extends SettingsDeclaration>(
         }
       }
       const agreed = store.get(item.id);
-      // A create the vendor has not answered sends the row as it stands.
+      // A create sends the row as it stands, but one in the journal holds what the
+      // row held under the mapping of then.
       if (
         agreed === undefined ||
         kind.owned === false ||
-        (kind.link !== undefined && agreed.link === undefined) ||
+        (kind.link !== undefined &&
+          agreed.link === undefined &&
+          outbound.get(item.id)?.change.kind !== "created") ||
         agreed.carriedAs?.id === last.id
       )
         continue;
@@ -7911,8 +7962,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       : agreedState(carried.state);
     if (state !== agreement.state) {
       next.state = state;
-      Reflect.deleteProperty(next, "stateBy");
-      Reflect.deleteProperty(next, "stateAt");
+      for (const key of ["stateBy", "stateAt", "delivered"] as const)
+        Reflect.deleteProperty(next, key);
       if (state === agreedState(item.state))
         Reflect.deleteProperty(waiting, stateKey);
     }
@@ -8068,7 +8119,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (agreement.link === undefined)
       return connections.unknownAtVendor(kind, { ...next, made: attempted });
     // A remake's object is live at the vendor.
-    for (const key of ["stateBy", "stateAt", "doubted"] as const)
+    for (const key of ["stateBy", "stateAt", "doubted", "delivered"] as const)
       Reflect.deleteProperty(next, key);
     return connections.unknownAtVendor(kind, { ...next, state: "active" });
   };
@@ -8130,7 +8181,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       ? current.state === "trashed"
         ? "trashed"
         : "created"
-      : current.state !== agreement.state
+      : current.state !== agreement.state || isBinnedAgain(agreement, item)
         ? current.state === "trashed"
           ? "trashed"
           : current.state === "archived"
@@ -9698,9 +9749,12 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
     }
     const base = capturedBase ?? store.get(item.id);
+    const creates = changeKind === "created";
+    const isStart = creates && asMade.has(item.id);
+    const field = kind.fieldMap?.statusField() ?? kind.statusField;
     // A vendor makes a row live; a state beside the create is carried next.
-    const later = changeKind === "created" && item.state !== "active";
-    const next = carried({
+    const later = creates && item.state !== "active";
+    let next = carried({
       fields: kind.fields,
       observe: (field) => kind.observed?.has(field) === true,
       agreement: base,
@@ -9708,10 +9762,28 @@ export async function runOnce<E extends SettingsDeclaration>(
       state: later ? "active" : agreedState(item.state),
       changed,
       answered,
+      ...(isStart && {
+        unfilled: kind.fields.filter(
+          (one) =>
+            one !== kind.link &&
+            one !== field &&
+            !changed.includes(one) &&
+            kind.observed?.has(one) !== true &&
+            markOf(item.properties, one) === "",
+        ),
+      }),
       coarsely: (properties) => finerOf(kind, { properties }, answered),
       occurrences: kind.occurrences,
     });
-    if (base?.paired !== undefined) next.paired = { ...base.paired };
+    const begun = creates
+      ? !isStart && store.get(item.id)?.begun
+      : changeKind === "trashed" && base?.begun;
+    if (begun) next.begun = begun;
+    const previous =
+      creates && field !== undefined
+        ? pairedAsMade(kind.fieldMap, field, item)
+        : base?.paired;
+    if (previous !== undefined) next.paired = { ...previous };
     const taken = answered === undefined ? undefined : item.trashed_at;
     const delivered = changeKind === "trashed" ? taken : base?.delivered;
     if (
@@ -9720,21 +9792,19 @@ export async function runOnce<E extends SettingsDeclaration>(
       typeof delivered === "string"
     )
       next.delivered = delivered;
-    const field = kind.fieldMap?.statusField() ?? kind.statusField;
-    if (field !== undefined && base?.paired !== undefined) {
-      const previous = base.paired;
+    if (field !== undefined && previous !== undefined) {
       // Answers are partial. Only a reported word or clear is an observation.
       const observation = answered?.properties[field];
+      const word =
+        typeof observation === "string" &&
+        (kind.fieldMap?.declaresOwn(observation) ??
+          kind.statusWords?.has(observation) ??
+          true)
+          ? observation
+          : undefined;
       if (changed.includes(field)) {
         const sent = literalOf(item.properties, field);
-        const vendor =
-          observation === null ||
-          (typeof observation === "string" &&
-            (kind.fieldMap?.declaresOwn(observation) ??
-              kind.statusWords?.has(observation) ??
-              true))
-            ? observation
-            : previous.vendor;
+        const vendor = observation === null ? null : (word ?? previous.vendor);
         next.paired = {
           type: previous.type,
           row: sent,
@@ -9751,11 +9821,25 @@ export async function runOnce<E extends SettingsDeclaration>(
         // Adoption compares the reported value with the agreement before the
         // answer, which after a trash holds the word the trash gave, one the
         // row never took: the row's own is the one from before it.
-        const { vendor } = item.state === "trashed" ? base : outOfBin(base);
-        const known = (changed.includes(field) ? next.marfa : vendor)[field];
+        const before = item.state === "trashed" ? base : outOfBin(base);
+        const known = (changed.includes(field) ? next.marfa : before?.vendor)?.[
+          field
+        ];
         if (known === undefined) Reflect.deleteProperty(next.vendor, field);
         else next.vendor[field] = known;
       }
+      if (
+        isStart &&
+        !changed.includes(field) &&
+        answered !== undefined &&
+        word !== undefined
+      )
+        next = startedOn(
+          { ...next, paired: previous },
+          field,
+          word,
+          (kind.fieldMap?.entry(answered).entry ?? answered).properties,
+        );
     }
     // Until the row is linked, the vendor may still hold what a create made.
     if (
@@ -9969,12 +10053,36 @@ export async function runOnce<E extends SettingsDeclaration>(
           base,
         );
         keepSettled();
-        const answered = store.get(id);
-        if (
-          answered !== undefined &&
-          before?.carriedAs?.id !== record.agreement?.carriedAs?.id
-        )
-          store.set(id, keepCarrying(before, answered));
+        let answered = store.get(id);
+        const word = kind.outboundStatusField;
+        const words =
+          word !== undefined &&
+          (change.kind === "created" || record.operation === "remake")
+            ? (before?.sent?.[word] ?? [])
+            : [];
+        // Its journaled status can be newer than the request, so a read tells
+        // which of those marked as sent the vendor took.
+        if (answered !== undefined && word !== undefined && words.length > 1)
+          store.set(
+            id,
+            (answered = {
+              ...answered,
+              sent: { ...answered.sent, [word]: words },
+            }),
+          );
+        const remapped = remappedSince(record, before);
+        if (answered !== undefined && remapped.length > 0) {
+          // The write sent what it held, though the vendor may hold another since.
+          const unsent = Object.entries(answered.unsent ?? {}).filter(
+            ([field, edit]) =>
+              !sent.has(field) ||
+              edit.mark !== unsentMark(kind, change.item, field),
+          );
+          store.set(id, {
+            ...keepCarrying(before, answered, status),
+            unsent: Object.fromEntries(unsent),
+          });
+        }
         if (record.answer !== undefined && live.state !== "trashed") {
           await rows.adoptAnswer({
             id,
@@ -10020,6 +10128,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         store.set(
           id,
           meanwhile === undefined &&
+            !remapped.includes(tagsKey) &&
             (record.operation === "remake" || change.kind === "created")
             ? madeAgreement(id, settled, change, record.answer)
             : settled,
@@ -10549,8 +10658,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       const agreement = store.get(id);
       const type = inLane(id)?.item.type;
       if (agreement?.unsaid === undefined || type === undefined) continue;
-      const { kept, lost, replaced } = agreement.unsaid;
+      const { kept, doubted, lost, replaced } = agreement.unsaid;
       if (kept !== undefined) lane(type).rows.sayKept(id, kept);
+      if (doubted !== undefined) lane(type).rows.sayDoubted(id, doubted);
       if (lost !== undefined) lane(type).rows.sayLost(id, lost);
       if (replaced !== undefined) lane(type).rows.sayReplaced(id, replaced);
     }
@@ -11146,13 +11256,23 @@ export async function runOnce<E extends SettingsDeclaration>(
                   break;
                 }
                 const kind = forRow(spec, current);
-                sending = replayedStatus(
-                  kind,
-                  change,
-                  withNewer(kind, current, base),
-                  base,
-                  remake,
-                );
+                const status = kind.outboundStatusField;
+                // The connector sends again what it kept, so an edit made since
+                // goes after it, and a word that it couldn't carry still can't.
+                if (
+                  change.kind !== "created" ||
+                  status === undefined ||
+                  change.changed.has(status)
+                )
+                  sending = replayedStatus(
+                    kind,
+                    change,
+                    making(record) && !isReopened(kind, change.item, current)
+                      ? change.item
+                      : withNewer(kind, current, base),
+                    base,
+                    remake,
+                  );
                 if (!(await commitReplay(sending))) break;
                 if (attempt > 0) {
                   suspend("the status changed again while saving the retry");

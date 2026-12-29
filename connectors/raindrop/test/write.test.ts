@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { OutboundRecord } from "../../../kit/src/outbound.js";
 import type { Row } from "../../../kit/test/scripted-server.js";
 import type {
   StubBookmark,
@@ -16,6 +17,15 @@ beforeEach(async () => {
 afterEach(async () => {
   await w.close();
 });
+
+// Moves the three clocks on together, which each start at a time of their own.
+function later(ms: number): void {
+  w.harness.clock.advance(ms);
+  const now = w.harness.clock.now().getTime();
+  w.marfa.advance(now - w.marfa.time);
+  // The stub moves its own a minute on before each change.
+  w.raindrop.setClock(new Date(now - 60_000).toISOString());
+}
 
 const bookmarkType = "raindrop.bookmark";
 const collectionType = "raindrop.collection";
@@ -178,6 +188,42 @@ describe("a create whose answer was lost", () => {
       w.marfa.rows.filter((one) => one.type === bookmarkType),
     ).toHaveLength(1);
   });
+
+  it.each([
+    { order: ["raindrop", "marfa"], ends: "Mine", said: "conflict-kept" },
+    { order: ["marfa", "raindrop"], ends: "Theirs", said: "conflict-lost" },
+  ] as const)(
+    "leaves a note that both sides set since to the later of them: $order",
+    async ({ order, ends, said }) => {
+      await ok();
+      later(0);
+      w.raindrop.lose(/^POST raindrop$/);
+      const { id } = person(bookmarkType, {
+        url: "https://example.org/both",
+        title: "Both",
+      });
+      await run();
+      const [made] = [...w.raindrop.bookmarks.keys()];
+      const sets = {
+        raindrop: () => {
+          w.raindrop.edit(made ?? 0, { note: "Theirs" });
+        },
+        marfa: () => {
+          w.marfa.edit(id, { notes: "Mine" });
+        },
+      };
+      for (const side of order) {
+        later(3_600_000);
+        sets[side]();
+      }
+      later(60_000);
+      await ok();
+      expect(problems()).toHaveProperty(`${said}:${id}`);
+      await ok();
+      expect(w.raindrop.bookmarks.get(made ?? 0)?.note).toBe(ends);
+      expect(w.marfa.byId(id).properties["notes"]).toBe(ends);
+    },
+  );
 
   // Sets Raindrop's clock so the next thing it makes is stamped `skew` from Marfa's clock.
   function skewed(skew: number): void {
@@ -1156,6 +1202,120 @@ it("removes a highlight only once its bookmark's move to Trash was answered", as
   await ok();
   expect(w.raindrop.bookmarks.get(one._id)?.collection.$id).toBe(-99);
   expect(problems()).toEqual({});
+});
+
+describe("a bookmark whose move to Trash got no answer", () => {
+  let one: StubBookmark;
+  let row: string;
+  const moves = (): RegExp => new RegExp(`^PUT raindrop/${String(one._id)}$`);
+  const lit = (text: string): Row => {
+    const made = person(highlightType, { text });
+    w.marfa.drawEdge(made.id, row, "excerpt-of");
+    return made;
+  };
+  const texts = (): string[] =>
+    (w.raindrop.bookmarks.get(one._id)?.highlights ?? []).map(
+      (each) => each.text,
+    );
+  const ends = (space: number, state: string): void => {
+    expect(w.raindrop.bookmarks.get(one._id)?.collection.$id).toBe(space);
+    expect(w.marfa.byId(row).state).toBe(state);
+  };
+
+  beforeEach(async () => {
+    one = w.raindrop.bookmark("One");
+    await ok();
+    row = bookmarkRow(one._id).id;
+  });
+
+  it.each([1, 2])(
+    "still goes to Trash with %s of its highlights just made in Marfa",
+    async (count) => {
+      const made = ["First", "Second"].slice(0, count).map(lit);
+      w.marfa.trash(row);
+      w.raindrop.refuse(moves(), 503, undefined, 1 + count);
+      await ok();
+      expect(texts()).toEqual([]);
+      await ok();
+      await ok();
+      await ok();
+      ends(-99, "trashed");
+      expect(made.map(({ id }) => w.marfa.byId(id).state)).toEqual(
+        made.map(() => "active"),
+      );
+    },
+  );
+
+  it("keeps no highlight as sent that was made after the first try", async () => {
+    w.marfa.trash(row);
+    w.raindrop.refuse(moves(), 503, undefined, 3);
+    await ok();
+    const { id } = lit("First");
+    const waits = (): unknown[] =>
+      ((w.marfa.connectorState?.["outbound"] ?? []) as OutboundRecord[]).map(
+        ({ change }) => change.item.id,
+      );
+    for (let run = 0; run < 2; run += 1) {
+      await ok();
+      expect(waits()).toEqual([row]);
+      expect(problems()).toHaveProperty(`unreachable:${id}`);
+    }
+    expect(texts()).toEqual([]);
+    await ok();
+    ends(-99, "trashed");
+    await ok();
+    expect(waits()).toEqual([]);
+    expect(w.marfa.byId(id).state).toBe("active");
+  });
+
+  it("still goes to Trash with a highlight restored in Marfa", async () => {
+    const first = w.raindrop.highlight(one._id, "First");
+    await ok();
+    const { id } = rowOf(`highlight:${first._id}`);
+    w.marfa.trash(id);
+    await ok();
+    expect(texts()).toEqual([]);
+    w.marfa.restore(id);
+    w.marfa.trash(row);
+    w.raindrop.refuse(moves(), 503, undefined, 2);
+    await ok();
+    expect(texts()).toEqual([]);
+    await ok();
+    await ok();
+    await ok();
+    ends(-99, "trashed");
+  });
+
+  it("still goes to Trash where a highlight that may have been made is binned too", async () => {
+    const { id } = lit("First");
+    w.raindrop.lose(moves());
+    await ok();
+    expect(texts()).toEqual(["First"]);
+    w.marfa.trash(id);
+    w.marfa.trash(row);
+    w.raindrop.refuse(moves(), 503, undefined, 2);
+    await ok();
+    expect(texts()).toEqual(["First"]);
+    await ok();
+    await ok();
+    await ok();
+    ends(-99, "trashed");
+    expect(texts()).toEqual([]);
+  });
+
+  it("brings its row back where somebody took it out of Trash, and then takes the highlight", async () => {
+    w.marfa.trash(row);
+    w.raindrop.lose(moves());
+    await ok();
+    ends(-99, "trashed");
+    w.raindrop.move(one._id, -1);
+    lit("First");
+    await ok();
+    await ok();
+    await ok();
+    ends(-1, "active");
+    expect(texts()).toEqual(["First"]);
+  });
 });
 
 it("reads on as usual while a purge stands that Raindrop refused after giving no answer", async () => {

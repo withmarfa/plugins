@@ -70,7 +70,8 @@ export class World {
     make: () =>
       Promise.resolve({ ok: false, reason: "bad_status", status: 404 }),
   };
-  private processes = 0;
+  // Over every test of a file, since a later one can get an earlier one's port.
+  private static processes = 0;
 
   private constructor(
     readonly marfa: ScriptedServer,
@@ -104,7 +105,7 @@ export class World {
 
   /** What another process would start with: nothing but what Marfa holds. */
   private fresh() {
-    const process = String((this.processes += 1));
+    const process = String((World.processes += 1));
     return () =>
       connector({
         endpoints: {

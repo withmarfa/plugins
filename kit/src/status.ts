@@ -2,11 +2,13 @@ import {
   at,
   held,
   mark,
+  sideOf,
+  startedWith,
   type Agreement,
   type Merged,
   type PairedStatus,
 } from "./agreement.js";
-import type { Entry } from "./define.js";
+import type { Entry, Item } from "./define.js";
 
 export const statusLiteralKey = "@status";
 
@@ -27,6 +29,8 @@ export interface StatusMap {
   statusIdentity(): boolean;
   sendsClear(): boolean;
   readonly plainStatus: boolean;
+  // Those that mean the same on both types.
+  readonly exactWords: ReadonlySet<string>;
   declaresOwn(word: string): boolean;
   declaresTarget(word: string): boolean;
 }
@@ -98,6 +102,56 @@ function pairedOf(
   };
 }
 
+const typeOf = (
+  map: StatusMap | undefined,
+  properties: Readonly<Record<string, unknown>>,
+  own: string,
+): string => {
+  const on = properties[statusTypeKey];
+  return typeof on === "string" ? on : (map?.target ?? own);
+};
+
+// What a create agrees at first: the word that the row it was sent for held.
+export function pairedAsMade(
+  map: StatusMap | undefined,
+  field: string,
+  { type, properties }: Pick<Item, "type" | "properties">,
+): PairedStatus {
+  const row = literalOf(properties, field);
+  return pairedOf(undefined, row, typeOf(map, properties, type), row);
+}
+
+// The pair of an agreement saved without one, only where its marks name the word
+// of each side, or it says that a person's word waits and none was agreed. A mark
+// can stand for several words that aren't exact.
+function pairedByMarks(
+  map: StatusMap,
+  field: string,
+  { marfa, vendor, waiting }: Agreement,
+  properties: Readonly<Record<string, unknown>>,
+): PairedStatus | undefined {
+  const type = typeOf(map, properties, map.own);
+  if (marfa[field] === undefined && vendor[field] === undefined)
+    return waiting?.[field] === undefined
+      ? undefined
+      : pairedOf(undefined, null, type, null);
+  const words = new Map([...map.exactWords].map((word) => [mark(word), word]));
+  const wordOf = (side: Record<string, string>): string | null | undefined =>
+    at(side, field) === "" && map.statusIdentity()
+      ? null
+      : words.get(at(side, field));
+  const [row, theirs] = [wordOf(marfa), wordOf(vendor)];
+  if (theirs === undefined) return undefined;
+  if (row !== undefined) return pairedOf(theirs, row, type, row);
+  // Text that isn't a status, which its mark still tells from any other.
+  const live = literalOf(properties, field);
+  return !map.plainStatus
+    ? undefined
+    : mark(live) === at(marfa, field)
+      ? pairedOf(theirs, live, type, live)
+      : pairedOf(theirs, null, type, undefined);
+}
+
 function keeping(
   agreement: Agreement,
   paired: PairedStatus | undefined,
@@ -110,6 +164,34 @@ export function lastVendorWord(
   paired: PairedStatus,
 ): string | null | undefined {
   return paired.sent !== undefined ? paired.sent : paired.vendor;
+}
+
+// The vendor has yet to say the status of an item that a create made without one.
+export const isUnheard = (
+  { byHand, paired, vendor }: Agreement,
+  field: string,
+): boolean =>
+  paired !== undefined &&
+  lastVendorWord(paired) === undefined &&
+  at(vendor, field) === "" &&
+  byHand?.includes(field) !== true;
+
+// The vendor started the item at this word, which the row takes only where it held
+// none: any other is one that the create couldn't carry.
+export function startedOn(
+  agreement: Agreement & { readonly paired: PairedStatus },
+  field: string,
+  word: string,
+  properties: Readonly<Record<string, unknown>>,
+): Agreement {
+  const { paired, vendor } = agreement;
+  const start = sideOf([field], properties);
+  return {
+    ...(paired.base === null
+      ? startedWith(agreement, start)
+      : { ...agreement, vendor: { ...vendor, ...start } }),
+    paired: { ...paired, vendor: word },
+  };
 }
 
 // The pair as it stood once the vendor took this word from the row, or states
@@ -172,10 +254,7 @@ export function settleInbound(input: {
 
   const properties: Record<string, unknown> = { ...input.merged.properties };
   const faults = new Map<string, string>();
-  const physicalType =
-    typeof input.rowProperties[statusTypeKey] === "string"
-      ? input.rowProperties[statusTypeKey]
-      : input.targetType;
+  const physicalType = typeOf(input.map, input.rowProperties, input.ownType);
   const physical = literalOf(input.rowProperties, field);
   const onOwn =
     physicalType === input.ownType && input.targetType !== input.ownType;
@@ -200,6 +279,8 @@ export function settleInbound(input: {
     (!exact ||
       input.agreement !== undefined ||
       !input.merged.seeded.includes(field));
+  const isFirst =
+    input.agreement !== undefined && isUnheard(input.agreement, field);
   const localEdit = previous !== undefined && physical !== previous.base;
   const repeat =
     previous !== undefined &&
@@ -220,7 +301,7 @@ export function settleInbound(input: {
   const take =
     !adopted &&
     landing !== undefined &&
-    (previous === undefined
+    (previous === undefined || (isFirst && (!exact || !localEdit))
       ? !keepFirst
       : undone
         ? input.merged.taken.includes(field)
@@ -289,13 +370,14 @@ export function settleInbound(input: {
 // nobody changed as another.
 export function statusAsSeen(
   map: StatusMap | undefined,
-  agreement: Agreement,
+  given: Agreement,
   properties: Readonly<Record<string, unknown>>,
 ): Agreement {
   const field = map?.statusField();
-  const { paired } = agreement;
-  if (map === undefined || field === undefined || paired === undefined)
-    return agreement;
+  if (map === undefined || field === undefined) return given;
+  const paired = given.paired ?? pairedByMarks(map, field, given, properties);
+  if (paired === undefined) return given;
+  const agreement = paired === given.paired ? given : { ...given, paired };
   const literal = literalOf(properties, field);
   const now = mark(held(properties, field));
   const was = at(agreement.marfa, field);

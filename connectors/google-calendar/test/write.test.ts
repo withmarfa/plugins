@@ -49,6 +49,7 @@ beforeEach(async () => {
   google.expiresIn = 30;
   google.scope = `openid ${eventsScope} ${calendarListScope}`;
   calendar = await new CalendarStub().start();
+  calendar.wall = () => server.time;
   calendar.calendars = [
     {
       id: me,
@@ -277,6 +278,106 @@ describe("a sign-in that Google no longer accepts", () => {
   });
 });
 
+describe("what an event was made without, and a person set before Google's was read", () => {
+  const untimed = {
+    title: "Planning",
+    starts_at: "2026-11-02T09:00:00Z",
+    ends_at: "2026-11-02T10:00:00Z",
+  };
+  // One clock, so a time of Google's says whether the create made the event.
+  beforeEach(() => {
+    harness.clock.now = () => new Date(server.time);
+  });
+  const insert = (call: Call): boolean => call.method === "POST";
+  const inGoogle = (id: string): unknown[] => {
+    const event = calendar.event(me, eventIdFor(id));
+    const start = event?.["start"] as { timeZone?: string } | undefined;
+    return [event?.["status"], start?.timeZone];
+  };
+  const inMarfa = (id: string): unknown[] => {
+    const { status, timezone } = server.byId(id).properties;
+    return [status, timezone];
+  };
+
+  it.each(
+    [
+      { edit: { status: "tentative" }, ends: ["tentative", london] },
+      { edit: { timezone: la }, ends: ["confirmed", la] },
+    ].flatMap((one) =>
+      (["waited", "got no answer", "was under way"] as const).map((when) => ({
+        ...one,
+        when,
+      })),
+    ),
+  )(
+    "reaches Google where its create $when: $edit",
+    async ({ edit, ends, when }) => {
+      await landed();
+      const { id } = made(untimed);
+      if (when === "waited") {
+        calendar.failNext(insert, 503);
+        await once();
+      } else if (when === "got no answer") {
+        calendar.loseAnswer(insert);
+        await landed();
+      }
+      if (when === "was under way")
+        calendar.failNext((call) => {
+          if (insert(call) && writes("POST").length === 1) {
+            server.edit(id, edit);
+            // What Google fills in as it makes the event is later than the edit.
+            server.advance(1000);
+          }
+          return false;
+        }, 503);
+      else server.edit(id, edit);
+      for (let run = 0; run < 3; run += 1) await landed();
+      expect([inGoogle(id), inMarfa(id)]).toEqual([ends, ends]);
+      expect(conditions()).toEqual({});
+      const count = writes().length;
+      await landed();
+      expect(writes()).toHaveLength(count);
+    },
+  );
+
+  it.each([
+    { order: ["google", "marfa"], ends: "From Marfa", said: "conflict-kept" },
+    { order: ["marfa", "google"], ends: "From Google", said: "conflict-lost" },
+  ] as const)(
+    "gives way to what somebody set in Google after a create with no answer, where that is the later: $order",
+    async ({ order, ends, said }) => {
+      await landed();
+      const { id } = made(planning);
+      const event = eventIdFor(id);
+      calendar.loseAnswer(insert);
+      await landed();
+      const sets = {
+        google: () => {
+          calendar.put(me, {
+            ...calendar.event(me, event),
+            description: "From Google",
+          });
+        },
+        marfa: () => {
+          server.edit(id, { description: "From Marfa" });
+        },
+      };
+      for (const side of order) {
+        server.advance(3_600_000);
+        sets[side]();
+      }
+      server.advance(60_000);
+      await landed();
+      expect(Object.keys(conditions())).toEqual([`${said}:${id}`]);
+      await landed();
+      await landed();
+      expect(conditions()).toEqual({});
+      expect(calendar.event(me, event)?.["description"]).toBe(ends);
+      expect(server.byId(id).properties["description"]).toBe(ends);
+    },
+  );
+});
+
 describe("an event made in Marfa", () => {
   it("never asks Google for a call, whatever conference_url holds", async () => {
     await landed();
@@ -302,29 +403,32 @@ describe("an event made in Marfa", () => {
       googleStatus: "tentative",
       withdraw: false,
       expected: "confirmed",
-      retry: true,
+      then: ["confirmed"],
     },
     {
       googleStatus: "tentative",
       withdraw: true,
       expected: "tentative",
-      retry: false,
+      then: [],
     },
     {
+      // Both hold it by then, so going back is an edit of its own.
       googleStatus: "confirmed",
       withdraw: true,
-      expected: "confirmed",
-      retry: false,
+      expected: "tentative",
+      then: ["tentative"],
     },
   ])(
     "settles a rejected patch when Google holds $googleStatus and the owner withdraws is $withdraw",
-    async ({ googleStatus, withdraw, expected, retry }) => {
+    async ({ googleStatus, withdraw, expected, then }) => {
       await landed();
       const one = made({ ...planning, status: "tentative" });
       const id = eventIdFor(one.id);
       calendar.loseAnswer((call) => call.method === "POST");
       await landed();
       server.edit(one.id, { status: "confirmed" });
+      // Settles the create as it was sent.
+      await landed();
       const firstEtag = calendar.event(me, id)?.["etag"];
       calendar.failNext((call) => {
         if (call.method === "PATCH" && call.ifMatch === firstEtag) {
@@ -345,19 +449,6 @@ describe("an event made in Marfa", () => {
       });
       expect(writes("PATCH")[0]?.ifMatch).toBe(firstEtag);
       expect(changed?.["etag"]).not.toBe(firstEtag);
-      expect(server.connectorState?.["outbound"]).toMatchObject([
-        {
-          acknowledged: false,
-          request: {
-            body: { status: "tentative" },
-            patch: {
-              fields: { status: "confirmed" },
-              etag: firstEtag,
-              refusedAtStatus: "tentative",
-            },
-          },
-        },
-      ]);
       if (withdraw) server.edit(one.id, { status: "tentative" });
       await landed();
       await landed();
@@ -371,7 +462,7 @@ describe("an event made in Marfa", () => {
       });
       expect(writes("PATCH").map((call) => [call.ifMatch, call.body])).toEqual([
         [firstEtag, { status: "confirmed" }],
-        ...(retry ? [[changed?.["etag"], { status: "confirmed" }]] : []),
+        ...then.map((status) => [changed?.["etag"], { status }]),
       ]);
       const count = writes().length;
       await landed();
@@ -379,16 +470,19 @@ describe("an event made in Marfa", () => {
     },
   );
 
-  it("keeps Google's later status after a conditional patch landed without an answer", async () => {
+  it("keeps Google's later status after a create and the edit after it each landed without an answer", async () => {
     await landed();
     const one = made({ ...planning, status: "tentative" });
     const id = eventIdFor(one.id);
     calendar.loseAnswer((call) => call.method === "POST");
     await landed();
     server.edit(one.id, { status: "confirmed" });
+    await landed();
     calendar.loseAnswer((call) => call.method === "PATCH");
     await landed();
     expect(calendar.event(me, id)?.["status"]).toBe("confirmed");
+    // Reads the event as the edit left it.
+    await landed();
     calendar.put(me, {
       ...calendar.event(me, id),
       id,
@@ -407,7 +501,7 @@ describe("an event made in Marfa", () => {
     expect(calendar.event(me, id)?.["status"]).toBe("tentative");
   });
 
-  it("carries the latest edit after a revised create landed and its answer was lost", async () => {
+  it("carries the latest edit after a create that failed and then landed without an answer", async () => {
     await landed();
     const one = made({ ...planning, status: "tentative" });
     const id = eventIdFor(one.id);
@@ -419,67 +513,59 @@ describe("an event made in Marfa", () => {
     server.edit(one.id, { status: "confirmed" });
     calendar.loseAnswer((call) => call.method === "POST");
     await landed();
+    expect(calendar.event(me, id)?.["status"]).toBe("tentative");
+    server.edit(one.id, { title: "Renamed" });
+    await landed();
+    await landed();
     expect(
       writes("POST").map((call) => [call.body?.["id"], call.body?.["status"]]),
     ).toEqual([
       [id, "tentative"],
-      [id, "confirmed"],
+      [id, "tentative"],
+      [id, "tentative"],
     ]);
-    expect(calendar.event(me, id)?.["status"]).toBe("confirmed");
-    expect(server.connectorState?.["outbound"]).toMatchObject([
-      {
-        request: { calendarId: me, eventId: id, body: { status: "confirmed" } },
-        acknowledged: false,
-      },
-    ]);
-    server.edit(one.id, { status: "tentative" });
-    await landed();
     expect(writes("PATCH").map((call) => call.body)).toEqual([
-      { status: "tentative" },
+      { summary: "Renamed", status: "confirmed" },
     ]);
     expect(writes("PATCH")[0]?.ifMatch).toBeDefined();
     const count = writes().length;
     await landed();
     expect(writes()).toHaveLength(count);
-    expect(calendar.event(me, id)?.["status"]).toBe("tentative");
-    expect(server.byId(one.id).properties["status"]).toBe("tentative");
+    expect(calendar.event(me, id)?.["status"]).toBe("confirmed");
+    expect(server.byId(one.id).properties["status"]).toBe("confirmed");
     expect(eventRows()).toEqual([one.id]);
   });
 
-  it("keeps a Google edit after a revised create landed without an answer", async () => {
+  it("keeps a Google edit made after a create landed without an answer", async () => {
     await landed();
     const one = made({ ...planning, status: "tentative" });
     const id = eventIdFor(one.id);
-    calendar.failNext((call) => call.method === "POST", 503);
-    await once();
-    server.edit(one.id, { status: "confirmed" });
     calendar.loseAnswer((call) => call.method === "POST");
     await landed();
-    const event = calendar.event(me, id);
-    expect(event?.["status"]).toBe("confirmed");
     calendar.put(me, {
-      ...event,
+      ...calendar.event(me, id),
       id,
-      status: "tentative",
+      status: "confirmed",
       summary: "Google title",
     });
     await landed();
     await landed();
     expect(writes("PATCH")).toEqual([]);
     expect(server.byId(one.id).properties).toMatchObject({
-      status: "tentative",
+      status: "confirmed",
       title: "Google title",
     });
     expect(eventRows()).toEqual([one.id]);
   });
 
-  it("recovers a lost answer to the conditional status update after a create", async () => {
+  it("recovers a lost answer to the edit of the status after a create", async () => {
     await landed();
     const one = made({ ...planning, status: "tentative" });
     const id = eventIdFor(one.id);
     calendar.loseAnswer((call) => call.method === "POST");
     await landed();
     server.edit(one.id, { status: "confirmed" });
+    await landed();
     calendar.loseAnswer((call) => call.method === "PATCH");
     await landed();
     expect(calendar.event(me, id)?.["status"]).toBe("confirmed");
@@ -488,13 +574,13 @@ describe("an event made in Marfa", () => {
     await landed();
     expect(calendar.event(me, id)?.["status"]).toBe("tentative");
     expect(server.byId(one.id).properties["status"]).toBe("tentative");
-    expect(writes("POST")).toHaveLength(1);
+    expect(writes("POST")).toHaveLength(2);
     expect(writes("PATCH").map((call) => call.body)).toEqual([
       { status: "confirmed" },
       { status: "tentative" },
     ]);
   });
-  it("defers an event create when its status changes while the request is being saved", async () => {
+  it("carries a status that changes while the create is being saved", async () => {
     await landed();
     const one = made({ ...planning, status: "tentative" });
     let edited = false;
@@ -509,9 +595,9 @@ describe("an event made in Marfa", () => {
         server.edit(one.id, { status: "confirmed" });
       }
     };
-    await once();
+    await landed();
     expect(edited).toBe(true);
-    expect(writes("POST")).toHaveLength(0);
+    expect(writes("POST")).toHaveLength(1);
     await landed();
     expect(calendar.event(me, eventIdFor(one.id))?.["status"]).toBe(
       "confirmed",
@@ -527,11 +613,12 @@ describe("an event made in Marfa", () => {
     expect(calendar.event(me, id)?.["status"]).toBe("tentative");
     server.edit(one.id, { status: "confirmed" });
     await landed();
+    await landed();
     expect(calendar.event(me, id)?.["status"]).toBe("confirmed");
     expect(writes("PATCH").at(-1)?.body).toEqual({ status: "confirmed" });
   });
 
-  it("a retried create sends the live event status", async () => {
+  it("a retried create is followed by the status set since", async () => {
     await landed();
     const one = made({ ...planning, status: "tentative" });
     calendar.failNext((call) => call.method === "POST", 503, {
@@ -541,6 +628,7 @@ describe("an event made in Marfa", () => {
     expect(writes("POST").at(-1)?.body?.["status"]).toBe("tentative");
     expect(calendar.event(me, eventIdFor(one.id))).toBeUndefined();
     server.edit(one.id, { status: "confirmed" });
+    await landed();
     await landed();
     expect(calendar.event(me, eventIdFor(one.id))?.["status"]).toBe(
       "confirmed",
@@ -1563,6 +1651,73 @@ describe("a trash, restore and purge", () => {
     });
   });
 
+  describe("of an event binned again after its delete", () => {
+    let id: string;
+    const down = { status: 503, json: {} };
+    const failing = (path: string) => (): void => {
+      for (let times = 0; times < 20; times += 1)
+        calendar.failNext(
+          (call) => call.method === "GET" && call.path === path,
+          503,
+        );
+    };
+    const status = (): unknown => calendar.event(me, "e1")?.["status"];
+
+    beforeEach(async () => {
+      calendar.put(
+        me,
+        timed("e1", "Lunch", "2026-11-02T12:00:00Z", "2026-11-02T13:00:00Z"),
+      );
+      await landed();
+      ({ id } = row(`${me}/e1`));
+      server.trash(id);
+      await landed();
+      await landed();
+      expect(status()).toBe("cancelled");
+      server.restore(id);
+      server.trash(id);
+    });
+
+    it("stays deleted, with no run that failed", async () => {
+      await landed();
+      await landed();
+      expect([status(), server.byId(id).state]).toEqual([
+        "cancelled",
+        "trashed",
+      ]);
+    });
+
+    it.each(
+      [
+        ["the account", () => (google.onUserinfo = () => down)] as const,
+        [
+          "the calendars",
+          failing("/calendar/v3/users/me/calendarList"),
+        ] as const,
+        ["the events", failing(eventPath(me))] as const,
+      ].flatMap((one) => [1, 2].map((runs) => [...one, runs] as const)),
+    )(
+      "comes back when it's restored after a run that couldn't read %s",
+      async (_what, fail, runs) => {
+        for (let run = 0; run < runs; run += 1) {
+          fail();
+          await once();
+          google.onUserinfo = () => undefined;
+          calendar.recover();
+          expect(harness.lastRun().outcome).toBe("failed");
+          expect(status()).toBe("cancelled");
+        }
+        server.restore(id);
+        await landed();
+        await landed();
+        expect([status(), server.byId(id).state]).toEqual([
+          "confirmed",
+          "active",
+        ]);
+      },
+    );
+  });
+
   describe("of an event the connector did not delete", () => {
     const lunch = () =>
       timed("e1", "Lunch", "2026-11-02T12:00:00Z", "2026-11-02T13:00:00Z");
@@ -1624,7 +1779,7 @@ describe("a trash, restore and purge", () => {
 
     it("deletes it when its row was edited, binned and purged before a run, though Google's time for it moved since", async () => {
       server.edit(id, { title: "Dinner" });
-      calendar.advance(86_400);
+      server.advance(1000);
       calendar.put(me, lunch());
       server.trash(id);
       server.purgeById(id);

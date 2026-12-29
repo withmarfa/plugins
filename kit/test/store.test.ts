@@ -41,6 +41,14 @@ it.each<[string, Partial<Agreement>]>([
   ["what the vendor moved", { moved: { note: "2" } }],
   ["the marks of what waits", { edited: { note: "2" } }],
   ["a conflict yet to be said", { unsaid: { kept: ["note"] } }],
+  [
+    "the tries of a create",
+    {
+      begun: [
+        { from: "2026-09-28T10:00:00.000Z", to: "2026-09-28T10:00:30.000Z" },
+      ],
+    },
+  ],
 ])("leaves out %s where the agreement has no room for it", async (_, extra) => {
   const bare: Agreement = {
     vendor: { note: "1" },
@@ -203,6 +211,13 @@ describe("agreement acknowledgments", () => {
     const unsent = { note: { mark: "y".repeat(9_000) } };
     store.set("one", { ...full, unsent });
     expect(store.get("one")).toEqual(full);
+  });
+  it("has room for all else without the tries of a create, which go first", () => {
+    const at = "2026-09-28T10:00:00.000Z";
+    const full = { ...agreement, link: agreedLink("x".repeat(16_250)) };
+    expect(fits(full)).toBe(true);
+    expect(fits({ ...full, begun: [{ from: at, to: at }] })).toBe(true);
+    expect(fits({ ...full, theirs: { note: "x".repeat(80) } })).toBe(false);
   });
   it("gives up what was sent, and nothing a trash kept, where there is no room for both", () => {
     const { store } = fixture([]);

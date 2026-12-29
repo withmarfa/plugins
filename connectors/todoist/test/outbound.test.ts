@@ -3462,6 +3462,52 @@ describe("a create Todoist refused", () => {
   });
 });
 
+describe("what a person sets on a task before Todoist has it", () => {
+  it.each([
+    { when: "waits", edit: { priority: "high" }, held: { priority: 3 } },
+    {
+      when: "is under way",
+      edit: { priority: "high" },
+      held: { priority: 3 },
+    },
+    {
+      when: "is under way",
+      edit: { status: "completed" },
+      held: { checked: true },
+    },
+  ])(
+    "reaches Todoist, over what the task starts with there, where its create $when: $edit",
+    async ({ edit, held, when }) => {
+      const adds = ({ commands = [] }: { commands?: { type: string }[] }) =>
+        commands.some(({ type }) => type === "item_add");
+      todoist.put(todoist.task("seed"));
+      // Behind this machine's, by which the task is made after the edit.
+      marfa.advance(Date.now() - 60_000 - marfa.time);
+      const { id } = personsRow({ title: "Mine" });
+      if (when === "waits") {
+        for (let tries = 0; tries < 10; tries += 1)
+          todoist.refuseNext(503, { when: adds });
+        await once();
+        todoist.forgetRefusals();
+        expect(todoist.tasks.get("made-1")).toBeUndefined();
+        marfa.edit(id, edit);
+      }
+      todoist.before = (request) => {
+        if (adds(request) && when === "is under way") marfa.edit(id, edit);
+        todoist.now = new Date().toISOString();
+      };
+      await landed();
+      todoist.before = undefined;
+      expect(summary()).not.toContain(id);
+      await landed();
+      await landed();
+      expect(todoist.tasks.size).toBe(2);
+      expect(todoist.tasks.get("made-1")).toMatchObject(held);
+      expect(marfa.byId(id).properties).toMatchObject(edit);
+    },
+  );
+});
+
 describe("one change, two commands", () => {
   it("sends an edit and a completion made in one change as two commands with their own ids", async () => {
     const row = await synced("a");

@@ -107,11 +107,6 @@ export interface Making {
   readonly calendarId: string;
   readonly eventId: string;
   readonly body: Readonly<Record<string, JsonValue>>;
-  readonly patch?: {
-    readonly fields: Readonly<Record<string, JsonValue>>;
-    readonly etag: string | null;
-    readonly refusedAtStatus?: string;
-  };
 }
 
 export function makingOf(request: JsonValue): Making | undefined {
