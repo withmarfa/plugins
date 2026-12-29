@@ -704,6 +704,110 @@ it("lets Reader's newer reading win over a change that was interrupted, and lets
   expect(doc.title).toBe("Mine again");
 });
 
+describe("what Readwise held before Marfa made it, with a note that a person sets in Marfa meanwhile", () => {
+  const old = "2020-01-01T00:00:00Z";
+  const kept = { note: "Years old", updated_at: old };
+  // The row is edited once its create has landed.
+  const saved = async (
+    run: Run,
+    id: string,
+    edit: Record<string, string>,
+    held: { updated_at?: string },
+  ): Promise<void> => {
+    const { marfa, vendor, once } = run;
+    marfa.advance(Date.now() - marfa.time);
+    let isEdited = false;
+    vendor.hooks.landed = async (line) => {
+      if (line.startsWith("PATCH")) held.updated_at = new Date().toISOString();
+      if (isEdited) return;
+      isEdited = true;
+      marfa.edit(id, edit);
+      // The kit takes the vendor's times to be stated to the second.
+      await new Promise((resolve) => setTimeout(resolve, 1_100));
+    };
+    const said = new Set<string>();
+    for (let runs = 0; runs < 3; runs++) {
+      await once();
+      for (const key of problems(run)) said.add(key);
+    }
+    // Which of the two is the later turns on when the last write landed.
+    expect([...said].filter((key) => key.startsWith("conflict"))).toEqual([
+      expect.stringMatching(new RegExp(`^conflict-(?:kept|lost):${id}$`)),
+    ]);
+  };
+
+  it.each([
+    ["a document in Reader", {}],
+    ["a document in Reader that takes a title", { title: "Story" }],
+  ])("says that both hold one, for %s", async (_, given) => {
+    const run = await fixture(readerOn);
+    await run.once();
+    const url = "https://example.com/held";
+    const { id } = run.marfa.insert(
+      undefined,
+      { url, reader_create: true, account: "primary", ...given },
+      "readwise.source",
+    );
+    const document = {
+      id: "held",
+      category: "article",
+      title: "Story once",
+      source_url: url,
+      notes: kept.note,
+      updated_at: old,
+      html_content: "<p>Story</p>",
+    };
+    run.vendor.documents.set("held", document);
+    await saved(run, id, { notes: "Mine" }, document);
+    expect(run.marfa.byId(id).properties["notes"]).toBe(document.notes);
+  });
+
+  it.each([
+    ["a highlight", {}],
+    ["a highlight that takes a color", { color: "blue" }],
+  ])("says that both hold one, for %s", async (_, given) => {
+    const run = await library({ ...book, highlights: [] });
+    await run.once();
+    const id = run.highlight(run.marfa.row("primary:source:2").id, "Passage");
+    run.marfa.edit(id, given);
+    const highlight = { id: 91, text: "Passage", ...kept };
+    run.vendor.sources.push({
+      ...book,
+      user_book_id: 9,
+      source: "marfa",
+      highlights: [highlight],
+    });
+    await saved(run, id, { note: "Mine" }, highlight);
+    expect(run.marfa.byId(id).properties["note"]).toBe(highlight.note);
+  });
+
+  it.each<[string, string[]]>([
+    ["a passage in Reader", []],
+    ["a passage in Reader that takes a tag", ["mine"]],
+  ])("says that both hold one, for %s", async (_, tags) => {
+    const run = await fixture(readerOn);
+    await run.once();
+    const { id } = run.marfa.insert(
+      undefined,
+      { text: "Passage", account: "primary" },
+      "readwise.highlight",
+    );
+    run.marfa.drawEdge(id, run.marfa.row("primary:source:1").id, excerpt);
+    run.marfa.setTags(id, tags);
+    const passage = {
+      id: "held",
+      category: "highlight",
+      parent_id: "doc-1",
+      content: "Passage",
+      notes: kept.note,
+      updated_at: old,
+    };
+    run.vendor.documents.set("held", passage);
+    await saved(run, id, { note: "Mine" }, passage);
+    expect(run.marfa.byId(id).properties["note"]).toBe(passage.notes);
+  });
+});
+
 it("says so where Readwise keeps one source for two made in Marfa, until a highlight gives the second its own", async () => {
   const run = await library();
   await run.once();

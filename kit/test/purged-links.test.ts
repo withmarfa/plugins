@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Entry } from "../src/define.js";
+import type { Entry, TypeDefinition } from "../src/define.js";
 import { keyHash, packed } from "../src/holds.js";
 import { linkToKeep } from "../src/purged-links.js";
 import { Unreachable } from "../src/rows.js";
@@ -7,6 +7,7 @@ import {
   Harness,
   linkedType,
   noteType,
+  testFields,
   twoWayConnector,
   vendor,
   type Vendor,
@@ -576,6 +577,180 @@ describe("a purge that waited, of an item that was restored and purged again", (
       expect(conditions()).toEqual([]);
       expect(harness.kept()).not.toHaveProperty("outbound");
       expect(harness.kept()).not.toHaveProperty("purges");
+    },
+  );
+});
+
+describe("a purge of an item with a change that the service hasn't settled", () => {
+  // Everything that the service was asked for the item since, but its deletes.
+  const sentSince = ({ held }: Service, from: number): string[] =>
+    held.changes
+      .slice(from)
+      .map(({ kind }) => kind)
+      .filter((kind) => kind !== "purged");
+  const expectSettled = async (service: Service, id: string): Promise<void> => {
+    const deletes = [...service.deletes];
+    await service.run();
+    expect(service.deletes).toEqual(deletes);
+    expect(conditions()).toEqual([]);
+    expect(harness.server.purgedLinks.has(id)).toBe(false);
+    for (const key of ["outbound", "purges", "uncleared"])
+      expect(harness.kept()).not.toHaveProperty(key);
+  };
+
+  it.each([
+    ["wasn't sent", true],
+    ["wasn't sent", false],
+    ["got no answer", true],
+    ["got no answer", false],
+  ] as const)(
+    "goes once by the link that Marfa keeps, where its second trash %s (journaled: %s)",
+    async (how, journaled) => {
+      const service = new Service("a", "b");
+      service.held.journaled = journaled;
+      service.held.revive = "delivered";
+      service.held.answer = ({ kind }) =>
+        kind === "trashed" ? entry("a") : undefined;
+      await service.run();
+      const id = idOf("a");
+      harness.server.trash(id);
+      await service.run();
+      expect(harness.agreement(id)).toHaveProperty("delivered");
+      harness.server.restore(id);
+      harness.server.trash(id);
+      if (how === "got no answer") {
+        service.held.unreachable = new Set([id]);
+        await service.run();
+        service.held.unreachable = undefined;
+      }
+      const from = service.held.changes.length;
+      harness.server.purgeById(id);
+      await service.run();
+      expect(service.deletes).toEqual(["v-a"]);
+      expect(sentSince(service, from)).toEqual([]);
+      await expectSettled(service, id);
+    },
+  );
+
+  it.each([
+    ["the send", "in the bin at once"],
+    ["the answer", "in the bin at once"],
+    ["the answer", "in the bin over a run"],
+  ] as const)(
+    "goes once by the journal, where a create with a status had %s lost (%s)",
+    async (lost, when) => {
+      const kindType: TypeDefinition = {
+        ...linkedType,
+        fields: {
+          ...linkedType.fields,
+          status: {
+            type: "status",
+            status_values: [
+              { value: "open", group: "not_started" },
+              { value: "doing", group: "in_progress" },
+              { value: "done", group: "completed" },
+            ],
+          },
+        },
+      };
+      harness.server.types.set(own, kindType);
+      const service = new Service("b");
+      Object.assign(service.held, {
+        kindType,
+        kindFields: [...testFields, "status"],
+      });
+      await service.run();
+      const { id } = harness.server.insert(
+        undefined,
+        { title: "made", status: "doing" },
+        own,
+        "person",
+      );
+      const { vendorIdFor } = service.held;
+      service.held.vendorIdFor = (change) => {
+        if (lost === "the answer") vendorIdFor?.(change);
+        throw new Unreachable("no answer");
+      };
+      service.held.twoWayRead = async (context) => {
+        await context.upsert(own, [entry("b")]);
+      };
+      await service.run();
+      expect(harness.kept()["outbound"]).toMatchObject([
+        { change: { kind: "created" }, acknowledged: false },
+      ]);
+      // Set after the create carried the one that it started with.
+      harness.server.edit(id, { status: "done" });
+      harness.server.trash(id);
+      if (when === "in the bin over a run") await service.run();
+      service.held.vendorIdFor = vendorIdFor;
+      const from = service.held.changes.length;
+      harness.server.purgeById(id);
+      await service.run();
+      expect(service.deletes).toEqual([
+        lost === "the answer" ? "v-made" : "none",
+      ]);
+      expect(sentSince(service, from)).toEqual([]);
+      await expectSettled(service, id);
+    },
+  );
+
+  it.each(["at once", "over a run"])(
+    "goes once, where the remake of its item had its answer lost (in the bin %s)",
+    async (when) => {
+      const service = new Service("a", "b");
+      await service.run();
+      const id = idOf("a");
+      harness.server.trash(id);
+      await service.run();
+      harness.server.restore(id);
+      let isDown = false;
+      service.held.gone = new Map([[id, "v-a2"]]);
+      service.held.remaking = () => {
+        isDown = true;
+      };
+      await service.cutOff(() => isDown);
+      Object.assign(service.held, { remaking: undefined, gone: undefined });
+      harness.server.trash(id);
+      if (when === "over a run") await service.run();
+      const from = service.held.changes.length;
+      harness.server.purgeById(id);
+      await service.run();
+      expect(service.deletes).toEqual(["v-a"]);
+      expect(sentSince(service, from)).toEqual([]);
+      await expectSettled(service, id);
+    },
+  );
+
+  it.each([
+    ["at once", true],
+    ["at once", false],
+    ["over a run", true],
+    ["over a run", false],
+  ] as const)(
+    "goes by the link that Marfa keeps, where an edit of it was left (in the bin %s, journaled: %s)",
+    async (when, journaled) => {
+      const service = new Service("a", "b");
+      service.held.journaled = journaled;
+      await service.run();
+      const id = idOf("a");
+      harness.server.edit(id, { note: "Mine" });
+      service.held.unreachable = new Set([id]);
+      await service.run();
+      Object.assign(service.held, {
+        unreachable: undefined,
+        declined: new Set([id]),
+        leave: true,
+      });
+      await service.run();
+      service.held.declined = undefined;
+      harness.server.trash(id);
+      if (when === "over a run") await service.run();
+      const from = service.held.changes.length;
+      harness.server.purgeById(id);
+      await service.run();
+      expect(service.deletes).toEqual(["v-a"]);
+      expect(sentSince(service, from)).toEqual([]);
+      await expectSettled(service, id);
     },
   );
 });

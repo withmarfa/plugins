@@ -24,6 +24,7 @@ import {
 } from "../readwise.js";
 import { claimedId, claimsKey, readClaims } from "./claims.js";
 import { parseConfig, type ReaderConfig } from "./config.js";
+import { date } from "../mapping.js";
 import { text } from "../outbound-vendor.js";
 import { withReadBack } from "../read-back.js";
 import type { settings } from "../settings.js";
@@ -858,6 +859,7 @@ async function performChange(
       );
     assertDocument(row);
   }
+  const foundAt = row.updated_at;
   validateBody(held.baseline, "source");
   const { send, overtaken } = leftToSend(
     row,
@@ -890,6 +892,8 @@ async function performChange(
       reading_progress: Number(operation.body["reading_progress"]),
     };
   const result = await answer(held.change, row, config, context);
+  // From before what this sent, so the kit can tell a document that Reader already held.
+  if (create) result.changed_at = date(foundAt);
   await context.outbound.acknowledge(change.item.id, held.token, result);
   return result;
 }

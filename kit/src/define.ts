@@ -597,7 +597,7 @@ export interface OutboundIntent {
   readonly acknowledged: boolean;
   /** The last rejected request is proven not applied; consume before retrying. */
   readonly requestNotApplied?: true;
-  /** Only from `pendingOutbound`: kept without replay, so the kit skips the inbound entries of the type of a created row that has no link; a reader that moves a cursor past them loses them. */
+  /** Only from `pendingOutbound`: kept without replay, so the kit skips the new inbound entries of the type of a created row that has no link; a reader that moves a cursor past them loses them. */
   readonly suspended?: true;
 }
 

@@ -3,6 +3,7 @@ import type { Entry, TypeDefinition } from "../src/define.js";
 import { mark, type PairedStatus } from "../src/agreement.js";
 import { keptEntry } from "../src/inbound-retry.js";
 import { FieldMap, type StatusField } from "../src/mapping.js";
+import { Unreachable } from "../src/rows.js";
 import {
   narrowStatus,
   statusLiteralKey,
@@ -530,6 +531,25 @@ describe("a one-way status", () => {
     expect(paired(row.id)?.choice).toBeUndefined();
   });
 
+  it("says that a word the service wasn't told of is replaced by the answer to a restore", async () => {
+    use(identityOwn, mixedTarget);
+    mapFields(plain);
+    const given = held(identityOwn, [entry("open")]);
+    given.answer = () => entry("done");
+    expect(await harness.twoWay(given)).toBe(0);
+    const { id } = harness.server.row("a:1");
+    given.entries = [];
+    harness.server.edit(id, { status: "later" });
+    harness.server.trash(id);
+    expect(await harness.twoWay(given)).toBe(0);
+    harness.server.restore(id);
+    expect(await harness.twoWay(given)).toBe(0);
+    expect(harness.server.byId(id).properties["status"]).toBe("done");
+    expect(harness.lines.join("\n")).toContain(
+      `the vendor's change to status on ${id} replaces later, which the vendor was not told of`,
+    );
+  });
+
   it("does not send an extra target word, and sends the shared word of its group chosen after it, tried again until it lands", async () => {
     use(identityOwn, mixedTarget);
     mapFields(plain);
@@ -907,43 +927,60 @@ describe("a one-way status", () => {
     expect(given.changes[0]?.item.properties["status"]).toBeUndefined();
   });
 
-  it("replays a remake with the live exact word, and drops it when status is only observed", async () => {
-    use(identityOwn, identityTarget);
-    mapFields(plain);
-    const given = held(identityOwn, [entry("open")]);
-    given.journaled = true;
-    expect(await harness.twoWay(given)).toBe(0);
-    const id = harness.server.row("a:1").id;
-    harness.server.trash(id);
-    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
-    harness.server.restore(id);
-    given.entries = [];
-    given.gone = new Map([[id, "v1-again"]]);
-    given.remakeFail = { id, error: new Error("lost the answer") };
-    expect(await quiet(given)).toBe(1);
-    expect(given.remakes?.at(-1)?.change.changed.has("status")).toBe(true);
-    expect(given.remakes?.at(-1)?.change.statusAsAgreed).toBe(true);
-    harness.server.edit(id, { status: "done" });
-    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
-    expect(given.remakes?.at(-1)?.change.item.properties["status"]).toBe(
-      "done",
-    );
-    expect(given.remakes?.at(-1)?.change.changed.has("status")).toBe(true);
-    expect(given.remakes?.at(-1)?.change.statusAsAgreed).toBeUndefined();
+  it.each([
+    { answer: "no answer", error: new Error("lost the answer"), code: 1 },
+    {
+      answer: "a refusal to take it yet",
+      error: new Unreachable("rate limited", {
+        requestNotApplied: true,
+        retryAt: "2026-09-25T00:00:00.000Z",
+      }),
+      code: 0,
+    },
+  ])(
+    "replays a remake that got $answer with the word it was sent with, and drops it when status is only observed",
+    async ({ error, code }) => {
+      use(identityOwn, identityTarget);
+      mapFields(plain);
+      const given = held(identityOwn, [entry("open")]);
+      given.journaled = true;
+      given.steps = true;
+      expect(await harness.twoWay(given)).toBe(0);
+      const id = harness.server.row("a:1").id;
+      harness.server.trash(id);
+      expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+      harness.server.restore(id);
+      given.entries = [];
+      given.gone = new Map([[id, "v1-again"]]);
+      given.remakeFail = { id, error };
+      expect(await quiet(given)).toBe(code);
+      expect(given.remakes?.at(-1)?.change.changed.has("status")).toBe(true);
+      expect(given.remakes?.at(-1)?.change.statusAsAgreed).toBe(true);
+      harness.server.edit(id, { status: "done" });
+      expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+      expect(given.remakes?.at(-1)?.change.item.properties["status"]).toBe(
+        "open",
+      );
+      expect(given.remakes?.at(-1)?.change.changed.has("status")).toBe(true);
+      expect(given.remakes?.at(-1)?.change.statusAsAgreed).toBe(true);
+      expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+      expect(sent(given)).toEqual([["status"]]);
+      expect(given.changes[0]?.item.properties["status"]).toBe("done");
 
-    harness.server.trash(id);
-    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
-    harness.server.restore(id);
-    given.gone = new Map([[id, "v1-once-more"]]);
-    given.remakeFail = { id, error: new Error("lost the answer") };
-    expect(await quiet(given)).toBe(1);
-    given.policy = () => ({ fields: { status: "observe" } });
-    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
-    expect(given.remakes?.at(-1)?.change.changed.has("status")).toBe(false);
-    expect(
-      given.remakes?.at(-1)?.change.item.properties["status"],
-    ).toBeUndefined();
-  });
+      harness.server.trash(id);
+      expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+      harness.server.restore(id);
+      given.gone = new Map([[id, "v1-once-more"]]);
+      given.remakeFail = { id, error };
+      expect(await quiet(given)).toBe(code);
+      given.policy = () => ({ fields: { status: "observe" } });
+      expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+      expect(given.remakes?.at(-1)?.change.changed.has("status")).toBe(false);
+      expect(
+        given.remakes?.at(-1)?.change.item.properties["status"],
+      ).toBeUndefined();
+    },
+  );
 
   it("does not send a word when removing an override only changes the projection", async () => {
     const own = statusType("test.entry", "Entry", [
@@ -2080,7 +2117,7 @@ describe("a source status mapped only to text", () => {
   });
 
   it.each(["update", "remake"])(
-    "takes the status of a journalled %s from where the mapping now keeps it",
+    "settles the status of a journalled %s whose field the mapping has moved",
     async (operation) => {
       use(identityOwn, namedTarget);
       mapFields({ ...textOnly, status: { from: "status" } });
@@ -2106,9 +2143,28 @@ describe("a source status mapped only to text", () => {
         operation === "remake"
           ? given.remakes?.at(-1)?.change
           : given.changes[0];
-      expect(change).toBeDefined();
-      expect(change?.item.properties["status"]).toBe("open");
+      expect(change?.item.properties["status"]).toBe(
+        operation === "remake" ? "done" : "open",
+      );
       expect(change?.item.properties["note"]).toBe("changed");
+      const link = operation === "remake" ? "v1-again" : "v1";
+      given.entries = [
+        {
+          source_id: "a:1",
+          properties: {
+            ...base,
+            note: "changed",
+            status: "done",
+            vendor_id: link,
+          },
+        },
+      ];
+      for (let run = 0; run < 2; run += 1) {
+        expect(await quiet(given)).toBe(0);
+        expect(sent(given)).toEqual([]);
+        expect(harness.server.byId(id).properties["state"]).toBe("done");
+        expect(harness.problems()).toEqual({});
+      }
     },
   );
 });

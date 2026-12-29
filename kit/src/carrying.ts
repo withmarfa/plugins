@@ -3,6 +3,7 @@ import {
   at,
   held,
   mark,
+  outOfBin,
   sideOf,
   unreadKey,
   without,
@@ -336,6 +337,19 @@ export function settleFields(
     const left = without<unknown>(agreement[key], settled);
     if (left !== undefined) Object.assign(next, { [key]: left });
   }
+  // What the vendor holds of them is news to the row only once it is out of the bin,
+  // so none of it brings the row back.
+  if ([agreement.state, item.state].includes("trashed")) {
+    const { vendor } = next;
+    for (const field of settled) {
+      const last = at(agreement.vendor, field);
+      const before = at(vendor, field);
+      if (last === before) continue;
+      if (last === "") Reflect.deleteProperty(vendor, field);
+      else vendor[field] = last;
+      next.beforeBin = { ...next.beforeBin, [field]: before };
+    }
+  }
   const status = statusOf(kind);
   if (status !== undefined && settled.has(status)) {
     const word = landed.status ?? null;
@@ -386,19 +400,25 @@ export function settleFields(
 export function keepCarrying(
   before: Agreement | undefined,
   answered: Agreement,
+  status: string | undefined,
 ): Agreement {
   if (before?.carriedAs === undefined) return answered;
   const settled = before.carriedAs.fields;
+  const now = answered.state === "trashed" ? before : outOfBin(before);
   const side = (of: "marfa" | "vendor"): Record<string, string> => ({
     ...without(answered[of], new Set(settled)),
     ...Object.fromEntries(
-      Object.entries(before[of]).filter(([field]) => settled.includes(field)),
+      Object.entries(now[of]).filter(([field]) => settled.includes(field)),
     ),
   });
-  return {
+  const next: Agreement = {
     ...answered,
     marfa: side("marfa"),
     vendor: side("vendor"),
     byHand: before.byHand ?? [],
   };
+  if (status === undefined || !settled.includes(status)) return next;
+  Reflect.deleteProperty(next, "paired");
+  if (before.paired !== undefined) next.paired = before.paired;
+  return next;
 }

@@ -20,6 +20,7 @@ import {
   outOfBin,
   saidSinceBin,
   sideOf,
+  startedWith,
   stateEdited,
   stateKey,
   unchangedAtVendor,
@@ -29,6 +30,7 @@ import {
   withoutSent,
   withoutWriting,
   earlier,
+  madeIn,
   type Adopt,
   type Agreement,
   type AgreedTags,
@@ -42,7 +44,10 @@ import {
 } from "./agreement.js";
 import { namedField, stampStatus, unviewed, type FieldMap } from "./mapping.js";
 import {
+  isUnheard,
+  pairedAsMade,
   literalOf,
+  startedOn,
   lastVendorWord,
   pairedOn,
   settleInbound,
@@ -255,6 +260,8 @@ export interface Spec {
   readonly statusField?: string;
   readonly outboundStatusField?: string;
   readonly statusWords?: ReadonlySet<string>;
+  // Those of them that a new item starts at.
+  readonly startWords?: ReadonlySet<string>;
   // Only for a kind mapped onto another type, where the owner's items may sit.
   readonly ownerItems?: {
     readonly sync: boolean;
@@ -604,6 +611,25 @@ export function unchosenTrash(item: Item): boolean {
 export function chosenTrash(item: Item): boolean {
   return item.trashed_by_server === false && !unchosenTrash(item);
 }
+
+// Restored and binned again since the vendor took its last trash, by which the
+// vendor still holds it as deleted. Worked out for each run, never agreed: a
+// restore must go to the vendor until another trash has.
+export const isBinnedAgain = (
+  {
+    delivered,
+    state,
+    stateBy,
+  }: Pick<Agreement, "delivered" | "state"> & {
+    readonly stateBy?: Agreement["stateBy"] | undefined;
+  },
+  item: Item,
+): boolean =>
+  state === "trashed" &&
+  stateBy === undefined &&
+  delivered !== undefined &&
+  item.state === "trashed" &&
+  item.trashed_at !== delivered;
 
 const fileFields = ["blob_ref", "mime_type"];
 
@@ -1292,6 +1318,15 @@ export class Rows {
       }),
     );
     await this.knowOf([...latest.values()]);
+    // A create that waits holds back every entry but those of rows agreed before.
+    if (this.kind.suspended !== undefined)
+      await this.store.fetch(
+        [...latest.values()].flatMap((entry) => {
+          const value = this.linkOf(cleaned(entry.properties));
+          const row = this.find(value, earlier(entry), entry.source_id);
+          return typeof row === "object" ? [row.id] : [];
+        }),
+      );
     const matched: [Entry, Item][] = [];
     const creates: [Entry, NewRow][] = [];
     for (const entry of latest.values()) {
@@ -1707,13 +1742,15 @@ export class Rows {
           status,
           mark(held(cleaned(entry.properties), status)),
         );
+      const { carriedAs } = agreement;
+      // The trash closed none of those that the mapping moved meanwhile.
+      const moved = carriedAs?.entered === false ? carriedAs.fields : [];
       agreement = outOfBin(
         agreement,
-        changedInMarfa(
-          agreement,
-          this.kind.fields.filter((field) => field !== status),
-          row.properties,
-        ),
+        [
+          ...moved,
+          ...changedInMarfa(agreement, this.kind.fields, row.properties),
+        ].filter((field) => field !== status),
       );
     }
     const merging = { entry, row, agreement, moved };
@@ -2295,6 +2332,93 @@ export class Rows {
     };
   }
 
+  // What a read first says of a field that a create made the item without is where
+  // the vendor started it, if the item is as it was made. A status says so by its
+  // word too: one that a new item starts at, or that it was handed over with. After
+  // a try with no answer it can be a change instead, so an edit made before it is
+  // `doubted`, and one made since is any conflict's.
+  private asStarted(
+    { changed_at, properties }: Entry,
+    row: Item,
+    agreement: Agreement,
+    states: (field: string) => boolean,
+  ): { agreement: Agreement; doubted: readonly string[] } {
+    const { attempted, byHand, edited, vendor, waiting } = agreement;
+    const status = this.statusField();
+    const paired =
+      agreement.paired ??
+      (attempted === undefined || status === undefined
+        ? undefined
+        : // Its create was never settled, so nothing was agreed.
+          pairedAsMade(this.kind.fieldMap, status, {
+            type: row.type,
+            properties: {},
+          }));
+    const made = madeIn(agreement, changed_at);
+    const isEdited = (field: string): boolean =>
+      changedInMarfa(agreement, [field], row.properties).length > 0;
+    const isStart = (field: string): boolean =>
+      made !== undefined &&
+      (made.lost !== true ||
+        !isEdited(field) ||
+        laterThan(
+          changed_at,
+          lastEdited(
+            waiting?.[field],
+            edited?.[field],
+            mark(held(row.properties, field)),
+            row.updated_at,
+          ),
+        ));
+    const starts = sideOf(
+      this.kind.fields.filter(
+        (field) =>
+          field !== status &&
+          isStart(field) &&
+          states(field) &&
+          at(vendor, field) === "" &&
+          byHand?.includes(field) !== true,
+      ),
+      cleaned(properties),
+    );
+    const next = startedWith(agreement, starts);
+    const doubted =
+      made?.lost === true
+        ? Object.keys(starts).filter(
+            (field) =>
+              isEdited(field) &&
+              starts[field] !== mark(held(row.properties, field)),
+          )
+        : [];
+    if (
+      status === undefined ||
+      paired === undefined ||
+      !isUnheard({ ...agreement, paired }, status) ||
+      literalOf(row.properties, status) === paired.base
+    )
+      return { agreement: next, doubted };
+    const word = held(properties, statusVendorKey) ?? held(properties, status);
+    const { base, type } = paired;
+    const { fieldMap } = this.kind;
+    const handed =
+      typeof base === "string" && type !== this.kind.type
+        ? fieldMap?.wordBack(base)
+        : base;
+    const isStartWord =
+      word === handed || this.kind.startWords?.has(String(word)) === true;
+    if (typeof word !== "string" || !(isStartWord || isStart(status)))
+      return { agreement: next, doubted };
+    return {
+      agreement: startedOn({ ...next, paired }, status, word, properties),
+      doubted:
+        isStartWord ||
+        made?.lost !== true ||
+        literalOf(row.properties, status) === held(properties, status)
+          ? doubted
+          : [...doubted, status],
+    };
+  }
+
   // The occurrence that the vendor states follows the dates that it was sent.
   private withOccurrenceSent(
     next: Agreement,
@@ -2468,20 +2592,19 @@ export class Rows {
   ): Merged & { readonly note?: string } {
     const kind = forRow(this.kind, row, entry);
     const unstated = leftAsHeld(entry);
-    const agreement =
+    const states = (field: string): boolean => !unstated.has(field);
+    const { agreement, doubted = [] } =
       agreed === undefined
-        ? undefined
-        : statusAsSeen(
-            this.kind.fieldMap,
-            this.asRead(
-              this.afterSent(
-                agreed,
-                row,
-                entry,
-                (field) => !unstated.has(field),
-              ),
+        ? {}
+        : this.asStarted(
+            entry,
+            row,
+            statusAsSeen(
+              this.kind.fieldMap,
+              this.asRead(this.afterSent(agreed, row, entry, states)),
+              row.properties,
             ),
-            row.properties,
+            states,
           );
     const carriedBefore = this.again?.get(entry.source_id);
     const merging: MergeInput = {
@@ -2527,6 +2650,7 @@ export class Rows {
       ),
       ...(plain.passed.length > 0 &&
         passes && { notCompleted: passes.notCompleted }),
+      doubted,
     };
     if (agreement === undefined) return merged;
     const replaces = (field: string): boolean =>
@@ -2656,7 +2780,8 @@ export class Rows {
       return [];
     const entry = this.partOf(given, item, fields);
     const merged = this.merged(entry, item, agreement);
-    const moved = new Set([...merged.kept, ...merged.taken]);
+    const { kept, taken, doubted = [] } = merged;
+    const moved = new Set([...kept, ...taken, ...doubted]);
     // Two of the vendor's words can read as one of the row's.
     const status = this.kind.fieldMap?.statusField();
     const word = entry.properties[statusVendorKey];
@@ -2833,7 +2958,8 @@ export class Rows {
 
   private report(id: string, merged: Merged, keeping: CopyKept = {}): void {
     if (merged.seeded.length > 0) this.seeded += 1;
-    if (merged.lost.length > 0 || merged.kept.length > 0) {
+    const { doubted = [] } = merged;
+    if (merged.lost.length + merged.kept.length + doubted.length > 0) {
       this.counts.conflicts += 1;
     }
     if (merged.lost.length > 0) {
@@ -2851,6 +2977,7 @@ export class Rows {
     if (merged.kept.length > 0) {
       this.sayKept(id, merged.kept);
     }
+    if (doubted.length > 0) this.sayDoubted(id, doubted);
     if (merged.putBack.length > 0) {
       this.hooks.condition(`put-back:${id}`, putBackText(id, merged.putBack));
     }
@@ -3949,6 +4076,14 @@ export class Rows {
     );
   }
 
+  sayDoubted(id: string, fields: readonly string[]): void {
+    const doubted = this.store.settled(id, "doubted", fields);
+    this.hooks.condition(
+      `conflict-doubted:${id}`,
+      `the create of ${id} got no answer, so the vendor may have made it with the ${doubted.map(namedField).join(", ")} that it holds, or changed that since; the change made in Marfa is carried over it`,
+    );
+  }
+
   sayLost(id: string, fields: readonly string[], more = ""): void {
     this.store.settled(id, "lost", fields);
     const unsent = Object.keys(this.store.get(id)?.unsent ?? {});
@@ -4244,7 +4379,7 @@ export class Rows {
         said,
       ),
     );
-    const { marfa, vendor } = agreement;
+    const { marfa, moved, vendor } = agreement;
     const differing = taken.filter(
       (field) =>
         !holds(field) &&
@@ -4252,7 +4387,7 @@ export class Rows {
         // read-only field mirrors the vendor whatever a person wrote.
         (mirrors(kind, field, row.properties) ||
           (mark(held(row.properties, field)) === at(marfa, field) &&
-            mark(held(said, field)) !== at(vendor, field))),
+            mark(held(said, field)) !== (moved?.[field] ?? at(vendor, field)))),
     );
     const properties: Record<string, unknown> = { ...row.properties };
     let next = agreedOn(agreement, marksOf(differing, said));
@@ -4269,6 +4404,7 @@ export class Rows {
       ).length === 0
     ) {
       const settled = this.merged(shaped.entry, row, agreement, [status]);
+      if (settled.note !== undefined) this.hooks.note(settled.note);
       for (const key of [status, statusLiteralKey]) {
         if (Object.hasOwn(settled.properties, key))
           properties[key] = settled.properties[key];

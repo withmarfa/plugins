@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Entry, JsonValue, Kind } from "./define.js";
-import { cleaned, fingerprint, instant } from "./values.js";
+import { cleaned, fingerprint, instant, isOtherForm } from "./values.js";
 
 export const stateKey = "@state";
 
@@ -75,6 +75,14 @@ export function occurrenceOf(
 
 export type AgreedState = "active" | "archived" | "trashed";
 
+// When it was sent and when it ended.
+interface Try {
+  readonly from: string;
+  readonly to: string;
+  // It ended with no answer, so somebody can have changed the item before then.
+  readonly lost?: true;
+}
+
 export interface PairedStatus {
   // Omitted until the original vendor word is known; null is an observed clear.
   vendor?: string | null;
@@ -116,6 +124,7 @@ export const agreedAs = ({
 // Fields kept as Marfa has them over the vendor's change, and the reverse.
 export interface Conflicts {
   readonly kept?: readonly string[];
+  readonly doubted?: readonly string[];
   readonly lost?: readonly string[];
   readonly replaced?: readonly string[];
 }
@@ -154,6 +163,9 @@ export interface Agreement {
   // When the create that made and linked the row was first sent, until a change
   // is carried: its fields were never agreed.
   made?: string;
+  // The last tries of a create whose answer didn't say what it made, until the next
+  // agreement: an item last changed within one of them is as the vendor made it.
+  begun?: Try[];
   // The conflicted copy a declined edit, or one the vendor's later change
   // replaces, is kept in, saved before it is asked for so a retry after a
   // crash asks for the same one: the copy's id and a mark of the person's
@@ -167,7 +179,8 @@ export interface Agreement {
   // The vendor's mark of a field from before it first moved while an edit of
   // the field waited, `""` for none. Only this says the vendor changed a field:
   // the two sides also differ where a row was settled as it stood, or the
-  // vendor reshaped what it took.
+  // vendor reshaped what it took. Beside a value that the vendor started the
+  // item with, `""` says that the row has yet to take it.
   moved?: Record<string, string>;
   // What a run was about to write onto the row at this version, by field, kept
   // before the write: a later version that holds it is no edit of a person's.
@@ -721,6 +734,29 @@ export function laterThan(
   return !Number.isNaN(a) && (Number.isNaN(b) || a > b);
 }
 
+// A vendor can state its times to the second.
+export const isSince = (time: string, from: string): boolean =>
+  Date.parse(time) >= Math.floor(Date.parse(from) / 1000) * 1000;
+
+// The try that the item was last changed within.
+export const madeIn = (
+  { begun }: Agreement,
+  time: string | undefined,
+): Try | undefined =>
+  time === undefined
+    ? undefined
+    : begun?.find(
+        ({ from, to }) =>
+          isSince(time, from) && Date.parse(time) <= Date.parse(to),
+      );
+
+const triesKept = 4;
+
+export const withTry = (agreement: Agreement, last: Try): Agreement => ({
+  ...agreement,
+  begun: [...(agreement.begun ?? []), last].slice(-triesKept),
+});
+
 // The fields the entry says nothing of, which the row keeps as it holds them.
 export function leftAsHeld(
   entry: Pick<Entry, "keep" | "properties">,
@@ -859,6 +895,25 @@ export function agreedOn(
     byHand: (agreement.byHand ?? []).filter(
       (field) => !Object.hasOwn(marks, field),
     ),
+  };
+}
+
+// The vendor started the item with these, no change of the vendor's: an edit of one
+// is carried over it, and the row takes one where it was agreed to hold none.
+export function startedWith(
+  agreement: Agreement,
+  marks: Readonly<Record<string, string>>,
+): Agreement {
+  const fields = Object.keys(marks);
+  if (fields.length === 0) return agreement;
+  const untaken = fields.filter((field) => at(agreement.marfa, field) === "");
+  return {
+    ...agreement,
+    vendor: { ...agreement.vendor, ...marks },
+    moved: {
+      ...agreement.moved,
+      ...Object.fromEntries(untaken.map((field) => [field, ""])),
+    },
   };
 }
 
@@ -1097,6 +1152,9 @@ export interface Merged {
   readonly agreement: Agreement;
   readonly lost: readonly string[];
   readonly kept: readonly string[];
+  // Kept over a value that the vendor started the item with, or was changed to
+  // while its create got no answer.
+  readonly doubted?: readonly string[];
   // Changed by both sides and carried for `onChange` to merge.
   readonly merging: readonly string[];
   readonly putBack: readonly string[];
@@ -1289,7 +1347,10 @@ export function merge(input: MergeInput): Merged {
       if (vendorNow !== "") marfa[field] = vendorNow;
       continue;
     }
-    if (vendorNow === marfaNow) {
+    if (
+      vendorNow === marfaNow ||
+      isOtherForm(held(properties, field), held(theirs, field))
+    ) {
       if (marfaNow !== "") marfa[field] = marfaNow;
       continue;
     }
@@ -1528,6 +1589,8 @@ export interface CarriedInput {
   readonly state: AgreedState;
   readonly changed: readonly string[];
   readonly answered: Entry | undefined;
+  // The fields that a create made the item without.
+  readonly unfilled?: readonly string[];
   readonly coarsely?: StatedCoarsely;
   readonly occurrences?: Kind["occurrences"];
 }
@@ -1615,7 +1678,7 @@ export function carried(input: CarriedInput): Agreement {
           ),
         )
       : undefined;
-  return {
+  const next: Agreement = {
     vendor,
     marfa,
     state,
@@ -1632,4 +1695,11 @@ export function carried(input: CarriedInput): Agreement {
     ...(changedAt !== undefined && { changedAt }),
     byHand,
   };
+  return startedWith(
+    next,
+    sideOf(
+      (input.unfilled ?? []).filter((field) => !unknown.has(field)),
+      stated,
+    ),
+  );
 }

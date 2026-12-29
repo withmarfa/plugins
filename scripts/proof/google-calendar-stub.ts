@@ -28,6 +28,8 @@ interface Failure {
   readonly body?: Json;
 }
 
+const epoch = Date.UTC(2026, 8, 1, 8);
+
 export class CalendarStub {
   readonly calls: Call[] = [];
   calendars: Json[] = [];
@@ -44,6 +46,8 @@ export class CalendarStub {
   private readonly expired = new Map<string, number>();
   private readonly failures: Failure[] = [];
   private readonly losing: ((call: Call) => boolean)[] = [];
+  // No change is stamped before this time, such as Marfa's.
+  wall: () => number = () => epoch;
   private clock = 0;
   private server!: Server;
   url = "";
@@ -170,7 +174,7 @@ export class CalendarStub {
 
   // A change always gets a new etag and `updated`, as in Google, even when given the event's old ones.
   put(calendar: string, event: Json): void {
-    this.clock += 1;
+    this.tick();
     const store = this.store(calendar);
     const id = String(event["id"]);
     const fresh = {
@@ -190,12 +194,19 @@ export class CalendarStub {
     this.clock += seconds;
   }
 
+  private tick(): void {
+    this.clock = Math.max(
+      this.clock + 1,
+      Math.ceil((this.wall() - epoch) / 1000),
+    );
+  }
+
   private updated(): string {
-    return new Date(Date.UTC(2026, 8, 1, 8) + this.clock * 1000).toISOString();
+    return new Date(epoch + this.clock * 1000).toISOString();
   }
 
   cancel(calendar: string, id: string, rest: Json = {}): void {
-    this.clock += 1;
+    this.tick();
     this.store(calendar).set(id, {
       event: { id, status: "cancelled", ...rest },
       version: this.clock,
@@ -210,7 +221,7 @@ export class CalendarStub {
   // A token given before now is no longer held.
   expire(calendar: string): void {
     this.expired.set(calendar, this.clock);
-    this.clock += 1;
+    this.tick();
   }
 
   private answer(call: Call): [number, Json] {
@@ -427,7 +438,7 @@ export class CalendarStub {
   }
 
   private write(store: Map<string, Stored>, event: Json): Json {
-    this.clock += 1;
+    this.tick();
     const next = {
       ...event,
       etag: `"${String(this.clock)}"`,
