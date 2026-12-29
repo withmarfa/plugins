@@ -1,0 +1,148 @@
+import { describe, expect, it } from "vitest";
+import {
+  dayAfter,
+  firstDay,
+  mapOntoTask,
+  type RepeatingItem,
+} from "./repeating-sequences.js";
+
+/** An item that repeats, whose service reads its date in a zone that can move. */
+export interface DatedItem extends RepeatingItem {
+  readonly moveZone: () => void;
+}
+
+const setDay = "2026-10-20";
+const everyField = ["title", "status", "due_at", "precision", "timezone"];
+const withoutZone = ["title", "status", "due_at"];
+const withoutDate = ["title", "status"];
+
+interface Case {
+  readonly from?: readonly string[];
+  // Once the person completed the row, and before the run.
+  readonly to?: readonly string[];
+  readonly isZoneMoved?: true;
+}
+
+const changes: Readonly<Record<string, Case>> = {
+  "nothing changes": {},
+  "the zone moves": { isZoneMoved: true },
+  "the mapping leaves the zone out": { from: withoutZone },
+  "the mapping leaves the zone out, which moves": {
+    from: withoutZone,
+    isZoneMoved: true,
+  },
+};
+const mappings: Readonly<Record<string, Case>> = {
+  "the mapping leaves the date out": { from: withoutDate },
+  "the mapping leaves the date out, and the zone moves": {
+    from: withoutDate,
+    isZoneMoved: true,
+  },
+  "the mapping takes the date in": { from: withoutDate, to: everyField },
+  "the mapping takes the date in without its zone, which moves": {
+    from: withoutDate,
+    to: withoutZone,
+    isZoneMoved: true,
+  },
+  "the mapping lets the date go": { from: everyField, to: withoutDate },
+};
+
+const paths = ["answered", "without an answer", "killed"] as const;
+
+/** Completes the item once, whatever form its date has on either side. */
+export function completesOnceInEveryForm(
+  kind: string,
+  there: Readonly<Record<string, () => Promise<DatedItem>>>,
+  written: Readonly<Record<string, (day: string) => Record<string, unknown>>>,
+): void {
+  const completes = async (
+    make: () => Promise<DatedItem>,
+    { from, to, isZoneMoved }: Case,
+    path: (typeof paths)[number] | "completed there as well",
+    date: Record<string, unknown> = {},
+  ): Promise<void> => {
+    const item = await make();
+    const { marfa } = item;
+    const run = async (losesAnswers = false): Promise<void> => {
+      marfa.advance(60_000);
+      await item.run(losesAnswers);
+    };
+    try {
+      if (from !== undefined) mapOntoTask(marfa, kind, from);
+      await run();
+      marfa.advance(60_000);
+      marfa.edit(item.row().id, { ...date, status: "completed" });
+      marfa.advance(60_000);
+      if (to !== undefined) mapOntoTask(marfa, kind, to);
+      if (isZoneMoved === true) item.moveZone();
+      if (path === "completed there as well") item.completeThere();
+      if (path === "without an answer") {
+        await run(true);
+        await run(true);
+      } else if (path === "killed") {
+        const sends = item.sends();
+        marfa.beforeAnswer = ({ method, path: asked }) => {
+          // A hold not let go keeps the next run from starting.
+          if (asked.endsWith("/hold") || item.sends() === sends) return;
+          marfa.refuseWhere(
+            `${method} ${asked}`,
+            () => true,
+            503,
+            "unavailable",
+          );
+        };
+        await run();
+        marfa.beforeAnswer = undefined;
+        marfa.stopRefusing();
+      }
+      for (let runs = 0; runs < 3; runs += 1) await run();
+      const isSet = Object.keys(date).length > 0;
+      const day = isSet ? setDay : firstDay;
+      expect(item.completed()).toEqual(
+        path === "completed there as well" ? [] : [day],
+      );
+      expect(item.there()).toMatchObject({ day: dayAfter(day), isOpen: true });
+      const row = item.row();
+      expect(row.properties["status"]).toBe("not_started");
+      if ((to ?? from)?.includes("due_at") !== false)
+        expect(item.dayOf(row)).toBe(dayAfter(day));
+      const copies = marfa.rows.filter(({ id }) =>
+        marfa.tags.get(id)?.includes("conflicted-copy"),
+      );
+      // Which of a date and its completion landed isn't known after a kill, so
+      // the date is kept beside the row.
+      if (!(isSet && path === "killed")) expect(copies).toEqual([]);
+    } finally {
+      await item.close();
+    }
+  };
+  const casesOf = (
+    all: Readonly<Record<string, Case>>,
+    on: readonly string[],
+  ) => Object.keys(all).flatMap((change) => on.map((path) => [change, path]));
+
+  describe.each(Object.keys(there))("%s", (form) => {
+    const make = there[form];
+    if (make === undefined) throw new Error(`no ${form}`);
+    const all = { ...changes, ...mappings };
+    it.each(casesOf(all, [...paths, "completed there as well"]))(
+      "is completed once where %s, %s",
+      async (change, path) => {
+        await completes(make, all[change] ?? {}, path as "killed");
+      },
+    );
+    describe.each(Object.keys(written))("set as %s", (as) => {
+      it.each(casesOf(changes, paths))(
+        "is completed on that day once where %s, %s",
+        async (change, path) => {
+          await completes(
+            make,
+            changes[change] ?? {},
+            path as "killed",
+            written[as]?.(setDay),
+          );
+        },
+      );
+    });
+  });
+}

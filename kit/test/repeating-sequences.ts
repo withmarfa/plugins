@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { randomFrom } from "./random.js";
-import type { Row, ScriptedServer } from "./scripted-server.js";
+import { coreTask, type Row, type ScriptedServer } from "./scripted-server.js";
 
 // `RANDOM_SEQUENCES` is how many to run, and `RANDOM_SEED` where to begin.
 const count = Number(process.env["RANDOM_SEQUENCES"] ?? 8);
@@ -42,6 +42,22 @@ export const dayAfter = (day: string): string => {
   return next.toISOString().slice(0, 10);
 };
 
+/** Has the owner map the kind onto `core.task`, with these fields alone. */
+export function mapOntoTask(
+  marfa: ScriptedServer,
+  kind: string,
+  fields: readonly string[],
+): void {
+  marfa.store(coreTask);
+  marfa.mapping.version += 1;
+  marfa.mapping.kinds[kind] = {
+    enabled: true,
+    target_type: coreTask.id,
+    fields: Object.fromEntries(fields.map((field) => [field, { from: field }])),
+  };
+  marfa.saveMapping();
+}
+
 interface Made {
   readonly day: string;
   // The item was completed or moved at the service, unseen in Marfa.
@@ -50,13 +66,15 @@ interface Made {
 
 async function sequence(
   seed: number,
-  make: (hasDate: boolean) => Promise<RepeatingItem>,
+  make: () => Promise<RepeatingItem>,
+  kind: string,
 ): Promise<{ found: Fault[]; steps: string[] }> {
   const random = randomFrom(seed);
   const fails = seed % 2 === 0;
   const hasDate = seed % 4 < 3;
-  const item = await make(hasDate);
+  const item = await make();
   const { marfa } = item;
+  if (!hasDate) mapOntoTask(marfa, kind, ["title", "status"]);
   const found: Fault[] = [];
   const steps: string[] = [hasDate ? "with its date" : "without its date"];
   const say = (fault: Fault): void => {
@@ -197,7 +215,8 @@ async function sequence(
 }
 
 export function runsRandomSequences(
-  make: (hasDate: boolean) => Promise<RepeatingItem>,
+  kind: string,
+  make: () => Promise<RepeatingItem>,
 ): void {
   it(
     `completes each day once, and loses none, over ${String(count)} random sequences from ${String(first)}`,
@@ -206,7 +225,7 @@ export function runsRandomSequences(
       const seeds: Partial<Record<Fault, number[]>> = {};
       let example = "";
       for (let seed = first; seed < first + count; seed += 1) {
-        const { found, steps } = await sequence(seed, make);
+        const { found, steps } = await sequence(seed, make, kind);
         if (found.length > 0 && example === "")
           example = [`seed ${String(seed)}`, ...steps].join("\n");
         for (const fault of new Set(found)) (seeds[fault] ??= []).push(seed);
