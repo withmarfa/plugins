@@ -150,7 +150,7 @@ export function settleInbound(input: {
   readonly finer?: boolean;
   // The vendor reads its last word back as the entry's.
   readonly coarser?: boolean;
-  // The row's word was set for an occurrence that the vendor is past.
+  // The row's word completed an occurrence that the vendor isn't at.
   readonly passed?: boolean;
   // The word is the one the trash gave, so `paired` keeps the word from before
   // it, which the restore's answer is compared with.

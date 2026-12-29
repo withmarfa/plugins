@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Change, Entry, TypeDefinition } from "../src/define.js";
+import { checkDefinition } from "../src/environment.js";
 import { Unreachable } from "../src/rows.js";
 import {
   Harness,
   linkedType,
   testFields,
   testType,
+  twoWayConnector,
   vendor,
   type Vendor,
 } from "./harness.js";
@@ -71,8 +73,9 @@ class Service {
         of: (entry: Values) =>
           this.repeats ? (entry["due"] ?? undefined) : undefined,
         isShown: (row: Values, entry: Values) => row["due"] === entry["due"],
+        dates: ["due"],
         completedBy: (row: Values) =>
-          row["status"] === "done" ? ["status", "due"] : [],
+          row["status"] === "done" ? ["status"] : [],
       },
       answer: (change: Change) => {
         this.take(change);
@@ -230,6 +233,19 @@ describe.each([
     settled(service, { note: null });
   });
 
+  it.each(["before", "after"] as const)(
+    "sends a finer value again where the service already held the coarser one and the run failed %s",
+    async (fails) => {
+      edit({ note: "high" });
+      await service.runs(2);
+      service.sent = [];
+      await service.lose({ note: "urgent" }, fails);
+      await service.runs();
+      settled(service, { note: "urgent" }, { note: "high" });
+      expect(service.sent).toEqual([{ note: "urgent" }, { note: "urgent" }]);
+    },
+  );
+
   it("agrees on a finer value where another field was edited since", async () => {
     await service.lose({ note: "urgent" });
     edit({ title: "Two" });
@@ -302,6 +318,7 @@ describe("one occurrence of an item that repeats", () => {
   });
   const completions = (): number =>
     service.sent.filter(({ status }) => status === "done").length;
+  const said = (): string => String(harness.server.runs.at(-1)?.summary);
 
   it.each<[string, Fails | undefined, number]>([
     ["once", undefined, 1],
@@ -350,6 +367,124 @@ describe("one occurrence of an item that repeats", () => {
     await service.lose({ due: "day 12", status: "done" }, "before");
     await service.runs();
     settled(service, { status: "open", due: "day 13" });
+  });
+
+  it.each<[string, Fails | undefined]>([
+    ["taken", undefined],
+    ["taken without an answer", "after"],
+    ["taken by a run that was then killed", "killed"],
+    ["not taken", "before"],
+  ])(
+    "is completed on the last date that a person gave it, where the one before was %s",
+    async (_what, fails) => {
+      if (fails === undefined) {
+        edit({ due: "day 5" });
+        await service.run();
+      } else await service.lose({ due: "day 5" }, fails);
+      edit({ due: "day 8", status: "done" });
+      await service.runs();
+      settled(service, { status: "open", due: "day 9" });
+      expect(completions()).toBe(1);
+      expect(said()).not.toContain("was completed");
+    },
+  );
+
+  it.each<[string, Fails | undefined, Values, string]>([
+    ["was completed", undefined, { status: "done" }, "for day 1"],
+    ["lost its answer", "before", { status: "done" }, "for day 1"],
+  ])(
+    "is named in the run's report where the item %s and is at another date",
+    async (_what, fails, values, then) => {
+      if (fails === undefined) edit(values);
+      else await service.lose(values, fails);
+      service.set({ due: "day 4" });
+      service.sent = [];
+      await service.run();
+      expect(said()).toContain(
+        `${row()?.id ?? ""} was completed in Marfa ${then}, but the vendor has it at day 4, so no completion is sent now`,
+      );
+      await service.run();
+      expect(said()).not.toContain("was completed");
+      settled(service, { status: "open", due: "day 4" });
+      expect(completions()).toBe(0);
+    },
+  );
+
+  const copies = () =>
+    harness.server.rows.filter((one) =>
+      harness.server.tags.get(one.id)?.includes("conflicted-copy"),
+    );
+
+  describe("keeps the date that a person set", () => {
+    beforeEach(() => {
+      service.held.conflictedCopy = { create: false };
+    });
+
+    it.each([
+      ["in the edit that completes it", false],
+      ["before that, in an edit that waited while the service was down", true],
+    ])(
+      "%s, as a copy where the service completed it later",
+      async (_what, waits) => {
+        if (waits) await service.lose({ due: "day 20" }, "before");
+        edit({ status: "done", ...(!waits && { due: "day 20" }) });
+        service.set({ due: "day 2" });
+        await service.runs();
+        expect(service.values).toMatchObject({ status: "open", due: "day 2" });
+        expect([valueOf("status"), valueOf("due")]).toEqual(["open", "day 2"]);
+        expect(copies().map(({ properties }) => properties["due"])).toEqual([
+          "day 20",
+        ]);
+        expect(completions()).toBe(0);
+      },
+    );
+
+    it("at the service, where that completed it earlier", async () => {
+      service.set({ due: "day 2" });
+      edit({ due: "day 20", status: "done" });
+      await service.runs();
+      expect(service.values).toMatchObject({ status: "open", due: "day 20" });
+      expect([valueOf("status"), valueOf("due")]).toEqual(["open", "day 20"]);
+      expect(service.conflicts).toEqual([
+        expect.stringContaining("conflict-kept:"),
+      ]);
+      expect(copies()).toEqual([]);
+      expect(completions()).toBe(0);
+    });
+  });
+
+  it("is not completed by the next tick, made before a run read the next date onto the row", async () => {
+    service.held.now = () => {
+      service.held.now = () => service.entry();
+      service.set({ due: "day 2" });
+      return service.entry();
+    };
+    edit({ status: "done" });
+    await service.run();
+    expect([valueOf("status"), valueOf("due")]).toEqual(["open", "day 1"]);
+    edit({ status: "done" });
+    await service.runs();
+    settled(service, { status: "open", due: "day 2" });
+    expect(completions()).toBe(0);
+  });
+
+  it("is refused with a date that the kind doesn't hold", () => {
+    Object.assign(service.held.occurrences ?? {}, { dates: ["due", "zone"] });
+    expect(() => {
+      checkDefinition(twoWayConnector(service.held));
+    }).toThrow(
+      "the dates of test.entry's occurrences among its fields, where zone is not",
+    );
+  });
+
+  it("fails the run where the connector names its date as what completes it", async () => {
+    Object.assign(service.held.occurrences ?? {}, {
+      completedBy: () => ["status", "due"],
+    });
+    edit({ status: "done" });
+    expect(await harness.twoWay(service.held)).toBe(1);
+    expect(harness.server.runs.at(-1)?.error).toContain("due is a date");
+    expect(service.sent).toEqual([]);
   });
 
   it("keeps a date that a person sets once the completion was sent", async () => {
@@ -441,6 +576,18 @@ describe("an agreement saved by the last release", () => {
     settled(service, { status: "open", due: "day 2" });
   });
 
+  it("names no occurrence, and a completion that the service never took is sent after another edit", async () => {
+    const service = new Service(false);
+    service.repeats = true;
+    service.values["due"] = "day 1";
+    await service.runs(2);
+    await service.lose({ status: "done" }, "before");
+    delete saved()["vendor"]?.["@occurrence"];
+    edit({ title: "Two" });
+    await service.runs();
+    settled(service, { status: "open", due: "day 2", title: "Two" });
+  });
+
   it("names no occurrence, and the date is on the row that the completion was not for", async () => {
     const service = new Service(false);
     service.repeats = true;
@@ -455,6 +602,7 @@ describe("an agreement saved by the last release", () => {
     const day = createHash("sha1").update('"day 2"').digest("hex").slice(0, 16);
     Object.assign(theirs ?? {}, { due: day });
     Object.assign(marfa ?? {}, { due: day });
+    Object.assign(saved(), { changedAt: service.entry().changed_at });
     await service.runs();
     settled(service, { status: "open", due: "day 2" });
   });

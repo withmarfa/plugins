@@ -21,8 +21,10 @@ export const unreadKey = "@unread";
 // Where an entry carries the values of the fields of `readsBack`.
 export const besideKey = "@beside";
 
-// Where an entry of an item that repeats carries what it stated before the
-// mapping, and an agreement the mark of the occurrence that it was at.
+// Where an entry carries what it stated before the mapping left any of it out.
+export const statedKey = "@stated";
+
+// Where an agreement carries the mark of the occurrence that an item was at.
 export const occurrenceKey = "@occurrence";
 
 // In place of the time an agreement was settled for: it was last saved before its
@@ -902,9 +904,10 @@ interface Statement {
 }
 
 // Those of the fields that the vendor states as they were sent it, or more
-// coarsely, each with the last such value.
+// coarsely, each with the last such value. A coarser value that it held before
+// the send as well doesn't say that it took the finer one.
 export function sentIn(
-  { sent = {} }: Agreement,
+  { sent = {}, vendor }: Agreement,
   fields: readonly string[],
   row: Readonly<Record<string, unknown>>,
   { properties: stated, coarsely, words = [] }: Statement,
@@ -924,9 +927,11 @@ export function sentIn(
     Object.entries(sent).flatMap(([field, all]) => {
       if (!fields.includes(field)) return [];
       const taken = all.findLast((one) => {
-        if (markOfSent(one) === mark(held(stated, field))) return true;
+        const now = mark(held(stated, field));
+        if (markOfSent(one) === now) return true;
         const value = valueOf(field, one);
         return (
+          now !== at(vendor, field) &&
           value !== undefined &&
           coarsely?.({ ...row, ...values, [field]: value })?.has(field) === true
         );
@@ -1007,8 +1012,8 @@ export interface MergeInput {
   // row's present word.
   readonly readBack?: string | undefined;
   readonly merges?: readonly string[] | undefined;
-  // The fields by which the row completes an occurrence the vendor is past.
-  readonly past?: ReadonlySet<string> | undefined;
+  // The fields by which the row completes an occurrence that the vendor isn't at.
+  readonly passes?: ReadonlySet<string> | undefined;
   // Of an entry from an earlier read, the fields for which it says what was last
   // agreed.
   readonly asAgreed?: ReadonlySet<string> | undefined;
@@ -1031,8 +1036,10 @@ export interface Merged {
   readonly finerKept: readonly string[];
   // Written from the entry.
   readonly taken: readonly string[];
-  // Those of them that were set for an occurrence the vendor is past.
+  // Those of them that completed an occurrence that the vendor isn't at.
   readonly passed: readonly string[];
+  // What the run's report says of that.
+  readonly notCompleted?: string;
   // Taken over a value of a person's that was never the vendor's.
   readonly replaced: readonly string[];
 }
@@ -1153,7 +1160,7 @@ export function merge(input: MergeInput): Merged {
       continue;
     }
     if (
-      input.past?.has(field) === true &&
+      input.passes?.has(field) === true &&
       marfaChanged &&
       !observing &&
       !readOnly(field)

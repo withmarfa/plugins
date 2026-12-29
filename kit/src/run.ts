@@ -475,6 +475,19 @@ function summarize(
   return summary;
 }
 
+// What the run did that needs nothing of the owner, in the room that is left.
+function withRemarks(summary: string, remarks: ReadonlySet<string>): string {
+  let text = summary;
+  let left = remarks.size;
+  for (const remark of remarks) {
+    if (text.length + 2 + remark.length > reportCap - moreNote)
+      return `${text}. ${String(left)} more ${left === 1 ? "note is" : "notes are"} in the connector's log`;
+    text += `. ${remark}`;
+    left -= 1;
+  }
+  return text;
+}
+
 function sending(change: Change): string {
   const ids = (items: readonly Item[]): string[] =>
     items.map((item) => item.id).sort();
@@ -3217,6 +3230,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       .map((spec) => `${applied.plan?.map.out(spec.type) ?? spec.type}+owner`),
   ];
   const raised = new Map<string, string>(applied.conditions);
+  const remarks = new Set<string>();
   for (const [key, condition] of setup.narrowed?.conditions ?? []) {
     raised.set(key, condition);
   }
@@ -3855,6 +3869,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     },
     note: (message: string): void => {
       logger.info(message);
+    },
+    remark: (message: string): void => {
+      logger.info(message);
+      remarks.add(message);
     },
     dealtWith: (type: string, entry: Entry): void => {
       aside.letGo({ type, entry, link: linkIn(type, entry) });
@@ -5098,6 +5116,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (kind === "created" || made !== undefined || compared.length === 0)
       return;
     const { rows } = lane(item.type);
+    rows.agreeDates(now, item);
     const moved = rows.movedIn(now, item, compared).map(namedField);
     if (moved.length > 0)
       throw new Moved(
@@ -11875,7 +11894,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       outcome: failure === undefined ? "succeeded" : "failed",
       started_at: startedAt.toISOString(),
       finished_at: finishedAt.toISOString(),
-      summary: cap(logger.redact(summarize(counts, standing, shown))),
+      summary: cap(
+        logger.redact(withRemarks(summarize(counts, standing, shown), remarks)),
+      ),
       ...(setup.requested !== undefined && {
         run_requested_at: setup.requested,
       }),
