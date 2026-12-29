@@ -9967,8 +9967,17 @@ export async function runOnce<E extends SettingsDeclaration>(
             }),
           );
         const remapped = remappedSince(record, before);
-        if (answered !== undefined && remapped.length > 0)
-          store.set(id, keepCarrying(before, answered, status));
+        if (answered !== undefined && remapped.length > 0) {
+          const unsent = Object.entries(answered.unsent ?? {}).filter(
+            ([field, edit]) =>
+              !sent.has(field) ||
+              edit.mark !== unsentMark(kind, change.item, field),
+          );
+          store.set(id, {
+            ...keepCarrying(before, answered, status),
+            unsent: Object.fromEntries(unsent),
+          });
+        }
         if (record.answer !== undefined && live.state !== "trashed") {
           await rows.adoptAnswer({
             id,

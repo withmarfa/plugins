@@ -862,6 +862,23 @@ describe.each(
       });
     });
 
+    it.runIf(loses === "after")(
+      "says of none that it wasn't sent where the service changed it since",
+      async () => {
+        held.put(`made-${id}`, {
+          ...held.things.get(`made-${id}`),
+          note: "Theirs",
+        });
+        await map("summary", "status", "topics");
+        for (let run = 0; run < 2; run += 1) {
+          await runs(held);
+          expect(harness.problems()).toEqual({});
+        }
+        expect(held.things.get(`made-${id}`)?.["note"]).toBe("Theirs");
+        expect(row()).toMatchObject({ note: values.note, summary: "Theirs" });
+      },
+    );
+
     it("says that an edit of the old place isn't sent", async () => {
       harness.server.advance(1000);
       harness.server.edit(id, { note: "Newer text" });
