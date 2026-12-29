@@ -45,10 +45,8 @@ export function literalOf(
   const stashed = Object.hasOwn(properties, statusLiteralKey)
     ? properties[statusLiteralKey]
     : undefined;
-  if (typeof stashed === "string") return stashed;
-  if (stashed === null) return null;
-  const value = held(properties, field);
-  return typeof value === "string" ? value : null;
+  const value = stashed === undefined ? held(properties, field) : stashed;
+  return typeof value === "string" && value !== "" ? value : null;
 }
 
 // A bookkeeping key, not a value the row is written from. `@target.*` is a
@@ -114,16 +112,18 @@ export function lastVendorWord(
   return paired.sent !== undefined ? paired.sent : paired.vendor;
 }
 
-// The pair as it stood once the vendor took this word from the row.
+// The pair as it stood once the vendor took this word from the row, or states
+// `word` for the finer one that it was sent.
 export function pairedOn(
   map: StatusMap | undefined,
   { type }: PairedStatus,
   word: string | null,
+  sent = word,
 ): PairedStatus {
   const row =
-    word === null || map === undefined || type === map.own
-      ? word
-      : (map.word(word) ?? null);
+    sent === null || map === undefined || type === map.own
+      ? sent
+      : (map.word(sent) ?? null);
   return pairedOf(word, row, type, row);
 }
 
@@ -150,6 +150,8 @@ export function settleInbound(input: {
   readonly finer?: boolean;
   // The vendor reads its last word back as the entry's.
   readonly coarser?: boolean;
+  // The row's word was set for an occurrence that the vendor is past.
+  readonly passed?: boolean;
   // The word is the one the trash gave, so `paired` keeps the word from before
   // it, which the restore's answer is compared with.
   readonly fromTrash?: boolean;
@@ -222,7 +224,8 @@ export function settleInbound(input: {
       ? !keepFirst
       : undone
         ? input.merged.taken.includes(field)
-        : input.merged.putBack.includes(field) ||
+        : input.passed === true ||
+          input.merged.putBack.includes(field) ||
           (exact && input.merged.lost.includes(field)) ||
           (!repeat && !keepEdit));
 

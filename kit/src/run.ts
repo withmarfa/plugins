@@ -18,10 +18,10 @@ import {
   held,
   laterThan,
   mark,
-  marksOf,
   noteEdited,
   noteWaiting,
   occurredKey,
+  occurrenceKey,
   outOfBin,
   sideOf,
   stateEdited,
@@ -35,6 +35,7 @@ import {
   withoutSentEdges,
   withSent,
   withSentAs,
+  type SentValue,
   withSentEdges,
   type Agreement,
   type EdgeWrite,
@@ -120,6 +121,8 @@ import {
   type Purged,
   type Spec,
   specFor,
+  finerOf,
+  sentValues,
 } from "./rows.js";
 import { pointerNames } from "./pointer.js";
 import { cleaned, instant } from "./values.js";
@@ -699,6 +702,7 @@ export function specsOf<E extends SettingsDeclaration>(
           policy: kind.policy,
           finer: kind.finer,
           readBack: kind.readBack,
+          occurrences: kind.occurrences,
           merges: kind.merges,
           unreadable: kind.unreadable,
           type: kind.type.id,
@@ -1669,7 +1673,8 @@ function returning(
   const vendor: Record<string, string> = {};
   for (const [field, mark] of Object.entries(agreement.vendor))
     if (
-      (!field.startsWith("@") || field === occurredKey) &&
+      (!field.startsWith("@") ||
+        [occurredKey, occurrenceKey].includes(field)) &&
       !older.includes(field)
     )
       vendor[field] = restored[field] ?? mark;
@@ -5988,7 +5993,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     const sent = [...change.changed].filter((field) => !moved.includes(field));
     store.set(id, {
       ...withSentEdges(
-        withSent(agreement, marksOf(sent, properties)),
+        withSent(
+          agreement,
+          sentValues(lane(change.item.type).spec, sent, properties),
+        ),
         sentOf(connected),
       ),
       ...((tags !== undefined || favorite !== undefined) && {
@@ -8136,7 +8144,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   interface Sending {
     readonly id: string;
-    readonly marks: Readonly<Record<string, string>>;
+    readonly values: Readonly<Record<string, SentValue>>;
     readonly edges: Readonly<Record<string, EdgeWrite>>;
     // It takes the row's item into the vendor's bin, or out of it.
     readonly bins: boolean;
@@ -8151,10 +8159,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     sends: Iterable<Sending>,
   ): Promise<ReadonlySet<string>> => {
     const keeping: string[] = [];
-    for (const { id, marks, edges, bins } of sends) {
+    for (const { id, values, edges, bins } of sends) {
       const agreement = store.get(id);
       if (agreement === undefined) continue;
-      const marked = withSentEdges(withSent(agreement, marks), edges);
+      const marked = withSentEdges(withSent(agreement, values), edges);
       const next: Agreement =
         bins && marked.doubted !== true ? { ...marked, doubted: true } : marked;
       if (next === agreement) {
@@ -8257,13 +8265,14 @@ export async function runOnce<E extends SettingsDeclaration>(
       const plan = planOf(lane(type).spec, found.item, agreement);
       if (plan.skip !== undefined || plan.changeKind === "created") return [];
       const bins = movesBin(plan.current, agreement);
-      if (plan.changeKind === "trashed") return [{ id, marks: {}, bins }];
-      if (isWaiting(id)) return [{ id, marks: {}, bins }];
+      if (plan.changeKind === "trashed") return [{ id, values: {}, bins }];
+      if (isWaiting(id)) return [{ id, values: {}, bins }];
       if (waitsUnseen(type, id)) return [];
       const { item, changed } = sendable(plan.kind, plan.current, agreement);
       if (carriesConnections(plan, agreement))
         moving.push({ item, spec: plan.kind, agreement });
-      return [{ id, marks: marksOf(changed, item.properties), bins }];
+      const values = sentValues(plan.kind, changed, item.properties);
+      return [{ id, values, bins }];
     });
     const moved =
       moving.length === 0 ? undefined : await connections.changesOf(moving);
@@ -9121,9 +9130,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     const edges = sentOf(moved);
     // The save for all of them holds these, but where the row changed since.
     const keeps = async (): Promise<boolean> => {
-      const marks = marksOf(changed, current.properties);
+      const values = sentValues(kind, changed, current.properties);
       const bins = movesBin(current, agreement);
-      const sends = [{ id: current.id, marks, edges, bins }];
+      const sends = [{ id: current.id, values, edges, bins }];
       return !(await keepSent(sends)).has(current.id);
     };
     if (
@@ -9441,6 +9450,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       state: later ? "active" : agreedState(item.state),
       changed,
       answered,
+      coarsely: (properties) => finerOf(kind, { properties }, answered),
     });
     if (base?.paired !== undefined) next.paired = { ...base.paired };
     const taken = answered === undefined ? undefined : item.trashed_at;

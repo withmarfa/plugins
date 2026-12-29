@@ -1,0 +1,498 @@
+import { createHash } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Change, Entry, TypeDefinition } from "../src/define.js";
+import { Unreachable } from "../src/rows.js";
+import {
+  Harness,
+  linkedType,
+  testFields,
+  testType,
+  vendor,
+  type Vendor,
+} from "./harness.js";
+
+let harness: Harness;
+beforeEach(async () => {
+  harness = await Harness.create();
+});
+afterEach(async () => {
+  await harness.close();
+});
+
+type Values = Record<string, string | null>;
+type Fails = "before" | "after" | "killed";
+
+const kindType: TypeDefinition = {
+  ...linkedType,
+  fields: {
+    ...linkedType.fields,
+    due: { type: "string" },
+    status: {
+      type: "status",
+      status_values: [
+        { value: "open", group: "not_started" },
+        { value: "started", group: "in_progress" },
+        { value: "done", group: "completed" },
+        { value: "dropped", group: "canceled" },
+      ],
+    } as never,
+  },
+};
+const coarser: Record<string, string> = {
+  urgent: "high",
+  started: "open",
+  dropped: "done",
+};
+
+// A service with fewer words than Marfa, which answers an empty text as none.
+class Service {
+  values: Values = { title: "One", note: null, status: "open", due: null };
+  repeats = false;
+  fails: Fails | undefined;
+  sent: Values[] = [];
+  // What any run said of a conflict, which a later run no longer says.
+  readonly conflicts: string[] = [];
+  readonly held: Vendor = vendor();
+  private at = harness.server.time;
+  private down = false;
+
+  constructor(journaled: boolean) {
+    Object.assign(this.held, {
+      kindType,
+      kindFields: [...testFields, "due", "status"],
+      journaled,
+      finer: (row: Values, entry: Values) =>
+        ["note", "status"].filter(
+          (field) =>
+            row[field] !== entry[field] &&
+            coarser[row[field] ?? ""] === entry[field],
+        ),
+      occurrences: {
+        of: (entry: Values) =>
+          this.repeats ? (entry["due"] ?? undefined) : undefined,
+        isShown: (row: Values, entry: Values) => row["due"] === entry["due"],
+        completedBy: (row: Values) =>
+          row["status"] === "done" ? ["status", "due"] : [],
+      },
+      answer: (change: Change) => {
+        this.take(change);
+      },
+      now: () => this.entry(),
+      twoWayRead: (context: Parameters<NonNullable<Vendor["twoWayRead"]>>[0]) =>
+        context.upsert(testType.id, [this.entry()]),
+    });
+  }
+
+  entry(): Entry {
+    return {
+      source_id: "a:1",
+      properties: { ...this.values, vendor_id: "v1" },
+      changed_at: new Date(this.at).toISOString(),
+    };
+  }
+
+  // Later than what was done in Marfa before.
+  set(values: Values): void {
+    harness.server.advance(1000);
+    this.at = harness.server.time;
+    Object.assign(this.values, values);
+  }
+
+  private take({ item, changed }: Change): void {
+    const values = Object.fromEntries(
+      [...changed].map((field) => [
+        field,
+        (item.properties[field] ?? null) as string | null,
+      ]),
+    );
+    this.sent.push(values);
+    const { fails } = this;
+    this.fails = undefined;
+    if (fails === "before") throw new Unreachable("not sent");
+    const taken = Object.fromEntries(
+      Object.entries(values).map(([field, value]) => [
+        field,
+        value === null || value === "" ? null : (coarser[value] ?? value),
+      ]),
+    );
+    if (taken["status"] === "done" && this.repeats) {
+      taken["status"] = "open";
+      taken["due"] = this.next(taken["due"] ?? this.values["due"] ?? "");
+    }
+    this.set(taken);
+    this.down = fails === "killed";
+    if (fails === "after") throw new Unreachable("no answer");
+  }
+
+  next(due: string): string {
+    return `day ${String(Number(due.slice(4)) + 1)}`;
+  }
+
+  async run(): Promise<void> {
+    const { server } = harness;
+    server.beforeAnswer = ({ method, path }) => {
+      // A hold not let go keeps the next run from starting.
+      if (this.down && !path.endsWith("/hold"))
+        server.refuseWhere(`${method} ${path}`, () => true, 503, "unavailable");
+    };
+    const code = await harness.twoWay(this.held);
+    server.beforeAnswer = undefined;
+    server.stopRefusing();
+    expect(code).toBe(this.down ? 1 : 0);
+    this.conflicts.push(
+      ...Object.keys(harness.problems()).filter((key) =>
+        key.startsWith("conflict"),
+      ),
+    );
+    this.down = false;
+  }
+
+  async runs(times = 3): Promise<void> {
+    for (let run = 0; run < times; run += 1) await this.run();
+  }
+
+  // Changed in Marfa, and sent by a run that then fails so.
+  async lose(values: Values, fails: Fails = "after"): Promise<void> {
+    edit(values);
+    this.fails = fails;
+    await this.run();
+  }
+}
+
+const row = () =>
+  harness.server.rows.find(({ source_id }) => source_id === "a:1");
+const valueOf = (field: string): unknown => row()?.properties[field] ?? null;
+function edit(values: Values): void {
+  harness.server.advance(1000);
+  harness.server.edit(row()?.id ?? "", values);
+}
+function settled(service: Service, values: Values, there = values): void {
+  for (const [field, value] of Object.entries(values))
+    expect([field, valueOf(field)]).toEqual([field, value]);
+  expect(service.values).toMatchObject(there);
+  expect(service.conflicts).toEqual([]);
+  expect(harness.problems()).toEqual({});
+  expect(harness.server.rows).toHaveLength(1);
+}
+
+describe.each([
+  ["directly", false],
+  ["through the journal", true],
+])("a change sent %s without an answer", (_how, journaled) => {
+  let service: Service;
+  beforeEach(async () => {
+    service = new Service(journaled);
+    await service.runs(2);
+  });
+
+  describe.each<Fails>(["before", "after", "killed"])(
+    "where the run failed %s",
+    (fails) => {
+      it.each([
+        [{ note: "urgent" }, { note: "high" }],
+        [{ status: "started" }, { status: "open" }],
+        [{ status: "dropped" }, { status: "done" }],
+      ])("keeps the finer %j on its row", async (finer, there) => {
+        await service.lose(finer, fails);
+        await service.runs();
+        settled(service, finer, { ...service.values, ...there });
+      });
+
+      it.each([
+        [{ note: "urgent" }, { note: null }],
+        [{ status: "dropped" }, { status: "open" }],
+        [{ title: "Two" }, { title: "One" }],
+      ])("lets a person undo %j", async (finer, back) => {
+        await service.lose(finer, fails);
+        edit(back);
+        await service.runs();
+        settled(service, back);
+      });
+
+      it("takes a later change of the service's", async () => {
+        await service.lose({ note: "urgent" }, fails);
+        service.set({ note: "low" });
+        await service.run();
+        await service.run();
+        expect(valueOf("note")).toBe("low");
+        expect(service.values["note"]).toBe("low");
+      });
+    },
+  );
+
+  it("agrees on the last of several, some finer than the service states", async () => {
+    await service.lose({ note: "high" }, "before");
+    await service.lose({ note: "urgent" });
+    await service.runs();
+    settled(service, { note: "urgent" }, { note: "high" });
+    edit({ note: null });
+    await service.runs();
+    settled(service, { note: null });
+  });
+
+  it("agrees on a finer value where another field was edited since", async () => {
+    await service.lose({ note: "urgent" });
+    edit({ title: "Two" });
+    await service.runs();
+    settled(service, { note: "urgent", title: "Two" }, { note: "high" });
+  });
+
+  it.each([
+    ["", "a text put back", "Words"],
+    [null, "a text put back", "Words"],
+    ["", "another text", "New words"],
+  ])("emptied as %j keeps %s", async (emptied, _what, text) => {
+    edit({ note: "Words" });
+    await service.runs(2);
+    await service.lose({ note: emptied });
+    edit({ note: text });
+    await service.runs();
+    settled(service, { note: text });
+  });
+
+  it.each(["", null])(
+    "emptied as %j ends empty on both sides",
+    async (emptied) => {
+      edit({ note: "Words" });
+      await service.runs(2);
+      await service.lose({ note: emptied });
+      service.sent = [];
+      await service.runs();
+      expect(valueOf("note") ?? "").toBe("");
+      expect(service.values["note"]).toBeNull();
+      expect(harness.problems()).toEqual({});
+      if (!journaled) expect(service.sent).toEqual([]);
+    },
+  );
+});
+
+it("takes no coarser word for the service's own, though the next edit came before a run read it", async () => {
+  const service = new Service(false);
+  await service.runs(2);
+  for (const [first, then] of [
+    ["urgent", "low"],
+    ["urgent", null],
+  ] as const) {
+    edit({ note: first });
+    await service.run();
+    edit({ note: then });
+    await service.runs();
+    settled(service, { note: then });
+  }
+});
+
+it("tells an emptied text from none by neither side's form", async () => {
+  const service = new Service(false);
+  await service.runs(2);
+  for (const emptied of ["", null, ""]) edit({ note: emptied });
+  await service.runs();
+  expect(service.sent).toEqual([]);
+  service.set({ note: "Theirs" });
+  await service.run();
+  settled(service, { note: "Theirs" });
+});
+
+describe("one occurrence of an item that repeats", () => {
+  let service: Service;
+  beforeEach(async () => {
+    service = new Service(false);
+    service.repeats = true;
+    service.values["due"] = "day 1";
+    await service.runs(2);
+  });
+  const completions = (): number =>
+    service.sent.filter(({ status }) => status === "done").length;
+
+  it.each<[string, Fails | undefined, number]>([
+    ["once", undefined, 1],
+    ["once where the answer is lost", "after", 1],
+    ["once where the run is killed", "killed", 1],
+    ["once a later run gets through", "before", 2],
+  ])("is completed %s, and then the next", async (_what, fails, sends) => {
+    for (const day of ["day 2", "day 3"]) {
+      service.sent = [];
+      if (fails === undefined) edit({ status: "done" });
+      else await service.lose({ status: "done" }, fails);
+      await service.runs();
+      settled(service, { status: "open", due: day });
+      expect(completions()).toBe(sends);
+    }
+  });
+
+  it("is not completed again where the service is past it, as a run reads it or right before the write", async () => {
+    edit({ status: "done", title: "Two" });
+    service.set({ due: "day 2" });
+    await service.runs();
+    settled(service, { status: "open", due: "day 2", title: "Two" });
+
+    edit({ status: "done", title: "Three" });
+    let isRead = false;
+    service.held.now = () => {
+      if (!isRead) service.set({ due: "day 3" });
+      isRead = true;
+      return service.entry();
+    };
+    await service.runs();
+    settled(service, { status: "open", due: "day 3", title: "Three" });
+    expect(completions()).toBe(0);
+  });
+
+  it("is completed on the date a person moved it to, whether that landed or not", async () => {
+    edit({ due: "day 5" });
+    await service.run();
+    edit({ status: "done" });
+    await service.runs();
+    settled(service, { status: "open", due: "day 6" });
+    await service.lose({ due: "day 8" });
+    edit({ status: "done" });
+    await service.runs();
+    settled(service, { status: "open", due: "day 9" });
+    await service.lose({ due: "day 12", status: "done" }, "before");
+    await service.runs();
+    settled(service, { status: "open", due: "day 13" });
+  });
+
+  it("keeps a date that a person sets once the completion was sent", async () => {
+    edit({ status: "done" });
+    await service.run();
+    edit({ due: "day 9" });
+    await service.runs();
+    expect(valueOf("due")).toBe("day 9");
+    expect(service.values).toMatchObject({ due: "day 9", status: "open" });
+    expect(completions()).toBe(1);
+  });
+
+  it("is completed where the item doesn't repeat, though its date moved", async () => {
+    service.repeats = false;
+    await service.run();
+    edit({ status: "done" });
+    service.set({ due: "day 2" });
+    await service.runs();
+    settled(service, { status: "done", due: "day 2" });
+  });
+});
+
+describe("an agreement saved by the last release", () => {
+  const emptied = createHash("sha1").update('""').digest("hex").slice(0, 16);
+  type Marks = Record<string, unknown>;
+  const saved = (): Record<string, Marks | undefined> =>
+    harness.server.agreements.get(row()?.id ?? "")?.record as Record<
+      string,
+      Marks | undefined
+    >;
+
+  it("holds an emptied text that no run takes for an edit", async () => {
+    const service = new Service(false);
+    await service.runs(2);
+    edit({ note: "" });
+    await service.runs(2);
+    for (const side of ["vendor", "marfa"])
+      Object.assign(saved()[side] ?? {}, { note: emptied });
+    service.sent = [];
+    service.set({ note: "Theirs" });
+    await service.runs();
+    expect(service.sent).toEqual([]);
+    settled(service, { note: "Theirs" });
+  });
+
+  it("holds an emptied text that was sent, which a person then replaced", async () => {
+    const service = new Service(false);
+    service.values["note"] = "Words";
+    await service.runs(2);
+    await service.lose({ note: "" });
+    saved()["sent"] = { note: [emptied] };
+    Object.assign(saved()["edited"] ?? {}, { note: emptied });
+    edit({ note: "New words" });
+    await service.runs();
+    settled(service, { note: "New words" });
+  });
+
+  it.each([
+    [{ note: "urgent" }, undefined, { note: "urgent" }],
+    [{ status: "dropped" }, undefined, { status: "dropped" }],
+    [{ status: "dropped" }, { status: "open" }, { status: "open" }],
+  ])(
+    "holds the mark alone of %j, and a person set %j since",
+    async (finer, since, ends) => {
+      const service = new Service(false);
+      await service.runs(2);
+      await service.lose(finer);
+      const sent = saved()["sent"] ?? {};
+      for (const [field, values] of Object.entries(sent))
+        sent[field] = (values as unknown[]).map((one) =>
+          Array.isArray(one) ? (one as unknown[])[0] : one,
+        );
+      if (since !== undefined) edit(since);
+      await service.runs();
+      for (const [field, value] of Object.entries(ends))
+        expect(valueOf(field)).toBe(value);
+      expect(harness.problems()).toEqual({});
+    },
+  );
+
+  it("names no occurrence, and a completion without an answer doesn't go again", async () => {
+    const service = new Service(false);
+    service.repeats = true;
+    service.values["due"] = "day 1";
+    await service.runs(2);
+    await service.lose({ status: "done" });
+    delete saved()["vendor"]?.["@occurrence"];
+    await service.runs();
+    settled(service, { status: "open", due: "day 2" });
+  });
+
+  it("names no occurrence, and the date is on the row that the completion was not for", async () => {
+    const service = new Service(false);
+    service.repeats = true;
+    service.values["due"] = "day 1";
+    await service.runs(2);
+    await service.lose({ status: "done" }, "before");
+    // The last release read the next date onto the row beside the completion.
+    service.set({ due: "day 2" });
+    edit({ due: "day 2" });
+    const { vendor: theirs, marfa } = saved();
+    delete theirs?.["@occurrence"];
+    const day = createHash("sha1").update('"day 2"').digest("hex").slice(0, 16);
+    Object.assign(theirs ?? {}, { due: day });
+    Object.assign(marfa ?? {}, { due: day });
+    await service.runs();
+    settled(service, { status: "open", due: "day 2" });
+  });
+});
+
+it("keeps a finer status on another type of the owner's, and lets a person undo it", async () => {
+  const { server } = harness;
+  const service = new Service(false);
+  server.types.set(testType.id, { ...kindType });
+  server.installType({
+    id: "my.entry",
+    fields: {
+      title: { type: "string" },
+      progress: {
+        type: "status",
+        status_values: [
+          { value: "open", group: "not_started" },
+          { value: "done", group: "completed" },
+          { value: "dropped", group: "canceled" },
+        ],
+      },
+    },
+  });
+  server.mapping.version = 1;
+  server.mapping.kinds["entry"] = {
+    enabled: true,
+    target_type: "my.entry",
+    fields: { title: { from: "title" }, progress: { from: "status" } },
+  };
+  server.saveMapping();
+  await service.runs(2);
+  await service.lose({ progress: "dropped" });
+  expect(service.values["status"]).toBe("done");
+  await service.runs();
+  settled(service, { progress: "dropped" }, { status: "done" });
+  await service.lose({ progress: "open" });
+  await service.lose({ progress: "dropped" });
+  edit({ progress: "open" });
+  await service.runs();
+  settled(service, { progress: "open" }, { status: "open" });
+});

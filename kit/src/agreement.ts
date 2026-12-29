@@ -21,6 +21,10 @@ export const unreadKey = "@unread";
 // Where an entry carries the values of the fields of `readsBack`.
 export const besideKey = "@beside";
 
+// Where an entry of an item that repeats carries what it stated before the
+// mapping, and an agreement the mark of the occurrence that it was at.
+export const occurrenceKey = "@occurrence";
+
 // In place of the time an agreement was settled for: it was last saved before its
 // kind began, or before the restore that brought it, and no run has settled it.
 export const unsettled = "unsettled";
@@ -146,7 +150,7 @@ export interface Agreement {
   // What a run was about to send of each field, kept before it is sent and
   // until a read could show it: a vendor that then states it took it, though
   // its answer was lost, and one that says nothing of the row did not.
-  sent?: Record<string, string[]>;
+  sent?: Record<string, SentValue[]>;
   // The conflicts that a run had settled and was yet to say.
   unsaid?: Conflicts;
   // The vendor's marks from before the trash it took, `""` for none, of the
@@ -228,6 +232,10 @@ export interface EdgeWrite {
 
 type EdgeWrites = Readonly<Record<string, EdgeWrite>>;
 
+// The mark of a value that was sent, with the value itself where the vendor may
+// state it more coarsely.
+export type SentValue = string | readonly [mark: string, value: JsonValue];
+
 export interface EdgeMarks {
   // As the fields' `writing`, after this position of the log. `seeds` names the
   // types that had nothing agreed, where the write removes what a person drew.
@@ -265,9 +273,39 @@ export type StoredAgreement = Omit<Agreement, "link"> & {
   readonly link?: string;
 };
 
+const emptyTextMark = fingerprint("").slice(0, 16);
+
+// One saved while an empty text had a mark of its own holds it as no value.
+function withoutEmptyText<T>(marks: T): T {
+  if (marks === emptyTextMark) return "" as T;
+  if (typeof marks !== "object" || marks === null) return marks;
+  const read = Object.entries(marks).map(
+    ([key, one]) => [key, withoutEmptyText(one as unknown)] as const,
+  );
+  if (read.every(([key, one]) => one === Reflect.get(marks, key))) return marks;
+  return (
+    Array.isArray(marks) ? read.map(([, one]) => one) : Object.fromEntries(read)
+  ) as T;
+}
+
 // One that holds nothing of the vendor's names no link the vendor agreed.
 export function agreementIn(stored: StoredAgreement): Agreement {
   const agreement = { ...stored } as Agreement;
+  for (const key of [
+    "vendor",
+    "marfa",
+    "edited",
+    "moved",
+    "writing",
+    "sent",
+    "beforeBin",
+    "unsent",
+    "wrote",
+  ] as const)
+    if (agreement[key] !== undefined)
+      Object.assign(agreement, { [key]: withoutEmptyText(agreement[key]) });
+  agreement.vendor = sideWith(agreement.vendor, {});
+  agreement.marfa = sideWith(agreement.marfa, {});
   if (Object.keys(agreement.vendor).length === 0)
     Reflect.deleteProperty(agreement, "link");
   return agreement;
@@ -566,8 +604,10 @@ export interface AgreedTags {
   adopt?: { parts: TagPart[]; changed?: true };
 }
 
+// An emptied text is no value: Marfa stores what a client wrote, and a vendor
+// answers either.
 export function mark(value: unknown): string {
-  return value === undefined || value === null
+  return value === undefined || value === null || value === ""
     ? ""
     : fingerprint(value).slice(0, 16);
 }
@@ -744,15 +784,17 @@ function sideWith(
   );
 }
 
-// Both sides held these values, whatever became of them since.
+// Both sides held these values, whatever became of them since, or Marfa's side
+// the finer ones that the vendor stated as `marks`.
 export function agreedOn(
   agreement: Agreement,
   marks: Readonly<Record<string, string>>,
+  finer: Readonly<Record<string, string>> = marks,
 ): Agreement {
   return {
     ...agreement,
     vendor: sideWith(agreement.vendor, marks),
-    marfa: sideWith(agreement.marfa, marks),
+    marfa: sideWith(agreement.marfa, finer),
     byHand: (agreement.byHand ?? []).filter(
       (field) => !Object.hasOwn(marks, field),
     ),
@@ -781,14 +823,19 @@ export function agreeWritten(
   return next;
 }
 
+const markOfSent = (sent: SentValue): string =>
+  typeof sent === "string" ? sent : sent[0];
+
 // Answers the same agreement where it holds them already.
 export function withSent(
   agreement: Agreement,
-  marks: Readonly<Record<string, string>>,
+  values: Readonly<Record<string, SentValue>>,
 ): Agreement {
   const sent = new Map(Object.entries(agreement.sent ?? {}));
-  const unkept = Object.entries(marks).filter(
-    ([field, value]) => sent.get(field)?.includes(value) !== true,
+  const unkept = Object.entries(values).filter(
+    ([field, value]) =>
+      sent.get(field)?.some((one) => markOfSent(one) === markOfSent(value)) !==
+      true,
   );
   if (unkept.length === 0) return agreement;
   for (const [field, value] of unkept)
@@ -841,38 +888,79 @@ export function withoutWriting(agreement: Agreement): Agreement {
   return next;
 }
 
-// Those of the fields that the vendor states as they were sent it.
-function sentIn(
-  { sent }: Agreement,
+// The fields for which the vendor may state these properties of a row more
+// coarsely, as it now does.
+type StatedCoarsely = (
+  properties: Readonly<Record<string, unknown>>,
+) => ReadonlySet<string> | undefined;
+
+interface Statement {
+  readonly properties: Readonly<Record<string, unknown>>;
+  readonly coarsely?: StatedCoarsely;
+  // Words that a mark kept without its value may be of.
+  readonly words?: Iterable<string> | undefined;
+}
+
+// Those of the fields that the vendor states as they were sent it, or more
+// coarsely, each with the last such value.
+export function sentIn(
+  { sent = {} }: Agreement,
   fields: readonly string[],
-  stated: Readonly<Record<string, unknown>>,
-): string[] {
-  return Object.entries(sent ?? {}).flatMap(([field, values]) =>
-    fields.includes(field) && values.includes(mark(held(stated, field)))
-      ? [field]
-      : [],
+  row: Readonly<Record<string, unknown>>,
+  { properties: stated, coarsely, words = [] }: Statement,
+): Map<string, { readonly mark: string; readonly value: unknown }> {
+  const valueOf = (field: string, one: SentValue): unknown =>
+    typeof one === "string"
+      ? [held(row, field), ...words].find((value) => mark(value) === one)
+      : one[1];
+  const values = Object.fromEntries(
+    Object.entries(sent).flatMap(([field, all]) => {
+      const last = all.at(-1);
+      const value = last === undefined ? undefined : valueOf(field, last);
+      return value === undefined ? [] : [[field, value]];
+    }),
+  );
+  return new Map(
+    Object.entries(sent).flatMap(([field, all]) => {
+      if (!fields.includes(field)) return [];
+      const taken = all.findLast((one) => {
+        if (markOfSent(one) === mark(held(stated, field))) return true;
+        const value = valueOf(field, one);
+        return (
+          value !== undefined &&
+          coarsely?.({ ...row, ...values, [field]: value })?.has(field) === true
+        );
+      });
+      return taken === undefined
+        ? []
+        : [[field, { mark: markOfSent(taken), value: valueOf(field, taken) }]];
+    }),
   );
 }
+
+const marksIn = (
+  taken: ReturnType<typeof sentIn>,
+): Readonly<Record<string, string>> =>
+  Object.fromEntries([...taken].map(([field, one]) => [field, one.mark]));
 
 // A value the vendor states that was sent it is the answer that was lost, not a
 // change of the vendor's: both sides held it, and what the row holds otherwise
 // is an edit made since.
 export function agreeAnswered(
   agreement: Agreement,
-  fields: readonly string[],
+  taken: ReturnType<typeof sentIn>,
   row: Row,
   stated: Readonly<Record<string, unknown>>,
 ): Agreement {
-  const taken = sentIn(agreement, fields, stated);
-  if (taken.length === 0) return agreement;
+  if (taken.size === 0) return agreement;
   const { waiting, edited } = noteEdited(
     agreement,
-    taken,
+    [...taken.keys()],
     row.properties,
     row.updated_at,
   );
   return {
-    ...agreedOn(agreement, marksOf(taken, stated)),
+    ...agreedOn(agreement, marksOf(taken.keys(), stated), marksIn(taken)),
     waiting: { ...agreement.waiting, ...waiting },
     edited: { ...agreement.edited, ...edited },
   };
@@ -919,6 +1007,8 @@ export interface MergeInput {
   // row's present word.
   readonly readBack?: string | undefined;
   readonly merges?: readonly string[] | undefined;
+  // The fields by which the row completes an occurrence the vendor is past.
+  readonly past?: ReadonlySet<string> | undefined;
   // Of an entry from an earlier read, the fields for which it says what was last
   // agreed.
   readonly asAgreed?: ReadonlySet<string> | undefined;
@@ -941,6 +1031,8 @@ export interface Merged {
   readonly finerKept: readonly string[];
   // Written from the entry.
   readonly taken: readonly string[];
+  // Those of them that were set for an occurrence the vendor is past.
+  readonly passed: readonly string[];
   // Taken over a value of a person's that was never the vendor's.
   readonly replaced: readonly string[];
 }
@@ -960,6 +1052,7 @@ export function merge(input: MergeInput): Merged {
   const seeded: string[] = [];
   const finerKept: string[] = [];
   const taken: string[] = [];
+  const passed: string[] = [];
   const take = (field: string): void => {
     taken.push(field);
     const value = held(theirs, field);
@@ -1030,11 +1123,14 @@ export function merge(input: MergeInput): Merged {
       agreement !== undefined &&
       (marfaNow !== at(agreement.marfa, field) ||
         (!unread.has(field) && clearedInMarfa(agreement, field, properties)));
+    // An emptied text is what a person chose to hold, where the row comes under
+    // a rule for the first time.
+    const isEmptied = held(properties, field) === "";
     if (
       input.adopt === true &&
       agreement !== undefined &&
       (observing || !readOnly(field)) &&
-      marfaChanged
+      (marfaChanged || isEmptied)
     ) {
       if (marfaNow !== "") marfa[field] = marfaNow;
       continue;
@@ -1056,6 +1152,17 @@ export function merge(input: MergeInput): Merged {
       else if (marfaNow !== "") marfa[field] = marfaNow;
       continue;
     }
+    if (
+      input.past?.has(field) === true &&
+      marfaChanged &&
+      !observing &&
+      !readOnly(field)
+    ) {
+      passed.push(field);
+      take(field);
+      if (vendorNow !== "") marfa[field] = vendorNow;
+      continue;
+    }
     // Not a change of its own: the vendor reading back a coarser word of what it
     // was sent, or of what its answer left out.
     if (
@@ -1071,7 +1178,12 @@ export function merge(input: MergeInput): Merged {
       continue;
     }
     if (agreement === undefined) {
-      if (input.firstHold === true && marfaNow === "" && vendorNow !== "") {
+      if (
+        input.firstHold === true &&
+        marfaNow === "" &&
+        !isEmptied &&
+        vendorNow !== ""
+      ) {
         seeded.push(field);
         take(field);
         marfa[field] = vendorNow;
@@ -1242,6 +1354,7 @@ export function merge(input: MergeInput): Merged {
     seeded,
     finerKept,
     taken,
+    passed,
     replaced: (agreement?.byHand ?? []).filter(
       (field) =>
         taken.includes(field) &&
@@ -1336,6 +1449,7 @@ export interface CarriedInput {
   readonly state: AgreedState;
   readonly changed: readonly string[];
   readonly answered: Entry | undefined;
+  readonly coarsely?: StatedCoarsely;
 }
 
 export function carried(input: CarriedInput): Agreement {
@@ -1345,18 +1459,22 @@ export function carried(input: CarriedInput): Agreement {
   const stated = cleaned(answered?.properties ?? {});
   let agreement = input.agreement;
   if (state !== "trashed") agreement = outOfBin(agreement);
-  else if (agreement !== undefined && answered !== undefined)
+  else if (agreement !== undefined && answered !== undefined) {
+    const taken = sentIn(
+      agreement,
+      fields.filter((field) => !unknown.has(field)),
+      properties,
+      {
+        properties: stated,
+        ...(input.coarsely !== undefined && { coarsely: input.coarsely }),
+      },
+    );
     agreement = agreedOn(
       agreement,
-      marksOf(
-        sentIn(
-          agreement,
-          fields.filter((field) => !unknown.has(field)),
-          stated,
-        ),
-        stated,
-      ),
+      marksOf(taken.keys(), stated),
+      marksIn(taken),
     );
+  }
   let beforeBin = agreement?.beforeBin;
   const marfa = sideWith(agreement?.marfa ?? {}, marksOf(changed, properties));
   let vendor = sideWith(
@@ -1398,7 +1516,15 @@ export function carried(input: CarriedInput): Agreement {
       ([field]) => !changed.includes(field),
     ),
   );
-  const sent = without(agreement?.sent, new Set(changed));
+  // Where the answer says nothing of a field, the next read may state a coarser
+  // value than the one sent.
+  const mayBeCoarser = (field: string): boolean =>
+    (answered === undefined || unknown.has(field)) &&
+    Array.isArray(agreement?.sent?.[field]?.at(-1));
+  const sent = without(
+    agreement?.sent,
+    new Set(changed.filter((field) => !mayBeCoarser(field))),
+  );
   return {
     vendor,
     marfa,

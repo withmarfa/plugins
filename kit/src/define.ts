@@ -931,6 +931,32 @@ export interface Kind<K extends string = string> {
    */
   readonly readBack?: Readonly<Record<string, string>> | undefined;
   /**
+   * For items that repeat, such as a task that goes to its next date once it is
+   * completed. A person completes the occurrence that the row shows. Where the
+   * vendor is past that one, the row takes the vendor's values of the fields that
+   * completed it, and nothing is sent.
+   *
+   * `onChange` hands `holdIfMoved` the vendor's item right before the write, for
+   * one that moved on since the run read it.
+   */
+  readonly occurrences?:
+    | {
+        /** Names the occurrence an entry is at, such as its date. `undefined` for an item that doesn't repeat. */
+        readonly of: (
+          entry: Readonly<Record<string, unknown>>,
+        ) => string | undefined;
+        /** Whether the row shows the occurrence the entry is at, however a person wrote its date. The entry is whole, and the row lacks what the owner's mapping leaves out. */
+        readonly isShown: (
+          row: Readonly<Record<string, unknown>>,
+          entry: Readonly<Record<string, unknown>>,
+        ) => boolean;
+        /** The fields by which the row completes the occurrence it shows, its date among them, or none for a row that isn't completed. */
+        readonly completedBy: (
+          row: Readonly<Record<string, unknown>>,
+        ) => readonly string[];
+      }
+    | undefined;
+  /**
    * Fields `onChange` merges, such as a list both sides add to. One changed in
    * Marfa and at the vendor is carried whichever side was later, and is no
    * conflict: merge `change.agreed`, `change.item` and the vendor's object.

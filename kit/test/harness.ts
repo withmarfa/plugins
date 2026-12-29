@@ -268,6 +268,7 @@ export interface Vendor {
   };
   finer?: Kind["finer"];
   readBack?: Kind["readBack"];
+  occurrences?: Kind["occurrences"];
   merges?: string[];
   readsBack?: string[];
   // The types the two-way connector carries back; every one where unset.
@@ -344,6 +345,9 @@ export function twoWayConnector(held: Vendor) {
         ...(held.policy !== undefined && { policy: held.policy }),
         ...(held.finer !== undefined && { finer: held.finer }),
         ...(held.readBack !== undefined && { readBack: held.readBack }),
+        ...(held.occurrences !== undefined && {
+          occurrences: held.occurrences,
+        }),
         ...(held.merges !== undefined && { merges: held.merges }),
         ...(held.readsBack !== undefined && { readsBack: held.readsBack }),
         ...(held.conflictedCopy !== undefined && {

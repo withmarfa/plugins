@@ -37,6 +37,7 @@ const faults = [
   "an item closed at the service though its row is active",
   "an item open at the service though its row is in the bin or purged",
   "an item of the service's that is two in Marfa",
+  "a finer value that its row lost",
   // The service told of its value once, as an edit in Marfa was the later one.
   "two sides that differ since a conflict was undone before it was sent",
   // The two sides agreed nothing yet, so the service's values stand.
@@ -81,6 +82,12 @@ const kindType: TypeDefinition = {
 // The other type's word where the kind says "started".
 const doing = "doing";
 const noStatus = "no status";
+// A word that the service holds, and so states, as another.
+const finer = "urgent";
+const coarser = "high";
+const inService = (value: Value): Value => (value === finer ? coarser : value);
+const areAlike = (one: Value, other: Value): boolean =>
+  inService(one) === inService(other);
 
 function randomFrom(seed: number): () => number {
   let state = seed;
@@ -215,9 +222,9 @@ class Unit {
       reached: false,
       known: false,
     };
-    this.raced ||= (side === "service" ? this.unanswered : this.unwritten).has(
-      value,
-    );
+    this.raced ||= [
+      ...(side === "service" ? this.unanswered.keys() : this.unwritten),
+    ].some((one) => areAlike(one, value));
     this.typed.add(`${side} ${String(value)}`);
     if (side === "marfa") this.setAt = at;
     this.made.push(one);
@@ -264,7 +271,7 @@ class Unit {
     // One that the service's user set to the very value is taken for this.
     if (
       theirs !== undefined &&
-      (theirs.at > this.read || theirs.value === value)
+      (theirs.at > this.read || areAlike(theirs.value, value))
     )
       this.raced = true;
     if (theirs?.value !== value && this.last("marfa") === undefined)
@@ -337,7 +344,7 @@ class Unit {
     if (
       read !== undefined &&
       !inBin &&
-      marfa.value === service.value &&
+      areAlike(marfa.value, service.value) &&
       alike !== undefined
     ) {
       for (const { from } of [marfa, service])
@@ -538,6 +545,10 @@ class Sequence {
   // The run under way is the first with the kind on again: an edit that it finds
   // as it settles the rows stays unsent, and one made later is sent.
   private begins = false;
+  // Marfa holds one of the note's words more finely.
+  private readonly refines: boolean;
+  // Either side can empty the note, which Marfa holds as "" or as no value.
+  private readonly empties: boolean;
   private onto: string = testType.id;
   private notePlace = "note";
   // Where the last run that ended well keeps the note of a row on that type.
@@ -564,6 +575,12 @@ class Sequence {
     this.connects = this.chance(0.5);
     this.asText = this.remaps && this.chance(0.3);
     this.returns = this.remaps && this.chance(0.5);
+    const apart = randomFrom(~seed);
+    this.refines = !this.remaps && apart() < 0.5;
+    this.empties = !this.remaps && apart() < 0.5;
+    if (this.refines)
+      this.held.finer = (row, entry) =>
+        row["note"] === finer && entry["note"] === coarser ? ["note"] : [];
     if (this.remaps) {
       this.held.kindType = kindType;
       this.held.kindFields = [...testFields, "status"];
@@ -655,7 +672,7 @@ class Sequence {
       );
     };
     this.steps.push(
-      `seed ${String(seed)}: ${this.timed ? "timed" : "untimed"}, answers ${this.answers}, ${this.held.journaled ? "journaled" : "direct"}${this.delta ? ", reads what changed" : ""}${this.repeats ? ", repeats words" : ""}${compares ? ", compared before each write" : ""}${this.remaps ? ", mapped anew" : ""}${this.asText ? " with its status as text" : ""}${this.returns ? ", over and over" : ""}${this.connects ? ", mostly connections" : ""}, ${this.restores} on a restore`,
+      `seed ${String(seed)}: ${this.timed ? "timed" : "untimed"}, answers ${this.answers}, ${this.held.journaled ? "journaled" : "direct"}${this.delta ? ", reads what changed" : ""}${this.repeats ? ", repeats words" : ""}${compares ? ", compared before each write" : ""}${this.remaps ? ", mapped anew" : ""}${this.asText ? " with its status as text" : ""}${this.returns ? ", over and over" : ""}${this.connects ? ", mostly connections" : ""}${this.refines ? ", a finer word" : ""}${this.empties ? ", empties the note" : ""}, ${this.restores} on a restore`,
     );
   }
 
@@ -705,7 +722,12 @@ class Sequence {
     };
     const given = (name: string) => {
       const held = value(name);
-      return held === noStatus ? null : held;
+      if (held === "" && this.chance(0.5)) return "";
+      return held === noStatus || held === ""
+        ? null
+        : held === undefined
+          ? held
+          : inService(held);
     };
     const note = this.on && value("note");
     if (note !== false && this.strays.get(one)?.value === note)
@@ -788,7 +810,9 @@ class Sequence {
         ? value
         : name === "status"
           ? noStatus
-          : undefined;
+          : name === "note" && this.empties
+            ? ""
+            : undefined;
   }
 
   private idOf(row: string | undefined): string {
@@ -866,14 +890,17 @@ class Sequence {
         const given = change.item.properties[name];
         // A status with no exact pair isn't among them, so the service gives what
         // it kept of the item before its trash.
-        const kept = isField(name) && typeof given !== "string";
+        const isEmptied = name === "note" && this.empties;
+        const kept = isField(name) && typeof given !== "string" && !isEmptied;
         unit.remade(
           kept
             ? unit.value("service")
             : isConnection(name)
               ? connectedIn(change, name)
               : isField(name)
-                ? String(given)
+                ? typeof given === "string"
+                  ? given
+                  : ""
                 : name === favorite
                   ? change.favorite === true
                   : change.tags?.added.includes(name) === true,
@@ -969,16 +996,18 @@ class Sequence {
       this.pick(
         this.returns && this.chance(0.5)
           ? ["status"]
-          : this.connects && this.chance(0.7)
-            ? [list, ...places]
-            : [
-                ...this.fields,
-                ...this.fields,
-                ...tagNames,
-                favorite,
-                list,
-                ...places,
-              ],
+          : (this.refines || this.empties) && this.chance(0.5)
+            ? ["note"]
+            : this.connects && this.chance(0.7)
+              ? [list, ...places]
+              : [
+                  ...this.fields,
+                  ...this.fields,
+                  ...tagNames,
+                  favorite,
+                  list,
+                  ...places,
+                ],
       );
     if (side === "marfa" && name === "note" && this.noteAt !== this.notePlace)
       return;
@@ -988,26 +1017,34 @@ class Sequence {
     const undo = before !== undefined && before !== now && this.chance(0.3);
     this.made += 1;
     if (given === now) return;
-    const value =
+    const special = [
+      ...(this.refines && side === "marfa" ? [finer] : []),
+      ...(this.empties ? [""] : []),
+    ].filter((one) => name === "note" && one !== now);
+    const picked =
       given ??
-      (name === list
-        ? undo
-          ? before
-          : this.pick([...lists, none].filter((at) => at !== now))
-        : !isField(name)
-          ? now !== true
-          : undo
+      (special.length > 0 && !undo && this.chance(0.5)
+        ? this.pick(special)
+        : name === list
+          ? undo
             ? before
-            : name === "link"
-              ? `https://${side}.example/${String(this.made)}`
-              : name === "status" || (name === "note" && this.repeats)
-                ? this.pick([
-                    ...words.filter((word) => word !== now),
-                    ...(name === "status" && side === "marfa"
-                      ? [noStatus]
-                      : []),
-                  ])
-                : `${side} ${String(this.made)}`);
+            : this.pick([...lists, none].filter((at) => at !== now))
+          : !isField(name)
+            ? now !== true
+            : undo
+              ? before
+              : name === "link"
+                ? `https://${side}.example/${String(this.made)}`
+                : name === "status" || (name === "note" && this.repeats)
+                  ? this.pick([
+                      ...words.filter((word) => word !== now),
+                      ...(name === "status" && side === "marfa"
+                        ? [noStatus]
+                        : []),
+                    ])
+                  : `${side} ${String(this.made)}`);
+    const value = side === "service" ? inService(picked) : picked;
+    if (side === "service" && areAlike(value, now)) return;
     unit.set(side, value, this.now());
     if (side === "marfa") {
       unit.aside = undefined;
@@ -1031,7 +1068,7 @@ class Sequence {
     else if (isField(name))
       this.harness.server.edit(row.id, {
         [this.placeOn(row, name)]:
-          value === noStatus
+          value === noStatus || (value === "" && this.chance(0.5))
             ? null
             : name === "status" &&
                 value === "started" &&
@@ -1200,7 +1237,7 @@ class Sequence {
         name,
         String(
           (change.item.properties[name] as Value | null | undefined) ??
-            noStatus,
+            (name === "note" ? "" : noStatus),
         ),
       ]),
       ...(change.tags?.added ?? []).map((name): [string, Value] => [
@@ -1579,7 +1616,7 @@ class Sequence {
           unit.settle();
           continue;
         }
-        if (here !== there)
+        if (!areAlike(here, there))
           this.find(
             one,
             isConnection(name)
@@ -1593,8 +1630,19 @@ class Sequence {
           );
         else if (!unit.raced) {
           const lost = wanted.filter(
-            ({ value }) => value !== there && !(field && value === unit.unmade),
+            ({ value }) =>
+              !areAlike(value, there) && !(field && value === unit.unmade),
           );
+          if (
+            here === coarser &&
+            wanted.length > 0 &&
+            wanted.every(({ value }) => value === finer)
+          )
+            this.find(
+              one,
+              "a finer value that its row lost",
+              `${name}: ${coarser}, not ${finer}`,
+            );
           if (unit.lostToNothing()) lose("service");
           else if (
             wanted.length > 0 &&
