@@ -336,6 +336,19 @@ export function settleFields(
     const left = without<unknown>(agreement[key], settled);
     if (left !== undefined) Object.assign(next, { [key]: left });
   }
+  // What the vendor holds of them is news to the row only once it is out of the bin,
+  // so none of it brings the row back.
+  if (agreement.state === "trashed") {
+    const { vendor } = next;
+    for (const field of settled) {
+      const last = at(agreement.vendor, field);
+      const before = at(vendor, field);
+      if (last === before) continue;
+      if (last === "") Reflect.deleteProperty(vendor, field);
+      else vendor[field] = last;
+      next.beforeBin = { ...next.beforeBin, [field]: before };
+    }
+  }
   const status = statusOf(kind);
   if (status !== undefined && settled.has(status)) {
     const word = landed.status ?? null;

@@ -300,6 +300,66 @@ describe("a kind that revives", () => {
     expect(harness.server.row("a:2").state).toBe("active");
   });
 
+  describe.each([true, "delivered"] as const)(
+    "with revive as %s, a row in the bin whose field the mapping moves",
+    (revive) => {
+      const noted = (note: string): Entry => ({
+        ...one,
+        properties: { ...one.properties, note },
+        changed_at: "2026-10-02T00:00:00.000Z",
+      });
+      let held: Vendor;
+      let id: string;
+      const map = (place: string): void => {
+        const { mapping } = harness.server;
+        mapping.kinds["entry"] = {
+          enabled: true,
+          target_type: "my.thing",
+          fields: { title: { from: "title" }, [place]: { from: "note" } },
+        };
+        mapping.version += 1;
+        harness.server.saveMapping();
+      };
+      const now = (): unknown[] => {
+        const { state, properties } = harness.server.byId(id);
+        return [state, properties["note"], properties["summary"]];
+      };
+      beforeEach(async () => {
+        harness.server.installType({
+          ...linkedType,
+          id: "my.thing",
+          fields: { ...linkedType.fields, summary: { type: "string" } },
+        });
+        held = vendor([noted("Theirs")]);
+        held.revive = revive;
+        takes(held);
+        map("note");
+        await harness.twoWay(held);
+        ({ id } = harness.server.row("a:1"));
+        harness.server.trash(id);
+        await harness.twoWay(held);
+        map("summary");
+        for (let run = 0; run < 2; run += 1)
+          expect(await harness.twoWay(held)).toBe(0);
+      });
+
+      it("stays there while the vendor changes nothing, and has the field once restored", async () => {
+        expect(now()).toEqual(["trashed", "Theirs", undefined]);
+        harness.server.restore(id);
+        for (let run = 0; run < 2; run += 1)
+          expect(await harness.twoWay(held)).toBe(0);
+        expect(now()).toEqual(["active", "Theirs", "Theirs"]);
+        expect(kinds(held.changes)).toEqual(["trashed a:1", "restored a:1"]);
+      });
+
+      it("comes back once the vendor changes the field", async () => {
+        held.entries = [noted("Changed")];
+        expect(await harness.twoWay(held)).toBe(0);
+        expect(now()).toEqual(["active", "Theirs", "Changed"]);
+      });
+    },
+  );
+
   it.each([
     [true, "active"],
     ["delivered", "trashed"],
