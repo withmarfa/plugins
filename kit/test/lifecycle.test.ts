@@ -340,14 +340,17 @@ describe("a kind that revives", () => {
         map("note");
         await harness.twoWay(held);
         ({ id } = harness.server.row("a:1"));
+      });
+      const moved = async (): Promise<void> => {
         harness.server.trash(id);
         await harness.twoWay(held);
         map("summary");
         for (let run = 0; run < 2; run += 1)
           expect(await harness.twoWay(held)).toBe(0);
-      });
+      };
 
       it("stays there while the vendor changes nothing, and has the field once restored", async () => {
+        await moved();
         expect(now()).toEqual(["trashed", "Theirs", undefined]);
         harness.server.restore(id);
         for (let run = 0; run < 2; run += 1)
@@ -357,6 +360,7 @@ describe("a kind that revives", () => {
       });
 
       it("has the field where its restore got no answer before the mapping moved it again", async () => {
+        await moved();
         held.journaled = true;
         harness.server.restore(id);
         held.pushFail = { id, error: new Unreachable("no answer") };
@@ -368,7 +372,51 @@ describe("a kind that revives", () => {
         expect([state, properties["abstract"]]).toEqual(["active", "Theirs"]);
       });
 
+      it.each([
+        ["got no answer", new Unreachable("no answer")],
+        [
+          "was put off",
+          new Unreachable("busy", {
+            requestNotApplied: true,
+            retryAt: "2026-09-25T09:00:01.000Z",
+          }),
+        ],
+      ])(
+        "stays there where its trash %s before the mapping moved it",
+        async (_, error) => {
+          held.journaled = true;
+          held.pushFail = { id, error };
+          harness.server.trash(id);
+          await harness.twoWay(held);
+          harness.clock.advance(60_000);
+          map("summary");
+          for (let run = 0; run < 2; run += 1)
+            expect(await harness.twoWay(held)).toBe(0);
+          expect(now()).toEqual(["trashed", "Theirs", undefined]);
+          harness.server.restore(id);
+          for (let run = 0; run < 2; run += 1)
+            expect(await harness.twoWay(held)).toBe(0);
+          expect(now()).toEqual(["active", "Theirs", "Theirs"]);
+        },
+      );
+
+      it("has the field where it's restored before its trash was sent", async () => {
+        held.unreachable = new Set([id]);
+        await moved();
+        expect(now()).toEqual(["trashed", "Theirs", undefined]);
+        harness.server.restore(id);
+        held.unreachable = undefined;
+        for (let run = 0; run < 2; run += 1)
+          expect(await harness.twoWay(held)).toBe(0);
+        expect(now()).toEqual(["active", "Theirs", "Theirs"]);
+        expect(harness.problems()).toEqual({});
+        expect(held.changes.every(({ changed }) => !changed.has("note"))).toBe(
+          true,
+        );
+      });
+
       it("comes back once the vendor changes the field", async () => {
+        await moved();
         held.entries = [noted("Changed")];
         expect(await harness.twoWay(held)).toBe(0);
         expect(now()).toEqual(["active", "Theirs", "Changed"]);

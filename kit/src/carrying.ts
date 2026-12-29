@@ -339,7 +339,7 @@ export function settleFields(
   }
   // What the vendor holds of them is news to the row only once it is out of the bin,
   // so none of it brings the row back.
-  if (agreement.state === "trashed") {
+  if ([agreement.state, item.state].includes("trashed")) {
     const { vendor } = next;
     for (const field of settled) {
       const last = at(agreement.vendor, field);
