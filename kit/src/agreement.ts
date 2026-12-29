@@ -857,9 +857,17 @@ export function noteWaiting(
   properties: Readonly<Record<string, unknown>>,
   seenAt: string,
 ): Noted {
+  const changed = changedInMarfa(agreement, fields, properties);
+  // Nothing is agreed of a create that got no answer, so only what it sent tells that
+  // a field was emptied since.
+  const isEmptied = (field: string): boolean =>
+    agreement.link === undefined &&
+    agreement.attempted !== undefined &&
+    mark(held(properties, field)) === "" &&
+    (lastSent(agreement, field) ?? "") !== "";
   return noteEdited(
     agreement,
-    changedInMarfa(agreement, fields, properties),
+    fields.filter((field) => changed.includes(field) || isEmptied(field)),
     properties,
     seenAt,
   );
