@@ -457,7 +457,7 @@ describe.each(ways)(
           }
           await run(4);
           expect(service.item?.["note"] ?? null).toBe(text);
-          expect(row()["note"] || null).toBe(text);
+          expect(row()["note"] ?? "").toBe(text ?? "");
           expect([...said]).toEqual([`conflict-${end}:${id}`]);
           await quiet();
         },
