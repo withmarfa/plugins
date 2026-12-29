@@ -1833,6 +1833,8 @@ class Sequence {
 
   // What a rewrite left where it was, once three runs met no fault.
   private checkLeft(one: Thing, row: Row): void {
+    // Says that none of the rows there sync, and how to have them moved.
+    if ("mapping-former:entry" in this.harness.problems()) return;
     const status = unitOf(one, "status");
     const [here, there] = [status.value("marfa"), status.value("service")];
     const said = `${row.state}, ${String(here)} here, ${String(there)} there`;
