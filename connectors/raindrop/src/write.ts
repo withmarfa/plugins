@@ -1316,17 +1316,20 @@ async function collectionMaking(
   };
 }
 
+/** `listed` are the collections that Raindrop lists, where a parent that it doesn't list counts as none. */
 async function collectionEntry(
   collection: RaindropCollection,
   session: Session,
+  listed: readonly RaindropCollection[] = [
+    { _id: collection.parent?.$id ?? 0 },
+  ],
 ): Promise<Entry> {
   const user = await session.user();
-  const parent = collection.parent?.$id;
   return collectionOf(
     collection,
     String(user._id),
     placementOf(user.groups),
-    new Set(typeof parent === "number" ? [parent] : []),
+    new Set(listed.map(({ _id }) => _id)),
   ).entry;
 }
 
@@ -1559,7 +1562,7 @@ async function keepFilings(
       await context.keepBeforeTrash(
         { id: row },
         undefined,
-        await collectionEntry(one, session),
+        await collectionEntry(one, session, collections),
       );
     if (row === undefined) lost += total;
     else

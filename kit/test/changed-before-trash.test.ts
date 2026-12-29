@@ -762,8 +762,12 @@ describe("an item that nobody changed at the vendor", () => {
     },
   );
 
-  it("goes though Marfa refuses to connect it as the vendor does", async () => {
-    const f = service({ top: {}, a: { ...old, near: ["top"] } });
+  it("goes though Marfa refuses to connect it, or what is below it, as the vendor does", async () => {
+    const f = service({
+      top: {},
+      a: { ...old, near: ["top"] },
+      b: { ...old, under: "a", near: ["top", "ghost"] },
+    });
     // Set as the connection is written, since a start checks the edge type.
     harness.server.beforeAnswer = ({ path }) => {
       const type = harness.server.edgeTypes.get(nearTo.id);
@@ -773,8 +777,12 @@ describe("an item that nobody changed at the vendor", () => {
         ];
     };
     await f.once();
-    expect(harness.agreement(row("a").id)).toHaveProperty("refusals");
-    await binned("a", f);
+    for (const id of ["a", "b"])
+      expect(harness.agreement(row(id).id)).toHaveProperty("refusals");
+    harness.server.trash(row("a").id);
+    harness.server.restore(row("b").id);
+    await f.once();
+    expect(f.since).toEqual([[]]);
     expect(f.held.has("a")).toBe(false);
   });
 

@@ -1963,6 +1963,16 @@ describe("a collection", () => {
       expect(under(collectionRow(from._id))).toEqual([]);
     });
 
+    it("isn't taken as moved where Raindrop never listed the one it is in", async () => {
+      const one = w.raindrop.collection("One", { parent: { $id: 987_654 } });
+      await ok();
+      const { id } = collectionRow(one._id);
+      w.marfa.trash(id);
+      await ok();
+      expect(w.raindrop.collections.has(one._id)).toBe(false);
+      expect(w.harness.agreement(id)).not.toHaveProperty("newer");
+    });
+
     it("goes back where it was, and says so, where Raindrop moved it into one that is in the bin too", async () => {
       const [from, to] = [
         w.raindrop.collection("From"),
