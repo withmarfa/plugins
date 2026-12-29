@@ -24,6 +24,13 @@ async function library(
   return run;
 }
 
+/** The export gives the Reader highlight in Reader's own words, as it does most. */
+const alike = ({ vendor }: Run) => {
+  Object.assign(vendor.sources[0]?.highlights[0] ?? {}, {
+    text: "Reader passage",
+  });
+};
+
 /** Everything at the service: the Highlights IDs, then the Reader IDs. */
 const standing = ({ vendor }: Run) => [
   ...vendor.sources.flatMap(({ highlights }) =>
@@ -244,10 +251,10 @@ describe("a highlight kind on another type", () => {
     };
     run.marfa.saveMapping();
   }
-  const rowIn = (run: Run) => {
+  const rowIn = (run: Run, text = passage) => {
     const row = run
       .rows("my.quote")
-      .find(({ properties }) => properties["text"] === passage);
+      .find(({ properties }) => properties["text"] === text);
     if (row === undefined) throw new Error("no row");
     return row;
   };
@@ -310,6 +317,189 @@ describe("a highlight kind on another type", () => {
         expect(standing(run)).not.toContain("hi-1");
       },
     );
+
+    it.each([
+      ["the copy's", "on", readerOn, "", "From my Mac"],
+      ["the copy's", "off", {}, "", "From my Mac"],
+      ["the original's", "on", readerOn, "From my phone", ""],
+      ["the original's", "off", {}, "From my phone", ""],
+    ] as const)(
+      "keeps the original its own where %s note is empty, Reader %s",
+      async (__, ___, settings, losing, winning) => {
+        const run = await library(settings, (one) => {
+          alike(one);
+          quotes(one, fields, link);
+        });
+        const { id } = rowIn(run, "Reader passage");
+        const copy = run.marfa.conflictedCopy(
+          id,
+          { note: losing },
+          { note: winning },
+        );
+        await run.once();
+        untag(run, copy.id);
+        await run.once();
+        run.marfa.edit(copy.id, { note: "On the copy" });
+        await run.once();
+        expect(run.vendor.documents.get("hi-1")?.notes).toBe(winning);
+        run.marfa.trash(copy.id);
+        await run.once();
+        expect(standing(run)).toContain("hi-1");
+
+        run.marfa.edit(id, { note: "On the original" });
+        await run.once();
+        expect(run.vendor.documents.get("hi-1")?.notes).toBe("On the original");
+      },
+    );
+  });
+});
+
+describe("a copy whose create Reader answered with the original", () => {
+  /** The copy refused, then its original deleted in Reader and the same words marked there again. */
+  async function marked(settings: Record<string, unknown>) {
+    const run = await library(settings, alike);
+    const { id } = rowOf(run, "hi-1");
+    const copy = run.marfa.conflictedCopy(id, { note: "From my phone" });
+    untag(run, copy.id);
+    await run.once();
+    expect(problems(run)).toEqual([`change-refused:${copy.id}`]);
+    const at = new Date().toISOString();
+    const again = { note: "Second", created_at: at, updated_at: at };
+    run.vendor.documents.delete("hi-1");
+    Object.assign(run.vendor.sources[0]?.highlights[0] ?? {}, {
+      is_deleted: true,
+      updated_at: at,
+    });
+    run.vendor.documents.set("hi-2", {
+      id: "hi-2",
+      category: "highlight",
+      parent_id: "doc-1",
+      content: "Reader passage",
+      ...again,
+    });
+    run.vendor.sources[0]?.highlights.push({
+      id: 12,
+      external_id: "hi-2",
+      text: "Reader passage",
+      ...again,
+    });
+    return { run, copy };
+  }
+
+  describe.each([
+    ["on", readerOn],
+    ["off", {}],
+  ])("Reader %s", (_, settings) => {
+    it.each([
+      ["before a run read it", 0],
+      ["after a run read it", 2],
+    ])(
+      "made nothing, so its purge leaves one marked since, %s",
+      async (__, runs) => {
+        const { run, copy } = await marked(settings);
+        for (let at = 0; at < runs; at += 1) await run.once();
+        run.marfa.trash(copy.id);
+        run.marfa.purgeById(copy.id);
+        await run.once();
+        await run.once();
+        expect(deletes(run)).toEqual([]);
+        expect(run.vendor.documents.has("hi-2")).toBe(true);
+        expect(problems(run).join()).not.toContain("unreachable");
+      },
+    );
+  });
+
+  it("leaves the original where the run was killed before it kept the answer", async () => {
+    const run = await library(readerOn, alike);
+    const { id } = rowOf(run, "hi-1");
+    const before = standing(run);
+    const copy = run.marfa.conflictedCopy(id, { note: "From my phone" });
+    untag(run, copy.id);
+    const isSent = () =>
+      run.vendor.writes.some(({ method }) => method === "POST");
+    await run.killed("Marfa", isSent);
+    run.marfa.trash(copy.id);
+    await run.once();
+    await run.once();
+    expect(standing(run)).toEqual(before);
+    expect(problems(run).join()).not.toContain("unreachable");
+  });
+
+  // Reader's clock can be ahead of this machine's, so the original can seem to be made since.
+  it.each([
+    ["trashed", "a minute ago", -60_000],
+    ["purged", "a minute ago", -60_000],
+    ["trashed", "by a clock ahead", 60_000],
+    ["purged", "by a clock ahead", 60_000],
+  ] as const)(
+    "leaves the original where its answer was lost and it is %s, made %s",
+    async (way, __, offset) => {
+      const run = await library(readerOn, (one) => {
+        alike(one);
+        const at = new Date(Date.now() + offset).toISOString();
+        const made = { created_at: at, updated_at: at };
+        Object.assign(one.vendor.documents.get("hi-1") ?? {}, made);
+        Object.assign(one.vendor.sources[0]?.highlights[0] ?? {}, made);
+      });
+      const { id } = rowOf(run, "hi-1");
+      const copy = run.marfa.conflictedCopy(id, { note: "From my phone" });
+      untag(run, copy.id);
+      run.vendor.fail("lost", /^POST /);
+      await run.once();
+      leave[way](run, copy.id);
+      await run.once();
+      await run.once();
+      expect(deletes(run)).toEqual([]);
+      expect(standing(run)).toContain("hi-1");
+      expect(problems(run)).toEqual([]);
+    },
+  );
+});
+
+describe("a highlight that Readwise has given a second ID, before a run read it", () => {
+  async function renamed() {
+    const run = await library({}, alike);
+    const { id } = rowOf(run, "hi-1");
+    const [source] = run.vendor.sources;
+    const [first] = source?.highlights ?? [];
+    if (source === undefined || first === undefined) throw new Error("none");
+    const at = { updated_at: new Date().toISOString() };
+    source.highlights.push({ ...first, id: 12, ...at });
+    Object.assign(first, { is_deleted: true, ...at });
+    const copy = run.marfa.conflictedCopy(
+      id,
+      { note: "" },
+      { note: "From my Mac" },
+    );
+    untag(run, copy.id);
+    await run.once();
+    return { run, id, copy };
+  }
+
+  it("stays the original's, not a copy's", async () => {
+    const { run, copy } = await renamed();
+    expect(run.marfa.byId(copy.id).properties["canonical_key"]).toBeUndefined();
+    run.marfa.edit(copy.id, { note: "On the copy" });
+    await run.once();
+    expect(run.vendor.documents.get("hi-1")?.notes).toBe("From my Mac");
+    run.marfa.trash(copy.id);
+    await run.once();
+    expect(run.vendor.documents.has("hi-1")).toBe(true);
+  });
+
+  it("takes the person's own edit to the original", async () => {
+    const { run, id } = await renamed();
+    run.marfa.edit(id, { note: "On the original" });
+    await run.once();
+    expect(run.vendor.documents.get("hi-1")?.notes).toBe("On the original");
+    expect(problems(run).join()).not.toContain(id);
+  });
+
+  it.each(ways)("goes once the original is %s", async (way) => {
+    const { run, id } = await renamed();
+    leave[way](run, id);
+    await run.once();
+    expect(deletes(run)).toEqual(["/v3/delete/hi-1/"]);
   });
 });
 
@@ -336,11 +526,7 @@ it.each(ways)(
 );
 
 it("the color of a copy that Reader made waits for that one's own ID", async () => {
-  const run = await library(readerOn, ({ vendor }) => {
-    Object.assign(vendor.sources[0]?.highlights[0] ?? {}, {
-      text: "Reader passage",
-    });
-  });
+  const run = await library(readerOn, alike);
   const { id } = rowOf(run, "hi-1");
   const copy = run.marfa.conflictedCopy(id, { note: "From my phone" });
   run.marfa.edit(copy.id, { text: "Retained" });

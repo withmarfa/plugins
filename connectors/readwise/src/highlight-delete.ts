@@ -13,14 +13,19 @@ import {
   identitiesOf,
   keptIdentities,
   none,
+  otherHolders,
+  unlessAnothers,
   type Identities,
 } from "./highlight-outbound.js";
 import { remember, remembered } from "./highlight-memory.js";
+import { identity } from "./mapping.js";
+import { readerIdentity } from "./reader.js";
 import { WriteRefused } from "./write-http.js";
 import {
   stepOf,
   passageOf,
   everyPage,
+  exportedLinks,
   overlapMs,
   type Create,
   type Step,
@@ -44,9 +49,10 @@ function doomed(change: Change, context: OutboundContext): Identities {
 
 // Only the first try can have made anything, since the API refused any before it.
 async function unanswered(
+  { item }: Change,
   { tries: [sent], since }: Create,
   context: OutboundContext,
-  { highlights, reader }: Vendor,
+  { config: { account }, highlights, reader }: Vendor,
 ): Promise<Identities> {
   if (sent === undefined) return none;
   const start = Date.parse(since);
@@ -67,16 +73,32 @@ async function unanswered(
         .filter((one) => one.is_deleted !== true);
   const madeAt = (one: { created_at?: string | null }) =>
     Date.parse(one.created_at ?? "");
-  const found = standing.filter(
+  const alike = standing.filter(
     (one) =>
       plainPassage(one.text ?? "") === passage &&
       !known.includes(String(one.id)) &&
       !(madeAt(one) < start - overlapMs),
   );
+  const exported =
+    inReader && alike.length > 0 ? await everyPage(highlights, query) : [];
+  const found: typeof alike = [];
+  for (const one of alike) {
+    const links = inReader
+      ? [
+          readerIdentity(account, "highlight", String(one.id)),
+          ...exportedLinks(exported, String(one.id), account),
+        ]
+      : [identity(account, "highlight", Number(one.id))];
+    if ((await otherHolders(item, links, context)).length === 0)
+      found.push(one);
+  }
   const [one] = found;
   if (one === undefined) return none;
-  // Only Marfa writes to its own sources, but the person can mark the same passage in Reader.
-  if (found.length > 1 || (inReader && !(madeAt(one) >= start)))
+  // Only Marfa writes to its own sources, but the person can mark the same passage in Reader,
+  // and nothing but the time tells which of the two made it.
+  const isOurs =
+    !inReader || (madeAt(one) >= start && madeAt(one) < start + overlapMs);
+  if (found.length > 1 || !isOurs)
     throw new Unreachable(
       `${sent.api} has a highlight of this text that this one may have made or that may be yours, so it is not deleted. Delete it there, or restore this one to keep it`,
     );
@@ -99,14 +121,27 @@ export async function deleteHighlight(
   const named = doomedId(doomed(change, context));
   const isDeleted = (id: string | undefined) =>
     id !== undefined && remembered("deleted", context).includes(id);
-  const { reader, highlights } =
+  const { reader, highlights, withheld } =
     step?.op === "create"
       ? pending?.requestNotApplied === true
         ? none
-        : await unanswered(step, context, vendor)
-      : step === undefined && !isDeleted(named)
-        ? await keptIdentities(change, context, vendor)
-        : doomed(change, context);
+        : await unanswered(change, step, context, vendor)
+      : isDeleted(named)
+        ? none
+        : step === undefined
+          ? await keptIdentities(change, context, vendor)
+          : await unlessAnothers(
+              // A purge names no source, and the create names it.
+              { ...change, connections: pending?.change.connections ?? {} },
+              doomed(change, context),
+              context,
+              vendor,
+            );
+  if (withheld !== undefined)
+    context.log.condition(
+      `readwise:highlight-kept:${change.item.id}`,
+      `${withheld}, so it stays in Readwise`,
+    );
   const id = doomedId({ reader, highlights });
   if (id !== undefined && !isDeleted(id)) {
     // A highlight whose remake is unfinished holds less than its earlier trash kept.

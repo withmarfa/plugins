@@ -9,10 +9,14 @@ import {
   type JsonValue,
 } from "@withmarfa/connector";
 import { readwisePassageLimit } from "./display.js";
-import { everyPage } from "./highlight-create.js";
+import {
+  everyPage,
+  exportedLinks,
+  exportedSource,
+} from "./highlight-create.js";
 import type { HighlightDetail } from "./highlights-client.js";
 import { ReadFailed } from "./http.js";
-import { colorFields, properties } from "./mapping.js";
+import { colorFields, identity, properties } from "./mapping.js";
 import {
   linkOf,
   readwiseId,
@@ -47,6 +51,8 @@ export function sourceOf(change: Change): Item | undefined {
 export interface Identities {
   reader: string | undefined;
   highlights: number | undefined;
+  /** Why nothing of this row goes to the highlight that it names. */
+  withheld?: string;
 }
 export const none: Identities = { reader: undefined, highlights: undefined };
 
@@ -104,6 +110,71 @@ async function readerIdOf(
   throw new ReadFailed("Readwise did not list a highlight it has");
 }
 
+/** The other rows that go by one of the links, in the bin or not. */
+export async function otherHolders(
+  item: Item,
+  links: readonly string[],
+  { inspect }: Pick<OutboundContext, "inspect">,
+): Promise<Item[]> {
+  if (links.length === 0) return [];
+  const { items } = await inspect(item.type, { links });
+  return items.filter(({ id }) => id !== item.id);
+}
+
+// One made in Marfa has no natural key of the connector's.
+const isBroughtIn = (item: Item): boolean =>
+  /:(reader-)?highlight:/.test(item.source_id ?? "");
+
+/** The IDs, or none where another row goes by the highlight, or may and a purge can't tell. */
+export async function unlessAnothers(
+  change: Change,
+  ids: Identities,
+  context: OutboundContext,
+  vendor: Vendor,
+): Promise<Identities> {
+  const { reader, highlights } = ids;
+  const { item } = change;
+  const { account, reader: readsReader } = vendor.config;
+  const links = [
+    ...(reader === undefined
+      ? []
+      : [readerIdentity(account, "highlight", reader)]),
+    ...(highlights === undefined
+      ? []
+      : [identity(account, "highlight", highlights)]),
+  ];
+  // With Reader off, a row brought in goes by the Highlights ID, which one made in Marfa may not know.
+  const isUnsure =
+    reader !== undefined &&
+    highlights === undefined &&
+    !readsReader &&
+    !isBroughtIn(item);
+  const sourceId = isUnsure ? await exportedSource(change, context) : undefined;
+  if (reader !== undefined && sourceId !== undefined)
+    links.push(
+      ...exportedLinks(
+        await everyPage(vendor.highlights, { sourceId }),
+        reader,
+        account,
+      ),
+    );
+  const others = await otherHolders(item, links, context);
+  // The one brought in is the highlight's, and nothing tells which of any other two is.
+  if (others.length > 0 && (!isBroughtIn(item) || others.some(isBroughtIn)))
+    return {
+      ...none,
+      withheld: "Another item in Marfa holds this highlight",
+    };
+  // A purge on a type with no place for the IDs names neither them nor the source.
+  return isUnsure && sourceId === undefined && change.kind === "purged"
+    ? {
+        ...none,
+        withheld:
+          "Nothing shows whether another item in Marfa holds this highlight",
+      }
+    : ids;
+}
+
 /** The highlight's IDs, from what the connector keeps beside the row, or Readwise itself, where its type says less. */
 export async function keptIdentities(
   change: Change,
@@ -117,20 +188,18 @@ export async function keptIdentities(
   );
   const known = identitiesOf({ ...change, item });
   const { highlights } = known;
-  if (highlights === undefined || isReaderManaged(item.type, item.properties))
-    return known;
   const reader =
     known.reader ??
-    (["", "reader"].includes(text(item, "readwise_source"))
+    (highlights !== undefined &&
+    ["", "reader"].includes(text(item, "readwise_source"))
       ? await readerIdOf(highlights, context, vendor)
       : undefined);
-  if (reader === undefined) return known;
-  // The row Reader's own link names is the highlight's, whatever a second row was linked by.
-  const link = readerIdentity(vendor.config.account, "highlight", reader);
-  const { items } = await context.inspect(item.type, { links: [link] });
-  return items.some(({ id, state }) => id !== item.id && state !== "trashed")
-    ? none
-    : { reader, highlights };
+  return unlessAnothers(
+    { ...change, item },
+    { reader, highlights },
+    context,
+    vendor,
+  );
 }
 
 export const gone = (api: string) =>
@@ -389,7 +458,13 @@ export async function updateHighlight(
   )
     return undefined;
   refuseLongTags(change);
-  const { reader, highlights } = await keptIdentities(change, context, vendor);
+  const { reader, highlights, withheld } = await keptIdentities(
+    change,
+    context,
+    vendor,
+  );
+  if (withheld !== undefined)
+    throw new Refused(`${withheld}, so a change to this one stays in Marfa`);
   if (reader !== undefined)
     return updateInReader(change, reader, context, vendor);
   if (highlights === undefined)
