@@ -1451,7 +1451,12 @@ class Sequence {
     const held = row.properties[this.noteAt];
     const value = typeof held === "string" ? held : noStatus;
     const asked = this.held.journaled ? one.unmade?.asked : undefined;
-    if (asked !== undefined && value !== asked["note"])
+    // One that stood there before the mapping filled the field isn't named.
+    if (
+      asked !== undefined &&
+      value !== asked["note"] &&
+      value !== one.standing
+    )
       this.strays.set(one, { place: this.noteAt, value });
     note.settle();
     this.empty(one, note, row);
