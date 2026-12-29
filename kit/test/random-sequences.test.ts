@@ -238,7 +238,7 @@ class Unit {
     ].some((one) => areAlike(one, value));
     this.typed.add(`${side} ${String(value)}`);
     if (side === "marfa") this.setAt = at;
-    else this.isStarted = false;
+    else this.isStarted = value === this.started;
     this.made.push(one);
     this.here[side] = { value, from: one };
   }
@@ -252,9 +252,11 @@ class Unit {
     }
     this.here.service = { value, from: undefined };
     this.isStarted = value !== noStatus;
+    this.started = this.isStarted ? value : undefined;
   }
-  // Holds what the service gave it, unless its user has changed that since.
+  // Holds what the service gave it, unless its user has set another since.
   isStarted = false;
+  private started: Value | undefined;
 
   before(side: Side): Value | undefined {
     return this.made.findLast((one) => one.side === side)?.before;
