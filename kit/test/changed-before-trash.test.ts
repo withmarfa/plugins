@@ -79,6 +79,8 @@ function service(
     blind?: boolean;
     // What the connector keeps beside the entry.
     value?: string;
+    // The item that the vendor never deletes.
+    keeps?: string;
   } = {};
   const made: Change[] = [];
   const kept: boolean[] = [];
@@ -109,6 +111,9 @@ function service(
   });
   const linkOf = ({ item }: Pick<Change, "item">) =>
     String(item.properties["vendor_id"]);
+  const drop = (id: string) => {
+    if (id !== use.keeps) held.delete(id);
+  };
   const connector = defineConnector({
     name: "test",
     source: "test",
@@ -155,7 +160,7 @@ function service(
           await context.outbound.acknowledge(item.id, intent.token);
       };
       if (kind === "purged" || page === undefined) {
-        await journal(() => held.delete(id));
+        await journal(() => drop(id));
         return undefined;
       }
       if (kind !== "trashed") {
@@ -201,7 +206,7 @@ function service(
         const { fault } = use;
         use.fault = undefined;
         if (fault === "before") throw new Unreachable("not sent");
-        for (const [one] of [[id] as const, ...under]) held.delete(one);
+        for (const [one] of [[id] as const, ...under]) drop(one);
         if (fault === "after") throw new Unreachable("the answer was lost");
       });
       return undefined;
@@ -254,7 +259,12 @@ const now = (): string => {
 };
 const row = (id: string) => harness.server.row(id);
 const newer = (id: string) => harness.agreement(row(id).id)?.["newer"];
-const said = () => Object.keys(harness.problems());
+// Without what every run says of a purged item that the vendor still holds.
+const problems = () => {
+  const { remembered: _, ...others } = harness.problems();
+  return others;
+};
+const said = () => Object.keys(problems());
 
 async function binned(id: string, f: ReturnType<typeof service>) {
   harness.server.trash(row(id).id);
@@ -518,6 +528,48 @@ describe.each([
     expect(f.held.get("a+")?.under).toBeUndefined();
     expect(said()).toEqual([]);
   });
+
+  it.each([1, 330])(
+    "is said where Marfa purged the item it moved under, which the vendor still holds, or it isn't deleted: near %i",
+    async (count) => {
+      const near = Array.from({ length: count }, (_, at) => `t${String(at)}`);
+      const f = serving({
+        top: {},
+        other: {},
+        ...Object.fromEntries(near.map((one) => [one, {}])),
+        a: { ...old, under: "top", near },
+      });
+      f.use.keeps = "other";
+      await f.once();
+      harness.server.purgeById(row("other").id);
+      await f.once();
+      f.use.unread = unread;
+      f.held.set("a", { ...old, under: "other", near });
+      const [a, top] = [row("a").id, row("top").id];
+      await binned("a", f);
+      if (count > 1) {
+        expect(f.held.has("a")).toBe(true);
+        expect(harness.problems()[`change-refused:${a}`]).toContain(
+          `the vendor changed child-of of ${a} just before it went to the bin`,
+        );
+        delete f.use.unread;
+        await restored("a", f);
+        await binned("a", f);
+        expect(f.held.has("a")).toBe(false);
+        return;
+      }
+      expect(f.held.has("a")).toBe(false);
+      harness.server.restore(a);
+      await f.once();
+      expect(problems()).toEqual({
+        [`restored-apart:${a}:child-of`]: `the vendor had changed the child-of connections of ${a} just before its trash, to other, which is gone from Marfa, so its restore leaves it connected to ${top} instead`,
+      });
+      await f.once();
+      expect(f.held.get("a+")?.under).toBe("top");
+      expect(harness.server.targetsOf(top, "parent-of")).toEqual([a]);
+      expect(said()).toEqual([]);
+    },
+  );
 
   it("keeps a connection to an item in the bin that the vendor had not changed, beside one that it added", async () => {
     const f = serving({ x: {}, y: {}, a: { ...old, near: ["x"] } });
@@ -913,6 +965,60 @@ describe("an item that nobody changed at the vendor", () => {
     await goes(f);
   });
 
+  it.each([
+    [2, "is named twice, at two places"],
+    ...[2, 330].flatMap((count): [number, string][] => [
+      [count, "is named twice"],
+      [count, "was in the bin when it was first read"],
+      [count, "was purged once the two were connected"],
+    ]),
+  ] as [number, string][])(
+    "goes with %i connections, one of whose items %s, and its restore says nothing",
+    async (count, how) => {
+      const near = Array.from({ length: count }, (_, at) => `t${String(at)}`);
+      const f = service(Object.fromEntries(near.map((one) => [one, {}])));
+      f.use.keeps = "t0";
+      await f.once();
+      if (how.includes("in the bin")) await binned("t0", f);
+      const named = how.includes("twice") ? [...near, "t0"] : near;
+      f.held.set("a", {
+        ...old,
+        near: named,
+        ...(how.includes("places") && { places: named.map((_, at) => at) }),
+      });
+      await f.once();
+      if (how.includes("purged")) harness.server.purgeById(row("t0").id);
+      await f.once();
+      const { id } = row("a");
+      const connected = () =>
+        harness.server.targetsOf(id, nearTo.id).toSorted();
+      const before = connected();
+      expect(before).toHaveLength(how.includes("twice") ? count : count - 1);
+      await goes(f);
+      expect(harness.agreement(id)).not.toHaveProperty("newer");
+      harness.server.restore(id);
+      await f.once();
+      expect(said()).toEqual([]);
+      expect(connected()).toEqual(before);
+    },
+  );
+
+  it("has a connection drawn at its restore where the item it waited for left the bin in the run of its trash", async () => {
+    const f = service({ top: {} });
+    f.use.keeps = "top";
+    await f.once();
+    await binned("top", f);
+    f.held.set("a", { ...old, near: ["top"] });
+    await f.once();
+    harness.server.restore(row("top").id);
+    await binned("a", f);
+    await restored("a", f);
+    expect(harness.server.targetsOf(row("a").id, nearTo.id)).toEqual([
+      row("top").id,
+    ]);
+    expect(said()).toEqual([]);
+  });
+
   const tagged = (count: number, size: number): string[] =>
     Array.from(
       { length: count },
@@ -996,6 +1102,24 @@ it("is kept though the connector's own value has no room beside it", async () =>
   await restored("a", f);
   expect(f.held.get("a+")?.note).toBe(note);
   expect(row("a").properties["note"]).toBe(note);
+});
+
+it("isn't deleted where nothing is agreed on a row below it in the bin, until a run has read that one", async () => {
+  const f = service({ a: old, b: { ...old, under: "a" } });
+  await f.once();
+  const [a, b] = [row("a").id, row("b").id];
+  harness.server.agreements.delete(b);
+  f.held.set("b", { ...theirs, under: "a" });
+  await binned("a", f);
+  expect([...f.held.keys()]).toEqual(["a", "b"]);
+  expect(harness.problems()[`change-refused:${a}`]).toContain(
+    `nothing is agreed on ${b} yet, so what the vendor changed of it isn't known, and the item stays at the vendor. To delete it, restore it, let a run bring it to Marfa, and delete it again`,
+  );
+  await restored("a", f);
+  await binned("a", f);
+  expect([...f.held]).toEqual([]);
+  await restored("a", f);
+  expect(f.held.get("b+")).toMatchObject(theirs);
 });
 
 it("names each part of an active row that the vendor changed below the item trashed", async () => {

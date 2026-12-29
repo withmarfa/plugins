@@ -1389,6 +1389,25 @@ describe("a note put in the bin in Marfa", () => {
     expect(w.bridge.notes.size).toBe(1);
   });
 
+  it("goes to Recently Deleted with 230 links that nobody changed, one of them named twice", async () => {
+    const links = Array.from(
+      { length: 230 },
+      (_, at) => w.bridge.note(home, `Note ${String(at)}`, "Text", {}).id,
+    );
+    const { note, row } = await held("Index");
+    w.bridge.edit(note.id, { links: [...links, ...links.slice(0, 1)] });
+    await ok(w);
+    await ok(w);
+    w.marfa.trash(row.id);
+    await ok(w);
+    expect(problems(w)).toEqual({});
+    expect(w.bridge.deleted.has(note.id)).toBe(true);
+    w.marfa.restore(row.id);
+    await ok(w);
+    expect(problems(w)).toEqual({});
+    expect(w.marfa.targetsOf(row.id, "references")).toHaveLength(230);
+  });
+
   it("comes back in the folder that Notes had it in just before the bin, which no run had read", async () => {
     const work = w.bridge.folder("Work");
     const { note, row } = await held("Keep me");

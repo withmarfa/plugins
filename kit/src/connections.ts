@@ -2181,10 +2181,14 @@ export class Connections {
       const agreed = new Set(vendorConnections(agreement, type));
       const now: NewerTarget[] = [];
       let isMoved = false;
-      for (const target of targets) {
-        const key = keyOf(target);
-        const row = found.get(key)?.id;
-        if (row === undefined && purged.has(key)) continue;
+      // Of one named twice, a read agrees the last.
+      const once = new Map(targets.map((target) => [keyOf(target), target]));
+      for (const [key, target] of once) {
+        const { id: row, state } = found.get(key) ?? {};
+        if (row === undefined && purged.has(key)) {
+          now.push(key);
+          continue;
+        }
         // One that the other end holds is agreed there.
         if (
           row !== undefined &&
@@ -2196,7 +2200,9 @@ export class Connections {
         const { position } = target;
         const isAgreed =
           refused.includes(key) ||
-          (row === undefined ? pending.includes(key) : agreed.has(row));
+          (row !== undefined && agreed.has(row)) ||
+          // One that waits is agreed as it is until a run could have drawn it.
+          ((row === undefined || state === "trashed") && pending.includes(key));
         const at =
           (row && agreedPosition(agreement, type, row)?.vendor) ??
           agreement.pendingAt?.[type]?.[key];
