@@ -107,6 +107,14 @@ export function text(item: Item, field: string): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+/** The title to make an item with. */
+export function titleOf(item: Item): string {
+  const title = text(item, "title") ?? "";
+  if (title === "")
+    throw new Refused(`${item.id} has no title, which GitHub requires`);
+  return title;
+}
+
 /** Whether what the row holds of a field, or lacks, is what the person wants of the item that a create without an answer made. */
 export const isRowsToSay = (
   { item, remapped }: Change,
@@ -1255,11 +1263,9 @@ async function createIssue(
     return undefined;
   }
   const { node } = repository;
-  const title = text(item, "title") ?? "";
-  if (title === "" && isRowsToSay(change, "title", context)) {
-    throw new Refused(`${item.id} has no title, which GitHub requires`);
-  }
   const { attempted } = change;
+  if (attempted === undefined || isRowsToSay(change, "title", context))
+    titleOf(item);
   let where: Place;
   if (attempted === undefined) {
     where = await repositoryAt(context, app, node);
@@ -1280,6 +1286,7 @@ async function createIssue(
       return placeIssue(change, context, app, where, made, true);
     }
   }
+  const title = titleOf(item);
   const { octokit, owner, repo } = where;
   let posted: RestIssue;
   const sent = new Date().toISOString();

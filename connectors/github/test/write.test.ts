@@ -1754,6 +1754,20 @@ describe("what the write review found", () => {
       expect(marfa.byId(id).properties["body_aside"]).toBe("What I meant");
     });
 
+    it.each(["issue", "discussion"] as const)(
+      "makes no %s with no title where nothing had landed",
+      async (name) => {
+        const id = await lost(name);
+        github.issues.length = 0;
+        github.discussions.length = 0;
+        move(name, ["title"]);
+        expect(await settled()).toContain(
+          `${id} has no title, which GitHub requires`,
+        );
+        expect(kinds[name].there()).toEqual([]);
+      },
+    );
+
     it("makes it as the row stands where nothing had landed", async () => {
       const id = await lost("issue", { status: "completed" });
       github.issues.length = 0;

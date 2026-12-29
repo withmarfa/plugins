@@ -56,6 +56,7 @@ import {
   repositoryAt,
   repositoryFor,
   text,
+  titleOf,
   unlisted,
   waiting,
   type Context,
@@ -340,11 +341,9 @@ async function createRow(
     return undefined;
   }
   const { node } = repository;
-  const title = text(item, "title") ?? "";
-  if (title === "" && isRowsToSay(change, "title", context)) {
-    throw new Refused(`${item.id} has no title, which GitHub requires`);
-  }
   const { attempted } = change;
+  if (attempted === undefined || isRowsToSay(change, "title", context))
+    titleOf(item);
   let where: Place;
   if (attempted === undefined) {
     where = await repositoryAt(context, app, node, "discussions-write");
@@ -365,6 +364,7 @@ async function createRow(
       return place(change, context, where, made.discussion, true);
     }
   }
+  const title = titleOf(item);
   const { octokit, owner, repo } = where;
   const wanted = text(item, "category")?.trim() ?? "";
   let categories: { id: string; name: string }[];
