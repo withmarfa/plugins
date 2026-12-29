@@ -136,6 +136,16 @@ function settling(
   entry: Entry,
 ): Pick<RowPolicy, "adopt"> {
   const returned = entry.movedFrom !== undefined;
+  if (returned && !keepMine && fromReader(item, entry))
+    return {
+      // Reader has the note and tags, but Readwise alone the color and favorite, so a copy can come without them.
+      adopt: [
+        ...(entry.properties["readwise_color"] === undefined
+          ? ["color", "readwise_color"]
+          : []),
+        ...(entry.favorite === true ? [] : ["favorite"]),
+      ],
+    };
   const fields: readonly string[] = returned
     ? writableHighlightFields
     : keepMine
