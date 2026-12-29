@@ -10,7 +10,6 @@ import {
   type List,
   type Reminder,
 } from "./library.js";
-import { takeUp, type Memory } from "./memory.js";
 import { name, type Settings } from "./settings.js";
 
 interface SessionContext {
@@ -29,10 +28,7 @@ export class Session {
   private readonly reminders = new Map<string, Reminder>();
   private readonly lists = new Map<string, List>();
 
-  constructor(
-    private readonly context: SessionContext,
-    readonly memory: Memory,
-  ) {
+  constructor(private readonly context: SessionContext) {
     this.bridge = connectBridge({
       plugin: name,
       key: context.env.apple_bridge_key,
@@ -107,11 +103,10 @@ export class Session {
 // before its first carry and keeps it for every carry after.
 const sessions = new WeakMap<State, Session>();
 
-export function sessionFor(context: SessionContext, memory: Memory): Session {
+export function sessionFor(context: SessionContext): Session {
   const found = sessions.get(context.state);
   if (found !== undefined) return found;
-  takeUp(memory, context.state);
-  const session = new Session(context, memory);
+  const session = new Session(context);
   sessions.set(context.state, session);
   return session;
 }

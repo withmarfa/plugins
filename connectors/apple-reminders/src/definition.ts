@@ -10,13 +10,14 @@ import {
   type RunContext,
 } from "@withmarfa/connector";
 import { readRevision } from "./library.js";
-import { newMemory, stage, type Memory } from "./memory.js";
+import { newMemory, type Memory } from "./memory.js";
 import {
   childOf,
   finerFields,
   inCollection,
   listEntry,
   listType,
+  occurrences,
   readLists,
   reminderEntry,
   reminderType,
@@ -52,7 +53,7 @@ async function archiveGone(
 }
 
 export function connectorWith(memory: Memory) {
-  const writing: Writing = { source, memory };
+  const writing: Writing = { source };
   return (): Connector<Settings> => {
     checkAccountsSetting(settings, name);
     return defineConnector({
@@ -102,6 +103,7 @@ export function connectorWith(memory: Memory) {
           // A second reminder in Reminders would be a duplicate nobody asked for.
           conflictedCopy: { create: false, condition: copyCondition },
           finer: finerFields,
+          occurrences,
           tags: true,
           favorite: true,
           holdArchives: true,
@@ -165,7 +167,7 @@ export function connectorWith(memory: Memory) {
         checkBridgeEnv(env);
       },
       async run(context) {
-        const session = sessionFor(context, memory);
+        const session = sessionFor(context);
         // Read again, so what a create or a restore earlier in the run made
         // is in the library the archives are worked out from.
         const library = await session.reread();
@@ -213,7 +215,6 @@ export function connectorWith(memory: Memory) {
           );
           memory.revision = library.revision;
         }
-        stage(memory, context.state, handed, hints === undefined);
       },
       async changed({ env, signal }) {
         const bridge = connectBridge({
@@ -225,7 +226,7 @@ export function connectorWith(memory: Memory) {
       },
       onChange: (change, context) => carry(change, context, writing),
       remake: (change, context) => remake(change, context, writing),
-      preflight: (inventory, context) => preflight(inventory, context, writing),
+      preflight,
     });
   };
 }

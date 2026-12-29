@@ -347,6 +347,14 @@ export function checkDefinition<E extends SettingsDeclaration>(
         `${kind.type.id}'s merged fields among those it carries back, where ${unmerged.join(", ")} ${unmerged.length === 1 ? "is" : "are"} not`,
       );
     }
+    const undated = (kind.occurrences?.dates ?? []).filter(
+      (field) => !kind.fields.includes(field),
+    );
+    if (undated.length > 0) {
+      problems.push(
+        `the dates of ${kind.type.id}'s occurrences among its fields, where ${undated.join(", ")} ${undated.length === 1 ? "is" : "are"} not`,
+      );
+    }
     const unread = (kind.readsBack ?? []).filter(
       (field) => !kind.fields.includes(field),
     );

@@ -1513,14 +1513,14 @@ describe("the vendor's word after a send it answered with nothing", () => {
 
   it("replaces an edit that lost to it", async () => {
     const { given, id } = await sentAs("dropped", isFiner);
-    harness.server.edit(id, { status: "open" });
+    harness.server.edit(id, { status: "done" });
     given.entries = [
-      { ...entry("done"), changed_at: "2099-01-01T00:00:00.000Z" },
+      { ...entry("open"), changed_at: "2099-01-01T00:00:00.000Z" },
     ];
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
     expect(harness.lastRun().summary).toMatch(/conflicts 1/);
     expect(sent(given)).toEqual([]);
-    expect(harness.server.byId(id).properties["status"]).toBe("done");
+    expect(harness.server.byId(id).properties["status"]).toBe("open");
   });
 
   it("is the word a remake sent", async () => {

@@ -46,6 +46,24 @@ export function instant(value: string | undefined): string | undefined {
   return Number.isNaN(parsed) ? value : new Date(parsed).toISOString();
 }
 
+const instantForm =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+export const isInstant = (value: unknown): value is string =>
+  typeof value === "string" && instantForm.test(value);
+
+// `Date.parse` drops what is finer than a millisecond.
+const fractionOf = (value: string): string =>
+  /\.(\d*?)0*(?:Z|[+-])/.exec(value)?.[1] ?? "";
+
+// The same instant, written in another form.
+export const isOtherForm = (a: unknown, b: unknown): boolean =>
+  a !== b &&
+  isInstant(a) &&
+  isInstant(b) &&
+  Date.parse(a) === Date.parse(b) &&
+  fractionOf(a) === fractionOf(b);
+
 // A UUIDv7, the id Marfa asks a client to choose for an item it makes.
 export function uuidV7(at: number = Date.now()): string {
   const bytes = randomBytes(16);
