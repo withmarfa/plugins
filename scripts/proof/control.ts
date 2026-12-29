@@ -106,27 +106,47 @@ async function until(
   throw new Error(typeof said === "string" ? said : said());
 }
 
+type Note = [id: string, title: string, body: string];
+
 export async function proveControl(url: string): Promise<void> {
-  const asOwner = { MARFA_API_URL: url, MARFA_API_KEY: installerKeyAt(url) };
-  const owner = createClient({ baseUrl: url, credential: installerKeyAt(url) });
-  const marfa = (args: string[]) => runMarfa(args, { env: asOwner });
   const directory = await mkdtemp(join(tmpdir(), "proof-control-"));
-  const bundle = join(directory, "control.connector.mjs");
-  await bundleProof(program, bundle);
-  const held: [string, string, string][] = [["n1", "First", "one"]];
+  const held: Note[] = [["n1", "First", "one"]];
   const notesServer = createServer((_req, res) => {
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify(held));
   });
-  await new Promise<void>((done) => {
-    notesServer.listen(0, "127.0.0.1", done);
-  });
-  const address = notesServer.address();
-  if (address === null || typeof address === "string") {
-    throw new Error("the notes server has no port");
+  try {
+    await new Promise<void>((done) => {
+      notesServer.listen(0, "127.0.0.1", done);
+    });
+    const address = notesServer.address();
+    if (address === null || typeof address === "string")
+      throw new Error("the notes server has no port");
+    const notesUrl = `http://127.0.0.1:${String(address.port)}/notes`;
+    await proveOn(url, directory, notesUrl, held);
+  } finally {
+    notesServer.closeAllConnections();
+    await new Promise<void>((done) => {
+      notesServer.close(() => {
+        done();
+      });
+    });
+    await rm(directory, { recursive: true, force: true });
   }
-  const notesUrl = `http://127.0.0.1:${String(address.port)}/notes`;
-  const notes = (next: [string, string, string][]): void => {
+}
+
+async function proveOn(
+  url: string,
+  directory: string,
+  notesUrl: string,
+  held: Note[],
+): Promise<void> {
+  const asOwner = { MARFA_API_URL: url, MARFA_API_KEY: installerKeyAt(url) };
+  const owner = createClient({ baseUrl: url, credential: installerKeyAt(url) });
+  const marfa = (args: string[]) => runMarfa(args, { env: asOwner });
+  const bundle = join(directory, "control.connector.mjs");
+  await bundleProof(program, bundle);
+  const notes = (next: Note[]): void => {
     held.splice(0, held.length, ...next);
   };
   const key = await hostMintedKey(url, plugin, {
@@ -279,12 +299,5 @@ export async function proveControl(url: string): Promise<void> {
     );
   } finally {
     await running.stop();
-    notesServer.closeAllConnections();
-    await new Promise<void>((done) => {
-      notesServer.close(() => {
-        done();
-      });
-    });
-    await rm(directory, { recursive: true, force: true });
   }
 }

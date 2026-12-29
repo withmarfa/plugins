@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { start } from "./installed.js";
 import type { ChangedContext } from "../src/define.js";
 import { Refused } from "../src/rows.js";
@@ -24,6 +24,7 @@ beforeEach(async () => {
   harness = await Harness.create();
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await harness.close();
 });
 
@@ -704,7 +705,17 @@ function marfaOf(): Marfa {
 
 describe("the limit on an answer", () => {
   it("passes while the access token is asked for, which aborts the request and is logged once", async () => {
-    harness.server.accessToken = () => ({ status: 200, body: {}, hang: true });
+    const limits: AbortController[] = [];
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+      const limit = new AbortController();
+      limits.push(limit);
+      return limit.signal;
+    });
+    harness.server.accessToken = () => {
+      for (const limit of limits)
+        limit.abort(new DOMException("too long", "TimeoutError"));
+      return { status: 200, body: {}, hang: true };
+    };
     const lines: string[] = [];
     const clock = new ManualClock();
     const early = new Early(
@@ -712,7 +723,6 @@ describe("the limit on an answer", () => {
       900_000,
       new Logger((line) => lines.push(line), clock),
       clock,
-      20,
     );
     const connector = {
       ...twoWayConnector(vendor([])),
