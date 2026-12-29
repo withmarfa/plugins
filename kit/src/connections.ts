@@ -2241,8 +2241,9 @@ export class Connections {
     const ends = await this.rows(edges.map((edge) => edge.to_id));
     const named: Record<string, Target[]> = {};
     const waits: Record<string, readonly NewerTarget[]> = {};
+    const drawn = this.typesFrom(this.rowOf(id)?.item.type ?? "");
     for (const [type, targets] of Object.entries(newer)) {
-      if (!this.kinds.has(type)) continue;
+      if (!drawn.includes(type)) continue;
       const unheld = targets.map(placeOf).filter(({ at }) => isUnheld(at));
       if (unheld.length > 0 && !gaveUp) {
         waits[type] = targets;
