@@ -18,7 +18,7 @@ import {
   type Group,
 } from "./api.js";
 import { groupType, inCollection, personType } from "./config.js";
-import { groupEntry } from "./entry.js";
+import { groupEntry, personEntry } from "./entry.js";
 import {
   linkOf,
   named,
@@ -40,6 +40,27 @@ export function connectionsTo(groups: Iterable<string>): Connections {
       type: groupType,
       id,
     })),
+  };
+}
+
+/**
+ * What a read says of a contact, but for its photo. `kept` are the labels that
+ * Google has deleted and Marfa still connects it to.
+ */
+export function contactEntry(
+  account: string,
+  contact: Contact,
+  listed: ReadonlyMap<string, Group>,
+  kept: Iterable<string> = [],
+): Entry {
+  const labels = contact.groups.filter((id) => {
+    const group = listed.get(id);
+    return group !== undefined && isLabel(group);
+  });
+  return {
+    ...personEntry(account, contact),
+    favorite: contact.groups.includes(starred),
+    connections: connectionsTo([...labels, ...kept]),
   };
 }
 

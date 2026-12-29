@@ -642,6 +642,24 @@ describe("a list in the bin", () => {
     expect(held.map(state)).toEqual(["active", "active"]);
   });
 
+  test("renamed in Google just before the bin, which no run had read, has that name when it is made again", async () => {
+    const one = w.tasks.addList("Old");
+    await w.settled();
+    const { id } = w.row(one);
+    w.later(60_000);
+    w.tasks.renameList(one, "Theirs");
+    w.marfa.trash(id);
+    await w.once();
+    await w.settled(settings());
+    expect(there(one)).toBe(false);
+    w.marfa.restore(id);
+    await w.settled();
+    expect([...w.tasks.lists.values()].map(({ title }) => title)).toContain(
+      "Theirs",
+    );
+    expect(w.marfa.byId(id).properties["title"]).toBe("Theirs");
+  });
+
   test("restored after it was deleted, is made again, empty, and says so", async () => {
     bin();
     await w.once();

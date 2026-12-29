@@ -483,7 +483,12 @@ async function carryComment(
   }
   if (binned) holdUncounted(context, item);
   if (change.kind === "trashed") {
-    await keepComment(context, item, found.comment.body);
+    await keepComment(
+      context,
+      item,
+      found.comment.body,
+      commentAnswer(context, found.comment),
+    );
   }
   context.holdIfMoved(change, commentAnswer(context, found.comment));
   try {

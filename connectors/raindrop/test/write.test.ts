@@ -2052,6 +2052,72 @@ describe("a collection", () => {
       expect(problems()).toEqual({});
     });
 
+    it("has the title and the place that Raindrop gave it just before the bin, which no run had read, on its row too", async () => {
+      const [from, to] = [
+        w.raindrop.collection("From"),
+        w.raindrop.collection("To"),
+      ];
+      const one = w.raindrop.collection("Old", { parent: { $id: from._id } });
+      await ok();
+      const { id } = collectionRow(one._id);
+      one.title = "Named in Raindrop";
+      one.parent = { $id: to._id };
+      w.marfa.trash(id);
+      await ok();
+      expect(w.raindrop.collections.has(one._id)).toBe(false);
+      w.marfa.restore(id);
+      await ok();
+      await ok();
+      const again = [...w.raindrop.collections.values()].filter(
+        ({ title }) => title === "Named in Raindrop",
+      );
+      expect(again).toMatchObject([{ parent: { $id: to._id } }]);
+      expect(w.marfa.byId(id).properties["title"]).toBe("Named in Raindrop");
+      const under = (row: Row) => w.marfa.targetsOf(row.id, "parent-of");
+      expect(under(collectionRow(to._id))).toEqual([id]);
+      expect(under(collectionRow(from._id))).toEqual([]);
+    });
+
+    it("isn't taken as moved where Raindrop never listed the one it is in", async () => {
+      const one = w.raindrop.collection("One", { parent: { $id: 987_654 } });
+      await ok();
+      const { id } = collectionRow(one._id);
+      w.marfa.trash(id);
+      await ok();
+      expect(w.raindrop.collections.has(one._id)).toBe(false);
+      expect(w.harness.agreement(id)).not.toHaveProperty("newer");
+    });
+
+    it("goes back where it was, and says so, where Raindrop moved it into one that is in the bin too", async () => {
+      const [from, to] = [
+        w.raindrop.collection("From"),
+        w.raindrop.collection("To"),
+      ];
+      const one = w.raindrop.collection("One", { parent: { $id: from._id } });
+      await ok();
+      const { id } = collectionRow(one._id);
+      const { id: toId } = collectionRow(to._id);
+      one.parent = { $id: to._id };
+      w.marfa.trash(id);
+      await ok();
+      w.marfa.trash(toId);
+      await ok();
+      w.marfa.restore(id);
+      await ok();
+      expect(problems()).toEqual({
+        [`restored-apart:${id}:child-of`]: `the vendor had changed the child-of connections of ${id} just before its trash, to ${toId}, which is in the bin, so its restore leaves it connected to ${collectionRow(from._id).id} instead`,
+      });
+      await ok();
+      const parents = [...w.raindrop.collections.values()].map(
+        ({ title, parent }) => [title, parent?.$id],
+      );
+      expect(parents).toEqual([
+        ["From", undefined],
+        ["One", from._id],
+      ]);
+      expect(problems()).toEqual({});
+    });
+
     it("says so where what it held was never kept", async () => {
       const top = w.raindrop.collection("Top");
       many(1, top._id);
@@ -2288,6 +2354,79 @@ describe("a highlight", () => {
     expect(w.raindrop.bookmarks.get(one._id)?.highlights).toHaveLength(1);
     expect(problems()[`declined:${row.id}`]).toContain(
       "the mapping leaves out its note",
+    );
+  });
+
+  it("restored has the note and color that Raindrop changed just before the bin, which no run had read, on its row too", async () => {
+    const one = w.raindrop.bookmark("One");
+    const h = w.raindrop.highlight(one._id, "A passage", "teal");
+    h.note = "Old";
+    await ok();
+    const { id } = rowOf(`highlight:${h._id}`);
+    h.note = "Written in Raindrop";
+    h.color = "pink";
+    w.raindrop.edit(one._id, {});
+    w.marfa.trash(id);
+    await ok();
+    expect(w.raindrop.bookmarks.get(one._id)?.highlights).toEqual([]);
+    w.marfa.restore(id);
+    await ok();
+    await ok();
+    expect(w.raindrop.bookmarks.get(one._id)?.highlights).toMatchObject([
+      { text: "A passage", note: "Written in Raindrop", color: "pink" },
+    ]);
+    expect(w.marfa.byId(id).properties).toMatchObject({
+      note: "Written in Raindrop",
+      raindrop_color: "pink",
+    });
+  });
+
+  it("goes though Marfa refused the bookmark that it's on, which Raindrop didn't change", async () => {
+    const one = w.raindrop.bookmark("One");
+    const h = w.raindrop.highlight(one._id, "A passage", "teal");
+    w.marfa.entryRefusals.set(`bookmark:${String(one._id)}`, {
+      status: 400,
+      code: "invalid_properties",
+      message: "no",
+    });
+    await run();
+    await run();
+    w.marfa.trash(rowOf(`highlight:${h._id}`).id);
+    await run();
+    expect(w.raindrop.bookmarks.get(one._id)?.highlights).toEqual([]);
+  });
+
+  it("restored has the note that a person wrote in the bin, over the one Raindrop had", async () => {
+    const one = w.raindrop.bookmark("One");
+    const h = w.raindrop.highlight(one._id, "A passage", "teal");
+    await ok();
+    const { id } = rowOf(`highlight:${h._id}`);
+    Object.assign(h, { note: "Written in Raindrop", color: "pink" });
+    w.marfa.trash(id);
+    await ok();
+    // The two stand-ins' clocks start apart.
+    w.marfa.advance(Math.max(0, Date.now() - w.marfa.time) + 3_600_000);
+    w.marfa.edit(id, { note: "Mine" });
+    w.marfa.restore(id);
+    await ok();
+    await ok();
+    expect(w.raindrop.bookmarks.get(one._id)?.highlights).toMatchObject([
+      { note: "Mine", color: "pink" },
+    ]);
+    expect(w.marfa.byId(id).properties["note"]).toBe("Mine");
+  });
+
+  it("trashed stays in Raindrop where the note it was given there is too long to keep", async () => {
+    const one = w.raindrop.bookmark("One");
+    const h = w.raindrop.highlight(one._id, "A passage");
+    await ok();
+    const { id } = rowOf(`highlight:${h._id}`);
+    h.note = "n".repeat(9_000);
+    w.marfa.trash(id);
+    await ok();
+    expect(w.raindrop.bookmarks.get(one._id)?.highlights).toHaveLength(1);
+    expect(JSON.stringify(problems())).toContain(
+      `the vendor changed note of ${id} just before it went to the bin, and Marfa has no room to keep that for a restore`,
     );
   });
 
