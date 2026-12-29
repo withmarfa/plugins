@@ -1963,6 +1963,36 @@ describe("a collection", () => {
       expect(under(collectionRow(from._id))).toEqual([]);
     });
 
+    it("goes back where it was, and says so, where Raindrop moved it into one that is in the bin too", async () => {
+      const [from, to] = [
+        w.raindrop.collection("From"),
+        w.raindrop.collection("To"),
+      ];
+      const one = w.raindrop.collection("One", { parent: { $id: from._id } });
+      await ok();
+      const { id } = collectionRow(one._id);
+      const { id: toId } = collectionRow(to._id);
+      one.parent = { $id: to._id };
+      w.marfa.trash(id);
+      await ok();
+      w.marfa.trash(toId);
+      await ok();
+      w.marfa.restore(id);
+      await ok();
+      expect(problems()).toEqual({
+        [`restored-apart:${id}:child-of`]: `the vendor had changed the child-of connections of ${id} just before its trash, to ${toId}, which is in the bin, so its restore leaves it connected to ${collectionRow(from._id).id} instead`,
+      });
+      await ok();
+      const parents = [...w.raindrop.collections.values()].map(
+        ({ title, parent }) => [title, parent?.$id],
+      );
+      expect(parents).toEqual([
+        ["From", undefined],
+        ["One", from._id],
+      ]);
+      expect(problems()).toEqual({});
+    });
+
     it("says so where what it held was never kept", async () => {
       const top = w.raindrop.collection("Top");
       many(1, top._id);
@@ -2226,6 +2256,21 @@ describe("a highlight", () => {
     });
   });
 
+  it("goes though Marfa refused the bookmark that it's on, which Raindrop didn't change", async () => {
+    const one = w.raindrop.bookmark("One");
+    const h = w.raindrop.highlight(one._id, "A passage", "teal");
+    w.marfa.entryRefusals.set(`bookmark:${String(one._id)}`, {
+      status: 400,
+      code: "invalid_properties",
+      message: "no",
+    });
+    await run();
+    await run();
+    w.marfa.trash(rowOf(`highlight:${h._id}`).id);
+    await run();
+    expect(w.raindrop.bookmarks.get(one._id)?.highlights).toEqual([]);
+  });
+
   it("restored has the note that a person wrote in the bin, over the one Raindrop had", async () => {
     const one = w.raindrop.bookmark("One");
     const h = w.raindrop.highlight(one._id, "A passage", "teal");
@@ -2256,7 +2301,7 @@ describe("a highlight", () => {
     await ok();
     expect(w.raindrop.bookmarks.get(one._id)?.highlights).toHaveLength(1);
     expect(JSON.stringify(problems())).toContain(
-      `the vendor changed note of ${id} just before it went to the bin, which is too long to keep for a restore`,
+      `the vendor changed note of ${id} just before it went to the bin, and Marfa has no room to keep that for a restore`,
     );
   });
 

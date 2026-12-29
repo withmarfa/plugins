@@ -12,7 +12,7 @@ import {
   type PreflightContext,
 } from "@withmarfa/connector";
 import { didNothing } from "@withmarfa/google";
-import { isLabel, starred, type Contact } from "./api.js";
+import { isLabel, type Contact } from "./api.js";
 import { inCollection, personType, type Settings } from "./config.js";
 import {
   holdsMore,
@@ -22,7 +22,7 @@ import {
   type Properties,
 } from "./contact.js";
 import { personEntry } from "./entry.js";
-import { heldOf } from "./groups.js";
+import { contactEntry, heldOf } from "./groups.js";
 import {
   isAsRead,
   linkOf,
@@ -56,9 +56,10 @@ export async function removePerson(
   } else if (contact !== undefined) {
     if (kind !== "purged") {
       await mustBringBack(item, contact, context, session);
+      const kept = await heldOf(item, session.seen.gone ?? [], context);
+      const listed = await session.groups();
       await context.keepBeforeTrash(item, undefined, {
-        ...personEntry(session.account, contact),
-        favorite: contact.groups.includes(starred),
+        ...contactEntry(session.account, contact, listed, kept),
         keep: ["image_url"],
       });
     } else if (!isAsRead(item, contact))

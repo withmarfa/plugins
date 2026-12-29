@@ -66,6 +66,37 @@ test("a star that Google got just before the bin, which no run had read, is ther
   expect(w.problems).toBe("{}");
 });
 
+test("a label that Google took off just before the bin, which no run had read, stays off after a restore", async () => {
+  const club = w.people.addGroup("Club");
+  const choir = w.people.addGroup("Choir");
+  const person = w.people.add(named("Ada"), [club, choir]);
+  await w.once();
+  person.groups.delete(club.id);
+  const id = await trashed(person);
+  w.marfa.restore(id);
+  w.soon();
+  await w.settled();
+  const { groups } = w.linked(w.marfa.byId(id));
+  expect(groups).toContain(choir.id);
+  expect(groups).not.toContain(club.id);
+  expect(w.problems).toBe("{}");
+});
+
+test("a contact keeps, over its restore, a label that Google has deleted and Marfa has in the bin", async () => {
+  const club = w.people.addGroup("Club");
+  const person = w.people.add(named("Ada"), [
+    club,
+    w.people.group("myContacts"),
+  ]);
+  await w.once();
+  const label = w.row(club).id;
+  w.marfa.trash(label);
+  w.soon();
+  await w.settled();
+  const id = await trashed(person);
+  expect(w.harness.agreement(id)).not.toHaveProperty("newer");
+});
+
 test("an edit that a trash overtook waits with nothing said, and goes with the restore", async () => {
   const person = w.people.add(named("Ada"));
   await w.once();

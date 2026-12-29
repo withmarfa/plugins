@@ -395,6 +395,37 @@ describe("a highlight that Readwise changed just before the bin, which no run ha
     expect(run.marfa.tags.get(id)).not.toContain("Work");
   });
 
+  it.each(["before", "after"])(
+    "goes by the later note where a person wrote one %s Readwise's",
+    async (when) => {
+      const { run, id } = await changed({});
+      run.marfa.advance(Math.max(0, Date.now() - run.marfa.time) + 5_000);
+      const write = {
+        mine: () => run.marfa.edit(id, { note: "Mine" }),
+        theirs: () =>
+          Object.assign(run.vendor.sources[0]?.highlights[0] ?? {}, {
+            note: "Readwise's",
+            updated_at: new Date(run.marfa.time).toISOString(),
+          }),
+      };
+      write[when === "before" ? "mine" : "theirs"]();
+      run.marfa.advance(60_000);
+      write[when === "before" ? "theirs" : "mine"]();
+      run.marfa.advance(60_000);
+      await binned(run, id);
+      await restored(run, id);
+      const [says, wins] =
+        when === "before"
+          ? ["conflict-lost", "Readwise's"]
+          : ["conflict-kept", "Mine"];
+      expect(conditions(run)).toContain(`${says}:${id}`);
+      await run.once();
+      await run.once();
+      expect(standing(run)).toMatchObject([{ note: wins }]);
+      expect(run.marfa.byId(id).properties["note"]).toBe(wins);
+    },
+  );
+
   it("is without the note that Readwise cleared", async () => {
     const { run, id } = await changed({ note: "" });
     await binned(run, id);
@@ -443,7 +474,7 @@ describe("a highlight that Readwise changed just before the bin, which no run ha
     await binned(run, id);
     expect(standing(run)).toMatchObject([{ note }]);
     expect(conditions(run)).toContain(
-      `the vendor changed note of ${id} just before it went to the bin, which is too long to keep for a restore`,
+      `the vendor changed note of ${id} just before it went to the bin, and Marfa has no room to keep that for a restore`,
     );
   });
 

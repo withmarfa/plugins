@@ -932,7 +932,7 @@ describe("a mapping that leaves fields out", () => {
       expect(marfa.beforeAnswer).toBeUndefined();
       expect(standing()).toHaveLength(2);
       expect(summary()).toContain(
-        "task 1 stays in Todoist though it is in the bin in Marfa until the next run, because its subtask 2 changed in Todoist during this one",
+        "task 1 stays in Todoist though it is in the bin in Marfa until Marfa has what changed in Todoist on its subtask 2: description",
       );
       await landed();
       expect(standing()).toEqual([]);
@@ -940,6 +940,105 @@ describe("a mapping that leaves fields out", () => {
         "While it ran",
       );
     });
+
+    it("waits for a run to read a label that a subtask got once the run had read it", async () => {
+      const { id } = await placed("1", {});
+      const child = await placed("2", { parent_id: "1", labels: ["Home"] });
+      duringRun(() => todoist.edit("2", { labels: ["Home", "Late"] }));
+      await binned(id);
+      expect(marfa.beforeAnswer).toBeUndefined();
+      expect(standing()).toHaveLength(2);
+      expect(summary()).toContain(
+        "until Marfa has what changed in Todoist on its subtask 2: tags",
+      );
+      // One run reads the label, and puts it on the row once the trash was asked for.
+      await landed();
+      await landed();
+      expect(standing()).toEqual([]);
+      expect(marfa.tags.get(child.id)).toEqual(["Home", "Late"]);
+    });
+
+    it("says why it waits while Marfa refuses what changed on a subtask", async () => {
+      const { id } = await placed("1", {});
+      const child = await placed("2", { parent_id: "1" });
+      todoist.edit("2", { description: "Refuse me" });
+      for (let at = 0; at < 20; at += 1)
+        marfa.refuseWhere(
+          `PATCH /items/${child.id}`,
+          ({ body }) => JSON.stringify(body).includes("Refuse me"),
+          400,
+          "invalid_properties",
+        );
+      await once();
+      await binned(id);
+      expect(standing()).toHaveLength(2);
+      expect(summary()).toContain(
+        "task 1 stays in Todoist though it is in the bin in Marfa until Marfa has what changed in Todoist on its subtask 2: description",
+      );
+      expect(summary()).toContain("the server refused todoist.task");
+      marfa.stopRefusing();
+      await landed();
+      await landed();
+      expect(standing()).toEqual([]);
+    });
+
+    it.each([8_050, 8_090])(
+      "has a description of %i characters, which leaves no room for the connector's own notes",
+      async (length) => {
+        const { id } = await placed("1", { description: "Old" });
+        const description = "x".repeat(length);
+        duringRun(() => todoist.edit("1", { description }));
+        await binned(id);
+        expect(standing()).toEqual([]);
+        marfa.restore(id);
+        await landed();
+        await landed();
+        expect(standing()).toMatchObject([{ description }]);
+        expect(marfa.byId(id).properties["description"]).toBe(description);
+      },
+    );
+
+    it.each([
+      [150, 60],
+      [300, 40],
+    ])(
+      "goes with %i labels of %i characters, which is more than Marfa holds",
+      async (count, length) => {
+        const labels = Array.from(
+          { length: count },
+          (_, at) => `${String(at)}-${"l".repeat(length)}`,
+        );
+        const { id } = await placed("1", { labels });
+        await binned(id);
+        expect(standing()).toEqual([]);
+        expect(summary()).not.toContain("refused");
+      },
+    );
+
+    it.each([
+      ["completed", { checked: true, completed_at: "2026-12-20T08:00:00Z" }],
+      ["deleted", { is_deleted: true }],
+    ])(
+      "is as Todoist had it where the answer to the last reading is a full one, which leaves out a task just %s",
+      async (what, to) => {
+        const { id } = await placed("1", { description: "Old" });
+        duringRun(() => {
+          todoist.edit("1", { ...to, description: "Last" });
+          todoist.answersInFull = true;
+        });
+        await binned(id);
+        expect(todoist.answersInFull).toBe(false);
+        expect(standing()).toEqual([]);
+        marfa.restore(id);
+        await landed();
+        await landed();
+        expect(standing()).toMatchObject([
+          what === "completed"
+            ? { description: "Last", checked: true }
+            : { description: "Old", checked: false },
+        ]);
+      },
+    );
 
     it("is still in Todoist when what Todoist changed is too long to keep, until a run has read it", async () => {
       const { id } = await placed("1", { description: "Old" });
@@ -949,7 +1048,7 @@ describe("a mapping that leaves fields out", () => {
       await landed();
       expect(todoist.commands()).toEqual([]);
       expect(summary()).toContain(
-        `the vendor changed description of ${id} just before it went to the bin, which is too long to keep for a restore`,
+        `the vendor changed description of ${id} just before it went to the bin, and Marfa has no room to keep that for a restore`,
       );
       marfa.restore(id);
       await landed();

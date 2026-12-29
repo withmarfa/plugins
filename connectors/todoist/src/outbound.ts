@@ -592,8 +592,14 @@ async function reading(
 }
 
 // What changed in Todoist since, to the task about to go or to one below it, would go with it.
-async function reread(survey: Survey, todoist: Door): Promise<void> {
-  const { items, sync_token } = await todoist.since(survey.sync_token);
+async function reread(
+  taskId: string,
+  survey: Survey,
+  todoist: Door,
+): Promise<void> {
+  const { items, sync_token, full_sync } = await todoist.since(
+    survey.sync_token,
+  );
   survey.sync_token = sync_token;
   for (const task of items) {
     if (task.is_deleted === true) {
@@ -606,6 +612,19 @@ async function reread(survey: Survey, todoist: Door): Promise<void> {
     const siblings = survey.children.get(task.parent_id) ?? [];
     if (!siblings.includes(task.id)) siblings.push(task.id);
     survey.children.set(task.parent_id, siblings);
+  }
+  if (full_sync !== true) return;
+  // Todoist may answer a delta in full, with active tasks only (developer.todoist.com/api/v1, read 2026-12-19).
+  const active = new Set(items.map(({ id }) => id));
+  const going = [taskId];
+  for (const id of going) {
+    going.push(
+      ...(survey.children.get(id) ?? []).filter((one) => !going.includes(one)),
+    );
+    if (active.has(id) || survey.tasks.get(id)?.checked === true) continue;
+    const found = await todoist.task(id);
+    if (typeof found !== "string") survey.tasks.set(id, found);
+    else survey.tasks.delete(id);
   }
 }
 
@@ -732,7 +751,7 @@ async function carried(
   if (deleting) {
     if (kind === "trashed" && !made) {
       const survey = surveys.get(context);
-      if (survey !== undefined) await reread(survey, todoist);
+      if (survey !== undefined) await reread(taskId, survey, todoist);
       await keepHeld(item, taskId, timeZone, context, todoist);
     }
     // A trash deletes: closing a recurring task would move it to its next
@@ -791,9 +810,10 @@ async function keepHeld(
     await vouchBelow(task, taskId, survey, context, todoist, {
       binned: (row, { id }) => keepHeld(row, id, timeZone, context, todoist),
       active: async (row, one) => {
-        if ((await context.changedSince(row, entry(one))).length === 0) return;
+        const changed = await context.changedSince(row, entry(one));
+        if (changed.length === 0) return;
         throw new Unreachable(
-          `${staying(taskId)} until the next run, because its subtask ${one.id} changed in Todoist during this one`,
+          `${staying(taskId)} until Marfa has what changed in Todoist on its subtask ${one.id}: ${changed.join(", ")}`,
         );
       },
     });

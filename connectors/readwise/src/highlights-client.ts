@@ -30,6 +30,8 @@ export interface HighlightDetail {
   url: string | null;
   location?: number;
   location_type?: string;
+  // When Readwise last changed it, which the export calls `updated_at` (readwise.io/api_deva, read 2026-12-29).
+  updated?: string;
 }
 /** A source as Readwise shows it, the original title or author where none is set over it. */
 export interface SourceDetail {
@@ -235,5 +237,6 @@ function detail(value: unknown, id: number): HighlightDetail {
         location: value["location"],
         location_type: value["location_type"],
       }),
+    ...(typeof value["updated"] === "string" && { updated: value["updated"] }),
   };
 }

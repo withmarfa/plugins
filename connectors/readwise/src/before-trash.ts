@@ -17,7 +17,7 @@ import {
 } from "./highlight-outbound.js";
 import type { HighlightDetail } from "./highlights-client.js";
 import { ReadFailed } from "./http.js";
-import { colorFields, mapSource, properties, webUrl } from "./mapping.js";
+import { colorFields, date, mapSource, properties, webUrl } from "./mapping.js";
 import { text, type OutboundContext, type Vendor } from "./outbound-vendor.js";
 import {
   foldReaderNotes,
@@ -188,6 +188,7 @@ export async function keepHeld(
         reader_parent_id: document.parent_id,
       }
     : { text: detail?.text, note: detail?.note };
+  const changedAt = date(detail?.updated);
   const tags = document
     ? Object.keys(document.tags ?? {})
     : detail
@@ -206,13 +207,15 @@ export async function keepHeld(
             ...(detail !== undefined && { readwise_color: detail.color }),
           },
         )
-      : detail &&
-        readwiseAnswer(
-          change,
-          { ...detail, note: theirs.note ?? "" },
-          {},
-          tags,
-        );
+      : detail && {
+          ...readwiseAnswer(
+            change,
+            { ...detail, note: theirs.note ?? "" },
+            {},
+            tags,
+          ),
+          ...(changedAt !== undefined && { changed_at: changedAt }),
+        };
   const fields = only(
     properties({
       ...theirs,
@@ -249,14 +252,7 @@ export async function keepHeld(
     nothing(left) && !lost && beforeTrash === undefined
       ? undefined
       : (kept as unknown as JsonValue),
-    // The passage is kept above, where the row has none of it.
-    answer && {
-      ...answer,
-      properties: {
-        ...answer.properties,
-        reader_passage: item.properties["reader_passage"],
-      },
-    },
+    answer,
   );
   if (isKept) return;
   const without = inWords(

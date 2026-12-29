@@ -2165,6 +2165,7 @@ export class Connections {
     for (const [type, targets] of Object.entries(named)) {
       if (
         !spec.connections.has(type) ||
+        spec.unfit?.has(type) === true ||
         targets.some((target) => this.isOff(target.type))
       )
         continue;
@@ -2214,8 +2215,8 @@ export class Connections {
   }
 
   // Connects a row, now out of the bin, as a read of the vendor would have, but
-  // leaves it the one that it may hold where Marfa can't draw the vendor's. Answers
-  // the targets that Marfa doesn't hold, with nothing done, unless it `gaveUp`.
+  // leaves it as it is where Marfa can draw none of the vendor's. Answers the
+  // targets that Marfa doesn't hold, with nothing done, unless it `gaveUp`.
   async takeNewer(
     id: string,
     newer: NonNullable<Newer["connections"]>,
@@ -2236,8 +2237,7 @@ export class Connections {
       return unheld.map(({ at }) => targetOf(at).id);
     const named: Record<string, Target[]> = {};
     for (const [type, targets] of Object.entries(newer)) {
-      const kind = this.kinds.get(type);
-      if (kind === undefined) continue;
+      if (!this.kinds.has(type)) continue;
       const live: Target[] = [];
       const lost: string[] = [];
       for (const { at, position } of targets.map(placeOf)) {
@@ -2257,7 +2257,7 @@ export class Connections {
               : `${isKey(at) ? targetOf(at).id : at}, which was deleted for good`,
           );
       }
-      const keeps = lost.length > 0 && holdsOne(kind);
+      const keeps = lost.length > 0 && live.length === 0;
       if (!keeps) named[type] = live;
       if (lost.length === 0) continue;
       const left = keeps ? await this.liveOf(id, type) : [];

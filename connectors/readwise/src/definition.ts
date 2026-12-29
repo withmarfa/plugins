@@ -114,6 +114,8 @@ export function connector() {
           ),
           "excerpt-of",
         ],
+        // Said only where the row's own text is another, so neither is a change of Readwise's.
+        derived: ["reader_passage", "readwise_text"],
         policy: (item, entry, archiving) =>
           rowPolicy(highlightType.id, config, item, entry, archiving),
       },
