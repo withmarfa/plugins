@@ -30,7 +30,7 @@ export interface HighlightDetail {
   url: string | null;
   location?: number;
   location_type?: string;
-  // When Readwise last changed it, which the export calls `updated_at` (readwise.io/api_deva, read 2026-12-29).
+  // Taken to be the export's `updated_at`: readwise.io/api_deets shows both, and doesn't say that they agree.
   updated?: string;
 }
 /** A source as Readwise shows it, the original title or author where none is set over it. */
