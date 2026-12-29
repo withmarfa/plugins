@@ -502,7 +502,7 @@ describe("an item removed with an app's data while a write of it has no answer",
       await service.run();
       expect(service.deletes).toEqual([]);
       expect(harness.problems()["purges-let-go:removed"]).toContain(
-        write === "trash" ? "v-a" : '"made"',
+        write === "trash" ? "v-a" : id,
       );
       await service.run();
       expect(service.deletes).toEqual([]);
@@ -542,7 +542,7 @@ describe("an item removed with an app's data while a write of it has no answer",
     harness.server.mapping.kinds["entry"] = { enabled: false, tier: "feed" };
     harness.server.removeWithApp(id);
     await service.run();
-    expect(harness.problems()["purges-let-go:removed"]).toContain('"made"');
+    expect(harness.problems()["purges-let-go:removed"]).toContain(id);
     expect(service.deletes).toEqual([]);
     expect(harness.kept()["outbound"]).toBeUndefined();
   });
@@ -580,14 +580,32 @@ describe("a purge that waited, of an item that was restored and purged again", (
   );
 });
 
-it("names what is known of an item whose purge isn't sent", async () => {
-  const service = new Service("a", "b");
-  await service.run();
-  const id = binAndPurge("a");
-  harness.server.purgedLinks.delete(id);
-  await service.run();
-  expect(harness.problems()[`purge-unvouched:${id}`]).toMatch(
-    /"a".* the item held v-a/,
+// Conditions go to the log and to telemetry.
+describe("a condition on a purge that isn't sent", () => {
+  it.each([
+    ["an ID", "v-diary", "the item held v-diary,"],
+    ["an address", "someone@example.com/e1", "the item held …/e1,"],
+    ["a text", "My link", undefined],
+  ])(
+    "names the item by its ID and its link, never by a text or an address: %s",
+    async (_, link, shown) => {
+      const service = new Service("b");
+      await service.run();
+      const { id } = harness.server.insert(
+        undefined,
+        { title: "My diary", vendor_id: link },
+        own,
+        "person",
+      );
+      harness.server.trash(id);
+      harness.server.purgeById(id);
+      await service.run();
+      const condition = harness.problems()[`purge-unvouched:${id}`];
+      expect(condition).toContain(`the purge of ${id} is not`);
+      if (shown === undefined) expect(condition).not.toContain("held");
+      else expect(condition).toContain(shown);
+      expect([condition, ...harness.lines].join()).not.toMatch(/My|someone/);
+    },
   );
 });
 
@@ -1048,7 +1066,7 @@ it("compares an item whose agreement had no room again, once it has", async () =
   });
   harness.server.edit(id, { title: "Mine" });
   await service.run();
-  expect(harness.problems()[`oversized:${id}`]).toContain("isn't sent");
+  expect(harness.problems()[`oversized:${id}`]).toContain("is sent");
   expect(service.held.changes).toEqual([]);
   expect(harness.kept()["unkept"]).toEqual([id]);
   // No frame of the log names it from here on.

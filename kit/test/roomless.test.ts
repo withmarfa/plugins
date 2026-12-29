@@ -120,6 +120,8 @@ class Hub {
     for (const one of added) this.at.add(idOf(one));
     for (const one of removed) this.at.delete(idOf(one));
     if (changed.has("title")) this.title = String(item.properties["title"]);
+    if (kind === "trashed") this.isThere = false;
+    if (kind === "restored") this.isThere = true;
   }
 
   async run(): Promise<string[]> {
@@ -260,6 +262,31 @@ describe("what the vendor changed that Marfa has no room to agree", () => {
     },
   );
 
+  it("is an archive, which is written, and the condition says no more than that", async () => {
+    const hub = new Hub(3);
+    await hub.run();
+    await hub.run();
+    const { id } = row();
+    fill(2);
+    const read = hub.held.twoWayRead;
+    hub.isThere = false;
+    hub.held.twoWayRead = async (context) => {
+      await read?.(context);
+      await context.archive(own, ["v0"]);
+    };
+    for (let run = 0; run < 2; run += 1) {
+      expect(await hub.run()).toEqual([]);
+      expect(harness.server.byId(id).state).toBe("archived");
+      expect(said()).toContain(
+        `nothing that changes in Marfa of ${id} is sent`,
+      );
+    }
+    free();
+    expect(await hub.run()).toEqual([]);
+    expect(harness.problems()).toEqual({});
+    expect(harness.agreement(id)).toMatchObject({ state: "archived" });
+  });
+
   it("is written where the text of its tags can make room for it", async () => {
     const hub = new Hub(3);
     hub.held.tagKind = { tags: true };
@@ -327,6 +354,7 @@ describe("what the vendor changed that Marfa has no room to agree", () => {
     harness.server.trash(row().id);
     expect(await hub.run()).toEqual(["trashed Hub [] +0 -0"]);
     fill(10);
+    hub.isThere = true;
     hub.note = "The vendor's";
     for (let run = 0; run < 2; run += 1) {
       expect(await hub.run()).toEqual([]);
@@ -341,6 +369,44 @@ describe("what the vendor changed that Marfa has no room to agree", () => {
     expect(await hub.run()).toEqual([]);
     expect(harness.problems()).toEqual({});
   });
+});
+
+describe("a change of the vendor's with no room, of an item that is then binned", () => {
+  // Any item has no room for a text that long beside what a restore adds.
+  const long = "long ".repeat(4000);
+
+  it.each([
+    ["a position", false, "a full item", "between runs"],
+    ["a position", false, "a full item", "after a run"],
+    ["a position", false, "a long text", "between runs"],
+    ["a scope", false, "a long text", "between runs"],
+    ["a position", true, "a full item", "between runs"],
+    ["a scope", true, "a full item", "after a run"],
+  ] as const)(
+    "is there once the item is restored and has room (reads %s, revives: %s, %s, binned %s)",
+    async (reads, revive, why, when) => {
+      const hub = new Hub(3, reads);
+      hub.held.revive = revive;
+      await hub.run();
+      await hub.run();
+      const { id } = row();
+      if (why === "a full item") fill(10);
+      hub.note = why === "a long text" ? long : "The vendor's";
+      hub.position = 1;
+      if (when === "after a run") await hub.run();
+      harness.server.trash(id);
+      for (let run = 0; run < 2; run += 1) await hub.run();
+      harness.server.restore(id);
+      for (let run = 0; run < 2; run += 1) await hub.run();
+      free();
+      for (let run = 0; run < 2; run += 1) await hub.run();
+      expect(row().state).toBe("active");
+      expect(row().properties["note"] === hub.note).toBe(true);
+      expect(harness.kept()["state"]).toEqual({ position: 1 });
+      expect(harness.problems()).toEqual({});
+      expect(await hub.run()).toEqual([]);
+    },
+  );
 });
 
 describe("what a person changed that Marfa has no room to agree", () => {
@@ -380,7 +446,7 @@ describe("what a person changed that Marfa has no room to agree", () => {
     harness.server.edit(row().id, { title: "Mine" });
     for (let run = 0; run < 2; run += 1) {
       expect(await hub.run()).toEqual([]);
-      expect(said()).toMatch(/isn't sent.*fewer connections at the vendor/);
+      expect(said()).toMatch(/is sent.*fewer connections at the vendor/);
       expect(row().properties["title"]).toBe("Mine");
     }
     hub.keepOnly(100);

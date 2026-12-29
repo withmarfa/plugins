@@ -1739,11 +1739,16 @@ export class Rows {
     }
     const tags = this.tagsNoted(agreement, agreement.tags, entry);
     if (tags === undefined && (agreement.doubted === true || !isTold)) return;
-    this.store.set(row.id, {
+    const next: Agreement = {
       ...(isCascaded ? agreement : stateEdited(agreement, row)),
       ...(tags !== undefined && { tags }),
       doubted: true,
-    });
+    };
+    if (!this.store.hasRoomFor(row.id, next)) {
+      this.hooks.inboundRefused?.();
+      this.held += 1;
+    }
+    this.store.set(row.id, next);
   }
 
   // Whether the entry is older than what is known of the vendor's item.

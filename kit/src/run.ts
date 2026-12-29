@@ -553,10 +553,25 @@ const givenUpNamed = 5;
 
 const mostMisplaced = 500;
 const mostUnkept = 500;
+const roomlessText = (
+  id: string,
+  whose: "vendor" | "person" | "unsaved",
+): string =>
+  ({
+    vendor: `not all that the vendor changed of ${id} is written, and nothing changed of it in Marfa is sent`,
+    person: `what changed in Marfa of ${id} isn't sent`,
+    unsaved: `nothing that changes in Marfa of ${id} is sent`,
+  })[whose];
 // What is left in the agreement of an item to be made for the vendor's link.
 const linkRoom = 512;
-// What a condition shows of each of the vendor's IDs, which can be an address.
+// What a condition shows of each of the vendor's IDs.
 const nameBytes = 60;
+// A condition goes to the log and to telemetry, and a link can hold a person's
+// address, as a calendar's ID does, or a text or a web address that they typed.
+const shownLink = (link: string): string | undefined =>
+  /\s|^https?:/i.test(link)
+    ? undefined
+    : capBytes(link.replace(/[^/]+@[^/]+/g, "…"), nameBytes);
 
 // Thrown where a purge was about to be sent of an item that is in Marfa again.
 class ItemBack extends Error {}
@@ -5245,6 +5260,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         noted.push(id);
       }
       if (news.kept !== undefined) continue;
+      hooks.inboundRefused();
+      found.rows.held += 1;
       const over = (isCascaded ? row.trashed_with : undefined) ?? id;
       unkept.add(over);
       const change = await trashOf(over);
@@ -6598,55 +6615,45 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   // The last versions of purged items that the main read of the log doesn't show.
   const lastOfUnfollowed = new Map<string, Item>();
-  // What a purged item can be found by at the vendor.
-  const nameOf = (
-    id: string,
-  ): { title: string | undefined; link: string | undefined } => {
+  // The link that a purged item held, as far as a condition can show it.
+  const shownLinkOf = (id: string): string | undefined => {
     const { type, properties }: Pick<Item, "type" | "properties"> = read?.rows
       .get(id)
       ?.frames.at(-1)?.item ??
       lastOfUnfollowed.get(id) ??
       purged.get(id) ?? { type: "", properties: {} };
-    const hints = connector.types.find((one) => one.type.id === type)?.type
-      .display_hints;
-    const title = properties[hints?.title_field ?? "title"];
     const spec = specs.get(type);
     const link = spec && linkOf(spec, properties);
-    return {
-      title:
-        typeof title === "string" && title !== ""
-          ? JSON.stringify(capBytes(title, nameBytes))
-          : undefined,
-      link: link && capBytes(link, nameBytes),
-    };
+    return link && shownLink(link);
   };
-  const unvouchedPurges = new Map<string, ReturnType<typeof nameOf>>();
+  const unvouchedPurges = new Map<string, string | undefined>();
   const sayUnvouched = (ids: readonly string[]): void => {
-    for (const id of ids) unvouchedPurges.set(id, nameOf(id));
+    for (const id of ids) unvouchedPurges.set(id, shownLinkOf(id));
     const why = "since nothing shows which link the connector agreed for";
     if (unvouchedPurges.size > givenUpNamed) {
       for (const id of unvouchedPurges.keys())
         raised.delete(`purge-unvouched:${id}`);
       raised.set(
         "purges-unvouched",
-        `${String(unvouchedPurges.size)} purges are not carried, ${why} each. If the vendor still has them, delete them there: ${someOf([...unvouchedPurges].map(([id, { title, link }]) => title ?? link ?? id))}`,
+        `${String(unvouchedPurges.size)} purges are not carried, ${why} each. If the vendor still has them, delete them there: ${someOf([...unvouchedPurges].map(([id, link]) => link ?? id))}`,
       );
       return;
     }
-    for (const [id, { title, link }] of unvouchedPurges)
+    for (const [id, link] of unvouchedPurges)
       raised.set(
         `purge-unvouched:${id}`,
-        `the purge of ${title === undefined ? id : `${title} (${id})`} is not carried, ${why} it. If the vendor still has it, delete it there${link === undefined ? "" : `: the item held ${link}, which is not known to be the vendor's`}`,
+        `the purge of ${id} is not carried, ${why} it. If the vendor still has it, delete it there${link === undefined ? "" : `: the item held ${link}, which is not known to be the vendor's`}`,
       );
   };
   const atVendor = (ids: readonly string[]): string =>
     someOf(
       ids.map((id) => {
         const kept = linksHere.get(id) ?? store.purgedLinks.get(id);
-        const { title, link } = nameOf(id);
-        return kept === undefined
-          ? (link ?? title ?? id)
-          : capBytes(keptLink(kept).link, nameBytes);
+        return (
+          (kept === undefined
+            ? shownLinkOf(id)
+            : shownLink(keptLink(kept).link)) ?? id
+        );
       }),
     );
   const sayKept = (
@@ -12212,7 +12219,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const less = has ? "fewer connections" : "less";
     raised.set(
       `oversized:${id}`,
-      `${whose === "vendor" ? `not all that the vendor changed of ${id} is written, and nothing changed of it in Marfa is sent` : `what changed in Marfa of ${id} isn't sent`}, since Marfa keeps at most 16 KiB of what the two sides agreed for one item. It syncs again once the item has ${less} ${whose === "person" ? "in Marfa" : "at the vendor"}`,
+      `${roomlessText(id, whose)}, since Marfa keeps at most 16 KiB of what the two sides agreed for one item${has ? ", and an item has room for about 400 connections" : ""}. It syncs again once the item has ${less} ${whose === "person" ? "in Marfa" : "at the vendor"}`,
     );
   }
   const skipped = [...new Set([...store.skipped, ...answeredUnseen])];
