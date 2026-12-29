@@ -65,7 +65,10 @@ export function finerFields(
 
 type Properties = Readonly<Record<string, unknown>>;
 
-// The day and the time that a due date shows on a clock in its own zone.
+// The day that a due date shows on a clock in its own zone. A rule repeats by the
+// day at the shortest (EventKit, EKRecurrenceFrequency), so a completion always
+// moves the day, and another time on the same day is no other occurrence. One
+// that can't be read may repeat within a day, so there the time counts.
 function shownAt(row: Properties, entry = row): string | undefined {
   const zone = entry["timezone"];
   try {
@@ -76,7 +79,11 @@ function shownAt(row: Properties, entry = row): string | undefined {
       undefined,
       typeof zone === "string" ? zone : "UTC",
     );
-    return due === null ? undefined : `${due.date} ${due.time ?? ""}`;
+    if (due === null) return undefined;
+    const isWithinDay = String(entry["repeats"]).includes(unreadableRule);
+    return isWithinDay && due.time !== null
+      ? `${due.date} ${due.time}`
+      : due.date;
   } catch {
     // A date that Reminders can't hold names no occurrence.
     return undefined;
@@ -88,9 +95,10 @@ export const occurrences = {
     typeof entry["repeats"] === "string" ? shownAt(entry) : undefined,
   isShown: (row: Properties, entry: Properties): boolean =>
     row["due_at"] === entry["due_at"] || shownAt(row, entry) === shownAt(entry),
+  dates: ["due_at", "precision", "timezone"],
   completedBy: (row: Properties): readonly string[] =>
     row["status"] === "completed" || row["status"] === "canceled"
-      ? ["status", "due_at", "precision", "timezone"]
+      ? ["status"]
       : [],
 };
 
@@ -113,6 +121,7 @@ export function readLists(library: Library): List[] {
 }
 
 const units = ["day", "week", "month", "year"] as const;
+const unreadableRule = "Repeats by a rule Marfa can't read in full";
 
 function hasParts(rule: Repeat["rules"][number]): boolean {
   return [
@@ -130,8 +139,7 @@ export function repeatsOf(repeat: Repeat | null): string | null {
   if (repeat === null) return null;
   const said = repeat.rules.map((rule) => {
     const unit = rule.frequency === null ? undefined : units[rule.frequency];
-    if (!repeat.decoded || unit === undefined)
-      return "Repeats by a rule Marfa can't read in full";
+    if (!repeat.decoded || unit === undefined) return unreadableRule;
     const every = rule.interval ?? 1;
     let words =
       every === 1 ? `Every ${unit}` : `Every ${String(every)} ${unit}s`;
