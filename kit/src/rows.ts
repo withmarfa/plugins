@@ -1634,13 +1634,15 @@ export class Rows {
           status,
           mark(held(cleaned(entry.properties), status)),
         );
+      const { carriedAs } = agreement;
+      // The trash closed none of those that the mapping moved meanwhile.
+      const moved = carriedAs?.entered === false ? carriedAs.fields : [];
       agreement = outOfBin(
         agreement,
-        changedInMarfa(
-          agreement,
-          this.kind.fields.filter((field) => field !== status),
-          row.properties,
-        ),
+        [
+          ...moved,
+          ...changedInMarfa(agreement, this.kind.fields, row.properties),
+        ].filter((field) => field !== status),
       );
     }
     const merging = { entry, row, agreement, moved };
