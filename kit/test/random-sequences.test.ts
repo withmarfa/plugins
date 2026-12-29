@@ -143,6 +143,8 @@ class Unit {
   disputed = false;
   // What a person set that no run is to send, until one side changes it.
   aside: Value | undefined;
+  // What the two sides hold where they were agreed to differ.
+  apart: string | undefined;
   // Each of those, since setting one again over an unsent edit changes nothing.
   readonly asides = new Set<Value>();
   // Set back to what the service last said while the kind was off, so no change, or
@@ -199,6 +201,11 @@ class Unit {
     return this.typed.has(`${side} ${String(value)}`);
   }
   private readonly typed = new Set<string>();
+
+  // A person made the item with it.
+  typedAs(value: Value): void {
+    this.typed.add(`marfa ${String(value)}`);
+  }
 
   set(side: Side, value: Value, at: number): void {
     const { from } = this.here[side];
@@ -401,10 +408,10 @@ class Unit {
   }
 
   // What a person set and no run has carried is agreed as it stands.
-  setAside(): void {
+  setAside(isUnmade = false): void {
     const { value } = this.here.marfa;
-    if (!this.waits()) return;
-    if (value === this.heard) {
+    if (!isUnmade && !this.waits()) return;
+    if (!isUnmade && value === this.heard) {
       this.unmade = value;
       return;
     }
@@ -483,6 +490,10 @@ interface Thing {
   // Made by a person in Marfa, and not known to be made at the service, which may
   // hold it all the same.
   unmade?: { asked?: Readonly<Record<string, Value>> };
+  // Made by a person in Marfa.
+  readonly isOwners?: true;
+  // What stood in the note's field before the mapping filled it from the note.
+  standing?: unknown;
 }
 
 function unitOf({ id, units }: Thing, name: string): Unit {
@@ -567,6 +578,8 @@ class Sequence {
     Thing,
     { readonly place: string; readonly value: Value }
   >();
+  // Those whose note no run has yet looked for in its new place, which is empty.
+  private readonly emptied = new Set<Thing>();
   // What the kit wrote of the kind in the last run that ended well, and in this.
   private written = "";
   private writes = "";
@@ -582,10 +595,10 @@ class Sequence {
     this.repeats = this.chance(0.5);
     this.remaps = this.chance(0.5);
     this.connects = this.chance(0.5);
-    this.makes = !this.remaps && this.chance(0.7);
+    this.makes = this.chance(0.6);
     this.asText = (this.remaps || this.makes) && this.chance(0.3);
     this.returns = this.remaps && this.chance(0.5);
-    if (!this.remaps && this.chance(0.5)) this.held.revive = "delivered";
+    if (this.chance(0.5)) this.held.revive = "delivered";
     if (this.hasStatus) {
       this.held.kindType = kindType;
       this.held.kindFields = [...testFields, "status"];
@@ -789,6 +802,16 @@ class Sequence {
     };
   }
 
+  // No run has yet to take up a change of the mapping.
+  private get isSettled(): boolean {
+    return (
+      this.on &&
+      !this.begins &&
+      this.noteAt === this.notePlace &&
+      this.harness.server.mapping.rewrites.length === 0
+    );
+  }
+
   private get hasStatus(): boolean {
     return this.remaps || this.makes;
   }
@@ -950,7 +973,9 @@ class Sequence {
   // where it keeps none.
   private create(change: Change): string {
     const one = this.named(change.item);
-    if (one?.unmade === undefined)
+    // One that the kind left, and came back to.
+    if (one === undefined) return `v-${change.item.id}`;
+    if (one.unmade === undefined)
       throw new Error(`${change.item.id} is made twice`);
     this.look();
     const failing = this.failing === "refused" ? undefined : this.failing;
@@ -977,7 +1002,8 @@ class Sequence {
       for (const [name, value] of Object.entries(asked)) {
         const unit = unitOf(one, name);
         // It starts an item with no status as open.
-        if (value === noStatus) unit.starts("open");
+        if (value === noStatus)
+          unit.starts(name === "status" ? "open" : noStatus);
         else if (unit.value("service") !== value || unit.waits())
           unit.sent(value, true, true);
       }
@@ -1013,6 +1039,7 @@ class Sequence {
       }
       const tags = this.harness.server.tags.get(row.id) ?? [];
       for (const [name, unit] of one.units) {
+        if (name === "note" && this.emptied.has(one)) continue;
         const value = isField(name)
           ? this.shown(row, name)
           : isConnection(name)
@@ -1187,6 +1214,7 @@ class Sequence {
           ]);
     if (waiting && this.onto === other) return;
     this.look();
+    if (way === "back") this.forgetOwners();
     for (const one of this.things.values()) {
       const row = this.row(one);
       const note = unitOf(one, "note");
@@ -1208,21 +1236,27 @@ class Sequence {
       if (way === "back" || way === "with its rows") this.strays.delete(one);
       if (way.endsWith("type") || way.endsWith("rows")) {
         const status = unitOf(one, "status");
-        if (this.isInexact(status.value("marfa"))) status.setAside();
+        if (this.isInexact(status.value("marfa")))
+          status.setAside(one.unmade !== undefined);
       }
       if (way !== "to another field" || row?.type !== other) continue;
+      if (one.unmade !== undefined) {
+        this.moveUnmade(one, note, row);
+        continue;
+      }
       note.setAside();
-      if (note.aside !== undefined)
+      // An edit over what stood there before the mapping filled it isn't named.
+      if (note.aside !== undefined && one.standing === undefined)
         this.strays.set(one, { place: this.noteAt, value: note.aside });
       note.aside = undefined;
       // A run that stopped may leave it to the next to say so.
       const disputed = note.disputed || note.contested();
       note.settle();
       note.disputed = disputed;
+      if (note.value("service") === noStatus) this.empty(one, note, row);
     }
     if (way === "on" || way === "off") this.on = this.begins = way === "on";
-    else if (way === "to another field")
-      this.notePlace = this.notePlace === "note" ? "summary" : "note";
+    else if (way === "to another field") this.notePlace = this.otherPlace;
     else this.onto = way === "back" ? testType.id : other;
     if (this.onto !== other) this.notePlace = "note";
     this.mapOnto();
@@ -1235,6 +1269,41 @@ class Sequence {
       });
     this.harness.server.saveMapping();
     this.steps.push(`the owner maps the kind ${way}`);
+  }
+
+  // What a person made on the type that the kind leaves is theirs, and stays there
+  // with nothing carried either way, a purge included.
+  private forgetOwners(): void {
+    for (const one of [...this.things.values()]) {
+      const { type } = this.row(one) ?? { type: other };
+      if (one.isOwners !== true || type !== other) continue;
+      this.things.delete(one.id);
+      this.strays.delete(one);
+    }
+  }
+
+  // The note stays in the field that the mapping leaves. A create that was kept
+  // before it holds the note, and any other is sent without one.
+  private moveUnmade(one: Thing, note: Unit, row: Row): void {
+    const held = row.properties[this.noteAt];
+    const value = typeof held === "string" ? held : noStatus;
+    const asked = this.held.journaled ? one.unmade?.asked : undefined;
+    if (asked !== undefined && value !== asked["note"])
+      this.strays.set(one, { place: this.noteAt, value });
+    note.settle();
+    this.empty(one, note, row);
+  }
+
+  // The service holds no note to fill the new field with, so what a person has
+  // there stands until one side changes it.
+  private empty(one: Thing, note: Unit, row: Row): void {
+    one.standing = row.properties[this.otherPlace];
+    note.carried("marfa", noStatus);
+    this.emptied.add(one);
+  }
+
+  private get otherPlace(): string {
+    return this.notePlace === "note" ? "summary" : "note";
   }
 
   // Trashes an item in Marfa, restores one or purges one, with an edit beside it
@@ -1428,8 +1497,10 @@ class Sequence {
     server.beforeAnswer = undefined;
     server.stopRefusing();
     this.failing = undefined;
-    if (code === 0 && this.on && server.mapping.rewrites.length === 0)
+    if (code === 0 && this.on && server.mapping.rewrites.length === 0) {
       this.noteAt = this.notePlace;
+      this.emptied.clear();
+    }
     this.look();
     if (this.missed)
       for (const { id, units } of this.things.values())
@@ -1680,6 +1751,10 @@ class Sequence {
         const wanted = unit.wanted();
         if ((!field || this.naming.has(key)) && unit.asides.has(here))
           unit.aside ??= here;
+        if (name === "note" && here !== there && one.standing === here) {
+          unit.settle();
+          continue;
+        }
         if (unit.aside !== undefined) {
           if (field) this.unsent(one, name, unit.aside, here);
           if (here === there || here !== unit.aside) unit.aside = undefined;
@@ -1692,8 +1767,11 @@ class Sequence {
           continue;
         }
         // A person who undoes an unsent edit changes what the row was agreed to
-        // hold, as if they had set it.
-        if (field && this.words.has(key) && unit.asides.size > 0) {
+        // hold, as if they had set it, and it stands so in later rounds.
+        const pair = `${String(here)}, ${String(there)}`;
+        if (field && this.words.has(key) && unit.asides.size > 0)
+          unit.apart = pair;
+        if (unit.apart === pair) {
           unit.settle();
           continue;
         }
@@ -1814,18 +1892,17 @@ class Sequence {
     const row = this.harness.server.insert(
       undefined,
       Object.fromEntries(
-        Object.entries(values).flatMap(([name, value]) =>
-          value === noStatus
-            ? []
-            : [
-                [
-                  name === "status" && this.asText && this.onto === other
-                    ? "progress"
-                    : name,
-                  value,
-                ],
-              ],
-        ),
+        Object.entries(values).flatMap(([name, value]) => {
+          const place =
+            this.onto !== other
+              ? name
+              : name === "note"
+                ? this.notePlace
+                : name === "status" && this.asText
+                  ? "progress"
+                  : name;
+          return value === noStatus ? [] : [[place, value]];
+        }),
       ),
       this.onto,
       "person",
@@ -1853,7 +1930,10 @@ class Sequence {
       kept: false,
       waited: false,
       unmade: {},
+      isOwners: true,
     });
+    for (const [name, value] of Object.entries(values))
+      this.things.get(id)?.units.get(name)?.typedAs(value);
     this.newest = id;
     this.steps.push(`a person makes ${id}, ${values.status}`);
   }
@@ -1869,7 +1949,7 @@ class Sequence {
       for (let step = 0; step < 3; step += 1) {
         // Its status is often set before a run has read it back.
         const last = this.newest;
-        if (this.makes && this.chance(0.5)) this.make();
+        if (this.makes && this.isSettled && this.chance(0.5)) this.make();
         if (last !== undefined && this.chance(0.4))
           this.edit(this.pick(["marfa", "marfa", "service"]), {
             id: last,
