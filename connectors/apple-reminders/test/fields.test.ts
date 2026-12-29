@@ -321,6 +321,30 @@ describe("each field both ways", () => {
     },
   );
 
+  it.each([null, "Europe/Paris"])(
+    "is a calendar date once its time is taken off on the phone, and an instant once it has one again, in the zone %s",
+    async (timeZone) => {
+      const date = "2031-01-10";
+      const timed = { date, time: "09:00", timeZone };
+      const one = w.bridge.reminder("Plan", w.inbox, { due: timed });
+      await ok(w);
+      const before = { ...reminderRow(w, one.id).properties };
+      expect(before["precision"]).toBe("time");
+      const sent = writes(w).length;
+
+      w.bridge.edit(one.id, { due: { date, time: null, timeZone: null } });
+      await ok(w);
+      const { properties } = reminderRow(w, one.id);
+      expect(properties).toMatchObject({ due_at: date, precision: "day" });
+      expect(properties["timezone"] ?? null).toBeNull();
+
+      w.bridge.edit(one.id, { due: timed });
+      await ok(w);
+      expect(reminderRow(w, one.id).properties).toEqual(before);
+      expect(writes(w)).toHaveLength(sent);
+    },
+  );
+
   it("never writes a due date equal to the one Reminders holds", async () => {
     const one = w.bridge.reminder("Same", w.inbox, {
       due: { date: "2031-02-02", time: "10:00", timeZone: "America/New_York" },

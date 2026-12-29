@@ -18,7 +18,6 @@ import {
   held,
   laterThan,
   mark,
-  marksOf,
   noteEdited,
   noteWaiting,
   occurredKey,
@@ -36,6 +35,7 @@ import {
   withoutSentEdges,
   withSent,
   withSentAs,
+  type SentValue,
   withSentEdges,
   type Agreement,
   type EdgeWrite,
@@ -122,6 +122,8 @@ import {
   type Unwritten,
   type Spec,
   specFor,
+  finerOf,
+  sentValues,
 } from "./rows.js";
 import { pointerNames } from "./pointer.js";
 import { cleaned, instant } from "./values.js";
@@ -476,6 +478,19 @@ function summarize(
   return summary;
 }
 
+// What the run did that needs nothing of the owner, in the room that is left.
+function withRemarks(summary: string, remarks: ReadonlySet<string>): string {
+  let text = summary;
+  let left = remarks.size;
+  for (const remark of remarks) {
+    if (text.length + 2 + remark.length > reportCap - moreNote)
+      return `${text}. ${String(left)} more ${left === 1 ? "note is" : "notes are"} in the connector's log`;
+    text += `. ${remark}`;
+    left -= 1;
+  }
+  return text;
+}
+
 function sending(change: Change): string {
   const ids = (items: readonly Item[]): string[] =>
     items.map((item) => item.id).sort();
@@ -703,6 +718,7 @@ export function specsOf<E extends SettingsDeclaration>(
           policy: kind.policy,
           finer: kind.finer,
           readBack: kind.readBack,
+          occurrences: kind.occurrences,
           merges: kind.merges,
           unreadable: kind.unreadable,
           type: kind.type.id,
@@ -3216,6 +3232,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       .map((spec) => `${applied.plan?.map.out(spec.type) ?? spec.type}+owner`),
   ];
   const raised = new Map<string, string>(applied.conditions);
+  const remarks = new Set<string>();
+  const remark = (message: string): void => {
+    logger.info(message);
+    remarks.add(message);
+  };
   for (const [key, condition] of setup.narrowed?.conditions ?? []) {
     raised.set(key, condition);
   }
@@ -3858,6 +3879,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     note: (message: string): void => {
       logger.info(message);
     },
+    remark,
     dealtWith: (type: string, entry: Entry): void => {
       aside.letGo({ type, entry, link: linkIn(type, entry) });
     },
@@ -5101,6 +5123,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (kind === "created" || made !== undefined || compared.length === 0)
       return;
     const { rows } = lane(item.type);
+    rows.agreeDates(now, item);
     const moved = rows.movedIn(now, item, compared).map(namedField);
     if (moved.length > 0)
       throw new Moved(
@@ -5116,15 +5139,24 @@ export async function runOnce<E extends SettingsDeclaration>(
     // The row's agreement with it, or none where that has no room for it.
     readonly kept: Agreement | undefined;
   }
-  // Without `theirs` where it has no room for that beside what a restore adds.
+  const withoutMove = (agreement: Agreement): Agreement => {
+    const { movedOn, ...newer } = agreement.newer ?? { properties: {} };
+    if (movedOn === undefined) return agreement;
+    const next = { ...agreement, newer };
+    if (Object.keys({ ...newer.properties, ...newer.connections }).length === 0)
+      Reflect.deleteProperty(next, "newer");
+    return next;
+  };
+  // Without `theirs`, and then `movedOn`, where it has no room for that beside what
+  // a restore adds.
   const withRoom = (agreement: Agreement): Agreement | undefined => {
     const next = { ...agreement };
     if (!fits(next, restoreBytes)) Reflect.deleteProperty(next, "theirs");
-    const kept = JSON.stringify([next.beforeTrash, next.newer]);
-    return Buffer.byteLength(kept) <= beforeTrashBytes &&
-      fits(next, restoreBytes)
-      ? next
-      : undefined;
+    return [next, withoutMove(next)].find(
+      (one) =>
+        Buffer.byteLength(JSON.stringify([one.beforeTrash, one.newer])) <=
+          beforeTrashBytes && fits(one, restoreBytes),
+    );
   };
   // What an entry holds that is newer than what the two sides agreed on the row:
   // nothing, what a restore is to have of it, or more than the row has room for.
@@ -5135,11 +5167,15 @@ export async function runOnce<E extends SettingsDeclaration>(
     entry: Entry,
   ): Promise<News> => {
     const { source_id } = entry;
-    const now = rows.isBehind(agreement, item, entry)
+    const isBehind = rows.isBehind(agreement, item, entry);
+    const now = isBehind
       ? { source_id, properties: {}, keep: spec.fields }
       : entry;
     const { newer } = agreement;
     const properties = rows.newerOf(item, agreement, now);
+    const movedOn = isBehind
+      ? newer?.movedOn
+      : rows.movedOnIn(item, agreement, now);
     const connected = {
       ...without(
         newer?.connections,
@@ -5163,16 +5199,24 @@ export async function runOnce<E extends SettingsDeclaration>(
         : undefined);
     const kept: Agreement = {
       ...agreement,
-      ...((named.length > 0 || newer !== undefined) && {
+      ...((named.length > 0 ||
+        movedOn !== undefined ||
+        newer !== undefined) && {
         newer: {
           properties,
           ...(changedAt !== undefined && { changed_at: changedAt }),
+          ...(movedOn !== undefined && { movedOn }),
           ...(Object.keys(connected).length > 0 && { connections: connected }),
         },
       }),
       ...(tags !== undefined && { tags }),
     };
-    return { named, kept: named.length === 0 ? kept : withRoom(kept) };
+    const roomy =
+      named.length === 0 && movedOn === undefined ? kept : withRoom(kept);
+    return {
+      named,
+      kept: roomy ?? (named.length === 0 ? withoutMove(kept) : undefined),
+    };
   };
   // The trashes whose delete would take what the vendor changed and a restore
   // couldn't bring back.
@@ -5429,6 +5473,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       },
     },
     log,
+    remark,
     secret,
     setLink: async (item, value) => {
       const { rows, spec } = lane(item.type);
@@ -6138,7 +6183,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     const sent = [...change.changed].filter((field) => !moved.includes(field));
     store.set(id, {
       ...withSentEdges(
-        withSent(agreement, marksOf(sent, properties)),
+        withSent(
+          agreement,
+          sentValues(lane(change.item.type).spec, sent, properties),
+        ),
         sentOf(connected),
       ),
       ...((tags !== undefined || favorite !== undefined) && {
@@ -8293,7 +8341,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   interface Sending {
     readonly id: string;
-    readonly marks: Readonly<Record<string, string>>;
+    readonly values: Readonly<Record<string, SentValue>>;
     readonly edges: Readonly<Record<string, EdgeWrite>>;
     // It takes the row's item into the vendor's bin, or out of it.
     readonly bins: boolean;
@@ -8308,10 +8356,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     sends: Iterable<Sending>,
   ): Promise<ReadonlySet<string>> => {
     const keeping: string[] = [];
-    for (const { id, marks, edges, bins } of sends) {
+    for (const { id, values, edges, bins } of sends) {
       const agreement = store.get(id);
       if (agreement === undefined) continue;
-      const marked = withSentEdges(withSent(agreement, marks), edges);
+      const marked = withSentEdges(withSent(agreement, values), edges);
       const next: Agreement =
         bins && marked.doubted !== true ? { ...marked, doubted: true } : marked;
       if (next === agreement) {
@@ -8414,13 +8462,14 @@ export async function runOnce<E extends SettingsDeclaration>(
       const plan = planOf(lane(type).spec, found.item, agreement);
       if (plan.skip !== undefined || plan.changeKind === "created") return [];
       const bins = movesBin(plan.current, agreement);
-      if (plan.changeKind === "trashed") return [{ id, marks: {}, bins }];
-      if (isWaiting(id)) return [{ id, marks: {}, bins }];
+      if (plan.changeKind === "trashed") return [{ id, values: {}, bins }];
+      if (isWaiting(id)) return [{ id, values: {}, bins }];
       if (waitsUnseen(type, id)) return [];
       const { item, changed } = sendable(plan.kind, plan.current, agreement);
       if (carriesConnections(plan, agreement))
         moving.push({ item, spec: plan.kind, agreement });
-      return [{ id, marks: marksOf(changed, item.properties), bins }];
+      const values = sentValues(plan.kind, changed, item.properties);
+      return [{ id, values, bins }];
     });
     const moved =
       moving.length === 0 ? undefined : await connections.changesOf(moving);
@@ -9152,9 +9201,14 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (newer === undefined) continue;
       if (!(await found.rows.takeNewer(id))) {
         behind.add(id);
+        const named = Object.keys(newer.properties).map(namedField).join(", ");
+        const what =
+          named === ""
+            ? "the vendor took it on to another occurrence just before its trash, and that"
+            : `what the vendor changed of it just before its trash, ${named},`;
         raised.set(
           `restore-waits:${id}`,
-          `the restore of ${id} waits for the next run, since what the vendor changed of it just before its trash, ${Object.keys(newer.properties).map(namedField).join(", ")}, could not be written to it in this one`,
+          `the restore of ${id} waits for the next run, since ${what} could not be written to it in this one`,
         );
       }
       if (newer.connections === undefined) continue;
@@ -9325,9 +9379,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     const edges = sentOf(moved);
     // The save for all of them holds these, but where the row changed since.
     const keeps = async (): Promise<boolean> => {
-      const marks = marksOf(changed, current.properties);
+      const values = sentValues(kind, changed, current.properties);
       const bins = movesBin(current, agreement);
-      const sends = [{ id: current.id, marks, edges, bins }];
+      const sends = [{ id: current.id, values, edges, bins }];
       return !(await keepSent(sends)).has(current.id);
     };
     if (
@@ -9645,6 +9699,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       state: later ? "active" : agreedState(item.state),
       changed,
       answered,
+      coarsely: (properties) => finerOf(kind, { properties }, answered),
+      occurrences: kind.occurrences,
     });
     if (base?.paired !== undefined) next.paired = { ...base.paired };
     const taken = answered === undefined ? undefined : item.trashed_at;
@@ -12109,7 +12165,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       outcome: failure === undefined ? "succeeded" : "failed",
       started_at: startedAt.toISOString(),
       finished_at: finishedAt.toISOString(),
-      summary: cap(logger.redact(summarize(counts, standing, shown))),
+      summary: cap(
+        logger.redact(withRemarks(summarize(counts, standing, shown), remarks)),
+      ),
       ...(setup.requested !== undefined && {
         run_requested_at: setup.requested,
       }),

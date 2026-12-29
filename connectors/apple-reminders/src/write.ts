@@ -28,12 +28,12 @@ import { UnsendableDate } from "@withmarfa/connector/zones";
 import { answerOf, uuidFor, type Answer, type NotApplied } from "./answers.js";
 import { dueOfFields, sameDue } from "./dates.js";
 import type { Due, Library, List, Reminder } from "./library.js";
-import { keptOccurrence, type Memory } from "./memory.js";
 import {
   childOf,
   inCollection,
   listEntry,
   listType,
+  occurrences,
   priorityNumber,
   priorityOf,
   readLists,
@@ -50,7 +50,6 @@ export type WriteContext = WatchContext<Settings>;
 
 export interface Writing {
   readonly source: string;
-  readonly memory: Memory;
 }
 
 // Tags Marfa keeps for itself, never sent to Reminders.
@@ -368,7 +367,7 @@ export function carry(
   context: WriteContext,
   writing: Writing,
 ): Promise<Entry | undefined> {
-  const session = sessionFor(context, writing.memory);
+  const session = sessionFor(context);
   return guarded(change.item, context, session, (sending) =>
     carried(change, context, session, writing, sending),
   );
@@ -379,7 +378,7 @@ export function remake(
   context: WriteContext,
   writing: Writing,
 ): Promise<boolean> {
-  const session = sessionFor(context, writing.memory);
+  const session = sessionFor(context);
   return guarded(change.item, context, session, (sending) =>
     remade(change, context, session, writing, sending),
   );
@@ -986,22 +985,18 @@ async function changeReminder(
   checkRow(item, session.list(current.list), writing);
   const set = setOf(change, current, library, context);
 
-  let occurrence: Due | undefined;
-  let repeating = false;
+  let completes = false;
   if (change.changed.has("status")) {
     const status = item.properties["status"];
     const done = status === "completed" || status === "canceled";
     if (done && current.repeat !== null && !current.completed) {
-      // A completion names the occurrence the person saw, so one made on the
-      // phone as well between two runs uses up one occurrence, not two.
-      repeating = true;
-      delete set["due"];
-      const kept = keptOccurrence(writing.memory, current.id);
-      if (kept === undefined)
-        throw new Unreachable(
-          `${named(item)} repeats, and its occurrence is known once a run has read it, so the completion waits for the next run`,
-        );
-      if (sameDue(kept, current.due)) occurrence = kept;
+      context.holdIfMoved(change, reminderEntry(current, library), [
+        "status",
+        ...occurrences.dates,
+      ]);
+      completes = true;
+      // A reminder that repeats keeps a date, which the completion moves on.
+      if (set["due"] === null) delete set["due"];
     } else if (done !== current.completed) {
       set["completed"] = done;
     }
@@ -1055,45 +1050,66 @@ async function changeReminder(
     }
   }
 
-  if (
-    Object.keys(set).length === 0 &&
-    tags === undefined &&
-    occurrence === undefined
-  )
-    return repeating ? undefined : reminderEntry(current, library);
-
-  const body: Record<string, JsonValue> = {
-    request: uuidFor(
-      item.id,
-      "change",
-      current.etag,
-      JSON.stringify([set, tags, occurrence]),
-    ),
-    etag: current.etag,
-  };
-  if (Object.keys(set).length > 0) body["set"] = set;
-  if (tags !== undefined) body["tags"] = tags;
-  if (occurrence !== undefined) body["occurrence"] = { ...occurrence };
-  sending(body);
-  const answer = answerOf(
-    await session.bridge.send(`/v1/reminders/reminders/${link}/change`, body),
-  );
-  session.took(answer);
-  const missed = missedParts(item, answer, context);
-  if (missed.length > 0)
-    throw new Unreachable(
-      `Reminders doesn't show the ${missed.map((one) => one.part).join(", ")} of ${named(item)} as changed, so the next run reads it again and sends what is missing`,
-      answer.reminder === null
-        ? {}
-        : {
-            connections: reminderEntry(answer.reminder, await session.library())
-              .connections,
-          },
+  const send = async (
+    { etag }: Reminder,
+    parts: Readonly<Record<string, JsonValue | undefined>>,
+  ): Promise<Reminder | null> => {
+    const body = {
+      request: uuidFor(item.id, "change", etag, JSON.stringify(parts)),
+      etag,
+      ...parts,
+    };
+    sending(body);
+    const answer = answerOf(
+      await session.bridge.send(`/v1/reminders/reminders/${link}/change`, body),
     );
-  // A repeating reminder's completion is answered by the next read, which
-  // brings the series back open on its next date.
-  if (repeating || answer.reminder === null) return undefined;
-  return reminderEntry(answer.reminder, await session.library());
+    session.took(answer);
+    const missed = missedParts(item, answer, context);
+    if (missed.length > 0)
+      throw new Unreachable(
+        `Reminders doesn't show the ${missed.map((one) => one.part).join(", ")} of ${named(item)} as changed, so the next run reads it again and sends what is missing`,
+        answer.reminder === null
+          ? {}
+          : {
+              connections: reminderEntry(
+                answer.reminder,
+                await session.library(),
+              ).connections,
+            },
+      );
+    return answer.reminder ?? null;
+  };
+  const parts = {
+    ...(Object.keys(set).length > 0 && { set }),
+    ...(tags !== undefined && { tags }),
+  };
+
+  if (!completes) {
+    if (Object.keys(parts).length === 0) return reminderEntry(current, library);
+    const changed = await send(current, parts);
+    return changed === null
+      ? undefined
+      : reminderEntry(changed, await session.library());
+  }
+  // The bridge refuses a date and a completion in one change.
+  const isDated = set["due"] !== undefined;
+  const dated = isDated ? await send(current, parts) : current;
+  if (dated === null)
+    throw new Unreachable(
+      `Reminders doesn't show ${named(item)} with its new date, so its completion waits for the next run`,
+    );
+  if (isDated)
+    context.holdIfMoved(change, reminderEntry(dated, await session.library()), [
+      "status",
+      ...occurrences.dates,
+    ]);
+  if (dated.due === null)
+    throw new Refused(
+      `${named(item)} repeats with no due date in Reminders, so there is no occurrence to complete`,
+    );
+  await send(dated, { ...(!isDated && parts), occurrence: { ...dated.due } });
+  // The next read brings the reminder back open on its next date.
+  return undefined;
 }
 
 async function deleteReminder(
@@ -1352,10 +1368,9 @@ export async function preflight(
     readonly trashes: readonly Change[];
   },
   context: PreflightContext<Settings>,
-  writing: Writing,
 ): Promise<void> {
   if (context.env.apple_reminders_read_only) return;
-  const session = sessionFor(context, writing.memory);
+  const session = sessionFor(context);
   const library = await session.library();
   const seen = new Set<string>();
   const inLibrary: Deleting[] = [];

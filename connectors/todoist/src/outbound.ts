@@ -29,6 +29,7 @@ import {
   langOf,
   isGone,
   namedZoneOf,
+  occurrences,
   priorityFor,
   recurrenceTextOf,
   sourceId,
@@ -411,11 +412,29 @@ function isCompleted(item: Item): boolean {
   return item.properties["status"] === "completed";
 }
 
-// The row's moment is in the id because a transition moves no version: a
-// restore carried as an edit must not reuse the edit before it. A run replayed
-// after a failure shows the same row, so it sends the same command.
-function commandId(item: Item, type: string): string {
-  return uuidFor(item.id, String(item.version), item.updated_at, type);
+// Todoist skips a uuid that it ran, even once somebody undid what it did (Sync API, Command UUID, read 2026-12-29), so it is of what is sent and the task as it was decided on. The reference doesn't promise that every change moves `updated_at`, so it is of the row's version too: a task completed, reopened and completed again can look as it did at first.
+function commandId(
+  { id, version }: Item,
+  type: string,
+  args: Readonly<Record<string, unknown>>,
+  task: TodoistItem,
+): string {
+  return uuidFor(
+    id,
+    String(version),
+    type,
+    JSON.stringify(args),
+    JSON.stringify([
+      task.updated_at,
+      task.content,
+      task.description,
+      task.priority,
+      task.due,
+      task.checked,
+      task.project_id,
+      task.section_id,
+    ]),
+  );
 }
 
 export function carry(
@@ -770,15 +789,16 @@ async function carried(
 
   const task = await held(taskId, kind, todoist);
   if (task === undefined) return;
+  const entered = (one: TodoistItem): Entry =>
+    entryOf(String(context.state.get("account")), timeZone, one);
   context.holdIfMoved(
     change,
-    entryOf(String(context.state.get("account")), timeZone, task),
+    entered(task),
     // Todoist takes no completion time.
     [...change.changed].filter((field) => field !== "completed_at"),
   );
-  await sync(
+  const updated = await sync(
     item,
-    kind,
     changed,
     taskId,
     task,
@@ -786,10 +806,62 @@ async function carried(
     written,
     lang,
     todoist,
-    unfinished,
-    statusChanged,
   );
-  await readBack(item, made ? undefined : changed, taskId, task.due, todoist);
+  const finishes =
+    statusChanged && isCompleted(item) !== (task.checked === true);
+  const rules = made || changed.has("recurrence_text");
+  const isNext =
+    updated &&
+    (finishes || rules || destination(item, task, changed) !== undefined);
+  // The next command is decided on the task as the update left it: a close takes a repeating task on from whatever date it is at.
+  let now = isNext ? await held(taskId, kind, todoist) : task;
+  if (now === undefined) return;
+  const unread = rules ? unreadRule(item, now) : undefined;
+  const before = recurrenceTextOf(task.due);
+  if (unread !== undefined && before !== undefined) {
+    await putBack(item, now, before, task.due, todoist);
+    now = await held(taskId, kind, todoist);
+    if (now === undefined) return;
+  }
+  if (isNext)
+    context.holdIfMoved(change, entered(now), [
+      "status",
+      "project_id",
+      "section_id",
+    ]);
+  const isNew = made || unfinished;
+  // A close would end what was to repeat.
+  const stays =
+    finishes &&
+    isCompleted(item) &&
+    unread !== undefined &&
+    before === undefined;
+  if (finishes && !stays && !(isNew && isPast(item, entered(now), context)))
+    await finish(item, now, isNew, todoist);
+  await move(item, now, changed, unfinished, todoist);
+  if (unread !== undefined) throw unreadable(unread, now, stays, before);
+}
+
+// Nothing was agreed of a new task, so only its row says which date the person completed.
+function isPast(
+  item: Item,
+  { properties: there }: Entry,
+  context: WatchContext<OutboundSettings>,
+): boolean {
+  const { id, properties } = item;
+  const now = occurrences.of(there);
+  if (
+    !isCompleted(item) ||
+    now === undefined ||
+    typeof properties["due_at"] !== "string" ||
+    occurrences.isShown(properties, there)
+  )
+    return false;
+  const then = occurrences.of({ ...there, ...properties });
+  context.remark(
+    `${id} was completed in Marfa${then === undefined ? "" : ` for ${then}`}, but Todoist has it at ${now}, so no completion is sent now`,
+  );
+  return true;
 }
 
 async function keepHeld(
@@ -1017,7 +1089,12 @@ async function remade(
     (change.statusAsAgreed !== true || kept === undefined)
       ? isCompleted(item)
       : wasDone;
-  if (done && task.checked !== true) {
+  const unread = unreadRule(row, task);
+  const entry = entryOf(String(context.state.get("account")), timeZone, task);
+  const finishes = done && task.checked !== true;
+  // A close would end what was to repeat.
+  const stays = finishes && !wasDone && unread !== undefined;
+  if (finishes && !stays && (wasDone || !isPast(row, entry, context))) {
     // A close would move a repeating task that was completed to its next occurrence.
     const [type, args] = wasDone
       ? [
@@ -1055,7 +1132,7 @@ async function remade(
     }
   }
   placedElsewhere(row, change.changed, task, context);
-  await readBack(row, undefined, made, task.due, todoist);
+  if (unread !== undefined) throw unreadable(unread, task, stays);
   return true;
 }
 
@@ -1181,7 +1258,6 @@ async function held(
 
 async function sync(
   item: Item,
-  kind: Change["kind"],
   changed: ReadonlySet<string>,
   taskId: string,
   task: TodoistItem,
@@ -1189,9 +1265,7 @@ async function sync(
   written: readonly string[],
   lang: Lang,
   todoist: Door,
-  unfinished = false,
-  authoriseStatus = false,
-): Promise<void> {
+): Promise<boolean> {
   const wanted = argsOf(
     withHeldDue(item, changed, task.due, timeZone, written),
     timeZone,
@@ -1230,80 +1304,102 @@ async function sync(
     typeof changes.recurrence_text === "string" ? await lang() : undefined,
     heldDue(task.due),
   );
-  if (Object.keys(diff).length > 0) {
-    const answer = await todoist.one(
-      "item_update",
-      commandId(item, "item_update"),
-      { id: taskId, ...diff },
+  if (Object.keys(diff).length === 0) return false;
+  const args = { id: taskId, ...diff };
+  const uuid = commandId(item, "item_update", args, task);
+  const answer = await todoist.one("item_update", uuid, args);
+  if (answer !== "ok") throw notTaken(answer, `updating task ${taskId}`);
+  return true;
+}
+
+// Goes before a move, so one that Todoist refuses never holds the completion back.
+async function finish(
+  item: Item,
+  task: TodoistItem,
+  isNew: boolean,
+  todoist: Door,
+): Promise<void> {
+  const closes = isCompleted(item);
+  const type = closes ? "item_close" : "item_uncomplete";
+  const args = { id: task.id };
+  const answer = await todoist.one(
+    type,
+    // A repeating task is open again after its close, so a create sent again can't tell whether that landed. One uuid for the task's life lets Todoist tell.
+    closes && isNew && task.due?.is_recurring === true
+      ? uuidFor(item.id, task.id, type)
+      : commandId(item, type, args, task),
+    args,
+  );
+  if (answer !== "ok") {
+    throw notTaken(
+      answer,
+      `${closes ? "closing" : "reopening"} task ${task.id}`,
     );
-    if (answer !== "ok") throw notTaken(answer, `updating task ${taskId}`);
   }
-  // The close or reopen goes first, so a move Todoist refuses never holds
-  // the completion back.
-  const completed = isCompleted(item);
-  if (authoriseStatus && completed !== (task.checked === true)) {
-    const type = completed ? "item_close" : "item_uncomplete";
-    const answer = await todoist.one(type, commandId(item, type), {
-      id: taskId,
-    });
-    if (answer !== "ok") {
-      throw notTaken(
-        answer,
-        `${completed ? "closing" : "reopening"} task ${taskId}`,
-      );
-    }
-  }
-  const move = destination(item, task, changed);
-  if (move === undefined) return;
-  const answer = await todoist.one("item_move", commandId(item, "item_move"), {
-    id: taskId,
-    ...move,
-  });
+}
+
+async function move(
+  item: Item,
+  task: TodoistItem,
+  changed: ReadonlySet<string>,
+  unfinished: boolean,
+  todoist: Door,
+): Promise<void> {
+  const to = destination(item, task, changed);
+  if (to === undefined) return;
+  const args = { id: task.id, ...to };
+  const uuid = commandId(item, "item_move", args, task);
+  const answer = await todoist.one("item_move", uuid, args);
   if (answer === "ok") return;
   if (unfinished && (isProjectGone(answer) || isSectionGone(answer))) return;
-  throw notMoved(answer, taskId, move);
+  throw notMoved(answer, task.id, to);
 }
 
 // Todoist keeps text it cannot read as a recurrence, sent with a date, as a
-// task due once rather than refusing it (seen live in October 2026), so a
-// task made with the row's recurrence, or sent one the row changed, is read
-// back once the other fields have landed. A task that repeated before is
-// given its recurrence again, on the date it holds now.
-async function readBack(
+// task due once rather than refusing it (seen live in October 2026).
+function unreadRule(
+  { properties: { recurrence_text: text } }: Item,
+  task: TodoistItem,
+): string | undefined {
+  return typeof text === "string" &&
+    text !== "" &&
+    task.due?.is_recurring !== true
+    ? text
+    : undefined;
+}
+
+// Goes before a close, which would end the series of a task that is due once.
+async function putBack(
   item: Item,
-  changed: ReadonlySet<string> | undefined,
-  taskId: string,
+  task: TodoistItem,
+  rule: string,
   before: TodoistItem["due"],
   todoist: Door,
 ): Promise<void> {
-  const { recurrence_text } = item.properties;
-  if (typeof recurrence_text !== "string" || recurrence_text === "") return;
-  if (changed !== undefined && !changed.has("recurrence_text")) return;
-  const task = await todoist.task(taskId);
-  if (typeof task !== "object" || task.due?.is_recurring === true) return;
-  const kept = recurrenceTextOf(before);
-  if (kept === undefined) {
-    throw new Refused(
-      `Todoist could not read the recurrence "${recurrence_text}", so task ${taskId} is due once`,
-    );
-  }
-  const answer = await todoist.one(
-    "item_update",
-    commandId(item, "item_update:recurrence"),
-    {
-      id: taskId,
-      due: recurring(
-        heldDue(task.due),
-        kept,
-        typeof before?.lang === "string" ? before.lang : undefined,
-      ),
-    },
-  );
+  const args = {
+    id: task.id,
+    due: recurring(
+      heldDue(task.due),
+      rule,
+      typeof before?.lang === "string" ? before.lang : undefined,
+    ),
+  };
+  const uuid = commandId(item, "item_update", args, task);
+  const answer = await todoist.one("item_update", uuid, args);
   if (answer !== "ok") {
-    throw notTaken(answer, `putting back the recurrence of task ${taskId}`);
+    throw notTaken(answer, `putting back the recurrence of task ${task.id}`);
   }
-  throw new Refused(
-    `Todoist could not read the recurrence "${recurrence_text}", so task ${taskId} keeps repeating "${kept}"`,
+}
+
+function unreadable(
+  text: string,
+  { id }: TodoistItem,
+  stays: boolean,
+  kept?: string,
+): Refused {
+  const left = kept === undefined ? "is due once" : `keeps repeating "${kept}"`;
+  return new Refused(
+    `Todoist could not read the recurrence "${text}", so task ${id} ${left}${stays ? " and isn't completed" : ""}`,
   );
 }
 

@@ -750,24 +750,84 @@ export const taskFields = [
   "recurrence_text",
 ] as const;
 
-// A run that reads or writes a new field or resource syncs in full once and fills the rows it already holds.
+// A run that reads or writes a new field or resource, or that first keeps the occurrence each task is at, syncs in full once and fills the rows it already holds.
 export function readShape(written: readonly string[]): string {
   return createHash("sha256")
-    .update(JSON.stringify({ fields: written, resources: syncResources }))
+    .update(
+      JSON.stringify({
+        fields: written,
+        resources: syncResources,
+        occurrences: true,
+      }),
+    )
     .digest("hex")
     .slice(0, 16);
 }
 
-// Outbound sends a canceled task as open, since Todoist holds only open and completed.
-export function finerFields(
-  row: Readonly<Record<string, unknown>>,
-  entry: Readonly<Record<string, unknown>>,
-): string[] {
-  return entry["status"] === "not_started" &&
-    (row["status"] === "in_progress" || row["status"] === "canceled")
-    ? ["status"]
-    : [];
+type Properties = Readonly<Record<string, unknown>>;
+
+// The day or the time a due date shows on a clock in its own zone, which stays as it is when the account moves to another zone.
+function shownAt({
+  due_at: dueAt,
+  precision,
+  timezone,
+}: Properties): string | undefined {
+  if (typeof dueAt !== "string" || dueAt === "") return undefined;
+  const zone = zoneNamed(timezone) ?? "UTC";
+  try {
+    return precision === "time" && dayOf(dueAt) !== dueAt
+      ? wallTimeAt(Date.parse(dueAt), zone)
+      : dayOf(dueAt, zone);
+  } catch {
+    // A date that no calendar has names no occurrence.
+    return undefined;
+  }
 }
+
+// Outbound sends a canceled task as open, since Todoist holds only open and completed. It sends a due date in the form a person or an app wrote it, and Todoist's is read as the instant it starts at.
+export function finerFields(row: Properties, entry: Properties): string[] {
+  const finer =
+    entry["status"] === "not_started" &&
+    (row["status"] === "in_progress" || row["status"] === "canceled")
+      ? ["status"]
+      : [];
+  return isSameDate(row, entry) ? [...finer, "due_at"] : finer;
+}
+
+// The same day or instant in another form. The start of a day in the row's zone is not, as Todoist's moves with the account's.
+function isSameDate(row: Properties, entry: Properties): boolean {
+  const [mine, theirs] = [row["due_at"], entry["due_at"]];
+  if (typeof mine !== "string" || typeof theirs !== "string") return false;
+  if (Date.parse(mine) === Date.parse(theirs)) return true;
+  if (
+    entry["precision"] !== "day" ||
+    // Todoist took the time away.
+    (row["precision"] === "time" && dayOf(mine) !== mine) ||
+    shownAt({ ...entry, due_at: mine }) !== shownAt(entry)
+  )
+    return false;
+  const zone = zoneNamed(row["timezone"]);
+  return (
+    dayOf(mine) === mine ||
+    (zone !== undefined &&
+      !wallTimeAt(Date.parse(mine), zone).endsWith("T00:00:00"))
+  );
+}
+
+export const occurrences = {
+  of: (entry: Properties): string | undefined =>
+    typeof entry["recurrence_text"] === "string" ? shownAt(entry) : undefined,
+  isShown: (row: Properties, entry: Properties): boolean =>
+    row["due_at"] === entry["due_at"] ||
+    shownAt({
+      due_at: row["due_at"],
+      precision: row["precision"] ?? entry["precision"],
+      timezone: row["timezone"] ?? entry["timezone"],
+    }) === shownAt(entry),
+  dates: ["due_at", "precision", "timezone"] as const,
+  completedBy: (row: Properties): readonly string[] =>
+    row["status"] === "completed" ? ["status", "completed_at"] : [],
+};
 
 export function entryOf(
   account: string,

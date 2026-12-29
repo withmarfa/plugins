@@ -22,6 +22,7 @@ import {
   endpoint,
   entryOf,
   finerFields,
+  occurrences,
   firstSync,
   getTask,
   inUse,
@@ -70,6 +71,7 @@ export function connector() {
         // A second task in Todoist would be a duplicate nobody asked for.
         conflictedCopy: { create: false, condition: copyCondition },
         finer: finerFields,
+        occurrences,
         tags: true,
         readOnly: ["url", "parent_id", "child_order", "recurrence"],
       },

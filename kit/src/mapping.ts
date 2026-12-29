@@ -435,12 +435,12 @@ export class FieldMap {
     ) {
       const value = properties[statusField];
       used.add(statusField);
-      if (typeof value === "string") {
+      if (typeof value === "string" && value !== "") {
         view[statusLiteralKey] = value;
         const word = this.wordBack(value);
         if (word === undefined) unread.push(ownStatus);
         else view[ownStatus] = word;
-      } else view[ownStatus] = value;
+      } else view[ownStatus] = null;
     }
     if (
       this.heldLink !== undefined &&
