@@ -494,6 +494,8 @@ export class SharedRows {
       /** The source a highlight of Marfa's own source goes to where Marfa does not know it. */
       under?: string;
       row?: Item;
+      /** Whether an earlier read can have made its row. */
+      isOld?: boolean;
     } = {},
   ): Prepared | undefined {
     const entry = mapHighlight(
@@ -502,8 +504,8 @@ export class SharedRows {
       highlight,
       source.source,
     );
-    const held =
-      to.row ?? found.rows.row(this.namedHighlight(source, highlight));
+    const named = this.namedHighlight(source, highlight);
+    const held = to.row ?? found.rows.row(named);
     if (held === "purged") return undefined;
     if (held !== undefined) this.check(held);
     if (
@@ -530,6 +532,9 @@ export class SharedRows {
             entry.properties["readwise_source_id"]));
     if (held?.source_id != null) entry.source_id = held.source_id;
     if (to.row !== undefined) entry.movedFrom = String(link);
+    // Its row can wait on a type the kind left, known there by its Reader ID alone.
+    else if (held === undefined && to.isOld && named.readerLink !== undefined)
+      entry.movedFrom = named.readerLink;
     entry.properties = properties({
       ...entry.properties,
       ...(to.row === undefined &&

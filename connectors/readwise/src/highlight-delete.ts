@@ -14,10 +14,10 @@ import {
   keptIdentities,
   none,
   otherHolders,
-  unlessAnothers,
   type Identities,
 } from "./highlight-outbound.js";
 import { remember, remembered } from "./highlight-memory.js";
+import type { Source } from "./export.js";
 import { identity } from "./mapping.js";
 import { readerIdentity } from "./reader.js";
 import { WriteRefused } from "./write-http.js";
@@ -47,6 +47,15 @@ function doomed(change: Change, context: OutboundContext): Identities {
     : { reader: undefined, highlights: step.id };
 }
 
+// Readwise gives a highlight no color or yellow (readwise.io/api_deets, read 2026-12-29).
+const isRecolored = (sources: readonly Source[], readerId: string): boolean =>
+  sources
+    .flatMap(({ highlights }) => highlights)
+    .some(
+      ({ external_id: id, color }) =>
+        id === readerId && !["", "yellow"].includes(color ?? ""),
+    );
+
 // Only the first try can have made anything, since the API refused any before it.
 async function unanswered(
   { item }: Change,
@@ -66,7 +75,11 @@ async function unanswered(
   const standing = inReader
     ? (await everyPage(reader, { ...query, category: "highlight" }))
         .filter(({ parent_id }) => parent_id === sent.body.parent_id)
-        .map((one) => ({ ...one, text: one.content }))
+        .map((one) => ({
+          ...one,
+          text: one.content,
+          isBare: !one.notes && Object.keys(one.tags ?? {}).length === 0,
+        }))
     : (await everyPage(highlights, query))
         .filter(({ source }) => source === ownSourceType)
         .flatMap((source) => source.highlights)
@@ -94,10 +107,14 @@ async function unanswered(
   }
   const [one] = found;
   if (one === undefined) return none;
-  // Only Marfa writes to its own sources, but the person can mark the same passage in Reader,
-  // and nothing but the time tells which of the two made it.
+  // Only Marfa writes to its own sources, but the person can mark the same passage in Reader.
+  // The create sent the bare passage, so more than that is theirs, and else only the time tells.
   const isOurs =
-    !inReader || (madeAt(one) >= start && madeAt(one) < start + overlapMs);
+    !("isBare" in one) ||
+    (one.isBare &&
+      !isRecolored(exported, one.id) &&
+      madeAt(one) >= start &&
+      madeAt(one) < start + overlapMs);
   if (found.length > 1 || !isOurs)
     throw new Unreachable(
       `${sent.api} has a highlight of this text that this one may have made or that may be yours, so it is not deleted. Delete it there, or restore this one to keep it`,
@@ -121,27 +138,14 @@ export async function deleteHighlight(
   const named = doomedId(doomed(change, context));
   const isDeleted = (id: string | undefined) =>
     id !== undefined && remembered("deleted", context).includes(id);
-  const { reader, highlights, withheld } =
+  const { reader, highlights } =
     step?.op === "create"
       ? pending?.requestNotApplied === true
         ? none
         : await unanswered(change, step, context, vendor)
-      : isDeleted(named)
-        ? none
-        : step === undefined
-          ? await keptIdentities(change, context, vendor)
-          : await unlessAnothers(
-              // A purge names no source, and the create names it.
-              { ...change, connections: pending?.change.connections ?? {} },
-              doomed(change, context),
-              context,
-              vendor,
-            );
-  if (withheld !== undefined)
-    context.log.condition(
-      `readwise:highlight-kept:${change.item.id}`,
-      `${withheld}, so it stays in Readwise`,
-    );
+      : step === undefined && !isDeleted(named)
+        ? await keptIdentities(change, context, vendor)
+        : doomed(change, context);
   const id = doomedId({ reader, highlights });
   if (id !== undefined && !isDeleted(id)) {
     // A highlight whose remake is unfinished holds less than its earlier trash kept.

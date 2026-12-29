@@ -108,6 +108,7 @@ const rows: Record<string, (more?: Record<string, unknown>) => Item> = {
         reader_managed: true,
         reader_id: "hi-1",
         reader_parent_id: "doc-1",
+        external_id: "hi-1",
         readwise_id: "11",
         readwise_source_id: "1",
         readwise_source: "reader",
@@ -355,16 +356,6 @@ describe("an edit in Marfa", () => {
     const sent = run.change(edit("kindle", { note: "Mine" }));
     await expect(sent).rejects.toBeInstanceOf(Refused);
     await expect(sent).rejects.toThrow("no longer has this");
-  });
-
-  it("goes nowhere from a row whose highlight Reader's link gives another", async () => {
-    run.links.set("primary:reader-highlight:hi-1", "original");
-    await expect(
-      run.change(edit("exported", { note: "Mine" })),
-    ).rejects.toThrow(
-      "Another item in Marfa holds this highlight, so a change to this one stays in Marfa",
-    );
-    expect(run.sent()).toEqual([]);
   });
 
   it("to a color waits until Readwise has the highlight", async () => {
@@ -689,131 +680,6 @@ describe("the bin", () => {
     expect(run.sent()).toEqual(["DELETE /v3/delete/hi-1/"]);
   });
 
-  it.each([
-    ["without a link", { canonical_key: undefined }],
-    ["linked by its Highlights ID", {}],
-  ])(
-    "leaves a highlight that Reader's link gives another row, %s",
-    async (_, more) => {
-      const item = row("exported", more);
-      run.links.set("primary:reader-highlight:hi-1", "original");
-      await run.change(bin(item));
-      await run.change(bin(item, "purged"));
-      expect(run.sent()).toEqual([]);
-
-      // Nothing but that other row held it back.
-      run.links.clear();
-      await run.change(bin(row("exported")));
-      expect(run.sent()).toEqual(["DELETE /v3/delete/hi-1/"]);
-    },
-  );
-
-  // As v0.0.61 could link a copy: to the highlight that its original holds.
-  describe("of two rows that go by one highlight", () => {
-    const copied = (item: Item): Item => {
-      const copy = { ...item, id: "copy" };
-      delete copy.source_id;
-      return copy;
-    };
-    const placement = { "excerpt-of": [article] };
-
-    it.each([
-      [
-        "by its Highlights ID, Reader off",
-        "exported",
-        copied(row("reader", { readwise_id: undefined })),
-      ],
-      [
-        "by its Highlights ID, and the copy says so",
-        "exported",
-        copied(row("reader")),
-      ],
-      ["by Reader's link", "reader", copied(row("exported"))],
-      ["by the same link", "kindle", copied(row("kindle"))],
-    ])("goes by the one brought in, %s", async (_, of, second) => {
-      const first = row(of);
-      // One link may be both rows', and the lookup in these tests gives the last.
-      for (const item of [second, first])
-        run.links.set(String(item.properties["canonical_key"]), item.id);
-      run.made.add(second.id);
-      await expect(
-        run.change(
-          changeOf(
-            "updated",
-            { ...second, properties: { ...second.properties, note: "Mine" } },
-            {
-              changed: new Set(["note"]),
-              placement,
-            },
-          ),
-        ),
-      ).rejects.toThrow("Another item in Marfa holds this highlight");
-      for (const kind of ["trashed", "purged"] as const) {
-        run.conditions.clear();
-        await run.change({ ...bin(second, kind), placement });
-        expect([...run.conditions]).toEqual([
-          [
-            "readwise:highlight-kept:copy",
-            "Another item in Marfa holds this highlight, so it stays in Readwise",
-          ],
-        ]);
-      }
-      expect(run.sent()).toEqual([]);
-
-      await run.change(edit(of, { note: "Mine" }));
-      await run.change(bin(first));
-      expect(run.sent().map((one) => one.split(" ")[0])).toEqual([
-        "PATCH",
-        "DELETE",
-      ]);
-    });
-
-    it("keeps the highlight where a purge says too little to look for the other", async () => {
-      const item = copied(row("reader", { readwise_id: undefined }));
-      await run.change(bin(item, "purged"));
-      expect(run.sent()).toEqual([]);
-      expect([...run.conditions.values()]).toEqual([
-        "Nothing shows whether another item in Marfa holds this highlight, so it stays in Readwise",
-      ]);
-      // Its trash says what the highlight is in.
-      await run.change({ ...bin(item), placement });
-      expect(run.sent()).toEqual(["DELETE /v3/delete/hi-1/"]);
-    });
-
-    it("keeps the original's from a create that was linked to it and not finished", async () => {
-      run.links.set("primary:highlight:11", "original");
-      const { item, ...change } = made(article);
-      await run.context.outbound.save(
-        { ...change, item },
-        {
-          request: {
-            op: "fill",
-            api: "Reader",
-            id: "hi-1",
-            since: item.created_at,
-          },
-          baseline: null,
-        },
-      );
-      await run.change(bin(item, "purged"));
-      expect(run.sent()).toEqual([]);
-      expect(run.conditions.has("readwise:highlight-kept:made")).toBe(true);
-      expect(run.intents.size).toBe(0);
-    });
-
-    it("goes by neither where both were made in Marfa", async () => {
-      const [first, second] = [copied(row("reader")), copied(row("reader"))];
-      first.id = "first";
-      run.links.set("primary:reader-highlight:hi-1", "first");
-      run.made.add("first");
-      await run.change(bin(second));
-      expect(run.sent()).toEqual([]);
-      run.links.clear();
-      await run.change(bin(first));
-      expect(run.sent()).toEqual(["DELETE /v3/delete/hi-1/"]);
-    });
-  });
-
   it("deletes nothing for a row without a link, whatever IDs it holds", async () => {
     for (const of of ["kindle", "reader", "exported"])
       for (const kind of ["trashed", "purged"] as const)
@@ -957,16 +823,24 @@ describe("the bin", () => {
     });
 
     it.each([
-      ["a minute before", -60_000],
-      ["ten minutes after", 600_000],
+      ["made a minute before", -60_000, {}, undefined],
+      ["made ten minutes after", 600_000, {}, undefined],
+      ["with a note", 0, { notes: "Theirs" }, undefined],
+      ["with a tag", 0, { tags: { theirs: { name: "theirs" } } }, undefined],
+      ["in a color", 0, {}, "blue"],
     ])(
-      "waits where the highlight in Reader, made %s, may be the person's",
-      async (_, offset) => {
+      "waits where the highlight in Reader, %s, may be the person's",
+      async (_, offset, more, color) => {
         const item = await lose(article);
-        const [held] = left();
+        const held = [...run.vendor.documents.values()].at(-1);
         Object.assign(held ?? {}, {
+          ...more,
           created_at: new Date(Date.now() + offset).toISOString(),
         });
+        const exported = run.vendor.sources
+          .flatMap(({ highlights }) => highlights)
+          .find((one) => one.external_id === held?.id);
+        Object.assign(exported ?? {}, { color });
         await expect(run.change(bin(item))).rejects.toThrow("may be yours");
         expect(left()).toHaveLength(1);
         expect(run.intents.size).toBe(1);

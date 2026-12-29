@@ -299,7 +299,7 @@ it.each([false, true])(
     expect(
       mapReaderHighlight("one", document, resolved.enrichment).entry,
     ).toMatchObject({
-      source_id: "one:reader-highlight:hi",
+      source_id: "one:highlight:42",
       properties: {
         text: "Export passage",
         readwise_text: "Export passage",

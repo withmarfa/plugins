@@ -234,18 +234,18 @@ describe("a highlight kind on another type", () => {
   const from = (...names: string[]): Fields =>
     Object.fromEntries(names.map((name) => [name, { from: name }]));
 
-  function quotes(run: Run, fields: Fields, link?: string) {
-    run.marfa.types.set("my.quote", {
-      id: "my.quote",
+  function quotes(run: Run, fields: Fields, link?: string, id = "my.quote") {
+    run.marfa.types.set(id, {
+      id,
       ...(link !== undefined && { link_field: link }),
       fields: Object.fromEntries(
         Object.keys(fields).map((name) => [name, { type: "string" }]),
       ),
     });
-    run.marfa.mapping.version = 1;
+    run.marfa.mapping.version += 1;
     run.marfa.mapping.kinds["highlight"] = {
       enabled: true,
-      target_type: "my.quote",
+      target_type: id,
       tier: "feed",
       fields,
     };
@@ -281,6 +281,31 @@ describe("a highlight kind on another type", () => {
     ],
     ["a place for the address", from("text", "note", "url")],
   ];
+
+  it("colors a copy's own highlight, not the original's whose IDs it holds, once Reader is off", async () => {
+    const run = await library({}, (one) => {
+      alike(one);
+      quotes(
+        one,
+        from("text", "color", "readwise_id", "external_id", "readwise_source"),
+      );
+    });
+    await run.once(readerOn);
+    const { id } = rowIn(run, "Reader passage");
+    const copy = run.marfa.conflictedCopy(id, { text: "Retained" });
+    untag(run, copy.id);
+    run.vendor.readerReaches(false);
+    await run.once();
+    run.marfa.edit(copy.id, { color: "blue" });
+    await run.once();
+    const colors = () =>
+      run.vendor.sources[0]?.highlights.map(({ color }) => color);
+    expect(colors()).toEqual([undefined]);
+    run.vendor.readerReaches(true);
+    await run.once();
+    await run.once();
+    expect(colors()).toEqual([undefined, "blue"]);
+  });
 
   describe.each(shapes)("with %s", (_, fields, link) => {
     it.each([
@@ -349,6 +374,70 @@ describe("a highlight kind on another type", () => {
         run.marfa.edit(id, { note: "On the original" });
         await run.once();
         expect(run.vendor.documents.get("hi-1")?.notes).toBe("On the original");
+      },
+    );
+  });
+
+  describe("mapped onto a third type, its rows left behind", () => {
+    const passage = "Reader passage";
+    const inReader = ({ vendor }: Run) => {
+      const [source] = vendor.sources;
+      return source?.highlights.splice(0) ?? [];
+    };
+
+    it.each([
+      ["the export made, Reader on", readerOn, readerOn, false, false],
+      ["the export made, Reader on since", {}, readerOn, false, false],
+      ["Reader's listing made", readerOn, readerOn, true, false],
+      ["Reader's listing made, Reader off since", readerOn, {}, true, false],
+      ["whose highlight has a new ID since", {}, {}, false, true],
+    ] as const)(
+      "gets no second row for one that %s",
+      async (_, before, after, isListedFirst, isRenamed) => {
+        const run = await fixture(before, true);
+        alike(run);
+        quotes(run, from("text", "note"));
+        const later = isListedFirst ? inReader(run) : [];
+        await run.once();
+        run.vendor.sources[0]?.highlights.push(...later);
+        await run.once();
+        const { id } = rowIn(run, passage);
+        quotes(run, from("text", "note", "color"), undefined, "my.clipping");
+        if (isRenamed) rename(run);
+        await run.once(after);
+        await run.once(after);
+        expect(run.rows("my.clipping")).toEqual([]);
+        expect(problems(run)).toContain("mapping-former:highlight");
+
+        // One marked since has no row there to wait for.
+        const at = new Date().toISOString();
+        run.vendor.sources[0]?.highlights.push({
+          id: 13,
+          external_id: "hi-3",
+          text: "Marked since",
+          highlighted_at: at,
+          updated_at: at,
+        });
+        await run.once(after);
+        expect(run.rows("my.clipping")).toMatchObject([
+          { properties: { text: "Marked since" } },
+        ]);
+
+        const { version } = run.marfa.mapping;
+        run.marfa.mapping.rewrites = [
+          { number: 1, version, kinds: ["highlight"], requested_at: at },
+        ];
+        await run.once(after);
+        await run.once(after);
+        const texts = run
+          .rows("my.clipping")
+          .map(({ properties }) => properties["text"]);
+        expect(texts.sort()).toEqual([
+          "Kindle passage",
+          "Marked since",
+          passage,
+        ]);
+        expect(run.marfa.byId(id).type).toBe("my.clipping");
       },
     );
   });
@@ -456,16 +545,21 @@ describe("a copy whose create Reader answered with the original", () => {
   );
 });
 
+/** Readwise gives the Reader highlight a second Highlights ID. */
+function rename({ vendor }: Run) {
+  const [source] = vendor.sources;
+  const [first] = source?.highlights ?? [];
+  if (source === undefined || first === undefined) throw new Error("none");
+  const at = { updated_at: new Date().toISOString() };
+  source.highlights.push({ ...first, id: 12, ...at });
+  Object.assign(first, { is_deleted: true, ...at });
+}
+
 describe("a highlight that Readwise has given a second ID, before a run read it", () => {
   async function renamed() {
     const run = await library({}, alike);
     const { id } = rowOf(run, "hi-1");
-    const [source] = run.vendor.sources;
-    const [first] = source?.highlights ?? [];
-    if (source === undefined || first === undefined) throw new Error("none");
-    const at = { updated_at: new Date().toISOString() };
-    source.highlights.push({ ...first, id: 12, ...at });
-    Object.assign(first, { is_deleted: true, ...at });
+    rename(run);
     const copy = run.marfa.conflictedCopy(
       id,
       { note: "" },
@@ -502,6 +596,30 @@ describe("a highlight that Readwise has given a second ID, before a run read it"
     expect(deletes(run)).toEqual(["/v3/delete/hi-1/"]);
   });
 });
+
+it.each(["Keep mine", "Take the source's copy"])(
+  "a Reader highlight with a second Highlights ID stays one item, with %s",
+  async (choice) => {
+    const run = await library({ readwise_returned_highlights: choice }, alike);
+    const { id } = rowOf(run, "hi-1");
+    rename(run);
+    await run.once();
+    await run.once();
+    const held = run
+      .rows("readwise.highlight")
+      .filter(({ properties }) => properties["external_id"] === "hi-1");
+    expect(held).toMatchObject([
+      {
+        id,
+        state: "active",
+        properties: { canonical_key: "primary:highlight:12" },
+      },
+    ]);
+    run.marfa.trash(id);
+    await run.once();
+    expect(deletes(run)).toEqual(["/v3/delete/hi-1/"]);
+  },
+);
 
 it.each(ways)(
   "a row made by hand with a highlight's IDs is %s alone",

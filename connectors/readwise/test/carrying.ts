@@ -62,8 +62,6 @@ export async function carrying(env: Record<string, unknown> = {}) {
   const vendor: Vendor = await readwiseVendor({ token });
   const intents = new Map<string, OutboundIntent>();
   const links = new Map<string, string>();
-  // The rows that a create linked. The connector brought in any other that holds a link.
-  const made = new Set<string>();
   const state = new Map<string, unknown>();
   const conditions = new Map<string, string>();
   const kept = new Map<string, JsonValue>();
@@ -135,7 +133,6 @@ export async function carrying(env: Record<string, unknown> = {}) {
       if (holder !== undefined && holder !== item.id)
         throw new LinkTaken(`${link} is held`);
       links.set(link, item.id);
-      if (item.source_id == null) made.add(item.id);
       return Promise.resolve();
     },
     linked: () => Promise.resolve({ rows: members, waiting: [] }),
@@ -145,14 +142,7 @@ export async function carrying(env: Record<string, unknown> = {}) {
           const id = links.get(link);
           return id === undefined
             ? []
-            : [
-                {
-                  id,
-                  state: "active",
-                  properties: { canonical_key: link },
-                  ...(!made.has(id) && { source_id: link }),
-                },
-              ];
+            : [{ id, state: "active", properties: { canonical_key: link } }];
         }),
         tombstones: [],
       }),
@@ -199,7 +189,6 @@ export async function carrying(env: Record<string, unknown> = {}) {
     context,
     intents,
     links,
-    made,
     state,
     conditions,
     held,

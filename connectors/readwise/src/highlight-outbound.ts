@@ -9,14 +9,10 @@ import {
   type JsonValue,
 } from "@withmarfa/connector";
 import { readwisePassageLimit } from "./display.js";
-import {
-  everyPage,
-  exportedLinks,
-  exportedSource,
-} from "./highlight-create.js";
+import { everyPage } from "./highlight-create.js";
 import type { HighlightDetail } from "./highlights-client.js";
 import { ReadFailed } from "./http.js";
-import { colorFields, identity, properties } from "./mapping.js";
+import { colorFields, properties } from "./mapping.js";
 import {
   linkOf,
   readwiseId,
@@ -28,7 +24,6 @@ import {
 import {
   isReaderManaged,
   mapReaderHighlight,
-  readerIdentity,
   validId,
   type ReaderDocument,
 } from "./reader.js";
@@ -51,8 +46,6 @@ export function sourceOf(change: Change): Item | undefined {
 export interface Identities {
   reader: string | undefined;
   highlights: number | undefined;
-  /** Why nothing of this row goes to the highlight that it names. */
-  withheld?: string;
 }
 export const none: Identities = { reader: undefined, highlights: undefined };
 
@@ -62,7 +55,12 @@ export function identitiesOf({ item }: Change): Identities {
     /:(reader-)?highlight:(.+)$/.exec(text(item, "canonical_key")) ?? [];
   if (id === undefined) return none;
   const named = readwiseId(item);
-  if (api !== undefined) return { reader: id, highlights: named };
+  if (api !== undefined)
+    return {
+      reader: id,
+      // A copy with a highlight of its own can still hold the IDs of its original.
+      highlights: text(item, "external_id") === id ? named : undefined,
+    };
   const highlights = Number(id);
   return {
     // Until a highlight made again is next read, only its link names it: the other IDs are the deleted one's.
@@ -121,60 +119,6 @@ export async function otherHolders(
   return items.filter(({ id }) => id !== item.id);
 }
 
-// One made in Marfa has no natural key of the connector's.
-const isBroughtIn = (item: Item): boolean =>
-  /:(reader-)?highlight:/.test(item.source_id ?? "");
-
-/** The IDs, or none where another row goes by the highlight, or may and a purge can't tell. */
-export async function unlessAnothers(
-  change: Change,
-  ids: Identities,
-  context: OutboundContext,
-  vendor: Vendor,
-): Promise<Identities> {
-  const { reader, highlights } = ids;
-  const { item } = change;
-  const { account, reader: readsReader } = vendor.config;
-  const links = [
-    ...(reader === undefined
-      ? []
-      : [readerIdentity(account, "highlight", reader)]),
-    ...(highlights === undefined
-      ? []
-      : [identity(account, "highlight", highlights)]),
-  ];
-  // With Reader off, a row brought in goes by the Highlights ID, which one made in Marfa may not know.
-  const isUnsure =
-    reader !== undefined &&
-    highlights === undefined &&
-    !readsReader &&
-    !isBroughtIn(item);
-  const sourceId = isUnsure ? await exportedSource(change, context) : undefined;
-  if (reader !== undefined && sourceId !== undefined)
-    links.push(
-      ...exportedLinks(
-        await everyPage(vendor.highlights, { sourceId }),
-        reader,
-        account,
-      ),
-    );
-  const others = await otherHolders(item, links, context);
-  // The one brought in is the highlight's, and nothing tells which of any other two is.
-  if (others.length > 0 && (!isBroughtIn(item) || others.some(isBroughtIn)))
-    return {
-      ...none,
-      withheld: "Another item in Marfa holds this highlight",
-    };
-  // A purge on a type with no place for the IDs names neither them nor the source.
-  return isUnsure && sourceId === undefined && change.kind === "purged"
-    ? {
-        ...none,
-        withheld:
-          "Nothing shows whether another item in Marfa holds this highlight",
-      }
-    : ids;
-}
-
 /** The highlight's IDs, from what the connector keeps beside the row, or Readwise itself, where its type says less. */
 export async function keptIdentities(
   change: Change,
@@ -187,19 +131,16 @@ export async function keptIdentities(
     context,
   );
   const known = identitiesOf({ ...change, item });
-  const { highlights } = known;
-  const reader =
-    known.reader ??
-    (highlights !== undefined &&
-    ["", "reader"].includes(text(item, "readwise_source"))
-      ? await readerIdOf(highlights, context, vendor)
-      : undefined);
-  return unlessAnothers(
-    { ...change, item },
-    { reader, highlights },
-    context,
-    vendor,
-  );
+  if (
+    known.reader !== undefined ||
+    known.highlights === undefined ||
+    !["", "reader"].includes(text(item, "readwise_source"))
+  )
+    return known;
+  return {
+    ...known,
+    reader: await readerIdOf(known.highlights, context, vendor),
+  };
 }
 
 export const gone = (api: string) =>
@@ -389,6 +330,7 @@ export const colorWaits = () =>
 async function updateInReader(
   change: Change,
   id: string,
+  highlights: number | undefined,
   context: OutboundContext,
   vendor: Vendor,
 ): Promise<Entry | undefined> {
@@ -397,7 +339,7 @@ async function updateInReader(
   const before = await readerHighlight(id, vendor);
   if (before === undefined) throw gone("Reader");
   const document = await sendToReader(before, wanted.note, change, vendor);
-  const known = readwiseId(item) ?? (await exportIdOf(item, context));
+  const known = highlights ?? (await exportIdOf(item, context));
   let detail: HighlightDetail | undefined;
   if (wanted.color !== undefined) {
     detail =
@@ -458,15 +400,9 @@ export async function updateHighlight(
   )
     return undefined;
   refuseLongTags(change);
-  const { reader, highlights, withheld } = await keptIdentities(
-    change,
-    context,
-    vendor,
-  );
-  if (withheld !== undefined)
-    throw new Refused(`${withheld}, so a change to this one stays in Marfa`);
+  const { reader, highlights } = await keptIdentities(change, context, vendor);
   if (reader !== undefined)
-    return updateInReader(change, reader, context, vendor);
+    return updateInReader(change, reader, highlights, context, vendor);
   if (highlights === undefined)
     throw new Refused("This highlight names nothing at Readwise to change");
   return updateInReadwise(change, highlights, context, vendor);
