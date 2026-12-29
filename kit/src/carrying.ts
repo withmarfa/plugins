@@ -389,7 +389,7 @@ export function settleFields(
     next.tags === undefined
       ? next
       : (fitTags(item.id, next, next.tags, condition) ?? next);
-  // An agreement too large to save stops every run.
+  // An item whose agreement is too large to save doesn't sync.
   return (
     [fitted, { ...fitted, wrote: {} }].find((one) => fits(one)) ?? agreement
   );

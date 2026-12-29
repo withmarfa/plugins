@@ -530,7 +530,7 @@ describe("where a kind's items can't be settled at once", () => {
     expect(await run()).toEqual(["restored v-one note"]);
   });
 
-  it("says that it can't send the purge of an item on such a type that no run here had read", async () => {
+  it("sends the purge of an item on such a type that no run here had read", async () => {
     await left("one");
     // Marfa closes the type to the connector until a rewrite is asked for.
     harness.server.mapping.rewrites = [];
@@ -541,8 +541,7 @@ describe("where a kind's items can't be settled at once", () => {
     harness.server.purgeById(gone);
     held.entries = [];
     rewrite();
-    expect(await run()).toEqual([]);
-    expect(said()).toContain(`the purge of ${gone} is not carried`);
+    expect(await run()).toEqual(["purged v-one"]);
   });
 
   it.each([true, false])(
@@ -1424,7 +1423,7 @@ describe("where a kind's items can't be settled at once", () => {
     expect(await run()).toEqual(["purged v-one", "purged v-two"]);
   });
 
-  it("sends no purge here under a link that somebody typed in the backup on the type its kind is on", async () => {
+  it("sends a purge here by the agreed link, whatever somebody typed in the backup on the type its kind is on", async () => {
     await kinds("one", "two");
     map(todo);
     rewrite();
@@ -1436,17 +1435,15 @@ describe("where a kind's items can't be settled at once", () => {
     restore();
     expect(await harness.twoWay(held)).not.toBe(0);
     pass(2 * hour);
-    const { id: gone } = row("one");
     for (const { id: each } of [row("one"), row("two")]) {
       harness.server.trash(each);
       harness.server.purgeById(each);
     }
     held.entries = [];
-    expect(await run()).toEqual(["purged v-two"]);
-    expect(said()).toContain(`the purge of ${gone} is not carried`);
+    expect(await run()).toEqual(["purged v-one", "purged v-two"]);
   });
 
-  it("sends no purge here under such a link once the kind leaves, where the kit had stopped the kind at the first run", async () => {
+  it("sends a purge here by the agreed link once the kind leaves, where the kit had stopped the kind at the first run", async () => {
     await kinds("one", "two");
     map(todo);
     rewrite();
@@ -1468,12 +1465,10 @@ describe("where a kind's items can't be settled at once", () => {
     held.entries = [];
     map(own);
     rewrite();
-    expect(await run()).toEqual([]);
-    for (const each of gone)
-      expect(said()).toContain(`the purge of ${each} is not carried`);
+    expect(await run()).toEqual(["purged v-one", "purged v-two"]);
   });
 
-  it("sends no purge here under such a link where the kit stopped the kind after it left the type and came back", async () => {
+  it("sends a purge here by the agreed link where the kit stopped the kind after it left the type and came back", async () => {
     await kinds("one", "two");
     harness.server.types.set(noteType.id, { ...noteType });
     harness.server.grants = {
@@ -1500,7 +1495,6 @@ describe("where a kind's items can't be settled at once", () => {
     expect(await run()).toEqual([]);
     map(todo);
     expect(await run()).toEqual([]);
-    const typedOver = row("one").id;
     for (const { id } of [row("one"), row("two")]) {
       harness.server.trash(id);
       harness.server.purgeById(id);
@@ -1509,8 +1503,7 @@ describe("where a kind's items can't be settled at once", () => {
     noteOnto(noteType.id);
     map(own);
     rewrite();
-    expect(await run()).toEqual(["purged v-two"]);
-    expect(said()).toContain(`the purge of ${typedOver} is not carried`);
+    expect(await run()).toEqual(["purged v-one", "purged v-two"]);
   });
 
   it("sends an archive made after a first run that stopped, where the key doesn't read the kind's own type", async () => {
@@ -1905,17 +1898,19 @@ describe("a kind that the kit had stopped at the first run", () => {
     pass(hour);
     harness.server.transition(id("n3"), "archived");
     harness.server.transition(id("n4"), "active");
-    const gone = id("n5");
-    harness.server.trash(gone);
+    harness.server.trash(id("n5"));
     harness.server.purge("n5");
     held.notes = held.notes.filter(({ source_id }) => source_id !== "n5");
     pass(hour);
     expect(await run()).toEqual([]);
     pass(hour);
     mapNote(note);
-    expect(await run()).toEqual(["archived v-n3", "restored v-n4"]);
+    expect(await run()).toEqual([
+      "archived v-n3",
+      "purged v-n5",
+      "restored v-n4",
+    ]);
     expect(said()).toContain(`restored-changed:${note}: 1 row `);
-    expect(said()).toContain(gone);
     expect(await run()).toEqual([]);
   });
 
@@ -2558,7 +2553,8 @@ it("lets go of all that names another instance's log or waited to be sent", () =
     restored: { at: "then", creates: packed([keyHash("", "c")]) },
     cursor: "9",
     watched: [own],
-    agreedSince: "AAAAAAAAAAA=",
+    earlier: { agreedSince: "AAAAAAAAAAA=" },
+    uncleared: "AAAAAAAAAAA=",
     purges: [{ id: "p", type: own } as never],
     loggedPurges: [{ type: own, at: packPositions([3, 4]) }],
     purgedWith: { [own]: packPositions([5]) },
@@ -2657,16 +2653,14 @@ it("settles an item once whose agreement has no room to say when", async () => {
   expect(harness.agreement(id("one"))).toMatchObject({ settled: "" });
 });
 
-it("sends no purge here under a link that somebody typed in the backup", async () => {
+it("sends a purge here by the agreed link, whatever somebody typed in the backup", async () => {
   await things("one", "two", "end", "hub");
   harness.server.edit(id("one"), { vendor_id: "v-other" });
   await restoreAsTheVendorWaits();
   pass(2 * hour);
-  const gone = id("one");
   act("a purge", "one");
   act("a purge", "two");
-  expect(await run()).toEqual(["purged v-two"]);
-  expect(said()).toContain(`the purge of ${gone} is not carried`);
+  expect(await run()).toEqual(["purged v-one", "purged v-two"]);
 });
 
 it.each([

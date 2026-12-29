@@ -788,17 +788,14 @@ describe("where an item that waits stands", () => {
   );
 
   it.each([null, "3"])(
-    "says that its purge isn't sent where no run saw a person change its link (to %s)",
+    "is purged at the service by the agreed link where no run saw a person change it (to %s)",
     async (to) => {
       const { id } = await twoWait();
       set("1", { vendor_id: to });
       harness.server.trash(id);
       harness.server.purgeById(id);
       await ran();
-      expect(sent()).toEqual([]);
-      expect(harness.problems()[`purge-unvouched:${id}`]).toContain(
-        "delete it there",
-      );
+      expect(sent()).toEqual(["purged 1"]);
       expect(titled("1")).toEqual([]);
     },
   );
@@ -1139,7 +1136,7 @@ describe("a purge of an item that waited before the state said how the type's it
       ...harness.server.states.get("test"),
       leftRows: undefined,
       buried: undefined,
-      agreedSince: undefined,
+      uncleared: undefined,
       ...more,
     });
   };

@@ -165,7 +165,8 @@ export function takeOver(
     "loggedPurges",
     "purgedWith",
     "unanswered",
-    "agreedSince",
+    "uncleared",
+    "earlier",
   ] as const)
     Reflect.deleteProperty(kept, key);
   kept.instance = instance;

@@ -1,5 +1,6 @@
 import {
   agreedPosition,
+  agreementIn,
   at,
   marksOf,
   stateEdited,
@@ -15,7 +16,13 @@ import {
   outboundToken,
   type OutboundRecord,
 } from "./outbound.js";
-import { forRow, trashedByMarfa, unchosenTrash, type Spec } from "./rows.js";
+import {
+  forRow,
+  linkOf,
+  trashedByMarfa,
+  unchosenTrash,
+  type Spec,
+} from "./rows.js";
 import type { Purge } from "./store.js";
 import type { Frame } from "./watch.js";
 
@@ -52,6 +59,17 @@ export const settles = (
   making(record)
     ? last === undefined || !trashedByMarfa(last)
     : deleting(record) && (last === undefined || !unchosenTrash(last));
+
+// The link that the vendor's answer to a journaled write gave its item.
+export function linkAnswered(
+  kind: Spec,
+  { answer, confirmationAgreement: confirmed }: OutboundRecord,
+): string | undefined {
+  return (
+    (confirmed && agreementIn(confirmed).link) ??
+    (answer && linkOf(kind, answer.properties))
+  );
+}
 
 export function heldFromReplay<E extends SettingsDeclaration>(
   record: OutboundRecord,

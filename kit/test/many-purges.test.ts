@@ -170,11 +170,17 @@ function emptyBin(
     const name = String(purged);
     const vendorId = ids[at] ?? `vendor-${name}`;
     const when = "2026-09-25T08:00:00.000Z";
+    const id = `00000000-0000-7000-8000-${name.padStart(12, "0")}`;
+    harness.server.purgedLinks.set(id, {
+      link: `${type === noteType.id ? type : linkedType.id} ${vendorId}`,
+      purged_at: when,
+      restored_at: null,
+    });
     harness.server.log.push({
       id: harness.server.head + 1,
       event: "item.purged",
       item: {
-        id: `00000000-0000-7000-8000-${name.padStart(12, "0")}`,
+        id,
         type,
         source: "test",
         source_id: `row-${name}`,
@@ -210,6 +216,7 @@ function snapshot(): () => void {
   const states = structuredClone([...server.states]);
   const problems = structuredClone([...server.problems]);
   const agreements = structuredClone([...server.agreements]);
+  const purgedLinks = structuredClone([...server.purgedLinks]);
   return () => {
     server.states.clear();
     for (const [key, value] of states) server.states.set(key, value);
@@ -217,6 +224,8 @@ function snapshot(): () => void {
     for (const [key, value] of problems) server.problems.set(key, value);
     server.agreements.clear();
     for (const [key, value] of agreements) server.agreements.set(key, value);
+    server.purgedLinks.clear();
+    for (const [key, value] of purgedLinks) server.purgedLinks.set(key, value);
   };
 }
 
@@ -1078,6 +1087,9 @@ describe("purges that wait on a kind mapped onto another type", () => {
       expect(f.deleted).toEqual(expected.slice(0, whole));
       expect(harness.problems()).toEqual({
         "purges-let-go:mapped": letGo(100 - whole),
+        "purges-left": expect.stringContaining(
+          String(expected[whole]),
+        ) as unknown,
       });
       expect(harness.kept()["loggedPurges"]).toBeUndefined();
       mapTo(target);

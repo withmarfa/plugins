@@ -70,7 +70,14 @@ export interface Delivery {
 interface Held {
   waiting: boolean;
   record: Record<string, unknown>;
+  link?: string;
   updated_at: string;
+}
+
+interface PurgedLink {
+  link: string;
+  purged_at: string;
+  restored_at: string | null;
 }
 
 /** A write a helper refuses as the instance would refuse it over HTTP. */
@@ -679,6 +686,12 @@ export class ScriptedServer {
   readonly states = new Map<string, Record<string, unknown>>();
   private readonly statesAt = new Map<string, string>();
   private readonly agreementsBySource = new Map<string, Map<string, Held>>();
+  private readonly purgedLinksBySource = new Map<
+    string,
+    Map<string, PurgedLink>
+  >();
+  /** Whether the connector's plugin is installed: `connectors/purged-link-uninstalled`. */
+  pluginInstalled = true;
 
   get connectorState(): Record<string, unknown> | undefined {
     return this.states.get(this.keySource);
@@ -689,6 +702,15 @@ export class ScriptedServer {
     if (held === undefined) {
       held = new Map();
       this.agreementsBySource.set(this.keySource, held);
+    }
+    return held;
+  }
+
+  get purgedLinks(): Map<string, PurgedLink> {
+    let held = this.purgedLinksBySource.get(this.keySource);
+    if (held === undefined) {
+      held = new Map();
+      this.purgedLinksBySource.set(this.keySource, held);
     }
     return held;
   }
@@ -1287,6 +1309,7 @@ export class ScriptedServer {
     return () => {
       this.rows.push(row);
       this.reclaim(row);
+      for (const links of this.purgedLinksBySource.values()) links.delete(id);
       if (agreement !== undefined) this.agreements.set(id, agreement);
       this.announce("item.created", row);
     };
@@ -1300,6 +1323,8 @@ export class ScriptedServer {
     for (const source of this.states.keys()) this.statesAt.set(source, at);
     for (const agreements of this.agreementsBySource.values())
       for (const agreement of agreements.values()) agreement.updated_at = at;
+    for (const links of this.purgedLinksBySource.values())
+      for (const one of links.values()) one.restored_at = at;
     this.problems.clear();
     this.tombstones.clear();
     this.log.length = 0;
@@ -1338,7 +1363,18 @@ export class ScriptedServer {
     }
   }
 
+  /** As a person purges it: `items/purge-live` refuses one outside the bin. */
   purgeById(id: string): void {
+    if (this.byId(id).state !== "trashed") this.trash(id);
+    this.remove(id);
+  }
+
+  /** Purges an item where it stands, as removing an app's data does. */
+  removeWithApp(id: string): void {
+    this.remove(id);
+  }
+
+  private remove(id: string, by?: string): void {
     const row = this.byId(id);
     this.rows = this.rows.filter((candidate) => candidate.id !== id);
     const at = this.now();
@@ -1355,8 +1391,16 @@ export class ScriptedServer {
         { purged_at: at, settled_at: at },
       );
     }
-    // A row's agreement goes with it, as the instance's foreign key takes it.
-    for (const held of this.agreementsBySource.values()) held.delete(id);
+    for (const [source, held] of this.agreementsBySource) {
+      const kept = held.get(id)?.link;
+      if (kept !== undefined && source !== by && this.pluginInstalled) {
+        const links =
+          this.purgedLinksBySource.get(source) ?? new Map<string, PurgedLink>();
+        links.set(id, { link: kept, purged_at: at, restored_at: null });
+        this.purgedLinksBySource.set(source, links);
+      }
+      held.delete(id);
+    }
     const withHosts = (edge: EdgeRow): boolean =>
       this.edgeTypes.get(edge.edge_type)?.["cascade_on_delete"] ===
       "with-hosts";
@@ -1380,7 +1424,7 @@ export class ScriptedServer {
         held.trashed_by_cascade === true &&
         !this.edges.some((edge) => edge.from_id === part && withHosts(edge))
       )
-        this.purgeById(part);
+        this.remove(part, by);
     }
   }
 
@@ -2519,6 +2563,7 @@ export class ScriptedServer {
       this.states.delete(this.keySource);
       this.problems.delete(this.keySource);
       this.agreementsBySource.delete(this.keySource);
+      this.purgedLinksBySource.delete(this.keySource);
       send(200, { ok: true });
       return;
     }
@@ -2615,7 +2660,13 @@ export class ScriptedServer {
           const held = this.agreements.get(id);
           return held === undefined || !this.agreementVisible(id)
             ? []
-            : [{ item_id: id, ...structuredClone(held) }];
+            : [{ item_id: id, link: null, ...structuredClone(held) }];
+        }),
+        purged: [...new Set(ids)].flatMap((id) => {
+          const kept = this.purgedLinks.get(id);
+          return kept?.restored_at !== null
+            ? []
+            : [{ item_id: id, link: kept.link, purged_at: kept.purged_at }];
         }),
       });
       return;
@@ -2629,6 +2680,7 @@ export class ScriptedServer {
         item_id: string;
         waiting: boolean;
         record: Record<string, unknown>;
+        link?: string | null;
       }[];
       const clear = (input["clear"] ?? []) as string[];
       if (set.length > 500 || clear.length > 500) {
@@ -2648,6 +2700,16 @@ export class ScriptedServer {
         refuse(400, "validation_error", "a record is at most 16 KiB");
         return;
       }
+      if (
+        set.some(
+          ({ link }) =>
+            typeof link === "string" &&
+            (link.length === 0 || link.length > 16_384 || link.includes("\0")),
+        )
+      ) {
+        refuse(400, "validation_error", "a link is 1 to 16384 characters");
+        return;
+      }
       const skipped: string[] = [];
       for (const entry of set) {
         if (!this.agreementVisible(entry.item_id)) {
@@ -2657,18 +2719,52 @@ export class ScriptedServer {
         this.agreements.set(entry.item_id, {
           waiting: entry.waiting,
           record: structuredClone(entry.record),
+          ...(typeof entry.link === "string" && { link: entry.link }),
           updated_at: this.now(),
         });
       }
+      const written = set.length - skipped.length;
       let cleared = 0;
       for (const id of clear) {
-        if (!this.agreementVisible(id)) skipped.push(id);
-        else if (this.agreements.delete(id)) cleared += 1;
+        if (this.agreementVisible(id)) {
+          if (this.agreements.delete(id)) cleared += 1;
+        } else if (this.purgedLinks.delete(id)) cleared += 1;
+        else skipped.push(id);
       }
       send(200, {
-        written: set.length - skipped.length,
+        written,
         cleared,
         skipped,
+      });
+      return;
+    }
+    if (
+      method === "GET" &&
+      parts[0] === "connectors" &&
+      parts[2] === "agreements" &&
+      parts[3] === "purged"
+    ) {
+      const limit = Number(url.searchParams.get("limit") ?? "50");
+      const after = url.searchParams.get("cursor");
+      const listed = [...this.purgedLinks]
+        .map(([id, held]) => ({ item_id: id, ...held }))
+        .sort(
+          (one, other) =>
+            one.purged_at.localeCompare(other.purged_at) ||
+            one.item_id.localeCompare(other.item_id),
+        )
+        .filter(
+          ({ item_id, purged_at }) =>
+            after === null || `${purged_at} ${item_id}` > after,
+        );
+      const page = listed.slice(0, limit);
+      const last = page.at(-1);
+      send(200, {
+        data: page,
+        next_cursor:
+          last !== undefined && listed.length > limit
+            ? `${last.purged_at} ${last.item_id}`
+            : null,
       });
       return;
     }
@@ -2678,18 +2774,29 @@ export class ScriptedServer {
       parts[2] === "agreements"
     ) {
       const limit = Number(url.searchParams.get("limit") ?? "50");
-      const from = Number(url.searchParams.get("cursor") ?? "0");
+      const after = url.searchParams.get("cursor");
       const waiting = url.searchParams.get("waiting");
+      const placeOf = (one: { item_id: string; updated_at: string }) =>
+        `${one.updated_at} ${one.item_id}`;
       const listed = [...this.agreements]
         .filter(
           ([id, held]) =>
             this.agreementVisible(id) &&
             (waiting === null || held.waiting === (waiting === "true")),
         )
-        .map(([id, held]) => ({ item_id: id, ...structuredClone(held) }));
+        .map(([id, held]) => ({
+          item_id: id,
+          link: null,
+          ...structuredClone(held),
+        }))
+        .sort((one, other) => (placeOf(one) < placeOf(other) ? -1 : 1))
+        .filter((one) => after === null || placeOf(one) > after);
+      const page = listed.slice(0, limit);
+      const last = page.at(-1);
       send(200, {
-        data: listed.slice(from, from + limit),
-        next_cursor: from + limit < listed.length ? String(from + limit) : null,
+        data: page,
+        next_cursor:
+          last !== undefined && listed.length > limit ? placeOf(last) : null,
       });
       return;
     }
@@ -3181,7 +3288,7 @@ export class ScriptedServer {
           refuse(400, "invalid_transition");
           return;
         }
-        this.purgeById(id);
+        this.remove(id, this.keySource);
         send(200, { ok: true });
         return;
       }

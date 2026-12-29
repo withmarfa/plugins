@@ -83,6 +83,7 @@ export interface PurgeMark {
   link?: string | null;
   refused?: RefusedPurge;
   checked?: true;
+  held?: true;
 }
 
 export interface OriginalStep {

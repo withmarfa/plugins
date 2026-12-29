@@ -95,20 +95,16 @@ describe("a purge made just before another kind", () => {
     expect(await run()).toEqual(["purged of v-one", "purged of v-note"]);
   });
 
-  it("was mapped back onto a type it left is said not to be sent, where only the log shows its link", async () => {
+  it("was mapped back onto a type it left is sent", async () => {
     map("note", { enabled: true, target_type: other });
     await run();
     map("note", { enabled: true, target_type: noteType.id });
     held.notes = [];
     await run();
     await run();
-    const note = id("note");
     purge("note");
     map("note", { enabled: true, target_type: other });
-    expect(await run()).toEqual([]);
-    expect(harness.problems()[`purge-unvouched:${note}`]).toContain(
-      "delete it there",
-    );
+    expect(await run()).toEqual(["purged of v-note"]);
     expect(await run()).toEqual([]);
     expect(harness.problems()).toEqual({});
   });

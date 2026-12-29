@@ -16,6 +16,9 @@ const keptDays = 30;
 export const isForgotten = (sentAt: string, now: Date): boolean =>
   !(now.getTime() - Date.parse(sentAt) < keptDays * 24 * 3_600_000);
 
+// Of what the vendor made for an item that the key can't read.
+export const copiedLater = `Do so within ${String(keptDays)} days: after that, a copy that the vendor holds comes in as another item`;
+
 const typeBack = `Give an item that has left the connector's types its type back, and the connector finishes it. For one that doesn't come back, this`;
 
 const ended = `${typeBack} ends ${String(keptDays)} days after`;

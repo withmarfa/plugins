@@ -192,8 +192,6 @@ export type CheckpointResult =
       committed: false;
       reason:
         | "row-refused"
-        | "agreement-skipped"
-        | "agreement-oversized"
         | "connection-unresolved"
         | "scope-overlap"
         | "state-oversized";

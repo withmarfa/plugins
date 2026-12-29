@@ -4,7 +4,7 @@ import type { Marfa } from "../src/marfa.js";
 import { fits, Store, withRefusal } from "../src/store.js";
 
 describe("the store", () => {
-  it("retains an oversized prerequisite without clearing it or sending a batch", async () => {
+  it("keeps an oversized agreement pending, says so and writes the rest", async () => {
     const written: { set: { item_id: string }[]; clear: string[] }[] = [];
     const marfa = {
       writeAgreements: (
@@ -14,7 +14,11 @@ describe("the store", () => {
         clear: string[],
       ) => {
         written.push({ set, clear });
-        return Promise.resolve();
+        return Promise.resolve({
+          written: set.length,
+          cleared: 0,
+          skipped: [],
+        });
       },
     } as unknown as Marfa;
     const store = new Store(marfa, "connector-1", "process-1");
@@ -30,10 +34,12 @@ describe("the store", () => {
     };
     store.set("small", small);
     store.set("large", large);
-    await expect(store.flush()).rejects.toThrow("oversized");
-    expect(written).toEqual([]);
+    expect(await store.flush()).toEqual(new Set(["large"]));
+    expect(written.map(({ set }) => set.map((one) => one.item_id))).toEqual([
+      ["small"],
+    ]);
     expect(store.get("large")).toEqual(large);
-    expect([...store.oversized]).toEqual(["large"]);
+    expect([...store.oversized.keys()]).toEqual(["large"]);
   });
 });
 
@@ -190,7 +196,7 @@ describe("agreement acknowledgments", () => {
     await store.flush();
     expect(calls).toHaveLength(1);
   });
-  it("removes only acknowledged entries from a mixed skipped response", async () => {
+  it("answers and forgets the one skipped, and keeps the rest", async () => {
     const { store, calls } = fixture([
       { written: 1, cleared: 0, skipped: ["skip"] },
       { written: 1, cleared: 0, skipped: [] },
@@ -198,12 +204,12 @@ describe("agreement acknowledgments", () => {
     store.set("ok", agreement);
     store.set("skip", agreement);
     store.clear("absent");
-    await expect(store.flush()).rejects.toThrow("agreement-skipped");
+    expect(await store.flush()).toEqual(new Set(["skip"]));
+    expect([...store.skipped]).toEqual(["skip"]);
+    expect(store.get("skip")).toBeUndefined();
+    expect(store.get("ok")).toBeDefined();
     await store.flush();
-    expect(calls[1]).toEqual({
-      set: [expect.objectContaining({ item_id: "skip" })],
-      clear: [],
-    });
+    expect(calls).toHaveLength(1);
   });
   it("gives up what marks an unsent edit where there is no room for it", () => {
     const { store } = fixture([]);
@@ -346,6 +352,6 @@ it("accepts exactly 16 KiB, retaining one byte over without a clear", async () =
     ...agreement,
     link: agreedLink("x".repeat(padding + 1)),
   });
-  await expect(store.flush()).rejects.toThrow("agreement-oversized");
+  expect(await store.flush()).toEqual(new Set(["over"]));
   expect(calls).toEqual([["boundary"]]);
 });

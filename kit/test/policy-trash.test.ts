@@ -127,17 +127,13 @@ it.each(["restore", "purge"] as const)(
         else harness.server.purge("one");
       }
     };
-    const cursor = harness.kept()["cursor"];
-    expect(await f.once(), harness.lines.join("\n")).toBe(
-      operation === "purge" ? 1 : 0,
-    );
+    expect(await f.once(), harness.lines.join("\n")).toBe(0);
     expect(raced).toBe(true);
     expect(f.changes).toEqual([]);
     expect(harness.server.rows).toHaveLength(operation === "restore" ? 1 : 0);
     if (operation === "restore") {
       expect(harness.server.row("one").state).toBe("active");
     } else {
-      expect(harness.kept()["cursor"]).toEqual(cursor);
       harness.server.beforeAnswer = undefined;
       expect(await f.once(), harness.lines.join("\n")).toBe(0);
       expect(f.changes.map((change) => change.kind)).toEqual(["purged"]);
