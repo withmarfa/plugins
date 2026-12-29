@@ -7883,8 +7883,13 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   // The agreement keeps the marks of what the two sides agreed, so the vendor's
   // next change to a field finds the person's edit unagreed. A restore or
-  // archive is settled, as the vendor has nothing of it to take.
-  const leave = (item: Item, changed: readonly string[]): void => {
+  // archive is settled, as the vendor has nothing of it to take. One since a
+  // change that is sent again still waits.
+  const leave = (
+    item: Item,
+    changed: readonly string[],
+    carried: Item,
+  ): void => {
     const agreement = store.get(item.id);
     if (agreement === undefined) return;
     const noted = noteEdited(
@@ -7900,12 +7905,13 @@ export async function runOnce<E extends SettingsDeclaration>(
       edited: { ...agreement.edited, ...noted.edited },
     };
     Reflect.deleteProperty(next, "declined");
-    const state = agreedState(item.state);
+    const state = agreedState(carried.state);
     if (state !== agreement.state) {
       next.state = state;
       Reflect.deleteProperty(next, "stateBy");
       Reflect.deleteProperty(next, "stateAt");
-      Reflect.deleteProperty(waiting, stateKey);
+      if (state === agreedState(item.state))
+        Reflect.deleteProperty(waiting, stateKey);
     }
     store.set(item.id, next);
   };
@@ -7924,7 +7930,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         change.kind === "archived") &&
       change.made === undefined
     ) {
-      leave(item, changed);
+      leave(item, changed, change.item);
       return;
     }
     const rows = lane(kind.type).rows;

@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Change, Entry, TypeDefinition } from "../src/define.js";
-import { Refused, Unreachable } from "../src/rows.js";
+import { Declined, Refused, Unreachable } from "../src/rows.js";
 import {
   Harness,
   linkedType,
@@ -564,6 +564,9 @@ class Sequence {
   // by its row. They are chosen apart, so the rest of a sequence stays as it is.
   private readonly twins = new Map<string, Thing>();
   private readonly twinDraw: () => number;
+  // Leaves an edit that is sent again after no answer, for a later read to settle.
+  private readonly leaves: boolean;
+  private readonly unanswered = new Set<string>();
   private on = true;
   // Restored since the last run that ended well: a restore made as the kind is
   // turned off isn't sent, so the service has nothing to state the item for.
@@ -605,6 +608,7 @@ class Sequence {
     const apart = randomFrom(~seed);
     this.refines = !this.remaps && apart() < 0.5;
     this.empties = !this.remaps && apart() < 0.5;
+    this.leaves = apart() < 0.5;
     if (this.refines)
       this.held.finer = (row, entry) =>
         row["note"] === finer && entry["note"] === coarser ? ["note"] : [];
@@ -713,7 +717,7 @@ class Sequence {
       );
     };
     this.steps.push(
-      `seed ${String(seed)}: ${this.timed ? "timed" : "untimed"}, answers ${this.answers}, ${this.held.journaled ? "journaled" : "direct"}${this.delta ? ", reads what changed" : ""}${this.repeats ? ", repeats words" : ""}${compares ? ", compared before each write" : ""}${this.remaps ? ", mapped anew" : ""}${this.asText ? " with its status as text" : ""}${this.returns ? ", over and over" : ""}${this.connects ? ", mostly connections" : ""}${this.refines ? ", a finer word" : ""}${this.empties ? ", empties the note" : ""}${this.parts ? ", with parts missing" : ""}, ${this.restores} on a restore${this.rereads ? "" : " from what a run read"}`,
+      `seed ${String(seed)}: ${this.timed ? "timed" : "untimed"}, answers ${this.answers}, ${this.held.journaled ? "journaled" : "direct"}${this.delta ? ", reads what changed" : ""}${this.repeats ? ", repeats words" : ""}${compares ? ", compared before each write" : ""}${this.remaps ? ", mapped anew" : ""}${this.asText ? " with its status as text" : ""}${this.returns ? ", over and over" : ""}${this.connects ? ", mostly connections" : ""}${this.refines ? ", a finer word" : ""}${this.empties ? ", empties the note" : ""}${this.leaves && this.held.journaled ? ", leaves an edit sent again" : ""}${this.parts ? ", with parts missing" : ""}, ${this.restores} on a restore${this.rereads ? "" : " from what a run read"}`,
     );
   }
 
@@ -1383,11 +1387,23 @@ class Sequence {
     if (one === undefined) return undefined;
     this.look();
     const deletes = change.kind === "trashed" || change.kind === "purged";
+    const { id } = change.item;
+    if (this.unanswered.delete(id) && change.kind === "updated") {
+      this.steps.push(`  leaves what is sent again of ${one.id}`);
+      throw new Declined("sent again", { leave: true });
+    }
     if (this.restores === "made again" && !one.open && !deletes)
       throw new Refused("gone");
     const { failing } = this;
     this.failing = undefined;
     this.missed = failing === "before" || failing === "limited";
+    if (
+      this.leaves &&
+      this.held.journaled === true &&
+      change.kind === "updated" &&
+      ["before", "after", "killed"].includes(failing ?? "")
+    )
+      this.unanswered.add(id);
     const sent: [string, Value][] = [
       ...[...change.changed].map((name): [string, Value] => [
         name,
