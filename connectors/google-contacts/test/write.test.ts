@@ -904,6 +904,26 @@ describe("an edit whose answer is lost", () => {
     expect(w.harness.problems()).toEqual({});
   });
 
+  test.each(["down", "lost"] as const)(
+    "pronouns set with a gender reach Google once it answers again, where it was %s",
+    async (kind) => {
+      const person = w.people.add(named("Ada King"));
+      await w.once();
+      w.soon();
+      const values = { pronouns: "she/her", gender: "female" };
+      w.marfa.edit(w.row(person).id, values);
+      w.people.arm(edit, { kind }, 50);
+      await w.once();
+      w.people.disarm();
+      await w.settled();
+      expect(person.fields["genders"]).toMatchObject([
+        { value: "female", addressMeAs: "she/her" },
+      ]);
+      expect(w.row(person).properties).toMatchObject(values);
+      expect(w.harness.problems()).toEqual({});
+    },
+  );
+
   test.each(["", null])(
     "notes emptied as %j are back on both sides where a person puts them back",
     async (emptied) => {
