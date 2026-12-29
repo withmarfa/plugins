@@ -211,6 +211,77 @@ describe("a trash and a restore", () => {
     expect(problems(w)).toEqual({});
   });
 
+  it("makes a reminder again with what Reminders changed just before the bin, which no run had read, on its row too", async () => {
+    const one = w.bridge.reminder("Old", w.inbox);
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    const { id } = reminderRow(w, one.id);
+    one.title = "Named in Reminders";
+    w.marfa.trash(id);
+    await ok(w);
+    w.bridge.forget(one.id);
+    w.marfa.restore(id);
+    await ok(w);
+    await ok(w);
+    const row = w.marfa.byId(id);
+    expect(row.properties["title"]).toBe("Named in Reminders");
+    expect(
+      w.bridge.reminders.get(String(row.properties["reminder_id"]))?.title,
+    ).toBe("Named in Reminders");
+  });
+
+  it.each([true, false])(
+    "brings a reminder back to the list and section it was moved to just before the bin, which no run had read (made again: %s)",
+    async (again) => {
+      const home = w.bridge.list("Home");
+      const errands = w.bridge.list("Errands", { sectionNames: ["Soon"] });
+      const one = w.bridge.reminder("One", home);
+      w.bridge.reminder("Other", w.inbox);
+      await ok(w);
+      const { id } = reminderRow(w, one.id);
+      const soon = errands.sections[0]?.id ?? null;
+      w.bridge.edit(one.id, { list: errands.id, section: soon });
+      w.marfa.trash(id);
+      await ok(w);
+      if (again) w.bridge.forget(one.id);
+      w.marfa.restore(id);
+      await ok(w);
+      await ok(w);
+      const { reminder_id: link, section } = w.marfa.byId(id).properties;
+      expect(w.bridge.reminders.get(String(link))).toMatchObject({
+        list: errands.id,
+        section: soon,
+      });
+      expect(section).toBe("Soon");
+      expect(home.sections).toEqual([]);
+      expect(problems(w)).toEqual({});
+    },
+  );
+
+  it("keeps in Reminders a reminder whose notes grew too long to keep just before the bin, until a run has read them", async () => {
+    const notes = "n".repeat(13_000);
+    const one = w.bridge.reminder("One", w.inbox, { notes: "Old" });
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    const { id } = reminderRow(w, one.id);
+    w.bridge.edit(one.id, { notes });
+    w.marfa.trash(id);
+    await ok(w);
+    await ok(w);
+    expect(w.bridge.reminders.get(one.id)?.notes).toBe(notes);
+    expect(problems(w)[`change-refused:${id}`]).toContain(
+      `the vendor changed description of ${id} just before it went to the bin, and Marfa has no room to keep that for a restore`,
+    );
+    w.marfa.restore(id);
+    await ok(w);
+    await ok(w);
+    expect(w.marfa.byId(id).properties["description"]).toBe(notes);
+    expect(problems(w)).toEqual({});
+    w.marfa.trash(id);
+    await ok(w);
+    expect(w.bridge.reminders.has(one.id)).toBe(false);
+  });
+
   it("makes the reminder again only when Recently Deleted no longer has it", async () => {
     const one = w.bridge.reminder("Long gone", w.inbox);
     w.bridge.reminder("Other", w.inbox);

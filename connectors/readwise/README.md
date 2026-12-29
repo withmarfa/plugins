@@ -33,10 +33,10 @@ Highlights live in two parts of Readwise that have their own APIs: Readwise High
 
 ### A highlight you restore from the bin
 
-Readwise has no bin, so a highlight you restore is made again, with a new ID. Before it deletes a highlight, the connector keeps what Readwise holds of it and your mapping leaves out of Marfa: its text, note, color, tags, location, link and source. The restore uses the row, and what was kept for the rest. A field that you change or clear in Marfa while the highlight is in the bin goes to Readwise as you left it.
+Readwise has no bin, so a highlight you restore is made again, with a new ID. Just before it deletes a highlight, the connector reads it again. It keeps the text, note, color and tags that someone changed in Readwise or Reader since the last run, and what your mapping leaves out of Marfa: the text, note, color, tags, location, link and source. The restore uses the row, and what was kept, and the row shows the changes too. A field that you change or clear in Marfa after the bin goes to Readwise as you left it. If a field changed on both sides before the bin, the later change wins, as in any run, by the time that Readwise or Reader last changed the highlight.
 
 - **What doesn't come back.** The favorite, which Readwise has no way to set, and the date the highlight was added. A highlight made again in Reader also has a new highlight date.
-- **A highlight that stays in Readwise.** If your mapping leaves out details that are too long to keep, the connector doesn't delete the highlight, and a condition names those details. The same goes for a Reader highlight whose text you edited in Marfa, if its original text isn't in Marfa and is too long to keep: Reader can mark the document again only by that text. The condition stands until you restore the highlight, which changes nothing in Readwise. If you delete the highlight for good in Marfa, or Marfa empties it from the bin, the connector deletes it in Readwise.
+- **A highlight that stays in Readwise.** If your mapping leaves out details that are too long to keep, the connector doesn't delete the highlight, and a condition names those details. The same goes for a note or text that changed in Readwise just before the bin and is too long to keep, and for a Reader highlight whose text you edited in Marfa, if its original text isn't in Marfa and is too long to keep: Reader can mark the document again only by that text. The condition stands until you restore the highlight, which changes nothing in Readwise. If you delete the highlight for good in Marfa, or Marfa empties it from the bin, the connector deletes it in Readwise.
 - **A highlight already in the bin.** For a highlight that was deleted before the connector kept anything, the condition `restored-without` names the details that your mapping leaves out and that aren't known.
 
 ### A highlight you make in Marfa
@@ -116,19 +116,19 @@ Run `marfa plugins settings readwise --set readwise_books=true`. The default is 
 
 ### What goes back
 
-| In Marfa                                                  | In Readwise                                                                                                                    |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| You change the shelf, dates, rating or review             | Changed                                                                                                                        |
-| You change `manual_total_pages` or `manual_total_seconds` | Changed. Readwise can't clear them                                                                                             |
-| You edit the private note (`notes`)                       | Stays in Marfa. From then on, `readwise_note` holds Readwise's note where the two differ                                       |
-| You put a book in the bin, or delete it for good          | Moved to the deleted shelf                                                                                                     |
-| You restore a book from the bin                           | Put back on its shelf, with its rating, dates and lists. If its shelf isn't known, it goes to `want_to_read`, with a condition |
-| You make a book                                           | Added, or connected to the one already there                                                                                   |
-| You make, rename or describe a list                       | The same                                                                                                                       |
-| You connect a book to a list, or remove it                | Put on the list, or taken off it                                                                                               |
-| You put a list in the bin, or delete it for good          | Deleted for good. Its books stay                                                                                               |
-| You restore a list from the bin                           | Made again as a new list, with the books connected to it in Marfa                                                              |
-| You archive a book or a list                              | Nothing is sent                                                                                                                |
+| In Marfa                                                  | In Readwise                                                                                                                              |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| You change the shelf, dates, rating or review             | Changed                                                                                                                                  |
+| You change `manual_total_pages` or `manual_total_seconds` | Changed. Readwise can't clear them                                                                                                       |
+| You edit the private note (`notes`)                       | Stays in Marfa. From then on, `readwise_note` holds Readwise's note where the two differ                                                 |
+| You put a book in the bin, or delete it for good          | Moved to the deleted shelf                                                                                                               |
+| You restore a book from the bin                           | Put back on the shelf it was last on, with its rating, dates and lists. If that isn't known, it goes to `want_to_read`, with a condition |
+| You make a book                                           | Added, or connected to the one already there                                                                                             |
+| You make, rename or describe a list                       | The same                                                                                                                                 |
+| You connect a book to a list, or remove it                | Put on the list, or taken off it                                                                                                         |
+| You put a list in the bin, or delete it for good          | Deleted for good. Its books stay                                                                                                         |
+| You restore a list from the bin                           | Made again as a new list, with its last name and description, and the books connected to it in Marfa                                     |
+| You archive a book or a list                              | Nothing is sent                                                                                                                          |
 
 To make a book, add a `readwise.book` with an `isbn`, an `asin`, or a `title` and an `author`. To make a list, add a `readwise.list` with a `title`. Leave `account` empty, and the connector fills in its own. If Readwise has several books like the one you make, the book stays in Marfa, with a condition that asks for the `isbn` or the `asin`.
 

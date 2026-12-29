@@ -1193,6 +1193,23 @@ describe("a trash", () => {
     },
   );
 
+  it("makes a comment again with the text that it was given on GitHub just before the bin, which no run had read, on its row too", async () => {
+    const issue = github.addIssue(repository);
+    const comment = ours(issue, "Old");
+    await ok();
+    const { id } = row(comment.node);
+    github.editComment(comment, "Written on GitHub");
+    await throughTheBin(id);
+    await ok();
+    expect(comment.deleted).toBe(true);
+    expect(
+      github.comments
+        .filter(({ deleted }) => !deleted)
+        .map(({ body }) => body.split("\n")[0]),
+    ).toEqual(["Written on GitHub"]);
+    expect(marfa.byId(id).properties["body"]).toBe("Written on GitHub");
+  });
+
   it("makes a comment again with the text its mapping leaves out", async () => {
     await ok();
     // The stub answers a type without its parent's fields, unlike Marfa.

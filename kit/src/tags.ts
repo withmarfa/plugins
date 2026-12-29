@@ -536,6 +536,54 @@ export function notedTags(
   };
 }
 
+const overMark = (tags: readonly string[]): string => mark([...tags].sort());
+
+// Which of the two the vendor changed since they were agreed, by an entry, or by
+// an earlier one where it doesn't say, and the row's tags with only those to settle.
+export function newerTags(
+  choice: TagChoice,
+  agreed: AgreedTags | undefined,
+  entry: Entry,
+): { readonly named: readonly TagPart[]; readonly tags?: AgreedTags } {
+  const vendor = vendorTagsOf(entry, choice);
+  const { seen, ...known } = agreed ?? { epoch: epochOf(choice) };
+  const tags = [...(vendor?.tags?.landable ?? seen?.tags ?? [])];
+  const isSaid = vendor?.tags !== undefined || seen?.tags !== undefined;
+  const favorite = vendor?.favorite ?? seen?.favorite;
+  const apart = new Set(known.untaken);
+  const isAgreed = agreedTest(known);
+  const added = tags.filter(
+    (tag) => !isAgreed(tag) && !apart.has(mark(`-${tag}`)),
+  );
+  const marks = new Set(tags.map((tag) => mark(tag)));
+  const isGone =
+    known.held?.some(
+      (tag) => !tags.includes(tag) && !apart.has(mark(`-${tag}`)),
+    ) ?? known.marks?.some((held) => !marks.has(held));
+  // One settled before the kit marked them held as many as Marfa takes.
+  const isOver =
+    known.over === undefined
+      ? choice.tags === "marfa" && (known.held?.length ?? 0) >= tagCount - 1
+      : known.over === overMark(added);
+  const named: TagPart[] = [];
+  if (isSaid && (isGone === true || (added.length > 0 && !isOver)))
+    named.push("tags");
+  if (favorite !== undefined && favorite !== (known.favorite ?? false))
+    named.push("favorite");
+  if (named.length === 0) return { named, ...(agreed && { tags: known }) };
+  return {
+    named,
+    tags: {
+      ...known,
+      seen: seenOf(
+        named.includes("tags") ? tags : undefined,
+        named.includes("favorite") ? favorite : undefined,
+      ),
+      due: true,
+    },
+  };
+}
+
 function settled(tags: AgreedTags): AgreedTags {
   const next = { ...tags };
   delete next.seen;
@@ -1281,6 +1329,10 @@ export class TagSync {
         },
       }),
       ...(left !== undefined && { left }),
+      ...(choice.tags === "marfa" &&
+        (vendorCapped.length > 0 || inMarfa.size >= tagCount - 1) && {
+          over: overMark(vendorCapped),
+        }),
       ...(due && {
         seen: seenOf(tagsOn(choice) ? vendorTags : undefined, vendorFavorite),
         due: true,

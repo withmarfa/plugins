@@ -383,6 +383,27 @@ describe("a list", () => {
     expect(run.problems()).toEqual({});
   });
 
+  it("made again has the name and description that Books gave it just before the bin, which no run had read, on its row too", async () => {
+    const run = await shelves();
+    const list = run.books.list("Winter");
+    await run.once();
+    const { id } = run.listRow(list.id);
+    Object.assign(list, { name: "Theirs", description: "Written in Books" });
+    run.marfa.trash(id);
+    await run.once();
+    expect(run.books.lists).toEqual([]);
+    run.marfa.restore(id);
+    await run.once();
+    await run.once();
+    expect(run.books.lists).toMatchObject([
+      { name: "Theirs", description: "Written in Books" },
+    ]);
+    expect(run.marfa.byId(id).properties).toMatchObject({
+      title: "Theirs",
+      description: "Written in Books",
+    });
+  });
+
   it("on a type that holds no books runs quietly, and comes back without them, with a condition", async () => {
     const run = await shelves();
     run.marfa.types.set("owner.list", {

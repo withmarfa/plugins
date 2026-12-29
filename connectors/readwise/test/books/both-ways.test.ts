@@ -302,6 +302,44 @@ describe("a book both ways", () => {
     expect(run.problems()).not.toHaveProperty(`readwise:books-shelf:${id}`);
   });
 
+  it("puts a restored book back on the shelf it was moved to just before the bin, which no run had read, on its row too", async () => {
+    const run = await shelves();
+    const book = run.books.book({ title: "Paper", status: "want_to_read" });
+    await run.once();
+    const { id } = run.row(book.id);
+    run.books.shelve(book, "finished");
+    run.marfa.trash(id);
+    await run.once();
+    expect(book.status).toBe("deleted");
+    run.marfa.restore(id);
+    await run.once();
+    await run.once();
+    expect(book.status).toBe("finished");
+    expect(run.marfa.byId(id).properties["shelf"]).toBe("finished");
+  });
+
+  it.each(["before the bin", "in the bin"])(
+    "puts a restored book on the shelf that a person chose in Marfa %s, over one Readwise moved it to before that",
+    async (when) => {
+      const run = await shelves();
+      const book = run.books.book({ title: "Paper", status: "want_to_read" });
+      await run.once();
+      const { id } = run.row(book.id);
+      const choose = () => run.marfa.edit(id, { shelf: "currently_reading" });
+      run.books.shelve(book, "finished");
+      run.marfa.advance(Math.max(0, Date.now() - run.marfa.time) + 5_000);
+      if (when === "before the bin") choose();
+      run.marfa.trash(id);
+      await run.once();
+      if (when === "in the bin") choose();
+      run.marfa.restore(id);
+      await run.once();
+      await run.once();
+      expect(book.status).toBe("currently_reading");
+      expect(run.marfa.byId(id).properties["shelf"]).toBe("currently_reading");
+    },
+  );
+
   it.each([
     ["landed", false],
     ["never landed", true],

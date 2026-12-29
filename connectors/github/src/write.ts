@@ -1048,11 +1048,13 @@ export async function keepComment(
   context: Context,
   item: Item,
   body: string,
+  now: Entry,
 ): Promise<void> {
   const lost = text(item, "body") === undefined && unmarked(body) !== "";
   const kept = await context.keepBeforeTrash(
     item,
     lost ? { body: unmarked(body) } : {},
+    now,
   );
   if (lost && !kept) {
     throw new Declined(
@@ -1397,7 +1399,12 @@ async function carryComment(
   }
   if (binned) holdUncounted(context, item);
   if (change.kind === "trashed") {
-    await keepComment(context, item, found.comment.body);
+    await keepComment(
+      context,
+      item,
+      found.comment.body,
+      answerOf(context, found.comment),
+    );
   }
   context.holdIfMoved(change, answerOf(context, found.comment));
   try {
