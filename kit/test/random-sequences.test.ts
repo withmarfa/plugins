@@ -906,10 +906,12 @@ class Sequence {
       for (const [name, unit] of one.units) {
         const given = change.item.properties[name];
         // A status with no exact pair isn't among them, so the service gives what
-        // it kept of the item before its trash.
+        // it kept of the item before its trash, unless a person cleared it.
         const kept = isField(name) && typeof given !== "string";
         const value = kept
-          ? unit.value("service")
+          ? name === "status" && change.changed.has(name)
+            ? noStatus
+            : unit.value("service")
           : isConnection(name)
             ? connectedIn(change, name)
             : isField(name)
