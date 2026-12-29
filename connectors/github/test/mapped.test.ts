@@ -12,6 +12,7 @@ import {
   vi,
 } from "vitest";
 import { coreTask, ScriptedServer } from "../../../kit/test/scripted-server.js";
+import { unmarked } from "../src/entries.js";
 import {
   appKey,
   GitHubStub,
@@ -279,6 +280,52 @@ describe("a kind mapped onto a type its connections do not take", () => {
     },
     60_000,
   );
+
+  it("keeps the text of the owner's own item that the mapping leaves out before its lost create is found", async () => {
+    const note = {
+      id: "owner.note",
+      fields: { title: text, heading: text, body: text, repository: text },
+    };
+    const synced = (fields: Record<string, string>): void => {
+      map(
+        "issue",
+        note,
+        Object.fromEntries(
+          Object.entries(fields).map(([field, from]) => [field, { from }]),
+        ),
+      );
+      Object.assign(marfa.mapping.kinds["issue"] ?? {}, { owner_items: true });
+      marfa.saveMapping();
+    };
+    synced({ title: "title", body: "body", repository: "repository" });
+    github.addRepository("someone/tracker");
+    await ok();
+    const { id } = marfa.insert(
+      undefined,
+      {
+        title: "Made once",
+        body: "What I wrote",
+        repository: "someone/tracker",
+      },
+      "owner.note",
+      "person",
+    );
+    github.loseNextCreate = true;
+    github.listLate = true;
+    expect(await ok()).toContain("waits");
+    // A mapping that renames nothing would still show the connector the text.
+    synced({ heading: "title", repository: "repository" });
+    await ok();
+    await ok();
+    expect(github.issues).toHaveLength(1);
+    expect(github.issues[0]?.title).toBe("Made once");
+    expect(unmarked(github.issues[0]?.body ?? "")).toBe("What I wrote");
+    expect(marfa.byId(id).properties).toMatchObject({
+      heading: "Made once",
+      body: "What I wrote",
+      github_id: github.issues[0]?.node,
+    });
+  });
 
   it("keeps an issue that is a ticket, and its comments, when it is transferred", async () => {
     map("issue");

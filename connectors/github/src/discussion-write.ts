@@ -42,6 +42,7 @@ import {
   botOf,
   commentAgain,
   goneOrWaits,
+  isRowsToSay,
   keepComment,
   linkMade,
   linkRefused,
@@ -340,7 +341,7 @@ async function createRow(
   }
   const { node } = repository;
   const title = text(item, "title") ?? "";
-  if (title === "") {
+  if (title === "" && isRowsToSay(change, "title", context)) {
     throw new Refused(`${item.id} has no title, which GitHub requires`);
   }
   const { attempted } = change;
@@ -427,8 +428,10 @@ async function place(
   if (found) {
     const title = text(item, "title") ?? "";
     const body = text(item, "body") ?? "";
-    if (title !== made.title) patch.title = title;
-    if (body !== unmarked(made.body)) patch.body = body;
+    if (title !== made.title && isRowsToSay(change, "title", context))
+      patch.title = title;
+    if (body !== unmarked(made.body) && isRowsToSay(change, "body", context))
+      patch.body = body;
   }
   let current = made;
   try {
@@ -611,7 +614,7 @@ async function createComment(
       await context.setLink(item, comment.node).catch(linkRefused);
     }
   }
-  if (unmarked(comment.body) !== body) {
+  if (unmarked(comment.body) !== body && isRowsToSay(change, "body", context)) {
     try {
       comment = await updateDiscussionComment(octokit, comment.node, body);
     } catch (error) {

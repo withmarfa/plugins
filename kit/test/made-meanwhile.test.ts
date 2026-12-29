@@ -170,7 +170,7 @@ class Service {
     return loses;
   }
 
-  private make({ kind, item }: Change): string | undefined {
+  private make({ kind, item, remapped }: Change): string | undefined {
     if (kind !== "created") return undefined;
     const values = this.valuesOf(item.properties);
     const first = (this.asked ??= values);
@@ -180,10 +180,16 @@ class Service {
     if (this.item === undefined) this.hold({ ...this.starts, ...asked });
     // With no journal, one that it finds is brought up to date.
     else if (!this.journaled)
-      this.hold({
-        ...Object.fromEntries(Object.keys(first).map((name) => [name, null])),
-        ...asked,
-      });
+      this.hold(
+        Object.fromEntries(
+          Object.entries({
+            ...Object.fromEntries(
+              Object.keys(first).map((name) => [name, null]),
+            ),
+            ...asked,
+          }).filter(([name]) => remapped?.has(name) !== true),
+        ),
+      );
     if (loses === "after") throw new Unreachable("no answer");
     return "v1";
   }
@@ -379,6 +385,44 @@ describe.each(ways)(
         await quiet();
       },
     );
+
+    if (place === "mapped") {
+      it.each([
+        ["once", [{ note: "summary" }]],
+        [
+          "and then another",
+          [{ note: "summary" }, { note: "summary", due: "when" }],
+        ],
+        ["and then back", [{ note: "summary" }, {}]],
+      ] as [string, Values[]][])(
+        "ends with the text of a lost create whose field the mapping moved %s since",
+        async (_, moves) => {
+          make({ note: "Words", due: "day 1" });
+          service.loses = "after";
+          await run();
+          for (const to of moves) {
+            service.held.unreachable = new Set(to === moves.at(-1) ? [] : [id]);
+            placed(place, to);
+            await run();
+          }
+          await run(4);
+          expect(service.item).toMatchObject({ note: "Words", due: "day 1" });
+          expect(row()).toMatchObject({
+            title: "One",
+            ...Object.fromEntries(
+              Object.entries({ note: "Words", due: "day 1" }).map(
+                ([name, value]) => [moves.at(-1)?.[name] ?? name, value],
+              ),
+            ),
+          });
+          // With no journal, only the item says what its create had sent.
+          expect([...said]).toEqual(
+            journaled || moves.length === 1 ? [] : [`edit-left:${id}`],
+          );
+          await quiet();
+        },
+      );
+    }
 
     if (!journaled) return;
 

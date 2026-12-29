@@ -107,6 +107,14 @@ export function text(item: Item, field: string): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+/** Whether what the row holds of a field, or lacks, is what the person wants of the item that a create without an answer made. */
+export const isRowsToSay = (
+  { item, remapped }: Change,
+  field: string,
+  { written }: Pick<Context, "written">,
+): boolean =>
+  written(item.type).includes(field) && remapped?.has(field) !== true;
+
 export function assigneesReadable(value: unknown): boolean {
   if (value === undefined || value === null) return true;
   return (
@@ -1248,7 +1256,7 @@ async function createIssue(
   }
   const { node } = repository;
   const title = text(item, "title") ?? "";
-  if (title === "") {
+  if (title === "" && isRowsToSay(change, "title", context)) {
     throw new Refused(`${item.id} has no title, which GitHub requires`);
   }
   const { attempted } = change;
@@ -1325,11 +1333,13 @@ async function placeIssue(
   const { octokit, owner, repo } = where;
   const patch: Record<string, unknown> = {};
   const held = issueOfRest(made, { node: "", name: "" }, null);
+  const says = (field: string) => isRowsToSay(change, field, context);
   if (found) {
     const title = text(item, "title") ?? "";
     const body = text(item, "body") ?? "";
-    if (title !== held.title) patch["title"] = title;
-    if (body !== unmarked(held.body ?? "")) patch["body"] = body;
+    if (says("title") && title !== held.title) patch["title"] = title;
+    if (says("body") && body !== unmarked(held.body ?? ""))
+      patch["body"] = body;
   }
   if (change.changed.has("status")) {
     const state = wanted(item.properties["status"]);
@@ -1337,7 +1347,12 @@ async function placeIssue(
       Object.assign(patch, state);
     }
   }
-  const rows = rowLists(context, item, new Set(listFields), !found);
+  const rows = rowLists(
+    context,
+    item,
+    new Set(listFields.filter((field) => !found || says(field))),
+    !found,
+  );
   const lists = found
     ? await listChanges(change, context, app, where, held, rows)
     : [];
@@ -1532,7 +1547,10 @@ async function createComment(
       await context.setLink(item, made.node_id).catch(linkRefused);
     }
   }
-  if (unmarked(made.body ?? "") !== body) {
+  if (
+    unmarked(made.body ?? "") !== body &&
+    isRowsToSay(change, "body", context)
+  ) {
     return answerOf(context, await updateComment(octokit, made.node_id, body));
   }
   // GitHub's own answer, which a read straight after may not show yet.

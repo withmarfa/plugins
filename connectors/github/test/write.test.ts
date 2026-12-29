@@ -181,6 +181,22 @@ async function settled(env: Record<string, unknown> = {}): Promise<string> {
   return output;
 }
 
+function mapped(
+  kind: "issue" | "comment",
+  entry: Record<string, unknown>,
+): void {
+  const target_type = `github.${kind}`;
+  marfa.kindTypes = { ...marfa.kindTypes, [kind]: target_type };
+  marfa.mapping.version = 1;
+  marfa.mapping.kinds[kind] = {
+    enabled: true,
+    target_type,
+    tier: "feed",
+    ...entry,
+  };
+  marfa.saveMapping();
+}
+
 describe("an issue changed in Marfa", () => {
   it("keeps a change waiting when its lookup runs out of GitHub's limit", async () => {
     const issue = github.addIssue(repository, { title: "Before" });
@@ -716,22 +732,6 @@ describe("a trash", () => {
       state_reason: "duplicate",
     });
   });
-
-  function mapped(
-    kind: "issue" | "comment",
-    entry: Record<string, unknown>,
-  ): void {
-    const target_type = `github.${kind}`;
-    marfa.kindTypes = { ...marfa.kindTypes, [kind]: target_type };
-    marfa.mapping.version = 1;
-    marfa.mapping.kinds[kind] = {
-      enabled: true,
-      target_type,
-      tier: "feed",
-      ...entry,
-    };
-    marfa.saveMapping();
-  }
 
   const withoutStatus = {
     fields: { title: { from: "title" }, github_id: { from: "github_id" } },
@@ -1592,6 +1592,173 @@ describe("what the write review found", () => {
     expect(marfa.byId(said.id).properties["github_id"]).toBe(
       github.comments.find((one) => unmarked(one.body) === "Said once")?.node,
     );
+  });
+
+  describe("found again after its create lost its answer", () => {
+    const issue = {
+      made: { title: "Made once", body: "What I wrote", labels: ["bug"] },
+      on: () => [repository.node, "github.in-repository"],
+      there: () => github.issues,
+    } as const;
+    const kinds = {
+      issue: { type: "issue", ...issue },
+      discussion: {
+        type: "discussion",
+        made: { title: "Made once", body: "What I wrote", category: "General" },
+        on: issue.on,
+        there: () => github.discussions,
+      },
+      "comment on an issue": {
+        type: "comment",
+        made: { body: "What I wrote", from: "me" },
+        on: () => [github.addIssue(repository).node, "comments-on"],
+        there: () => github.comments,
+      },
+      "comment on a discussion": {
+        type: "comment",
+        made: { body: "What I wrote", from: "me" },
+        on: () => [github.addDiscussion(repository).node, "comments-on"],
+        there: () => github.discussionComments,
+      },
+    } as const;
+    type Named = keyof typeof kinds;
+    const named = Object.keys(kinds) as Named[];
+
+    // Takes each of these fields to a new place, which the owner has just added.
+    function move(name: Named, fields: readonly string[]): void {
+      const { type: kind, made } = kinds[name];
+      const id = `github.${kind}`;
+      const type = marfa.owned.get(id)?.own;
+      const aside = (field: string) => `${field}_aside`;
+      marfa.store({
+        ...type,
+        id,
+        fields: {
+          ...(type?.["fields"] as object),
+          [aside("title")]: { type: "string" },
+          [aside("body")]: { type: "string" },
+          [aside("labels")]: { type: "array", items: { type: "string" } },
+          [aside("status")]: { type: "string" },
+        },
+      });
+      const own = [
+        ...Object.keys(marfa.types.get(id)?.["fields"] ?? {}),
+        // The test server doesn't know the parent of every type.
+        ...Object.keys(made),
+      ].filter((field) => !field.endsWith("_aside"));
+      mapped(kind, {
+        fields: Object.fromEntries(
+          own.map((field) => [
+            fields.includes(field) ? aside(field) : field,
+            { from: field },
+          ]),
+        ),
+      });
+    }
+
+    async function lost(name: Named, more: Record<string, unknown> = {}) {
+      const { type, made, on } = kinds[name];
+      const [node, connection] = on();
+      await ok();
+      const item = marfa.insert(
+        undefined,
+        { ...made, ...more },
+        `github.${type}`,
+        "person",
+      );
+      marfa.drawEdge(item.id, row(node).id, connection);
+      github.loseNextCreate = true;
+      github.listLate = true;
+      expect(await ok()).toContain("waits");
+      return item.id;
+    }
+
+    // What GitHub holds of the one that was made.
+    function there(name: Named) {
+      const all = kinds[name].there();
+      expect(all).toHaveLength(1);
+      const { node, body } = all[0] ?? { node: "", body: "" };
+      return { node, body: unmarked(body ?? "") };
+    }
+
+    it.each(named)(
+      "keeps the text of its %s that the mapping has moved since",
+      async (name) => {
+        const id = await lost(name);
+        const fields = Object.keys(kinds[name].made).filter((field) =>
+          ["title", "body", "labels"].includes(field),
+        );
+        move(name, fields);
+        const output = await settled();
+        const { node, body } = there(name);
+        expect(body).toBe("What I wrote");
+        const { properties } = marfa.byId(id);
+        expect(properties["github_id"]).toBe(node);
+        for (const field of fields)
+          expect(properties[`${field}_aside`], field).toEqual(
+            properties[field],
+          );
+        expect(output).not.toContain("edit-left");
+        if (name === "issue")
+          expect(github.issues[0]).toMatchObject({
+            title: "Made once",
+            labels: ["bug"],
+          });
+      },
+    );
+
+    it.each(named)(
+      "takes from its %s what the person has emptied since",
+      async (name) => {
+        const id = await lost(name);
+        // GitHub refuses a comment with no text.
+        const now = kinds[name].type === "comment" ? "Reworded" : "";
+        marfa.edit(id, { body: now });
+        await settled();
+        expect(there(name).body).toBe(now);
+        expect(marfa.byId(id).properties["body"]).toBe(now);
+      },
+    );
+
+    it("sends no value that stood where the mapping has moved a field to", async () => {
+      const id = await lost("issue", { body_aside: "Not for GitHub" });
+      move("issue", ["body"]);
+      await settled();
+      expect(there("issue").body).toBe("What I wrote");
+      expect(marfa.byId(id).properties["body_aside"]).toBe("What I wrote");
+      expect(copies().map((one) => one.properties["body_aside"])).toEqual([
+        "Not for GitHub",
+      ]);
+    });
+
+    it("sends an edit made where the mapping has moved a field to", async () => {
+      const id = await lost("issue");
+      move("issue", ["body"]);
+      repository.hidden = true;
+      await ok();
+      expect(marfa.byId(id).properties["github_id"]).toBeUndefined();
+      marfa.advance(Date.now() + 60_000 - marfa.time);
+      marfa.edit(id, { body_aside: "What I meant" });
+      repository.hidden = false;
+      await ok();
+      await settled();
+      expect(there("issue").body).toBe("What I meant");
+      expect(marfa.byId(id).properties["body_aside"]).toBe("What I meant");
+    });
+
+    it("makes it as the row stands where nothing had landed", async () => {
+      const id = await lost("issue", { status: "completed" });
+      github.issues.length = 0;
+      move("issue", ["body", "status"]);
+      marfa.edit(id, { body_aside: "What I meant", status_aside: "completed" });
+      await settled();
+      expect(there("issue").body).toBe("What I meant");
+      expect(github.issues[0]).toMatchObject({
+        title: "Made once",
+        labels: ["bug"],
+        state: "closed",
+      });
+    });
   });
 
   it("finds what a lost answer made where GitHub's clock is minutes behind this one, and makes no second", async () => {

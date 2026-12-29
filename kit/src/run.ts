@@ -7415,14 +7415,14 @@ export async function runOnce<E extends SettingsDeclaration>(
         }
       }
       const agreed = store.get(item.id);
-      // A create sends the row as it stands, but one in the journal holds what the
-      // row held under the mapping of then.
+      // A create sends the row as it stands, but what one sent before may have made
+      // holds what the row held under the mapping of then.
       if (
         agreed === undefined ||
         kind.owned === false ||
         (kind.link !== undefined &&
           agreed.link === undefined &&
-          outbound.get(item.id)?.change.kind !== "created") ||
+          agreed.attempted === undefined) ||
         agreed.carriedAs?.id === last.id
       )
         continue;
@@ -8137,6 +8137,12 @@ export async function runOnce<E extends SettingsDeclaration>(
       ),
     ),
   });
+  // The fields that the mapping has moved since a create that may have landed.
+  const remappedSinceSent = ({
+    attempted,
+    carriedAs,
+  }: Agreement): readonly string[] =>
+    attempted === undefined ? [] : (carriedAs?.fields ?? []);
   const planOf = (
     spec: Spec,
     item: Item,
@@ -8246,6 +8252,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     moved: Carried | undefined,
   ): Promise<Change> => {
     const attempted = unlinked ? agreement.attempted : undefined;
+    const remapped =
+      changeKind === "created" ? remappedSinceSent(agreement) : [];
     // A run that died after the link landed on the row, before the agreement
     // kept it, left the first send's time as `attempted` alone.
     const made = unlinked
@@ -8257,6 +8265,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       item: current,
       changed: new Set(changed),
       ...(attempted !== undefined && { attempted }),
+      ...(remapped.length > 0 && { remapped: new Set(remapped) }),
       ...(made !== undefined && { made }),
       ...(changeKind === "restored" &&
         (agreement.state === "trashed" || agreement.state === "archived") && {
@@ -9379,6 +9388,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (changeKind !== "trashed") {
       const changes = sendable(kind, current, agreement);
       ({ item: current, changed, behind } = changes);
+      if (changeKind === "created") {
+        const remapped = remappedSinceSent(agreement);
+        changed = changed.filter((field) => !remapped.includes(field));
+      }
       if (behind.length > 0) saidBehind(current, behind);
       if (changes.agreement !== agreement) {
         agreement = changes.agreement;
@@ -9560,11 +9573,16 @@ export async function runOnce<E extends SettingsDeclaration>(
       answers.set(current.id, { kind, item: current, answered });
     if (changeKind === "created") {
       const made = store.get(current.id);
+      // What the vendor doesn't hold as it was may never have been sent.
+      const unsent = Object.entries(agreement.unsent ?? {}).filter(
+        ([field, { mark }]) =>
+          mark !== markOf(answered?.properties ?? {}, field),
+      );
       if (made !== undefined)
-        store.set(
-          current.id,
-          madeAgreement(current.id, made, change, answered),
-        );
+        store.set(current.id, {
+          ...madeAgreement(current.id, made, change, answered),
+          ...(unsent.length > 0 && { unsent: Object.fromEntries(unsent) }),
+        });
     }
     // A carried field keeps its value over the answer's.
     if (answered !== undefined && current.state !== "trashed") {

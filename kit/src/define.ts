@@ -544,6 +544,13 @@ export interface Change {
    */
   readonly attempted?: string;
   /**
+   * On a create with `attempted`, the fields that the owner's mapping has moved
+   * since. What `item` holds of them, or lacks, says nothing of what the vendor
+   * was sent, and `changed` names none: where you find what an earlier try made,
+   * leave them there as they are.
+   */
+  readonly remapped?: ReadonlySet<string>;
+  /**
    * For a create that made and linked the vendor's object but did not return:
    * when it was first sent. Nothing was agreed, so `changed` holds every field
    * the vendor has not sent back, though it holds what the create sent: send a

@@ -309,6 +309,9 @@ export function settleFields(
       ),
     );
   const quietly = marksOf(quiet);
+  // Those of an earlier mapping wait too, until an entry gives their values.
+  const before =
+    agreement.carriedAs?.entered === false ? agreement.carriedAs.fields : [];
   const next: Agreement = {
     ...agreement,
     vendor: { ...without(agreement.vendor, settled), ...quietly },
@@ -317,7 +320,11 @@ export function settleFields(
       ...quietly,
       ...marksOf(byHand),
     },
-    carriedAs: { id, fields: [...settled], entered: false },
+    carriedAs: {
+      id,
+      fields: [...new Set([...before, ...settled])],
+      entered: false,
+    },
     byHand: [
       ...(agreement.byHand ?? []).filter(
         (field) => !settled.has(field) && kind.fields.includes(field),
