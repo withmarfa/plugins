@@ -91,6 +91,8 @@ async function sequence(
   let last: string | undefined;
   // The day that a person takes the row to be at.
   let seen = firstDay;
+  // The day there when a run last read the item.
+  let read = firstDay;
   let isApart = false;
   let fresh = 30;
   const freshDay = (): string => dayAt((fresh += 10));
@@ -156,6 +158,7 @@ async function sequence(
       isApart = false;
       // A row that is open again after its completion went shows what comes next.
       seen = isOpen && item.completed().length > already ? now.day : from;
+      read = from;
     }
   };
   const edit = (properties: Record<string, unknown>): void => {
@@ -222,6 +225,8 @@ async function sequence(
       moveThere();
     } else if (chance < 0.63) {
       item.editThere({ title: `service ${String(at)}` });
+      // A service that keeps one time for the whole item then has its next day as changed now.
+      if (item.there().day !== read) setApart();
       steps.push(`service renames ${String(at)}`);
     } else if (fails && random() < 0.4) {
       await run(random() < 0.5 ? "unanswered" : "killed");
