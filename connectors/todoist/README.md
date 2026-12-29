@@ -67,7 +67,7 @@ The batch is deleted at the next scheduled run, or at once with `marfa plugins r
 
 ## When Todoist's answer to a change is lost
 
-Todoist runs a command once for each `uuid`, and never again, even after somebody undoes it. The connector makes the `uuid` of a change from what it sends and from the task as Todoist holds it. So a change that Todoist never got is sent again as the same command. If you undo a change in Todoist before the next run, the change you made in Marfa is a new command, and both sides end up the same.
+Todoist skips a command whose `uuid` it already ran, even after somebody undoes the change. The connector makes the `uuid` of a change from what it sends and from the task as Todoist holds it. So a change that Todoist never got is sent again as the same command. If you undo a change in Todoist before the next run, the change you made in Marfa is a new command, and both sides end up the same.
 
 ## When Todoist's answer to a create is lost
 

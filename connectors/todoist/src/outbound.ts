@@ -412,7 +412,7 @@ function isCompleted(item: Item): boolean {
   return item.properties["status"] === "completed";
 }
 
-// Todoist never runs a uuid twice, even once somebody undid what it did (Sync API, Command UUID, read 2026-12-28), so it is of what is sent and the task as it was decided on. The reference doesn't promise that every change moves `updated_at`.
+// Todoist skips a uuid that it ran, even once somebody undid what it did (Sync API, Command UUID, read 2026-12-29), so it is of what is sent and the task as it was decided on. The reference doesn't promise that every change moves `updated_at`.
 function commandId(
   { id }: Item,
   type: string,
