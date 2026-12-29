@@ -100,16 +100,19 @@ export function readPurge(
   // Nobody asked for it, so what waits to be sent goes with the row.
   if ((kind.twoWay || making(pending)) && trashedByMarfa(last))
     return { ...read, letsGo: true };
-  if (pending !== undefined && settles(pending, last))
-    return { ...read, found: { is: "overtaking" } };
   // Only an item in the bin can be deleted for good. One that goes from anywhere
-  // else goes with something else, such as the data of an app.
+  // else goes with something else, such as the data of an app, whatever waits
+  // for an answer of it.
   if (last.state !== "trashed")
     return {
       ...read,
       letsGo: true,
-      ...(kind.twoWay && { found: { is: "removed" } }),
+      ...((kind.twoWay || pending !== undefined) && {
+        found: { is: "removed" },
+      }),
     };
+  if (pending !== undefined && settles(pending, last))
+    return { ...read, found: { is: "overtaking" } };
   const link = known.agreed;
   const rest: PurgeRead = {
     ...read,

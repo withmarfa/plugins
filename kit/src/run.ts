@@ -309,6 +309,7 @@ import {
   unsentText,
 } from "./unsent.js";
 import {
+  copiedLater,
   isForgotten,
   outOfSight,
   saysUnanswered,
@@ -556,6 +557,8 @@ const nameBytes = 60;
 
 // Thrown where a purge was about to be sent of an item that is in Marfa again.
 class ItemBack extends Error {}
+// The same, of one that was in Marfa again and was purged with nothing agreed.
+class Unvouched extends Error {}
 
 // What the state keeps of the log, which only a run that passed it moves.
 type LogKeys = "cursor" | "watched" | "instance" | "linked";
@@ -6081,14 +6084,15 @@ export async function runOnce<E extends SettingsDeclaration>(
       link === agreedIn(outbound.get(item.id))?.link
     );
   };
-  // Marfa lets go of a purged item's link once an item of its ID is there again.
-  // Where the state alone vouches for the link, only the item itself says that.
-  const isStillPurged = async (item: Item): Promise<boolean> => {
-    const { id, type } = item;
-    if (purged.get(id)?.held !== true)
-      return (await setup.marfa.raw.item(id, true)) === undefined;
-    const here = (await store.purgedAmong([id])).get(id);
-    return here !== undefined && keptLink(here).of === type;
+  // Marfa lets go of a purged item's link once an item of its ID is there again,
+  // and a later purge of that keeps one only where the two sides agreed it.
+  const checkStillPurged = async ({ id, type }: Item): Promise<void> => {
+    const isHeld = purged.get(id)?.held === true;
+    const here = isHeld ? (await store.purgedAmong([id])).get(id) : undefined;
+    if (here !== undefined && keptLink(here).of === type) return;
+    if ((await setup.marfa.raw.item(id, true)) !== undefined)
+      throw new ItemBack();
+    if (isHeld) throw new Unvouched();
   };
   // Whether this run sent a delete the vendor took, or may have taken.
   let deleteSent = false;
@@ -6108,8 +6112,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       throw new Unreachable(
         `${change.item.id} holds a link the vendor didn't agree, so nothing of it is sent`,
       );
-    if (change.kind === "purged" && !(await isStillPurged(change.item)))
-      throw new ItemBack();
+    if (change.kind === "purged") await checkStillPurged(change.item);
     const deletes = change.kind === "trashed" || change.kind === "purged";
     activeOutbound = {
       change: structuredClone(change),
@@ -6580,28 +6583,59 @@ export async function runOnce<E extends SettingsDeclaration>(
         `${String(remapped)} ${remapped === 1 ? "purge" : "purges"} that waited ${remapped === 1 ? "is" : "are"} not sent, since ${remapped === 1 ? "its" : "their"} kind was mapped elsewhere first, so the vendor may still hold ${remapped === 1 ? "that row" : "those rows"}`,
       );
   };
+  // The last versions of purged items that the main read of the log doesn't show.
+  const lastOfUnfollowed = new Map<string, Item>();
+  // What a purged item can be found by at the vendor.
+  const nameOf = (
+    id: string,
+  ): { title: string | undefined; link: string | undefined } => {
+    const { type, properties }: Pick<Item, "type" | "properties"> = read?.rows
+      .get(id)
+      ?.frames.at(-1)?.item ??
+      lastOfUnfollowed.get(id) ??
+      purged.get(id) ?? { type: "", properties: {} };
+    const hints = connector.types.find((one) => one.type.id === type)?.type
+      .display_hints;
+    const title = properties[hints?.title_field ?? "title"];
+    const spec = specs.get(type);
+    const link = spec && linkOf(spec, properties);
+    return {
+      title:
+        typeof title === "string" && title !== ""
+          ? JSON.stringify(capBytes(title, nameBytes))
+          : undefined,
+      link: link && capBytes(link, nameBytes),
+    };
+  };
+  const unvouchedPurges = new Map<string, ReturnType<typeof nameOf>>();
   const sayUnvouched = (ids: readonly string[]): void => {
-    const why = (one: boolean): string =>
-      `since nothing shows which link the connector agreed with the vendor for ${one ? "it" : "each"}; if the vendor still has ${one ? "it" : "them"}, delete ${one ? "it" : "them"} there`;
-    if (ids.length > givenUpNamed)
+    for (const id of ids) unvouchedPurges.set(id, nameOf(id));
+    const why = "since nothing shows which link the connector agreed for";
+    if (unvouchedPurges.size > givenUpNamed) {
+      for (const id of unvouchedPurges.keys())
+        raised.delete(`purge-unvouched:${id}`);
       raised.set(
         "purges-unvouched",
-        `${String(ids.length)} purges are not carried, ${why(false)}: ${someOf(ids)}`,
+        `${String(unvouchedPurges.size)} purges are not carried, ${why} each. If the vendor still has them, delete them there: ${someOf([...unvouchedPurges].map(([id, { title, link }]) => title ?? link ?? id))}`,
       );
-    else
-      for (const id of ids)
-        raised.set(
-          `purge-unvouched:${id}`,
-          `the purge of ${id} is not carried, ${why(true)}`,
-        );
+      return;
+    }
+    for (const [id, { title, link }] of unvouchedPurges)
+      raised.set(
+        `purge-unvouched:${id}`,
+        `the purge of ${title === undefined ? id : `${title} (${id})`} is not carried, ${why} it. If the vendor still has it, delete it there${link === undefined ? "" : `: the item held ${link}, which is not known to be the vendor's`}`,
+      );
   };
-  const atVendor = (ids: readonly string[]): string => {
-    const named = ids.map((id) => {
-      const kept = linksHere.get(id) ?? store.purgedLinks.get(id);
-      return kept === undefined ? id : capBytes(keptLink(kept).link, nameBytes);
-    });
-    return someOf(named);
-  };
+  const atVendor = (ids: readonly string[]): string =>
+    someOf(
+      ids.map((id) => {
+        const kept = linksHere.get(id) ?? store.purgedLinks.get(id);
+        const { title, link } = nameOf(id);
+        return kept === undefined
+          ? (link ?? title ?? id)
+          : capBytes(keptLink(kept).link, nameBytes);
+      }),
+    );
   const sayKept = (
     key: "removed" | "before",
     ids: readonly string[],
@@ -6620,17 +6654,25 @@ export async function runOnce<E extends SettingsDeclaration>(
     const gone = await store.purgedAmong(skipped).catch(() => new Map());
     const ids = skipped.filter((id) => !gone.has(id));
     const plugin = setup.plugin ?? connector.name;
-    const way = `If it is still in Marfa, it is on a type that is closed to the connector: map its kind back onto that type, or run \`marfa plugins mapping rewrite ${plugin}\` to move it onto the type its kind is mapped onto`;
+    const way = (named: readonly string[]): string => {
+      const isMade = named.some((id) => {
+        const record = outbound.get(id);
+        return (
+          record?.change.kind === "created" || record?.operation === "remake"
+        );
+      });
+      return `If still in Marfa, ${named.length === 1 ? "it is" : "each is"} on a type closed to the connector: map its kind back onto it, or run \`marfa plugins mapping rewrite ${plugin}\`${isMade ? `. ${copiedLater}` : ""}`;
+    };
     if (ids.length > givenUpNamed)
       raised.set(
         "agreements-skipped",
-        `Marfa kept nothing of what was agreed for ${String(ids.length)} items, so nothing of them syncs. For each: ${way}: ${someOf(ids)}`,
+        `Marfa kept nothing agreed for ${String(ids.length)} items, so they don't sync: ${someOf(ids)}. ${way(ids)}`,
       );
     else
       for (const id of ids)
         raised.set(
           `agreement-skipped:${id}`,
-          `Marfa kept nothing of what was agreed for ${id}, so nothing of it syncs. ${way}`,
+          `Marfa kept nothing of what was agreed for ${id}, so it doesn't sync. ${way([id])}`,
         );
   };
   const settlesPending = (id: string): boolean => {
@@ -6751,7 +6793,8 @@ export async function runOnce<E extends SettingsDeclaration>(
           const last = frames.at(-1)?.item;
           if (!gone || record === undefined || purged.has(id)) continue;
           if (last?.state !== "trashed") {
-            removed.push(id);
+            if (!tookNone(record)) removed.push(id);
+            if (last !== undefined) lastOfUnfollowed.set(id, last);
             await finishOutbound(id);
           } else if (settles(record, last))
             purged.set(id, purgeOn(await trashedAgain(record, last)));
@@ -6903,6 +6946,12 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   const dropPurge = async (id: string, back: string): Promise<void> => {
     letGoOf(id, back);
+    refusedOutbound.delete(id);
+    await finishOutbound(id);
+  };
+  const dropUnvouched = async (id: string): Promise<void> => {
+    sayUnvouched([id]);
+    purged.delete(id);
     refusedOutbound.delete(id);
     await finishOutbound(id);
   };
@@ -10846,6 +10895,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         const own = rows.linkOf(last.properties);
         if (agreed.agreed === undefined || agreed.agreed !== own)
           unvouched.add(id);
+        const mayBeThere =
+          (agreed.agreed ?? own) !== undefined ||
+          (pending !== undefined && !tookNone(pending));
         if (found?.is === "overtaking" && pending !== undefined) {
           // Settles the unanswered write it overtakes, by the link its journal
           // agreed: the row's own may be one a person typed. It is kept while
@@ -10858,10 +10910,11 @@ export async function runOnce<E extends SettingsDeclaration>(
             relinkedPurges.set(id, { type: last.type, link });
         } else if (found?.is === "from before") {
           purgedBefore.add(id);
-          if (kind.twoWay && !beganRestored(last.type)) binnedBefore.push(id);
+          if (kind.twoWay && !beganRestored(last.type) && mayBeThere)
+            binnedBefore.push(id);
         } else if (found?.is === "removed") {
           unvouched.add(id);
-          removed.push(id);
+          if (mayBeThere) removed.push(id);
         }
         if (found?.is === "with another")
           notePurgedWith(last.type, last, found.link, found.position);
@@ -11411,6 +11464,10 @@ export async function runOnce<E extends SettingsDeclaration>(
           suspend("its item is in Marfa again");
           return;
         }
+        if (error instanceof Unvouched) {
+          await dropUnvouched(id);
+          return;
+        }
         if (error instanceof Moved && record.operation === "change") {
           // While it is journaled, no read settles the row.
           await finishOutbound(id);
@@ -11926,6 +11983,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             purged.delete(item.id);
           } else if (error instanceof ItemBack)
             await dropPurge(item.id, item.id);
+          else if (error instanceof Unvouched) await dropUnvouched(item.id);
           else if (error instanceof NoRoom) unsent.roomless += 1;
           else if (error instanceof Unreachable) unreached(change, error);
           else if (error instanceof Refused) await refusedPurge(item, error);

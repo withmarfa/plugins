@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Entry } from "../src/define.js";
 import { keyHash, packed } from "../src/holds.js";
 import { linkToKeep } from "../src/purged-links.js";
+import { Unreachable } from "../src/rows.js";
 import {
   Harness,
   linkedType,
@@ -341,6 +342,45 @@ describe("a purge", () => {
     expect(conditions()).toEqual([]);
   });
 
+  // Neither names a record that the service never had.
+  it("says nothing of an item that the service never had", async () => {
+    const service = new Service("a");
+    withNotes(service);
+    await service.run();
+    const turn = (enabled: boolean): void => {
+      harness.server.mapping.version += 1;
+      harness.server.mapping.kinds["entry"] = { enabled, tier: "feed" };
+    };
+    const make = (title: string) =>
+      harness.server.insert(undefined, { title }, own, "person").id;
+    const removed = make("removed before a run read it");
+    harness.server.removeWithApp(removed);
+    await service.run();
+    expect(conditions()).toEqual([]);
+    const id = make("the service says that it didn't take it");
+    const error = new Unreachable("busy", {
+      requestNotApplied: true,
+      retryAt: harness.clock.now().toISOString(),
+    });
+    service.held.pushFail = { id, error };
+    await service.run();
+    expect(harness.kept()["outbound"]).toHaveLength(1);
+    harness.server.removeWithApp(id);
+    await service.run();
+    expect(conditions()).toEqual([]);
+    service.held.changes.length = 0;
+    turn(false);
+    await service.run();
+    const binned = make("in the bin before the kind was on");
+    harness.server.trash(binned);
+    turn(true);
+    await service.run();
+    harness.server.purgeById(binned);
+    await service.run();
+    expect(service.held.changes).toEqual([]);
+    expect(conditions()).toEqual([]);
+  });
+
   it("made while a run is under way is sent by the next", async () => {
     const service = new Service("a", "b");
     await service.run();
@@ -411,6 +451,144 @@ describe("a purge", () => {
     expect(service.deletes).toEqual(["v-b"]);
     expect(conditions()).toContain(`purge-unvouched:${id}`);
   });
+});
+
+// No run knows whether the service took the write, so the record may be there.
+describe("an item removed with an app's data while a write of it has no answer", () => {
+  const removeOver = async (
+    write: "create" | "trash",
+    lost: "answer" | "send",
+  ): Promise<{ service: Service; id: string }> => {
+    const service = new Service("a", "b");
+    await service.run();
+    const id =
+      write === "trash"
+        ? idOf("a")
+        : harness.server.insert(undefined, { title: "made" }, own, "app").id;
+    if (write === "trash") harness.server.trash(id);
+    if (lost === "send") {
+      service.held.unreachable = new Set([id]);
+      await service.run();
+      service.held.unreachable = undefined;
+    } else {
+      const { vendorIdFor } = service.held;
+      let isDown = false;
+      service.held.vendorIdFor = (change) => {
+        isDown = true;
+        return vendorIdFor?.(change);
+      };
+      await service.cutOff(() => isDown);
+      service.held.vendorIdFor = vendorIdFor;
+      // Its row took no link, so the service's listing would make another.
+      service.held.twoWayRead = async (context) => {
+        await context.upsert(own, [entry("b")]);
+      };
+    }
+    expect(harness.kept()["outbound"]).toMatchObject([{ acknowledged: false }]);
+    if (write === "trash") harness.server.restore(id);
+    return { service, id };
+  };
+
+  it.each([
+    ["create", "answer"],
+    ["create", "send"],
+    ["trash", "answer"],
+    ["trash", "send"],
+  ] as const)(
+    "is deleted nowhere, and is named: a %s, whose %s was lost",
+    async (write, lost) => {
+      const { service, id } = await removeOver(write, lost);
+      harness.server.removeWithApp(id);
+      await service.run();
+      expect(service.deletes).toEqual([]);
+      expect(harness.problems()["purges-let-go:removed"]).toContain(
+        write === "trash" ? "v-a" : '"made"',
+      );
+      await service.run();
+      expect(service.deletes).toEqual([]);
+      expect(harness.kept()["outbound"]).toBeUndefined();
+      expect(conditions()).toEqual([]);
+    },
+  );
+
+  // The same item, deleted by a person.
+  it.each([
+    ["create", "v-made"],
+    ["trash", "v-a"],
+  ] as const)(
+    "is deleted there once a person deletes it: a %s",
+    async (write, link) => {
+      const { service, id } = await removeOver(write, "answer");
+      harness.server.purgeById(id);
+      await service.run();
+      expect(service.deletes).toEqual([link]);
+    },
+  );
+
+  it("is named, though its kind was turned off since", async () => {
+    const service = new Service("b");
+    withNotes(service);
+    await service.run();
+    const { id } = harness.server.insert(
+      undefined,
+      { title: "made" },
+      own,
+      "app",
+    );
+    service.held.unreachable = new Set([id]);
+    await service.run();
+    service.held.unreachable = undefined;
+    harness.server.mapping.version += 1;
+    harness.server.mapping.kinds["entry"] = { enabled: false, tier: "feed" };
+    harness.server.removeWithApp(id);
+    await service.run();
+    expect(harness.problems()["purges-let-go:removed"]).toContain('"made"');
+    expect(service.deletes).toEqual([]);
+    expect(harness.kept()["outbound"]).toBeUndefined();
+  });
+});
+
+describe("a purge that waited, of an item that was restored and purged again", () => {
+  it.each([true, false])(
+    "is let go and named, since no run agreed the item again (journaled: %s)",
+    async (journaled) => {
+      const service = new Service("a", "b");
+      service.held.journaled = journaled;
+      await service.run();
+      const id = idOf("a");
+      const restore = harness.server.backup(id);
+      binAndPurge("a");
+      service.held.unreachable = new Set([id]);
+      await service.run();
+      service.held.unreachable = undefined;
+      restore();
+      // As the service had none of it when the item came back.
+      harness.server.agreements.delete(id);
+      harness.server.trash(id);
+      harness.server.purgeById(id);
+      await service.run();
+      expect(service.deletes).toEqual([]);
+      const said = Object.entries(harness.problems());
+      expect(said.map(([key]) => key)).toContain(`purge-unvouched:${id}`);
+      expect(said.flat().join()).not.toContain("in Marfa again");
+      await service.run();
+      expect(service.deletes).toEqual([]);
+      expect(conditions()).toEqual([]);
+      expect(harness.kept()).not.toHaveProperty("outbound");
+      expect(harness.kept()).not.toHaveProperty("purges");
+    },
+  );
+});
+
+it("names what is known of an item whose purge isn't sent", async () => {
+  const service = new Service("a", "b");
+  await service.run();
+  const id = binAndPurge("a");
+  harness.server.purgedLinks.delete(id);
+  await service.run();
+  expect(harness.problems()[`purge-unvouched:${id}`]).toMatch(
+    /"a".* the item held v-a/,
+  );
 });
 
 describe("a purge made while its kind was off", () => {
@@ -742,29 +920,52 @@ describe("a state that the released kit saved", () => {
 
 describe("an item whose agreement Marfa skips", () => {
   const former = "common.former";
+  // The service made it for an item of the first type, nothing after that was
+  // kept, and the kind is mapped onto another.
+  const makeUnseen = async (): Promise<{ service: Service; id: string }> => {
+    onto(former);
+    const service = new Service("a");
+    await service.run();
+    const { id } = harness.server.insert(
+      undefined,
+      { title: "made" },
+      former,
+      "test",
+    );
+    await service.cutOff((request) => {
+      const [record] = (harness.kept()["outbound"] ?? []) as {
+        acknowledged: boolean;
+      }[];
+      return record?.acknowledged === true && writesAgreements(request);
+    });
+    expect([...service.records].sort()).toEqual(["a", "made"]);
+    expect(harness.kept()["outbound"]).toHaveLength(1);
+    onto("common.latter");
+    return { service, id };
+  };
+
+  it("comes in as another item 30 days later, as its condition says", async () => {
+    const { service, id } = await makeUnseen();
+    const copies = (): number =>
+      harness.server.rows.filter(
+        (row) => row.id !== id && row.properties["vendor_id"] === "v-made",
+      ).length;
+    await service.run();
+    expect(harness.problems()[`agreement-skipped:${id}`]).toMatch(
+      /within 30 days: .* comes in as another item$/,
+    );
+    expect(copies()).toBe(0);
+    harness.clock.advance(31 * 24 * 3_600_000);
+    harness.server.advance(31 * 24 * 3_600_000);
+    await service.run();
+    expect(copies()).toBe(1);
+    expect(harness.kept()["outbound"]).toBeUndefined();
+  });
 
   it.each(["back onto the first type", "with a rewrite"])(
     "stops no other, is named with the way out, and is made once at the service (%s)",
     async (way) => {
-      onto(former);
-      const service = new Service("a");
-      await service.run();
-      const { id } = harness.server.insert(
-        undefined,
-        { title: "made" },
-        former,
-        "test",
-      );
-      // The service made it, and nothing after that was kept.
-      await service.cutOff((request) => {
-        const [record] = (harness.kept()["outbound"] ?? []) as {
-          acknowledged: boolean;
-        }[];
-        return record?.acknowledged === true && writesAgreements(request);
-      });
-      expect([...service.records].sort()).toEqual(["a", "made"]);
-      expect(harness.kept()["outbound"]).toHaveLength(1);
-      onto("common.latter");
+      const { service, id } = await makeUnseen();
       for (let run = 0; run < 2; run += 1) {
         service.records.add(`new-${String(run)}`);
         await service.run();
