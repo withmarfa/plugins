@@ -54,6 +54,8 @@ const inItsForm = (value: string): string =>
 class Service {
   values: Values = { title: "One", note: null, status: "open", due: null };
   repeats = false;
+  // What the row has no field for, which an item made again gets all the same.
+  omits: readonly string[] = [];
   fails: Fails | undefined;
   sent: Values[] = [];
   // What any run said of a conflict, which a later run no longer says.
@@ -91,15 +93,19 @@ class Service {
         context.upsert(testType.id, this.isGone ? [] : [this.entry()]),
       gone: new Map<string, string>(),
       last: () => this.entry(),
-      remaking: ({ item }: Change) => {
+      remaking: ({ item, statusAsAgreed }: Change) => {
         this.link = "v2";
         this.isGone = false;
         this.hold(
           Object.fromEntries(
-            Object.keys(this.values).map((field) => [
-              field,
-              (item.properties[field] ?? null) as string | null,
-            ]),
+            Object.keys(this.values)
+              // It has the status as it was when the item went.
+              .filter((field) => field !== "status" || statusAsAgreed !== true)
+              .filter((field) => !this.omits.includes(field))
+              .map((field) => [
+                field,
+                (item.properties[field] ?? null) as string | null,
+              ]),
           ),
         );
       },
@@ -173,7 +179,7 @@ class Service {
     const code = await harness.twoWay(this.held);
     server.beforeAnswer = undefined;
     server.stopRefusing();
-    expect(code).toBe(this.down ? 1 : 0);
+    expect(code, JSON.stringify(server.runs.at(-1))).toBe(this.down ? 1 : 0);
     this.conflicts.push(
       ...Object.keys(harness.problems()).filter((key) =>
         key.startsWith("conflict"),
@@ -712,6 +718,64 @@ describe("one occurrence of an item that repeats", () => {
     expect(completions()).toBe(1);
   });
 
+  it.each([
+    ["at a restore", true],
+    ["right before a write", false],
+  ])(
+    "is written once more at most where Marfa refuses the row %s",
+    async (_what, isBinned) => {
+      const { server } = harness;
+      const { id } = row() ?? { id: "" };
+      if (isBinned) {
+        service.set({ due: "day 2" });
+        server.advance(1000);
+        server.trash(id);
+        await service.run();
+        edit({ due: "day 20", status: "done" });
+        server.restore(id);
+      } else {
+        edit({ due: "day 20", status: "done" });
+        service.held.now = () => {
+          // Earlier than the person's own date, which stands.
+          service.values["due"] = "day 2";
+          return service.entry();
+        };
+      }
+      let asked = 0;
+      server.refuseWhere(
+        `PATCH /items/${id}`,
+        () => (asked += 1) <= 100,
+        400,
+        "invalid_properties",
+      );
+      await harness.twoWay(service.held);
+      expect(asked).toBeGreaterThan(0);
+      expect(asked).toBeLessThanOrEqual(2);
+      server.stopRefusing();
+      await service.runs();
+      expect(service.values).toMatchObject({ status: "open", due: "day 20" });
+      expect([valueOf("status"), valueOf("due")]).toEqual(["open", "day 20"]);
+      expect(completions()).toBe(0);
+    },
+  );
+
+  it("is completed through the bin where the service gave it another time on the same day", async () => {
+    const dayOf = ({ due }: Values): number =>
+      Math.floor(Number(due?.slice("day ".length)));
+    Object.assign(service.held.occurrences ?? {}, {
+      isShown: (one: Values, entry: Values) => dayOf(one) === dayOf(entry),
+    });
+    const { server } = harness;
+    const { id } = row() ?? { id: "" };
+    service.set({ due: "day 1.5" });
+    edit({ status: "done" });
+    server.trash(id);
+    await service.run();
+    server.restore(id);
+    await service.runs();
+    settled(service, { status: "open", due: "day 2.5" });
+  });
+
   it("is completed where the item doesn't repeat, though its date moved", async () => {
     service.repeats = false;
     await service.run();
@@ -719,6 +783,58 @@ describe("one occurrence of an item that repeats", () => {
     service.set({ due: "day 2" });
     await service.runs();
     settled(service, { status: "done", due: "day 2" });
+  });
+});
+
+describe("an item that doesn't repeat, of a kind whose items can", () => {
+  let service: Service;
+  beforeEach(async () => {
+    service = new Service(false);
+    service.values["due"] = "day 1";
+    await service.runs(2);
+  });
+
+  it.each(
+    ["done", "dropped"].flatMap((status) =>
+      ["before its trash", "in the bin", "after the restore"].map(
+        (when) => [status, when] as const,
+      ),
+    ),
+  )(
+    "keeps the word %s that a person set %s, where the service had given it a new date",
+    async (status, when) => {
+      const { server } = harness;
+      const { id } = row() ?? { id: "" };
+      const acts = (now: string): void => {
+        if (now === when) edit({ status });
+      };
+      service.set({ due: "day 2" });
+      acts("before its trash");
+      server.advance(1000);
+      server.trash(id);
+      await service.run();
+      acts("in the bin");
+      server.advance(1000);
+      server.restore(id);
+      acts("after the restore");
+      await service.runs();
+      settled(
+        service,
+        { status, due: "day 2" },
+        { status: "done", due: "day 2" },
+      );
+    },
+  );
+
+  it("stays open where somebody reopened it at the service after a person completed it again on a new date", async () => {
+    edit({ status: "done" });
+    await service.run();
+    edit({ status: "open" });
+    edit({ due: "day 9" });
+    edit({ status: "done" });
+    service.set({ status: "open" });
+    await service.runs();
+    settled(service, { status: "open", due: "day 9" });
   });
 });
 
@@ -823,9 +939,9 @@ describe("an agreement saved by the last release", () => {
   });
 });
 
-it("keeps a finer status on another type of the owner's, and lets a person undo it", async () => {
+// Onto a type of the owner's, with no date.
+function mapOntoOther(): void {
   const { server } = harness;
-  const service = new Service(false);
   server.types.set(testType.id, { ...kindType });
   server.installType({
     id: "my.entry",
@@ -848,6 +964,87 @@ it("keeps a finer status on another type of the owner's, and lets a person undo 
     fields: { title: { from: "title" }, progress: { from: "status" } },
   };
   server.saveMapping();
+}
+
+it("completes an item that starts to repeat on its date, though its row has none", async () => {
+  const service = new Service(false);
+  service.values["due"] = "day 1";
+  mapOntoOther();
+  await service.runs(2);
+  service.repeats = true;
+  service.set({ title: "Two" });
+  edit({ progress: "done" });
+  await service.runs();
+  settled(
+    service,
+    { title: "Two", progress: "open" },
+    { title: "Two", status: "open", due: "day 2" },
+  );
+});
+
+describe("a repeating item that is binned while its row has no date", () => {
+  let service: Service;
+  beforeEach(async () => {
+    service = new Service(false);
+    service.repeats = true;
+    service.values["due"] = "day 1";
+    service.omits = ["due"];
+    mapOntoOther();
+    await service.runs(2);
+  });
+
+  it("is not completed on its next date, though a later reading before the trash was an older one", async () => {
+    const { server } = harness;
+    const before = service.entry();
+    service.set({ due: "day 2" });
+    const answers = service.held.answer;
+    service.held.answer = () => {
+      throw new Unreachable("no answer");
+    };
+    server.advance(1000);
+    server.trash(row()?.id ?? "");
+    await service.run();
+    service.held.answer = answers;
+    service.held.last = () => before;
+    service.held.twoWayRead = (context) => context.upsert(testType.id, []);
+    await service.run();
+    server.advance(1000);
+    server.restore(row()?.id ?? "");
+    edit({ progress: "done" });
+    await service.runs();
+    expect(service.sent).toEqual([]);
+    expect(service.values).toMatchObject({ status: "open", due: "day 2" });
+    expect(valueOf("progress")).toBe("open");
+  });
+
+  it("says what a restore waits for", async () => {
+    const { server } = harness;
+    const { id } = row() ?? { id: "" };
+    service.set({ due: "day 2" });
+    server.advance(1000);
+    server.trash(id);
+    await service.run();
+    edit({ progress: "done" });
+    server.restore(id);
+    server.refuseWhere(
+      `PATCH /items/${id}`,
+      () => true,
+      409,
+      "version_conflict",
+    );
+    await harness.twoWay(service.held);
+    expect(harness.problems()).toEqual({
+      [`restore-waits:${id}`]: `the restore of ${id} waits for the next run, since the vendor took it on to another occurrence just before its trash, and that could not be written to it in this one`,
+    });
+    server.stopRefusing();
+    await service.runs();
+    settled(service, { progress: "open" }, { status: "open", due: "day 2" });
+  });
+});
+
+it("keeps a finer status on another type of the owner's, and lets a person undo it", async () => {
+  const service = new Service(false);
+  mapOntoOther();
   await service.runs(2);
   await service.lose({ progress: "dropped" });
   expect(service.values["status"]).toBe("done");

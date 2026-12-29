@@ -542,6 +542,46 @@ async function mapped(fields: readonly string[]): Promise<Row> {
   return kept();
 }
 
+describe("a task due once", () => {
+  const onDay = (date: string) => ({
+    ...daily(date, date),
+    is_recurring: false,
+  });
+
+  it.each([
+    ["is read once for an edit and its completion", onDay, 1],
+    ["that repeats is read again before its completion", daily, 2],
+  ])("%s", async (_what, due, reads) => {
+    const row = await repeating("r", due("2026-10-05"));
+    marfa.edit(row.id, { ...done, title: "Renamed" });
+    const from = todoist.received.length;
+    await once();
+    expect(todoist.commands("item_close")).toHaveLength(1);
+    expect(
+      todoist.received
+        .slice(from)
+        .filter(({ path }) => /\/tasks\/r$/.test(path)),
+    ).toHaveLength(reads);
+  });
+
+  it("isn't taken for one that repeats at a restore, though a person gave the row a repeat", async () => {
+    const row = await repeating("r", onDay("2026-10-05"));
+    later();
+    todoist.edit("r", { due: onDay("2026-10-09") });
+    later();
+    todoist.complete("r");
+    marfa.edit(row.id, { ...done, recurrence_text: "every day" });
+    marfa.trash(row.id);
+    await once();
+    marfa.restore(row.id);
+    await once();
+    expect(todoist.commands().map(({ type }) => type)).toContain("item_add");
+    expect(marfa.runs.map(({ summary }) => summary).join("\n")).not.toContain(
+      "was completed in Marfa",
+    );
+  });
+});
+
 describe("a due date changed in Todoist", () => {
   it.each([
     ["a task that repeats", daily("2026-10-05T09:00:00")],

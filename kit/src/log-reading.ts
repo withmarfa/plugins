@@ -3,6 +3,7 @@ import {
   agreedState,
   changedInMarfa,
   createKey,
+  isRepeating,
   lastEdited,
   laterThan,
   marksOf,
@@ -294,7 +295,7 @@ function completedAgain(
     dates === undefined ||
     field === undefined ||
     latest === undefined ||
-    agreement.occurrence === undefined
+    !isRepeating(agreement.occurrence)
   )
     return agreement;
   const isDone = ({ properties }: Item): boolean =>

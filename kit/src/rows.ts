@@ -1798,14 +1798,15 @@ export class Rows {
     )
       return undefined;
     return Object.fromEntries(
-      [...omitted, ...this.withCompletion(occurrences.dates, row)].flatMap(
-        (field) => {
-          const value = (given.properties[field] ?? null) as JsonValue;
-          return JSON.stringify(value).length <= finerLength
-            ? [[field, value]]
-            : [];
-        },
-      ),
+      [
+        ...omitted,
+        ...this.withCompletion(occurrences.dates, row, given),
+      ].flatMap((field) => {
+        const value = (held(given.properties, field) ?? null) as JsonValue;
+        return JSON.stringify(value).length <= finerLength
+          ? [[field, value]]
+          : [];
+      }),
     );
   }
 
@@ -1817,26 +1818,24 @@ export class Rows {
     const agreement = this.store.get(id);
     if (row === undefined || agreement?.newer === undefined) return true;
     const { newer, attempted, delivered } = agreement;
-    const { movedOn = {}, ...left } = newer;
-    const fields = [
-      ...new Set([...Object.keys(newer.properties), ...Object.keys(movedOn)]),
-    ].filter((field) => this.kind.fields.includes(field));
+    const { movedOn, ...left } = newer;
+    const said = { ...movedOn, ...newer.properties };
+    const fields = Object.keys(said).filter((field) =>
+      this.kind.fields.includes(field),
+    );
     if (fields.length === 0) return true;
     this.refusedFor.delete(id);
     this.store.set(id, outOfBin(agreement, fields));
-    const settled = await this.settleCompared(
+    const settled = await this.settleFields(
       {
         source_id: row.source_id ?? "",
         // The whole item, since a kind's policy reads more of it than what changed.
-        properties: {
-          ...unviewed(row.properties),
-          ...movedOn,
-          ...newer.properties,
-        },
+        properties: { ...unviewed(row.properties), ...said },
         ...(newer.changed_at !== undefined && { changed_at: newer.changed_at }),
       },
       id,
       fields,
+      movedOn !== undefined,
     );
     // A date settles together with what else tells of a completion.
     const isSettled = fields.every((field) => settled.includes(field));
@@ -2262,7 +2261,7 @@ export class Rows {
           taken.has(field) ||
           unchangedAtVendor(before, [field], entry),
       );
-    const occurrence = occurrenceOf(occurrences.dates, stated);
+    const occurrence = occurrenceOf(occurrences, stated);
     return isAsSent && occurrence !== undefined
       ? { ...next, occurrence }
       : next;
@@ -2332,8 +2331,9 @@ export class Rows {
       : occurrences.of({
           ...stated,
           ...(isDateSet || agreement.occurrence === nextOccurrence
-            ? occurrenceOf(dates, properties)
-            : agreement.occurrence),
+            ? occurrenceOf(occurrences, properties)
+            : agreement.occurrence
+          )?.dates,
         });
     return {
       fields: new Set(completes),
@@ -2353,7 +2353,7 @@ export class Rows {
     // Where the completion that was sent took it isn't known.
     if (agreement.occurrence === nextOccurrence) return false;
     if (agreement.occurrence !== undefined)
-      return occurrences.isShown(agreement.occurrence, stated);
+      return occurrences.isShown(agreement.occurrence.dates, stated);
     if (
       entry.changed_at !== undefined &&
       entry.changed_at === agreement.changedAt
@@ -2567,6 +2567,7 @@ export class Rows {
     const agreement = this.store.get(item.id);
     if (dates === undefined || agreement?.sent === undefined) return;
     const entry = this.withBeside(given, this.narrowed(given));
+    if (this.repeatingIn(entry) === undefined) return;
     const unstated = leftAsHeld(entry);
     const next = this.afterSent(
       agreement,
@@ -2611,18 +2612,32 @@ export class Rows {
   }
 
   // Settles these fields of the row with the vendor's item as a read of it
-  // would, and answers those it settled. Where Marfa refuses a value of the
-  // vendor's, the fields that keep Marfa's need no write, so they still settle.
+  // would, and answers those it settled.
   async settleCompared(
     given: Entry,
     id: string,
     compared: readonly string[],
   ): Promise<readonly string[]> {
     const row = this.known(id);
+    return row === undefined
+      ? []
+      : this.settleFields(given, id, this.withCompletion(compared, row, given));
+  }
+
+  // Where Marfa refuses a value of the vendor's, the fields that keep Marfa's need
+  // no write, so they still settle: these alone, or the refusal would repeat.
+  private async settleFields(
+    given: Entry,
+    id: string,
+    fields: readonly string[],
+    // Otherwise what the row holds beside the fields is no word of the vendor's.
+    isStated = true,
+  ): Promise<readonly string[]> {
+    const row = this.known(id);
     const agreement = this.store.get(id);
     if (row === undefined || agreement === undefined) return [];
-    const fields = this.withCompletion(compared, row);
     const entry = this.partOf(given, row, fields);
+    if (!isStated) Reflect.deleteProperty(entry.properties, statedKey);
     // As for what the kit sends again, a refusal holds no progress back.
     this.again = new Map();
     try {
@@ -2637,21 +2652,23 @@ export class Rows {
       this.store.get(id),
     );
     return kept.length > 0 && kept.length < fields.length
-      ? this.settleCompared(given, id, kept)
+      ? this.settleFields(given, id, kept, isStated)
       : [];
   }
 
-  // A date that goes to the row alone would have a completion of the date before,
-  // which a person can still make until the row is written, count for it.
+  // The next date that goes to the row alone would have a completion of the one
+  // before, which a person can still make until the row is written, count for it.
   private withCompletion(
     fields: readonly string[],
     { properties }: Item,
+    given: Entry,
   ): readonly string[] {
     const { occurrences, statusWords = [] } = this.kind;
     const status = this.statusField();
     if (
       status === undefined ||
-      occurrences?.dates.some((field) => fields.includes(field)) !== true
+      occurrences?.of(given.properties) === undefined ||
+      !occurrences.dates.some((field) => fields.includes(field))
     )
       return fields;
     const completes = [...statusWords].flatMap((word) =>
@@ -2800,15 +2817,14 @@ export class Rows {
     part: readonly string[] | undefined,
   ): Occurrence | undefined {
     const stated = statedIn(entry);
-    const { dates = [] } = this.kind.occurrences ?? {};
+    const { occurrences } = this.kind;
+    if (stated === undefined || occurrences === undefined) return undefined;
     const settles =
       part === undefined ||
-      [this.statusField() ?? "", ...dates].every(
+      [this.statusField() ?? "", ...occurrences.dates].every(
         (field) => part.includes(field) || !this.kind.fields.includes(field),
       );
-    return stated !== undefined && settles
-      ? occurrenceOf(dates, stated)
-      : undefined;
+    return settles ? occurrenceOf(occurrences, stated) : undefined;
   }
 
   private agree(

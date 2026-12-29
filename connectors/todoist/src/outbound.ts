@@ -812,7 +812,9 @@ async function carried(
   const rules = made || changed.has("recurrence_text");
   const isNext =
     updated &&
-    (finishes || rules || destination(item, task, changed) !== undefined);
+    (rules ||
+      (task.due?.is_recurring === true &&
+        (finishes || destination(item, task, changed) !== undefined)));
   // The next command is decided on the task as the update left it: a close takes a repeating task on from whatever date it is at.
   let now = isNext ? await held(taskId, kind, todoist) : task;
   if (now === undefined) return;

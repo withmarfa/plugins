@@ -816,7 +816,7 @@ function isSameDate(row: Properties, entry: Properties): boolean {
 
 export const occurrences = {
   of: (entry: Properties): string | undefined =>
-    entry["recurrence_text"] === undefined ? undefined : shownAt(entry),
+    typeof entry["recurrence_text"] === "string" ? shownAt(entry) : undefined,
   isShown: (row: Properties, entry: Properties): boolean =>
     row["due_at"] === entry["due_at"] ||
     shownAt({

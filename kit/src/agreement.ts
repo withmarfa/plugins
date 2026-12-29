@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import type { Entry, JsonValue } from "./define.js";
+import type { Entry, JsonValue, Kind } from "./define.js";
 import { cleaned, fingerprint, instant } from "./values.js";
 
 export const stateKey = "@state";
@@ -47,23 +47,30 @@ function named(
   );
 }
 
-// The values of `occurrences.dates`, as the vendor stated them or was sent them.
-export type Occurrence = Readonly<Record<string, JsonValue>>;
+export interface Occurrence {
+  // The values of `occurrences.dates`, as the vendor stated them or was sent them.
+  readonly dates: Readonly<Record<string, JsonValue>>;
+  // Absent where the item isn't known to repeat, so this is only its date.
+  readonly repeats?: true;
+}
 
 export const nextOccurrence = "next";
+
+export const isRepeating = (occurrence: Agreement["occurrence"]): boolean =>
+  occurrence === nextOccurrence || occurrence?.repeats === true;
 
 // None where the item shows no date, as a cleared one leaves an item that
 // repeats where it is.
 export function occurrenceOf(
-  dates: readonly string[],
+  { dates, of }: NonNullable<Kind["occurrences"]>,
   properties: Readonly<Record<string, unknown>>,
 ): Occurrence | undefined {
   const shown = cleaned(
     Object.fromEntries(dates.map((field) => [field, held(properties, field)])),
-  );
-  return dates[0] !== undefined && mark(held(shown, dates[0])) !== ""
-    ? (shown as Occurrence)
-    : undefined;
+  ) as Occurrence["dates"];
+  if (mark(held(shown, dates[0])) === "") return undefined;
+  const repeats = of(cleaned(properties)) !== undefined;
+  return { dates: shown, ...(repeats && { repeats }) };
 }
 
 export type AgreedState = "active" | "archived" | "trashed";
@@ -129,8 +136,8 @@ export interface Agreement {
   doubted?: true;
   link?: AgreedLink;
   changedAt?: string;
-  // The one that the two sides last agreed on, whether or not the item repeated,
-  // or the one after it, where a person completed that and then another.
+  // The one that the two sides last agreed on, or the one after it, where a person
+  // completed that and then another.
   occurrence?: Occurrence | typeof nextOccurrence;
   // When the value each of these holds in Marfa was last changed.
   waiting?: Record<string, string>;
@@ -1514,7 +1521,7 @@ export interface CarriedInput {
   readonly changed: readonly string[];
   readonly answered: Entry | undefined;
   readonly coarsely?: StatedCoarsely;
-  readonly dates?: readonly string[] | undefined;
+  readonly occurrences?: Kind["occurrences"];
 }
 
 export function carried(input: CarriedInput): Agreement {
@@ -1590,20 +1597,26 @@ export function carried(input: CarriedInput): Agreement {
     agreement?.sent,
     new Set(changed.filter((field) => !mayBeCoarser(field))),
   );
-  const { dates = [] } = input;
-  const occurrence = dates.some((field) => changed.includes(field))
-    ? occurrenceOf(
-        dates,
-        Object.fromEntries(
-          fields.map((field) => [field, held(properties, field)]),
-        ),
-      )
-    : undefined;
+  const { occurrences } = input;
+  const occurrence =
+    occurrences?.dates.some((field) => changed.includes(field)) === true
+      ? occurrenceOf(
+          occurrences,
+          Object.fromEntries(
+            fields.map((field) => [field, held(properties, field)]),
+          ),
+        )
+      : undefined;
   return {
     vendor,
     marfa,
     state,
-    ...(occurrence !== undefined && { occurrence }),
+    ...(occurrence !== undefined && {
+      occurrence: {
+        ...occurrence,
+        ...(isRepeating(agreement?.occurrence) && { repeats: true }),
+      },
+    }),
     ...(Object.keys(moved).length > 0 && { moved }),
     ...(sent !== undefined && { sent }),
     ...(beforeBin !== undefined && { beforeBin }),

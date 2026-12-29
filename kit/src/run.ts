@@ -5167,12 +5167,15 @@ export async function runOnce<E extends SettingsDeclaration>(
     entry: Entry,
   ): Promise<News> => {
     const { source_id } = entry;
-    const now = rows.isBehind(agreement, item, entry)
+    const isBehind = rows.isBehind(agreement, item, entry);
+    const now = isBehind
       ? { source_id, properties: {}, keep: spec.fields }
       : entry;
     const { newer } = agreement;
     const properties = rows.newerOf(item, agreement, now);
-    const movedOn = rows.movedOnIn(item, agreement, now);
+    const movedOn = isBehind
+      ? newer?.movedOn
+      : rows.movedOnIn(item, agreement, now);
     const connected = {
       ...without(
         newer?.connections,
@@ -9198,9 +9201,14 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (newer === undefined) continue;
       if (!(await found.rows.takeNewer(id))) {
         behind.add(id);
+        const named = Object.keys(newer.properties).map(namedField).join(", ");
+        const what =
+          named === ""
+            ? "the vendor took it on to another occurrence just before its trash, and that"
+            : `what the vendor changed of it just before its trash, ${named},`;
         raised.set(
           `restore-waits:${id}`,
-          `the restore of ${id} waits for the next run, since what the vendor changed of it just before its trash, ${Object.keys(newer.properties).map(namedField).join(", ")}, could not be written to it in this one`,
+          `the restore of ${id} waits for the next run, since ${what} could not be written to it in this one`,
         );
       }
       if (newer.connections === undefined) continue;
@@ -9692,7 +9700,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       changed,
       answered,
       coarsely: (properties) => finerOf(kind, { properties }, answered),
-      dates: kind.occurrences?.dates,
+      occurrences: kind.occurrences,
     });
     if (base?.paired !== undefined) next.paired = { ...base.paired };
     const taken = answered === undefined ? undefined : item.trashed_at;
