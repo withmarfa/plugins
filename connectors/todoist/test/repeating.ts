@@ -74,7 +74,7 @@ export async function repeating({
     there: () => ({
       day: dayThere(),
       title: task().content,
-      isOpen: task().checked === false,
+      isOpen: !task().checked,
     }),
     completeThere: () => {
       editThere({ day: dayAfter(dayThere()) });
