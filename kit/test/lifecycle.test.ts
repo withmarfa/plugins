@@ -1277,7 +1277,7 @@ describe("a purge of a row whose link a person changed before its trash", () => 
     expect(relinked()).toEqual([]);
   });
 
-  it("is not carried where the link was changed, the row trashed and purged between two runs, and the run names it", async () => {
+  it("is carried by the agreed link where that was changed, the row trashed and purged between two runs", async () => {
     const held = vendor([one]);
     await harness.twoWay(held);
     const row = harness.server.row("a:1").id;
@@ -1287,10 +1287,12 @@ describe("a purge of a row whose link a person changed before its trash", () => 
     held.entries = [];
     held.changes.length = 0;
     expect(await harness.twoWay(held)).toBe(0);
-    expect(held.changes).toEqual([]);
-    expect(harness.lastRun().summary).toContain(
-      `the purge of ${row} is not carried`,
-    );
+    expect(
+      held.changes.map(({ kind, item }) => [
+        kind,
+        item.properties["vendor_id"],
+      ]),
+    ).toEqual([["purged", "v1"]]);
   });
 
   it("is carried where the row was trashed and purged between two runs with its link untouched", async () => {
@@ -1310,7 +1312,7 @@ describe("a purge of a row whose link a person changed before its trash", () => 
     ).toEqual([["purged", "v1"]]);
   });
 
-  it("past what the kit keeps, is not carried by the row's own link, and the run names it", async () => {
+  it("is carried by the agreed link past what the kit keeps of changed ones", async () => {
     const many = Array.from({ length: 1001 }, (_, at) => ({
       source_id: `m:${String(at)}`,
       properties: { title: `Many ${String(at)}`, vendor_id: `m${String(at)}` },
@@ -1329,15 +1331,12 @@ describe("a purge of a row whose link a person changed before its trash", () => 
     held.changes.length = 0;
     expect(await harness.twoWay(held)).toBe(0);
     const purged = held.changes.filter((change) => change.kind === "purged");
-    expect(purged).toHaveLength(1000);
+    expect(purged).toHaveLength(1001);
     expect(
       purged.every((change) =>
         /^m\d+$/.test(String(change.item.properties["vendor_id"])),
       ),
     ).toBe(true);
-    expect(harness.lastRun().summary).toMatch(
-      /the purge of \S+ is not carried/,
-    );
   }, 120_000);
 
   it("lets go of what it kept for a row purged while the log was out of reach", async () => {

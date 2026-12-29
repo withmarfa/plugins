@@ -681,7 +681,7 @@ export async function proveCheckpoint(
       },
     );
     await check(
-      "kit checkpoints: a real skipped agreement blocks only its scope",
+      "kit checkpoints: a real skipped agreement stops neither its scope nor the run",
       async () => {
         control.actions = [
           {
@@ -694,7 +694,7 @@ export async function proveCheckpoint(
             key: "vendors",
             mapEntry: "skip",
             value: 1,
-            observe: "blocked",
+            observe: "committed",
           },
           {
             scope: "independent",
@@ -711,20 +711,17 @@ export async function proveCheckpoint(
             assert.ok(item);
             await trash(marfa, item.id);
             await purge(marfa, item.id);
-          } else
-            assert.deepEqual(event["result"], {
-              committed: false,
-              reason: "agreement-skipped",
-            });
+          } else assert.deepEqual(event["result"], { committed: true });
         };
-        assert.equal((await test.connector.once()).code, 1);
+        const ran = await test.connector.once();
+        assert.equal(ran.code, 0, ran.output);
         control.checkObservation();
         const state = (
           vendorState(await test.state()) as Record<string, unknown>
         )["vendors"] as Record<string, unknown>;
-        assert.equal(state["skip"], undefined);
+        assert.equal(state["skip"], 1);
         assert.equal(state["independent"], 1);
-        return "real purge made the agreement door skip; skip position absent, independent position acknowledged, final run failed";
+        return "real purge made the agreement door skip; both positions acknowledged, final run succeeded";
       },
     );
   } finally {

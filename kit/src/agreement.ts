@@ -144,6 +144,8 @@ export interface Agreement {
   // way the row then moves is carried. Gone once no state change waits.
   doubted?: true;
   link?: AgreedLink;
+  // When it was last saved, where the save since only gave Marfa its link.
+  savedAt?: string;
   changedAt?: string;
   // The one that the two sides last agreed on, or the one after it, where a person
   // completed that and then another.
@@ -676,6 +678,12 @@ export function mark(value: unknown): string {
   return value === undefined || value === null || value === ""
     ? ""
     : fingerprint(value).slice(0, 16);
+}
+
+export function tagsAsMarks(tags: AgreedTags): AgreedTags {
+  if (tags.held === undefined) return tags;
+  const { held: texts, ...rest } = tags;
+  return { ...rest, marks: texts.map((tag) => mark(tag)).sort() };
 }
 
 export function at(

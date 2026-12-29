@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import {
   agreedAs,
   agreementIn,
@@ -7,6 +6,7 @@ import {
   holdsSent,
   laterThan,
   stateKey,
+  tagsAsMarks,
   unsettled,
   type Agreement,
   type Conflicts,
@@ -31,7 +31,7 @@ import type { Carrying, LeftOut, Moving, Places } from "./carrying.js";
 import { restoredOf, withoutDropped, type Restored } from "./restored.js";
 import type { ChoiceSeen } from "./tags.js";
 import type { LeftRows } from "./left-rows.js";
-import type { KeptProof } from "./purge-proof.js";
+import { linkToKeep } from "./purged-links.js";
 import { readUnanswered, type KeptUnanswered } from "./unanswered.js";
 
 export interface RefusedPurge {
@@ -49,6 +49,9 @@ export type Purge = Item & {
   // It was due once the vendor was read and nothing had come back under its
   // link. What comes back later may be the work of a delete the connector sent.
   checked?: true;
+  // Marfa holds its link until the run clears it. Without this, only the state
+  // vouches for the link.
+  held?: true;
 };
 
 // A refused purge is asked again a day later, so this is about a week.
@@ -87,7 +90,30 @@ export function purgeOf(
 export interface Relinked {
   // No link where none was agreed for a row whose create got none back.
   rows: Record<string, { link?: string; type: string }>;
-  overflowed?: true;
+}
+
+// What a connector of 0.0.61 or earlier kept of the links that it agreed.
+export interface KeptEarlier {
+  // Each a packed list of hashes, as `packed` answers.
+  readonly unagreed?: string;
+  readonly agreedSince?: string;
+  readonly overflowed?: true;
+}
+
+function earlierOf(kept: Record<string, unknown>): KeptEarlier {
+  const own = kept["earlier"];
+  const { unagreed, agreedSince, overflowed } = isRecord(own)
+    ? own
+    : {
+        ...kept,
+        overflowed:
+          isRecord(kept["relinked"]) && kept["relinked"]["overflowed"],
+      };
+  return {
+    ...(typeof unagreed === "string" && { unagreed }),
+    ...(typeof agreedSince === "string" && { agreedSince }),
+    ...(overflowed === true && { overflowed }),
+  };
 }
 
 export interface CarriedKind {
@@ -115,7 +141,7 @@ export interface RowCount {
   readonly binned: number;
 }
 
-export interface Kept extends KeptHolds, KeptProof {
+export interface Kept extends KeptHolds {
   // The instance whose log `cursor` and every position here are of.
   instance?: string;
   // When the instance saved it, by its own clock. No part of the document.
@@ -138,8 +164,18 @@ export interface Kept extends KeptHolds, KeptProof {
   // By type, where the log holds the purges of rows that went to the bin with
   // one whose own delete is not sent yet, as `packPositions` packs them.
   purgedWith?: Record<string, string>;
-  // Past what is kept, `overflowed` says so.
   relinked?: Relinked;
+  // The types, as written, whose agreements each hold their link in Marfa. A
+  // state without them is of a connector that wrote none there.
+  linked?: string[];
+  // Until `linked` is kept, unchanged.
+  earlier?: KeptEarlier;
+  // The purged items that need nothing more, whose links Marfa may still hold,
+  // as `packed` packs the hashes of their IDs.
+  uncleared?: string;
+  // The items whose agreement had no room, so the log's cursor passed what was
+  // read of each: the next run compares them whole.
+  unkept?: string[];
   // A run applies it when Marfa does not answer its own read.
   mapping?: Mapping;
   // The types, as written, whose changes the cursor has followed: a type not
@@ -241,8 +277,10 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     ...(kept.misplaced !== undefined && { misplaced: kept.misplaced }),
     ...(kept.instance !== undefined && { instance: kept.instance }),
     ...(kept.restored !== undefined && { restored: kept.restored }),
-    ...(kept.unagreed !== undefined && { unagreed: kept.unagreed }),
-    ...(kept.agreedSince !== undefined && { agreedSince: kept.agreedSince }),
+    ...(kept.linked !== undefined && { linked: kept.linked }),
+    ...(kept.uncleared !== undefined && { uncleared: kept.uncleared }),
+    ...(kept.unkept?.length && { unkept: kept.unkept }),
+    ...(kept.earlier !== undefined && { earlier: kept.earlier }),
   };
 }
 
@@ -264,6 +302,7 @@ export function fittedState(kept: Kept): Kept {
     buried,
     misplaced,
     restored,
+    uncleared,
     ...rest
   } = kept;
   let fitted: Kept = {
@@ -271,6 +310,7 @@ export function fittedState(kept: Kept): Kept {
     ...(restored && { restored: withoutDropped(restored) }),
   };
   for (const more of [
+    uncleared && { uncleared },
     restored && { restored },
     moving && { moving },
     leftOut && { leftOut },
@@ -565,8 +605,9 @@ function keptOf(value: unknown, problems: unknown): Kept {
             : [],
       ),
     ),
-    ...(held["overflowed"] === true && { overflowed: true }),
   };
+  const linked = kept["linked"];
+  const unkept = kept["unkept"];
   return {
     ...readHolds(kept),
     state,
@@ -636,8 +677,11 @@ function keptOf(value: unknown, problems: unknown): Kept {
         ),
       ),
     }),
-    ...((Object.keys(relinked.rows).length > 0 ||
-      relinked.overflowed === true) && { relinked }),
+    ...(Object.keys(relinked.rows).length > 0 && { relinked }),
+    ...(isTexts(linked)
+      ? { linked }
+      : typeof cursor === "string" && { earlier: earlierOf(kept) }),
+    ...(isTexts(unkept) && { unkept }),
     ...(unanswered !== undefined && { unanswered }),
     ...(misplaced !== undefined && { misplaced }),
     ...(isRecord(kept["purgesFrom"]) &&
@@ -645,7 +689,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
         purgesFrom: kept["purgesFrom"] as Record<string, string>,
       }),
     ...Object.fromEntries(
-      (["instance", "unagreed", "agreedSince"] as const).flatMap((key) =>
+      (["instance", "uncleared"] as const).flatMap((key) =>
         typeof kept[key] === "string" ? [[key, kept[key]]] : [],
       ),
     ),
@@ -711,26 +755,24 @@ export function withRefusal(
   return fits(bare) ? bare : undefined;
 }
 
-export class AgreementBlocked extends Error {
-  constructor(
-    readonly reason: "agreement-skipped" | "agreement-oversized",
-    readonly ids: readonly string[],
-  ) {
-    const named = ids.slice(0, 3).join(", ");
-    const more = ids.length > 3 ? ` and ${String(ids.length - 3)} more` : "";
-    super(
-      reason === "agreement-skipped"
-        ? `${reason}: Marfa did not keep what was agreed for ${named}${more}, since each is purged or of a type the connector's key cannot read`
-        : `${reason}: what was agreed for ${named}${more} is larger than Marfa keeps`,
-    );
-  }
+interface AgreementWrite {
+  readonly item_id: string;
+  readonly waiting: boolean;
+  readonly record: Agreement;
+  readonly link?: string;
 }
 
 export class Store {
   private readonly conflicts = new Map<string, Conflicts>();
   private readonly read = new Map<string, Agreement | null>();
   private readonly pending = new Map<string, Agreement | null>();
-  readonly oversized = new Set<string>();
+  // Each item that Marfa has no room to agree on, and whose change it was: what
+  // the vendor holds, what a person changed, or neither, as an edit's own time.
+  readonly oversized = new Map<string, "vendor" | "person" | "unsaved">();
+  // Marfa kept nothing of these: each is gone, or on a type closed to the key.
+  readonly skipped = new Set<string>();
+  // As Marfa answers them, by the purged item's ID.
+  readonly purgedLinks = new Map<string, string>();
   // An agreement last saved by then is unsettled.
   begunAt: string | undefined;
 
@@ -738,12 +780,15 @@ export class Store {
     private readonly marfa: Marfa,
     private readonly connectorId: string,
     private readonly process: string,
+    // The own type of the kind that an item is agreed as, where its agreement
+    // names none.
+    private readonly ownTypeOf: (id: string) => string | undefined = () =>
+      undefined,
     private readonly hooks?: {
       changed(id: string): void;
       isUnanswered(id: string): boolean;
+      // Nothing of it waits for this save any more, kept or not.
       acknowledged(id: string): void;
-      agreed(id: string, link: string, changed: boolean): void;
-      unagreed(id: string): void;
       // The own type of the kind that syncs it.
       kindOf(id: string): string | undefined;
       check(): void;
@@ -770,12 +815,15 @@ export class Store {
 
   // Marked as it is read, since the save of any part of it says it's this
   // instance's.
-  private agreementOf(record: unknown, savedAt: string): Agreement | undefined {
+  private agreementOf(
+    record: unknown,
+    updatedAt: string,
+  ): Agreement | undefined {
     const agreement = agreementOf(record);
     return agreement === undefined ||
       this.begunAt === undefined ||
       agreement.settled === this.begunAt ||
-      laterThan(savedAt, this.begunAt)
+      laterThan(agreement.savedAt ?? updatedAt, this.begunAt)
       ? agreement
       : { ...agreement, settled: unsettled };
   }
@@ -811,9 +859,13 @@ export class Store {
     const wanted = [...new Set(ids)].filter((id) => !this.read.has(id));
     for (let at = 0; at < wanted.length; at += perRequest) {
       const page = wanted.slice(at, at + perRequest);
-      const found = (
-        await this.marfa.lookupAgreements(this.connectorId, page)
-      ).map((row) => ({
+      const { data, purged } = await this.marfa.lookupAgreements(
+        this.connectorId,
+        page,
+      );
+      for (const { item_id: id, link } of purged)
+        this.purgedLinks.set(id, link);
+      const found = data.map((row) => ({
         ...row,
         agreement: this.agreementOf(row.record, row.updated_at),
       }));
@@ -829,9 +881,7 @@ export class Store {
       for (const { item_id: id, agreement, updated_at: at } of found) {
         const agreed = await this.recoverStatus(id, agreement, live.get(id));
         this.read.set(id, agreed ?? null);
-        if (agreed?.link !== undefined)
-          this.hooks?.agreed(id, agreed.link, false);
-        savedAt?.set(id, at);
+        savedAt?.set(id, agreed?.savedAt ?? at);
       }
     }
   }
@@ -971,12 +1021,29 @@ export class Store {
 
   set(id: string, agreement: Agreement): void {
     this.hooks?.changed(id);
+    this.pending.set(id, this.settledFrom(id, agreement));
+  }
+
+  // Asked before what it says is written or sent: a write that Marfa keeps no
+  // agreement of would pass for a person's own.
+  hasRoomFor(id: string, agreement: Agreement): boolean {
+    return fits(this.settledFrom(id, agreement));
+  }
+
+  // Back to what Marfa last kept of it.
+  revert(id: string): Agreement | undefined {
+    this.pending.delete(id);
+    return this.get(id);
+  }
+
+  private settledFrom(id: string, agreement: Agreement): Agreement {
     // An agreement rebuilt for its fields keeps the row's agreed tags, when it
     // was settled, who wrote what, what the vendor held before its trash, what
     // the connector reads back, the occurrence it is at, and what is yet to be
     // said.
     const was = this.get(id);
     const next: Agreement = { ...agreement };
+    Reflect.deleteProperty(next, "savedAt");
     for (const key of [
       "tags",
       "settled",
@@ -1033,10 +1100,9 @@ export class Store {
     for (const key of ["unsent", "theirs", "edited", "moved"] as const)
       if (next[key] !== undefined && !fits(next))
         Reflect.deleteProperty(next, key);
-    this.pending.set(id, next);
-    if (next.link !== undefined)
-      this.hooks?.agreed(id, next.link, !isDeepStrictEqual(next, was));
-    else if (was?.link !== undefined) this.hooks?.unagreed(id);
+    if (next.tags !== undefined && !fits(next))
+      next.tags = tagsAsMarks(next.tags);
+    return next;
   }
 
   // A purged row's agreement goes with it on the instance.
@@ -1047,131 +1113,100 @@ export class Store {
 
   clear(id: string): void {
     this.hooks?.changed(id);
-    if (this.get(id)?.link !== undefined) this.hooks?.unagreed(id);
     this.pending.set(id, null);
   }
 
   // Keeps what these say before it is acted on, and answers the rows that Marfa
-  // kept nothing of, which must then not be acted on.
+  // kept nothing of, which must then not be acted on. Those with nothing kept
+  // yet, such as of rows just made, go along: what a person then changes on one
+  // would be lost.
   async keep(
     ids: Iterable<string>,
     check: () => void,
   ): Promise<ReadonlySet<string>> {
-    const unkept = new Set<string>();
-    let left = [...ids];
-    // Those with nothing kept yet, such as of rows just made, go along: what a
-    // person then changes on one would be lost.
-    if (left.length > 0)
-      for (const [id, agreement] of this.pending)
-        if (agreement !== null && !this.read.get(id)) left.push(id);
-    while (left.length > 0)
-      try {
-        await this.flush(left, check);
-        break;
-      } catch (error) {
-        if (!(error instanceof AgreementBlocked)) throw error;
-        for (const id of error.ids) {
-          unkept.add(id);
-          if (error.reason === "agreement-skipped") this.forget(id);
-        }
-        // One that is too large stops the save of every other.
-        left = left.filter((id) => !unkept.has(id));
-      }
-    return unkept;
+    const named = [...ids];
+    if (named.length === 0) return new Set();
+    for (const [id, agreement] of this.pending)
+      if (agreement !== null && !this.read.get(id)) named.push(id);
+    return this.flush(named, check);
   }
 
-  async flush(only?: readonly string[], check?: () => void): Promise<void> {
+  private linkKept(id: string, agreement: Agreement): string | undefined {
+    // The vendor gave the item the one that is about to be written.
+    return agreement.copy === true
+      ? undefined
+      : linkToKeep(
+          agreement.of ?? this.ownTypeOf(id),
+          agreement.linking ?? agreement.link,
+        );
+  }
+
+  // Answers those that Marfa kept nothing of: one too large stays as it was
+  // last kept there, and one skipped is forgotten.
+  async flush(
+    only?: readonly string[],
+    check?: () => void,
+  ): Promise<ReadonlySet<string>> {
+    const unkept = new Set<string>();
     const snapshot = new Map(
       [...new Set(only ?? this.pending.keys())].flatMap((id) => {
         const agreement = this.pending.get(id);
         return agreement === undefined ? [] : [[id, agreement] as const];
       }),
     );
-    // Preflight all prerequisites before writing any batch. An oversized
-    // intention remains pending; replacing it with a clear loses recovery.
-    const oversized: string[] = [];
+    const set: AgreementWrite[] = [];
+    const clear: string[] = [];
     for (const [id, agreement] of snapshot) {
-      if (agreement !== null && !fits(agreement)) {
-        this.oversized.add(id);
-        oversized.push(id);
-      } else {
-        this.oversized.delete(id);
+      if (this.oversized.get(id) === "unsaved") this.oversized.delete(id);
+      if (agreement === null) {
+        clear.push(id);
+        continue;
       }
+      if (!fits(agreement)) {
+        if (!this.oversized.has(id)) this.oversized.set(id, "unsaved");
+        unkept.add(id);
+        this.hooks?.acknowledged(id);
+        continue;
+      }
+      const link = this.linkKept(id, agreement);
+      set.push({
+        item_id: id,
+        // A copy is always listed, so a run knows it before it reads a row.
+        waiting:
+          agreement.waiting !== undefined ||
+          agreement.tags?.due === true ||
+          agreement.unsaid !== undefined ||
+          agreement.unsent !== undefined ||
+          holdsSent(agreement) ||
+          agreement.edges?.writing !== undefined ||
+          agreement.copy === true,
+        record: agreement,
+        ...(link !== undefined && { link }),
+      });
     }
-    if (oversized.length > 0)
-      throw new AgreementBlocked("agreement-oversized", oversized);
-    const set = [...snapshot].flatMap(([id, agreement]) =>
-      agreement === null
-        ? []
-        : [
-            {
-              item_id: id,
-              // A copy is always listed, so a run knows it before it reads a row.
-              waiting:
-                agreement.waiting !== undefined ||
-                agreement.tags?.due === true ||
-                agreement.unsaid !== undefined ||
-                agreement.unsent !== undefined ||
-                holdsSent(agreement) ||
-                agreement.edges?.writing !== undefined ||
-                agreement.copy === true,
-              record: agreement,
-            },
-          ],
-    );
-    const clear = [...snapshot].flatMap(([id, agreement]) =>
-      agreement === null ? [id] : [],
-    );
-    const allSkipped: string[] = [];
     for (
       let at = 0;
       at < Math.max(set.length, clear.length);
       at += perRequest
     ) {
-      this.hooks?.check();
       check?.();
       const writing = set.slice(at, at + perRequest);
       const clearing = clear.slice(at, at + perRequest);
-      const ids = new Set([
+      const skipped = await this.write(writing, clearing);
+      for (const id of [
         ...writing.map((entry) => entry.item_id),
         ...clearing,
-      ]);
-      const result: unknown = await this.marfa.writeAgreements(
-        this.connectorId,
-        this.process,
-        writing,
-        clearing,
-      );
-      if (
-        !isRecord(result) ||
-        !Array.isArray(result["skipped"]) ||
-        !result["skipped"].every(
-          (id) => typeof id === "string" && ids.has(id),
-        ) ||
-        new Set(result["skipped"]).size !== result["skipped"].length ||
-        !Number.isInteger(result["written"]) ||
-        !Number.isInteger(result["cleared"])
-      ) {
-        throw new Error("invalid agreement acknowledgment");
-      }
-      const skipped = new Set(result["skipped"] as string[]);
-      const written = writing.filter(
-        (entry) => !skipped.has(entry.item_id),
-      ).length;
-      const clearable = clearing.filter((id) => !skipped.has(id)).length;
-      // cleared counts deleted rows, not accepted clear IDs. A readable row
-      // without an agreement correctly acknowledges an idempotent clear as 0.
-      if (
-        result["written"] !== written ||
-        (result["cleared"] as number) < 0 ||
-        (result["cleared"] as number) > clearable
-      ) {
-        throw new Error("invalid agreement acknowledgment counts");
-      }
-      allSkipped.push(...skipped);
-      for (const id of ids) {
-        if (skipped.has(id)) continue;
+      ]) {
         const agreement = snapshot.get(id);
+        if (skipped.has(id)) {
+          if (agreement !== null) {
+            unkept.add(id);
+            this.skipped.add(id);
+          }
+          this.forget(id);
+          this.hooks?.acknowledged(id);
+          continue;
+        }
         if (agreement === undefined || this.pending.get(id) !== agreement)
           continue;
         this.read.set(id, agreement);
@@ -1179,7 +1214,120 @@ export class Store {
         this.hooks?.acknowledged(id);
       }
     }
-    if (allSkipped.length > 0)
-      throw new AgreementBlocked("agreement-skipped", allSkipped);
+    return unkept;
+  }
+
+  // Answers those that Marfa skipped.
+  private async write(
+    set: readonly AgreementWrite[],
+    clear: readonly string[],
+  ): Promise<ReadonlySet<string>> {
+    this.hooks?.check();
+    const result: unknown = await this.marfa.writeAgreements(
+      this.connectorId,
+      this.process,
+      set,
+      clear,
+    );
+    const ids = new Set([...set.map((entry) => entry.item_id), ...clear]);
+    if (
+      !isRecord(result) ||
+      !Array.isArray(result["skipped"]) ||
+      !result["skipped"].every((id) => typeof id === "string" && ids.has(id)) ||
+      new Set(result["skipped"]).size !== result["skipped"].length ||
+      !Number.isInteger(result["written"]) ||
+      !Number.isInteger(result["cleared"])
+    ) {
+      throw new Error("invalid agreement acknowledgment");
+    }
+    const skipped = new Set(result["skipped"] as string[]);
+    const written = set.filter((entry) => !skipped.has(entry.item_id)).length;
+    const clearable = clear.filter((id) => !skipped.has(id)).length;
+    // cleared counts deleted rows, not accepted clear IDs. A readable row
+    // without an agreement correctly acknowledges an idempotent clear as 0.
+    if (
+      result["written"] !== written ||
+      (result["cleared"] as number) < 0 ||
+      (result["cleared"] as number) > clearable
+    ) {
+      throw new Error("invalid agreement acknowledgment counts");
+    }
+    return skipped;
+  }
+
+  // Writes once more each agreement that holds no link in Marfa. Marfa lists the
+  // one written longest ago first, so a pass that is cut short goes on where it
+  // stopped, and this one ends where it meets the first that it wrote.
+  async giveLinks(
+    typesOf: (ids: readonly string[]) => Promise<ReadonlyMap<string, string>>,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const given = new Set<string>();
+    let batch: { id: string; waiting: boolean; agreement: Agreement }[] = [];
+    const give = async (): Promise<void> => {
+      const unnamed = batch.filter(
+        ({ id, agreement: { of } }) => (of ?? this.ownTypeOf(id)) === undefined,
+      );
+      const types =
+        unnamed.length === 0
+          ? new Map<string, string>()
+          : await typesOf(unnamed.map(({ id }) => id));
+      const set = batch.flatMap(({ id, waiting, agreement }) => {
+        const link =
+          this.linkKept(id, agreement) ??
+          linkToKeep(types.get(id), agreement.link);
+        return link === undefined
+          ? []
+          : [{ item_id: id, waiting, record: agreement, link }];
+      });
+      batch = [];
+      if (set.length === 0) return;
+      await this.write(set, []);
+      for (const { item_id: id } of set) given.add(id);
+    };
+    for await (const row of this.marfa.agreements(this.connectorId, signal)) {
+      if (given.has(row.item_id)) break;
+      const agreement = agreementOf(row.record);
+      if (row.link !== null || agreement?.link === undefined) continue;
+      const dated = {
+        ...agreement,
+        savedAt: agreement.savedAt ?? row.updated_at,
+      };
+      // Without its time, the write would pass for a later agreement.
+      if (!fitsWhole(dated)) continue;
+      batch.push({ id: row.item_id, waiting: row.waiting, agreement: dated });
+      if (batch.length === perRequest) await give();
+    }
+    await give();
+  }
+
+  // The links that Marfa holds now of those that are purged. It lets go of one
+  // once an item of that ID is there again.
+  async purgedAmong(
+    ids: readonly string[],
+  ): Promise<ReadonlyMap<string, string>> {
+    const found = new Map<string, string>();
+    for (let at = 0; at < ids.length; at += perRequest) {
+      const { purged } = await this.marfa.lookupAgreements(
+        this.connectorId,
+        ids.slice(at, at + perRequest),
+      );
+      for (const { item_id: id, link } of purged) found.set(id, link);
+    }
+    return found;
+  }
+
+  // One whose item is there again holds an agreement, which a clear would take.
+  async clearPurged(ids: readonly string[]): Promise<void> {
+    for (let at = 0; at < ids.length; at += perRequest) {
+      const page = ids.slice(at, at + perRequest);
+      const { data } = await this.marfa.lookupAgreements(
+        this.connectorId,
+        page,
+      );
+      const back = new Set(data.map((row) => row.item_id));
+      const gone = page.filter((id) => !back.has(id));
+      if (gone.length > 0) await this.write([], gone);
+    }
   }
 }

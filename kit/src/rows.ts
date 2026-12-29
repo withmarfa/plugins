@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   agreeAnswered,
   agreedLink,
@@ -70,14 +71,7 @@ import {
   type NewRow,
   type Tombstone,
 } from "./marfa.js";
-import {
-  AgreementBlocked,
-  besideOf,
-  fits,
-  fitsWhole,
-  theirsBytes,
-  type Store,
-} from "./store.js";
+import { besideOf, fits, fitsWhole, theirsBytes, type Store } from "./store.js";
 import type { OwnerLinks } from "./owner-links.js";
 import {
   agreeAnsweredTags,
@@ -135,6 +129,9 @@ export class LinkTaken extends Error {
     super(message);
   }
 }
+
+export const notKept = (id: string): string =>
+  `Marfa didn't keep what was agreed for ${id}, so its change waits`;
 
 /** Thrown by `onChange` or `remake` for a failure that may pass; `scope` names the part of the vendor changes wait on. See `Connector.onChange`. */
 export class Unreachable extends Error {
@@ -733,6 +730,10 @@ interface Adoption {
 // Marfa keeps no agreement for a row that was purged meanwhile.
 const gone = (id: string): Refusal =>
   new Refusal(404, "item_not_found", `${id} is gone`);
+
+// What an agreement adds to the values and connections of a new row, such as its
+// tags.
+const madeBytes = 1024;
 
 function batch(): Batch {
   return { tried: 0, refused: 0, setAside: 0, codes: new Map() };
@@ -1651,6 +1652,16 @@ export class Rows {
       }
     }
     if (found.state === "trashed" || reopen) {
+      const back: Item = { ...found, state: "active" };
+      const { agreement: next } = this.merged(
+        entry,
+        back,
+        agreement && { ...outOfBin(agreement), state: "active" },
+      );
+      if (!this.hasRoom(back, next, entry)) {
+        this.leaveRoomless(found, entry, true);
+        return undefined;
+      }
       this.checkStopped();
       this.batch.tried += 1;
       try {
@@ -1765,11 +1776,16 @@ export class Rows {
     }
     const tags = this.tagsNoted(agreement, agreement.tags, entry);
     if (tags === undefined && (agreement.doubted === true || !isTold)) return;
-    this.store.set(row.id, {
+    const next: Agreement = {
       ...(isCascaded ? agreement : stateEdited(agreement, row)),
       ...(tags !== undefined && { tags }),
       doubted: true,
-    });
+    };
+    if (!this.store.hasRoomFor(row.id, next)) {
+      this.hooks.inboundRefused?.();
+      this.held += 1;
+    }
+    this.store.set(row.id, next);
   }
 
   // Whether the entry is older than what is known of the vendor's item.
@@ -1931,13 +1947,58 @@ export class Rows {
       wanted !== undefined && wanted !== (row.read_only_reason ?? null)
         ? wanted
         : undefined;
-    if (merged.write || rekey !== undefined || readOnlyReason !== undefined)
-      return { kind, merged, rekey, readOnlyReason };
+    const writes =
+      merged.write || rekey !== undefined || readOnlyReason !== undefined;
+    if (!this.hasRoom(row, merged.agreement, entry, kind.adopt, part)) {
+      const isNews =
+        writes ||
+        !isDeepStrictEqual(merged.agreement.vendor, agreement?.vendor);
+      this.leaveRoomless(row, entry, isNews, part);
+      return false;
+    }
+    if (writes) return { kind, merged, rekey, readOnlyReason };
     this.hooks.withdrawn?.drop(row.id);
     this.agree(row.id, merged.agreement, entry, kind.adopt, part);
     this.report(row.id, merged);
     this.count(row.id, moved ? "updated" : "unchanged");
     return true;
+  }
+
+  private hasRoom(
+    row: Item,
+    agreement: Agreement,
+    entry: Entry,
+    adopt?: Adopt,
+    part?: readonly string[],
+  ): boolean {
+    return this.store.hasRoomFor(
+      row.id,
+      this.agreedWith(row.id, agreement, entry, adopt, part),
+    );
+  }
+
+  // An entry with news is read again from where it was until that can be agreed.
+  // One with none meets an edit in Marfa that the agreement has no room to note.
+  private leaveRoomless(
+    row: Item,
+    entry: Entry,
+    isNews: boolean,
+    part?: readonly string[],
+  ): void {
+    // Fewer connections make room for the rest.
+    if (part === undefined && row.state !== "trashed")
+      this.connects(row.id, entry);
+    if (!isNews) {
+      if (!this.store.oversized.has(row.id))
+        this.store.oversized.set(row.id, "unsaved");
+      this.count(row.id, "unchanged");
+      return;
+    }
+    this.store.oversized.set(row.id, "vendor");
+    this.counts.skipped += 1;
+    if (this.again) return;
+    this.hooks.inboundRefused?.();
+    this.held += 1;
   }
 
   private statusField(): string | undefined {
@@ -2965,16 +3026,32 @@ export class Rows {
       this.hooks.dealtWith?.(this.kind.type, entry);
       this.laterRefused.delete(id);
     }
+    if (this.kind.tags !== undefined && part === undefined)
+      this.tagged.set(id, entry);
+    this.vendorSaid.set(id, entry);
+    this.store.set(id, this.agreedWith(id, agreement, entry, adopt, part));
+    const value =
+      part === undefined ? this.linkOf(cleaned(entry.properties)) : undefined;
+    if (value !== undefined) this.byLink.set(value, id);
+    if (carriable(agreement.waiting)) this.marked.add(id);
+    this.connects(id, entry);
+  }
+
+  private agreedWith(
+    id: string,
+    agreement: Agreement,
+    entry: Entry,
+    adopt?: Adopt,
+    part?: readonly string[],
+  ): Agreement {
     const value =
       part === undefined ? this.linkOf(cleaned(entry.properties)) : undefined;
     const was = this.store.get(id);
     const file = this.files.get(entry) ?? was?.file;
-    let tags: AgreedTags | undefined;
-    if (this.kind.tags !== undefined && part === undefined) {
-      this.tagged.set(id, entry);
-      tags = this.tagsNoted(agreement, was?.tags, entry, adopt);
-    }
-    this.vendorSaid.set(id, entry);
+    const tags =
+      part === undefined
+        ? this.tagsNoted(agreement, was?.tags, entry, adopt)
+        : undefined;
     const theirs = this.theirsOf(agreement, entry, was);
     const occurrence = this.occurrenceSettled(entry, part);
     // Kept with nothing beside the row, so what stands in its place there can
@@ -2985,7 +3062,7 @@ export class Rows {
         !Object.hasOwn(was?.beside ?? {}, field) &&
         at(agreement.marfa, field) !== "",
     );
-    this.store.set(id, {
+    return {
       ...agreement,
       ...(occurrence !== undefined && { occurrence }),
       // The entry is later than what was kept of the vendor before the row's trash.
@@ -3021,10 +3098,7 @@ export class Rows {
           ...(entry.properties[besideKey] as Record<string, JsonValue>),
         },
       }),
-    });
-    if (value !== undefined) this.byLink.set(value, id);
-    if (carriable(agreement.waiting)) this.marked.add(id);
-    this.connects(id, entry);
+    };
   }
 
   private connects(id: string, entry: Entry): void {
@@ -3219,11 +3293,19 @@ export class Rows {
     const tags =
       this.kind.tags === undefined ? [] : tagsOfNew(entry, this.kind.tags);
     const edges = this.hooks.connectionsOfNew?.(entry) ?? {};
+    // Drawn afterwards otherwise, as far as they can be agreed.
+    const hasRoom = fits(
+      Object.entries(edges).reduce(
+        (made, [type, ids]) => withConnections(made, type, ids, ids),
+        this.agreementOf(this.asMade("", row)),
+      ),
+      madeBytes,
+    );
     return {
       row: {
         ...row,
         ...(tags.length > 0 && { tags }),
-        ...(Object.keys(edges).length > 0 && { edges }),
+        ...(Object.keys(edges).length > 0 && hasRoom && { edges }),
       },
       entry,
     };
@@ -4117,17 +4199,13 @@ export class Rows {
     const agreement = this.store.get(id);
     if (agreement === undefined) return false;
     this.store.set(id, { ...agreement, copying });
-    try {
-      await this.store.flush([id], () => {
-        this.checkStopped();
-      });
-      return true;
-    } catch (error) {
-      if (!(error instanceof AgreementBlocked)) throw error;
-      keeping.refused = "the row's agreement could not be saved";
-      this.store.set(id, agreement);
-      return false;
-    }
+    const unkept = await this.store.flush([id], () => {
+      this.checkStopped();
+    });
+    if (!unkept.has(id)) return true;
+    keeping.refused = "the row's agreement could not be saved";
+    this.store.set(id, agreement);
+    return false;
   }
 
   // Saved before the vendor's value goes back, which drops the original's
@@ -4149,13 +4227,9 @@ export class Rows {
           }
         : { ...had, copy: true },
     );
-    try {
-      await this.store.flush([copy.id], () => {
-        this.checkStopped();
-      });
-    } catch (error) {
-      if (!(error instanceof AgreementBlocked)) throw error;
-    }
+    await this.store.flush([copy.id], () => {
+      this.checkStopped();
+    });
   }
 
   // A row made by hand with a link's value has not been told to the vendor.
@@ -4420,6 +4494,18 @@ export class Rows {
         linking: value,
       });
       await this.store.flush([item.id]);
+      // Purged since, or on a type closed to the key: the link goes with the
+      // answer in the journal, which is then all that names the vendor's item.
+      if (this.store.skipped.has(item.id)) {
+        const marks = { [link]: mark(value) };
+        this.store.set(item.id, {
+          vendor: marks,
+          marfa: marks,
+          state: "active",
+          link: agreedLink(value),
+        });
+        return;
+      }
     }
     this.marfa.ownLink(item.id, value);
     let written: Item;

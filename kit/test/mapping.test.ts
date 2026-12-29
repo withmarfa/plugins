@@ -609,7 +609,7 @@ describe("a rewrite back from a former target", () => {
     expect(await quiet(held)).toBe(0);
     expect(held.changes).toEqual([]);
     expect(harness.server.rewritesDone).toEqual([1, 3]);
-    expect(harness.problems()).toEqual({});
+    expect(Object.keys(harness.problems())).toEqual(["purges-left"]);
   });
 
   it("succeeds where every row the vendor sends is out of the key's reach, and says where they wait", async () => {

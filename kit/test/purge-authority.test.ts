@@ -2,12 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Entry } from "../src/define.js";
 import { keyHash, packed } from "../src/holds.js";
 import { outboundToken, type OutboundRecord } from "../src/outbound.js";
-import { PurgeProof } from "../src/purge-proof.js";
 import {
   Harness,
   linkedType,
   noteType,
-  testType,
   twoWayConnector,
   vendor,
   type Vendor,
@@ -88,16 +86,8 @@ const unvouched = (id: string): string | undefined =>
 // The state as a connector without the names of unagreed items left it.
 function unnamedState(): void {
   const state = harness.server.connectorState ?? {};
-  for (const key of ["instance", "unagreed", "agreedSince"])
-    Reflect.deleteProperty(state, key);
+  for (const key of ["instance", "linked"]) Reflect.deleteProperty(state, key);
 }
-
-// What each save of the state since the last call held.
-const savedStates = (): Record<string, unknown>[] =>
-  harness.server.requests
-    .splice(0)
-    .filter(({ method, path }) => method === "PUT" && path.endsWith("/state"))
-    .map(({ body }) => (body as { state: Record<string, unknown> }).state);
 
 const outcomes = {
   updated: (id: string) => harness.server.edit(id, { title: "Edited" }),
@@ -503,10 +493,10 @@ describe("a purge of an item the connector never agreed", () => {
     await run(held);
     const { id } = harness.server.conflictedCopy(idOf("e0"), { title: "Mine" });
     held.carries = stops ? undefined : [];
-    const shown: unknown[] = [];
+    const shown: string[] = [];
     let stop = false;
     held.preflight = ({ purges }) => {
-      shown.push(...purges.map(({ item }) => item.properties["vendor_id"]));
+      shown.push(...purges.map(({ item }) => item.id));
       if (stop) throw new Error("held");
     };
     await run(held);
@@ -519,8 +509,8 @@ describe("a purge of an item the connector never agreed", () => {
     await run(held, stops ? 1 : 0);
     stop = false;
     held.carries = undefined;
-    expect(await run(held)).toEqual([]);
-    expect(shown).not.toContain("v-e0");
+    expect(await run(held)).toEqual(stops ? ["purged v-e0"] : []);
+    expect(shown).not.toContain(id);
   });
 
   it("isn't sent, nor is a trash of it, under a link typed on an item that lost its own", async () => {
@@ -578,22 +568,6 @@ describe("a purge of an item the connector never agreed", () => {
     expect(await run(held)).toEqual([]);
     binAndPurge(id);
     expect(await run(held)).toEqual([]);
-  });
-
-  it("isn't sent where the state has no room to name it, and the run says so", async () => {
-    const held = holding("e1");
-    held.token = "x".repeat(511 * 1024);
-    const ids = Array.from({ length: 200 }, (_, at) => put(`x${String(at)}`));
-    await run(held);
-    expect(harness.problems()).toHaveProperty("unagreed-unkept");
-    expect(harness.kept()["cursor"]).toBeUndefined();
-    ids.forEach(binAndPurge);
-    held.token = undefined;
-    expect(await run(held)).toEqual([]);
-    expect(harness.problems()).not.toHaveProperty("unagreed-unkept");
-    binAndPurge(idOf("e1"));
-    held.entries = [];
-    expect(await run(held)).toEqual(["purged v-e1"]);
   });
 
   it("leaves the owner's links the room its names don't need, and the log its place", async () => {
@@ -664,7 +638,7 @@ describe("a purge of an item the connector made and no run has read since", () =
     expect(await run(held)).toEqual(["purged v-e0"]);
   });
 
-  it("is sent where it was purged before the run kept what was agreed", async () => {
+  it("isn't sent where it was purged before the run kept what was agreed, and says so", async () => {
     const held = holding();
     await run(held);
     held.entries = [entry("e0"), entry("e1")];
@@ -673,12 +647,16 @@ describe("a purge of an item the connector made and no run has read since", () =
       if (held.entries.length === 2) binAndPurge(idOf("e0"));
     };
     await harness.twoWay(held);
-    held.changes.length = 0;
+    const [id] = held.changes.splice(0).map(({ item }) => item.id);
+    expect(id).toBeUndefined();
     held.entries = [entry("e1")];
-    expect(await run(held)).toEqual(["purged v-e0"]);
+    expect(await run(held)).toEqual([]);
+    expect(Object.keys(harness.problems())).toEqual([
+      expect.stringMatching(/^purge-unvouched:/),
+    ]);
   });
 
-  it("is sent long after a run whose agreements Marfa refused", async () => {
+  it("isn't sent where Marfa refused what was agreed and nothing agreed it since, and says so", async () => {
     const held = holding();
     await run(held);
     held.entries = [entry("e0"), entry("e1")];
@@ -694,7 +672,8 @@ describe("a purge of an item the connector made and no run has read since", () =
     await run(held);
     harness.server.purgeById(id);
     held.entries = [entry("e1")];
-    expect(await run(held)).toEqual(["purged v-e0"]);
+    expect(await run(held)).toEqual([]);
+    expect(unvouched(id)).toContain("is not carried");
   });
 
   it("is sent where the run only wrote what the vendor changed", async () => {
@@ -730,15 +709,14 @@ describe("a purge of an item the connector made and no run has read since", () =
     expect(await run(held)).toEqual(["purged v-e0"]);
   });
 
-  it("isn't sent where the item's link is another since", async () => {
+  it("is sent by the agreed link where the item holds another since", async () => {
     const held = holding("e0", "e1");
     await run(held);
     const id = idOf("e0");
     harness.server.edit(id, { vendor_id: "v-another" });
     binAndPurge(id);
     held.entries = [entry("e1")];
-    expect(await run(held)).toEqual([]);
-    expect(unvouched(id)).toContain("is not carried");
+    expect(await run(held)).toEqual(["purged v-e0"]);
   });
 });
 
@@ -838,45 +816,6 @@ describe("what the state keeps of it", () => {
     await run(held, 0, connector);
     expect(harness.kept()).not.toHaveProperty("unagreed");
     expect(harness.kept()).not.toHaveProperty("agreedSince");
-  });
-
-  it("goes out once a run, however often the run saves its state", async () => {
-    const held = holding();
-    held.twoWayRead = async (context) => {
-      const scope = context.forScope("all");
-      for (let page = 0; page < 5; page += 1) {
-        await scope.upsert(
-          testType.id,
-          Array.from({ length: 20 }, (_, at) =>
-            entry(`${String(page)}-${String(at)}`),
-          ),
-        );
-        await scope.state.checkpoint("page", page);
-      }
-    };
-    for (let at = 0; at < 2; at += 1) {
-      savedStates();
-      await run(held);
-      const saves = savedStates();
-      expect(saves.length).toBeGreaterThan(5);
-      expect(saves.filter((state) => "agreedSince" in state)).toEqual([
-        saves.at(-1),
-      ]);
-    }
-  });
-
-  it("is the newest it has room for, those that changed last to go", () => {
-    const proof = new PurgeProof({}, true, () => "kind");
-    proof.noteAgreed("changed", "link", true);
-    for (let at = 0; at < 6_000; at += 1)
-      proof.noteAgreed(String(at), "link", false);
-    const { agreedSince = "" } = proof.agreed(0, "passed", true);
-    expect(agreedSince.length).toBeLessThan(54_000);
-    const next = new PurgeProof({ agreedSince }, true, () => "kind");
-    expect(next.agreedSince("kind", "changed", "link")).toBe(true);
-    expect(next.agreedSince("kind", "5999", "link")).toBe(true);
-    expect(next.agreedSince("kind", "0", "link")).toBe(false);
-    expect(next.agreedSince("other", "5999", "link")).toBe(false);
   });
 
   it("starts from a whole read of the items, kept though the run then stops", async () => {

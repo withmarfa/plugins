@@ -214,7 +214,7 @@ it("blocks a refusal not counted as held while another scope checkpoints", async
   });
 });
 
-it("blocks an agreement skipped after purge while unrelated progress checkpoints", async () => {
+it("moves on past an agreement skipped after purge", async () => {
   const held = vendor();
   held.read = async (context) => {
     const a = context.forScope("A");
@@ -222,16 +222,13 @@ it("blocks an agreement skipped after purge while unrelated progress checkpoints
       { source_id: "purged", properties: { title: "purged" } },
     ]);
     harness.server.purge("purged");
-    expect(await a.state.checkpoint("A", 1)).toEqual({
-      committed: false,
-      reason: "agreement-skipped",
-    });
+    expect(await a.state.checkpoint("A", 1)).toEqual({ committed: true });
     expect(await context.forScope("B").state.checkpoint("B", 1)).toEqual({
       committed: true,
     });
   };
-  expect(await harness.once(held)).toBe(1);
-  expect(harness.kept()["state"]).toEqual({ B: 1 });
+  expect(await harness.once(held), harness.lines.join("\n")).toBe(0);
+  expect(harness.kept()["state"]).toEqual({ A: 1, B: 1 });
 });
 
 it("drains applicable edges and durably retains missing target identity before progress", async () => {
@@ -464,16 +461,16 @@ it.each([
     };
     expect(await harness.once(held), harness.lines.join("\n")).toBe(1);
     expect(Buffer.byteLength(JSON.stringify(harness.kept()))).toBe(512 * 1024);
-    // The next run also keeps its cursor, the types it watched and the instance,
-    // 69 bytes.
+    // The next run also keeps its cursor, the types it watched, those whose
+    // agreements hold a link and the instance, 93 bytes.
     const state = harness.kept()["state"] as Record<string, string>;
-    state["A"] = state["A"]?.slice(69) ?? "";
+    state["A"] = state["A"]?.slice(93) ?? "";
     Reflect.deleteProperty(held, "read");
     expect(await harness.once(held), harness.lines.join("\n")).toBe(0);
   },
 );
 
-it("blocks full missing-target identities that grow past the agreement cap during drain", async () => {
+it("holds back only the scope of an item whose connections to missing targets have no room, and names the item", async () => {
   harness.server.grants = {
     type_permissions: { "test.entry": "write" },
     edge_permissions: { "test.blocks": "write" },
@@ -503,17 +500,19 @@ it("blocks full missing-target identities that grow past the agreement cap durin
     ]);
     expect(await a.state.checkpoint("A", 1)).toEqual({
       committed: false,
-      reason: "agreement-oversized",
+      reason: "connection-unresolved",
     });
     expect(await context.forScope("B").state.checkpoint("B", 1)).toEqual({
       committed: true,
     });
-    expect(
-      harness.server.requestsTo("POST", "/connectors/connector-1/agreements"),
-    ).toHaveLength(0);
   };
-  expect(await harness.once(held)).toBe(1);
+  expect(await harness.once(held), harness.lines.join("\n")).toBe(0);
   expect(harness.kept()["state"]).toEqual({ B: 1 });
+  const { id } = harness.server.row("source");
+  expect(harness.problems()[`oversized:${id}`]).toContain("at the vendor");
+  expect(harness.kept()["unkept"]).toEqual([id]);
+  expect(harness.agreement(id)).toBeDefined();
+  expect(harness.agreement(id)).not.toHaveProperty("connections");
 });
 
 it.each([{}, { state: { wrong: true }, updated_at: null }])(

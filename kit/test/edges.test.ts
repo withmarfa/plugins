@@ -108,6 +108,7 @@ describe("a row a person purged", () => {
       "carried",
       "cursor",
       "instance",
+      "linked",
       "mapping",
       "ownKeys",
       "state",

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   agreedOnEdges,
   agreedPosition,
@@ -757,8 +758,9 @@ export class Connections {
         if (plan !== undefined) planned.push(plan);
       }
     }
-    const unkept = await this.keepWrites(planned);
-    const plans = planned.filter(({ item }) => !unkept.has(item.id));
+    const agreeable = this.withRoom(planned);
+    const unkept = await this.keepWrites(agreeable);
+    const plans = agreeable.filter(({ item }) => !unkept.has(item.id));
     for (const plan of plans) {
       for (const [target, edge] of plan.remove) {
         if (
@@ -880,6 +882,41 @@ export class Connections {
       if (plan.seeds !== undefined && plan.remove.length > 0)
         this.seededCondition(plan.item.id, plan.type);
     }
+  }
+
+  // Leaves out each plan that Marfa has no room to agree on, for the entry to be
+  // read again from where it was.
+  private withRoom(planned: readonly Plan[]): Plan[] {
+    const settled = new Map<string, Agreement>();
+    return planned.filter((plan) => {
+      const { item, type, kept, vendor, placed, unresolved, pendingAt } = plan;
+      const { id } = item;
+      const agreement = settled.get(id) ?? this.store.get(id);
+      if (agreement === undefined) return true;
+      const waits = { pending: unresolved, at: pendingAt, refusals: undefined };
+      const next = this.agreeOn(
+        withoutWritten(agreement, type),
+        type,
+        kept,
+        waits,
+        vendor,
+        placed,
+      );
+      // One that says nothing new meets an edit that has no room to be noted.
+      if (
+        this.store.hasRoomFor(id, next) ||
+        isDeepStrictEqual(next, agreement)
+      ) {
+        settled.set(id, next);
+        return true;
+      }
+      this.store.oversized.set(id, "vendor");
+      if (plan.entry === undefined) return false;
+      this.hooks.unresolved?.();
+      const rows = this.rowOf(id)?.rows;
+      if (rows !== undefined) rows.held += 1;
+      return false;
+    });
   }
 
   private seededCondition(id: string, type: string): void {

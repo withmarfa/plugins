@@ -354,6 +354,111 @@ export async function proveHolds(
     );
 
     await check(
+      "kit purge: Marfa holds the link of a purged item until its delete is done, a link that a restored backup brings deletes nothing, and agreements without a link get one",
+      async () => {
+        const path = { id: (await registration(own, minted.id)).id };
+        const links = async (): Promise<string[]> => {
+          const listed = await own.GET("/connectors/{id}/agreements/purged", {
+            params: { path },
+          });
+          assert.ok(listed.data, JSON.stringify(listed.error));
+          return listed.data.data.map(({ link }) => link);
+        };
+        const library = { held: ["e540", "e541"], gone: [], size: 100 };
+        const seeded = await run(library);
+        assert.equal(seeded.code, 0, seeded.output);
+        const gone = (await rowsOf(marfa, holdsType, name)).get("e540");
+        assert.ok(gone);
+        await trash(marfa, gone.id);
+        await purge(marfa, gone.id);
+        const later = { ...library, held: ["e541"] };
+        const waits = await run({ ...later, down: ["e540"] });
+        assert.deepEqual(waits.noted, ["read"], waits.output);
+        assert.deepEqual(await links(), [`${holdsType} e540`]);
+        const archive = join(work, "purged.tar");
+        const exported = await runMarfa(["export", "--output", archive], {
+          env: { MARFA_API_URL: url, MARFA_API_KEY: installerKeyAt(url) },
+        });
+        assert.equal(exported.code, 0, exported.stderr);
+        const sent = await run(later);
+        assert.deepEqual(sent.noted, ["read", "delete e540"], sent.output);
+        assert.deepEqual(await links(), []);
+        // By then the state knows nothing more of that delete.
+        assert.equal((await run(later)).code, 0);
+
+        const written = await runMarfa([
+          "--socket",
+          socket,
+          "restore",
+          archive,
+        ]);
+        assert.equal(written.code, 0, written.stderr);
+        assert.deepEqual(await links(), [`${holdsType} e540`]);
+        const restored = await run(later);
+        assert.deepEqual(restored.noted, ["read"], restored.output);
+        const said = (await problems())["purges-left:restored"];
+        assert.ok(said?.includes("e540"), said);
+        assert.deepEqual(await links(), []);
+
+        const agreed = async () => {
+          const listed = await own.GET("/connectors/{id}/agreements", {
+            params: { path, query: { limit: 200 } },
+          });
+          assert.ok(listed.data, JSON.stringify(listed.error));
+          return listed.data.data;
+        };
+        const process = "proof-holds-earlier";
+        const held = await own.POST("/connectors/{id}/hold", {
+          params: { path },
+          body: { process },
+        });
+        assert.ok(held.data, JSON.stringify(held.error));
+        const before = await agreed();
+        const bare = await own.POST("/connectors/{id}/agreements", {
+          params: { path },
+          body: {
+            process,
+            set: before.map(({ item_id, waiting, record }) => ({
+              item_id,
+              waiting,
+              record,
+            })),
+          },
+        });
+        assert.ok(bare.data, JSON.stringify(bare.error));
+        const kept = await own.GET("/connectors/{id}/state", {
+          params: { path },
+        });
+        assert.ok(kept.data, JSON.stringify(kept.error));
+        const state: Record<string, unknown> = { ...kept.data.state };
+        assert.ok("linked" in state);
+        Reflect.deleteProperty(state, "linked");
+        const put = await own.PUT("/connectors/{id}/state", {
+          params: { path },
+          body: { process, state },
+        });
+        assert.ok(put.data, JSON.stringify(put.error));
+        await own.DELETE("/connectors/{id}/hold", {
+          params: { path, query: { process } },
+        });
+        assert.ok((await agreed()).every(({ link }) => link === null));
+        const given = await run(later);
+        assert.equal(given.code, 0, given.output);
+        const after = await agreed();
+        assert.ok(after.length > 0);
+        assert.ok(
+          after.every(({ link, record: { link: agreedLink } }) =>
+            typeof agreedLink === "string"
+              ? link === `${holdsType} ${agreedLink}`
+              : link === null,
+          ),
+          JSON.stringify(after),
+        );
+        return `the link of e540 stood until its delete and was cleared after it; restored, it was named and deleted nothing; ${String(after.length)} agreements got their link back`;
+      },
+    );
+
+    await check(
       "kit purge: after a backup is restored without its agreements, a purge is sent only for an item the connector agreed, and a condition names the other",
       async () => {
         const library = { held: ["e530", "e531"], gone: [], size: 100 };

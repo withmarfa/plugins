@@ -156,12 +156,11 @@ describe.each([
 });
 
 describe("a purge before the next run of a remake that stopped", () => {
-  it("is not sent by the replaced link, and the run says so", async () => {
+  it("is sent by the new link, not by the replaced one", async () => {
     const { held, id } = await remade("once the link is written", false);
     harness.server.purgeById(id);
     expect(await harness.twoWay(held)).toBe(0);
-    expect(held.changes).toEqual([]);
-    expect(Object.keys(harness.problems())).toContain(`purge-unvouched:${id}`);
+    expect(sent(held, "purged")).toEqual(["v2"]);
     expect(harness.server.rows).toEqual([]);
   });
 });

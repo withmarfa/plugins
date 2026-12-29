@@ -539,7 +539,6 @@ export async function proveWatchCheckpoint(
         "server-error",
         "malformed",
         "lost-applied",
-        "skipped",
       ] as const) {
         const test = await Fixture.create(url, `proof-watch-cut-${cut}`);
         try {
@@ -549,7 +548,7 @@ export async function proveWatchCheckpoint(
           test.reset();
           const from = test.proxy.requests.length;
           let reached = false;
-          test.proxy.before = async (request) => {
+          test.proxy.before = (request) => {
             if (!agreements(request)) return undefined;
             reached = true;
             if (cut === "refused") return 400;
@@ -559,10 +558,6 @@ export async function proveWatchCheckpoint(
                 status: 200,
                 value: { written: -1, cleared: 0, skipped: [] },
               };
-            if (cut === "skipped") {
-              await trash(admin, required((await test.rows()).get("one")).id);
-              await purge(admin, required((await test.rows()).get("one")).id);
-            }
             return undefined;
           };
           test.proxy.after = async (request, response) => {
@@ -581,12 +576,6 @@ export async function proveWatchCheckpoint(
               );
               return true;
             }
-            if (cut === "skipped")
-              assert.deepEqual(
-                ((await response.clone().json()) as { skipped: string[] })
-                  .skipped,
-                [row.id],
-              );
             return false;
           };
           const stopped = await test.run();
@@ -598,18 +587,49 @@ export async function proveWatchCheckpoint(
           assert.equal(asked.filter(agreements).length, 1);
           assert.equal(asked.filter(states).length, 0);
           assert.deepEqual(await test.state(), kept);
-          if (cut !== "skipped") {
-            test.proxy.before = () => undefined;
-            test.proxy.after = () => false;
-            test.reset();
-            await test.succeeds();
-            assert.deepEqual((await test.state())["state"], { page: 2 });
-          }
+          test.proxy.before = () => undefined;
+          test.proxy.after = () => false;
+          test.reset();
+          await test.succeeds();
+          assert.deepEqual((await test.state())["state"], { page: 2 });
         } finally {
           await test.stop();
         }
       }
-      return "actual boundary 400/503, malformed count, lost-after-real-apply and real purge skip: reader absent, one prerequisite request, zero final state requests, original page/cursor retained; fresh processes recover non-purged cases";
+      return "actual boundary 400/503, malformed count and lost-after-real-apply: reader absent, one prerequisite request, zero final state requests, original page/cursor retained; fresh processes recover";
+    },
+  );
+
+  await check(
+    "watch prerequisites: an agreement skipped for a purged item stops nothing",
+    async () => {
+      const test = await Fixture.create(url, "proof-watch-skipped");
+      try {
+        await test.succeeds();
+        const { id } = required((await test.rows()).get("one"));
+        test.reset();
+        let skipped: string[] | undefined;
+        test.proxy.before = async (request) => {
+          if (!agreements(request) || skipped !== undefined) return undefined;
+          skipped = [];
+          await trash(admin, id);
+          await purge(admin, id);
+          return undefined;
+        };
+        test.proxy.after = async (request, response) => {
+          if (agreements(request) && skipped?.length === 0)
+            ({ skipped } = (await response.clone().json()) as {
+              skipped: string[];
+            });
+          return false;
+        };
+        await test.succeeds();
+        assert.deepEqual(skipped, [id]);
+        assert.deepEqual((await test.state())["state"], { page: 2 });
+        return "the run went on to its vendor and kept its page";
+      } finally {
+        await test.stop();
+      }
     },
   );
 
