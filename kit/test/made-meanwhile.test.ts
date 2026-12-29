@@ -424,6 +424,20 @@ describe.each(ways)(
         },
       );
 
+      it("takes the text that a person sets again while the run finds it", async () => {
+        edit({ note: "Mine" });
+        service.set({ note: "Theirs" });
+        service.held.duringChange = () => {
+          service.held.duringChange = undefined;
+          edit({ note: "Later" });
+        };
+        await run(4);
+        expect(service.item?.["note"]).toBe("Later");
+        expect(row()["note"]).toBe("Later");
+        expect([...said]).toEqual([`conflict-kept:${id}`]);
+        await quiet();
+      });
+
       if (place === "own") return;
 
       it("ends with no text where a person emptied it before the mapping moved it", async () => {

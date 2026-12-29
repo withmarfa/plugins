@@ -620,7 +620,7 @@ A create whose answer was lost can have made the item all the same. Where a conn
 - **What happens then.** The kit knows what each try sent of these fields. A field that differs from it at the vendor was changed there, and one that differs from it in the row was changed in Marfa. The first comes into the row and the second goes to the vendor, as an update that `onChange` is handed in the same run. Where both changed, the later change wins, as in any read.
 - **A field that a create doesn't send,** such as a status that takes a second request, is compared as one with nothing agreed. Leave it out of `sent`, and it goes with the update.
 - **A field that the mapping has moved since** comes into its new place.
-- **In `remake`,** the kit takes it that the vendor still has the item, and hands what is left of the restore to `onChange`.
+- **In `remake`,** what is left of the restore waits for the next run, which finds the item by its link.
 - **Where nothing was made,** make the item from `change.item` as it stands.
 
 The vendor can still change the item in the moment between that lookup and the write. Where the vendor takes a precondition, such as an `etag`, send it as well.

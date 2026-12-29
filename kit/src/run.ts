@@ -11899,13 +11899,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         if ((await store.flush([id])).has(id)) return "waits";
         let remade: boolean;
         try {
-          remade = await invoke(change, "remake", () =>
-            callRemake(change).catch((error: unknown) => {
-              // It's there already, so what is left goes as any restore does.
-              if (error instanceof Moved) return false;
-              throw error;
-            }),
-          );
+          remade = await invoke(change, "remake", () => callRemake(change));
         } catch (error) {
           if (saysNotTaken(error)) unmarkSent(id);
           if (error instanceof Declined) {

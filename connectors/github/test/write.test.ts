@@ -1782,6 +1782,25 @@ describe("what the write review found", () => {
       },
     );
 
+    it("keeps what somebody changed of a restored comment on GitHub since", async () => {
+      const issue = github.addIssue(repository);
+      const comment = ours(issue, "What I wrote");
+      await ok();
+      const { id } = row(comment.node);
+      marfa.trash(id);
+      await ok();
+      github.comments.length = 0;
+      marfa.restore(id);
+      github.loseNextCreate = true;
+      github.listLate = true;
+      expect(await ok()).toContain("waits");
+      edits("comment on an issue", "What they wrote");
+      const output = await settled();
+      expect(there("comment on an issue").body).toBe("What they wrote");
+      expect(marfa.byId(id).properties["body"]).toBe("What they wrote");
+      expect(output).toContain("conflicts 0");
+    });
+
     it.each(named)(
       "names the conflict where both have changed the text of its %s since",
       async (name) => {
