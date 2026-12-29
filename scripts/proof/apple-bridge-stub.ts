@@ -4,8 +4,9 @@ import {
   randomUUID,
   timingSafeEqual,
 } from "node:crypto";
-import { createServer, type Server } from "node:http";
+import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { createResettingServer } from "./resetting-server.js";
 
 // A stand-in for the Apple bridge, holding a Reminders library and taking
 // writes as the protocol's "Reminders library", "Reminders revision" and
@@ -345,7 +346,7 @@ export class AppleBridgeStub {
   }
 
   async start(port = 0): Promise<this> {
-    this.server = createServer((request, response) => {
+    this.server = createResettingServer((request, response) => {
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
@@ -1488,7 +1489,7 @@ export class BridgeRelay {
   }
 
   async start(): Promise<this> {
-    const server = createServer((request, response) => {
+    const server = createResettingServer((request, response) => {
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {

@@ -1,5 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
-import { createServer, type Server } from "node:http";
+import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
   answerSignature,
@@ -9,6 +9,7 @@ import {
   sorted,
   stubKey,
 } from "./apple-bridge-stub.js";
+import { createResettingServer } from "./resetting-server.js";
 
 // A stand-in for the Apple bridge, holding a Notes library and serving it as
 // the protocol's "Notes accounts", "Notes library", "Notes revision", "Notes
@@ -198,7 +199,7 @@ export class AppleNotesStub {
   }
 
   async start(port = 0): Promise<this> {
-    this.server = createServer((request, response) => {
+    this.server = createResettingServer((request, response) => {
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {

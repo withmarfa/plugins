@@ -1,5 +1,6 @@
-import { createServer, type Server } from "node:http";
+import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { createResettingServer } from "./resetting-server.js";
 
 export interface StubTask {
   id: string;
@@ -98,7 +99,7 @@ export class TodoistStub {
 
   constructor(private readonly token: string) {
     this.project("inbox");
-    this.http = createServer((req, res) => {
+    this.http = createResettingServer((req, res) => {
       const chunks: Buffer[] = [];
       req.on("data", (chunk: Buffer) => chunks.push(chunk));
       req.on("end", () => {

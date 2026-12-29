@@ -1,8 +1,4 @@
-import {
-  createServer,
-  type IncomingMessage,
-  type ServerResponse,
-} from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
@@ -11,6 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { CONTRACT_VERSION } from "@withmarfa/client";
 import { shippedConnection } from "../src/shipped.js";
 import { refusedProperties } from "./property-values.js";
+import { createResettingServer } from "../../scripts/proof/resetting-server.js";
 
 export interface Row {
   id: string;
@@ -726,7 +723,7 @@ export class ScriptedServer {
   // Items a writer other than the connector's key moved between states, which
   // the connector's key may no longer purge.
   private readonly movedByOthers = new Set<string>();
-  private readonly http = createServer((req, res) => {
+  private readonly http = createResettingServer((req, res) => {
     void this.answer(req, res);
   });
   private sequence = 0;

@@ -1,5 +1,6 @@
-import { createServer, type Server } from "node:http";
+import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { createResettingServer } from "./resetting-server.js";
 
 // A stand-in for the YouTube Data API that answers as the live one did when
 // each case was tried against it on 2026-12-18.
@@ -201,7 +202,7 @@ export class YoutubeStub {
   }
 
   async start(): Promise<this> {
-    this.server = createServer((request, response) => {
+    this.server = createResettingServer((request, response) => {
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {

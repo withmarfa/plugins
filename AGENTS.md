@@ -84,6 +84,7 @@ A run that Dependabot starts is held: its jobs are skipped and `Full CI` stays e
 - **Markdown under `types/<name>/` and `connectors/<name>/plugin/` is code,** because a type's guidance ships in the plugin. It runs `Plugins` and `Proof`.
 - **A new proof group** needs an entry in `scripts/proof/shards.ts` and a runner in `scripts/proof/main.ts`. Refresh a group's `seconds` when its time changes a lot, since they balance the shards.
 - **A test never asserts how long something took.** It counts the work, or relies on the test timeout to end a hang.
+- **A stub that tests start over and over is made with `createResettingServer`** (`scripts/proof/resetting-server.ts`), not `createServer`, and stops with `closeAllConnections`. Otherwise each stopped server keeps a port for 30 seconds on macOS, and full runs side by side use up the machine's.
 - **A failed test runs once more in CI,** and the job summary lists each one that then passed. A test listed more than once gets an issue and a fix.
 - A job's time limit is about twice its usual longest time. Keep it so when a job gets slower or faster.
 - A scheduled workflow that fails opens, or comments on, one issue titled `Scheduled run failed: <workflow>`.
