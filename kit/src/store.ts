@@ -871,6 +871,10 @@ export class Store {
       vendor: { ...agreement.vendor },
       marfa: { ...agreement.marfa },
       paired: intended.paired,
+      ...(landed &&
+        intended.occurrence !== undefined && {
+          occurrence: intended.occurrence,
+        }),
     };
     delete next.statusWrite;
     for (const [side, value] of [

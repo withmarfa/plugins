@@ -218,6 +218,8 @@ export interface Agreement {
     paired: PairedStatus;
     vendorMark: string;
     localMark: string;
+    // The one that the vendor was at, which the row's word is of from then on.
+    occurrence?: Occurrence;
   };
   tags?: AgreedTags;
   // What the vendor held of a row in the bin, as `keepBeforeTrash` kept it.

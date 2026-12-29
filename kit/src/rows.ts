@@ -33,6 +33,7 @@ import {
   type Merged,
   nextOccurrence,
   occurrenceOf,
+  type Occurrence,
   sentIn,
   statedKey,
   type SentValue,
@@ -667,9 +668,17 @@ interface Write extends Merging {
   readonly plan: Plan;
 }
 
-const keepable = ({ row, agreement, plan: { merged } }: Write) => ({
+const keepable = ({
+  entry,
   row,
   agreement,
+  part,
+  plan: { merged },
+}: Write) => ({
+  entry,
+  row,
+  agreement,
+  part,
   properties: merged.properties,
   next: merged.agreement,
   lost: merged.lost,
@@ -1764,6 +1773,7 @@ export class Rows {
     properties: Readonly<Record<string, unknown>>,
     next: Agreement,
     lost: readonly string[] = [],
+    occurrence?: Occurrence,
   ): Agreement | undefined {
     if (agreement === undefined) return undefined;
     const { copying } = this.store.get(row.id) ?? {};
@@ -1800,6 +1810,7 @@ export class Rows {
           paired,
           vendorMark: at(next.vendor, status),
           localMark: at(next.marfa, status),
+          ...(occurrence !== undefined && { occurrence }),
         },
       }),
     };
@@ -1835,11 +1846,21 @@ export class Rows {
       readonly properties: Readonly<Record<string, unknown>>;
       readonly next: Agreement;
       readonly lost?: readonly string[];
+      readonly entry?: Entry;
+      readonly part?: readonly string[] | undefined;
     }[],
   ): Promise<ReadonlySet<string>> {
     const keeping: string[] = [];
-    for (const { row, agreement, properties, next, lost } of writes) {
-      const kept = this.withWrite(row, agreement, properties, next, lost);
+    for (const write of writes) {
+      const { row, agreement, properties, next, lost, entry, part } = write;
+      const kept = this.withWrite(
+        row,
+        agreement,
+        properties,
+        next,
+        lost,
+        entry && this.occurrenceSettled(entry, part),
+      );
       if (kept === undefined) continue;
       this.store.set(row.id, kept);
       keeping.push(row.id);
@@ -2624,6 +2645,24 @@ export class Rows {
     }
   }
 
+  // The occurrence that the entry settles the row at. What was settled of the row
+  // alone, without its date, leaves it at the last.
+  private occurrenceSettled(
+    entry: Entry,
+    part: readonly string[] | undefined,
+  ): Occurrence | undefined {
+    const stated = statedIn(entry);
+    const { dates = [] } = this.kind.occurrences ?? {};
+    const settles =
+      part === undefined ||
+      [this.statusField() ?? "", ...dates].every(
+        (field) => part.includes(field) || !this.kind.fields.includes(field),
+      );
+    return stated !== undefined && settles
+      ? occurrenceOf(dates, stated)
+      : undefined;
+  }
+
   private agree(
     id: string,
     agreement: Agreement,
@@ -2646,18 +2685,7 @@ export class Rows {
     }
     this.vendorSaid.set(id, entry);
     const theirs = this.theirsOf(agreement, entry, was);
-    const stated = statedIn(entry);
-    const { occurrences } = this.kind;
-    // What was settled of the row alone, without its date, leaves it at the last.
-    const settles =
-      part === undefined ||
-      [this.statusField() ?? "", ...(occurrences?.dates ?? [])].every(
-        (field) => part.includes(field) || !this.kind.fields.includes(field),
-      );
-    const occurrence =
-      stated !== undefined && settles
-        ? occurrenceOf(occurrences?.dates ?? [], stated)
-        : agreement.occurrence;
+    const occurrence = this.occurrenceSettled(entry, part);
     // Kept with nothing beside the row, so what stands in its place there can
     // be another field's still.
     const unsaid = this.kind.readsBack.some(
