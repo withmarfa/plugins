@@ -722,10 +722,10 @@ describe("what Readwise held before Marfa made it, with a note that a person set
     expect(run.marfa.byId(id).properties["note"]).toBe(highlight.note);
   });
 
-  it.each([
-    ["a passage in Reader", {}],
-    ["a passage in Reader that takes a tag", { tags: ["mine"] }],
-  ])("says that both hold one, for %s", async (_, { tags = [] }) => {
+  it.each<[string, string[]]>([
+    ["a passage in Reader", []],
+    ["a passage in Reader that takes a tag", ["mine"]],
+  ])("says that both hold one, for %s", async (_, tags) => {
     const run = await fixture(readerOn);
     await run.once();
     const { id } = run.marfa.insert(

@@ -659,9 +659,14 @@ describe.each(["mapped", "text"] as const)(
 describe.each(["own", "mapped", "text"] as const)(
   "a journaled create whose status a run changed after it was sent, %s",
   (place) => {
-    it.each([true, false])(
-      "is settled by what the service says it made (answers %s)",
-      async (answers) => {
+    // As a kit saves them that keeps each value with its mark, and one that doesn't.
+    it.each(
+      [true, false].flatMap((answers) =>
+        [true, false].map((keepsValues) => ({ answers, keepsValues })),
+      ),
+    )(
+      "is settled by what the service says it made (answers $answers, keeps values $keepsValues)",
+      async ({ answers, keepsValues }) => {
         carry(place);
         const held = service(answers, true);
         await runs(held);
@@ -680,7 +685,11 @@ describe.each(["own", "mapped", "text"] as const)(
         kept.token = outboundToken(content);
         const saved = harness.agreement(id);
         Object.assign(saved ?? {}, {
-          sent: { status: [mark("open"), mark("done")] },
+          sent: {
+            status: ["open", "done"].map((word) =>
+              keepsValues ? [mark(word), word] : mark(word),
+            ),
+          },
         });
         await runs(held, 3);
         expect(both(held, place, id)).toEqual(["done", "done"]);

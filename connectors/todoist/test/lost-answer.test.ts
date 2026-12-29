@@ -717,6 +717,52 @@ describe("a repeating task whose create got no answer", () => {
   });
 });
 
+describe("a repeating task that a person completes while it is made", () => {
+  const ways = [
+    ["is under way", false, 1],
+    ["waits for an answer", false, 1],
+    ["waits for an answer, though somebody completed it in Todoist", true, 0],
+  ] as const;
+
+  it.each(ways)(
+    "is completed once, on the date it had, where its create %s",
+    async (when, isDoneThere, closes) => {
+      const row = marfa.insert(
+        undefined,
+        {
+          title: "Water",
+          due_at: "2026-10-05",
+          precision: "day",
+          recurrence_text: "every day",
+          status: "not_started",
+        },
+        "todoist.task",
+        "person",
+      );
+      if (when === "is under way")
+        todoist.before = ({ commands = [] }) => {
+          if (!commands.some(({ type }) => type === "item_add")) return;
+          todoist.before = undefined;
+          marfa.edit(row.id, done);
+        };
+      else todoist.loseAnswer("item_add");
+      await once();
+      later();
+      if (when !== "is under way") marfa.edit(row.id, done);
+      if (isDoneThere) todoist.edit("made-1", { due: daily("2026-10-06") });
+      for (let runs = 0; runs < 3; runs += 1) {
+        await once();
+        later();
+      }
+      expect([...todoist.tasks.values()]).toHaveLength(1);
+      expect(todoist.commands("item_close")).toHaveLength(closes);
+      expect(dateOf("made-1")).toBe("2026-10-06");
+      expect(marfa.byId(row.id).properties["status"]).toBe("not_started");
+      expect(problems()).toEqual({});
+    },
+  );
+});
+
 it("a task is completed again after it was reopened, though Todoist gives both changes one time", async () => {
   todoist.put(todoist.task("a", { updated_at: todoist.now }));
   await once();

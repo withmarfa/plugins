@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Entry, JsonValue, Kind } from "./define.js";
-import { cleaned, fingerprint, instant } from "./values.js";
+import { cleaned, fingerprint, instant, isOtherForm } from "./values.js";
 
 export const stateKey = "@state";
 
@@ -1339,7 +1339,10 @@ export function merge(input: MergeInput): Merged {
       if (vendorNow !== "") marfa[field] = vendorNow;
       continue;
     }
-    if (vendorNow === marfaNow) {
+    if (
+      vendorNow === marfaNow ||
+      isOtherForm(held(properties, field), held(theirs, field))
+    ) {
       if (marfaNow !== "") marfa[field] = marfaNow;
       continue;
     }

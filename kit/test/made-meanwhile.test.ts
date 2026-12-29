@@ -1,0 +1,534 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Change, Entry, TypeDefinition } from "../src/define.js";
+import { Unreachable } from "../src/rows.js";
+import {
+  Harness,
+  linkedType,
+  testFields,
+  vendor,
+  type Vendor,
+} from "./harness.js";
+
+const own = linkedType.id;
+const target = "my.task";
+const field = { type: "string" } as const;
+const statuses = {
+  type: "status" as const,
+  status_values: [
+    { value: "open", group: "not_started" },
+    { value: "done", group: "completed" },
+    { value: "dropped", group: "canceled" },
+  ],
+};
+const typed = (id: string): TypeDefinition => {
+  const type: TypeDefinition = {
+    ...linkedType,
+    id,
+    fields: {
+      ...linkedType.fields,
+      due: field,
+      summary: field,
+      when: field,
+      status: statuses as never,
+    },
+  };
+  if (id !== own) delete type.link_field;
+  return type;
+};
+const names = ["title", "note", "due", "status"] as const;
+type Values = Partial<Record<string, string | null>>;
+
+// Words that the service holds as others.
+const coarser: Record<string, string> = { urgent: "high", dropped: "done" };
+const inItsForm = (value: string | null | undefined): string | null =>
+  value == null || value === ""
+    ? null
+    : /^\d{4}-.*T/.test(value)
+      ? new Date(value).toISOString()
+      : (coarser[value] ?? value);
+const dayAfter = (day: string | null | undefined): string =>
+  `day ${String(Number(day?.slice(4)) + 1)}`;
+
+let harness: Harness;
+beforeEach(async () => {
+  harness = await Harness.create();
+  harness.clock.now = () => new Date(harness.server.time);
+  harness.server.types.set(own, typed(own));
+  harness.server.types.set(target, typed(target));
+});
+afterEach(async () => {
+  await harness.close();
+});
+
+type Loses = "before" | "after" | undefined;
+
+// A service that fills in what an item is made without, takes some words for
+// others, and moves an item that repeats on to its next date once it's completed.
+class Service {
+  item: Values | undefined;
+  readonly starts: Values = {};
+  repeats = false;
+  loses: Loses;
+  readonly completed: string[] = [];
+  readonly edits: Values[] = [];
+  readonly held: Vendor;
+  private at = 0;
+  private asked: Values | undefined;
+  private isGone = false;
+  // The last create found what an earlier try made, or the last change moved the
+  // item on. A connector answers neither with the item as it is by then.
+  private isFound = false;
+
+  constructor(
+    private readonly answers: boolean,
+    private readonly journaled: boolean,
+  ) {
+    this.held = {
+      ...vendor(),
+      journaled,
+      direction: "both",
+      kindType: typed(own),
+      kindFields: [...testFields, "due", "status"],
+      finer: (row, entry) =>
+        names.filter(
+          (name) =>
+            row[name] !== entry[name] &&
+            coarser[String(row[name])] === entry[name],
+        ),
+      occurrences: {
+        of: ({ due }) =>
+          this.repeats && typeof due === "string" ? due : undefined,
+        isShown: (row, entry) => row["due"] === entry["due"],
+        dates: ["due"],
+        completedBy: ({ status }) => (status === "done" ? ["status"] : []),
+      },
+      // Right before a write, so it says whether the item moved on.
+      now: ({ kind }) => (kind === "created" ? undefined : this.entry()),
+      vendorIdFor: (change) => this.make(change),
+      answer: (change) => this.take(change),
+      gone: new Map(),
+      last: () => this.entry(),
+      remaking: ({ item: { properties } }) => {
+        this.isGone = false;
+        this.hold({ ...this.starts, ...this.valuesOf(properties) });
+      },
+      twoWayRead: (context) => context.upsert(own, this.shown()),
+    };
+  }
+
+  isRead = true;
+  private shown(): Entry[] {
+    const entry = this.isRead && !this.isGone ? this.entry() : undefined;
+    const isKnown = harness.server.rows.some(
+      ({ properties }) => properties["vendor_id"] === "v1",
+    );
+    return entry === undefined || !isKnown ? [] : [entry];
+  }
+
+  private entry(): Entry | undefined {
+    return (
+      this.item && {
+        source_id: "a:1",
+        properties: { ...this.item, vendor_id: "v1" },
+        changed_at: new Date(this.at).toISOString(),
+      }
+    );
+  }
+
+  private valuesOf(properties: Readonly<Record<string, unknown>>): Values {
+    return Object.fromEntries(
+      names.flatMap((name) => {
+        const value = properties[name];
+        return typeof value === "string" && value !== "" ? [[name, value]] : [];
+      }),
+    );
+  }
+
+  private hold(values: Values): void {
+    const held: Values = { ...this.item };
+    for (const [name, value] of Object.entries(values))
+      held[name] = inItsForm(value);
+    if (held["status"] === "done" && this.repeats) {
+      this.completed.push(String(held["due"]));
+      Object.assign(held, { status: "open", due: dayAfter(held["due"]) });
+      this.isFound = true;
+    }
+    this.set(held);
+  }
+
+  // By somebody there, or by what was sent.
+  set(values: Values): void {
+    harness.server.advance(1000);
+    this.at = harness.server.time;
+    this.item = { ...this.item, ...values };
+  }
+
+  private fail(): Loses {
+    const { loses } = this;
+    this.loses = undefined;
+    if (loses === "before") throw new Unreachable("not sent");
+    return loses;
+  }
+
+  private make({ kind, item }: Change): string | undefined {
+    if (kind !== "created") return undefined;
+    const values = this.valuesOf(item.properties);
+    const first = (this.asked ??= values);
+    const asked = this.journaled ? first : values;
+    const loses = this.fail();
+    this.isFound = this.item !== undefined;
+    if (this.item === undefined) this.hold({ ...this.starts, ...asked });
+    // With no journal, one that it finds is brought up to date.
+    else if (!this.journaled)
+      this.hold({
+        ...Object.fromEntries(Object.keys(first).map((name) => [name, null])),
+        ...asked,
+      });
+    if (loses === "after") throw new Unreachable("no answer");
+    return "v1";
+  }
+
+  private take({ kind, item, changed }: Change): Entry | undefined {
+    if (kind === "trashed") {
+      this.isGone = true;
+      this.held.gone?.set(item.id, "v1");
+      return undefined;
+    }
+    if (kind === "created") return this.answer();
+    if (changed.size > 0) {
+      const values = Object.fromEntries(
+        [...changed].map((name) => [
+          name,
+          (item.properties[name] ?? null) as string | null,
+        ]),
+      );
+      this.edits.push(values);
+      this.isFound = false;
+      this.hold(values);
+    }
+    return this.answer();
+  }
+
+  private answer(): Entry | undefined {
+    return this.answers && !this.isFound ? this.entry() : undefined;
+  }
+}
+
+const places = ["own", "mapped"] as const;
+const placed = (place: (typeof places)[number], to: Values = {}): void => {
+  if (place === "own") return;
+  const { mapping } = harness.server;
+  mapping.version += 1;
+  mapping.kinds["entry"] = {
+    enabled: true,
+    target_type: target,
+    owner_items: true,
+    fields: Object.fromEntries(
+      names.map((name) => [to[name] ?? name, { from: name }]),
+    ),
+  };
+  harness.server.saveMapping();
+};
+
+const whens = ["under way", "waits", "got no answer"] as const;
+const ways = places.flatMap((place) =>
+  [true, false].flatMap((answers) =>
+    [true, false].map((journaled) => ({ place, answers, journaled })),
+  ),
+);
+
+describe.each(ways)(
+  "an item changed while it is made, $place, answers $answers, journaled $journaled",
+  ({ place, answers, journaled }) => {
+    let service: Service;
+    let id: string;
+    const said = new Set<string>();
+    const run = async (times = 1): Promise<void> => {
+      for (let left = times; left > 0; left -= 1) {
+        harness.server.advance(60_000);
+        const code = await harness.twoWay(service.held);
+        expect(code, harness.lines.join("\n")).toBe(0);
+        for (const key of Object.keys(harness.problems()))
+          if (!key.startsWith("unreachable:")) said.add(key);
+      }
+    };
+    const row = (): Record<string, unknown> =>
+      harness.server.byId(id).properties;
+    const make = (values: Values): void => {
+      ({ id } = harness.server.insert(
+        undefined,
+        { title: "One", ...values },
+        place === "own" ? own : target,
+        "person",
+      ));
+    };
+    const edit = (values: Values): void => {
+      harness.server.advance(1000);
+      harness.server.edit(id, values);
+    };
+    // Makes the row, and changes it at that moment of its create.
+    const meanwhile = async (
+      when: (typeof whens)[number],
+      values: Values,
+      edits: () => void,
+    ): Promise<void> => {
+      make(values);
+      if (when === "under way") {
+        service.held.duringChange = ({ kind }) => {
+          if (kind !== "created") return;
+          service.held.duringChange = undefined;
+          edits();
+        };
+        await run();
+      } else {
+        service.loses = when === "waits" ? "before" : "after";
+        await run();
+        edits();
+      }
+      await run(4);
+    };
+    const quiet = async (): Promise<void> => {
+      const sent = service.held.changes.length;
+      await run(2);
+      expect(service.held.changes).toHaveLength(sent);
+    };
+
+    beforeEach(async () => {
+      said.clear();
+      placed(place);
+      service = new Service(answers, journaled);
+      await run();
+    });
+
+    it.each(whens)(
+      "keeps the words that the service holds as others, set as its create %s",
+      async (when) => {
+        await meanwhile(when, { status: "open" }, () => {
+          edit({ status: "dropped", note: "urgent" });
+        });
+        expect(service.item).toMatchObject({ status: "done", note: "high" });
+        expect(row()).toMatchObject({ status: "dropped", note: "urgent" });
+        expect([...said]).toEqual([]);
+        await quiet();
+      },
+    );
+
+    it("keeps such words where the create carried them", async () => {
+      make({ status: "dropped", note: "urgent" });
+      await run(3);
+      expect(service.item).toMatchObject({ status: "done", note: "high" });
+      expect(row()).toMatchObject({ status: "dropped", note: "urgent" });
+      expect([...said]).toEqual([]);
+      expect(service.held.changes).toHaveLength(1);
+    });
+
+    it.each(whens)(
+      "ends with no text where a person empties it as its create %s",
+      async (when) => {
+        await meanwhile(when, { note: "Words" }, () => {
+          edit({ note: "" });
+        });
+        expect(service.item?.["note"] ?? null).toBeNull();
+        expect(row()["note"]).toBe("");
+        expect([...said]).toEqual([]);
+        await quiet();
+      },
+    );
+
+    it("agrees on an empty text that the create carries as none", async () => {
+      make({ note: "" });
+      await run(3);
+      expect(service.item?.["note"] ?? null).toBeNull();
+      expect(row()["note"]).toBe("");
+      expect([...said]).toEqual([]);
+      expect(service.held.changes).toHaveLength(1);
+    });
+
+    it.each(whens)(
+      "takes the text that the service fills in where a person's was undone as its create %s",
+      async (when) => {
+        service.starts["note"] = "Filled in";
+        await meanwhile(when, {}, () => {
+          edit({ note: "Words" });
+          edit({ note: "" });
+        });
+        expect(service.item?.["note"]).toBe("Filled in");
+        expect(row()["note"]).toBe("Filled in");
+        expect([...said]).toEqual([]);
+        await quiet();
+      },
+    );
+
+    it.each(whens)(
+      "takes an instant in either form for one, set as its create %s",
+      async (when) => {
+        const [due, note] = [
+          "2026-10-06T09:00:00+01:00",
+          "2026-10-05T09:00:00+01:00",
+        ];
+        service.starts["note"] = "2026-10-05T08:00:00.000Z";
+        await meanwhile(when, { due }, () => {
+          edit({ note });
+        });
+        expect(service.item).toMatchObject({
+          due: "2026-10-06T08:00:00.000Z",
+          note: "2026-10-05T08:00:00.000Z",
+        });
+        expect(row()).toMatchObject({ due, note });
+        expect([...said]).toEqual([]);
+        await quiet();
+      },
+    );
+
+    if (!journaled) return;
+
+    // Each is completed at most once, on the day that the row showed.
+    const isOn = (day: string, completed: readonly string[]): void => {
+      expect(service.completed).toEqual(completed);
+      expect(service.item).toMatchObject({ due: day, status: "open" });
+    };
+    const reported = (): string =>
+      harness.server.runs.map(({ summary }) => summary).join("\n");
+
+    it.each(
+      whens.flatMap((when) => [false, true].map((there) => ({ when, there }))),
+    )(
+      "is completed once where it repeats and a person completes it as its create $when, completed there too $there",
+      async ({ when, there }) => {
+        service.repeats = true;
+        await meanwhile(when, { due: "day 1", status: "open" }, () => {
+          edit({ status: "done" });
+          if (there && service.item !== undefined)
+            service.set({ due: "day 2" });
+        });
+        // Nobody can complete there what isn't made yet.
+        const isDoneThere = there && when === "got no answer";
+        isOn("day 2", isDoneThere ? [] : ["day 1"]);
+        expect(row()).toMatchObject({ due: "day 2", status: "open" });
+        expect(reported().includes("so no completion is sent now")).toBe(
+          isDoneThere,
+        );
+        expect([...said]).toEqual([]);
+        await quiet();
+      },
+    );
+
+    it.each([undefined, "before", "after"] as const)(
+      "is completed once where it repeats and is made completed, its create lost %s",
+      async (loses) => {
+        service.repeats = true;
+        make({ due: "day 1", status: "done" });
+        service.loses = loses;
+        await run(4);
+        isOn("day 2", ["day 1"]);
+        expect(row()).toMatchObject({ due: "day 2", status: "open" });
+        expect([...said]).toEqual([]);
+        await quiet();
+      },
+    );
+
+    describe("binned before a run reads what the service started it with", () => {
+      const binned = async (there: boolean): Promise<void> => {
+        service.repeats = true;
+        Object.assign(service.starts, {
+          note: "Filled in",
+          due: "day 1",
+          status: "open",
+        });
+        service.isRead = false;
+        make({});
+        await run();
+        service.held.duringChange = undefined;
+        if (there) service.set({ due: "day 2" });
+        service.isRead = true;
+        harness.server.advance(1000);
+        harness.server.trash(id);
+        await run(2);
+      };
+      const restored = async (): Promise<void> => {
+        harness.server.advance(1000);
+        harness.server.restore(id);
+        await run(4);
+      };
+      const edits = (): void => {
+        edit({ status: "done", note: "Mine" });
+      };
+
+      it.each([
+        { there: false, day: "day 1" },
+        { there: true, day: "day 2" },
+      ])("comes back on $day with that", async ({ there, day }) => {
+        await binned(there);
+        await restored();
+        isOn(day, []);
+        expect(service.item?.["note"]).toBe("Filled in");
+        expect(row()).toMatchObject({ due: day, note: "Filled in" });
+        expect([...said]).toEqual([]);
+        await quiet();
+      });
+
+      it.each(["as it was made", "in the bin"])(
+        "comes back completed once, with the note set %s",
+        async (when) => {
+          if (when === "as it was made")
+            service.held.duringChange = ({ kind }) => {
+              if (kind === "created") edits();
+            };
+          await binned(false);
+          if (when === "in the bin") edits();
+          await restored();
+          isOn("day 2", ["day 1"]);
+          expect(service.item?.["note"]).toBe("Mine");
+          expect(row()).toMatchObject({ due: "day 2", note: "Mine" });
+          expect([...said]).toEqual([]);
+          await quiet();
+        },
+      );
+
+      it("isn't completed where the service had moved it on", async () => {
+        await binned(true);
+        edits();
+        await restored();
+        isOn("day 2", []);
+        expect(service.item?.["note"]).toBe("Mine");
+        expect(row()).toMatchObject({ due: "day 2", note: "Mine" });
+        expect(reported()).toContain("so no completion is sent now");
+        // With no answer, nothing says that only its date moved.
+        expect([...said]).toEqual(answers ? [] : [`conflict-kept:${id}`]);
+        await quiet();
+      });
+    });
+
+    if (place === "own") return;
+
+    it.each(
+      (["before", "after"] as const).flatMap((loses) =>
+        [false, true].map((there) => ({ loses, there })),
+      ),
+    )(
+      "is completed once where the mapping moves its date while a create lost $loses waits, completed there too $there",
+      async ({ loses, there }) => {
+        service.repeats = true;
+        make({ due: "day 1", status: "open", note: "Words" });
+        service.loses = loses;
+        await run();
+        placed(place, { due: "when", note: "summary" });
+        edit({ status: "done" });
+        const isDoneThere = there && service.item !== undefined;
+        if (isDoneThere) service.set({ due: "day 2" });
+        await run(4);
+        isOn("day 2", isDoneThere ? [] : ["day 1"]);
+        expect(service.item?.["note"]).toBe("Words");
+        expect(row()).toMatchObject({
+          due: "day 1",
+          when: "day 2",
+          note: "Words",
+          summary: "Words",
+          status: "open",
+        });
+        expect([...said]).toEqual([]);
+        await quiet();
+      },
+    );
+  },
+);
