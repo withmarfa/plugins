@@ -690,7 +690,8 @@ export interface WatchContext<E extends SettingsDeclaration> {
    * `now` is the object as read just before the delete, mapped as `run` maps it.
    * Give it wherever the vendor deletes for good: a restore then has what the
    * vendor changed since the two sides last agreed. Where there is no room for
-   * that, it throws, so that nothing is deleted: let the error through.
+   * that, or nothing is agreed on the row yet, it throws, so that nothing is
+   * deleted: let the error through.
    *
    * `value` is for what no field of the row holds: a restore has it as
    * `change.beforeTrash`, even where the trash got no answer. A function is given
