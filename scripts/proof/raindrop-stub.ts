@@ -139,6 +139,8 @@ export class RaindropStub {
   private readonly lost: { match: RegExp; times: number }[] = [];
   stuck = new Set<number>();
   private links = 0;
+  // How far its clock moves on before each change, so that no two share a time.
+  step = 60_000;
   private clock = Date.now();
   private changed = new Date(this.clock).toISOString();
   nextId = 1_000_000;
@@ -437,7 +439,7 @@ export class RaindropStub {
   }
 
   private tick(): string {
-    this.clock += 60_000;
+    this.clock += this.step;
     this.changed = new Date(this.clock).toISOString();
     return this.changed;
   }
