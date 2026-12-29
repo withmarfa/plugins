@@ -109,17 +109,6 @@ async function readerIdOf(
   throw new ReadFailed("Readwise did not list a highlight it has");
 }
 
-/** The other rows that go by one of the links, in the bin or not. */
-export async function otherHolders(
-  item: Item,
-  links: readonly string[],
-  { inspect }: Pick<OutboundContext, "inspect">,
-): Promise<Item[]> {
-  if (links.length === 0) return [];
-  const { items } = await inspect(item.type, { links });
-  return items.filter(({ id }) => id !== item.id);
-}
-
 /** The highlight's IDs, from what the connector keeps beside the row, or Readwise itself, where its type says less. */
 export async function keptIdentities(
   change: Change,

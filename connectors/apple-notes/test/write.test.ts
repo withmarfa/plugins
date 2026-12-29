@@ -524,6 +524,32 @@ describe("text added in Marfa", () => {
 });
 
 describe("a write whose answer was lost", () => {
+  it.each([false, true])(
+    "leaves a note that another item has, where the bridge takes it for the lost one of an item in the bin, taken by then %s",
+    async (isLater) => {
+      const lost = person({ title: "Same" });
+      const other = person({ title: "Same" });
+      w.bridge.dropNext = /\/v1\/notes\/notes$/;
+      await ok(w);
+      const [create] = writes(/\/v1\/notes\/notes$/);
+      const { request } = create?.body as { request: string };
+      const link = () => String(w.marfa.byId(other.id).properties["note_id"]);
+      expect([...w.bridge.notes.keys()]).toEqual([link()]);
+      // With no ID of the note it made, the bridge goes by title, folder and time.
+      w.bridge.journal.set(request, link());
+      w.marfa.trash(lost.id);
+      if (isLater) {
+        w.bridge.unavailableNext = { target: /\/delete$/, reason: "busy" };
+        await w.once();
+      }
+      await ok(w);
+      await ok(w);
+      expect(w.bridge.notes.has(link())).toBe(true);
+      expect(w.marfa.byId(other.id).state).toBe("active");
+      expect(problems(w)).toEqual({});
+    },
+  );
+
   it("to another folder goes back where the person moved the note back since", async () => {
     const work = w.bridge.folder("Work");
     const { note, row } = await held("First");

@@ -5,6 +5,7 @@ import {
   journaledDelete,
   LinkTaken,
   holdLimit,
+  otherHolders,
   overHold,
   Refused,
   sendDelete,
@@ -786,8 +787,7 @@ async function isAnothers(
     .pending()
     .filter(({ change }) => change.item.id !== item.id);
   if (isClaimed(new Unclaimed(others))) return true;
-  const { items } = await context.inspect(item.type, { links: [id] });
-  return items.some((one) => one.id !== item.id);
+  return (await otherHolders(item, [id], context)).length > 0;
 }
 
 // Raindrop's own Trash keeps a bookmark it deleted, so the next read brings it in as an archived row.

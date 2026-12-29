@@ -12,6 +12,7 @@ import {
 import {
   Declined,
   LinkTaken,
+  otherHolders,
   overHold,
   Refused,
   Unreachable,
@@ -1126,7 +1127,11 @@ async function overtaken(
       ).token;
     }
   }
-  if (undoing !== undefined) {
+  // With no record of the note it made, the bridge goes by title, folder and time.
+  if (
+    undoing !== undefined &&
+    (await otherHolders(item, [undoing.id], context)).length === 0
+  ) {
     await session.library();
     const etag = session.note(undoing.id)?.etag;
     if (etag !== undefined) {

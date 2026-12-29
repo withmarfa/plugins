@@ -299,6 +299,19 @@ test("a lost create binned before it was found is left in Google and comes back"
   expect(w.row(w.inGoogle("Milk")[0])).toMatchObject({ state: "active" });
 });
 
+test("a create that never landed is not said to be in Google where another item has the task", async () => {
+  const first = w.make("Milk");
+  const second = w.make("Milk");
+  w.tasks.arm(insert, { kind: "down" });
+  await w.once();
+  landed("Milk", second);
+  w.marfa.trash(first.id);
+  await w.once();
+  expect(w.problems).not.toContain("before Google said it had been made");
+  await w.settled();
+  landed("Milk", second);
+});
+
 test("a list whose create was lost is one list, with the tasks put in it", async () => {
   const list = w.make("Trip", {}, listType);
   const task = w.make("Pack");

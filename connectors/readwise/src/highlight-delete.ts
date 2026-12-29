@@ -1,5 +1,6 @@
 import {
   journaledDelete,
+  otherHolders,
   sendDelete,
   settleDelete,
   Unreachable,
@@ -14,7 +15,6 @@ import {
   identitiesOf,
   keptIdentities,
   none,
-  otherHolders,
   type Identities,
 } from "./highlight-outbound.js";
 import { remember, remembered } from "./highlight-memory.js";

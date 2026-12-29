@@ -57,6 +57,7 @@ export {
   isDeleteIntent,
   isUnansweredDelete,
   journaledDelete,
+  otherHolders,
   sendDelete,
   settleDelete,
   unansweredDeletes,
