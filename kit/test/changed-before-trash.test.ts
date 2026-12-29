@@ -160,7 +160,9 @@ function service(
           await context.outbound.acknowledge(item.id, intent.token);
       };
       if (kind === "purged" || page === undefined) {
-        await journal(() => drop(id));
+        await journal(() => {
+          drop(id);
+        });
         return undefined;
       }
       if (kind !== "trashed") {
@@ -261,8 +263,9 @@ const row = (id: string) => harness.server.row(id);
 const newer = (id: string) => harness.agreement(row(id).id)?.["newer"];
 // Without what every run says of a purged item that the vendor still holds.
 const problems = () => {
-  const { remembered: _, ...others } = harness.problems();
-  return others;
+  const all = { ...harness.problems() };
+  delete all["remembered"];
+  return all;
 };
 const said = () => Object.keys(problems());
 
