@@ -17,6 +17,7 @@ import {
   outOfBin,
   saidSinceBin,
   sideOf,
+  startedWith,
   stateEdited,
   stateKey,
   unchangedAtVendor,
@@ -25,6 +26,7 @@ import {
   withoutSent,
   withoutWriting,
   earlier,
+  isWithin,
   type Adopt,
   type Agreement,
   type AgreedTags,
@@ -34,6 +36,7 @@ import { namedField, stampStatus, type FieldMap } from "./mapping.js";
 import {
   isUnheard,
   literalOf,
+  startedOn,
   lastVendorWord,
   pairedOn,
   settleInbound,
@@ -2016,40 +2019,49 @@ export class Rows {
     };
   }
 
-  // The vendor's first word for an item that a create made is no change of its own
-  // where a new item starts at it, or where the item was handed over with it.
+  // What a read first says of a field that a create made the item without is where
+  // the vendor started it, if the item is as it was made. A status says so by its
+  // word too: one that a new item starts at, or that it was handed over with.
   private asStarted(
-    { properties }: Entry,
+    { changed_at, properties }: Entry,
     row: Item,
     agreement: Agreement,
+    states: (field: string) => boolean,
   ): Agreement {
+    const { begun, byHand, paired, vendor } = agreement;
     const status = this.statusField();
-    const { paired } = agreement;
+    const isAsMade = begun !== undefined && isWithin(begun, changed_at);
+    const next = !isAsMade
+      ? agreement
+      : startedWith(
+          agreement,
+          sideOf(
+            this.kind.fields.filter(
+              (field) =>
+                field !== status &&
+                states(field) &&
+                at(vendor, field) === "" &&
+                byHand?.includes(field) !== true,
+            ),
+            cleaned(properties),
+          ),
+        );
     if (
       status === undefined ||
       paired === undefined ||
       !isUnheard(agreement, status) ||
       literalOf(row.properties, status) === paired.base
     )
-      return agreement;
+      return next;
     const word = held(properties, statusVendorKey) ?? held(properties, status);
     const handed =
       typeof paired.base === "string"
         ? this.kind.fieldMap?.wordBack(paired.base)
         : undefined;
-    if (
-      typeof word !== "string" ||
-      (word !== handed && this.kind.startWords?.has(word) !== true)
-    )
-      return agreement;
-    return {
-      ...agreement,
-      vendor: {
-        ...agreement.vendor,
-        [status]: mark(held(properties, status)),
-      },
-      paired: { ...paired, vendor: word },
-    };
+    return typeof word === "string" &&
+      (isAsMade || word === handed || this.kind.startWords?.has(word) === true)
+      ? startedOn({ ...next, paired }, status, word, properties)
+      : next;
   }
 
   private asRead(agreement: Agreement): Agreement {
@@ -2068,6 +2080,7 @@ export class Rows {
   ): Merged {
     const kind = forRow(this.kind, row, entry);
     const unstated = leftAsHeld(entry);
+    const states = (field: string): boolean => !unstated.has(field);
     const agreement =
       agreed === undefined
         ? undefined
@@ -2077,15 +2090,11 @@ export class Rows {
             statusAsSeen(
               this.kind.fieldMap,
               this.asRead(
-                this.afterSent(
-                  agreed,
-                  row,
-                  entry.properties,
-                  (field) => !unstated.has(field),
-                ),
+                this.afterSent(agreed, row, entry.properties, states),
               ),
               row.properties,
             ),
+            states,
           );
     const carriedBefore = this.again?.get(entry.source_id);
     const plain = merge({
@@ -3736,7 +3745,7 @@ export class Rows {
         said,
       ),
     );
-    const { marfa, vendor } = agreement;
+    const { marfa, moved, vendor } = agreement;
     const differing = taken.filter(
       (field) =>
         !holds(field) &&
@@ -3744,7 +3753,7 @@ export class Rows {
         // read-only field mirrors the vendor whatever a person wrote.
         (mirrors(kind, field, row.properties) ||
           (mark(held(row.properties, field)) === at(marfa, field) &&
-            mark(held(said, field)) !== at(vendor, field))),
+            mark(held(said, field)) !== (moved?.[field] ?? at(vendor, field)))),
     );
     const properties: Record<string, unknown> = { ...row.properties };
     let next = agreedOn(agreement, marksOf(differing, said));

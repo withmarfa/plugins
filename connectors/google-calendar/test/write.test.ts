@@ -49,6 +49,7 @@ beforeEach(async () => {
   google.expiresIn = 30;
   google.scope = `openid ${eventsScope} ${calendarListScope}`;
   calendar = await new CalendarStub().start();
+  calendar.wall = () => server.time;
   calendar.calendars = [
     {
       id: me,
@@ -275,6 +276,65 @@ describe("a sign-in that Google no longer accepts", () => {
     expect(calendar.event(me, "one")?.["status"]).toBe("confirmed");
     expect(conditions()).toEqual({});
   });
+});
+
+describe("what an event was made without, and a person set before Google's was read", () => {
+  const untimed = {
+    title: "Planning",
+    starts_at: "2026-11-02T09:00:00Z",
+    ends_at: "2026-11-02T10:00:00Z",
+  };
+  const insert = (call: Call): boolean => call.method === "POST";
+  const inGoogle = (id: string): unknown[] => {
+    const event = calendar.event(me, eventIdFor(id));
+    const start = event?.["start"] as { timeZone?: string } | undefined;
+    return [event?.["status"], start?.timeZone];
+  };
+  const inMarfa = (id: string): unknown[] => {
+    const { status, timezone } = server.byId(id).properties;
+    return [status, timezone];
+  };
+
+  it.each(
+    [
+      { edit: { status: "tentative" }, ends: ["tentative", london] },
+      { edit: { timezone: la }, ends: ["confirmed", la] },
+    ].flatMap((one) =>
+      (["waited", "got no answer", "was under way"] as const).map((when) => ({
+        ...one,
+        when,
+      })),
+    ),
+  )(
+    "reaches Google where its create $when: $edit",
+    async ({ edit, ends, when }) => {
+      await landed();
+      const { id } = made(untimed);
+      if (when === "waited") {
+        calendar.failNext(insert, 503);
+        await once();
+      } else if (when === "got no answer") {
+        calendar.loseAnswer(insert);
+        await landed();
+      }
+      if (when === "was under way")
+        calendar.failNext((call) => {
+          if (insert(call) && writes("POST").length === 1) {
+            server.edit(id, edit);
+            // What Google fills in as it makes the event is later than the edit.
+            server.advance(1000);
+          }
+          return false;
+        }, 503);
+      else server.edit(id, edit);
+      for (let run = 0; run < 3; run += 1) await landed();
+      expect([inGoogle(id), inMarfa(id)]).toEqual([ends, ends]);
+      expect(conditions()).toEqual({});
+      const count = writes().length;
+      await landed();
+      expect(writes()).toHaveLength(count);
+    },
+  );
 });
 
 describe("an event made in Marfa", () => {
@@ -1653,7 +1713,7 @@ describe("a trash, restore and purge", () => {
 
     it("deletes it when its row was edited, binned and purged before a run, though Google's time for it moved since", async () => {
       server.edit(id, { title: "Dinner" });
-      calendar.advance(86_400);
+      server.advance(1000);
       calendar.put(me, lunch());
       server.trash(id);
       server.purgeById(id);

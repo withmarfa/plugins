@@ -120,6 +120,9 @@ export interface Agreement {
   // When the create that made and linked the row was first sent, until a change
   // is carried: its fields were never agreed.
   made?: string;
+  // When a create with no answer was sent and taken, until the next agreement: an
+  // item last changed between the two is as the vendor made it.
+  begun?: { from: string; to: string };
   // The conflicted copy a declined edit, or one the vendor's later change
   // replaces, is kept in, saved before it is asked for so a retry after a
   // crash asks for the same one: the copy's id and a mark of the person's
@@ -133,7 +136,8 @@ export interface Agreement {
   // The vendor's mark of a field from before it first moved while an edit of
   // the field waited, `""` for none. Only this says the vendor changed a field:
   // the two sides also differ where a row was settled as it stood, or the
-  // vendor reshaped what it took.
+  // vendor reshaped what it took. Beside a value that the vendor started the
+  // item with, `""` says that the row has yet to take it.
   moved?: Record<string, string>;
   // What a run was about to write onto the row at this version, by field, kept
   // before the write: a later version that holds it is no edit of a person's.
@@ -620,6 +624,18 @@ export function laterThan(
   return !Number.isNaN(a) && (Number.isNaN(b) || a > b);
 }
 
+// A vendor can state its times to the second.
+export function isWithin(
+  { from, to }: { readonly from: string; readonly to: string },
+  time: string | undefined,
+): boolean {
+  if (time === undefined) return true;
+  const at = Date.parse(time);
+  return (
+    at >= Math.floor(Date.parse(from) / 1000) * 1000 && at <= Date.parse(to)
+  );
+}
+
 // The fields the entry says nothing of, which the row keeps as it holds them.
 export function leftAsHeld(
   entry: Pick<Entry, "keep" | "properties">,
@@ -756,6 +772,23 @@ export function agreedOn(
     byHand: (agreement.byHand ?? []).filter(
       (field) => !Object.hasOwn(marks, field),
     ),
+  };
+}
+
+// The vendor started the item with these, which the row has yet to take: no change
+// of the vendor's, so an edit of one is carried over it.
+export function startedWith(
+  agreement: Agreement,
+  marks: Readonly<Record<string, string>>,
+): Agreement {
+  if (Object.keys(marks).length === 0) return agreement;
+  return {
+    ...agreement,
+    vendor: { ...agreement.vendor, ...marks },
+    moved: {
+      ...agreement.moved,
+      ...Object.fromEntries(Object.keys(marks).map((field) => [field, ""])),
+    },
   };
 }
 
@@ -1336,6 +1369,8 @@ export interface CarriedInput {
   readonly state: AgreedState;
   readonly changed: readonly string[];
   readonly answered: Entry | undefined;
+  // The fields that a create made the item without.
+  readonly unfilled?: readonly string[];
 }
 
 export function carried(input: CarriedInput): Agreement {
@@ -1399,7 +1434,7 @@ export function carried(input: CarriedInput): Agreement {
     ),
   );
   const sent = without(agreement?.sent, new Set(changed));
-  return {
+  const next: Agreement = {
     vendor,
     marfa,
     state,
@@ -1410,4 +1445,11 @@ export function carried(input: CarriedInput): Agreement {
     ...(changedAt !== undefined && { changedAt }),
     byHand,
   };
+  return startedWith(
+    next,
+    sideOf(
+      (input.unfilled ?? []).filter((field) => !unknown.has(field)),
+      stated,
+    ),
+  );
 }

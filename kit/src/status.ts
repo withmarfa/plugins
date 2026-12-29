@@ -2,6 +2,8 @@ import {
   at,
   held,
   mark,
+  sideOf,
+  startedWith,
   type Agreement,
   type Merged,
   type PairedStatus,
@@ -175,6 +177,24 @@ export const isUnheard = (
   lastVendorWord(paired) === undefined &&
   at(vendor, field) === "" &&
   byHand?.includes(field) !== true;
+
+// The vendor started the item at this word, which the row takes only where it held
+// none: any other is one that the create couldn't carry.
+export function startedOn(
+  agreement: Agreement & { readonly paired: PairedStatus },
+  field: string,
+  word: string,
+  properties: Readonly<Record<string, unknown>>,
+): Agreement {
+  const { paired, vendor } = agreement;
+  const start = sideOf([field], properties);
+  return {
+    ...(paired.base === null
+      ? startedWith(agreement, start)
+      : { ...agreement, vendor: { ...vendor, ...start } }),
+    paired: { ...paired, vendor: word },
+  };
+}
 
 // The pair as it stood once the vendor took this word from the row.
 export function pairedOn(

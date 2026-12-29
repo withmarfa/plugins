@@ -206,6 +206,51 @@ describe.each(["its own type", "a ticket", "a field of text"] as const)(
   },
 );
 
+test.each(["lost", "down"] as const)(
+  "a task stays completed where the owner maps its status to another field while its create has no answer (%s)",
+  async (kind) => {
+    w.marfa.installType({
+      id: "my.task",
+      parent: "core.task",
+      label: "Task",
+      description: "Mine.",
+      fields: { progress: { type: "string" } },
+    });
+    const map = (field: string): void => {
+      w.marfa.mapping.kinds["task"] = {
+        enabled: true,
+        target_type: "my.task",
+        owner_items: true,
+        fields: { title: { from: "title" }, [field]: { from: "status" } },
+      };
+      w.marfa.mapping.version += 1;
+      w.marfa.saveMapping();
+    };
+    map("progress");
+    await w.once();
+    const { id } = w.marfa.insert(
+      undefined,
+      { title: "Milk", progress: "completed" },
+      "my.task",
+      "person",
+    );
+    w.tasks.arm(insert, { kind });
+    await w.once();
+    w.tasks.disarm();
+    map("status");
+    await w.settled();
+    await w.settled();
+    expect(w.tasks.calls.filter((call) => call.startsWith("PATCH"))).toEqual(
+      [],
+    );
+    expect(w.inGoogle("Milk").map(({ status }) => status)).toEqual([
+      "completed",
+    ]);
+    expect(w.marfa.byId(id).properties["status"]).toBe("completed");
+    expect(w.harness.problems()).toEqual({});
+  },
+);
+
 test("a task made again with no answer is ticked off in Google once it's ticked off in Marfa", async () => {
   const task = w.tasks.add("Milk");
   w.tasks.add("Witness");

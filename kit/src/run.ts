@@ -180,6 +180,7 @@ import {
   narrowStatus,
   statusAsSeen,
   statusBeforeMove,
+  startedOn,
   statusUnsent,
   lastVendorWord,
   pairedAsMade,
@@ -5979,21 +5980,23 @@ export async function runOnce<E extends SettingsDeclaration>(
       },
       agreement,
     );
+  // The fields that the mapping has moved since the write was journaled.
+  const remappedSince = (
+    { agreement: sentOn }: OutboundRecord,
+    { carriedAs }: Pick<Agreement, "carriedAs"> = {},
+  ): readonly string[] =>
+    carriedAs?.id === sentOn?.carriedAs?.id ? [] : (carriedAs?.fields ?? []);
   // The journal keeps what these hold, so they need no save of their own.
-  const markJournaled = ({
-    change,
-    agreement: sentOn,
-    moved: connected,
-  }: OutboundRecord): void => {
+  const markJournaled = (record: OutboundRecord): void => {
+    const { change, moved: connected } = record;
     const { id, properties } = change.item;
     const agreement = store.get(id);
     if (agreement === undefined) return;
-    const { tags, favorite } = change;
-    const { carriedAs } = agreement;
-    // The item holds none of a field that the mapping has moved since.
-    const moved =
-      carriedAs?.id === sentOn?.carriedAs?.id ? [] : (carriedAs?.fields ?? []);
-    const sent = [...change.changed].filter((field) => !moved.includes(field));
+    // The item holds none of these.
+    const remapped = remappedSince(record, agreement);
+    const { favorite } = change;
+    const tags = remapped.includes(tagsKey) ? undefined : change.tags;
+    const sent = change.changed.filter((field) => !remapped.includes(field));
     store.set(id, {
       ...withSentEdges(
         withSent(agreement, marksOf(sent, properties)),
@@ -7177,11 +7180,14 @@ export async function runOnce<E extends SettingsDeclaration>(
         }
       }
       const agreed = store.get(item.id);
-      // A create the vendor has not answered sends the row as it stands.
+      // A create sends the row as it stands, but one in the journal holds what the
+      // row held under the mapping of then.
       if (
         agreed === undefined ||
         kind.owned === false ||
-        (kind.link !== undefined && agreed.link === undefined) ||
+        (kind.link !== undefined &&
+          agreed.link === undefined &&
+          outbound.get(item.id)?.change.kind !== "created") ||
         agreed.carriedAs?.id === last.id
       )
         continue;
@@ -8153,6 +8159,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     (item.state === "trashed") !== (state === "trashed");
   // Each row's agreement from before this run marked more of it as sent.
   const sentBefore = new Map<string, Agreement>();
+  // When this run sent each create.
+  const creating = new Map<string, string>();
   // Keeps what is about to be sent of these rows, in one request, so the next
   // run knows an answer that was lost. Answers the rows that must not be sent.
   const keepSent = async (
@@ -9145,9 +9153,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       // answer and the link says so to the next.
       // The first try's time: a later one's would miss what the first made.
       sentBefore.set(current.id, agreement);
+      const now = clock.now().toISOString();
+      creating.set(current.id, now);
       store.set(current.id, {
         ...withSentEdges(agreement, edges),
-        attempted: agreement.attempted ?? clock.now().toISOString(),
+        attempted: agreement.attempted ?? now,
       });
       await store.flush([current.id]);
     }
@@ -9439,9 +9449,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
     }
     const base = capturedBase ?? store.get(item.id);
+    const creates = changeKind === "created";
+    const field = kind.fieldMap?.statusField() ?? kind.statusField;
     // A vendor makes a row live; a state beside the create is carried next.
-    const later = changeKind === "created" && item.state !== "active";
-    const next = carried({
+    const later = creates && item.state !== "active";
+    let next = carried({
       fields: kind.fields,
       observe: (field) => kind.observed?.has(field) === true,
       agreement: base,
@@ -9449,10 +9461,22 @@ export async function runOnce<E extends SettingsDeclaration>(
       state: later ? "active" : agreedState(item.state),
       changed,
       answered,
+      ...(creates && {
+        unfilled: kind.fields.filter(
+          (one) =>
+            one !== kind.link &&
+            one !== field &&
+            !changed.includes(one) &&
+            kind.observed?.has(one) !== true &&
+            markOf(item.properties, one) === "",
+        ),
+      }),
     });
-    const field = kind.fieldMap?.statusField() ?? kind.statusField;
+    const from = creates ? creating.get(item.id) : undefined;
+    if (from !== undefined && answered === undefined)
+      next.begun = { from, to: clock.now().toISOString() };
     const previous =
-      changeKind === "created" && field !== undefined
+      creates && field !== undefined
         ? pairedAsMade(kind.fieldMap, field, item)
         : base?.paired;
     if (previous !== undefined) next.paired = { ...previous };
@@ -9467,16 +9491,16 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (field !== undefined && previous !== undefined) {
       // Answers are partial. Only a reported word or clear is an observation.
       const observation = answered?.properties[field];
+      const word =
+        typeof observation === "string" &&
+        (kind.fieldMap?.declaresOwn(observation) ??
+          kind.statusWords?.has(observation) ??
+          true)
+          ? observation
+          : undefined;
       if (changed.includes(field)) {
         const sent = literalOf(item.properties, field);
-        const vendor =
-          observation === null ||
-          (typeof observation === "string" &&
-            (kind.fieldMap?.declaresOwn(observation) ??
-              kind.statusWords?.has(observation) ??
-              true))
-            ? observation
-            : previous.vendor;
+        const vendor = observation === null ? null : (word ?? previous.vendor);
         next.paired = {
           type: previous.type,
           row: sent,
@@ -9500,6 +9524,18 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (known === undefined) Reflect.deleteProperty(next.vendor, field);
         else next.vendor[field] = known;
       }
+      if (
+        creates &&
+        !changed.includes(field) &&
+        answered !== undefined &&
+        word !== undefined
+      )
+        next = startedOn(
+          { ...next, paired: previous },
+          field,
+          word,
+          (kind.fieldMap?.entry(answered).entry ?? answered).properties,
+        );
     }
     // Until the row is linked, the vendor may still hold what a create made.
     if (
@@ -9720,10 +9756,8 @@ export async function runOnce<E extends SettingsDeclaration>(
               sent: { ...answered.sent, [word]: words },
             }),
           );
-        if (
-          answered !== undefined &&
-          before?.carriedAs?.id !== record.agreement?.carriedAs?.id
-        )
+        const remapped = remappedSince(record, before);
+        if (answered !== undefined && remapped.length > 0)
           store.set(id, keepCarrying(before, answered, status));
         if (record.answer !== undefined && live.state !== "trashed") {
           await rows.adoptAnswer({
@@ -9770,6 +9804,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         store.set(
           id,
           meanwhile === undefined &&
+            !remapped.includes(tagsKey) &&
             (record.operation === "remake" || change.kind === "created")
             ? madeAgreement(id, settled, change, record.answer)
             : settled,
@@ -10895,15 +10930,22 @@ export async function runOnce<E extends SettingsDeclaration>(
                   suspend(reason ?? "the row changed state during replay");
                   break;
                 }
-                sending = replayedStatus(
-                  forRow(spec, current),
-                  change,
-                  // The connector sends again what it kept, so an edit made
-                  // since goes after it.
-                  making(record) ? change.item : current,
-                  base,
-                  remake,
-                );
+                const kind = forRow(spec, current);
+                const status = kind.outboundStatusField;
+                // The connector sends again what it kept, so an edit made since
+                // goes after it, and a word that it couldn't carry still can't.
+                if (
+                  change.kind !== "created" ||
+                  status === undefined ||
+                  change.changed.has(status)
+                )
+                  sending = replayedStatus(
+                    kind,
+                    change,
+                    making(record) ? change.item : current,
+                    base,
+                    remake,
+                  );
                 if (!(await commitReplay(sending))) break;
                 if (attempt > 0) {
                   suspend("the status changed again while saving the retry");
@@ -10921,6 +10963,8 @@ export async function runOnce<E extends SettingsDeclaration>(
             const unsent = store.get(id);
             if (unsent !== undefined) sentBefore.set(id, unsent);
             markJournaled(outbound.get(id) ?? record);
+            if (change.kind === "created")
+              creating.set(id, clock.now().toISOString());
             if (remake)
               await invoke(sending, "remake", () => callRemake(sending));
             else
