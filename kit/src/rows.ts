@@ -3915,6 +3915,7 @@ export class Rows {
       ).length === 0
     ) {
       const settled = this.merged(shaped.entry, row, agreement, [status]);
+      if (settled.note !== undefined) this.hooks.note(settled.note);
       for (const key of [status, statusLiteralKey]) {
         if (Object.hasOwn(settled.properties, key))
           properties[key] = settled.properties[key];

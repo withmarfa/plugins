@@ -531,6 +531,25 @@ describe("a one-way status", () => {
     expect(paired(row.id)?.choice).toBeUndefined();
   });
 
+  it("says that a word the service wasn't told of is replaced by the answer to a restore", async () => {
+    use(identityOwn, mixedTarget);
+    mapFields(plain);
+    const given = held(identityOwn, [entry("open")]);
+    given.answer = () => entry("done");
+    expect(await harness.twoWay(given)).toBe(0);
+    const { id } = harness.server.row("a:1");
+    given.entries = [];
+    harness.server.edit(id, { status: "later" });
+    harness.server.trash(id);
+    expect(await harness.twoWay(given)).toBe(0);
+    harness.server.restore(id);
+    expect(await harness.twoWay(given)).toBe(0);
+    expect(harness.server.byId(id).properties["status"]).toBe("done");
+    expect(harness.lines.join("\n")).toContain(
+      `the vendor's change to status on ${id} replaces later, which the vendor was not told of`,
+    );
+  });
+
   it("does not send an extra target word, and sends the shared word of its group chosen after it, tried again until it lands", async () => {
     use(identityOwn, mixedTarget);
     mapFields(plain);
