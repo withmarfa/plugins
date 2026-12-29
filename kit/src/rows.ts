@@ -2337,10 +2337,12 @@ export class Rows {
     )
       return { agreement: next, doubted };
     const word = held(properties, statusVendorKey) ?? held(properties, status);
+    const { base, type } = paired;
+    const { fieldMap } = this.kind;
     const handed =
-      typeof paired.base === "string"
-        ? this.kind.fieldMap?.wordBack(paired.base)
-        : undefined;
+      typeof base === "string" && type !== this.kind.type
+        ? fieldMap?.wordBack(base)
+        : base;
     const isStartWord =
       word === handed || this.kind.startWords?.has(String(word)) === true;
     if (typeof word !== "string" || !(isStartWord || isStart(status)))

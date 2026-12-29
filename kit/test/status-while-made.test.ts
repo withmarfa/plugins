@@ -530,6 +530,43 @@ describe("a word of the item's own type, with no exact pair", () => {
     },
   );
 
+  it("stays cleared where the item is on the kind's own type, which its mapping has left since", async () => {
+    const held = service(true, true);
+    held.isTimed = false;
+    held.direction = "both";
+    harness.server.mapping.version = 1;
+    harness.server.mapping.kinds["entry"] = {
+      enabled: true,
+      target_type: own,
+      owner_items: true,
+    };
+    await runs(held);
+    const id = person("own", "doing");
+    const type = typed(target);
+    Object.assign(type.fields["status"] ?? {}, {
+      status_values: [
+        { value: "open", group: "not_started" },
+        { value: "going", group: "in_progress" },
+        { value: "done", group: "completed" },
+      ],
+    });
+    harness.server.types.set(target, type);
+    carry("mapped");
+    harness.server.mapping.version = 2;
+    harness.server.saveMapping();
+    held.loses = "after";
+    await runs(held);
+    harness.server.advance(1000);
+    harness.server.edit(id, { status: null });
+    for (let run = 0; run < 3; run += 1) {
+      await runs(held);
+      expect(both(held, "own", id)).toEqual(["doing", null]);
+      expect(Object.keys(harness.problems())).toEqual([
+        "mapping-status-back:entry",
+      ]);
+    }
+  });
+
   it.each([true, false])(
     "stays where the service starts the item at another, and gives way to a change there (answers %s)",
     async (answers) => {
