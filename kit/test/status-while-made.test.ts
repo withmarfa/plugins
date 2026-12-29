@@ -560,7 +560,7 @@ describe("a word of the item's own type, with no exact pair", () => {
     harness.server.edit(id, { status: null });
     for (let run = 0; run < 3; run += 1) {
       await runs(held);
-      expect(both(held, "own", id)).toEqual(["doing", null]);
+      expect(both(held, "own", id)).toEqual(["doing", undefined]);
       expect(Object.keys(harness.problems())).toEqual([
         "mapping-status-back:entry",
       ]);
