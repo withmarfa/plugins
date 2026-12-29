@@ -711,6 +711,27 @@ describe("the template, run as a process", () => {
     });
   });
 
+  it("keeps what somebody changed at the vendor after a create with no answer", async () => {
+    const { id } = marfa.insert(
+      undefined,
+      { title: "Mine", note: "https://example.com/mine" },
+      "example.item",
+      "person",
+    );
+    loseNext = "POST";
+    expect((await once()).code).toBe(0);
+    const theirs = {
+      note: "https://example.com/theirs",
+      updated: new Date(Date.now() + 1000).toISOString(),
+    };
+    Object.assign(items[0] ?? {}, theirs);
+    marfa.edit(id, { title: "Mine, edited" });
+    expect((await once()).code).toBe(0);
+    const now = { title: "Mine, edited", note: theirs.note };
+    expect(items).toMatchObject([{ id: "made-1", ...now }]);
+    expect(marfa.byId(id).properties).toMatchObject(now);
+  });
+
   it("counts a plain edit as no conflict when the vendor lists the item unchanged", async () => {
     items = [
       {
