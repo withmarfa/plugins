@@ -229,6 +229,17 @@ it.each([
   },
 );
 
+it("takes a favorite that the copy has, and keeps one that it lacks", async () => {
+  const run = await library(none);
+  for (const is_favorite of [true, false]) {
+    run.renew(none);
+    Object.assign(run.live(), { is_favorite });
+    await run.once();
+    await run.once();
+    expect(run.look().tags).toEqual(["favorite"]);
+  }
+});
+
 it("takes a changed note where the highlights are on a type without the IDs", async () => {
   const run = await library(full, {}, ["text", "note"]);
   run.renew({ ...full, note: "Written in Reader" });
