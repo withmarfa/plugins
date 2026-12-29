@@ -5183,8 +5183,14 @@ export async function runOnce<E extends SettingsDeclaration>(
     const { rows, spec } = lane(item.type);
     const status = statusOf(spec);
     const agreement = store.get(id);
-    // Those of this try say nothing of what an earlier one made.
-    const tries = attempted === undefined ? agreement : sentBefore.get(id);
+    // Those of this try say nothing of what an earlier one made. The two sides have
+    // agreed on what a remake is of.
+    const tries =
+      activeOutbound?.operation === "remake"
+        ? undefined
+        : attempted === undefined
+          ? agreement
+          : sentBefore.get(id);
     if (agreement !== undefined && tries?.sent !== undefined) {
       const next = agreedOn(
         agreement,
@@ -11867,7 +11873,13 @@ export async function runOnce<E extends SettingsDeclaration>(
         if ((await store.flush([id])).has(id)) return "waits";
         let remade: boolean;
         try {
-          remade = await invoke(change, "remake", () => callRemake(change));
+          remade = await invoke(change, "remake", () =>
+            callRemake(change).catch((error: unknown) => {
+              // It's there already, so what is left goes as any restore does.
+              if (error instanceof Moved) return false;
+              throw error;
+            }),
+          );
         } catch (error) {
           if (saysNotTaken(error)) unmarkSent(id);
           if (error instanceof Declined) {

@@ -13,7 +13,6 @@ import {
   discussionEntry,
   discussionType,
   commentsOn,
-  unmarked,
   type Discussion,
   type DiscussionComment,
 } from "./entries.js";
@@ -42,7 +41,6 @@ import {
   botOf,
   commentAgain,
   goneOrWaits,
-  isRowsToSay,
   keepComment,
   linkMade,
   linkRefused,
@@ -342,12 +340,14 @@ async function createRow(
   }
   const { node } = repository;
   const { attempted } = change;
-  if (attempted === undefined || isRowsToSay(change, "title", context))
-    titleOf(item);
-  let where: Place;
-  if (attempted === undefined) {
-    where = await repositoryAt(context, app, node, "discussions-write");
-  } else {
+  // Somebody can have changed what it finds since, so nothing is written over it.
+  const settle = ({ discussion }: { discussion: Discussion }): never =>
+    context.settleFound(change, discussionAnswer(context, discussion), [
+      "title",
+      "body",
+    ]);
+  let where: Place | undefined;
+  if (attempted !== undefined) {
     let made: { discussion: Discussion } | undefined;
     [where, made] = await looking(context, item, node, async () => {
       const at = await repositoryAt(context, app, node, "discussions-write");
@@ -360,11 +360,10 @@ async function createRow(
         ),
       ] as const;
     });
-    if (made !== undefined) {
-      return place(change, context, where, made.discussion, true);
-    }
+    if (made !== undefined) return settle(made);
   }
   const title = titleOf(item);
+  where ??= await repositoryAt(context, app, node, "discussions-write");
   const { octokit, owner, repo } = where;
   const wanted = text(item, "category")?.trim() ?? "";
   let categories: { id: string; name: string }[];
@@ -387,6 +386,7 @@ async function createRow(
     );
   }
   const sent = new Date().toISOString();
+  const at = where;
   let posted: Discussion;
   try {
     posted = await createDiscussion(octokit, {
@@ -401,58 +401,29 @@ async function createRow(
         linkMade(
           context,
           item,
-          await discussionsMadeSince(where, app, context.signal, sent),
+          await discussionsMadeSince(at, app, context.signal, sent),
         ),
       );
-      if (landed !== undefined) {
-        return place(change, context, where, landed.discussion, true);
-      }
+      if (landed !== undefined) return settle(landed);
       throw unlisted(context, item, node);
     }
     return refused(error, where, `the new discussion in ${owner}/${repo}`);
   }
   await context.setLink(item, posted.node).catch(linkRefused);
-  return place(change, context, where, posted, false);
-}
-
-async function place(
-  change: Change,
-  context: Context,
-  where: Place,
-  made: Discussion,
-  found: boolean,
-): Promise<Entry> {
-  const { item } = change;
-  const { octokit, owner, repo } = where;
-  const patch: { title?: string; body?: string } = {};
-  if (found) {
-    const title = text(item, "title") ?? "";
-    const body = text(item, "body") ?? "";
-    if (title !== made.title && isRowsToSay(change, "title", context))
-      patch.title = title;
-    if (body !== unmarked(made.body) && isRowsToSay(change, "body", context))
-      patch.body = body;
-  }
-  let current = made;
+  if (!change.changed.has("status") || text(item, "status") !== "closed")
+    return discussionAnswer(context, posted);
   try {
-    if (Object.keys(patch).length > 0) {
-      current = await updateDiscussion(octokit, made.node, patch);
-    }
-    if (
-      change.changed.has("status") &&
-      text(item, "status") === "closed" &&
-      (current.open || current.reason?.toUpperCase() !== closing(item))
-    ) {
-      current = await closeDiscussion(octokit, made.node, closing(item));
-    }
+    return discussionAnswer(
+      context,
+      await closeDiscussion(octokit, posted.node, closing(item)),
+    );
   } catch (error) {
     return refused(
       error,
       where,
-      `the change to ${owner}/${repo}#${String(made.number)}`,
+      `the change to ${owner}/${repo}#${String(posted.number)}`,
     );
   }
-  return discussionAnswer(context, current);
 }
 
 async function carryComment(
@@ -558,69 +529,46 @@ async function createComment(
     return undefined;
   }
   const { octokit, repository } = found.place;
-  const body = text(item, "body") ?? "";
-  let made =
-    attempted === undefined
-      ? undefined
-      : await looking(context, item, repository.node, async () =>
-          linkMade(
-            context,
-            item,
-            await commentsMadeSince(
-              found.place,
-              app,
-              context.signal,
-              discussionNode,
-              attempted,
-            ),
-          ),
-        );
-  let comment = made?.comment;
-  if (comment === undefined) {
-    const sent = new Date().toISOString();
-    let linked = false;
-    try {
-      comment = await addDiscussionComment(octokit, {
-        discussionId: discussionNode,
-        ...(replyNode !== undefined && { replyToId: replyNode }),
-        body: marked(item),
-      });
-    } catch (error) {
-      if (!mayHaveLanded(error)) {
-        return refused(
-          error,
+  // Somebody can have changed what it finds since, so nothing is written over it.
+  const settlesMadeSince = async (since: string): Promise<void> => {
+    const made = await looking(context, item, repository.node, async () =>
+      linkMade(
+        context,
+        item,
+        await commentsMadeSince(
           found.place,
-          `${item.id} on ${found.discussion.url}`,
-        );
-      }
-      made = await looking(context, item, repository.node, async () =>
-        linkMade(
-          context,
-          item,
-          await commentsMadeSince(
-            found.place,
-            app,
-            context.signal,
-            discussionNode,
-            sent,
-          ),
+          app,
+          context.signal,
+          discussionNode,
+          since,
         ),
+      ),
+    );
+    if (made !== undefined)
+      context.settleFound(change, commentAnswer(context, made.comment), [
+        "body",
+      ]);
+  };
+  if (attempted !== undefined) await settlesMadeSince(attempted);
+  const sent = new Date().toISOString();
+  let comment: DiscussionComment;
+  try {
+    comment = await addDiscussionComment(octokit, {
+      discussionId: discussionNode,
+      ...(replyNode !== undefined && { replyToId: replyNode }),
+      body: marked(item),
+    });
+  } catch (error) {
+    if (!mayHaveLanded(error))
+      return refused(
+        error,
+        found.place,
+        `${item.id} on ${found.discussion.url}`,
       );
-      if (made === undefined) throw unlisted(context, item, repository.node);
-      comment = made.comment;
-      linked = true;
-    }
-    if (!linked) {
-      await context.setLink(item, comment.node).catch(linkRefused);
-    }
+    await settlesMadeSince(sent);
+    throw unlisted(context, item, repository.node);
   }
-  if (unmarked(comment.body) !== body && isRowsToSay(change, "body", context)) {
-    try {
-      comment = await updateDiscussionComment(octokit, comment.node, body);
-    } catch (error) {
-      return refused(error, found.place, `the change to ${item.id}`);
-    }
-  }
+  await context.setLink(item, comment.node).catch(linkRefused);
   return commentAnswer(context, comment);
 }
 

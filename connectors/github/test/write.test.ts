@@ -1728,6 +1728,111 @@ describe("what the write review found", () => {
       },
     );
 
+    // As somebody with write access to the repository does there.
+    function edits(name: Named, body: string): void {
+      const { node } = there(name);
+      const keepsMark = (held: string): string =>
+        held.replace("What I wrote", body);
+      const of = <T extends { node: string }>(all: readonly T[]): T => {
+        const found = all.find((one) => one.node === node);
+        if (found === undefined) throw new Error(name);
+        return found;
+      };
+      switch (name) {
+        case "issue": {
+          const one = of(github.issues);
+          github.edit(one, { body: keepsMark(one.body ?? "") });
+          return;
+        }
+        case "discussion": {
+          const one = of(github.discussions);
+          github.editDiscussion(one, { body: keepsMark(one.body) });
+          return;
+        }
+        case "comment on an issue": {
+          const one = of(github.comments);
+          github.editComment(one, keepsMark(one.body));
+          return;
+        }
+        case "comment on a discussion": {
+          const one = of(github.discussionComments);
+          github.editDiscussionComment(one, keepsMark(one.body));
+          return;
+        }
+      }
+    }
+
+    it.each(named)(
+      "keeps what somebody changed of its %s on GitHub since",
+      async (name) => {
+        const id = await lost(name);
+        edits(name, "What they wrote");
+        const isTitled = "title" in kinds[name].made;
+        if (isTitled) marfa.edit(id, { title: "Renamed" });
+        const output = await settled();
+        expect(there(name).body).toBe("What they wrote");
+        expect(marfa.byId(id).properties).toMatchObject({
+          body: "What they wrote",
+          ...(isTitled && { title: "Renamed" }),
+        });
+        if (isTitled)
+          expect(kinds[name].there()[0]).toMatchObject({ title: "Renamed" });
+        expect(copies()).toEqual([]);
+        expect(output).toContain("conflicts 0");
+      },
+    );
+
+    it.each(named)(
+      "names the conflict where both have changed the text of its %s since",
+      async (name) => {
+        const id = await lost(name);
+        edits(name, "What they wrote");
+        marfa.advance(Date.now() + 3_600_000 - marfa.time);
+        marfa.edit(id, { body: "What I meant" });
+        const output = await settled();
+        expect(there(name).body).toBe("What I meant");
+        expect(output).toContain(
+          `the change made in Marfa to body on ${id} is the later one`,
+        );
+      },
+    );
+
+    it("sends a status set since, and closes it", async () => {
+      const id = await lost("issue");
+      marfa.edit(id, { status: "completed" });
+      await settled();
+      expect(github.issues[0]).toMatchObject({
+        state: "closed",
+        title: "Made once",
+        labels: ["bug"],
+      });
+      expect(marfa.byId(id).properties["status"]).toBe("completed");
+    });
+
+    it("sends a text emptied before the mapping moved its field", async () => {
+      const id = await lost("issue");
+      marfa.edit(id, { body: "" });
+      move("issue", ["body"]);
+      await settled();
+      expect(there("issue").body).toBe("");
+      expect(marfa.byId(id).properties["body_aside"] ?? "").toBe("");
+    });
+
+    it("sends a text emptied where a second try had sent it from its new place", async () => {
+      const id = await lost("issue");
+      github.issues.length = 0;
+      move("issue", ["body"]);
+      marfa.edit(id, { body_aside: "What I meant" });
+      github.loseNextCreate = true;
+      github.listLate = true;
+      await ok();
+      expect(there("issue").body).toBe("What I meant");
+      marfa.edit(id, { body_aside: "" });
+      await settled();
+      expect(there("issue").body).toBe("");
+      expect(marfa.byId(id).properties["body_aside"] ?? "").toBe("");
+    });
+
     it("sends no value that stood where the mapping has moved a field to", async () => {
       const id = await lost("issue", { body_aside: "Not for GitHub" });
       move("issue", ["body"]);
@@ -1753,6 +1858,37 @@ describe("what the write review found", () => {
       expect(there("issue").body).toBe("What I meant");
       expect(marfa.byId(id).properties["body_aside"]).toBe("What I meant");
     });
+
+    it.each(["comment on an issue", "comment on a discussion"] as const)(
+      "posts the text of a %s again where the mapping moved it in the bin",
+      async (name) => {
+        const [node, connection] = kinds[name].on();
+        await ok();
+        const { id } = marfa.insert(
+          undefined,
+          kinds[name].made,
+          "github.comment",
+          "person",
+        );
+        marfa.drawEdge(id, row(node).id, connection);
+        await settled();
+        marfa.trash(id);
+        await settled();
+        const live = () =>
+          [...github.comments, ...github.discussionComments].filter(
+            ({ app, deleted }) => app === true && deleted !== true,
+          );
+        expect(live()).toEqual([]);
+        move(name, ["body"]);
+        await settled();
+        marfa.restore(id);
+        await settled();
+        expect(live().map(({ body }) => unmarked(body))).toEqual([
+          "What I wrote",
+        ]);
+        expect(marfa.byId(id).properties["body_aside"]).toBe("What I wrote");
+      },
+    );
 
     it.each(["issue", "discussion"] as const)(
       "makes no %s with no title where nothing had landed",
