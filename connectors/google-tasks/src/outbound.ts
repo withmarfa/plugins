@@ -282,7 +282,11 @@ export async function overtaken(
     const live = (await madeBy(makingOf(held), session)).flatMap((one) =>
       one.live ? [one.id] : [],
     );
-    if ((await otherHolders(item, live, context)).length < live.length)
+    const link = item.type === listType ? "list_id" : "task_id";
+    const known = (await otherHolders(item, live, context)).map((other) =>
+      textOf(other, link),
+    );
+    if (live.some((id) => !known.includes(id)))
       context.log.condition(
         `google-tasks-left:${item.id}`,
         `Google Tasks holds ${named(item)}, which was put in the bin before Google said it had been made. It comes back to Marfa as it is in Google: put it in the bin again to delete it there.`,
