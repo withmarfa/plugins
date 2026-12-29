@@ -1062,6 +1062,27 @@ describe("a task binned again after its delete", () => {
     expect(w.harness.problems()).toEqual({});
   });
 
+  test("stays where somebody restores it in Google after that, and leaves the bin", async () => {
+    w.later();
+    w.tasks.edit(task, { deleted: false });
+    await w.settled();
+    await w.settled();
+    expect([task.deleted, state(task)]).toEqual([false, "active"]);
+    expect(w.harness.problems()).toEqual({});
+  });
+
+  test("goes where somebody restored it in Google before that", async () => {
+    await w.settled();
+    w.later();
+    w.tasks.edit(task, { deleted: false });
+    w.later();
+    w.marfa.restore(id);
+    w.marfa.trash(id);
+    await w.settled();
+    expect([task.deleted, state(task)]).toEqual([true, "trashed"]);
+    expect(w.harness.problems()).toEqual({});
+  });
+
   test.each(
     reads.flatMap((one) => [1, 2].map((runs) => [...one, runs] as const)),
   )(

@@ -71,6 +71,22 @@ export function isBackSince(
 }
 
 /**
+ * Whether an item that a person put in the bin a second time was brought back at the
+ * vendor since, by when the live item last changed there. The later act stands, so
+ * don't delete it: go on as where `isBackSince`. Read the item right before.
+ */
+export function isBackAfterTrash(
+  { kind, delivered, item }: Pick<Change, "kind" | "delivered" | "item">,
+  changedAt: string | undefined,
+): boolean {
+  return (
+    kind === "trashed" &&
+    delivered === true &&
+    Date.parse(changedAt ?? "") > Date.parse(item.trashed_at ?? "")
+  );
+}
+
+/**
  * Keeps a delete in the outbound journal with the item's version, then sends it.
  *
  * Read the item right before, on each try, and don't call this where

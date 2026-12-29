@@ -1,5 +1,6 @@
 import {
   Declined,
+  isBackAfterTrash,
   isBackSince,
   isDeleteIntent,
   isUnansweredDelete,
@@ -64,7 +65,10 @@ export async function deleteTask(
   const held = context.outbound.get(item.id);
   if (task.deleted && change.delivered !== true && !isUnansweredDelete(held))
     return settleDelete(change, context);
-  const isBack = !task.deleted && isBackSince(held, versionOf(task));
+  const isBack =
+    !task.deleted &&
+    (isBackSince(held, versionOf(task)) ||
+      isBackAfterTrash(change, task.updated));
   if (
     kind === "purged" &&
     !task.deleted &&
@@ -303,8 +307,9 @@ export async function holdDeletes(
   const trashed = new Map<string, boolean>();
   const hosts = new Set<string>();
   const purged = new Set<string>();
-  const binned = new Map<string, Item>();
-  for (const { item, kind, purgedWith = [] } of changes) {
+  const binned = new Map<string, Change>();
+  for (const change of changes) {
+    const { item, kind, purgedWith = [] } = change;
     const held = context.outbound.get(item.id);
     if (held !== undefined && !isDeleteIntent(held)) continue;
     if (item.type === listType) {
@@ -341,18 +346,20 @@ export async function holdDeletes(
     if (seen.deleting.has(link)) continue;
     seen.deleting.add(link);
     trashed.set(link, kind === "trashed");
-    binned.set(link, item);
+    binned.set(link, change);
   }
   if (asking.length > 0)
     context.confirmDeletes({ vendor: "Google Tasks", deletes: asking });
   if (trashed.size === 0) return;
   await session.everything();
-  for (const [link, item] of binned) {
+  for (const [link, change] of binned) {
+    const { item } = change;
     const task = seen.tasks.get(link)?.task;
     if (
       task?.deleted !== false ||
       !(
         isBackSince(context.outbound.get(item.id), versionOf(task)) ||
+        isBackAfterTrash(change, task.updated) ||
         (trashed.get(link) === false && wasDeleted(item, context.state))
       )
     )

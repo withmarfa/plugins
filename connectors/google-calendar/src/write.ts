@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { NotConvertible } from "@withmarfa/connector/markdown";
 import {
   Declined,
+  isBackAfterTrash,
   isBackSince,
   isDeleteIntent,
   isUnansweredDelete,
@@ -1744,6 +1745,11 @@ async function deleteEvent(
       "Google never answered whether it deleted it, and it was restored or changed there since. Delete it in Google Calendar if you don't want it.",
     );
   }
+  if (isBackAfterTrash(change, text(found, "updated"))) {
+    // The read that showed it went before this.
+    lookAgain(context.state, parts.calendarId, parts.eventId);
+    return { event: found, isBack: true };
+  }
   if (wasRestored(change, context)) {
     throw decline(
       item,
@@ -2199,6 +2205,7 @@ async function deleting(
           context.outbound.get(change.item.id),
           versionOf(event.raw),
         ) &&
+        !isBackAfterTrash(change, text(event.raw, "updated")) &&
         deleteRefused(event, calendar, changed.get(id) ?? []) === undefined
       );
     });

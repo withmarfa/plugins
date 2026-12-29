@@ -1687,6 +1687,38 @@ describe("a trash, restore and purge", () => {
       ]);
     });
 
+    const restoredInGoogle = (): void => {
+      server.advance(3_600_000);
+      calendar.put(me, { ...calendar.event(me, "e1"), status: "confirmed" });
+    };
+
+    it("stays where somebody restores it in Google after that, and leaves the bin", async () => {
+      restoredInGoogle();
+      await landed();
+      await landed();
+      expect([status(), server.byId(id).state]).toEqual([
+        "confirmed",
+        "active",
+      ]);
+      await landed();
+      expect(conditions()).toEqual({});
+    });
+
+    it("goes where somebody restored it in Google before that", async () => {
+      await landed();
+      restoredInGoogle();
+      server.advance(3_600_000);
+      server.restore(id);
+      server.trash(id);
+      await landed();
+      await landed();
+      expect([status(), server.byId(id).state]).toEqual([
+        "cancelled",
+        "trashed",
+      ]);
+      expect(conditions()).toEqual({});
+    });
+
     it.each(
       [
         ["the account", () => (google.onUserinfo = () => down)] as const,
