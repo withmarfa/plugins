@@ -72,6 +72,22 @@ it("offers it as new once it is back on the type", async () => {
   ]);
 });
 
+it("takes in what the vendor changed of an item agreed before, while a create with no answer holds back new ones", async () => {
+  const held = { ...creating(), journaled: true };
+  expect(await harness.twoWay(held)).toBe(0);
+  const id = theirs();
+  held.unreachable = new Set([id]);
+  expect(await harness.twoWay(held)).toBe(0);
+  harness.server.retype(id, "test.other");
+  for (const title of ["Two", "Three"]) {
+    held.entries = [{ ...one, properties: { ...one.properties, title } }, two];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(Object.keys(harness.problems())).toEqual([`outbound-pending:${id}`]);
+    expect(harness.server.row("a:1").properties["title"]).toBe(title);
+  }
+  expect(harness.server.rows).toHaveLength(2);
+});
+
 it.each([true, false])(
   "keeps saying that a create got no answer where its item has left the type, journaled %s",
   async (journaled) => {

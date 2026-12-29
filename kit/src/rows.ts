@@ -1247,6 +1247,15 @@ export class Rows {
       }),
     );
     await this.knowOf([...latest.values()]);
+    // A create that waits holds back every entry but those of rows agreed before.
+    if (this.kind.suspended !== undefined)
+      await this.store.fetch(
+        [...latest.values()].flatMap((entry) => {
+          const value = this.linkOf(cleaned(entry.properties));
+          const row = this.find(value, earlier(entry), entry.source_id);
+          return typeof row === "object" ? [row.id] : [];
+        }),
+      );
     const matched: [Entry, Item][] = [];
     const creates: [Entry, NewRow][] = [];
     for (const entry of latest.values()) {
