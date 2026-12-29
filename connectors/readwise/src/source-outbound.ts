@@ -9,7 +9,6 @@ import {
 import { heldThumbnail } from "@withmarfa/connector/thumbnails";
 import {
   linkOf,
-  readwiseId,
   refuseLongTags,
   text,
   type OutboundContext,
@@ -71,10 +70,9 @@ export async function updateSource(
   { config, highlights }: Vendor,
 ): Promise<Entry | undefined> {
   const { item } = change;
-  // Until the source is read back, only its link names it.
+  // A copy of a source holds the other's `readwise_id`, so only the link names it.
   const linked = /:source:(\d+)$/.exec(text(item, "canonical_key"))?.[1];
-  const id =
-    readwiseId(item) ?? (linked === undefined ? undefined : Number(linked));
+  const id = linked === undefined ? undefined : Number(linked);
   const changed = writableSourceFields.filter((field) =>
     change.changed.has(field),
   );

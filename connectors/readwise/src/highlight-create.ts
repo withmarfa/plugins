@@ -10,7 +10,7 @@ import {
 import { sayWhatIsUnknown, withHeld } from "./before-trash.js";
 import { plainPassage, readwisePassageLimit } from "./display.js";
 import type { Query } from "./export-client.js";
-import type { Highlight } from "./export.js";
+import type { Highlight, Source } from "./export.js";
 import type { NewHighlight } from "./highlights-client.js";
 import { ReadFailed } from "./http.js";
 import { colorFields, identity, properties, webUrl } from "./mapping.js";
@@ -30,6 +30,7 @@ import { WriteRefused } from "./write-http.js";
 import {
   sourceOf,
   keptIdentities,
+  otherHolders,
   gone,
   refuseLong,
   readwiseAnswer,
@@ -160,10 +161,14 @@ function triesFor(change: Change): Try[] {
   );
 }
 
-const alreadyHeld = () =>
-  new Refused(
-    "Readwise already has a highlight of this text in this source, and a source keeps one of each, so this one stays in Marfa",
-  );
+/** The create found a highlight that isn't this row's, so it made nothing. */
+class AlreadyHeld extends Refused {
+  constructor() {
+    super(
+      "Readwise already has a highlight of this text in this source, and a source keeps one of each, so this one stays in Marfa",
+    );
+  }
+}
 
 export async function everyPage<Asked, Result>(
   from: {
@@ -200,25 +205,39 @@ async function findHighlight(
 const dayMs = 24 * 60 * 60 * 1000;
 export const overlapMs = 5 * 60 * 1000;
 
-/** Takes what the create made, or what already stood there, unless it is another row's or holds another note. */
+/** Takes what already stood there, unless another row holds it, by this link or one of the others, or it holds another note. */
 async function take(
   item: Item,
-  links: readonly string[],
+  link: string,
   theirNote: string | null | undefined,
   context: OutboundContext,
+  others: readonly string[] = [],
 ): Promise<void> {
   const own = text(item, "note").trim();
   const theirs = (theirNote ?? "").trim();
-  if (own !== "" && theirs !== "" && own !== theirs) throw alreadyHeld();
+  if (own !== "" && theirs !== "" && own !== theirs) throw new AlreadyHeld();
+  if ((await otherHolders(item, others, context)).length > 0)
+    throw new AlreadyHeld();
   try {
-    for (const link of links) await context.setLink(item, link);
+    await context.setLink(item, link);
   } catch (error) {
-    if (error instanceof LinkTaken) throw alreadyHeld();
+    if (error instanceof LinkTaken) throw new AlreadyHeld();
     throw error;
   }
 }
 
-async function exportedSource(
+/** Every link by which Readwise's export ever named a highlight of Reader's: a row keeps the ID it came with, though Readwise has given it another since. */
+export const exportedLinks = (
+  sources: readonly Source[],
+  readerId: string,
+  account: string,
+): string[] =>
+  sources
+    .flatMap(({ highlights }) => highlights)
+    .filter((one) => one.external_id === readerId)
+    .map(({ id }) => identity(account, "highlight", id));
+
+export async function exportedSource(
   change: Change,
   context: OutboundContext,
 ): Promise<number | undefined> {
@@ -237,39 +256,34 @@ async function send(
   const since = new Date().toISOString();
   if (attempt.api === "Reader") {
     const { id, made } = await vendor.reader.save(attempt.body);
-    const links = [readerIdentity(account, "highlight", id)];
-    let note: string | null | undefined;
-    if (!made) {
-      note = (await readerHighlight(id, vendor))?.notes;
+    const link = readerIdentity(account, "highlight", id);
+    if (made) await context.setLink(item, link);
+    else {
+      const note = (await readerHighlight(id, vendor))?.notes;
       // With Reader off, the row that holds it is linked by its Highlights ID.
       const sourceId = await exportedSource(change, context);
-      const exported =
+      const sources =
         sourceId === undefined
-          ? undefined
-          : await findHighlight(
-              vendor,
-              { sourceId },
-              (one) => one.external_id === id,
-            );
-      if (exported !== undefined)
-        links.unshift(identity(account, "highlight", exported.id));
+          ? []
+          : await everyPage(vendor.highlights, { sourceId });
+      const others = exportedLinks(sources, id, account);
+      await take(item, link, note, context, others);
     }
-    await take(item, links, note, context);
     return { op: "fill", api: "Reader", id, since };
   }
   const { sourceId, made } = await vendor.highlights.create(attempt.body);
-  let id = made;
-  let note: string | null | undefined;
-  if (id === undefined) {
-    const held = await findHighlight(
-      vendor,
-      { sourceId },
-      (one) => one.text?.trim() === attempt.body.text,
-    );
-    if (held === undefined) throw alreadyHeld();
-    ({ id, note } = held);
+  if (made !== undefined) {
+    await context.setLink(item, identity(account, "highlight", made));
+    return { op: "fill", api: "Readwise", id: made, since };
   }
-  await take(item, [identity(account, "highlight", id)], note, context);
+  const held = await findHighlight(
+    vendor,
+    { sourceId },
+    (one) => one.text?.trim() === attempt.body.text,
+  );
+  if (held === undefined) throw new AlreadyHeld();
+  const { id, note } = held;
+  await take(item, identity(account, "highlight", id), note, context);
   return { op: "fill", api: "Readwise", id, since };
 }
 
@@ -435,6 +449,8 @@ export async function createHighlight(
     found === undefined || saved === undefined
       ? await journal(found, step)
       : found;
+  // One sent before may have made something, whatever a later try is told.
+  let isUncertain = saved !== undefined && held.requestNotApplied !== true;
   if (held.requestNotApplied === true)
     await context.outbound.prepareRetry(id, held.token);
   while (step.op === "create") {
@@ -445,9 +461,18 @@ export async function createHighlight(
     try {
       next = await send(attempt, making, context, vendor);
     } catch (error) {
-      if (!(error instanceof WriteRefused) || rest.length === 0) throw error;
-      next = { ...step, tries: rest };
+      const isRefused = error instanceof WriteRefused;
+      if (!isRefused && !(error instanceof AlreadyHeld)) throw error;
+      const left = isRefused ? rest : [];
+      if (isRefused && left.length === 0 && isUncertain) throw error;
+      next = { ...step, tries: left };
+      if (left.length === 0) {
+        // With no try left, a trash or purge finds nothing that this one made.
+        await journal(held, next);
+        throw error;
+      }
     }
+    isUncertain = false;
     held = await journal(held, next);
     if (next.op === "fill") remember("taken", String(next.id), context);
     step = next;
@@ -482,14 +507,15 @@ export async function remakeHighlight(
     const sent = await sentAgain(highlights, context, vendor);
     if (sent !== undefined) {
       const link = identity(vendor.config.account, "highlight", sent.id);
-      await take(change.item, [link], undefined, context);
+      await take(change.item, link, undefined, context);
       return false;
     }
   }
   try {
     await createHighlight(change, context, vendor, withHeld(change));
   } catch (error) {
-    if (!(error instanceof Refused)) throw error;
+    if (!(error instanceof Refused) || (reader ?? highlights) === undefined)
+      throw error;
     throw new Refused(
       `${error.message}; the highlight itself is gone from ${reader === undefined ? "Readwise" : "Reader"}`,
     );

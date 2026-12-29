@@ -208,6 +208,155 @@ describe("setLink", () => {
   );
 });
 
+describe("setLink where Marfa lets two items hold one link", () => {
+  const plain = "common.plain";
+
+  function map(target: string): void {
+    harness.server.types.set(linkedType.id, { ...linkedType });
+    harness.server.mapping.version += 1;
+    harness.server.mapping.kinds["entry"] = {
+      enabled: true,
+      target_type: target,
+      tier: "feed",
+      owner_items: true,
+    };
+  }
+  async function brought(target = plain) {
+    harness.server.installType({
+      ...linkedType,
+      id: target,
+      ...(target === plain && { link_field: undefined }),
+    });
+    map(target);
+    const held = { ...vendor([one]), direction: "both" as const };
+    expect(await harness.twoWay(held)).toBe(0);
+    held.entries = [];
+    held.changes.length = 0;
+    return { held, holder: harness.server.row("a:1").id };
+  }
+  const theirs = (type = plain): string =>
+    harness.server.insert(undefined, { title: "Theirs" }, type, "person").id;
+  const linkOf = (id: string) =>
+    harness.server.byId(id).properties["vendor_id"];
+
+  it.each(["active", "archived", "trashed"] as const)(
+    "refuses the link of an item that is %s, and sends nothing by it",
+    async (state) => {
+      const { held, holder } = await brought();
+      if (state === "trashed") harness.server.trash(holder);
+      else if (state === "archived") harness.server.transition(holder, state);
+      expect(await harness.twoWay(held)).toBe(0);
+      held.changes.length = 0;
+      const id = theirs();
+      held.vendorIdFor = ({ kind }) => (kind === "created" ? "v1" : undefined);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(linkOf(id)).toBeUndefined();
+      expect(harness.problems()[`change-refused:${id}`]).toContain(holder);
+
+      harness.server.edit(id, { title: "Theirs, edited" });
+      expect(await harness.twoWay(held)).toBe(0);
+      harness.server.trash(id);
+      harness.server.purgeById(id);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(
+        held.changes.filter(
+          ({ item }) => item.properties["vendor_id"] === "v1",
+        ),
+      ).toEqual([]);
+      expect(linkOf(holder)).toBe("v1");
+    },
+  );
+
+  it("refuses the link of an item that the run linked just before", async () => {
+    const { held } = await brought();
+    const both = [theirs(), theirs()];
+    held.vendorIdFor = ({ kind }) => (kind === "created" ? "v2" : undefined);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(both.map(linkOf).filter((link) => link === "v2")).toHaveLength(1);
+    expect(Object.keys(harness.problems())).toHaveLength(1);
+  });
+
+  it("refuses the link of an item that is still on the kind's own type", async () => {
+    const held = { ...vendor([one]), direction: "both" as const };
+    expect(await harness.twoWay(held)).toBe(0);
+    held.entries = [];
+    const holder = harness.server.row("a:1").id;
+    harness.server.installType({ ...linkedType, id: "common.entry" });
+    map("common.entry");
+    const id = theirs("common.entry");
+    held.vendorIdFor = ({ kind }) => (kind === "created" ? "v1" : undefined);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.byId(holder).type).toBe(linkedType.id);
+    expect(linkOf(id)).toBeUndefined();
+    expect(harness.problems()[`change-refused:${id}`]).toContain(holder);
+  });
+
+  it.each([
+    [linkedType.id, "an earlier run"],
+    [linkedType.id, "the same run"],
+    [plain, "an earlier run"],
+    [plain, "the same run"],
+  ])(
+    "takes a link on %s whose holder %s read as purged",
+    async (type, when) => {
+      const { held, holder } = await brought(type);
+      harness.server.trash(holder);
+      harness.server.purgeById(holder);
+      if (when === "an earlier run") expect(await harness.twoWay(held)).toBe(0);
+      const id = theirs(type);
+      held.vendorIdFor = ({ kind }) => (kind === "created" ? "v1" : undefined);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(linkOf(id)).toBe("v1");
+      expect(harness.problems()).not.toHaveProperty(`change-refused:${id}`);
+    },
+  );
+
+  it.each([linkedType.id, plain])(
+    "takes a link on %s whose holder is purged once the run has read it",
+    async (type) => {
+      const { held, holder } = await brought(type);
+      const id = theirs(type);
+      held.entries = [one];
+      held.duringChange = () => {
+        harness.server.trash(holder);
+        harness.server.purgeById(holder);
+        held.duringChange = undefined;
+      };
+      held.vendorIdFor = ({ kind }) => (kind === "created" ? "v1" : undefined);
+      // On another type, the run fails for what it could not keep of the holder.
+      await harness.twoWay(held);
+      held.entries = [];
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(linkOf(id)).toBe("v1");
+      expect(harness.problems()).not.toHaveProperty(`change-refused:${id}`);
+    },
+  );
+
+  it("asks no more of Marfa for many items than for one", async () => {
+    const { held } = await brought();
+    held.vendorIdFor = ({ kind, item }) =>
+      kind === "created" ? `made-${item.id}` : undefined;
+    const reads = async (count: number): Promise<number> => {
+      for (let at = 0; at < count; at += 1) theirs();
+      const before = harness.server.requests.length;
+      expect(await harness.twoWay(held)).toBe(0);
+      const asked = harness.server.requests.slice(before);
+      // Reads the frames of the kit's own writes.
+      expect(await harness.twoWay(held)).toBe(0);
+      return asked.filter(
+        ({ method, path }) =>
+          path.startsWith("/items/lookup") ||
+          (method === "GET" && /^\/items(\?|$)/.test(path)),
+      ).length;
+    };
+    const few = await reads(1);
+    expect(await reads(40)).toBe(few);
+    expect(
+      harness.server.rows.filter(({ id }) => linkOf(id) === `made-${id}`),
+    ).toHaveLength(41);
+  });
+});
+
 describe("a row the vendor has not been told about", () => {
   it("is carried before the vendor is read, so a run that failed after the vendor answered makes no twin", async () => {
     const held = vendor([]);

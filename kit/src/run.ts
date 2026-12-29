@@ -3581,7 +3581,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   }
   const behinds = applied.behind ?? [];
   // The rows on the types that kinds have left, by ID, and their IDs by the link
-  // that each is agreed under.
+  // that each is agreed under, or holds where none is.
   const rowsThere = new Map(
     behinds.flatMap(({ own, type, rows }) =>
       rows.map(({ item, link }) => [item.id, { own, type, link }] as const),
@@ -3593,8 +3593,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     agreedThere.set(key, [...(agreedThere.get(key) ?? []), ...ids]);
   };
   for (const { own, rows } of behinds)
-    for (const { item, agreed } of rows)
-      if (agreed !== undefined) agreeThere(own, agreed, [item.id]);
+    for (const { item, agreed, link } of rows) {
+      const by = agreed ?? link;
+      if (by !== undefined) agreeThere(own, by, [item.id]);
+    }
   const isWaiting = (id: string): boolean =>
     applied.plan?.map.waits(id) === true;
   const keysUnder = (
@@ -5439,7 +5441,20 @@ export async function runOnce<E extends SettingsDeclaration>(
     secret,
     setLink: async (item, value) => {
       const { rows, spec } = lane(item.type);
-      if (isWaiting(item.id)) await linkWaiting(item, value);
+      const waits = isWaiting(item.id);
+      const holder =
+        // No lookup finds a row that waits by the link that it's agreed under.
+        agreedThere
+          .get(`${item.type}\n${value}`)
+          ?.find((id) => id !== item.id) ??
+        (waits
+          ? await rows.holderBeside(item.id, value)
+          : await rows.sharerOf(item.id, value));
+      if (holder !== undefined)
+        throw new LinkTaken(
+          `the link ${value} is already carried by ${holder}, so it is not written onto ${item.id}`,
+        );
+      if (waits) await linkWaiting(item, value);
       else await rows.setLink(item, value);
       const agreement = store.get(item.id);
       if (
@@ -7308,7 +7323,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       const kind = forRow(spec, item);
       const link = unwritten.get(item.id);
       if (link !== undefined && kind.owned !== false) {
-        let taken = await rows.heldElsewhere(item.id, link);
+        let taken = (await rows.holderBeside(item.id, link)) !== undefined;
         if (!taken)
           try {
             await rows.setLink(item, link);
@@ -7971,16 +7986,11 @@ export async function runOnce<E extends SettingsDeclaration>(
   // The key writes no link on a row that waits, so what is agreed alone holds the
   // one that the vendor gave its item, until a move writes it.
   const linkWaiting = async (item: Item, value: string): Promise<void> => {
-    const { spec, rows } = lane(item.type);
-    const kind = forRow(spec, item);
+    const kind = forRow(lane(item.type).spec, item);
     await store.fetch([item.id]);
     const agreement = store.get(item.id);
     if (kind.owned === false || agreement?.link === undefined)
       throw new Error("row ownership changed before linking");
-    if (await rows.heldElsewhere(item.id, value))
-      throw new LinkTaken(
-        `the link ${value} is already carried by another row, so it is not kept for ${item.id}`,
-      );
     // Before the agreement: one under a link that the state doesn't name would
     // read as a person's change of the row's own.
     noteMovedOn(item.type, [agreement.link], value);

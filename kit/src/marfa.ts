@@ -597,28 +597,8 @@ export class Marfa {
     for (const read of reads) {
       let answer: { data: Item[]; tombstones: Tombstone[] };
       if (this.types?.heldLink(read) !== undefined && "links" in by) {
-        const named = new Set(by.links);
-        let rows =
-          fresh !== undefined
-            ? await this.holdersNow(read, [...named])
-            : undefined;
-        if (rows === undefined) {
-          // The target finds no row by a link it does not name as its own, so
-          // the rows are read by id and kept where they hold the link now.
-          const ids = await this.linksOf(read);
-          const holders = by.links.flatMap((link) => [
-            ...(ids.get(link) ?? []),
-          ]);
-          rows = (await this.raw.lookup(read, { ids: [...new Set(holders)] }))
-            .data;
-        }
         answer = {
-          data: (await this.sifted(rows.map((row) => this.seen(row)))).filter(
-            (row) => {
-              const link = this.types?.linkBy(row);
-              return link !== undefined && named.has(link);
-            },
-          ),
+          data: await this.holdersOf(read, by.links, fresh !== undefined),
           tombstones: [],
         };
       } else {
@@ -633,6 +613,55 @@ export class Marfa {
       found.tombstones.push(...answer.tombstones);
     }
     return found;
+  }
+
+  // The rows of a target that holds the link as a plain property.
+  private async holdersOf(
+    target: string,
+    links: readonly string[],
+    fresh: boolean,
+  ): Promise<Item[]> {
+    const named = new Set(links);
+    let rows = fresh ? await this.holdersNow(target, [...named]) : undefined;
+    if (rows === undefined) {
+      // The target finds no row by a link it does not name as its own, so
+      // the rows are read by id and kept where they hold the link now.
+      const ids = await this.linksOf(target);
+      const holders = links.flatMap((link) => [...(ids.get(link) ?? [])]);
+      rows = (await this.raw.lookup(target, { ids: [...new Set(holders)] }))
+        .data;
+    }
+    return (await this.sifted(rows.map((row) => this.seen(row)))).filter(
+      (row) => {
+        const link = this.types?.linkBy(row);
+        return link !== undefined && named.has(link);
+      },
+    );
+  }
+
+  // Whether a mapped kind has rows on its own type still, by that type.
+  private readonly leavesOwn = new Map<string, Promise<boolean>>();
+
+  // The rows that hold the link where Marfa wouldn't refuse it to another: it
+  // compares only the rows of one type, by the link that the type names as its own.
+  async sharersOf(type: string, link: string): Promise<Item[]> {
+    const found: Item[] = [];
+    for (const read of this.types?.reads(type) ?? [])
+      if (this.types?.heldLink(read) !== undefined)
+        found.push(...(await this.holdersOf(read, [link], false)));
+      else if (read !== this.out(type)) {
+        const leaves = this.leavesOwn.get(read) ?? this.raw.holdsRows(read);
+        this.leavesOwn.set(read, leaves);
+        if (!(await leaves)) continue;
+        const { data } = await this.raw.lookup(read, { links: [link] });
+        found.push(...data.map((row) => this.seen(row)));
+      }
+    return found;
+  }
+
+  private async holdsRows(type: string): Promise<boolean> {
+    const { done } = await this.walkOwnRows(type, "any", undefined, 1).next();
+    return done !== true;
   }
 
   // What was purged on the types that the kind has left, where a rewrite lets

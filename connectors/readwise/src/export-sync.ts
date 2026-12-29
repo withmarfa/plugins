@@ -374,6 +374,7 @@ async function write(
             shared.highlight(source, highlight, found, {
               ...(typeof fate === "object" && fate),
               ...(under !== undefined && { under }),
+              isOld: returns.older(highlight, saved),
             }),
           landed: (entry: Entry) => {
             returns.settled(highlight.id, saved);
