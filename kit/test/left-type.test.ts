@@ -132,23 +132,21 @@ describe("a create whose run was killed before the answer, put in the bin before
   const named = (): string[] => Object.keys(harness.problems());
   // Leaves the instance as it was at that moment of the run, as a killed one does.
   const killed = async (): Promise<void> => {
-    let kept: [Map<string, unknown>, Map<string, unknown>] | undefined;
     const { states, agreements } = harness.server;
+    let kept:
+      { states: typeof states; agreements: typeof agreements } | undefined;
     // Asked once the change is journaled.
     held.vendorIdFor = () => {
-      kept ??= structuredClone([states, agreements]) as typeof kept;
+      kept ??= structuredClone({ states, agreements });
       return undefined;
     };
     await harness.twoWay(held);
     held.vendorIdFor = undefined;
     if (kept === undefined) throw new Error("nothing was sent");
-    for (const [now, then] of [
-      [states, kept[0]],
-      [agreements, kept[1]],
-    ] as [Map<string, unknown>, Map<string, unknown>][]) {
-      now.clear();
-      for (const [key, value] of then) now.set(key, value);
-    }
+    states.clear();
+    for (const [key, value] of kept.states) states.set(key, value);
+    agreements.clear();
+    for (const [key, value] of kept.agreements) agreements.set(key, value);
   };
   const goes = {
     trash: () => {

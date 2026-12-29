@@ -522,7 +522,11 @@ interface Thing {
   waited: boolean;
   // Made by a person in Marfa, and not known to be made at the service, which may
   // hold it all the same.
-  unmade?: { asked?: Readonly<Record<string, Value>> };
+  unmade?: {
+    asked?: Readonly<Record<string, Value>>;
+    // The mapping has moved the note since the service made it.
+    isMoved?: boolean;
+  };
   // Made by a person in Marfa.
   readonly isOwners?: true;
   // A try of its create ended with no answer, after which nothing tells what the
@@ -530,6 +534,9 @@ interface Thing {
   isDoubted?: boolean;
   // What stood in the note's field before the mapping filled it from the note.
   standing?: unknown;
+  // Made without its note, which the mapping moved after a try that never landed. It
+  // may be named for as long as it stands, whatever the mapping goes back to.
+  isLeftOut?: boolean;
 }
 
 function unitOf({ id, units }: Thing, name: string): Unit {
@@ -850,7 +857,9 @@ class Sequence {
           : inService(held);
     };
     const note = this.on && !kept.includes("note") && value("note");
-    if (note !== false && this.strays.get(one)?.value === note)
+    // One that isn't made yet holds nothing there.
+    const isMade = one.open || one.unmade === undefined;
+    if (isMade && note !== false && this.strays.get(one)?.value === note)
       this.strays.delete(one);
     return {
       source_id: linkOf(one),
@@ -1164,10 +1173,23 @@ class Sequence {
     if (failing === "limited") throw this.busy();
     if (failing === "before") throw new Unreachable("not sent");
     if (!one.open || !this.held.journaled) {
+      const left = one.open ? change.remapped : undefined;
       one.open = true;
       one.changed = this.now();
       for (const [name, value] of Object.entries(asked)) {
         const unit = unitOf(one, name);
+        if (left?.has(name) === true) continue;
+        if (
+          name === "note" &&
+          one.unmade.isMoved === true &&
+          value === noStatus &&
+          !areAlike(unit.value("service"), noStatus)
+        )
+          this.find(
+            one,
+            "a person's edit lost to an older value",
+            `note: ${String(unit.value("service"))} cleared by a new mapping`,
+          );
         // It starts an item with no status as open.
         if (areAlike(value, noStatus))
           unit.starts(
@@ -1515,18 +1537,22 @@ class Sequence {
   }
 
   // The note stays in the field that the mapping leaves. A create that was kept
-  // before it holds the note, and any other is sent without one.
+  // before it holds the note, and so does an item that one with no journal made.
+  // Any other is sent without one, which is named if it was tried before.
   private moveUnmade(one: Thing, note: Unit, row: Row): void {
     const held = row.properties[this.noteAt];
     const value = typeof held === "string" ? held : noStatus;
-    const asked = this.held.journaled ? one.unmade?.asked : undefined;
+    const asked = one.unmade?.asked;
+    const isThere = this.held.journaled || one.open;
     // One that stood there before the mapping filled the field isn't named.
     if (
       asked !== undefined &&
-      value !== asked["note"] &&
+      value !== (isThere ? asked["note"] : noStatus) &&
       value !== one.standing
     )
       this.strays.set(one, { place: this.noteAt, value });
+    if (one.unmade !== undefined && one.open) one.unmade.isMoved = true;
+    if (asked !== undefined && !isThere) one.isLeftOut = true;
     note.settle();
     this.empty(one, note, row);
   }
@@ -1888,6 +1914,9 @@ class Sequence {
               unit.setAt <= this.began &&
               !this.left.has(one.id) &&
               !this.strays.has(one) &&
+              // Until the service has answered, nothing says what it was sent.
+              one.unmade === undefined &&
+              one.isLeftOut !== true &&
               // One sent with no answer before the mapping moved it.
               (field !== "note" || unit.lost.size === 0)
             )
