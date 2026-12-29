@@ -99,8 +99,8 @@ async function library(
     look: (): Look => {
       const { properties } = marfa.byId(id);
       return {
-        note: String(properties["note"] ?? ""),
-        color: String(properties["color"] ?? ""),
+        note: (properties["note"] ?? "") as string,
+        color: (properties["color"] ?? "") as string,
         tags: [...(marfa.tags.get(id) ?? [])].sort(),
       };
     },
@@ -177,13 +177,40 @@ describe.each(readers)("with Reader %s", (_, first, later) => {
     expect(run.look().color).toBe("blue");
     expect(run.live().color).toBe("blue");
   });
+
+  it.each<[string, Look, Look]>([
+    ["a color that the copy lacks", { ...none, color: "blue" }, none],
+    ["what the copy has", full, { note: "R", color: "pink", tags: ["fresh"] }],
+  ])(
+    "restores a highlight binned before a run read its new ID with %s",
+    async (what, before, copy) => {
+      const run = await library(none, first);
+      const { note, color, tags } = before;
+      run.marfa.edit(run.id, { note, color });
+      run.marfa.setTags(run.id, tags);
+      await run.once(first);
+      expect(run.look()).toEqual(before);
+      Object.assign(run.vendor.documents.get("doc-1") ?? {}, {
+        html_content: "<p>Reader passage</p>",
+      });
+      run.renew(copy);
+      run.marfa.trash(run.id);
+      await run.once(later);
+      expect(run.vendor.documents.has("hi-1")).toBe(false);
+      run.marfa.restore(run.id);
+      await settled(run);
+      const after = what === "what the copy has" ? copy : before;
+      expect(run.look()).toEqual(after);
+      expect(run.live().color).toBe(after.color);
+    },
+  );
 });
 
 it.each([
   ["off", {}],
   ["just turned on", readerOn],
 ])(
-  "keeps a color that the copy lacks, with Reader %s, until Readwise gives it one",
+  "keeps a color that the copy lacks, with Reader %s, until either side changes it",
   async (_, later) => {
     const run = await library(none);
     run.marfa.edit(run.id, { color: "blue" });
@@ -193,6 +220,9 @@ it.each([
     await run.once(later);
     expect(run.look().color).toBe("blue");
     expect(run.live().color).toBe("");
+    run.marfa.edit(run.id, { color: "green" });
+    await run.once(later);
+    expect(run.live().color).toBe("green");
     Object.assign(run.live(), { color: "pink", updated_at: now() });
     await run.once(later);
     expect(run.look().color).toBe("pink");

@@ -864,7 +864,11 @@ class Sequence {
   // purges the last one made.
   private twin(): void {
     const { server } = this.harness;
-    if (this.held.vendorIdFor === undefined || !this.on || this.twinDraw() < 0.5)
+    if (
+      this.held.vendorIdFor === undefined ||
+      !this.on ||
+      this.twinDraw() < 0.5
+    )
       return;
     const [id, twin] = [...this.twins].at(-1) ?? [];
     if (id !== undefined && twin !== undefined && this.twinDraw() < 0.7) {
