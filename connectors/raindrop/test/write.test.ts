@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { OutboundRecord } from "../../../kit/src/outbound.js";
 import type { Row } from "../../../kit/test/scripted-server.js";
 import type {
   StubBookmark,
@@ -1199,6 +1200,28 @@ describe("a bookmark whose move to Trash got no answer", () => {
       );
     },
   );
+
+  it("keeps no highlight as sent that was made after the first try", async () => {
+    w.marfa.trash(row);
+    w.raindrop.refuse(moves(), 503, undefined, 3);
+    await ok();
+    const { id } = lit("First");
+    const waits = (): unknown[] =>
+      ((w.marfa.connectorState?.["outbound"] ?? []) as OutboundRecord[]).map(
+        ({ change }) => change.item.id,
+      );
+    for (let run = 0; run < 2; run += 1) {
+      await ok();
+      expect(waits()).toEqual([row]);
+      expect(problems()).toHaveProperty(`unreachable:${id}`);
+    }
+    expect(texts()).toEqual([]);
+    await ok();
+    ends(-99, "trashed");
+    await ok();
+    expect(waits()).toEqual([]);
+    expect(w.marfa.byId(id).state).toBe("active");
+  });
 
   it("still goes to Trash with a highlight restored in Marfa", async () => {
     const first = w.raindrop.highlight(one._id, "First");
