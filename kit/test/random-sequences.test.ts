@@ -523,11 +523,7 @@ interface Thing {
   waited: boolean;
   // Made by a person in Marfa, and not known to be made at the service, which may
   // hold it all the same.
-  unmade?: {
-    asked?: Readonly<Record<string, Value>>;
-    // The mapping has moved the note since the service made it.
-    isMoved?: boolean;
-  };
+  unmade?: { asked?: Readonly<Record<string, Value>> };
   // Made by a person in Marfa.
   readonly isOwners?: true;
   // A try of its create ended with no answer, after which nothing tells what the
@@ -624,6 +620,8 @@ class Sequence {
   private newest: string | undefined;
   // When the last create found what an earlier try had made last changed.
   private foundAt: number | undefined;
+  // What the create under way found, where it keeps no request.
+  private finds: Thing | undefined;
   // Answers such a create with the item as it is by then.
   private readonly states: boolean;
   // Gives an item that is made without a note one of its own.
@@ -772,6 +770,13 @@ class Sequence {
       const twin = this.twins.get(change.item.id);
       return twin === undefined ? this.create(change) : linkOf(twin);
     };
+    this.held.found = ({ kind }) => {
+      const { finds } = this;
+      this.finds = undefined;
+      return kind !== "created" || finds === undefined
+        ? undefined
+        : { now: this.entry(finds, new Set(this.fields)), sent: this.fields };
+    };
     this.held.last = ({ item }) => {
       const one =
         this.rereads && this.restores === "made again" && this.named(item);
@@ -876,9 +881,7 @@ class Sequence {
           : inService(held);
     };
     const note = this.on && !kept.includes("note") && value("note");
-    // One that isn't made yet holds nothing there.
-    const isMade = one.open || one.unmade === undefined;
-    if (isMade && note !== false && this.strays.get(one)?.value === note)
+    if (note !== false && this.strays.get(one)?.value === note)
       this.strays.delete(one);
     return {
       source_id: linkOf(one),
@@ -1228,8 +1231,7 @@ class Sequence {
     if (failing === "after") throw new Unreachable("no answer");
   }
 
-  // Finds what an earlier try made by the request it kept, or brings it up to date
-  // where it keeps none.
+  // Finds what an earlier try made, by the request it kept or by the item's mark.
   private create(change: Change): string {
     const one = this.named(change.item);
     // One that the kind left, and came back to.
@@ -1253,7 +1255,8 @@ class Sequence {
         return [name, typeof value === "string" ? value : noStatus];
       }),
     );
-    const asked = (this.held.journaled ? one.unmade.asked : undefined) ?? asks;
+    const isKept = this.held.journaled === true || one.open;
+    const asked = (isKept ? one.unmade.asked : undefined) ?? asks;
     this.steps.push(
       `  asked to make ${one.id}: ${Object.entries(asked)
         .map(([name, value]) => `${name}=${String(value)}`)
@@ -1263,24 +1266,12 @@ class Sequence {
     this.foundAt = one.open ? one.changed : undefined;
     if (failing === "limited") throw this.busy();
     if (failing === "before") throw new Unreachable("not sent");
-    if (!one.open || !this.held.journaled) {
-      const left = one.open ? change.remapped : undefined;
+    this.finds = one.open && !this.held.journaled ? one : undefined;
+    if (!one.open) {
       one.open = true;
       one.changed = this.now();
       for (const [name, value] of Object.entries(asked)) {
         const unit = unitOf(one, name);
-        if (left?.has(name) === true) continue;
-        if (
-          name === "note" &&
-          one.unmade.isMoved === true &&
-          value === noStatus &&
-          !areAlike(unit.value("service"), noStatus)
-        )
-          this.find(
-            one,
-            "a person's edit lost to an older value",
-            `note: ${String(unit.value("service"))} cleared by a new mapping`,
-          );
         // It starts an item with no status as open.
         if (areAlike(value, noStatus))
           unit.starts(
@@ -1628,22 +1619,25 @@ class Sequence {
   }
 
   // The note stays in the field that the mapping leaves. A create that was kept
-  // before it holds the note, and so does an item that one with no journal made.
-  // Any other is sent without one, which is named if it was tried before.
+  // before it holds the note, and so does an item that was made with no answer. Any
+  // other is sent without one, which is named.
   private moveUnmade(one: Thing, note: Unit, row: Row): void {
     const held = row.properties[this.noteAt];
     const value = typeof held === "string" ? held : noStatus;
-    const asked = one.unmade?.asked;
-    const isThere = this.held.journaled === true || one.open;
+    const { asked } = one.unmade ?? {};
+    const isKept = this.held.journaled === true || one.open;
+    const sent = asked?.["note"] ?? noStatus;
+    // One emptied since is empty in the new field too, so it's still to be sent.
+    const filled = row.properties[this.otherPlace] ?? "";
+    if (value === noStatus && sent !== noStatus && filled === "") return;
     // One that stood there before the mapping filled the field isn't named.
     if (
       asked !== undefined &&
-      value !== (isThere ? asked["note"] : noStatus) &&
+      value !== (isKept ? sent : noStatus) &&
       value !== one.standing
     )
       this.strays.set(one, { place: this.noteAt, value });
-    if (one.unmade !== undefined && one.open) one.unmade.isMoved = true;
-    if (asked !== undefined && !isThere) one.isLeftOut = true;
+    if (asked !== undefined && !isKept) one.isLeftOut = true;
     note.settle();
     this.empty(one, note, row);
   }
@@ -2020,8 +2014,6 @@ class Sequence {
               unit.setAt <= this.began &&
               !this.left.has(one.id) &&
               !this.strays.has(one) &&
-              // Until the service has answered, nothing says what it was sent.
-              one.unmade === undefined &&
               one.isLeftOut !== true &&
               // One sent with no answer before the mapping moved it.
               (field !== "note" || unit.lost.size === 0)

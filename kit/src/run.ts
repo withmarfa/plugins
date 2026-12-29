@@ -5174,14 +5174,29 @@ export async function runOnce<E extends SettingsDeclaration>(
         compared,
       );
   };
+  // The word that the last try sent of a status, where one of the type's has its mark.
+  const statusSent = (
+    { fieldMap, statusWords = new Set() }: Spec,
+    status: string,
+    { properties }: Item,
+    tries: Agreement,
+  ): string | null | undefined => {
+    if (wasSent(tries, status, properties))
+      return literalOf(properties, status);
+    const last = lastSent(tries, status);
+    return last === ""
+      ? null
+      : [...statusWords, ...(fieldMap?.exactWords ?? [])].find(
+          (word) => mark(word) === last,
+        );
+  };
   const settleFound = (
     { attempted, item }: Change,
     now: Entry,
     sent: Iterable<string>,
   ): never => {
-    const { id, properties } = item;
-    const { rows, spec } = lane(item.type);
-    const status = statusOf(spec);
+    const { id, properties, type } = item;
+    const { rows, spec } = lane(type);
     const agreement = store.get(id);
     // Those of this try say nothing of what an earlier one made. The two sides have
     // agreed on what a remake is of.
@@ -5192,29 +5207,33 @@ export async function runOnce<E extends SettingsDeclaration>(
           ? agreement
           : sentBefore.get(id);
     if (agreement !== undefined && tries?.sent !== undefined) {
-      const next = agreedOn(
-        agreement,
-        Object.fromEntries(
-          [...sent].flatMap((field) => {
-            const last = lastSent(tries, field);
-            if (
-              last === undefined ||
-              // Only its word says what was sent of it, which a mark doesn't.
-              field === status ||
-              !spec.fields.includes(field)
-            )
-              return [];
-            const isAsSent = wasSent(tries, field, properties);
-            return [[field, isAsSent ? markOf(properties, field) : last]];
-          }),
-        ),
-      );
+      const status = statusOf(spec);
+      const marks: Record<string, string> = {};
+      let word: string | null | undefined;
+      for (const field of sent) {
+        const last = lastSent(tries, field);
+        if (last === undefined || !spec.fields.includes(field)) continue;
+        if (field === status) {
+          word = statusSent(spec, field, item, tries);
+          if (word === undefined) continue;
+        }
+        marks[field] = wasSent(tries, field, properties)
+          ? markOf(properties, field)
+          : last;
+      }
+      const next = agreedOn(agreement, marks);
       Reflect.deleteProperty(next, "made");
+      next.unsent = Object.fromEntries(
+        Object.entries(next.unsent ?? {}).filter(([, { asked }]) => !asked),
+      );
       if (status !== undefined)
-        next.paired = pairedAsMade(spec.fieldMap, status, {
-          type: item.type,
-          properties: {},
-        });
+        next.paired = {
+          ...pairedAsMade(spec.fieldMap, status, {
+            type,
+            properties: { [status]: word },
+          }),
+          ...(word !== undefined && { sent: word }),
+        };
       store.set(id, next);
     }
     rows.reached.add(id);
@@ -7701,9 +7720,15 @@ export async function runOnce<E extends SettingsDeclaration>(
           kind.twoWay &&
           !mirrors(kind, field, item.properties) &&
           agreement.byHand?.includes(field) !== true &&
-          markOf(raw.properties, place) !== (asked(field) ?? written(place))
-        )
-          unsent[field] = { mark: markOf(raw.properties, place), place };
+          markOf(raw.properties, place) !== written(place)
+        ) {
+          const mark = markOf(raw.properties, place);
+          unsent[field] = {
+            mark,
+            place,
+            ...(mark === asked(field) && { asked: true as const }),
+          };
+        }
       }
       store.set(
         item.id,
@@ -8090,6 +8115,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       const standing = Object.fromEntries(
         Object.entries(unsent).filter(
           ([field, edit]) =>
+            (edit.asked !== true || next.attempted === undefined) &&
             (word === undefined || field !== status) &&
             next.waiting?.[field] === undefined &&
             !sendsAgain(id, field, edit) &&

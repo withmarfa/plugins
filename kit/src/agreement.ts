@@ -329,6 +329,8 @@ export interface Unsent {
   // When a status was set that the mapping had no exact pair for, where it is
   // sent once the mapping has one.
   at?: string;
+  // A create that got no answer sent it, so it's unsent only once that made nothing.
+  asked?: true;
   // What it is from before, so it is not to be sent as it stands: the backup that
   // this instance was restored from, or the beginning of its kind.
   before?: "backup" | "kind";
