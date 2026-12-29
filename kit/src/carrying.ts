@@ -412,18 +412,24 @@ export function keepCarrying(
   if (before?.carriedAs === undefined) return answered;
   const settled = before.carriedAs.fields;
   const now = answered.state === "trashed" ? before : outOfBin(before);
-  const side = (of: "marfa" | "vendor"): Record<string, string> => ({
-    ...without(answered[of], new Set(settled)),
+  const side = <T>(of: {
+    readonly answered: Readonly<Record<string, T>> | undefined;
+    readonly now: Readonly<Record<string, T>> | undefined;
+  }): Record<string, T> => ({
+    ...without(of.answered, new Set(settled)),
     ...Object.fromEntries(
-      Object.entries(now[of]).filter(([field]) => settled.includes(field)),
+      Object.entries(of.now ?? {}).filter(([field]) => settled.includes(field)),
     ),
   });
   const next: Agreement = {
     ...answered,
-    marfa: side("marfa"),
-    vendor: side("vendor"),
+    marfa: side({ answered: answered.marfa, now: now.marfa }),
+    vendor: side({ answered: answered.vendor, now: now.vendor }),
+    sent: side({ answered: answered.sent, now: now.sent }),
     byHand: before.byHand ?? [],
   };
+  if (Object.keys(next.sent ?? {}).length === 0)
+    Reflect.deleteProperty(next, "sent");
   if (status === undefined || !settled.includes(status)) return next;
   Reflect.deleteProperty(next, "paired");
   if (before.paired !== undefined) next.paired = before.paired;

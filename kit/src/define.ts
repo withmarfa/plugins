@@ -542,13 +542,6 @@ export interface Change {
    */
   readonly attempted?: string;
   /**
-   * On a create with `attempted`, the fields that the owner's mapping has moved
-   * since. What `item` holds of them, or lacks, says nothing of what the vendor
-   * was sent, and `changed` names none: where you find what an earlier try made,
-   * leave them there as they are.
-   */
-  readonly remapped?: ReadonlySet<string>;
-  /**
    * For a create that made and linked the vendor's object but did not return:
    * when it was first sent. Nothing was agreed, so `changed` holds every field
    * the vendor has not sent back, though it holds what the create sent: send a
@@ -685,6 +678,22 @@ export interface WatchContext<E extends SettingsDeclaration> {
     now: Entry,
     sends?: Iterable<string>,
   ) => void;
+  /**
+   * Ends a create that finds what a try with no answer made, by throwing. Link the
+   * row to the item first, change nothing there, and let the error through.
+   *
+   * The kit settles the row with `now` as a read of it would, against what that try
+   * was sent, and calls `onChange` with what the person has changed since, as an
+   * update. So a change made at the vendor meanwhile is never replaced unseen.
+   *
+   * `now` is the vendor's item as just read, mapped as `run` maps it. Name in `sent`
+   * the fields that a create sends, whichever of them the row holds.
+   */
+  readonly settleFound: (
+    change: Change,
+    now: Entry,
+    sent: Iterable<string>,
+  ) => never;
   /**
    * Whether the row left the bin because the vendor brought it back, or the
    * row whose trash took it, and not because a person restored it.

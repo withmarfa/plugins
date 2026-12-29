@@ -105,6 +105,15 @@ class Service {
       // Right before a write, so it says whether the item moved on.
       now: ({ kind }) => (kind === "created" ? undefined : this.entry()),
       vendorIdFor: (change) => this.make(change),
+      found: ({ kind }) => {
+        const now = this.entry();
+        return kind === "created" &&
+          !this.journaled &&
+          this.isFound &&
+          now !== undefined
+          ? { now, sent: names }
+          : undefined;
+      },
       answer: (change) => this.take(change),
       gone: new Map(),
       last: () => this.entry(),
@@ -170,7 +179,7 @@ class Service {
     return loses;
   }
 
-  private make({ kind, item, remapped }: Change): string | undefined {
+  private make({ kind, item }: Change): string | undefined {
     if (kind !== "created") return undefined;
     const values = this.valuesOf(item.properties);
     const first = (this.asked ??= values);
@@ -178,18 +187,6 @@ class Service {
     const loses = this.fail();
     this.isFound = this.item !== undefined;
     if (this.item === undefined) this.hold({ ...this.starts, ...asked });
-    // With no journal, one that it finds is brought up to date.
-    else if (!this.journaled)
-      this.hold(
-        Object.fromEntries(
-          Object.entries({
-            ...Object.fromEntries(
-              Object.keys(first).map((name) => [name, null]),
-            ),
-            ...asked,
-          }).filter(([name]) => remapped?.has(name) !== true),
-        ),
-      );
     if (loses === "after") throw new Unreachable("no answer");
     return "v1";
   }
@@ -386,6 +383,83 @@ describe.each(ways)(
       },
     );
 
+    describe("found again after its create got no answer", () => {
+      beforeEach(async () => {
+        make({ note: "Words", due: "day 1" });
+        service.loses = "after";
+        await run();
+      });
+
+      it("keeps what somebody changed there since, and sends what a person changed", async () => {
+        service.set({ note: "Theirs" });
+        edit({ due: "day 2" });
+        await run(4);
+        expect(service.item).toMatchObject({ note: "Theirs", due: "day 2" });
+        expect(row()).toMatchObject({ note: "Theirs", due: "day 2" });
+        expect(service.edits).toEqual([{ due: "day 2" }]);
+        expect([...said]).toEqual([]);
+        await quiet();
+      });
+
+      it.each([
+        ["the person's", "kept", "Mine"],
+        ["the service's", "lost", "Theirs"],
+      ] as const)(
+        "names the conflict where both changed a text, %s last",
+        async (_, end, text) => {
+          const acts = [
+            () => {
+              service.set({ note: "Theirs" });
+            },
+            () => {
+              edit({ note: "Mine" });
+            },
+          ];
+          for (const act of end === "kept" ? acts : acts.reverse()) act();
+          await run(4);
+          expect(service.item?.["note"]).toBe(text);
+          expect(row()["note"]).toBe(text);
+          expect([...said]).toEqual([`conflict-${end}:${id}`]);
+          await quiet();
+        },
+      );
+
+      if (place === "own") return;
+
+      it("ends with no text where a person emptied it before the mapping moved it", async () => {
+        edit({ note: "" });
+        placed(place, { note: "summary" });
+        await run(4);
+        expect(service.item?.["note"] ?? null).toBeNull();
+        expect(row()["summary"] ?? "").toBe("");
+        expect([...said]).toEqual([]);
+        await quiet();
+      });
+
+      it("names an edit made before the mapping moved its field", async () => {
+        edit({ note: "Mine" });
+        placed(place, { note: "summary" });
+        await run(4);
+        expect(service.item?.["note"]).toBe("Words");
+        expect(row()).toMatchObject({ note: "Mine", summary: "Words" });
+        expect([...said]).toEqual([`edit-left:${id}`]);
+        await quiet();
+      });
+
+      it("ends with no text where a person empties the field that the mapping moved it to", async () => {
+        service.item = undefined;
+        placed(place, { note: "summary" });
+        edit({ summary: "Reworded" });
+        service.loses = "after";
+        await run();
+        edit({ summary: "" });
+        await run(4);
+        expect(service.item?.["note"] ?? null).toBeNull();
+        expect(row()["summary"] ?? "").toBe("");
+        await quiet();
+      });
+    });
+
     if (place === "mapped") {
       it.each([
         ["once", [{ note: "summary" }]],
@@ -415,10 +489,7 @@ describe.each(ways)(
               ),
             ),
           });
-          // With no journal, only the item says what its create had sent.
-          expect([...said]).toEqual(
-            journaled || moves.length === 1 ? [] : [`edit-left:${id}`],
-          );
+          expect([...said]).toEqual([]);
           await quiet();
         },
       );

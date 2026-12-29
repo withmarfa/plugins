@@ -30,8 +30,6 @@ export async function proveRaindrop(
   url: string,
 ): Promise<void> {
   const raindrop = await new RaindropStub(token).start();
-  // The connector compares when a bookmark was made with when it sent it.
-  raindrop.step = 1_000;
   try {
     const entry = resolve(
       import.meta.dirname,
@@ -240,8 +238,8 @@ export async function proveRaindrop(
           rows.get(keyOf(edited))?.properties["title"] !== "Edited a moment ago"
         )
           problems.push("the edit is not in Marfa");
-        // The stand-in's clock runs ahead of this one, so the read reaches
-        // further back.
+        // The stand-in stamps each change a minute after the last, so its
+        // clock runs ahead of this one and the read reaches further back.
         const asked = listings.map(
           (one) =>
             `${one.path}?sort=${one.query["sort"] ?? ""}${one.query["search"] === undefined ? "" : "&search"}`,

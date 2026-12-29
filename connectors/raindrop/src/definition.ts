@@ -56,7 +56,7 @@ export function connector(options: Options = {}) {
     }
     return paced.pacer;
   };
-  const writing: Writing = { pacerFor, now };
+  const writing: Writing = { pacerFor };
   return defineConnector({
     name: "raindrop",
     title: "Raindrop.io",

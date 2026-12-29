@@ -73,6 +73,8 @@ interface Shared {
   readonly covers: Covers | undefined;
   readonly hinted: boolean;
   readonly unclaimed: Unclaimed;
+  /** When the oldest bookmark last changed that was left out, itself or a highlight, since a create with no answer may have made it. */
+  left: string | undefined;
   /** The bookmark as last changed by anything but the connector's highlights. */
   readonly apart: (bookmark: RaindropBookmark) => RaindropBookmark;
   // A bookmark whose move to Trash got no answer is read again by the run that
@@ -207,6 +209,7 @@ export async function read(
       : undefined,
     hinted: context.hints !== undefined,
     unclaimed: new Unclaimed(context.pendingOutbound()),
+    left: kept.left,
     apart: (bookmark) => apartFromLit(bookmark, context.state),
     undecided: context
       .pendingOutbound()
@@ -291,18 +294,25 @@ async function readLibrary(
   } else {
     context.log.unreached({ keys: [unsettledKey] });
     Files.unreached(context.log);
+    const { left } = shared;
     if (
+      left !== undefined ||
       last.changed !== stats.changed ||
       last.trash !== stats.trash ||
       last.all !== stats.all
     ) {
+      shared.left = undefined;
+      const cutoff = cutoffOf(last);
       const settled = await readChanged(
         scope,
         client,
         shared,
-        cutoffOf(last),
+        left === undefined
+          ? cutoff
+          : Math.min(cutoff, Date.parse(left) - overlap),
         stats,
       );
+      if (!settled && left !== undefined) leaveOut(shared, left);
       // Measured from the stats it began with, so a bookmark deleted for good while it read still makes the next run sweep. One Raindrop changed under every time leaves the last read where it was.
       await save(
         scope,
@@ -370,10 +380,11 @@ async function save(
   progress: Progress,
   shared: Shared,
 ): Promise<void> {
-  const rest = without(progress, "files", "thumbs", "thumbsCursor");
+  const rest = without(progress, "files", "thumbs", "thumbsCursor", "left");
   const files = shared.files.state();
   const result = await scope.state.checkpoint(progressKey, {
     ...rest,
+    ...(shared.left !== undefined && { left: shared.left }),
     ...(files !== undefined && { files }),
     ...coversOf(shared.covers),
   });
@@ -460,7 +471,7 @@ async function readHinted(
     }
     if (
       shared.unclaimed.collection(collection) &&
-      (await leftOut(scope, shared, "collection", [id])).size > 0
+      (await leftOut(scope, "collection", [id])).size > 0
     )
       continue;
     // Raindrop named the parent, so it is taken as there.
@@ -639,15 +650,17 @@ const typeOf: Record<Kind, string> = {
 /** Those of these, which pending creates may have made, that no item in Marfa has. */
 async function leftOut(
   scope: Scope,
-  { unclaimed }: Pick<Shared, "unclaimed">,
   kind: Kind,
   ids: readonly string[],
 ): Promise<Set<string>> {
   if (ids.length === 0) return new Set();
   const known = await scope.known(typeOf[kind], ids);
-  return new Set(
-    ids.filter((id) => !known.has(id) || unclaimed.undoes(kind, id)),
-  );
+  return new Set(ids.filter((id) => !known.has(id)));
+}
+
+function leaveOut(shared: Shared, at: string | undefined): void {
+  if (at !== undefined && !(Date.parse(shared.left ?? "") <= Date.parse(at)))
+    shared.left = at;
 }
 
 async function readCollections(
@@ -680,7 +693,6 @@ async function readCollections(
   };
   const left = await leftOut(
     scope,
-    shared,
     "collection",
     collections
       .filter((collection) => unclaimed.collection(collection))
@@ -745,12 +757,22 @@ async function write(
   const { unclaimed } = shared;
   const left = await leftOut(
     scope,
-    shared,
     "bookmark",
     items
       .filter((item) => unclaimed.bookmark(item))
       .map(({ _id }) => String(_id)),
   );
+  const leftHighlights = await leftOut(
+    scope,
+    "highlight",
+    items.flatMap((item) => [...unclaimed.highlightsOf(item)]),
+  );
+  for (const { _id, highlights = [], lastUpdate } of items)
+    if (
+      left.has(String(_id)) ||
+      highlights.some((one) => leftHighlights.has(one._id))
+    )
+      leaveOut(shared, lastUpdate);
   const fresh = items.filter(
     ({ _id }) => !seen.has(_id) && !left.has(String(_id)),
   );
@@ -766,12 +788,6 @@ async function write(
   const viewOnly = fresh.some((item) => spaceOf(item) > 0)
     ? viewOnlyOf(await shared.collections())
     : new Set<number>();
-  const leftHighlights = await leftOut(
-    scope,
-    shared,
-    "highlight",
-    fresh.flatMap((item) => [...unclaimed.highlightsOf(item)]),
-  );
   const bookmarks = fresh.map((item) => {
     const bookmark = bookmarkOf(
       shared.apart(item),
@@ -1025,8 +1041,11 @@ async function sweep(
   let baseline: Read = resumed ? readOf(now(), stats) : current.started;
   let asks = unsettledAsks;
   const goneAll = new Set<string>();
-  // This sweep offers every copy and file again.
-  if (!resumed) shared.files.relist();
+  // This sweep offers every copy and file again, and reads what was left out.
+  if (!resumed) {
+    shared.files.relist();
+    shared.left = undefined;
+  }
   const ledger = await ledgerOf(scope);
   let candidates = unpack(current.candidates);
   let more = current.more === true;

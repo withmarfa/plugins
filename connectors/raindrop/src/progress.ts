@@ -34,6 +34,8 @@ export interface FilesState {
 export interface Progress {
   account?: string;
   read?: Read;
+  // From when the next read is to read again, though `read` is later.
+  left?: string;
   swept?: string;
   sweep?: Sweep;
   mark?: string;
@@ -137,6 +139,7 @@ export function progressOf(value: unknown): Progress {
   return {
     ...(typeof value["account"] === "string" && { account: value["account"] }),
     ...(isRead(value["read"]) && { read: value["read"] }),
+    ...(isTime(value["left"]) && { left: value["left"] }),
     ...(isTime(value["swept"]) && { swept: value["swept"] }),
     ...(isSweep(value["sweep"]) && { sweep: value["sweep"] }),
     ...(typeof value["mark"] === "string" && { mark: value["mark"] }),

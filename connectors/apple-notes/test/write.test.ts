@@ -524,32 +524,6 @@ describe("text added in Marfa", () => {
 });
 
 describe("a write whose answer was lost", () => {
-  it.each([false, true])(
-    "leaves a note that another item has, where the bridge takes it for the lost one of an item in the bin, taken by then %s",
-    async (isLater) => {
-      const lost = person({ title: "Same" });
-      const other = person({ title: "Same" });
-      w.bridge.dropNext = /\/v1\/notes\/notes$/;
-      await ok(w);
-      const [create] = writes(/\/v1\/notes\/notes$/);
-      const { request } = create?.body as { request: string };
-      const link = () => String(w.marfa.byId(other.id).properties["note_id"]);
-      expect([...w.bridge.notes.keys()]).toEqual([link()]);
-      // With no ID of the note it made, the bridge goes by title, folder and time.
-      w.bridge.journal.set(request, link());
-      w.marfa.trash(lost.id);
-      if (isLater) {
-        w.bridge.unavailableNext = { target: /\/delete$/, reason: "busy" };
-        await w.once();
-      }
-      await ok(w);
-      await ok(w);
-      expect(w.bridge.notes.has(link())).toBe(true);
-      expect(w.marfa.byId(other.id).state).toBe("active");
-      expect(problems(w)).toEqual({});
-    },
-  );
-
   it("to another folder goes back where the person moved the note back since", async () => {
     const work = w.bridge.folder("Work");
     const { note, row } = await held("First");
@@ -1487,10 +1461,145 @@ describe("a note put in the bin in Marfa", () => {
     expect(w.harness.lastRun().error).toContain("wait until");
   };
 
+  describe("whose create the bridge never answered", () => {
+    const post = /\/v1\/notes\/notes$/;
+    const goes = {
+      trash: (id: string) => {
+        w.marfa.trash(id);
+      },
+      purge: (id: string) => {
+        w.marfa.trash(id);
+        w.marfa.purgeById(id);
+      },
+    };
+    const ways = ["trash", "purge"] as const;
+    const said = (id: string): string | undefined =>
+      problems(w)[`apple-notes-left:${id}`];
+    const activeAt = (id: string) =>
+      w.marfa.rows.filter(
+        ({ state, properties }) =>
+          state === "active" && properties["note_id"] === id,
+      );
+
+    it.each(ways)(
+      "leaves the note that it made, on a %s, until its new item goes to the bin",
+      async (way) => {
+        const row = person({ title: "Short lived" });
+        w.bridge.loseNext = post;
+        await ok(w);
+        const [made = ""] = [...w.bridge.notes.keys()];
+        goes[way](row.id);
+        await ok(w);
+        expect(writes(post)).toHaveLength(1);
+        expect([...w.bridge.notes.keys()]).toEqual([made]);
+        expect(said(row.id)).toContain("may be it or may be yours");
+        const [again] = activeAt(made);
+        if (again === undefined) throw new Error("it didn't come in");
+        await ok(w);
+        expect(problems(w)).toEqual({});
+        w.marfa.trash(again.id);
+        await ok(w);
+        expect(w.bridge.notes.size).toBe(0);
+      },
+    );
+
+    it.each(ways)(
+      "leaves the person's own note of its title, on a %s, and makes none",
+      async (way) => {
+        const row = person({ title: "Same" });
+        w.bridge.dropNext = post;
+        await ok(w);
+        const mine = w.bridge.note(home, "Same", "Same\n\nMy own words");
+        goes[way](row.id);
+        await ok(w);
+        expect([...w.bridge.notes.keys()]).toEqual([mine.id]);
+        await ok(w);
+        expect(writes(post)).toHaveLength(1);
+        expect(activeAt(mine.id)).toHaveLength(1);
+      },
+    );
+
+    it.each(ways)(
+      "leaves the note that another item has, on a %s, and says nothing",
+      async (way) => {
+        const lost = person({ title: "Same" });
+        const other = person({ title: "Same" });
+        w.bridge.dropNext = post;
+        await ok(w);
+        const link = String(w.marfa.byId(other.id).properties["note_id"]);
+        goes[way](lost.id);
+        await ok(w);
+        await ok(w);
+        expect([...w.bridge.notes.keys()]).toEqual([link]);
+        expect(activeAt(link).map(({ id }) => id)).toEqual([other.id]);
+        expect(problems(w)).toEqual({});
+      },
+    );
+
+    it.each(ways)(
+      "leaves the one note there to another item whose create has no answer either, on a %s",
+      async (way) => {
+        const first = person({ title: "Same" });
+        const second = person({ title: "Same" });
+        // Nothing comes of the first, and the answer to the second is lost.
+        const fails = ["dropNext", "loseNext"] as const;
+        let seen = 0;
+        w.bridge.beforeWrite = (path) => {
+          const next = post.test(path) ? fails[seen] : undefined;
+          seen += 1;
+          if (next !== undefined) w.bridge[next] = post;
+        };
+        await ok(w);
+        w.bridge.beforeWrite = undefined;
+        const [made = ""] = [...w.bridge.notes.keys()];
+        goes[way](first.id);
+        await ok(w);
+        await ok(w);
+        expect([...w.bridge.notes.keys()]).toEqual([made]);
+        expect(activeAt(made).map(({ id }) => id)).toEqual([second.id]);
+      },
+    );
+
+    it.each(ways)(
+      "deletes the note that the bridge named all the same, on a %s",
+      async (way) => {
+        const row = person({ title: "Short lived" });
+        w.bridge.loseNext = post;
+        w.bridge.loseNamesId = true;
+        await ok(w);
+        expect(w.bridge.notes.size).toBe(1);
+        goes[way](row.id);
+        await ok(w);
+        expect(w.bridge.notes.size).toBe(0);
+        await ok(w);
+        expect(problems(w)).toEqual({});
+      },
+    );
+
+    it.each(ways)(
+      "leaves the named note that somebody changed after its first delete failed, on a %s",
+      async (way) => {
+        const row = person({ title: "Short lived" });
+        w.bridge.loseNext = post;
+        w.bridge.loseNamesId = true;
+        await ok(w);
+        const [made = ""] = [...w.bridge.notes.keys()];
+        goes[way](row.id);
+        w.bridge.dropNext = /\/delete$/;
+        await ok(w);
+        w.bridge.edit(made, { body: "Short lived\n\nMine" });
+        await ok(w);
+        expect([...w.bridge.notes.keys()]).toEqual([made]);
+        expect(problem("declined:")).toContain("still in Notes");
+      },
+    );
+  });
+
   it("is deleted when its delete wrote nothing, after a lost create", async () => {
     w.clock.at = w.harness.clock.now().getTime();
     const row = person({ title: "Short lived" });
     w.bridge.loseNext = /\/v1\/notes\/notes$/;
+    w.bridge.loseNamesId = true;
     await ok(w);
     w.marfa.trash(row.id);
     w.bridge.unavailableNext = { target: /\/delete$/, reason: "write_failed" };

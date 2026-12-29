@@ -197,7 +197,7 @@ it.each([
 ] as const)(
   "a copy binned after a create where %s leaves the original",
   async (_, how) => {
-    for (const [, settings, external, deleted] of highlights) {
+    for (const [, settings, external] of highlights) {
       const run = await library(settings);
       const { id } = rowOf(run, external);
       const before = standing(run);
@@ -207,14 +207,14 @@ it.each([
       await run.once().catch(() => undefined);
       run.marfa.trash(copy.id);
       await run.once().catch(() => undefined);
-      expect(deletes(run)).not.toContain(deleted);
-      expect(standing(run)).toEqual(before);
+      expect(deletes(run)).toEqual([]);
+      expect(standing(run)).toEqual(expect.arrayContaining(before));
       expect(run.marfa.byId(id).state).toBe("active");
     }
   },
 );
 
-it("a copy whose run was killed as Readwise made it takes only that one along", async () => {
+it("a copy binned after its run was killed as Readwise made it leaves that one, which comes in", async () => {
   const run = await library({});
   const { id } = rowOf(run, "k-21");
   const before = standing(run);
@@ -226,7 +226,14 @@ it("a copy whose run was killed as Readwise made it takes only that one along", 
   expect(standing(run)).toHaveLength(before.length + 1);
   run.marfa.trash(copy.id);
   await run.once();
-  expect(standing(run)).toEqual(before);
+  await run.once();
+  const [made] = standing(run).filter((one) => !before.includes(one));
+  expect(standing(run)).toHaveLength(before.length + 1);
+  const rows = run.marfa.rows.filter(
+    ({ properties }) => properties["readwise_id"] === String(made),
+  );
+  expect(rows.map(({ state }) => state)).toEqual(["active"]);
+  expect(run.marfa.byId(id).state).toBe("active");
 });
 
 describe("a highlight kind on another type", () => {

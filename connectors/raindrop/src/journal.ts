@@ -1,19 +1,14 @@
 import type { JsonValue, OutboundIntent } from "@withmarfa/connector";
-import {
-  unsorted,
-  type RaindropBookmark,
-  type RaindropCollection,
-  type RaindropHighlight,
+import type {
+  RaindropBookmark,
+  RaindropCollection,
+  RaindropHighlight,
 } from "./client.js";
-import { spaceOf } from "./rows.js";
 
 export type Kind = "bookmark" | "collection" | "highlight";
 
-// A create whose answer was lost made only what is new since this snapshot, so no clock is compared to link it.
-export type Making = {
-  /** When it was last sent, by this machine's clock. */
-  sent?: string;
-} & (
+// A create whose answer was lost made only what is new since this snapshot, so no clock is compared.
+export type Making =
   | {
       op: "create";
       kind: "bookmark";
@@ -36,13 +31,14 @@ export type Making = {
       bookmark: string;
       body: { text: string; note?: string; color?: string };
       before: string[];
-    }
-);
+    };
 
 export interface Undoing {
   op: "delete";
   kind: Kind;
   made: string;
+  /** As `sendDelete` keeps it. None where 0.0.62 kept the delete of what looked like what the create made. */
+  version?: string | null;
   bookmark?: string;
 }
 
@@ -75,6 +71,12 @@ export function requestOf(value: JsonValue): Request | undefined {
   }
   return value as unknown as Request;
 }
+
+/** The ID of what a kept write made, where Raindrop or the row said so. */
+export const madeIn = (request: Request): string | undefined =>
+  request.op === "delete" && request.version === undefined
+    ? undefined
+    : { made: undefined, ...request }.made;
 
 /** The highlights a kept create may have made: one the bookmark did not
  *  hold before, with the text, note and color the create sent. Raindrop
@@ -133,35 +135,6 @@ export function collectionMadeBy(
   );
 }
 
-const clocksApartMs = 10 * 60 * 1000;
-
-/** Whether something was made as a create was sent, rather than by the owner before or after it. */
-export function isMadeAt(
-  { created = "" }: { created?: string },
-  sent = "",
-): boolean {
-  return Math.abs(Date.parse(created) - Date.parse(sent)) <= clocksApartMs;
-}
-
-/** Whether a bookmark holds nothing that its create didn't send, which the owner would have added. */
-export function isAsMade(
-  { body, into }: Extract<Making, { kind: "bookmark" }>,
-  bookmark: RaindropBookmark,
-): boolean {
-  const note = typeof body["note"] === "string" ? body["note"] : "";
-  const sent = new Set(
-    ((body["tags"] ?? []) as string[]).map((tag) => tag.toLowerCase()),
-  );
-  const { $id } = body["collection"] as { $id: number };
-  return (
-    (bookmark.note ?? "").trim() === note.trim() &&
-    (bookmark.tags ?? []).every((tag) => sent.has(tag.toLowerCase())) &&
-    (bookmark.important !== true || body["important"] === true) &&
-    (bookmark.highlights ?? []).length === 0 &&
-    [$id, into, unsorted].includes(spaceOf(bookmark))
-  );
-}
-
 // A read leaves these out, unless an item in Marfa has them already: the create links its own row to what it made, and a read that wrote it first would make a second row. A create refused with 429 made nothing.
 export class Unclaimed {
   private readonly bookmarks: Extract<Making, { kind: "bookmark" }>[] = [];
@@ -200,21 +173,16 @@ export class Unclaimed {
     }
   }
 
-  /** Whether a trash is taking away what its create made. */
-  undoes(kind: Kind, id: string): boolean {
-    return this.undone.get(kind)?.has(id) === true;
-  }
-
   bookmark(bookmark: RaindropBookmark): boolean {
     return (
-      this.undoes("bookmark", String(bookmark._id)) ||
+      this.undone.get("bookmark")?.has(String(bookmark._id)) === true ||
       this.bookmarks.some((request) => bookmarkMadeBy(request, bookmark))
     );
   }
 
   collection(collection: RaindropCollection): boolean {
     return (
-      this.undoes("collection", String(collection._id)) ||
+      this.undone.get("collection")?.has(String(collection._id)) === true ||
       this.collections.some((request) => collectionMadeBy(request, collection))
     );
   }

@@ -959,6 +959,14 @@ export function withSent(
   return { ...agreement, sent: Object.fromEntries(sent) };
 }
 
+export const lastSent = (
+  { sent }: Agreement,
+  field: string,
+): string | undefined => {
+  const last = sent?.[field]?.at(-1);
+  return last === undefined ? undefined : markOfSent(last);
+};
+
 export const wasSent = (
   { sent }: Agreement,
   field: string,

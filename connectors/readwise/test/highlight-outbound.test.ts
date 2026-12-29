@@ -730,13 +730,33 @@ describe("the bin", () => {
       ["purged", book],
       ["trashed", article],
       ["purged", article],
-    ] as const)("%s deletes what it made", async (kind, source) => {
-      const item = await lose(source);
-      expect(left()).toHaveLength(1);
-      await run.change(bin(item, kind));
-      expect(left()).toEqual([]);
-      expect(run.intents.size).toBe(0);
-    });
+    ] as const)(
+      "%s leaves what it may have made, and says how to delete it",
+      async (kind, source) => {
+        const item = await lose(source);
+        await run.change(bin(item, kind));
+        expect(left()).toHaveLength(1);
+        expect(run.intents.size).toBe(0);
+        expect(run.conditions.get(`highlight-left:${item.id}`)).toContain(
+          "put that in the bin",
+        );
+      },
+    );
+
+    it.each([book, article])(
+      "deletes what the row was linked to just before the run was killed",
+      async (source) => {
+        const item = await lose(source);
+        const [{ id } = { id: "" }] = left();
+        await run.context.setLink(
+          item,
+          `primary:${source === book ? "" : "reader-"}highlight:${String(id)}`,
+        );
+        await run.change(bin(item));
+        expect(left()).toEqual([]);
+        expect(run.intents.size).toBe(0);
+      },
+    );
 
     it.each([book, article])(
       "that made nothing deletes nothing",
@@ -758,6 +778,7 @@ describe("the bin", () => {
         await run.change(bin(item));
         expect(left()).toHaveLength(1);
         expect(run.intents.size).toBe(0);
+        expect([...run.conditions.keys()]).toEqual([]);
       },
     );
 
@@ -775,37 +796,23 @@ describe("the bin", () => {
       expect(run.intents.size).toBe(0);
     });
 
-    it.each([
-      [
-        "leaves the person's own newer highlight of the passage where Reader refused it",
-        false,
-      ],
-      [
-        "deletes what a try before made, whatever Reader said to a later one",
-        true,
-      ],
-    ])("%s", async (_, isMade) => {
+    it("leaves the person's own newer highlight of the passage where Reader refused it", async () => {
       const change = made(article, {}, { connections: {} });
       Object.assign(change.item.properties, {
         reader_parent_id: "doc-1",
         readwise_source: "reader",
       });
-      if (isMade) {
-        run.vendor.fail("lost", /^POST/);
-        await expect(run.change(change)).rejects.toBeInstanceOf(Unreachable);
-      }
       run.vendor.fail("missing", /^POST/);
       await expect(run.change(change)).rejects.toBeInstanceOf(Refused);
-      if (!isMade)
-        run.vendor.documents.set("theirs", {
-          id: "theirs",
-          category: "highlight",
-          parent_id: "doc-1",
-          content: "a new passage",
-          created_at: new Date().toISOString(),
-        });
+      run.vendor.documents.set("theirs", {
+        id: "theirs",
+        category: "highlight",
+        parent_id: "doc-1",
+        content: "a new passage",
+        created_at: new Date().toISOString(),
+      });
       await run.change(bin(change.item));
-      expect(left()).toHaveLength(isMade ? 0 : 1);
+      expect(left()).toHaveLength(1);
       expect(run.intents.size).toBe(0);
     });
 
@@ -817,39 +824,14 @@ describe("the bin", () => {
         content: "a new passage",
         created_at: "2026-01-01T00:00:00Z",
       });
-      await run.change(bin(await lose(article)));
+      const item = await lose(article);
+      const [made] = left().filter(({ id }) => id !== "theirs");
+      run.vendor.documents.delete(String(made?.id));
+      await run.change(bin(item));
       expect(left()).toHaveLength(1);
       expect(run.intents.size).toBe(0);
+      expect([...run.conditions.keys()]).toEqual([]);
     });
-
-    it.each([
-      ["made a minute before", -60_000, {}, undefined],
-      ["made ten minutes after", 600_000, {}, undefined],
-      ["with a note", 0, { notes: "Theirs" }, undefined],
-      ["with a tag", 0, { tags: { theirs: { name: "theirs" } } }, undefined],
-      ["in a color", 0, {}, "blue"],
-    ])(
-      "waits where the highlight in Reader, %s, may be the person's",
-      async (_, offset, more, color) => {
-        const item = await lose(article);
-        const held = [...run.vendor.documents.values()].at(-1);
-        Object.assign(held ?? {}, {
-          ...more,
-          created_at: new Date(Date.now() + offset).toISOString(),
-        });
-        const exported = run.vendor.sources
-          .flatMap(({ highlights }) => highlights)
-          .find((one) => one.external_id === held?.id);
-        Object.assign(exported ?? {}, { color });
-        await expect(run.change(bin(item))).rejects.toThrow("may be yours");
-        expect(left()).toHaveLength(1);
-        expect(run.intents.size).toBe(1);
-
-        run.vendor.documents.delete(String(held?.id));
-        await run.change(bin(item));
-        expect(run.intents.size).toBe(0);
-      },
-    );
 
     it.each([
       [book, /GET .v2.export/],
@@ -860,7 +842,8 @@ describe("the bin", () => {
       await expect(run.change(bin(item))).rejects.toBeInstanceOf(Unreachable);
       expect(run.intents.size).toBe(1);
       await run.change(bin(item));
-      expect(left()).toEqual([]);
+      expect(run.intents.size).toBe(0);
+      expect(run.conditions.has(`highlight-left:${item.id}`)).toBe(true);
     });
   });
 

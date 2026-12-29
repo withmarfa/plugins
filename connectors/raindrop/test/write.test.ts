@@ -424,9 +424,8 @@ describe("a create whose answer was lost", () => {
     expect(problems()).toEqual({});
   });
 
-  it("is undone by a trash that overtakes it, and made no more", async () => {
+  it("is made no more once a trash overtakes it, and stays", async () => {
     await ok();
-    later(0);
     w.raindrop.lose(/^POST raindrop$/);
     const row = person(bookmarkType, {
       url: "https://example.org/gone",
@@ -436,11 +435,10 @@ describe("a create whose answer was lost", () => {
     w.marfa.trash(row.id);
     await ok();
     expect(sent("POST", "raindrop")).toHaveLength(1);
-    const [made] = [...w.raindrop.bookmarks.values()];
-    expect(made?.collection.$id).toBe(-99);
-    expect(sent("DELETE", /^raindrop\//)).toHaveLength(0);
     await ok();
     expect(sent("POST", "raindrop")).toHaveLength(1);
+    const [made] = [...w.raindrop.bookmarks.values()];
+    expect(made?.collection.$id).toBe(-1);
   });
 });
 
@@ -1291,7 +1289,6 @@ describe("a bookmark whose move to Trash got no answer", () => {
   });
 
   it("still goes to Trash where a highlight that may have been made is binned too", async () => {
-    later(0);
     const { id } = lit("First");
     w.raindrop.lose(moves());
     await ok();
@@ -1305,7 +1302,7 @@ describe("a bookmark whose move to Trash got no answer", () => {
     await ok();
     await ok();
     ends(-99, "trashed");
-    expect(texts()).toEqual([]);
+    expect(texts()).toEqual(["First"]);
   });
 
   it("brings its row back where somebody took it out of Trash, and then takes the highlight", async () => {
@@ -2549,6 +2546,45 @@ function between(
 
 const writing = (method: string): boolean => method !== "GET";
 
+// Makes a bookmark in Marfa that the connector knows Raindrop has, but is yet to
+// file in its collection, which isn't made again.
+async function unfiled(settings?: Record<string, unknown>) {
+  const top = w.raindrop.collection("Top");
+  await ok(settings);
+  const { id } = collectionRow(top._id);
+  const row = person(bookmarkType, { url: "https://example.org/unfiled" });
+  w.marfa.drawEdge(row.id, id, "in-collection");
+  w.marfa.trash(id);
+  w.raindrop.lose(/^POST raindrop$/);
+  await run(settings);
+  w.marfa.restore(id);
+  w.raindrop.refuse(/^POST collection$/, 503, undefined, 9);
+  await run(settings);
+  w.raindrop.recover();
+  const [made = 0] = [...w.raindrop.bookmarks.keys()];
+  const [held] = (w.marfa.connectorState?.["outbound"] ??
+    []) as OutboundRecord[];
+  expect(held?.request).toMatchObject({ op: "create", made: String(made) });
+  later(600_000);
+  return { row, made };
+}
+
+// Restores a collection that Raindrop deleted, which has it again but not yet what
+// it held.
+async function unfilled(title: string) {
+  const top = w.raindrop.collection(title);
+  const one = w.raindrop.bookmark("Held", { collection: { $id: top._id } });
+  await ok();
+  const { id } = collectionRow(top._id);
+  w.marfa.trash(id);
+  await ok();
+  w.marfa.restore(id);
+  w.raindrop.refuse(/^PUT raindrops\/-1$/, 503);
+  await run();
+  const [made = 0] = [...w.raindrop.collections.keys()];
+  return { id, made, held: one._id };
+}
+
 describe("a trash never deletes for good", () => {
   it("moves to Trash with a write that is safe when the bookmark got there first", async () => {
     const a = w.raindrop.collection("A");
@@ -2566,27 +2602,17 @@ describe("a trash never deletes for good", () => {
     });
   });
 
-  it("undoes a lost create the same way", async () => {
-    await ok();
-    later(0);
-    w.raindrop.lose(/^POST raindrop$/);
-    const row = person(bookmarkType, {
-      url: "https://example.org/undo",
-      title: "Undo",
-    });
-    await run();
-    const [made] = [...w.raindrop.bookmarks.values()];
-    if (made === undefined) throw new Error("not made");
+  it("undoes a create that it was yet to file the same way", async () => {
+    const { row, made } = await unfiled();
     w.marfa.trash(row.id);
     between(
-      (method, path) =>
-        writing(method) && path === `raindrop/${String(made._id)}`,
+      (method, path) => writing(method) && path === `raindrop/${String(made)}`,
       () => {
-        w.raindrop.toTrash(made._id);
+        w.raindrop.toTrash(made);
       },
     );
     await ok();
-    expect(w.raindrop.bookmarks.get(made._id)?.collection.$id).toBe(-99);
+    expect(w.raindrop.bookmarks.get(made)?.collection.$id).toBe(-99);
     expect(sent("DELETE", /^raindrop\//)).toHaveLength(0);
   });
 });
@@ -2601,8 +2627,6 @@ describe("a trash that overtakes a create with no answer", () => {
     readonly make: () => Row;
     /** Makes one just like it in Raindrop, as the owner would, and answers its ID. */
     readonly own: () => string;
-    /** Adds to it in Raindrop what no create sends. */
-    readonly add: (id: string) => void;
     /** Those that Raindrop has outside Trash. */
     readonly held: () => string[];
   }
@@ -2618,9 +2642,6 @@ describe("a trash that overtakes a create with no answer", () => {
       post: /^POST raindrop$/,
       make: () => person(bookmarkType, same),
       own: () => String(w.raindrop.bookmark("Same", { link: same.url })._id),
-      add: (id) => {
-        w.raindrop.edit(Number(id), { note: "Mine" });
-      },
       held: () =>
         [...w.raindrop.bookmarks.values()]
           .filter(
@@ -2634,9 +2655,6 @@ describe("a trash that overtakes a create with no answer", () => {
       post: /^POST collection$/,
       make: () => person(collectionType, { title: "Same" }),
       own: () => String(w.raindrop.collection("Same")._id),
-      add: (id) => {
-        w.raindrop.move(page._id, Number(id));
-      },
       held: () => [...w.raindrop.collections.keys()].map(String),
     },
     highlight: {
@@ -2649,7 +2667,6 @@ describe("a trash that overtakes a create with no answer", () => {
         return row;
       },
       own: () => w.raindrop.highlight(page._id, "Same", "yellow")._id,
-      add: () => undefined,
       held: texts,
     },
   };
@@ -2681,8 +2698,73 @@ describe("a trash that overtakes a create with no answer", () => {
     await ok(purges);
   });
 
+  const saidOf = ({ id }: Row): string | undefined =>
+    problems()[`raindrop-left:${id}`];
+  const activeAt = (id: string, one: Case): Row[] =>
+    w.marfa.rows.filter(
+      ({ type, state, properties }) =>
+        type === one.type && state === "active" && properties[one.link] === id,
+    );
+
   it.each(ways)(
-    "leaves the $kind that another item holds, on a $way",
+    "leaves the $kind that the create made, on a $way, until its new item goes to the bin",
+    async ({ kind, way }) => {
+      const one = of(kind);
+      const row = one.make();
+      w.raindrop.lose(one.post);
+      await run(purges);
+      const [made = ""] = one.held();
+      goes[way](row);
+      await ok(purges);
+      expect(one.held()).toEqual([made]);
+      expect(saidOf(row)).toContain(`may be it or may be yours (${made})`);
+      const [again] = activeAt(made, one);
+      if (again === undefined) throw new Error("it didn't come in");
+      expect(again.id).not.toBe(row.id);
+      await ok(purges);
+      expect(problems()).toEqual({});
+      goes.trash(again);
+      await ok(purges);
+      expect(one.held()).toEqual([]);
+    },
+  );
+
+  it.each(ways)(
+    "leaves the $kind that the owner made a moment later, where the create never landed, on a $way",
+    async ({ kind, way }) => {
+      const one = of(kind);
+      const row = one.make();
+      w.raindrop.refuse(one.post, 503);
+      await run(purges);
+      later(60_000);
+      const id = one.own();
+      goes[way](row);
+      await ok(purges);
+      expect(saidOf(row)).toContain(id);
+      await ok(purges);
+      expect(one.held()).toEqual([id]);
+      expect(activeAt(id, one)).toHaveLength(1);
+      expect(problems()).toEqual({});
+    },
+  );
+
+  it.each(ways)(
+    "says nothing of a $kind that never landed, on a $way",
+    async ({ kind, way }) => {
+      const one = of(kind);
+      const row = one.make();
+      w.raindrop.refuse(one.post, 503);
+      await run(purges);
+      goes[way](row);
+      await ok(purges);
+      await ok(purges);
+      expect(one.held()).toEqual([]);
+      expect(problems()).toEqual({});
+    },
+  );
+
+  it.each(ways)(
+    "leaves the $kind that another item holds, and says nothing, on a $way",
     async ({ kind, way }) => {
       const one = of(kind);
       const first = one.make();
@@ -2692,25 +2774,10 @@ describe("a trash that overtakes a create with no answer", () => {
       expect(one.held()).toEqual([linkOf(second, one)]);
       goes[way](first);
       await ok(purges);
+      expect(problems()).toEqual({});
       await ok(purges);
       expect(one.held()).toEqual([linkOf(second, one)]);
       expect(w.marfa.byId(second.id).state).toBe("active");
-      expect(problems()).toEqual({});
-    },
-  );
-
-  it.each(ways)(
-    "takes away the $kind that the create made, on a $way",
-    async ({ kind, way }) => {
-      const one = of(kind);
-      const row = one.make();
-      w.raindrop.lose(one.post);
-      await run(purges);
-      expect(one.held()).toHaveLength(1);
-      goes[way](row);
-      await ok(purges);
-      expect(one.held()).toEqual([]);
-      await ok(purges);
       expect(problems()).toEqual({});
     },
   );
@@ -2724,83 +2791,100 @@ describe("a trash that overtakes a create with no answer", () => {
       w.raindrop.lose(one.post);
       w.raindrop.refuse(one.post, 503);
       await run(purges);
-      expect(one.held()).toHaveLength(1);
+      const [made = ""] = one.held();
       goes[way](first);
       await ok(purges);
       await ok(purges);
-      expect(one.held()).toEqual([linkOf(second, one)]);
+      expect(one.held()).toEqual([made]);
+      expect(activeAt(made, one).map(({ id }) => id)).toEqual([second.id]);
       expect(problems()).toEqual({});
     },
   );
 
-  it.each(kinds)(
-    "takes away the one %s there where both items it may be of are in the bin",
-    async (kind) => {
-      const one = of(kind);
-      const rows = [one.make(), one.make()];
-      w.raindrop.lose(one.post);
-      w.raindrop.refuse(one.post, 503);
-      await run(purges);
-      for (const row of rows) goes.trash(row);
-      await ok(purges);
-      await ok(purges);
-      expect(one.held()).toEqual([]);
-      expect(problems()).toEqual({});
-    },
-  );
-
-  it.each(kinds)(
-    "leaves a %s that another item took after its delete failed",
-    async (kind) => {
-      const one = of(kind);
-      const first = one.make();
-      w.raindrop.lose(one.post);
-      await run(purges);
-      const [made] = one.held();
-      goes.trash(first);
-      const removes = {
-        bookmark: /^PUT raindrop\//,
-        collection: /^DELETE /,
-        highlight: /^PUT raindrop\//,
-      }[kind];
-      if (removes !== undefined) w.raindrop.refuse(removes, 503);
-      await run(purges);
-      expect(one.held()).toEqual([made]);
-      const second = w.marfa.insert(
-        undefined,
-        { ...w.marfa.byId(first.id).properties, [one.link]: made },
-        one.type,
-        "person",
-      );
-      await ok(purges);
-      await ok(purges);
-      expect(one.held()).toEqual([made]);
-      expect(w.marfa.byId(second.id).state).toBe("active");
-    },
-  );
-
-  it.each(kinds)(
-    "takes away the %s of a create that 0.0.61 sent",
-    async (kind) => {
+  it.each(ways)(
+    "brings in each $kind that may be it at the next run, though reads have passed it, on a $way",
+    async ({ kind, way }) => {
       const one = of(kind);
       const row = one.make();
       w.raindrop.lose(one.post);
       await run(purges);
+      // The create waits, since the connector can't tell which of the two it made.
+      one.own();
+      const both = one.held();
+      expect(both).toHaveLength(2);
+      for (let hours = 0; hours < 36; hours += 9) {
+        later(9 * 3_600_000);
+        w.raindrop.bookmark(`Later ${String(hours)}`);
+        await run(purges);
+        expect(both.flatMap((id) => activeAt(id, one))).toEqual([]);
+      }
+      goes[way](row);
+      await ok(purges);
+      await ok(purges);
+      expect(both.flatMap((id) => activeAt(id, one))).toHaveLength(2);
+      expect(problems()).toEqual({});
+    },
+  );
+
+  it.each(ways)(
+    "takes away the $kind that its row was linked to just before the run was killed, on a $way",
+    async ({ kind, way }) => {
+      const one = of(kind);
+      const row = one.make();
+      const { states, agreements } = w.marfa;
+      const kept: { states: typeof states; agreements: typeof agreements }[] =
+        [];
+      between(
+        (method, path) => one.post.test(`${method} ${path}`),
+        () => {
+          kept.push(structuredClone({ states, agreements }));
+        },
+      );
+      await run(purges);
+      const [then] = kept;
+      if (then === undefined) throw new Error("nothing was sent");
+      // Leaves what the connector had saved by then, as a killed run does.
+      states.clear();
+      for (const [key, value] of then.states) states.set(key, value);
+      agreements.clear();
+      for (const [key, value] of then.agreements) agreements.set(key, value);
+      expect(one.held()).toEqual([linkOf(row, one)]);
+      later(600_000);
+      goes[way](row);
+      await ok(purges);
+      expect(one.held()).toEqual([]);
+      await ok(purges);
+      expect(problems()).toEqual({});
+    },
+  );
+
+  it.each(ways)(
+    "deletes no $kind that 0.0.62 had found by comparing, on a $way",
+    async ({ kind, way }) => {
+      const one = of(kind);
+      const row = one.make();
+      w.raindrop.lose(one.post);
+      await run(purges);
+      const [made = ""] = one.held();
       const [record] = (w.marfa.connectorState?.["outbound"] ??
         []) as OutboundRecord[];
       if (record === undefined) throw new Error("nothing is journaled");
       const { token, acknowledged, ...intent } = record;
-      const request = intent.request as { sent?: string };
-      expect([typeof token, acknowledged, typeof request.sent]).toEqual([
-        "string",
-        false,
-        "string",
-      ]);
-      delete request.sent;
-      Object.assign(record, { request, token: outboundToken(intent) });
-      goes.trash(row);
+      expect([typeof token, acknowledged]).toEqual(["string", false]);
+      intent.request = {
+        op: "delete",
+        kind,
+        made,
+        ...(kind === "highlight" && { bookmark: String(page._id) }),
+      };
+      Object.assign(record, intent, { token: outboundToken(intent) });
+      goes[way](row);
       await ok(purges);
-      expect(one.held()).toEqual([]);
+      expect(one.held()).toEqual([made]);
+      expect(saidOf(row)).toContain(made);
+      await ok(purges);
+      expect(activeAt(made, one)).toHaveLength(1);
+      expect(problems()).toEqual({});
     },
   );
 
@@ -2833,39 +2917,127 @@ describe("a trash that overtakes a create with no answer", () => {
     },
   );
 
-  it.each(ways)(
-    "leaves a $kind that the owner made hours later, and says so, on a $way",
-    async ({ kind, way }) => {
-      const one = of(kind);
-      const row = one.make();
-      w.raindrop.refuse(one.post, 503);
+  it("names the bookmark that the create made where somebody has renamed it in Raindrop", async () => {
+    const one = of("bookmark");
+    const row = one.make();
+    w.raindrop.lose(one.post);
+    await run();
+    const [made = ""] = one.held();
+    w.raindrop.edit(Number(made), { title: "Renamed" });
+    w.marfa.trash(row.id);
+    await ok();
+    expect(saidOf(row)).toContain(made);
+    expect(one.held()).toEqual([made]);
+  });
+});
+
+describe("a trash of what Raindrop said it had made, but the connector was yet to finish", () => {
+  const purges = { raindrop_purge_deletes: true };
+  const goes = {
+    trash: (id: string) => {
+      w.marfa.trash(id);
+    },
+    purge: (id: string) => {
+      w.marfa.trash(id);
+      w.marfa.purgeById(id);
+    },
+  };
+  const ways = ["trash", "purge"] as const;
+  const spaceOf = (id: number): number | undefined =>
+    w.raindrop.bookmarks.get(id)?.collection.$id;
+
+  it.each(ways)("deletes a bookmark, on a %s", async (way) => {
+    const { row, made } = await unfiled(purges);
+    goes[way](row.id);
+    await ok(purges);
+    await ok(purges);
+    expect(spaceOf(made)).toBe(way === "trash" ? -99 : undefined);
+    expect(problems()).toEqual({});
+  });
+
+  it.each(
+    ways.flatMap((way) =>
+      (
+        [
+          [
+            "got a note",
+            (id) => {
+              w.raindrop.edit(id, { note: "Mine" });
+            },
+          ],
+          [
+            "was taken out of Trash",
+            (id) => {
+              w.raindrop.move(id, -1);
+            },
+          ],
+        ] as [string, (id: number) => void][]
+      ).map(([what, act]) => ({ way, what, act })),
+    ),
+  )(
+    "leaves a bookmark that $what after its first delete, on a $way, and says so",
+    async ({ way, what, act }) => {
+      const { row, made } = await unfiled(purges);
+      goes[way](row.id);
+      const moves = new RegExp(`^PUT raindrop/${String(made)}$`);
+      if (what === "got a note") w.raindrop.refuse(moves, 503);
+      else w.raindrop.lose(moves);
       await run(purges);
-      later(3 * 3_600_000);
-      const id = one.own();
-      goes[way](row);
+      act(made);
       await ok(purges);
-      expect(one.held()).toEqual([id]);
-      expect(Object.values(problems()).join()).toContain(
-        `it may have made or that may be yours (${id})`,
+      expect(spaceOf(made)).not.toBe(-99);
+      expect(Object.keys(problems())).toContain(
+        `${way === "trash" ? "revived" : "raindrop-left"}:${row.id}`,
       );
-      if (way === "trash") {
-        w.marfa.restore(row.id);
-        await ok(purges);
-        expect(linkOf(row, one)).toBe(id);
-      }
       await ok(purges);
       await ok(purges);
-      expect(one.held()).toEqual([id]);
+      expect(spaceOf(made)).not.toBe(-99);
       expect(
         w.marfa.rows.filter(
-          ({ type, state, properties }) =>
-            type === one.type &&
-            state === "active" &&
-            properties[one.link] === id,
+          ({ state, properties }) =>
+            state === "active" && properties["raindrop_id"] === String(made),
         ),
       ).toHaveLength(1);
+      expect(problems()).toEqual({});
     },
   );
+
+  it.each(ways)(
+    "sends the delete of an untouched bookmark again, on a %s",
+    async (way) => {
+      const { row, made } = await unfiled(purges);
+      goes[way](row.id);
+      w.raindrop.refuse(new RegExp(`^PUT raindrop/${String(made)}$`), 503);
+      await run(purges);
+      expect(spaceOf(made)).not.toBe(-99);
+      await ok(purges);
+      expect(spaceOf(made)).toBe(way === "trash" ? -99 : undefined);
+    },
+  );
+
+  it("leaves a collection that was filled after its first delete", async () => {
+    const { id, made } = await unfilled("Top");
+    w.marfa.trash(id);
+    w.raindrop.refuse(/^DELETE collection\//, 503);
+    await run();
+    expect(w.raindrop.collections.has(made)).toBe(true);
+    const mine = w.raindrop.bookmark("Mine", { collection: { $id: made } });
+    await ok();
+    await ok();
+    expect(w.raindrop.collections.has(made)).toBe(true);
+    expect(spaceOf(mine._id)).toBe(made);
+  });
+
+  it("deletes a collection again that stayed empty after its first delete", async () => {
+    const { id, made, held } = await unfilled("Top");
+    w.marfa.trash(id);
+    w.raindrop.refuse(/^DELETE collection\//, 503);
+    await run();
+    expect(w.raindrop.collections.has(made)).toBe(true);
+    await ok();
+    expect(w.raindrop.collections.has(made)).toBe(false);
+    expect(spaceOf(held)).toBe(-1);
+  });
 });
 
 describe("a purge of a bookmark in the run that first changes one of its highlights", () => {
@@ -2918,31 +3090,79 @@ describe("a purge of a bookmark in the run that first changes one of its highlig
     expect(problems()).not.toHaveProperty("purges-let-go:returned");
   });
 
-  it.each(["before", "after"])(
-    "is let go where somebody changes the bookmark in Raindrop %s the highlight",
-    async (when) => {
+  const edits = {
+    "a note": () => {
+      w.raindrop.edit(one._id, { note: "Mine" });
+    },
+    "a highlight of their own": () => {
+      w.raindrop.highlight(one._id, "Mine");
+    },
+  };
+  const moments = {
+    "well before": undefined,
+    "just before": (method: string, path: string) =>
+      changes().test(`${method} ${path}`),
+    after: (method: string, path: string) =>
+      method === "GET" && path === "raindrops/0",
+  };
+
+  it.each(
+    Object.keys(edits).flatMap((what) =>
+      Object.keys(moments).map((when) => ({ what, when })),
+    ),
+  )(
+    "is let go where somebody adds $what in Raindrop $when the highlight",
+    async ({ what, when }) => {
       make("Second");
       w.raindrop.refuse(changes(), 503);
       await run();
       purge();
-      const edit = (): void => {
-        w.raindrop.edit(one._id, { note: "Mine" });
-      };
-      if (when === "before") edit();
-      else
-        between(
-          (method, path) => method === "GET" && path === "raindrops/0",
-          edit,
-        );
+      const act = edits[what as keyof typeof edits];
+      const at = moments[when as keyof typeof moments];
+      if (at === undefined) act();
+      else between(at, act);
       await ok();
       await ok();
-      expect(w.raindrop.bookmarks.get(one._id)?.collection.$id).toBe(-1);
+      const { collection, note, highlights } =
+        w.raindrop.bookmarks.get(one._id) ?? {};
+      expect(collection?.$id).toBe(-1);
+      expect([note, ...(highlights ?? []).map(({ text }) => text)]).toContain(
+        "Mine",
+      );
       expect(
-        w.marfa.rows.find(({ properties }) => properties["notes"] === "Mine")
-          ?.state,
-      ).toBe("active");
+        w.marfa.rows.filter(
+          ({ state, properties }) =>
+            state === "active" && properties["raindrop_id"] === String(one._id),
+        ),
+      ).toHaveLength(1);
     },
   );
+
+  it("is let go, and said to be, where Raindrop never answers about the highlight", async () => {
+    make("Second");
+    w.raindrop.refuse(changes(), 503);
+    await run();
+    purge();
+    w.raindrop.lose(changes());
+    await ok();
+    expect(problems()).toHaveProperty("purges-let-go:returned");
+    await ok();
+    expect(w.raindrop.bookmarks.get(one._id)?.collection.$id).toBe(-1);
+  });
+
+  it("keeps a later note of Raindrop's over an earlier one of Marfa's, written just before the highlight", async () => {
+    make("Second");
+    w.raindrop.refuse(changes(), 503);
+    await run();
+    later(600_000);
+    w.marfa.edit(row, { notes: "Earlier" });
+    later(600_000);
+    between(moments["just before"], edits["a note"]);
+    await ok();
+    await ok();
+    expect(w.raindrop.bookmarks.get(one._id)?.note).toBe("Mine");
+    expect(w.marfa.byId(row).properties["notes"]).toBe("Mine");
+  });
 });
 
 describe("a token for another account", () => {
@@ -3059,22 +3279,12 @@ describe("a lost create is matched only on proof", () => {
 });
 
 describe("a collection delete never sends a bookmark to Trash", () => {
-  it("empties a collection whose create was lost before it is deleted", async () => {
+  it("empties a collection that it was yet to fill again before it is deleted", async () => {
+    const { id, made } = await unfilled("Top");
+    const one = w.raindrop.bookmark("One", { collection: { $id: made } });
+    w.marfa.trash(id);
     await ok();
-    later(0);
-    w.raindrop.lose(/^POST collection$/);
-    const row = person(collectionType, { title: "Lost" });
-    await run();
-    const made = [...w.raindrop.collections.values()].find(
-      (one) => one.title === "Lost",
-    );
-    if (made === undefined) throw new Error("not made");
-    w.marfa.trash(row.id);
-    w.raindrop.refuse(/^DELETE collection\//, 503);
-    await ok();
-    const one = w.raindrop.bookmark("One", { collection: { $id: made._id } });
-    await ok();
-    expect(w.raindrop.collections.has(made._id)).toBe(false);
+    expect(w.raindrop.collections.has(made)).toBe(false);
     expect(w.raindrop.bookmarks.get(one._id)?.collection.$id).toBe(-1);
   });
 
@@ -3215,27 +3425,33 @@ describe("the delete hold", () => {
     expect(writes()).toEqual([]);
   });
 
-  it("counts the collections nested in a collection whose create was lost", async () => {
-    await ok();
-    later(0);
-    w.raindrop.lose(/^POST collection$/);
-    const row = person(collectionType, { title: "Parent" });
-    await run();
-    const made = [...w.raindrop.collections.values()].find(
-      (one) => one.title === "Parent",
-    );
-    if (made === undefined) throw new Error("not made");
-    w.marfa.trash(row.id);
-    w.raindrop.refuse(/^DELETE collection\//, 503);
-    await ok();
+  it("counts the collections nested in a collection that it was yet to fill again", async () => {
+    const { id, made } = await unfilled("Parent");
+    const before = sent("DELETE", /^collection\//).length;
     for (let at = 0; at < 21; at += 1) {
-      w.raindrop.collection(`Child ${String(at)}`, {
-        parent: { $id: made._id },
-      });
+      w.raindrop.collection(`Child ${String(at)}`, { parent: { $id: made } });
     }
+    w.marfa.trash(id);
     expect(await run()).not.toBe(0);
-    expect(sent("DELETE", /^collection\//)).toHaveLength(1);
+    expect(sent("DELETE", /^collection\//)).toHaveLength(before);
     expect(confirmation()).toMatch(/^22:/);
+  });
+
+  it("counts nothing for creates with no answer, which delete nothing", async () => {
+    await ok();
+    w.raindrop.lose(/^POST raindrop$/, 21);
+    const rows = Array.from({ length: 21 }, (_, at) =>
+      person(bookmarkType, { url: `https://example.org/${String(at)}` }),
+    );
+    await run();
+    for (const { id } of rows) w.marfa.trash(id);
+    await ok();
+    expect(problems()).not.toHaveProperty("deletes-held");
+    expect(
+      [...w.raindrop.bookmarks.values()].map(
+        ({ collection }) => collection.$id,
+      ),
+    ).toEqual(rows.map(() => -1));
   });
 });
 

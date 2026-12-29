@@ -200,6 +200,10 @@ export interface Vendor {
   comparesBeforeWrite?: boolean;
   unreachableIn?: Map<string, string> | undefined;
   vendorIdFor?: ((change: Change) => string | undefined) | undefined;
+  // What a create finds that an earlier try made, handed to `settleFound`.
+  found?: (
+    change: Change,
+  ) => { now: Entry; sent: readonly string[] } | undefined;
   // Another item that `onChange` links beside the one it is handed.
   linksBeside?: ((change: Change) => [Item, string] | undefined) | undefined;
   gone?: Map<string, string>;
@@ -506,6 +510,9 @@ export function twoWayConnector(held: Vendor) {
       }
       const id = held.vendorIdFor?.(change);
       if (id !== undefined) await context.setLink(change.item, id);
+      const found = held.found?.(change);
+      if (found !== undefined)
+        context.settleFound(change, found.now, found.sent);
       const beside = held.linksBeside?.(change);
       if (beside !== undefined) await context.setLink(...beside);
       if (held.failAfterLink?.id === change.item.id) {

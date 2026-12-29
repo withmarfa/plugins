@@ -1,5 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import type { State } from "@withmarfa/connector";
-import type { RaindropBookmark } from "./client.js";
+import type { RaindropBookmark, RaindropHighlight } from "./client.js";
 
 // Raindrop counts a change of a highlight as one of its bookmark, so the
 // connector's own would read as a change that somebody made to the bookmark.
@@ -14,20 +15,52 @@ function litIn(state: Pick<State, "get">): readonly Lit[] {
   return Array.isArray(held) ? (held as Lit[]) : [];
 }
 
+type Sent = Pick<Partial<RaindropHighlight>, "_id">;
+
+// Somebody can have changed the bookmark between its last read and the write, whose
+// answer then holds both changes.
+function isAllOurs(
+  before: RaindropBookmark,
+  after: RaindropBookmark,
+  sent: readonly Sent[],
+): boolean {
+  const ours = new Set(sent.map(({ _id }) => _id));
+  const held = new Set(before.highlights?.map(({ _id }) => _id));
+  const isMade = ({ _id }: RaindropHighlight): boolean => !held.has(_id);
+  const made = after.highlights?.filter(isMade) ?? [];
+  const rest = (one: RaindropBookmark) => ({
+    ...one,
+    lastUpdate: undefined,
+    highlights: (one.highlights ?? []).filter(
+      (each) => !ours.has(each._id) && !made.includes(each),
+    ),
+  });
+  return (
+    made.length === sent.filter(({ _id }) => _id === undefined).length &&
+    isDeepStrictEqual(rest(before), rest(after))
+  );
+}
+
+/** Keeps when the bookmark had last changed before the highlights just sent, where nobody else changed it since that read. */
 export function noteLit(
-  bookmark: string,
-  before: string | undefined,
-  at: string | undefined,
+  before: RaindropBookmark | undefined,
+  after: RaindropBookmark | undefined,
+  sent: readonly Sent[],
   state: State,
 ): void {
-  if (before === undefined || at === undefined || at === before) return;
+  if (before === undefined || after === undefined) return;
+  const { lastUpdate: from } = before;
+  const { lastUpdate: at } = after;
+  if (from === undefined || at === undefined || at === from) return;
+  if (!isAllOurs(before, after, sent)) return;
+  const id = String(after._id);
   const held = litIn(state);
-  const last = held.find(([id, at]) => id === bookmark && at === before);
+  const last = held.find((one) => one[0] === id && one[1] === from);
   state.setFromRead(
     key,
     [
-      ...held.filter(([id]) => id !== bookmark),
-      [bookmark, at, last?.[2] ?? before],
+      ...held.filter(([bookmark]) => bookmark !== id),
+      [id, at, last?.[2] ?? from],
     ].slice(-most),
   );
 }

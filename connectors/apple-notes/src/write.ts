@@ -11,10 +11,13 @@ import {
 } from "@withmarfa/apple-bridge";
 import {
   Declined,
+  isBackSince,
+  journaledDelete,
   LinkTaken,
-  otherHolders,
   overHold,
   Refused,
+  sendDelete,
+  settleDelete,
   Unreachable,
   type Change,
   type Entry,
@@ -275,7 +278,7 @@ async function carried(
   if (held !== undefined) {
     if (held.acknowledged) return undefined;
     return deleting
-      ? overtaken(held, context, session, writing)
+      ? overtaken(held, change, context, session, writing)
       : (await settle(held, context, session, writing)).entry;
   }
   const link = linkOf(item);
@@ -339,6 +342,7 @@ interface Making {
   readonly lost?: true;
 }
 
+// 0.0.62 kept one with no version, also of a note that only looked like the create's.
 interface Undoing {
   readonly op: "delete";
   readonly id: string;
@@ -401,6 +405,18 @@ function unknownWrite(item: Item): Refused {
   );
 }
 
+// The notes that the create may have made, by their title and folder.
+function alike({ body }: Making, { folders, notes }: Library): string[] {
+  const nameOf = (folder: unknown): string | undefined =>
+    folders.find(({ id }) => id === folder)?.name;
+  const name = nameOf(body["folder"]);
+  return notes
+    .filter(
+      ({ folder, title }) => title === body["title"] && nameOf(folder) === name,
+    )
+    .map(({ id }) => id);
+}
+
 // What the run's read leaves for the outbound journal: what an unanswered
 // create may have made, which would read in as a twin, and what a kept delete
 // is about to take. `made` is what an unfinished create linked: reading it in
@@ -411,7 +427,6 @@ export async function unclaimed(
 ): Promise<{ notes: Set<string>; made: Set<string> }> {
   const notes = new Set<string>();
   const made = new Set<string>();
-  const folders = new Map(library.folders.map((one) => [one.id, one]));
   for (const held of context.pendingOutbound()) {
     if (held.acknowledged) continue;
     const kept = keptOf(held.request);
@@ -425,17 +440,7 @@ export async function unclaimed(
       made.add(kept.id);
       continue;
     }
-    const { body } = kept;
-    const folderName =
-      typeof body["folder"] === "string"
-        ? folders.get(body["folder"])?.name
-        : undefined;
-    for (const note of library.notes)
-      if (
-        note.title === body["title"] &&
-        folders.get(note.folder)?.name === folderName
-      )
-        notes.add(note.id);
+    for (const id of alike(kept, library)) notes.add(id);
   }
   // One already linked to a row is that row's, whatever its title.
   if (notes.size > 0)
@@ -1081,75 +1086,78 @@ function stillInNotes(item: Item): Declined {
   );
 }
 
+// A note that only looks like what the create made can be the person's own, so it
+// stays, and the create isn't sent again to find out: only one that the bridge or
+// the row itself names is deleted.
 async function overtaken(
   held: OutboundIntent,
+  change: Change,
   context: WriteContext,
   session: Session,
   writing: Writing,
-): Promise<undefined> {
-  const { item } = held.change;
+): Promise<Entry | undefined> {
+  const { item, kind } = change;
   const kept = keptOf(held.request);
   if (kept === undefined) throw unknownWrite(item);
-  let undoing: Undoing | undefined;
-  let token = held.token;
-  if (kept.op === "create" && neverSent(held, kept)) {
-    await context.outbound.acknowledge(item.id, token);
-    return undefined;
-  }
-  if (held.requestNotApplied === true)
-    await context.outbound.prepareRetry(item.id, token);
-  if (kept.op === "delete") {
-    await session.library();
-    // An earlier run may have sent this delete and lost its answer, so a live
-    // note may be one brought back on the phone, as in `deleteNote`: a trash
-    // replayed here is declined as a purge is. A delete the bridge answered
-    // as not written left it in Notes.
-    if (held.requestNotApplied !== true && session.note(kept.id) !== undefined)
-      throw stillInNotes(item);
-    undoing = kept;
-  } else {
-    let sent: unknown;
-    try {
-      sent = await session.bridge.send("/v1/notes/notes", kept.body);
-    } catch (error) {
-      if (error instanceof BridgeUnavailable) throw notApplied(error, writing);
-      throw error;
-    }
-    const answer = answerOf(sent);
-    session.took(answer.note);
-    if (answer.id !== undefined && answer.made !== "deleted") {
-      undoing = { op: "delete", id: answer.id };
-      token = (
-        await context.outbound.advance(item.id, token, {
-          request: { ...undoing },
-          baseline: null,
-        })
-      ).token;
-    }
-  }
-  // With no record of the note it made, the bridge goes by title, folder and time.
-  if (
-    undoing !== undefined &&
-    (await otherHolders(item, [undoing.id], context)).length === 0
-  ) {
-    await session.library();
-    const etag = session.note(undoing.id)?.etag;
-    if (etag !== undefined) {
-      try {
-        await session.bridge.send(`/v1/notes/notes/${undoing.id}/delete`, {
-          request: uuidFor(item.id, "undo", undoing.id),
-          etag,
-        });
-      } catch (error) {
-        if (error instanceof BridgeUnavailable)
-          throw notApplied(error, writing);
-        if (!(error instanceof BridgeNotFound)) throw error;
-      }
-      session.drop(undoing.id);
-    }
-  }
-  await context.outbound.acknowledge(item.id, token);
-  return undefined;
+  if (kept.op === "create" && neverSent(held, kept))
+    return settleDelete(change, context);
+  const library = await session.library();
+  const made =
+    kept.op === "create" ? kept.id : journaledDelete(held) && kept.id;
+  const there =
+    made !== undefined
+      ? [made]
+      : kept.op === "create"
+        ? alike(kept, library)
+        : [kept.id];
+  const { items, tombstones } =
+    there.length === 0
+      ? { items: [], tombstones: [] }
+      : await context.inspect(item.type, { links: there });
+  const holderOf = (id: string): string | undefined =>
+    items.find((one) => linkOf(one) === id)?.id;
+  const left = there.filter(
+    (id) =>
+      session.note(id) !== undefined &&
+      [undefined, item.id].includes(holderOf(id)),
+  );
+  const own = left.find(
+    (id) =>
+      id === made ||
+      holderOf(id) === item.id ||
+      (kind === "purged" && tombstones.some(({ key }) => key === id)),
+  );
+  const note = own === undefined ? undefined : session.note(own);
+  if (note !== undefined) {
+    if (isBackSince(held, note.etag)) throw stillInNotes(item);
+    await sendDelete(
+      change,
+      context,
+      { id: note.id, version: note.etag },
+      {
+        send: async () => {
+          try {
+            await session.bridge.send(`/v1/notes/notes/${note.id}/delete`, {
+              request: uuidFor(item.id, "undo", note.id, note.etag),
+              etag: note.etag,
+            });
+          } catch (error) {
+            if (error instanceof BridgeUnavailable)
+              throw notApplied(error, writing);
+            if (!(error instanceof BridgeNotFound)) throw error;
+          }
+        },
+        isRefused: (error) =>
+          error instanceof Unreachable && error.requestNotApplied === true,
+      },
+    );
+    session.drop(note.id);
+  } else if (left.length > 0)
+    context.log.condition(
+      `apple-notes-left:${item.id}`,
+      `${named(item)} went to the bin before the Apple bridge said whether it was made. Notes has a note of its title in that folder, which may be it or may be yours, so nothing is deleted there. It comes into Marfa as another item: put that in the bin to delete it in Notes`,
+    );
+  return settleDelete(change, context);
 }
 
 // A restored row comes back as the same note: nothing is made while Notes
