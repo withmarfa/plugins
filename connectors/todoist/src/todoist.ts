@@ -801,6 +801,8 @@ function isSameDate(row: Properties, entry: Properties): boolean {
   if (Date.parse(mine) === Date.parse(theirs)) return true;
   if (
     entry["precision"] !== "day" ||
+    // Todoist took the time away.
+    (row["precision"] === "time" && dayOf(mine) !== mine) ||
     shownAt({ ...entry, due_at: mine }) !== shownAt(entry)
   )
     return false;

@@ -67,6 +67,8 @@ export function finerFields(
 type Properties = Readonly<Record<string, unknown>>;
 
 function isSameDate(row: Properties, entry: Properties): boolean {
+  // Reminders took the time away.
+  if (row["precision"] === "time" && entry["precision"] === "day") return false;
   const zone = entry["timezone"];
   const macZone = typeof zone === "string" ? zone : "UTC";
   const due = (dueAt: unknown): Due | null =>

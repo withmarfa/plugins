@@ -23,6 +23,7 @@ beforeEach(async () => {
     types: ["todoist.task"],
   }).start();
   todoist = await new TodoistStub(token).start();
+  minute = 0;
 });
 
 afterEach(async () => {
@@ -61,10 +62,10 @@ const daily = (date: string, string = "every day") => ({
 });
 
 // Todoist's clock, moved on so that a change there is later than the last.
-let minute = 0;
+let minute: number;
 const later = (): void => {
   minute += 1;
-  todoist.now = `2026-09-26T12:${String(minute % 60).padStart(2, "0")}:00.000000Z`;
+  todoist.now = `2026-09-26T12:${String(minute).padStart(2, "0")}:00.000000Z`;
 };
 
 const done = {
@@ -540,6 +541,35 @@ async function mapped(fields: readonly string[]): Promise<Row> {
   await once();
   return kept();
 }
+
+describe("a due date changed in Todoist", () => {
+  it.each([
+    ["a task that repeats", daily("2026-10-05T09:00:00")],
+    [
+      "a task due once",
+      { ...daily("2026-10-05T09:00:00", "5 Oct 9:00"), is_recurring: false },
+    ],
+  ])(
+    "loses its time on the row too, and gets it back, on %s",
+    async (_what, due) => {
+      const row = await repeating("r", due);
+      const timed = { due_at: "2026-10-05T08:00:00.000Z", precision: "time" };
+      expect(row.properties).toMatchObject(timed);
+      later();
+      todoist.edit("r", { due: { ...due, date: "2026-10-05" } });
+      await once();
+      expect(rowOf("r").properties).toMatchObject({
+        due_at: "2026-10-04T23:00:00.000Z",
+        precision: "day",
+      });
+      later();
+      todoist.edit("r", { due });
+      await once();
+      expect(rowOf("r").properties).toMatchObject(timed);
+      expect(todoist.commands()).toEqual([]);
+    },
+  );
+});
 
 describe("a repeating task on another type of the owner's", () => {
   const dated = [
