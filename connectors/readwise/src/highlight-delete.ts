@@ -12,14 +12,20 @@ import { keepHeld } from "./before-trash.js";
 import {
   identitiesOf,
   keptIdentities,
+  none,
+  otherHolders,
   type Identities,
 } from "./highlight-outbound.js";
 import { remember, remembered } from "./highlight-memory.js";
+import type { Source } from "./export.js";
+import { identity } from "./mapping.js";
+import { readerIdentity } from "./reader.js";
 import { WriteRefused } from "./write-http.js";
 import {
   stepOf,
   passageOf,
   everyPage,
+  exportedLinks,
   overlapMs,
   type Create,
   type Step,
@@ -41,13 +47,21 @@ function doomed(change: Change, context: OutboundContext): Identities {
     : { reader: undefined, highlights: step.id };
 }
 
-const none: Identities = { reader: undefined, highlights: undefined };
+// Readwise gives a highlight no color or yellow (readwise.io/api_deets, read 2026-12-29).
+const isRecolored = (sources: readonly Source[], readerId: string): boolean =>
+  sources
+    .flatMap(({ highlights }) => highlights)
+    .some(
+      ({ external_id: id, color }) =>
+        id === readerId && !["", "yellow"].includes(color ?? ""),
+    );
 
 // Only the first try can have made anything, since the API refused any before it.
 async function unanswered(
+  { item }: Change,
   { tries: [sent], since }: Create,
   context: OutboundContext,
-  { highlights, reader }: Vendor,
+  { config: { account }, highlights, reader }: Vendor,
 ): Promise<Identities> {
   if (sent === undefined) return none;
   const start = Date.parse(since);
@@ -61,23 +75,47 @@ async function unanswered(
   const standing = inReader
     ? (await everyPage(reader, { ...query, category: "highlight" }))
         .filter(({ parent_id }) => parent_id === sent.body.parent_id)
-        .map((one) => ({ ...one, text: one.content }))
+        .map((one) => ({
+          ...one,
+          text: one.content,
+          isBare: !one.notes && Object.keys(one.tags ?? {}).length === 0,
+        }))
     : (await everyPage(highlights, query))
         .filter(({ source }) => source === ownSourceType)
         .flatMap((source) => source.highlights)
         .filter((one) => one.is_deleted !== true);
   const madeAt = (one: { created_at?: string | null }) =>
     Date.parse(one.created_at ?? "");
-  const found = standing.filter(
+  const alike = standing.filter(
     (one) =>
       plainPassage(one.text ?? "") === passage &&
       !known.includes(String(one.id)) &&
       !(madeAt(one) < start - overlapMs),
   );
+  const exported =
+    inReader && alike.length > 0 ? await everyPage(highlights, query) : [];
+  const found: typeof alike = [];
+  for (const one of alike) {
+    const links = inReader
+      ? [
+          readerIdentity(account, "highlight", String(one.id)),
+          ...exportedLinks(exported, String(one.id), account),
+        ]
+      : [identity(account, "highlight", Number(one.id))];
+    if ((await otherHolders(item, links, context)).length === 0)
+      found.push(one);
+  }
   const [one] = found;
   if (one === undefined) return none;
   // Only Marfa writes to its own sources, but the person can mark the same passage in Reader.
-  if (found.length > 1 || (inReader && !(madeAt(one) >= start)))
+  // The create sent the bare passage, so more than that is theirs, and else only the time tells.
+  const isOurs =
+    !("isBare" in one) ||
+    (one.isBare &&
+      !isRecolored(exported, one.id) &&
+      madeAt(one) >= start &&
+      madeAt(one) < start + overlapMs);
+  if (found.length > 1 || !isOurs)
     throw new Unreachable(
       `${sent.api} has a highlight of this text that this one may have made or that may be yours, so it is not deleted. Delete it there, or restore this one to keep it`,
     );
@@ -104,7 +142,7 @@ export async function deleteHighlight(
     step?.op === "create"
       ? pending?.requestNotApplied === true
         ? none
-        : await unanswered(step, context, vendor)
+        : await unanswered(change, step, context, vendor)
       : step === undefined && !isDeleted(named)
         ? await keptIdentities(change, context, vendor)
         : doomed(change, context);

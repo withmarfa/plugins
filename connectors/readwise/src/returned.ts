@@ -3,7 +3,7 @@ import type { Highlight, Source } from "./export.js";
 import type { ExportClient } from "./export-client.js";
 import { identity, ofAnotherAccount } from "./mapping.js";
 import { ownSourceType } from "./own-source.js";
-import { isReaderManaged, readerIdentity } from "./reader.js";
+import { isReaderManaged, readerIdentity, validId } from "./reader.js";
 import { Recognition, type Exported } from "./recognition.js";
 import { putBack } from "./replaced.js";
 import {
@@ -43,6 +43,7 @@ export type Fate = { row: Item } | "aside";
 
 export class Returns {
   private recognition: Promise<Recognition | undefined> | undefined;
+  private fromReader: Promise<ReadonlyMap<string, number>> | undefined;
   private fates = new Map<number, Fate>();
   private linked = new Map<string, Item>();
   // The deleted highlights that nothing says the look of.
@@ -84,7 +85,8 @@ export class Returns {
         continue;
       }
       if (
-        recognizes &&
+        look &&
+        (this.keepMine || source.source === "reader") &&
         !pairs.has(id) &&
         source.source !== ownSourceType &&
         !found.known.has(this.link(id)) &&
@@ -98,9 +100,17 @@ export class Returns {
     const waiting: number[] = [];
     let fresh = false;
     if (unknown.some(({ highlight }) => this.older(highlight, saved)))
-      this.recognition ??= this.readLibrary(pairs, saved);
+      if (this.keepMine) this.recognition ??= this.readLibrary(pairs, saved);
+      else this.fromReader ??= this.readReaderIds();
     const recognition = await this.recognition;
+    const fromReader = await this.fromReader;
     for (const { source, highlight } of unknown) {
+      if (!this.keepMine) {
+        // Readwise can give a highlight of Reader's a new ID, and in Reader it is the same one.
+        const held = fromReader?.get(highlight.external_id ?? "");
+        if (held !== undefined) pairs.set(highlight.id, held);
+        continue;
+      }
       const match = recognition?.find(source, highlight) ?? "new";
       if (match === "new") {
         fresh ||= this.older(highlight, saved);
@@ -220,12 +230,28 @@ export class Returns {
   }
 
   // One made since the last whole read is new, so most new highlights cost no read of the whole export.
-  private older(
+  older(
     { highlighted_at: made }: Highlight,
     { finished }: { finished?: string },
   ): boolean {
     const at = Date.parse(made ?? "");
     return !(at > Date.parse(finished ?? "") && at <= this.now());
+  }
+
+  /** The Highlights ID that each row from Reader is linked by, by its Reader ID. */
+  private async readReaderIds(): Promise<ReadonlyMap<string, number>> {
+    const { rows } = await this.context.held(highlightType.id, {
+      state: "any",
+    });
+    const found = new Map<string, number>();
+    for (const row of rows) {
+      const id = this.currentId(row);
+      const { external_id: external, readwise_source: from } = row.properties;
+      if (id === undefined || from !== "reader" || !validId(external)) continue;
+      if (row.state === "active" || !found.has(external))
+        found.set(external, id);
+    }
+    return found;
   }
 
   private async readLibrary(

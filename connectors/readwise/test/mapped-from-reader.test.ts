@@ -81,14 +81,15 @@ it.each([
   },
 );
 
-it("never deletes a document in Reader for a highlight deleted for good whose address names one", async () => {
+it("deletes for good the highlight Readwise says it is, never the document its address names", async () => {
   const run = await library();
   run.exported.url = "https://read.readwise.io/read/doc-1";
   const { id } = run.held();
   run.marfa.trash(id);
   run.marfa.purgeById(id);
   await run.once();
-  expect(sendings(run.vendor)).toEqual(["DELETE /v2/highlights/11/"]);
+  expect(sendings(run.vendor)).toEqual(["DELETE /v3/delete/hi-1/"]);
+  expect(run.vendor.documents.has("doc-1")).toBe(true);
 });
 
 it("marks a mapped highlight from Reader in its document again when it leaves the bin", async () => {
