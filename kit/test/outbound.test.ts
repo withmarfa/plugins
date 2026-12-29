@@ -915,43 +915,54 @@ it("does not take a request that got no answer for one not applied, though the n
       ?.requestNotApplied,
   ).toBeUndefined();
 });
-it("does not take a create that got no answer for one not applied, though its status changed and the next try is told so", async () => {
-  const type: TypeDefinition = {
-    ...linkedType,
-    fields: {
-      ...linkedType.fields,
-      status: { type: "enum", enum_values: ["open", "done"] },
-    },
-  };
-  const held = vendor();
-  held.kindType = type;
-  held.kindFields = ["title", "status", "vendor_id"];
-  held.journaled = true;
-  await harness.twoWay(held);
-  const { id } = harness.server.insert(
-    undefined,
-    { title: "Mine", status: "open" },
-    type.id,
-    "person",
-  );
-  held.pushFail = { id, error: new Unreachable("the answer was lost") };
-  await harness.twoWay(held);
-  harness.server.edit(id, { status: "done" });
-  held.pushFail = {
-    id,
-    error: new Unreachable("rate limited", {
-      retryAt: harness.clock.now().toISOString(),
-      requestNotApplied: true,
-    }),
-  };
-  await harness.twoWay(held);
-  expect(held.changes.map(({ item }) => item.properties["status"])).toEqual([
-    "open",
-    "done",
-  ]);
-  const [intent] = harness.kept()["outbound"] as object[];
-  expect(intent).not.toHaveProperty("requestNotApplied");
-});
+it.each([
+  { kind: "create", sent: ["open", "open"] },
+  { kind: "edit", sent: ["started", "done"] },
+])(
+  "does not take one with no answer for one not applied, though its status changed and the next try is told so ($kind)",
+  async ({ kind, sent }) => {
+    const type: TypeDefinition = {
+      ...linkedType,
+      fields: {
+        ...linkedType.fields,
+        status: { type: "enum", enum_values: ["open", "started", "done"] },
+      },
+    };
+    const held = vendor();
+    held.kindType = type;
+    held.kindFields = ["title", "status", "vendor_id"];
+    held.journaled = true;
+    await harness.twoWay(held);
+    const { id } = harness.server.insert(
+      undefined,
+      { title: "Mine", status: "open" },
+      type.id,
+      "person",
+    );
+    if (kind === "edit") {
+      held.vendorIdFor = () => "v1";
+      await harness.twoWay(held);
+      harness.server.edit(id, { status: "started" });
+      held.changes.length = 0;
+    }
+    held.pushFail = { id, error: new Unreachable("the answer was lost") };
+    await harness.twoWay(held);
+    harness.server.edit(id, { status: "done" });
+    held.pushFail = {
+      id,
+      error: new Unreachable("rate limited", {
+        retryAt: harness.clock.now().toISOString(),
+        requestNotApplied: true,
+      }),
+    };
+    await harness.twoWay(held);
+    expect(held.changes.map(({ item }) => item.properties["status"])).toEqual(
+      sent,
+    );
+    const [intent] = harness.kept()["outbound"] as object[];
+    expect(intent).not.toHaveProperty("requestNotApplied");
+  },
+);
 it("keeps a trash with no answer past 30 days where the log no longer holds its row's purge", async () => {
   const held = vendor([
     { source_id: "one", properties: { title: "One", vendor_id: "v1" } },
