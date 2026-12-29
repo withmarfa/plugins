@@ -413,11 +413,11 @@ export class PeopleStub {
   async stop(): Promise<void> {
     const closing = this.server;
     if (closing === undefined) return;
+    closing.closeAllConnections();
     await new Promise<void>((done) => {
       closing.close(() => {
         done();
       });
-      closing.closeAllConnections();
     });
   }
 
