@@ -29,6 +29,7 @@ const total = 460;
 class Hub {
   title = "Hub";
   note = "";
+  tags: string[] | undefined;
   readonly at = new Set<string>();
   readonly sent: string[] = [];
   readonly held: Vendor;
@@ -49,7 +50,9 @@ class Hub {
         kind === "created"
           ? `made ${String(item.properties["title"])}`
           : undefined,
-      answer: (change) => { this.take(change); },
+      answer: (change) => {
+        this.take(change);
+      },
     };
     this.held.twoWayRead = async (context) => {
       const scope =
@@ -98,6 +101,7 @@ class Hub {
         vendor_id: "v0",
         ...(this.note !== "" && { note: this.note }),
       },
+      ...(this.tags !== undefined && { tags: this.tags }),
       connections: { [blocks]: [...this.at].map((id) => ({ type: own, id })) },
     };
   }
@@ -254,6 +258,25 @@ describe("what the vendor changed that Marfa has no room to agree", () => {
     },
   );
 
+  it("is written where the text of its tags can make room for it", async () => {
+    const hub = new Hub(3);
+    hub.held.tagKind = { tags: true };
+    hub.tags = Array.from(
+      { length: 50 },
+      (_, one) => `a tag of the vendor's, number ${String(one)}`,
+    );
+    await hub.run();
+    await hub.run();
+    fill(10);
+    expect(harness.agreement(row().id)).toMatchObject({
+      tags: { held: expect.anything() as unknown },
+    });
+    hub.note = "The vendor's";
+    expect(await hub.run()).toEqual([]);
+    expect(row().properties["note"]).toBe("The vendor's");
+    expect(harness.problems()).toEqual({});
+  });
+
   it("makes a new item without the connections that don't fit", async () => {
     const hub = new Hub(total);
     expect(await hub.run()).toEqual([]);
@@ -338,6 +361,23 @@ describe("what a person changed that Marfa has no room to agree", () => {
       expect(harness.kept()["outbound"] ?? []).toEqual([]);
     },
   );
+
+  it("waits for fewer connections at the vendor where not even its time fits", async () => {
+    const hub = new Hub(414);
+    await hub.run();
+    await hub.run();
+    harness.server.edit(row().id, { title: "Mine" });
+    for (let run = 0; run < 2; run += 1) {
+      expect(await hub.run()).toEqual([]);
+      expect(said()).toMatch(/isn't sent.*fewer connections at the vendor/);
+      expect(row().properties["title"]).toBe("Mine");
+    }
+    hub.keepOnly(100);
+    expect(await hub.run()).toEqual(["updated Mine [title] +0 -0"]);
+    expect(targets()).toBe(100);
+    expect(await hub.run()).toEqual([]);
+    expect(harness.problems()).toEqual({});
+  });
 
   it("isn't made at the vendor until it fits, and then once", async () => {
     const hub = new Hub(1);

@@ -1,6 +1,7 @@
 import {
   laterThan,
   mark,
+  tagsAsMarks,
   withoutWriting,
   type Adopt,
   type Agreement,
@@ -1514,10 +1515,7 @@ export function fitTags(
   condition: (key: string, message: string) => void,
 ): Agreement | undefined {
   let next = tags;
-  if (!fits({ ...agreement, tags: next }) && next.held !== undefined) {
-    const { held, ...rest } = next;
-    next = { ...rest, marks: held.map((tag) => mark(tag)).sort() };
-  }
+  if (!fits({ ...agreement, tags: next })) next = tagsAsMarks(next);
   if (!fits({ ...agreement, tags: next }) && next.seen !== undefined) {
     next = { ...next };
     delete next.seen;

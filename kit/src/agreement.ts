@@ -667,6 +667,12 @@ export function mark(value: unknown): string {
     : fingerprint(value).slice(0, 16);
 }
 
+export function tagsAsMarks(tags: AgreedTags): AgreedTags {
+  if (tags.held === undefined) return tags;
+  const { held: texts, ...rest } = tags;
+  return { ...rest, marks: texts.map((tag) => mark(tag)).sort() };
+}
+
 export function at(
   side: Readonly<Record<string, string>>,
   key: string,

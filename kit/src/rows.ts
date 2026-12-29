@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   agreeAnswered,
   agreedLink,
@@ -1623,7 +1624,7 @@ export class Rows {
         agreement && { ...outOfBin(agreement), state: "active" },
       );
       if (!this.hasRoom(back, next, entry)) {
-        this.leaveRoomless(found, entry);
+        this.leaveRoomless(found, entry, true);
         return undefined;
       }
       this.checkStopped();
@@ -1899,17 +1900,21 @@ export class Rows {
       this.kind.link === undefined && row.source_id !== entry.source_id
         ? entry.source_id
         : undefined;
-    if (!this.hasRoom(row, merged.agreement, entry, kind.adopt, part)) {
-      this.leaveRoomless(row, entry, part);
-      return false;
-    }
     const wanted = row.source === this.kind.source ? markOf(entry) : undefined;
     const readOnlyReason =
       wanted !== undefined && wanted !== (row.read_only_reason ?? null)
         ? wanted
         : undefined;
-    if (merged.write || rekey !== undefined || readOnlyReason !== undefined)
-      return { kind, merged, rekey, readOnlyReason };
+    const writes =
+      merged.write || rekey !== undefined || readOnlyReason !== undefined;
+    if (!this.hasRoom(row, merged.agreement, entry, kind.adopt, part)) {
+      const isNews =
+        writes ||
+        !isDeepStrictEqual(merged.agreement.vendor, agreement?.vendor);
+      this.leaveRoomless(row, entry, isNews, part);
+      return false;
+    }
+    if (writes) return { kind, merged, rekey, readOnlyReason };
     this.hooks.withdrawn?.drop(row.id);
     this.agree(row.id, merged.agreement, entry, kind.adopt, part);
     this.report(row.id, merged);
@@ -1930,17 +1935,25 @@ export class Rows {
     );
   }
 
-  // The entry is read again from where it was until what it says can be agreed.
+  // An entry with news is read again from where it was until that can be agreed.
+  // One with none meets an edit in Marfa that the agreement has no room to note.
   private leaveRoomless(
     row: Item,
     entry: Entry,
+    isNews: boolean,
     part?: readonly string[],
   ): void {
-    this.store.oversized.set(row.id, "vendor");
-    this.counts.skipped += 1;
     // Fewer connections make room for the rest.
     if (part === undefined && row.state !== "trashed")
       this.connects(row.id, entry);
+    if (!isNews) {
+      if (!this.store.oversized.has(row.id))
+        this.store.oversized.set(row.id, "unsaved");
+      this.count(row.id, "unchanged");
+      return;
+    }
+    this.store.oversized.set(row.id, "vendor");
+    this.counts.skipped += 1;
     if (this.again) return;
     this.hooks.inboundRefused?.();
     this.held += 1;

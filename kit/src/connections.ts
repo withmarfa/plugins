@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   agreedOnEdges,
   agreedPosition,
@@ -901,7 +902,11 @@ export class Connections {
         vendor,
         placed,
       );
-      if (this.store.hasRoomFor(id, next)) {
+      // One that says nothing new meets an edit that has no room to be noted.
+      if (
+        this.store.hasRoomFor(id, next) ||
+        isDeepStrictEqual(next, agreement)
+      ) {
         settled.set(id, next);
         return true;
       }

@@ -6,6 +6,7 @@ import {
   holdsSent,
   laterThan,
   stateKey,
+  tagsAsMarks,
   unsettled,
   type Agreement,
   type Conflicts,
@@ -1098,6 +1099,8 @@ export class Store {
     for (const key of ["unsent", "theirs", "edited", "moved"] as const)
       if (next[key] !== undefined && !fits(next))
         Reflect.deleteProperty(next, key);
+    if (next.tags !== undefined && !fits(next))
+      next.tags = tagsAsMarks(next.tags);
     return next;
   }
 
