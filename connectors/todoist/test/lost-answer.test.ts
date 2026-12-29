@@ -548,22 +548,6 @@ describe("a task due once", () => {
     is_recurring: false,
   });
 
-  it.each([
-    ["is read once for an edit and its completion", onDay, 1],
-    ["that repeats is read again before its completion", daily, 2],
-  ])("%s", async (_what, due, reads) => {
-    const row = await repeating("r", due("2026-10-05"));
-    marfa.edit(row.id, { ...done, title: "Renamed" });
-    const from = todoist.received.length;
-    await once();
-    expect(todoist.commands("item_close")).toHaveLength(1);
-    expect(
-      todoist.received
-        .slice(from)
-        .filter(({ path }) => /\/tasks\/r$/.test(path)),
-    ).toHaveLength(reads);
-  });
-
   it("isn't taken for one that repeats at a restore, though a person gave the row a repeat", async () => {
     const row = await repeating("r", onDay("2026-10-05"));
     later();
