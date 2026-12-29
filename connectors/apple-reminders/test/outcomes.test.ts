@@ -583,13 +583,19 @@ describe("a create sent again after its answer was lost", () => {
   it.each([
     [
       "while Reminders couldn't be read",
-      () => (w.bridge.access = false),
-      () => (w.bridge.access = true),
+      (): void => {
+        w.bridge.access = false;
+      },
+      (): void => {
+        w.bridge.access = true;
+      },
     ],
     [
       "after its create got no answer",
-      () => (w.bridge.loseNext = creates),
-      () => undefined,
+      (): void => {
+        w.bridge.loseNext = creates;
+      },
+      (): void => undefined,
     ],
   ])(
     "completes a reminder that was ticked off in Marfa %s",

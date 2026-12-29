@@ -961,7 +961,7 @@ class Sequence {
         return [name, typeof value === "string" ? value : noStatus];
       }),
     );
-    const asked = (this.held.journaled && one.unmade.asked) || asks;
+    const asked = (this.held.journaled ? one.unmade.asked : undefined) ?? asks;
     this.steps.push(
       `  asked to make ${one.id}: ${Object.entries(asked)
         .map(([name, value]) => `${name}=${String(value)}`)

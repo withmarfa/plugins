@@ -30,7 +30,9 @@ const typed = (id: string): TypeDefinition => {
         type: "status",
         status_values: [
           ...words,
-          ...(id === own ? [] : [{ value: "later", group: "completed" }]),
+          ...(id === own
+            ? []
+            : [{ value: "later", group: "completed" } as const]),
         ],
       },
     },
@@ -382,7 +384,9 @@ describe.each(["own", "mapped", "text"] as const)(
         const { properties } = kept.change.item;
         for (const key of ["status", "@status"])
           if (key in properties) properties[key] = "done";
-        const { token: _, acknowledged: __, ...content } = kept;
+        const content = { ...kept };
+        for (const key of ["token", "acknowledged"] as const)
+          Reflect.deleteProperty(content, key);
         kept.token = outboundToken(content);
         const saved = harness.agreement(id);
         Object.assign(saved ?? {}, {

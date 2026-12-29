@@ -144,7 +144,10 @@ describe.each(["its own type", "a ticket", "a field of text"] as const)(
           if (there === undefined) throw new Error("no ticket");
           w.marfa.types.set(ticket, {
             ...there,
-            fields: { ...there.fields, progress: { type: "string" } },
+            fields: {
+              ...(there["fields"] as object),
+              progress: { type: "string" },
+            },
           });
           mapped.fields = {
             title: { from: "title" },
