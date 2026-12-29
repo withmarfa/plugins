@@ -48,6 +48,7 @@ export const proofFilesTestsReach = [
   "raindrop-pictures",
   "raindrop-stub",
   "readwise-vendor",
+  "resetting-server",
   "server",
   "shards",
   "todoist-stub",

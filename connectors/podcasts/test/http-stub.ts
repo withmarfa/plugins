@@ -1,16 +1,13 @@
-import {
-  createServer,
-  type IncomingMessage,
-  type ServerResponse,
-} from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { privateHosts } from "../src/settings.js";
+import { createResettingServer } from "../../../scripts/proof/resetting-server.js";
 
 export type Handler = (req: IncomingMessage, res: ServerResponse) => void;
 
 /** A server on this machine, whose host a test lists as private. */
 export async function stub(routes: Record<string, Handler>) {
-  const server = createServer((req, res) => {
+  const server = createResettingServer((req, res) => {
     const handler =
       routes[new URL(req.url ?? "/", "http://stub.test").pathname];
     if (handler === undefined) res.writeHead(404).end();

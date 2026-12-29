@@ -1,6 +1,7 @@
-import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
+import type { IncomingHttpHeaders, Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { gzipSync } from "node:zlib";
+import { createResettingServer } from "./resetting-server.js";
 
 export interface Episode {
   guid?: string;
@@ -65,7 +66,7 @@ export class FeedStub {
   asked: { path: string; headers: IncomingHttpHeaders; answered: number }[] =
     [];
   base = "";
-  private readonly server: Server = createServer((req, res) => {
+  private readonly server: Server = createResettingServer((req, res) => {
     const path = new URL(req.url ?? "/", "http://feeds.test").pathname;
     const feed = this.served[path];
     const answer = (
