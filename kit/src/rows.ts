@@ -3965,6 +3965,12 @@ export class Rows {
           named.fresh !== undefined ||
           (!this.asked.has(`${prefix}${value}`) && !holds(value)),
       );
+    // An owner's item may hold a link a row of the connector also holds, and so
+    // may a row that was not agreed under it.
+    const settled = (link: string): boolean => {
+      const id = this.byLink.get(link);
+      return id !== undefined && !this.ownersHold(id) && this.goesBy(id, link);
+    };
     const learn = async (
       prefix: string,
       values: readonly string[],
@@ -3982,9 +3988,7 @@ export class Rows {
       }
     };
     const links =
-      this.kind.link === undefined
-        ? []
-        : fresh("link:", named.links, (link) => this.isSettled(link));
+      this.kind.link === undefined ? [] : fresh("link:", named.links, settled);
     if (links.length > 0) {
       await learn(
         "link:",
@@ -4090,13 +4094,6 @@ export class Rows {
     );
   }
 
-  // An owner's item may hold a link a row of the connector also holds, and so may
-  // a row that was not agreed under it.
-  private isSettled(link: string): boolean {
-    const id = this.byLink.get(link);
-    return id !== undefined && !this.ownersHold(id) && this.goesBy(id, link);
-  }
-
   private ownersHold(id: string | undefined): boolean {
     const row = id === undefined ? undefined : this.byId.get(id);
     return row !== undefined && ownersItem(this.kind, row);
@@ -4115,25 +4112,20 @@ export class Rows {
   // The other row that holds the link, or that shares the one this row holds.
   async holderBeside(id: string, link: string): Promise<string | undefined> {
     await this.know({ links: [link] });
-    return this.otherUnder(id, link);
-  }
-
-  // The other row that holds the link, where Marfa itself wouldn't refuse it.
-  async sharerOf(id: string, link: string): Promise<string | undefined> {
-    if (!this.isSettled(link)) {
-      const found = await this.marfa.sharersOf(this.kind.type, link);
-      await this.store.fetch(found.map((row) => row.id));
-      for (const row of found) this.adopt(row);
-    }
-    return this.otherUnder(id, link);
-  }
-
-  private otherUnder(id: string, link: string): string | undefined {
     const holder = this.byLink.get(link);
     return (
       this.kind.ownerItems?.linkHeld.get(id) ??
       (holder === id ? undefined : holder)
     );
+  }
+
+  // The other row that holds the link, where Marfa itself wouldn't refuse it. It
+  // is always asked, since one that this run read can be purged by now.
+  async sharerOf(id: string, link: string): Promise<string | undefined> {
+    const found = await this.marfa.sharersOf(this.kind.type, link);
+    return found.find(
+      (row) => row.id !== id && this.kind.otherKind?.(row) === undefined,
+    )?.id;
   }
 
   // Which other row names each row's link in Marfa now, by row. For a row of

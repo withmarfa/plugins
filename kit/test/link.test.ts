@@ -311,6 +311,27 @@ describe("setLink where Marfa lets two items hold one link", () => {
     },
   );
 
+  it.each([linkedType.id, plain])(
+    "takes a link on %s whose holder is purged once the run has read it",
+    async (type) => {
+      const { held, holder } = await brought(type);
+      const id = theirs(type);
+      held.entries = [one];
+      held.duringChange = () => {
+        harness.server.trash(holder);
+        harness.server.purgeById(holder);
+        held.duringChange = undefined;
+      };
+      held.vendorIdFor = ({ kind }) => (kind === "created" ? "v1" : undefined);
+      // On another type, the run fails for what it could not keep of the holder.
+      await harness.twoWay(held);
+      held.entries = [];
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(linkOf(id)).toBe("v1");
+      expect(harness.problems()).not.toHaveProperty(`change-refused:${id}`);
+    },
+  );
+
   it("asks no more of Marfa for many items than for one", async () => {
     const { held } = await brought();
     held.vendorIdFor = ({ kind, item }) =>
