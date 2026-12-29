@@ -9978,6 +9978,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           );
         const remapped = remappedSince(record, before);
         if (answered !== undefined && remapped.length > 0) {
+          // The write sent what it held, though the vendor may hold another since.
           const unsent = Object.entries(answered.unsent ?? {}).filter(
             ([field, edit]) =>
               !sent.has(field) ||
