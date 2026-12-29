@@ -1363,7 +1363,7 @@ export class ScriptedServer {
     }
   }
 
-  /** As a person purges it: `items/purge-trashed` takes one in the bin alone. */
+  /** As a person purges it: `items/purge-live` refuses one outside the bin. */
   purgeById(id: string): void {
     if (this.byId(id).state !== "trashed") this.trash(id);
     this.remove(id);

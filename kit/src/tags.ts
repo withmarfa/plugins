@@ -1536,7 +1536,8 @@ export const tagsUnkept = (id: string): [key: string, message: string] => [
   `the agreement of ${id} has no room for its tags, so a change made to them in Marfa is not sent until it does`,
 ];
 
-// Left as it is where it has no room: one too large to save stops every run.
+// Left as it is where it has no room: an item whose agreement is too large to
+// save doesn't sync.
 export function withTagsDue(
   id: string,
   agreement: Agreement,

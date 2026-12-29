@@ -499,7 +499,7 @@ A status word with no [exact pair](#mapping) is a detail of the item's own type,
 
 Marfa skips the agreement of an item that was purged meanwhile or that is on a type closed to the connector's key, such as one that its kind was mapped away from. It takes none of more than 16 KiB. Either way the run, its checkpoints and every other item go on.
 
-- **Skipped.** The condition `agreement-skipped:<id>` names the item and the command that moves it onto a type the connector reads, and more than five share `agreements-skipped`. Where the vendor made or changed something for the item, the [outbound journal](#outbound-journal) keeps that, so nothing is made twice, and the kit finishes it once it can read the item. It lets the journal's record go 30 days after the change was sent.
+- **Skipped.** The condition `agreement-skipped:<id>` names the item and the command that moves it onto a type the connector reads, and more than five share `agreements-skipped`. Where the vendor made or changed something for the item, the [outbound journal](#outbound-journal) keeps that, so nothing is made twice, and the kit finishes it once it can read the item. It lets the journal's record go 30 days after a create or a remake was first sent, or 30 days after the item last changed for any other change.
 - **Too large.** The last agreement that Marfa kept stands, and nothing changed in Marfa is sent of the item. The condition `oversized:<id>` names it. The state keeps the IDs of up to 500 such items, and each run compares them whole until the agreement fits.
 
 ### The link

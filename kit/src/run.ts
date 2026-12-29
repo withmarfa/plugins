@@ -7268,8 +7268,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         }
         next = settled.next;
         noteOwnWord(id, ownWord(kind, item, next));
-        // Left out where it doesn't fit: an agreement too large to save stops
-        // every run, and a row with no mark is at most settled twice.
+        // Left out where it doesn't fit: an item whose agreement is too large to
+        // save doesn't sync, and a row with no mark is at most settled twice.
         const marked =
           begun?.since === undefined
             ? next
