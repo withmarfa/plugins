@@ -1875,17 +1875,22 @@ describe("a trash, restore and purge", () => {
       },
     );
 
+    // Restored in Marfa and binned again, with no run in between that could read Google.
+    const binnedAgain = async (): Promise<void> => {
+      server.advance(3_600_000);
+      server.restore(id);
+      google.onUserinfo = () => ({ status: 503, json: {} });
+      await once();
+      google.onUserinfo = () => undefined;
+      server.advance(3_600_000);
+      server.trash(id);
+    };
+
     it.each(["before the next run", "after it"] as const)(
       "stays where its row is restored and binned again, and somebody then restores it in Google %s",
       async (when) => {
         await lose();
-        server.advance(3_600_000);
-        server.restore(id);
-        google.onUserinfo = () => ({ status: 503, json: {} });
-        await once();
-        google.onUserinfo = () => undefined;
-        server.advance(3_600_000);
-        server.trash(id);
+        await binnedAgain();
         if (when === "after it") await landed();
         server.advance(3_600_000);
         restore();
@@ -1899,6 +1904,35 @@ describe("a trash, restore and purge", () => {
         expect(conditions()).toEqual({});
       },
     );
+
+    it("stays where somebody restored it in Google before its row was restored and binned again", async () => {
+      await lose();
+      restore();
+      server.advance(3_600_000);
+      server.restore(id);
+      server.trash(id);
+      await landed();
+      await landed();
+      expect([status(), deletes()]).toEqual(["confirmed", 1]);
+      expect(server.byId(id).state).toBe("active");
+    });
+
+    it("goes once binned again where Google said that it deleted nothing, though edited there since", async () => {
+      server.trash(id);
+      calendar.failNext(isDelete, 429);
+      await landed();
+      expect(status()).toBe("confirmed");
+      await binnedAgain();
+      server.advance(3_600_000);
+      calendar.put(me, { ...calendar.event(me, "e1"), summary: "Dinner" });
+      await landed();
+      await landed();
+      expect([status(), server.byId(id).state]).toEqual([
+        "cancelled",
+        "trashed",
+      ]);
+      expect(conditions()).toEqual({});
+    });
 
     it("stays once restored where its row was purged, and a condition names it", async () => {
       await lose();

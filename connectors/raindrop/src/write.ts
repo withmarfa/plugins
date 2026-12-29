@@ -824,7 +824,7 @@ async function overtaken(
         own === undefined
           ? `Raindrop has what may be it or may be yours (${left.join(", ")})`
           : `It is in Raindrop (${own}), and was changed there since Marfa tried to delete it`
-      }, so nothing is deleted there. It comes into Marfa as another item: put that in the bin to delete it in Raindrop`,
+      }, so nothing is deleted there. If it comes into Marfa as an item you don't want, put that in the bin to delete it in Raindrop`,
     );
   return settleDelete(change, context);
 }

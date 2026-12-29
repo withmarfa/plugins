@@ -293,7 +293,7 @@ test("a lost create binned before it was found is left in Google and comes back"
   await w.once();
   w.marfa.trash(made.id);
   await w.once();
-  expect(w.problems).toContain("before Google said it had been made");
+  expect(w.problems).toContain("before Google said whether it was made");
   await w.settled();
   expect(w.inGoogle("Milk")).toHaveLength(1);
   expect(w.row(w.inGoogle("Milk")[0])).toMatchObject({ state: "active" });
@@ -307,7 +307,19 @@ test("a create that never landed is not said to be in Google where another item 
   landed("Milk", second);
   w.marfa.trash(first.id);
   await w.once();
-  expect(w.problems).not.toContain("before Google said it had been made");
+  expect(w.problems).not.toContain("before Google said whether it was made");
+  await w.settled();
+  landed("Milk", second);
+});
+
+test("a task that another item's create may have made is not said to come in as one more", async () => {
+  const [first, second] = [w.make("Milk"), w.make("Milk")];
+  w.tasks.arm(insert, { kind: "down" });
+  w.tasks.arm(insert, { kind: "lost" });
+  await w.once();
+  w.marfa.trash(first.id);
+  await w.once();
+  expect(w.problems).toContain("If it comes into Marfa as an item you don't");
   await w.settled();
   landed("Milk", second);
 });
@@ -368,7 +380,7 @@ test("a lost list binned before it was found is left in Google with a task added
   const added = w.tasks.add("Added", { list: trip.id });
   w.marfa.trash(made.id);
   await w.once();
-  expect(w.problems).toContain("before Google said it had been made");
+  expect(w.problems).toContain("before Google said whether it was made");
   expect(w.problems).not.toContain("google_tasks_confirm_deletes");
   await w.settled();
   expect(w.tasks.lists.has(trip.id)).toBe(true);

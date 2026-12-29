@@ -1,6 +1,5 @@
 import {
   LinkTaken,
-  otherHolders,
   Refused,
   type Change,
   type Entry,
@@ -31,6 +30,7 @@ import { WriteRefused } from "./write-http.js";
 import {
   sourceOf,
   keptIdentities,
+  otherHolders,
   gone,
   refuseLong,
   readwiseAnswer,

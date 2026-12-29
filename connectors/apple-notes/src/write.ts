@@ -1155,7 +1155,7 @@ async function overtaken(
   } else if (left.length > 0)
     context.log.condition(
       `apple-notes-left:${item.id}`,
-      `${named(item)} went to the bin before the Apple bridge said whether it was made. Notes has a note of its title in that folder, which may be it or may be yours, so nothing is deleted there. It comes into Marfa as another item: put that in the bin to delete it in Notes`,
+      `${named(item)} went to the bin before the Apple bridge said whether it was made. Notes has a note of its title in that folder, which may be it or may be yours, so nothing is deleted there. If it comes into Marfa as an item you don't want, put that in the bin to delete it in Notes`,
     );
   return settleDelete(change, context);
 }

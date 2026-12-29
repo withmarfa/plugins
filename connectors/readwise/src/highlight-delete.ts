@@ -101,7 +101,7 @@ async function unanswered(
   if (isLeft)
     context.log.condition(
       `highlight-left:${item.id}`,
-      `The highlight ${item.id} went to the bin before ${sent.api} said whether it was made. ${sent.api} has a highlight of this text that may be it or may be yours, so nothing is deleted there. It comes into Marfa as another item: put that in the bin to delete it in ${sent.api}`,
+      `The highlight ${item.id} went to the bin before ${sent.api} said whether it was made. ${sent.api} has a highlight of this text that may be it or may be yours, so nothing is deleted there. If it comes into Marfa as an item you don't want, put that in the bin to delete it in ${sent.api}`,
     );
   return none;
 }

@@ -1,6 +1,5 @@
 import {
   LinkTaken,
-  otherHolders,
   Refused,
   Unreachable,
   type Change,
@@ -279,17 +278,18 @@ export async function overtaken(
 ): Promise<undefined> {
   const { item } = held.change;
   if (held.requestNotApplied !== true) {
-    const live = (await madeBy(makingOf(held), session)).flatMap((one) =>
+    const links = (await madeBy(makingOf(held), session)).flatMap((one) =>
       one.live ? [one.id] : [],
     );
-    const link = item.type === listType ? "list_id" : "task_id";
-    const known = (await otherHolders(item, live, context)).map((other) =>
-      textOf(other, link),
+    const isList = item.type === listType;
+    const { items } = await context.inspect(item.type, { links });
+    const known = items.map((one) =>
+      textOf(one, isList ? "list_id" : "task_id"),
     );
-    if (live.some((id) => !known.includes(id)))
+    if (links.some((id) => !known.includes(id)))
       context.log.condition(
         `google-tasks-left:${item.id}`,
-        `Google Tasks holds ${named(item)}, which was put in the bin before Google said it had been made. It comes back to Marfa as it is in Google: put it in the bin again to delete it there.`,
+        `${named(item)} went to the bin before Google said whether it was made. Google Tasks has a ${isList ? "list" : "task"} of its title that may be it or may be yours, so nothing is deleted there. If it comes into Marfa as an item you don't want, put that in the bin to delete it in Google Tasks`,
       );
   }
   await context.outbound.acknowledge(item.id, held.token);

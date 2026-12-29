@@ -2,11 +2,9 @@ import { isDeepStrictEqual } from "node:util";
 import type {
   Change,
   Entry,
-  Item,
   JsonValue,
   OutboundIntent,
   OutboundJournal,
-  Tombstone,
 } from "./define.js";
 
 /** A delete in the outbound journal, with whatever else the connector needs to send it again. */
@@ -120,28 +118,6 @@ export async function sendDelete<T>(
       await outbound.advance(id, held.token, intentOf(null));
     throw error;
   }
-}
-
-/**
- * The other items in Marfa, in every state, that hold one of these links. Ask right
- * before a trash or purge deletes what a create without an answer may have made:
- * what is found by comparing can be another item's.
- */
-export async function otherHolders(
-  item: Item,
-  links: readonly string[],
-  {
-    inspect,
-  }: {
-    readonly inspect: (
-      type: string,
-      by: { links: readonly string[] },
-    ) => Promise<{ items: Item[]; tombstones: Tombstone[] }>;
-  },
-): Promise<Item[]> {
-  if (links.length === 0) return [];
-  const { items } = await inspect(item.type, { links });
-  return items.filter(({ id }) => id !== item.id);
 }
 
 /** Acknowledges what the journal holds for a trash or purge, if anything, and answers `answer`. */
