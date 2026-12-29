@@ -1316,17 +1316,20 @@ async function collectionMaking(
   };
 }
 
+/** `listed` are the collections that Raindrop lists, where a parent that it doesn't list counts as none. */
 async function collectionEntry(
   collection: RaindropCollection,
   session: Session,
+  listed: readonly RaindropCollection[] = [
+    { _id: collection.parent?.$id ?? 0 },
+  ],
 ): Promise<Entry> {
   const user = await session.user();
-  const parent = collection.parent?.$id;
   return collectionOf(
     collection,
     String(user._id),
     placementOf(user.groups),
-    new Set(typeof parent === "number" ? [parent] : []),
+    new Set(listed.map(({ _id }) => _id)),
   ).entry;
 }
 
@@ -1555,6 +1558,12 @@ async function keepFilings(
     const held = new Set(found.map(({ _id }) => _id));
     const total = Math.max(held.size, isWhole ? 0 : (one?.count ?? 0));
     const row = id === top._id ? item.id : rows.get(id);
+    if (row !== undefined && one !== undefined)
+      await context.keepBeforeTrash(
+        { id: row },
+        undefined,
+        await collectionEntry(one, session, collections),
+      );
     if (row === undefined) lost += total;
     else
       into.set(row, {
@@ -1795,10 +1804,14 @@ async function carriedHighlight(
           value !== "" &&
           textOf(item, field) === undefined,
       );
-      const kept = await context.keepBeforeTrash(item, {
-        bookmark,
-        ...(Object.fromEntries(lost) as Record<string, string>),
-      });
+      const kept = await context.keepBeforeTrash(
+        item,
+        {
+          bookmark,
+          ...(Object.fromEntries(lost) as Record<string, string>),
+        },
+        highlightOf(held, bookmark, await session.account()),
+      );
       if (!kept && lost.length > 0)
         throw decline(
           item,

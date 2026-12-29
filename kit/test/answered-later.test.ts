@@ -422,22 +422,33 @@ it("a restore from the bin brings in what the service changed as it took the tra
   });
 });
 
-it("an edit from just before a trash replaces what the service then held only with a condition", async () => {
-  const { row, run, change, item } = await service(false);
-  const { id } = row();
-  harness.server.edit(id, { note: "mine" });
-  change("note", "theirs");
-  harness.server.advance(60_000);
-  harness.server.trash(id);
-  expect(await run()).toEqual([[]]);
-  harness.server.restore(id);
-  expect(await run()).toEqual([["note"]]);
-  expect(Object.keys(harness.problems())).toEqual([`conflict-kept:${id}`]);
-  expect([row().properties, item.properties]).toEqual([
-    expect.objectContaining({ note: "mine", status: "open" }),
-    expect.objectContaining({ note: "mine", status: "open" }),
-  ]);
-});
+it.each([
+  { later: "mine", said: "conflict-kept", sent: ["note"] },
+  { later: "theirs", said: "conflict-lost", sent: [] },
+])(
+  "the later of two edits from just before a trash is on both sides after the restore, with a condition ($later)",
+  async ({ later, said, sent }) => {
+    const { row, run, change, item } = await service(false);
+    const { id } = row();
+    const mine = () => harness.server.edit(id, { note: "mine" });
+    const theirs = () => {
+      change("note", "theirs");
+    };
+    for (const edit of later === "mine" ? [theirs, mine] : [mine, theirs]) {
+      edit();
+      harness.server.advance(60_000);
+    }
+    harness.server.trash(id);
+    expect(await run()).toEqual([[]]);
+    harness.server.restore(id);
+    expect(await run()).toEqual([sent]);
+    expect(Object.keys(harness.problems())).toEqual([`${said}:${id}`]);
+    expect([row().properties, item.properties]).toEqual([
+      expect.objectContaining({ note: later, status: "open" }),
+      expect.objectContaining({ note: later, status: "open" }),
+    ]);
+  },
+);
 
 it("a status set just before a trash is sent with the restore, over the service's close", async () => {
   const { held, row, run, item } = await service(false);

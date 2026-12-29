@@ -314,6 +314,21 @@ describe.each([
     expect(problems()).toEqual({});
   });
 
+  it("is said to give way once the item is restored, not while it's in the bin", async () => {
+    const waiting = entry({ status: "waiting" });
+    held.last = () => waiting;
+    const { id } = row();
+    harness.server.trash(id);
+    await run([]);
+    expect(harness.lines.join("\n")).not.toContain(`status on ${id} replaces`);
+    harness.server.restore(id);
+    await run([waiting]);
+    expect(row().properties["status"]).toBe("open");
+    expect(harness.lines.join("\n")).toContain(
+      `the vendor's change to status on ${id} replaces ${word}, which`,
+    );
+  });
+
   it("gives way to the vendor's later change with no conflict", async () => {
     await isTold();
     expect(await run([entry({ status: "waiting" })])).toEqual([]);

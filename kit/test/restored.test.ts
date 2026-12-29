@@ -207,7 +207,9 @@ describe("a trash that got no answer", () => {
       await f.once();
       await f.once();
       expect(harness.server.byId(id).state).toBe("active");
-      expect([...f.held]).toEqual([["a+", { title: "One" }]]);
+      const title = changed ? "Theirs" : "One";
+      expect([...f.held]).toEqual([["a+", { title }]]);
+      expect(harness.server.byId(id).properties["title"]).toBe(title);
     },
   );
 });

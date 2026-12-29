@@ -34,7 +34,7 @@ import {
   type Session,
   type WriteContext,
 } from "./session.js";
-import { taskEntry, taskSourceId, untitledList } from "./tasks.js";
+import { listEntry, taskEntry, taskSourceId, untitledList } from "./tasks.js";
 
 const versionOf = ({ etag, updated }: Task): string => etag ?? updated;
 
@@ -188,7 +188,8 @@ export async function deleteList(
 ): Promise<undefined> {
   const { item } = change;
   const { api, seen } = session;
-  if ((await api.list(link)) === undefined) return undefined;
+  const list = await api.list(link);
+  if (list === undefined) return undefined;
   if (change.kind === "purged")
     throw declined(item, "it is still there, with what it holds.");
   if (link === (await session.defaultList()))
@@ -202,6 +203,11 @@ export async function deleteList(
     throw new Unreachable(
       `The list ${named(item)} holds something its owner wasn't asked about, so the next run asks again`,
     );
+  await context.keepBeforeTrash(
+    item,
+    undefined,
+    listEntry(session.account, list, await session.defaultList()),
+  );
   // Set before it is sent, so a lost answer still tells this delete from one
   // made in Google. It is kept when the run ends, so a process killed before
   // then loses it and a large archive waits for the owner.

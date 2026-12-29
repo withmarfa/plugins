@@ -16,7 +16,12 @@ import {
   type Item,
 } from "./connector.js";
 import { installerKeyAt, installTypes } from "./install.js";
-import { png, RaindropStub, type StubBookmark } from "./raindrop-stub.js";
+import {
+  png,
+  RaindropStub,
+  type StubBookmark,
+  type StubCollection,
+} from "./raindrop-stub.js";
 
 const token = "raindrop-proof-token";
 
@@ -784,6 +789,54 @@ export async function proveRaindrop(
         }
         if (problems.length > 0) throw new Error(problems.join("; "));
         return `made, renamed and nested under Reading; the trash sent ${sent.join(", ")} and left its bookmark active in Unsorted; the restore sent ${restoring.join(", ")}`;
+      },
+    );
+
+    await check(
+      "raindrop: a collection moved in Raindrop just before the bin comes back under its new parent, and under the one it left where the new one is in the bin too",
+      async () => {
+        const [from, to] = ["From", "To"].map((title) =>
+          raindrop.collection(title),
+        ) as [StubCollection, StubCollection];
+        const moved = raindrop.collection("Moved", {
+          parent: { $id: from._id },
+        });
+        await once();
+        const { id } = await collectionRow(moved._id);
+        // The one that both sides have it under.
+        const back = async (): Promise<string> => {
+          await restore(marfa, id);
+          await once();
+          await once();
+          const link = Number((await item(id)).properties["collection_id"]);
+          const parent = raindrop.collections.get(link)?.parent?.$id;
+          const over = [from, to].find(({ _id }) => _id === parent);
+          if (over === undefined) return "neither";
+          const nested = await targets(
+            await collectionRow(over._id),
+            "parent-of",
+          );
+          return nested.includes(id) ? over.title : `${over.title} alone`;
+        };
+        const held = raindrop.collections.get(moved._id);
+        if (held === undefined) throw new Error("no collection");
+        held.parent = { $id: to._id };
+        await trash(marfa, id);
+        await once();
+        const first = await back();
+        const again = raindrop.collections.get(
+          Number((await item(id)).properties["collection_id"]),
+        );
+        if (again === undefined) throw new Error("it was not made again");
+        again.parent = { $id: from._id };
+        await trash(marfa, id);
+        await once();
+        await trash(marfa, (await collectionRow(from._id)).id);
+        await once();
+        const second = await back();
+        if (first !== "To" || second !== "To")
+          throw new Error(`under ${first}, then under ${second}`);
+        return "under To, where it was moved, then under To again once From, where it was moved next, is in the bin";
       },
     );
 

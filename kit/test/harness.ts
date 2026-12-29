@@ -177,6 +177,8 @@ export interface Vendor {
   // `holdIfMoved` with the fields the write sends.
   now?: ((change: Change) => Entry | undefined) | undefined;
   sends?: string[];
+  // The vendor's item as `onChange` reads it before it deletes it for good.
+  last?: ((change: Change) => Entry | undefined) | undefined;
   failAfter?: Error | undefined;
   pushFail?: { id: string; error: Error } | undefined;
   // Thrown once the row is linked, as a step after the create fails.
@@ -451,6 +453,9 @@ export function twoWayConnector(held: Vendor) {
       held.duringChange?.(change);
       const now = held.now?.(change);
       if (now !== undefined) context.holdIfMoved(change, now, held.sends);
+      const last = change.kind === "trashed" ? held.last?.(change) : undefined;
+      if (last !== undefined)
+        await context.keepBeforeTrash(change.item, undefined, last);
       if (held.askMembers !== undefined) {
         const found = await context.members(
           held.askMembers.connection,

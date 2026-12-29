@@ -619,6 +619,41 @@ describe("where an item that waits stands", () => {
     ]);
   });
 
+  it.each([false, true])(
+    "is made again with the status that the service gave it just before the trash (after a remake that stopped: %s)",
+    async (stopped) => {
+      harness.server.types.set(
+        todo,
+        typed(
+          todo,
+          false,
+          ["open", "not_started"],
+          ["doing", "in_progress"],
+          ["completed", "completed"],
+        ),
+      );
+      const { id } = await twoWait();
+      held.last = () => entry("1", { status: "completed" });
+      harness.server.trash(id);
+      await ran();
+      harness.server.restore(id);
+      held.journaled = stopped;
+      if (stopped) {
+        held.unreachable = new Set([id]);
+        await ran();
+        held.unreachable = undefined;
+      }
+      again(id);
+      await ran();
+      const { change } = held.remakes?.at(-1) ?? {};
+      expect(change?.item.properties["status"]).toBe("completed");
+      expect(service.has("9")).toBe(true);
+      expect(Object.keys(harness.problems())).toEqual([
+        expect.stringMatching(/^rewrite:/),
+      ]);
+    },
+  );
+
   it("goes by the link that the service gave it since", async () => {
     const { id } = await twoWait();
     for (const as of ["9", "12"]) {

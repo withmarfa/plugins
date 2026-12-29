@@ -395,6 +395,9 @@ export async function readwiseVendor({
         url: highlight.url ?? null,
         location: highlight.location ?? null,
         location_type: highlight.location_type ?? "order",
+        ...(highlight.updated_at !== undefined && {
+          updated: highlight.updated_at,
+        }),
       },
     };
   };

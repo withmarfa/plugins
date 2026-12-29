@@ -22,6 +22,7 @@ import {
   unchangedAtVendor,
   unwrittenKey,
   withConnections,
+  without as withoutFields,
   withoutSent,
   withoutWriting,
   earlier,
@@ -30,7 +31,7 @@ import {
   type AgreedTags,
   type Merged,
 } from "./agreement.js";
-import { namedField, stampStatus, type FieldMap } from "./mapping.js";
+import { namedField, stampStatus, unviewed, type FieldMap } from "./mapping.js";
 import {
   literalOf,
   lastVendorWord,
@@ -447,6 +448,7 @@ const saidByTrash = (
 ): boolean =>
   agreement?.state === "trashed" &&
   agreement.waiting?.[stateKey] !== undefined &&
+  agreement.newer?.properties[field] === undefined &&
   agreement.vendor[field] === merged.agreement.vendor[field];
 
 export function unreadableIn(
@@ -755,6 +757,7 @@ export interface Hooks {
   // Sets the entry aside, as the vendor gave it, unless there is no room.
   setAside?(type: string, given: Entry, error: Refusal): boolean;
   dealtWith?(type: string, entry: Entry): void;
+  unwritten?(rows: readonly Unwritten[]): Promise<void>;
   omitted?(): void;
   // A connection is not as the vendor has it, and nothing is kept to mend it.
   unresolved?(): void;
@@ -786,6 +789,15 @@ export interface Hooks {
   // Notes the tombstones the kit's purges left, each row with the parts its
   // purge took, of any type.
   purged?(purges: readonly Purged[]): Promise<void>;
+}
+
+// An entry of a row in the bin that a restore makes again, whose item the vendor
+// still has.
+export interface Unwritten {
+  readonly row: Item;
+  readonly given: Entry;
+  // It says something that the two sides haven't agreed.
+  readonly isTold: boolean;
 }
 
 export interface Purged {
@@ -855,6 +867,7 @@ export class Rows {
   ownersCopies = 0;
   revived = 0;
   private batch = batch();
+  private unwritten: Unwritten[] = [];
   private readonly buried = new Map<string, Tombstone>();
   private readonly asked = new Set<string>();
   readonly marked = new Set<string>();
@@ -863,6 +876,8 @@ export class Rows {
   // Changes of the vendor's that Marfa refused, by row: the vendor's value of
   // each field where sending an older edit would replace it there.
   readonly laterRefused = new Map<string, LaterRefused>();
+  // Why Marfa refused the last write of a row.
+  readonly refusedFor = new Map<string, string>();
   private readonly lostSaid = new Map<string, string>();
   private readonly replacing = new Map<string, RowTally>();
   private readonly vendorSaid = new Map<string, Entry>();
@@ -1359,6 +1374,9 @@ export class Rows {
       if (write !== undefined) writes.set(found.id, write);
     }
     await this.writeAll(writes);
+    const { unwritten } = this;
+    this.unwritten = [];
+    if (unwritten.length > 0) await this.hooks.unwritten?.(unwritten);
     const making: Making[] = [];
     for (const [given, row] of creates) {
       const entry = await this.uploaded(given);
@@ -1624,22 +1642,115 @@ export class Rows {
   }
 
   // Of an entry the vendor may say only once, for a row in the bin whose own trash
-  // it hasn't taken: the tags wait for the restore, which asks for the rest again.
+  // it hasn't taken: the restore asks for what isn't kept here again.
   private keepUnwritten(row: Item, entry: Entry): void {
     const agreement = this.store.get(row.id);
     if (agreement === undefined) return;
     const isCascaded = agreement.stateBy === "cascade";
     if (agreement.state === "trashed" && !isCascaded) return;
-    const tags = this.tagsNoted(agreement, agreement.tags, entry);
     const isTold =
       laterThan(entry.changed_at, agreement.changedAt) ||
       !this.unchangedSince(agreement, entry);
+    // Where a trash closes the item, what it says now can be the trash's own.
+    if (this.kind.revive === false) {
+      const given = this.given.get(entry.source_id) ?? entry;
+      this.unwritten.push({ row, given, isTold });
+      return;
+    }
+    const tags = this.tagsNoted(agreement, agreement.tags, entry);
     if (tags === undefined && (agreement.doubted === true || !isTold)) return;
     this.store.set(row.id, {
       ...(isCascaded ? agreement : stateEdited(agreement, row)),
       ...(tags !== undefined && { tags }),
       doubted: true,
     });
+  }
+
+  // Whether the entry is older than what is known of the vendor's item.
+  isBehind(agreement: Agreement, row: Item, given: Entry): boolean {
+    const { changedAt } = this.comparable(agreement, row, given);
+    return (
+      given.changed_at !== undefined &&
+      [changedAt, agreement.newer?.changed_at].some((known) =>
+        laterThan(known, given.changed_at),
+      )
+    );
+  }
+
+  // Each field of the row that the vendor changed since the two sides agreed, with
+  // its value there. One that the entry leaves out stays as an earlier one had it.
+  newerOf(
+    row: Item,
+    agreement: Agreement,
+    given: Entry,
+  ): Readonly<Record<string, JsonValue>> {
+    const { link, derived } = this.kind;
+    const compared = this.kind.fields.filter(
+      (field) =>
+        field !== link &&
+        !derived.has(field) &&
+        !fileFields.includes(field) &&
+        !field.startsWith("@"),
+    );
+    const said = Object.fromEntries(
+      this.movedIn(given, row, compared).flatMap((field) => {
+        const value = given.properties[field] ?? null;
+        // Changed in Marfa alone, a field of the vendor's is only to be put back.
+        const isNews =
+          !mirrors(this.kind, field, row.properties) ||
+          mark(value) !== at(agreement.vendor, field);
+        return isNews ? [[field, value]] : [];
+      }),
+    );
+    return {
+      ...Object.fromEntries(
+        Object.entries(agreement.newer?.properties ?? {}).filter(([field]) =>
+          given.keep?.includes(field),
+        ),
+      ),
+      ...(JSON.parse(JSON.stringify(said)) as Record<string, JsonValue>),
+    };
+  }
+
+  // Writes that on the row, now out of the bin, as a read of the vendor would have.
+  // `false` where that waits for a later run. What Marfa refuses, and a field that
+  // the mapping has since left out, stay in `newer`.
+  async takeNewer(id: string): Promise<boolean> {
+    const row = this.known(id);
+    const agreement = this.store.get(id);
+    if (row === undefined || agreement?.newer === undefined) return true;
+    const { newer, attempted, delivered } = agreement;
+    const fields = Object.keys(newer.properties).filter((field) =>
+      this.kind.fields.includes(field),
+    );
+    if (fields.length === 0) return true;
+    this.refusedFor.delete(id);
+    this.store.set(id, outOfBin(agreement, fields));
+    const settled = await this.settleCompared(
+      {
+        source_id: row.source_id ?? "",
+        // The whole item, since a kind's policy reads more of it than what changed.
+        properties: { ...unviewed(row.properties), ...newer.properties },
+        ...(newer.changed_at !== undefined && { changed_at: newer.changed_at }),
+      },
+      id,
+      fields,
+    );
+    const now = this.store.get(id);
+    if (now === undefined) return false;
+    this.store.set(id, {
+      ...now,
+      ...(attempted !== undefined && { attempted }),
+      ...(delivered !== undefined && { delivered }),
+      newer: {
+        ...newer,
+        properties: withoutFields(newer.properties, new Set(settled)) ?? {},
+      },
+    });
+    return (
+      settled.length === fields.length ||
+      (this.refusedFor.has(id) && !this.awaitingCopy.has(id))
+    );
   }
 
   // What the entry says of the tags is kept with the agreement until they are
@@ -1673,6 +1784,7 @@ export class Rows {
       return false;
     }
     const merged = this.merged(entry, row, agreement);
+    if (merged.note !== undefined) this.hooks.note(merged.note);
     const rekey =
       this.kind.link === undefined && row.source_id !== entry.source_id
         ? entry.source_id
@@ -1888,6 +2000,12 @@ export class Rows {
             continue;
           }
         }
+        const why =
+          error instanceof Refusal
+            ? `${error.code}, ${error.detail}`
+            : String(error);
+        if (error instanceof Refusal && !raced.has(error.code))
+          this.refusedFor.set(row.id, why);
         if (merged.lost.length > 0)
           this.laterRefused.set(row.id, {
             values: new Map(
@@ -1898,10 +2016,7 @@ export class Rows {
                   : []),
               ].map((key) => [key, held(merged.properties, key)]),
             ),
-            why:
-              error instanceof Refusal
-                ? `${error.code}, ${error.detail}`
-                : String(error),
+            why,
           });
         await this.absorb(error, entry.source_id, false, entry, true);
         return false;
@@ -2006,7 +2121,8 @@ export class Rows {
     row: Item,
     agreed: Agreement | undefined,
     fields?: readonly string[],
-  ): Merged {
+    // What to say once it is written, since not every comparison is.
+  ): Merged & { readonly note?: string } {
     const kind = forRow(this.kind, row, entry);
     const unstated = leftAsHeld(entry);
     const agreement =
@@ -2086,10 +2202,10 @@ export class Rows {
     // What a person wrote in a field of text is no word of the item's own type.
     if (kind.fieldMap?.plainStatus === true && word !== null)
       return { ...settled, lost: [...settled.lost, status] };
-    this.hooks.note(
-      `the vendor's change to ${status} on ${row.id} replaces ${word ?? "none"}, which the vendor was not told of`,
-    );
-    return settled;
+    return {
+      ...settled,
+      note: `the vendor's change to ${status} on ${row.id} replaces ${word ?? "none"}, which the vendor was not told of`,
+    };
   }
 
   // Two of the vendor's words can read as one of the row's, so the marks miss a
@@ -2374,6 +2490,8 @@ export class Rows {
     );
     this.store.set(id, {
       ...agreement,
+      // The entry is later than what was kept of the vendor before the row's trash.
+      ...(part === undefined && { newer: { properties: {} } }),
       ...(theirs !== undefined && { theirs }),
       ...(tags !== undefined && { tags }),
       ...(value !== undefined && { link: agreedLink(value) }),
