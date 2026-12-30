@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { Harness, vendor } from "./harness.js";
+import {
+  Harness,
+  linkedType,
+  testFields,
+  vendor,
+  type Vendor,
+} from "./harness.js";
 
 let harness: Harness;
 beforeEach(async () => {
@@ -273,6 +279,89 @@ describe("what a refusal remembers", () => {
     );
   });
 });
+
+const kindType = {
+  ...linkedType,
+  fields: {
+    ...linkedType.fields,
+    status: {
+      type: "status",
+      status_values: [
+        { value: "open", group: "not_started" },
+        { value: "done", group: "completed" },
+      ],
+    } as never,
+  },
+};
+const journaled = () => {
+  const properties = {
+    title: "One",
+    note: "Old",
+    status: "open",
+    vendor_id: "v1",
+  };
+  return Object.assign(vendor([{ source_id: "a:1", properties }]), {
+    journaled: true,
+    kindType,
+    kindFields: [...testFields, "status"],
+  });
+};
+
+it("a refused restore of a row with a status is sent once", async () => {
+  const held: Vendor = journaled();
+  await harness.twoWay(held);
+  const { id } = harness.server.row("a:1");
+  harness.server.trash(id);
+  await harness.twoWay(held);
+  held.changes = [];
+  // It is there for `remake`, and `onChange` is refused.
+  held.remaking = () => {
+    held.refused = new Map([[id, "Not allowed"]]);
+  };
+  harness.server.restore(id);
+  for (let run = 0; run < 3; run += 1) {
+    held.refused = undefined;
+    await harness.twoWay(held);
+  }
+  expect(held.changes.map(({ kind }) => kind)).toEqual(["restored"]);
+  expect(held.remakes).toHaveLength(1);
+});
+
+it.each([
+  ["a status", { title: "Bad" }, { status: "done" }],
+  ["a field that held the same value then", { title: "Bad" }, { note: "Old" }],
+])(
+  "a refusal of a journaled edit sent again doesn't cover %s set since",
+  async (_, refused, since) => {
+    const held: Vendor = journaled();
+    await harness.twoWay(held);
+    const { id } = harness.server.row("a:1");
+
+    harness.server.edit(id, refused);
+    held.unreachable = new Set([id]);
+    await harness.twoWay(held);
+    held.unreachable = undefined;
+    held.refused = new Map([[id, "Bad title"]]);
+    const [field = ""] = Object.keys(since);
+    if (field === "note") {
+      held.entries = held.entries.map((one) => ({
+        ...one,
+        properties: { ...one.properties, note: "Newer" },
+      }));
+      await harness.twoWay(held);
+      await harness.twoWay(held);
+      expect(harness.server.byId(id).properties["note"]).toBe("Newer");
+    }
+    harness.server.edit(id, since);
+    held.changes = [];
+    for (let run = 0; run < 4; run += 1) await harness.twoWay(held);
+    const sent = held.changes.filter(({ changed }) => changed.has(field));
+    expect(sent.map(({ item }) => item.properties)).toMatchObject([
+      { ...refused, ...since },
+    ]);
+    expect(conditions()).toHaveProperty(`change-refused:${id}`);
+  },
+);
 
 describe("a purge the vendor refuses", () => {
   it("is kept, says so every run, and is asked again a day later, until the vendor takes it", async () => {
