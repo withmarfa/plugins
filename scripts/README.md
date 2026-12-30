@@ -54,6 +54,8 @@ pnpm kit:compare [base] [count] [first seed]
 
 `compare-kits.ts` plays each seed twice with this branch's test files: once against `kit/src` in the working tree and once against `kit/src` at the base, a Git ref. The defaults are `origin/main`, 200 sequences and seed 1, which take about a minute. It compares what the service was asked, each write to Marfa but the run's hold, the conditions after each run, and what both sides hold at the end. It prints how many histories are the same, where each of the others first parts, and each side's faults. With a count of 1, it also prints both histories of that seed in full. A base that lacks something the test imports from `kit/src` is refused.
 
+A seed cuts runs off and edits during them by request, so a change to how many requests a run makes, reads included, changes what that seed does from there on.
+
 `connectors/todoist/test/random.test.ts` and `connectors/apple-reminders/test/random.test.ts` do the same for one item that repeats each day, and for one that is due once, with `kit/test/repeating-sequences.ts`. The item is completed, moved and renamed on both sides. Half of the sequences have answers that are lost and runs that are killed, a quarter have a mapping that leaves the date out, and a quarter bin the item and restore it. Each fails where a day is completed that nobody completed in Marfa, a completion or a date that a person set is lost with no word, or the two sides end apart. They run eight sequences by default, in CI too, and take `RANDOM_SEQUENCES` and `RANDOM_SEED`.
 
 ## What each job runs
