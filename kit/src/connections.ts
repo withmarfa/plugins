@@ -3,6 +3,7 @@ import {
   agreedOnEdges,
   agreedPosition,
   agreeSentEdges,
+  laterThan,
   vendorConnections,
   withConnections,
   withEdgeMarks,
@@ -10,6 +11,7 @@ import {
   withPosition,
   withSentEdges,
   type Agreement,
+  type Conflicts,
   type EdgeWrite,
   type Newer,
   type NewerTarget,
@@ -410,6 +412,7 @@ export class Connections {
     private readonly retired: ReadonlySet<string> = new Set(),
     private readonly tryAgain = true,
     private readonly symmetric: ReadonlySet<string> = new Set(),
+    private readonly onePlace: ReadonlySet<string> = new Set(),
   ) {}
 
   isRetired(row: string, connection: string): boolean {
@@ -527,6 +530,38 @@ export class Connections {
       }
     }
     return left;
+  }
+
+  sayMoved(id: string, { moveKept = [], moveLost = [] }: Conflicts): void {
+    if (moveKept.length > 0)
+      this.hooks.condition(
+        `move-kept:${id}`,
+        `the vendor moved ${id} too, to ${this.store.settled(id, "moveKept", moveKept).join(" and ")}, which is not written: the move made in Marfa stands and is carried back. For the vendor's instead, connect it there in Marfa`,
+      );
+    if (moveLost.length > 0)
+      this.hooks.condition(
+        `move-lost:${id}`,
+        `the vendor moved ${id} later, so the move made in Marfa, to ${this.store.settled(id, "moveLost", moveLost).join(" and ")}, is not carried back. For that one instead, connect it there again`,
+      );
+  }
+
+  sayStays(
+    id: string,
+    { connections }: JournaledCarried,
+    now: NonNullable<Entry["connections"]>,
+  ): void {
+    for (const type of this.onePlace) {
+      const { added = [], removed = [] } = connections[type] ?? {};
+      const named = (now[type] ?? []).map(keyOf);
+      const stays = removed.find((row) =>
+        named.includes(this.keyOfRow(row.id) ?? ""),
+      );
+      if (added.length === 0 && stays !== undefined)
+        this.hooks.condition(
+          `one-place:${id}:${type}`,
+          `${id} was taken out of ${stays.id} in Marfa and stays there, since the vendor keeps every such item somewhere. To move it, connect it to another by ${type}`,
+        );
+    }
   }
 
   tookOut(row: string, { connections }: JournaledCarried): void {
@@ -691,7 +726,10 @@ export class Connections {
     retry: readonly string[],
     incoming: ReadonlyMap<string, Entry> = new Map(),
     carrying: readonly string[] = [],
-    { checkpoint = false }: { checkpoint?: boolean } = {},
+    {
+      checkpoint = false,
+      changedAt,
+    }: { checkpoint?: boolean; changedAt?: string | undefined } = {},
   ): Promise<void> {
     // One waiting since before the mapping dropped its type goes on waiting.
     const waitingOn = (id: string): string[] => {
@@ -754,11 +792,14 @@ export class Connections {
           entry,
           carried,
           checkpoint,
+          entry?.changed_at ?? changedAt,
         );
         if (plan !== undefined) planned.push(plan);
       }
     }
     const agreeable = this.withRoom(planned);
+    for (const { item, conflict } of agreeable)
+      if (conflict !== undefined) this.sayMoved(item.id, conflict);
     const unkept = await this.keepWrites(agreeable);
     const plans = agreeable.filter(({ item }) => !unkept.has(item.id));
     for (const plan of plans) {
@@ -1121,6 +1162,7 @@ export class Connections {
     entry: Entry | undefined,
     carried: ReadonlySet<string>,
     checkpoint: boolean,
+    changedAt: string | undefined,
   ): Promise<Plan | undefined> {
     const { item, spec } = found;
     const kind = this.kinds.get(type);
@@ -1214,16 +1256,53 @@ export class Connections {
       );
       for (const target of gone) wanted.delete(target);
     }
-    const add = [...wanted].filter(
-      (target) => !current.has(target) && (mirror || !agreed.has(target)),
-    );
     // Where only the vendor held one as agreed, the row's is a person's since.
     const own = agreement.connections?.[type] ?? [];
+    // Where each side put an item that has one place. One that a side only took
+    // out has no conflict with the other's move, which takes it out too.
+    const mine =
+      mirror || !(holdsOne(kind) || this.onePlace.has(type))
+        ? []
+        : [...current.values()].filter((edge) => !own.includes(edge.to_id));
+    const theirs =
+      mine.length === 0 || said === undefined || unread
+        ? []
+        : said.filter((target) => {
+            const row = known.get(keyOf(target))?.id ?? "";
+            return (
+              !wished.includes(keyOf(target)) &&
+              !agreed.has(row) &&
+              !current.has(row)
+            );
+          });
+    // What an item was made again with is older than the item, but no older than
+    // when that was noted.
+    const movedAt = [
+      own.length === 0 ? agreement.waiting?.[connectionsKey] : undefined,
+      ...mine.map((edge) => edge.updated_at),
+    ].reduce((one, other) => (laterThan(other, one) ? other : one));
+    // One that Marfa can't draw is being deleted, and the item with it.
+    const takesTheirs =
+      theirs.length > 0 &&
+      laterThan(changedAt, movedAt) &&
+      theirs.every(
+        (target) =>
+          !purged.has(keyOf(target)) &&
+          known.get(keyOf(target))?.state !== "trashed",
+      );
+    const add =
+      mine.length > 0 && !takesTheirs
+        ? []
+        : [...wanted].filter(
+            (target) => !current.has(target) && (mirror || !agreed.has(target)),
+          );
     const remove = [...current]
       .filter(
-        ([target]) =>
+        ([target, edge]) =>
           !wanted.has(target) &&
-          (mirror || (agreed.has(target) && own.includes(target))),
+          (mirror ||
+            (agreed.has(target) && own.includes(target)) ||
+            (takesTheirs && mine.includes(edge))),
       )
       .map(([target, edge]): [string, string] => [target, edge.id]);
     const told = new Map<string, { key: string; position: number }>();
@@ -1299,13 +1378,25 @@ export class Connections {
     // Where the two sides were settled apart, each keeps its own but for what
     // the vendor changed since.
     const settledApart =
-      agreement.apart?.[type] !== undefined && !this.mirrored(spec, type);
+      !takesTheirs &&
+      agreement.apart?.[type] !== undefined &&
+      !this.mirrored(spec, type);
     return {
       item,
       ...(entry !== undefined && { entry }),
       type,
       add,
       remove,
+      ...(theirs.length > 0 && {
+        conflict: takesTheirs
+          ? { moveLost: mine.map((edge) => `${edge.to_id} by ${type}`) }
+          : {
+              moveKept: theirs.map(
+                (target) =>
+                  `${known.get(keyOf(target))?.id ?? "an item that Marfa doesn't hold"} by ${type}`,
+              ),
+            },
+      }),
       kept: new Set(
         settledApart
           ? [
@@ -2262,8 +2353,7 @@ export class Connections {
   // left for a later run, as Marfa doesn't hold a target yet, unless it `gaveUp`.
   async takeNewer(
     id: string,
-    newer: NonNullable<Newer["connections"]>,
-    gaveUp: boolean,
+    { connections: newer = {}, changed_at: changedAt, sought: gaveUp }: Newer,
   ): Promise<NonNullable<Newer["connections"]>> {
     const all = Object.values(newer).flat().map(placeOf);
     const isKey = (at: string): boolean => at.includes(" ");
@@ -2288,7 +2378,7 @@ export class Connections {
     for (const [type, targets] of Object.entries(newer)) {
       if (!drawn.includes(type)) continue;
       const unheld = targets.map(placeOf).filter(({ at }) => isUnheld(at));
-      if (unheld.length > 0 && !gaveUp) {
+      if (unheld.length > 0 && gaveUp !== true) {
         waits[type] = targets;
         this.hooks.condition(
           `restore-waits:${id}`,
@@ -2338,7 +2428,9 @@ export class Connections {
       );
     }
     if (Object.keys(named).length > 0)
-      await this.connect(new Map([[id, named]]), []);
+      await this.connect(new Map([[id, named]]), [], new Map(), [], {
+        changedAt,
+      });
     return waits;
   }
 
@@ -2736,6 +2828,7 @@ interface Plan {
   readonly type: string;
   readonly add: readonly string[];
   readonly remove: readonly [string, string][];
+  readonly conflict?: Conflicts;
   readonly kept: Set<string>;
   // What the vendor holds, where it is agreed to differ from `kept`.
   readonly vendor?: Set<string>;

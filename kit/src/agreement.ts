@@ -127,6 +127,10 @@ export interface Conflicts {
   readonly doubted?: readonly string[];
   readonly lost?: readonly string[];
   readonly replaced?: readonly string[];
+  // Where an item that both sides moved doesn't go: the vendor's place where
+  // Marfa's stands, and the reverse.
+  readonly moveKept?: readonly string[];
+  readonly moveLost?: readonly string[];
 }
 
 export interface Agreement {

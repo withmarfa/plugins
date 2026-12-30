@@ -1158,6 +1158,11 @@ export interface Connector<
    */
   readonly symmetric?: readonly string[];
   /**
+   * The connection types by which the vendor keeps an item in one place, such as a reminder's list. Where both sides moved an item, the later move then stands and a condition names the other, as for any type that allows an item one.
+   * Answer a change that takes an item out of its place with where the vendor then has it, so that a condition says so where it stays.
+   */
+  readonly onePlace?: readonly string[];
+  /**
    * Types whose changes go back to the vendor, by settings, so any kind can run read only; every type when `onChange` is set and this is not.
    * Asked at each run start once `checkEnv` accepts the settings: a `SettingsRefused` it throws stops the run and the process exits 4, and any other error fails the run.
    */

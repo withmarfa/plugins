@@ -45,6 +45,7 @@ const faults = [
   "an item deleted at the service that nobody deleted",
   "a finer value that its row lost",
   "an item in Marfa that took another's link",
+  "a move lost to another with no word",
   // The service told of its value once, as an edit in Marfa was the later one.
   "two sides that differ since a conflict was undone before it was sent",
   // The two sides agreed nothing yet, so the service's values stand.
@@ -641,6 +642,9 @@ class Sequence {
   // of them and never lists. They are drawn apart too.
   private readonly mine = new Map<string, Mine>();
   private readonly mineDraw: () => number;
+  // Both sides often move an item between two runs.
+  private readonly movesBoth: boolean;
+  private readonly moveDraw: () => number;
   // Leaves an edit that is sent again after no answer, for a later read to settle.
   private readonly leaves: boolean;
   private readonly unanswered = new Set<string>();
@@ -655,6 +659,8 @@ class Sequence {
   private begins = false;
   // Marfa holds one of the note's words more finely.
   private readonly refines: boolean;
+  // The type allows an item several lists, and the service keeps it in one.
+  private readonly allowsMore: boolean;
   // Either side can empty the note, which Marfa holds as "" or as no value.
   private readonly empties: boolean;
   private onto: string = testType.id;
@@ -679,6 +685,8 @@ class Sequence {
     this.random = randomFrom(seed);
     this.twinDraw = randomFrom(~seed);
     this.mineDraw = randomFrom(seed ^ 0x5bd1e995);
+    this.moveDraw = randomFrom(seed ^ 0x2545f491);
+    this.movesBoth = this.moveDraw() < 0.3;
     this.timed = this.chance(0.6);
     this.answers = this.chance(0.7) ? "whole" : "none";
     this.delta = this.chance(0.5);
@@ -695,6 +703,8 @@ class Sequence {
     this.states = apart() < 0.7;
     this.leaves = apart() < 0.5;
     this.restarts = apart() < 0.5;
+    this.allowsMore = apart() < 0.5;
+    if (this.allowsMore) this.held.onePlace = [inList];
     if (this.refines)
       this.held.finer = (row, entry) =>
         row["note"] === finer && entry["note"] === coarser ? ["note"] : [];
@@ -741,7 +751,7 @@ class Sequence {
     this.held.tagKind = { tags: true, favorite: true };
     this.held.notes = [];
     this.held.connections = [
-      [inList, "many-to-one"] as const,
+      [inList, this.allowsMore ? "many-to-many" : "many-to-one"] as const,
       [nearTo, "many-to-many"] as const,
     ].map(([id, cardinality]) => {
       const ends = {
@@ -817,7 +827,7 @@ class Sequence {
       );
     };
     this.steps.push(
-      `seed ${String(seed)}: ${this.timed ? "timed" : "untimed"}, answers ${this.answers}, ${this.held.journaled ? "journaled" : "direct"}${this.delta ? ", reads what changed" : ""}${this.repeats ? ", repeats words" : ""}${compares ? ", compared before each write" : ""}${this.remaps ? ", mapped anew" : ""}${this.asText ? " with its status as text" : ""}${this.returns ? ", over and over" : ""}${this.connects ? ", mostly connections" : ""}${this.refines ? ", a finer word" : ""}${this.empties ? ", empties the note" : ""}${this.leaves && this.held.journaled ? ", leaves an edit sent again" : ""}${this.fills ? ", fills in a note" : ""}${this.states ? ", states what a create finds" : ""}${this.restarts ? ", starts a status again" : ""}${this.parts ? ", with parts missing" : ""}${this.makes ? `, made in Marfa on ${this.onto}${this.asText ? " with the status as text" : ""}` : ""}${this.held.revive === undefined ? "" : ", revives"}, ${this.restores} on a restore${this.rereads ? "" : " from what a run read"}`,
+      `seed ${String(seed)}: ${this.timed ? "timed" : "untimed"}, answers ${this.answers}, ${this.held.journaled ? "journaled" : "direct"}${this.delta ? ", reads what changed" : ""}${this.repeats ? ", repeats words" : ""}${compares ? ", compared before each write" : ""}${this.remaps ? ", mapped anew" : ""}${this.asText ? " with its status as text" : ""}${this.returns ? ", over and over" : ""}${this.connects ? ", mostly connections" : ""}${this.refines ? ", a finer word" : ""}${this.empties ? ", empties the note" : ""}${this.leaves && this.held.journaled ? ", leaves an edit sent again" : ""}${this.fills ? ", fills in a note" : ""}${this.states ? ", states what a create finds" : ""}${this.restarts ? ", starts a status again" : ""}${this.allowsMore ? ", of one list by a type that allows more" : ""}${this.movesBoth ? ", moved on both sides" : ""}${this.parts ? ", with parts missing" : ""}${this.makes ? `, made in Marfa on ${this.onto}${this.asText ? " with the status as text" : ""}` : ""}${this.held.revive === undefined ? "" : ", revives"}, ${this.restores} on a restore${this.rereads ? "" : " from what a run read"}`,
     );
   }
 
@@ -1405,7 +1415,7 @@ class Sequence {
 
   private drawn(row: Row, name: string): Value {
     return name === list
-      ? (this.targets(row, inList)[0] ?? none)
+      ? this.targets(row, inList).join(" and ") || none
       : this.targets(row, nearTo).includes(name);
   }
 
@@ -1421,7 +1431,8 @@ class Sequence {
         (name === list || edge.to_id === server.row(name).id),
     );
     const draws = value !== none && value !== false;
-    if (held !== undefined && draws && this.chance(0.5)) {
+    const isMoved = held !== undefined && draws && this.chance(0.5);
+    if (isMoved && !(name === list && this.allowsMore)) {
       server.updateEdge(held.id, { to_id: server.row(target).id });
       return;
     }
@@ -1556,6 +1567,16 @@ class Sequence {
       );
     }
     this.steps.push(`${side} sets ${name} of ${one.id} to ${String(value)}`);
+  }
+
+  private moveOnBoth(): void {
+    if (!this.movesBoth || this.moveDraw() < 0.4) return;
+    const all = [...this.things.values()];
+    const one = all[Math.floor(this.moveDraw() * all.length)];
+    if (one === undefined) return;
+    const sides: Side[] = ["marfa", "service"];
+    if (this.moveDraw() < 0.5) sides.reverse();
+    for (const side of sides) this.edit(side, { id: one.id, name: list });
   }
 
   // Turns the kind off or on, or maps it anew, but for a mapping that leaves rows
@@ -2093,6 +2114,8 @@ class Sequence {
       if (name === undefined || one === undefined) continue;
       one.kept ||= name === "purge-unvouched";
       if (one.waited) continue;
+      if (name.startsWith("move-"))
+        this.saidMoved(one, `${key} ${message}`, ended);
       if (!/^(conflict-|put-back)/.test(name)) continue;
       for (const field of fields) {
         if (!new RegExp(`\\b${field}\\b`).test(message.split(" on ")[0] ?? ""))
@@ -2151,6 +2174,20 @@ class Sequence {
       }
     }
     this.saidLast = this.harness.problems();
+  }
+
+  private saidMoved(one: Thing, said: string, ended: boolean): void {
+    this.words.add(`${one.id} ${list}`);
+    const unit = unitOf(one, list);
+    if (
+      ended &&
+      unit.setAt <= this.began &&
+      unit.asides.size === 0 &&
+      !unit.raced &&
+      !unit.disputed &&
+      !unit.contested()
+    )
+      this.find(one, "a condition that names an edit no one made", said);
   }
 
   // An edit that no run sends is named while it stands, and said to be replaced.
@@ -2317,7 +2354,13 @@ class Sequence {
           )
             for (const { side } of lost) lose(side);
           else if (
-            field &&
+            // Taken out of its list, it is out by the other's move too, and one
+            // that both sides moved it to is no longer either's alone.
+            (field ||
+              (name === list &&
+                lost.some(
+                  ({ value, reached }) => value !== none && !reached,
+                ))) &&
             lost.length > 0 &&
             !this.words.has(key) &&
             // Set alike on both sides before any run could agree it.
@@ -2334,12 +2377,14 @@ class Sequence {
           )
             this.find(
               one,
-              one.isDoubted === true &&
-                wanted.some(({ at }) => at > this.stoppedAt)
-                ? "a change lost with no word on an item whose create got no answer"
-                : lost[0]?.side === "marfa"
-                  ? "a person's edit lost in a conflict with no word"
-                  : "the service's change lost in a conflict with no word",
+              !field && this.stoppedAt === 0
+                ? "a move lost to another with no word"
+                : one.isDoubted === true &&
+                    wanted.some(({ at }) => at > this.stoppedAt)
+                  ? "a change lost with no word on an item whose create got no answer"
+                  : lost[0]?.side === "marfa"
+                    ? "a person's edit lost in a conflict with no word"
+                    : "the service's change lost in a conflict with no word",
               `${name}: ${String(there)}, not ${String(lost[0]?.value)}`,
             );
         }
@@ -2523,6 +2568,7 @@ class Sequence {
         if (this.remaps && this.chance(this.returns ? 0.6 : 0.3)) this.remap();
         this.twin();
         this.changeMine();
+        this.moveOnBoth();
         await this.sync(this.chance(0.7));
       }
       if (!this.on) this.remap();

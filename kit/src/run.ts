@@ -4164,6 +4164,11 @@ export async function runOnce<E extends SettingsDeclaration>(
         `the connector names ${id} as symmetric, which it does not declare as many-to-many between the same types and without a position`,
       );
   }
+  for (const id of connector.onePlace ?? [])
+    if (connector.connections?.some((one) => one.id === id) !== true)
+      throw new Error(
+        `the connector names ${id} in onePlace, which it does not declare`,
+      );
   const connections = new Connections(
     setup.marfa,
     new Map((connector.connections ?? []).map((kind) => [kind.id, kind])),
@@ -4176,6 +4181,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     ),
     trigger === "schedule",
     new Set(connector.symmetric),
+    new Set(connector.onePlace),
   );
   const lane = (type: string): { spec: Spec; rows: Rows } => {
     const found = lanes.get(type);
@@ -9471,11 +9477,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         );
       }
       if (newer.connections === undefined) continue;
-      const waits = await connections.takeNewer(
-        id,
-        newer.connections,
-        newer.sought === true,
-      );
+      const waits = await connections.takeNewer(id, newer);
       const isBehind = Object.keys(waits).length > 0;
       if (isBehind) behind.add(id);
       const now = store.get(id);
@@ -9484,7 +9486,13 @@ export async function runOnce<E extends SettingsDeclaration>(
           ...now,
           newer: {
             properties: now.newer?.properties ?? {},
-            ...(isBehind && { connections: waits, sought: true }),
+            ...(isBehind && {
+              ...(newer.changed_at !== undefined && {
+                changed_at: newer.changed_at,
+              }),
+              connections: waits,
+              sought: true,
+            }),
           },
         });
     }
@@ -9963,7 +9971,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       item.state !== "trashed" &&
       !isWaiting(item.id)
     ) {
-      if (moved !== undefined) connections.tookOut(item.id, moved);
+      if (moved !== undefined) {
+        connections.tookOut(item.id, moved);
+        connections.sayStays(item.id, moved, answered.connections);
+      }
       answeredConnections.set(
         item.id,
         Object.fromEntries(
@@ -11021,6 +11032,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (doubted !== undefined) lane(type).rows.sayDoubted(id, doubted);
       if (lost !== undefined) lane(type).rows.sayLost(id, lost);
       if (replaced !== undefined) lane(type).rows.sayReplaced(id, replaced);
+      connections.sayMoved(id, agreement.unsaid);
     }
     // A log that no longer says leaves it to what the row holds now.
     if (!read.resync)
