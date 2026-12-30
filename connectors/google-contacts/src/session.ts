@@ -60,7 +60,7 @@ class Seen {
   ) {}
 }
 
-const idsIn = (kept: unknown): Set<string> =>
+export const idsIn = (kept: unknown): Set<string> =>
   new Set(Array.isArray(kept) ? (kept as string[]) : []);
 
 function mainsIn(kept: unknown): Map<string, RowEntry> {
@@ -286,6 +286,18 @@ export function noLongerHeld(item: Item): Declined | Unreachable {
     : new Unreachable(
         `Google Contacts no longer holds ${named(item)}, so the next read archives it`,
       );
+}
+
+export const pronounsKey = "google-contacts-pronouns:";
+
+/** Says that the row's pronouns stay in Marfa, and answers what it said. */
+export function sayPronounsWait(
+  { id }: Item,
+  { log }: Pick<WriteContext, "log">,
+): string {
+  const said = `The pronouns of ${id} are only in Marfa, because Google Contacts keeps pronouns only beside a gender. Set the gender in Marfa, or enter the pronouns in Google Contacts once it has one.`;
+  log.condition(`${pronounsKey}${id}`, said);
+  return said;
 }
 
 export function changedSince(item: Item): Unreachable {

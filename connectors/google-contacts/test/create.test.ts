@@ -83,6 +83,15 @@ test("a contact made in Marfa is made in Google, in its new label and starred", 
   });
   expect(w.row(person).properties["original_values"]).toBeUndefined();
   expect(w.people.live).toHaveLength(2);
+  const wait = `google-contacts-pronouns:${ada.id}`;
+  expect(Object.keys(w.harness.problems())).toEqual([wait]);
+
+  w.soon();
+  w.marfa.edit(ada.id, { gender: "female" });
+  await w.settled();
+  expect(person.fields["genders"]).toMatchObject([
+    { value: "female", addressMeAs: "she/her" },
+  ]);
   expect(w.harness.problems()).toEqual({});
 });
 

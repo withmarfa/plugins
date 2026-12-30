@@ -90,7 +90,7 @@ Google's Trash has the contact whole for 30 days. Recover it there, and its row 
 
 ## Known limits
 
-- **Pronouns need a gender.** Google keeps pronouns only beside one, so without it they stay in Marfa.
+- **Pronouns need a gender.** Google keeps pronouns only beside one. Pronouns that you set without a gender stay in Marfa, and the condition `google-contacts-pronouns:<id>` says so until Google has them too. Set the gender in Marfa, and both go. If you clear the gender in Marfa, Google drops both, and the pronouns stay in Marfa. If someone removes both in Google, both go from Marfa.
 - **A birthday or date needs a day and a month.** Google's API takes none with only a year.
 - **A related person is a name.** Google doesn't say which contact it means, so it isn't a connection.
 - **A value that Marfa can't show stays as it is.** A single value, such as a birthday written in words, can be replaced only in Google Contacts, and the condition says so. Only when Marfa makes a contact again does your value take its place.

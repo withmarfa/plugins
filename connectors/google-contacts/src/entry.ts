@@ -1,6 +1,7 @@
 import type { Entry, Item } from "@withmarfa/connector";
 import type { Contact, Group } from "./api.js";
 import {
+  finerFields,
   isSame,
   organizationFields,
   originalOf,
@@ -51,8 +52,11 @@ export function answerOf(
   sent: Iterable<string>,
 ): Entry {
   const entry = personEntry(session.account, contact);
+  const unheld = finerFields(item.properties, entry.properties);
   const changed = [...sent].filter(
-    (field) => !isSame(item.properties[field], entry.properties[field]),
+    (field) =>
+      !unheld.includes(field) &&
+      !isSame(item.properties[field], entry.properties[field]),
   );
   if (changed.length === 0) return entry;
   // One sent as another organization may be Google's main one.

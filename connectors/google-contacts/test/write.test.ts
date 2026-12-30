@@ -4,7 +4,7 @@ import type {
   StubPerson,
 } from "../../../scripts/proof/google-contacts-stub.js";
 import type { Row } from "../../../kit/test/scripted-server.js";
-import { minute, named, World } from "./world.js";
+import { later, minute, named, World } from "./world.js";
 
 let w: World;
 beforeEach(async () => {
@@ -901,6 +901,60 @@ describe("an edit whose answer is lost", () => {
     await w.settled();
     expect(w.row(person).properties["pronouns"]).toBe(kept);
     expect(w.row(person).properties["job_title"]).toBe("Countess");
+    expect(Object.keys(w.harness.problems())).toEqual(
+      kept === undefined
+        ? []
+        : [`google-contacts-pronouns:${w.row(person).id}`],
+    );
+  });
+
+  test.each(["Marfa", "Google"])(
+    "pronouns wait, and say so, until a person sets a gender in %s",
+    async (where) => {
+      const person = w.people.add(named("Ada King"));
+      await w.once();
+      const { id } = w.row(person);
+      w.soon();
+      w.marfa.edit(id, { pronouns: "she/her" });
+      for (const wait of [2 * minute, later, 2 * minute]) {
+        await w.once();
+        expect(w.problems).toContain(`The pronouns of ${id} are only in Marfa`);
+        w.later(wait);
+      }
+      if (where === "Marfa") w.marfa.edit(id, { gender: "female" });
+      else w.people.edit(person, { genders: [{ value: "female" }] });
+      await w.settled();
+      expect(person.fields["genders"]).toMatchObject([
+        { value: "female", addressMeAs: "she/her" },
+      ]);
+      expect(w.row(person).properties).toMatchObject({
+        gender: "female",
+        pronouns: "she/her",
+      });
+      expect(w.harness.problems()).toEqual({});
+    },
+  );
+
+  test("pronouns go from Marfa where Google lets go of them with the gender, and stay where a person clears the gender", async () => {
+    const genders = [{ value: "female", addressMeAs: "she/her" }];
+    const [ada, bea] = ["Ada", "Bea"].map((name) =>
+      w.people.add({ ...named(name), genders }),
+    ) as [StubPerson, StubPerson];
+    await w.once();
+    w.soon();
+    w.people.edit(ada, { genders: [] });
+    w.marfa.edit(w.row(bea).id, { gender: null });
+    await w.settled();
+    expect(w.row(ada).properties["pronouns"]).toBeUndefined();
+    expect(bea.fields["genders"] ?? []).toEqual([]);
+    expect(w.row(bea).properties["pronouns"]).toBe("she/her");
+    const wait = `google-contacts-pronouns:${w.row(bea).id}`;
+    expect(Object.keys(w.harness.problems())).toEqual([wait]);
+
+    w.soon();
+    w.marfa.edit(w.row(bea).id, { gender: "female" });
+    await w.settled();
+    expect(bea.fields["genders"]).toMatchObject(genders);
     expect(w.harness.problems()).toEqual({});
   });
 

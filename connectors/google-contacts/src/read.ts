@@ -12,18 +12,26 @@ import {
   personType,
   type Settings,
 } from "./config.js";
-import { isOther } from "./contact.js";
+import { finerFields, isOther } from "./contact.js";
 import { groupEntry } from "./entry.js";
 import { contactEntry } from "./groups.js";
 import { isJson, text } from "./json.js";
 import { stepOf } from "./outbound.js";
 import { Pictures } from "./pictures.js";
-import { named, textOf, type Session } from "./session.js";
+import {
+  idsIn,
+  named,
+  pronounsKey,
+  sayPronounsWait,
+  textOf,
+  type Session,
+} from "./session.js";
 
 type Context = RunContext<Settings>;
 
 const dayMs = 86_400_000;
 const syncKey = "sync";
+const unheldKey = "pronouns";
 // Raised where the same contact maps to other fields than before, so every one is read again.
 const mapping = "1";
 // Only a whole read can tell that a contact kept out by another row is gone.
@@ -61,7 +69,7 @@ export async function readContacts(
   // Google's feed can tell of a change minutes later, so no silence is an answer.
   context.unread(personType);
   if (unanswered(context)) {
-    context.log.unreached(keptOut);
+    context.log.unreached({ prefixes: [...keptOut.prefixes, pronounsKey] });
     return;
   }
   const pictures = new Pictures(context, session);
@@ -78,11 +86,17 @@ export async function readContacts(
 }
 
 class Reader {
+  /** The contacts whose pronouns are only in Marfa, read by every run so that their condition stands. */
+  private readonly unheld: string[] = [];
+  private readonly unheldBefore: ReadonlySet<string>;
+
   constructor(
     private readonly context: Context,
     private readonly session: Session,
     private readonly pictures: Pictures,
-  ) {}
+  ) {
+    this.unheldBefore = idsIn(context.state.get(unheldKey));
+  }
 
   async everyone(shape: string): Promise<void> {
     const { context, session } = this;
@@ -119,9 +133,14 @@ class Reader {
       context.log.unreached(keptOut);
       token = feed.token;
       const found = new Map<string, Contact | undefined>();
-      const asked = new Set([...seen.again, ...feed.all.map((one) => one.id)]);
+      const asked = new Set([
+        ...seen.again,
+        ...this.unheldBefore,
+        ...feed.all.map((one) => one.id),
+      ]);
       await this.hand(found, await this.ask([...asked], found), new Map());
     }
+    context.state.set(unheldKey, this.unheld);
     context.state.set(
       syncKey,
       token === undefined
@@ -248,6 +267,10 @@ class Reader {
       const row = rows.get(id);
       seen.handed.set(id, contact.updated);
       const entry = contactEntry(account, contact, listed, held?.get(id));
+      if (row !== undefined && this.lacksPronouns(row, entry)) {
+        this.unheld.push(id);
+        if (row.state === "active") sayPronounsWait(row, context);
+      }
       return this.pictures.add(
         id,
         {
@@ -273,6 +296,17 @@ class Reader {
     if (dead.length > 0) await context.archive(personType, dead);
     const ended = lost.filter((id) => wanted === undefined || wanted.has(id));
     if (ended.length > 0) await context.archive(groupType, ended);
+  }
+
+  // A gender that Google alone got since brings no pronouns with it.
+  private lacksPronouns(row: Item, { properties }: Entry): boolean {
+    return (
+      finerFields(row.properties, properties).length > 0 ||
+      (this.unheldBefore.has(textOf(row, "contact_id") ?? "") &&
+        textOf(row, "pronouns") !== undefined &&
+        text(properties, "gender") !== undefined &&
+        text(properties, "pronouns") === undefined)
+    );
   }
 
   /** For each contact, the groups of `gone` that Marfa still connects it to. */

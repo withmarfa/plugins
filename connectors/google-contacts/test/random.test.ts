@@ -84,6 +84,13 @@ const without = <T>(from: Readonly<Record<string, T>>, key: string) =>
 
 type Entries = Record<string, string>[];
 
+interface Also {
+  /** The list that the mapping leaves out, which Google alone then holds. */
+  readonly unmapped?: string;
+  /** Whether genders and pronouns change too. */
+  readonly genders?: true;
+}
+
 class Trial {
   readonly random: Random;
   // Its own numbers, so the seeds' other changes stay as they were.
@@ -105,12 +112,15 @@ class Trial {
   constructor(
     readonly w: World,
     seed: number,
-    // The list that the mapping leaves out, which Google alone then holds.
-    private readonly unmapped?: string,
+    private readonly also: Also = {},
   ) {
     this.random = new Random(seed * 7_919 + 1);
     this.side = new Random(seed * 104_729 + 3);
-    if (unmapped !== undefined) this.personType = w.mapped(unmapped);
+    if (this.unmapped !== undefined) this.personType = w.mapped(this.unmapped);
+  }
+
+  private get unmapped(): string | undefined {
+    return this.also.unmapped;
   }
 
   private get inMapping(): readonly List[] {
@@ -625,6 +635,9 @@ class Trial {
               if (!inMarfa.has(word)) this.alive.delete(word);
           }
         }
+      const kept = new Set(wordsIn(w.marfa.rows.map((one) => one.properties)));
+      for (const word of wordsIn(other.fields["genders"]))
+        if (!kept.has(word)) this.alive.delete(word);
       people.edit(person, fields);
       const row = this.rowIdOf(person.id);
       for (const id of other.groups) {
@@ -653,8 +666,55 @@ class Trial {
     }
   }
 
+  // Google holds the pronouns in the entry of the gender, and none without it.
+  private genderActs(): boolean {
+    const { random, w } = this;
+    if (this.also.genders !== true || !random.chance(35)) return false;
+    const gender = random.pick(["female", "male", ""]) || undefined;
+    if (random.chance(65)) {
+      const row = this.inMarfa(this.personType, "active");
+      if (row === undefined) return true;
+      const theirs = this.contactOf(row)?.fields["genders"];
+      if (random.chance(50)) {
+        this.say(
+          `marfa sets gender of ${row.id.slice(-3)} to ${String(gender)}`,
+        );
+        if (gender === undefined && row.properties["pronouns"] === undefined)
+          this.over(theirs);
+        w.marfa.edit(row.id, { gender: gender ?? null });
+        return true;
+      }
+      this.over(row.properties["pronouns"]);
+      this.over(theirs);
+      const pronouns = random.chance(75) ? this.word() : null;
+      this.say(
+        `marfa sets pronouns of ${row.id.slice(-3)} to ${String(pronouns)}`,
+      );
+      w.marfa.edit(row.id, { pronouns });
+      return true;
+    }
+    const person = this.some(w.people.live);
+    if (person === undefined) return true;
+    this.over(person.fields["genders"]);
+    const pronouns = random.chance(50) ? this.word() : undefined;
+    if (gender === undefined) this.over(pronouns);
+    else if (pronouns !== undefined)
+      this.over(w.rowsOf(person.id)[0]?.properties["pronouns"]);
+    this.say(
+      `google sets ${person.id.slice(-3)} to ${String(gender)} ${String(pronouns)}`,
+    );
+    w.people.edit(person, {
+      genders:
+        gender === undefined
+          ? []
+          : [{ value: gender, ...(pronouns && { addressMeAs: pronouns }) }],
+    });
+    return true;
+  }
+
   act(): void {
     this.tick();
+    if (this.genderActs()) return;
     if (this.random.chance(50)) this.marfaActs();
     else this.googleActs();
   }
@@ -794,7 +854,12 @@ class Trial {
     const { w } = this;
     const { people, marfa } = w;
     const wrong: string[] = [];
-    const problems = w.problems;
+    const waits = "google-contacts-pronouns:";
+    const problems = JSON.stringify(
+      Object.entries(w.harness.problems()).filter(
+        ([key]) => !key.startsWith(waits),
+      ),
+    );
     for (const [key, said] of Object.entries(w.harness.problems()))
       if (
         said.includes("so the next run reads it again") &&
@@ -853,9 +918,15 @@ class Trial {
         continue;
       }
       const shown = showContact(contact.fields);
+      const isWaiting = w.problems.includes(waits + row.id);
+      const isOnlyHere =
+        shown["pronouns"] === null && row.properties["pronouns"] !== undefined;
+      if (isWaiting !== isOnlyHere)
+        wrong.push(`${short} waits: ${String(isWaiting)}`);
       for (const [field, value] of Object.entries(shown))
         if (
           field !== this.unmapped &&
+          !(field === "pronouns" && isWaiting) &&
           canonical(value) !== canonical(row.properties[field])
         )
           wrong.push(
@@ -946,15 +1017,19 @@ const seeds =
       )
     : [Number(one)];
 
+const variants: readonly Also[] = [
+  {},
+  { unmapped: "phones" },
+  { genders: true },
+];
+
 test.concurrent.each(
-  [undefined, "phones"].flatMap((unmapped) =>
-    seeds.map((seed) => ({ seed, unmapped })),
-  ),
+  variants.flatMap((also) => seeds.map((seed) => ({ seed, also }))),
 )(
-  "nothing a person entered is lost or doubled, seed $seed (unmapped: $unmapped)",
-  async ({ seed, unmapped }) => {
+  "nothing a person entered is lost or doubled, seed $seed $also",
+  async ({ seed, also }) => {
     const world = await World.open();
-    const trial = new Trial(world, seed, unmapped);
+    const trial = new Trial(world, seed, also);
     try {
       await trial.whole();
     } catch (error) {
