@@ -1396,6 +1396,7 @@ async function settleMoved(
     data.some(({ type }) => type === moving.to)
   )
     kept.rejoined = rejoining(kept, moving.type);
+  let missed = false;
   for (const row of data) {
     if (row.type !== moving.to) continue;
     const { id, properties } = row;
@@ -1451,6 +1452,14 @@ async function settleMoved(
     const item = plan.map.item(row);
     const landed =
       moving.landed[id] ?? landedIn(kind, item.properties, properties);
+    // An entry's mark of what it filled is agreed though the row, on its old type,
+    // had no place for it.
+    missed ||=
+      moving.from === moving.type &&
+      agreement.carriedAs?.entered === true &&
+      kind.fieldMap?.made.some(
+        (field) => at(agreement.vendor, field) !== at(landed.marks, field),
+      ) === true;
     const fresh = freshOn(kind, properties, agreement, before, now.fields);
     const people = new Set(byPeople.map(([, value]) => value));
     const settled = carrying.find(({ id }) => id === agreement.carriedAs?.id);
@@ -1502,6 +1511,11 @@ async function settleMoved(
       id,
       waitsConnected(due, read.get(id)?.edges ?? [], row.updated_at),
     );
+  }
+  // Kept first: once the rows are settled, nothing says that they missed it.
+  if (missed) {
+    kept.rejoined = rejoining(kept, moving.type);
+    await store.save(kept);
   }
   await store.flush();
   // One write, so a run that stops neither counts a row twice nor drops it.
@@ -1629,6 +1643,9 @@ function returning(
   };
   const candidates =
     former === undefined ? [row.properties, ...versions] : versions;
+  const { carriedAs } = agreement;
+  const isKnownEmpty = (field: string): boolean =>
+    carriedAs === undefined || carriedAs.unheard?.includes(field) === false;
   const edited = new Set<string>();
   const older: string[] = [];
   const restored: Record<string, string> = {};
@@ -1664,13 +1681,18 @@ function returning(
       } else if (original !== undefined && typeof read === "string")
         word = read;
       else older.push(field);
+      const isLanding =
+        typeof original === "string" &&
+        former.fields?.word(original) === paired?.base;
       // An exact local baseline can differ from the vendor's, for example
       // when the row policy kept it. The move preserves both sides.
       // One that a person cleared, unsent, takes the vendor's, which may have
       // changed since.
       const local =
         paired?.type === row.type &&
-        (keepsStatus || paired.choice !== null || word === undefined)
+        (keepsStatus ||
+          (paired.choice !== null && !isLanding) ||
+          word === undefined)
           ? paired.base
           : undefined;
       if (
@@ -1700,8 +1722,9 @@ function returning(
       found === undefined || !readable
         ? wanted
         : mark(held(landed(found), field));
-    if (readable && mark(value) !== wanted && mark(value) !== landsAs) {
-      edited.add(field);
+    const isEdit = mark(value) !== wanted && mark(value) !== landsAs;
+    if (isEdit && readable) edited.add(field);
+    if (readable && (isEdit || (wanted === "" && isKnownEmpty(field)))) {
       if (value === undefined) Reflect.deleteProperty(own, field);
       else own[field] = value;
       continue;
@@ -4276,6 +4299,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       return;
     }
     if (link !== undefined) {
+      if (buried.since(kind.type, [link]) !== undefined)
+        buried.note(kind.type, link, until);
       await setup.marfa.settleTombstones(kind.type, { links: [link] }, until);
     }
     if (item.source === kind.source && item.source_id !== undefined) {
@@ -6849,6 +6874,22 @@ export async function runOnce<E extends SettingsDeclaration>(
         keepAgreedLink(spec, item, agreement);
     }
     leftRows.set(own, { ...leftRows.get(own), [type]: kept });
+  };
+  // Marfa's tombstone names the natural key that a row was made with, and the
+  // entries of an item that got another ID since don't.
+  const noteRenamedPurges = async (
+    links: ReadonlyMap<string, ReadonlyMap<string, string>>,
+  ): Promise<void> => {
+    for (const [own, byKey] of links) {
+      const { tombstones } = await setup.marfa.lookup(own, {
+        source: lane(own).spec.source,
+        source_ids: [...byKey.keys()],
+      });
+      for (const { key, settled_at: since } of tombstones) {
+        const link = byKey.get(key);
+        if (link !== undefined) buried.note(own, link, since);
+      }
+    }
   };
   // What the next run can't ask of the rows on a type that the kind then leaves.
   const noteOnTargets = (): void => {
@@ -11022,6 +11063,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     const notSent: string[] = [];
     const removed: string[] = [];
     const binnedBefore: string[] = [];
+    // By a kind's own type, the link of each purged row whose item got another ID,
+    // by the natural key that the row was made with.
+    const renamedPurges = new Map<string, Map<string, string>>();
     // The kit's own purges, of what the vendor withdrew, carry nothing back.
     const ownPurges = new Set(
       [...read.rows]
@@ -11176,6 +11220,16 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       if (seen.purged) {
         const agreed = agreedLink(kind, seen, last);
+        const named = agreed.agreed ?? rows.linkOf(last.properties);
+        if (
+          named !== undefined &&
+          last.source_id !== undefined &&
+          onTargets.get(last.type)?.has(named) === true
+        )
+          renamedPurges.set(
+            last.type,
+            new Map(renamedPurges.get(last.type)).set(last.source_id, named),
+          );
         const other = relinked.get(id);
         if (other !== undefined) relinkedPurged.set(id, other);
         relinked.delete(id);
@@ -11286,6 +11340,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     sayDropped();
     for (const one of behinds) noteBehind(one, notSent);
+    await noteRenamedPurges(renamedPurges);
     isBehindKept = true;
     for (const [own, { target, off }] of applied.plan?.kinds ?? []) {
       const kept = leftRows.get(own);
