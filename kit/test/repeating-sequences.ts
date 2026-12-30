@@ -53,6 +53,8 @@ type Fault =
   | "a series that nobody ended"
   | "an item deleted that somebody brought back at the service"
   | "an item left that a person binned"
+  | "a row out of the bin that nobody brought back"
+  | "a row in the bin of an item that somebody brought back at the service"
   | "a run that failed";
 
 const dayAt = (after: number): string =>
@@ -121,6 +123,16 @@ async function sequence(
     for (const one of [completion, moved]) if (one) one.isApart = true;
   };
   const shown = (): string => item.dayOf(item.row()) ?? seen;
+  const hasCopyOf = (day: string): boolean =>
+    marfa.rows.some(
+      (one) =>
+        marfa.tags.get(one.id)?.includes("conflicted-copy") === true &&
+        item.dayOf(one) === day,
+    );
+  const namesLost = (): boolean =>
+    Object.keys(marfa.problems.get(marfa.keySource) ?? {}).includes(
+      `conflict-lost:${item.row().id}`,
+    );
   const run = async (how: "well" | "unanswered" | "killed"): Promise<void> => {
     marfa.advance(60_000);
     const before = shown();
@@ -159,7 +171,10 @@ async function sequence(
     if (completion !== undefined && isOpen) {
       // No step reopens it at the service.
       if (item.isOnce) say("a completion lost of an item that is due once");
-      else if (completion.day !== last) {
+      else if (
+        completion.day !== last &&
+        !(hasCopyOf(completion.day) && namesLost())
+      ) {
         if (!completion.isApart)
           say(
             "a completion lost of an item that nobody changed at the service",
@@ -212,10 +227,21 @@ async function sequence(
       steps.push("service brings it back");
       bin.bringBack();
     }
-    await run("well");
-    if (isBack && bin.isGone())
-      say("an item deleted that somebody brought back at the service");
-    else if (!isBack && !bin.isGone()) say("an item left that a person binned");
+    for (let runs = 0; runs < 2; runs += 1) {
+      await run("well");
+      const isBinned = item.row().state === "trashed";
+      if (isBack && bin.isGone())
+        say("an item deleted that somebody brought back at the service");
+      else if (!isBack && !bin.isGone())
+        say("an item left that a person binned");
+      if (isBack && isBinned)
+        say(
+          "a row in the bin of an item that somebody brought back at the service",
+        );
+      else if (!isBack && !isBinned)
+        say("a row out of the bin that nobody brought back");
+    }
+    if (item.row().state !== "trashed") return;
     marfa.advance(60_000);
     steps.push("Marfa restores it");
     marfa.restore(id);
@@ -305,12 +331,7 @@ async function sequence(
     )
       say("two sides that never agree");
     if (there.repeats === false) say("a series that nobody ended");
-    const isKept = marfa.rows.some(
-      (one) =>
-        marfa.tags.get(one.id)?.includes("conflicted-copy") === true &&
-        item.dayOf(one) === moved?.day,
-    );
-    if (moved !== undefined && !moved.isTaken && !isKept)
+    if (moved !== undefined && !moved.isTaken && !hasCopyOf(moved.day))
       say("a day that a person set lost with no copy");
   } finally {
     await item.close();

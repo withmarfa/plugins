@@ -5,6 +5,7 @@ import { newMemory, quietDue } from "../src/memory.js";
 import { quietMs } from "../src/write.js";
 import {
   confirmation,
+  fileRow,
   folderRow,
   noteRow,
   ok,
@@ -1477,6 +1478,44 @@ describe("a note put in the bin in Marfa", () => {
   });
 
   it.each([
+    ["", { answered: true, dated: true }],
+    [", with the date it had", { answered: true, dated: false }],
+    [" after a delete with no answer", { answered: false, dated: true }],
+  ])(
+    "leaves Marfa's bin with its files once somebody recovers it in Notes%s",
+    async (_what, { answered, dated }) => {
+      const { note, row } = await held("Keep me");
+      const file = w.bridge.attach(
+        note,
+        "a.txt",
+        Buffer.from("a"),
+        "text/plain",
+      );
+      await ok(w);
+      const { modified } = note;
+      w.marfa.trash(row.id);
+      if (!answered) w.bridge.loseNext = /\/delete$/;
+      await ok(w);
+      await ok(w);
+      expect(w.marfa.byId(row.id).state).toBe("trashed");
+      w.bridge.restoreOnPhone(note.id);
+      const back = w.bridge.notes.get(note.id);
+      if (!dated && back !== undefined) back.modified = modified;
+      await ok(w);
+      expect(problems(w)[`revived:${row.id}`]).toContain("it was brought back");
+      await ok(w);
+      expect(w.marfa.byId(row.id)).toMatchObject({
+        state: "active",
+        properties: { body: "Keep me" },
+      });
+      expect(fileRow(w, file.id).state).toBe("active");
+      expect(w.bridge.notes.has(note.id)).toBe(true);
+      expect(writes(/./)).toHaveLength(1);
+      expect(problems(w)).toEqual({});
+    },
+  );
+
+  it.each([
     ["", false],
     [", the first of two never having reached it", true],
   ])(
@@ -1494,9 +1533,7 @@ describe("a note put in the bin in Marfa", () => {
       expect(w.bridge.notes.has(note.id)).toBe(false);
       w.bridge.restoreOnPhone(note.id);
       await ok(w);
-      expect(problems(w)[`declined:${row.id}`]).toContain(
-        "it is still in Notes",
-      );
+      expect(w.marfa.byId(row.id).state).toBe("active");
       await ok(w);
       expect(w.bridge.notes.has(note.id)).toBe(true);
       expect(writes(/\/delete$/)).toHaveLength(isDropped ? 2 : 1);

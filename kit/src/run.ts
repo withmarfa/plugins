@@ -7519,6 +7519,14 @@ export async function runOnce<E extends SettingsDeclaration>(
             );
         }
         next = settled.next;
+        // Nothing says what the vendor changed under a trash that is never sent.
+        if (
+          held !== undefined &&
+          held.state !== "trashed" &&
+          next.state === "trashed" &&
+          chosenTrash(item)
+        )
+          next.missed ??= (stored.rejoined?.[spec.type] ?? 0) + 1;
         noteOwnWord(id, ownWord(kind, item, next));
         // Left out where it doesn't fit: an item whose agreement is too large to
         // save doesn't sync, and a row with no mark is at most settled twice.
@@ -10147,14 +10155,24 @@ export async function runOnce<E extends SettingsDeclaration>(
     const field = kind.fieldMap?.statusField() ?? kind.statusField;
     // A vendor makes a row live; a state beside the create is carried next.
     const later = creates && item.state !== "active";
+    const state = later ? "active" : agreedState(item.state);
+    // The vendor holds nothing of an item whose trash it answers with the link
+    // alone, so all that a later read states of it is news.
+    const isGone =
+      answered !== undefined &&
+      (answered.keep ?? []).length === 0 &&
+      Object.keys(answered.properties).every((one) => one === kind.link);
     let next = carried({
       fields: kind.fields,
       observe: (field) => kind.observed?.has(field) === true,
       agreement: base,
       properties: item.properties,
-      state: later ? "active" : agreedState(item.state),
+      state,
       changed,
-      answered,
+      answered:
+        answered !== undefined && state === "trashed" && !isGone
+          ? lane(kind.type).rows.narrowed(answered, true)
+          : answered,
       ...(isStart && {
         unfilled: kind.fields.filter(
           (one) =>
@@ -10188,6 +10206,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (field !== undefined && previous !== undefined) {
       // Answers are partial. Only a reported word or clear is an observation.
       const observation = answered?.properties[field];
+      if (
+        state === "trashed" &&
+        observation !== undefined &&
+        answered?.keep?.includes(field) !== true
+      )
+        next.trashWord = mark(observation);
       const word =
         typeof observation === "string" &&
         (kind.fieldMap?.declaresOwn(observation) ??
@@ -10316,13 +10340,15 @@ export async function runOnce<E extends SettingsDeclaration>(
     { id, properties }: Item,
   ): Agreement => {
     // The answer to the trash gave it as a change, so said again it is no start.
-    const isGiven = (field: string): boolean =>
-      before?.beforeBin?.[field] !== undefined &&
-      [...startWords].some((word) => mark(word) === at(before.vendor, field));
+    const isGiven =
+      before?.trashWord !== undefined &&
+      before.trashWord !==
+        mark(before.paired && lastVendorWord(before.paired)) &&
+      [...startWords].some((word) => mark(word) === before.trashWord);
     return status === undefined ||
       changed.has(status) ||
       before?.newer?.properties[status] !== undefined ||
-      isGiven(status) ||
+      isGiven ||
       isWaiting(id)
       ? agreement
       : madeWithout(fieldMap, agreement, status, properties);

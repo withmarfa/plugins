@@ -1077,6 +1077,7 @@ export class Store {
       "wrote",
       "beforeTrash",
       "newer",
+      "trashWord",
       "beside",
       "occurrence",
       "unsaid",
@@ -1098,6 +1099,7 @@ export class Store {
     ) {
       Reflect.deleteProperty(next, "beforeTrash");
       Reflect.deleteProperty(next, "newer");
+      Reflect.deleteProperty(next, "trashWord");
       Reflect.deleteProperty(next, "missed");
     }
     if (

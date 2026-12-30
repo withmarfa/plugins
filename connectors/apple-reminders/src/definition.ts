@@ -99,6 +99,7 @@ export function connectorWith(memory: Memory) {
             "recurrence",
           ],
           derived: ["section_id", "list_id", "account_id"],
+          revive: "delivered",
           retired: retiredReminderFields,
           // A second reminder in Reminders would be a duplicate nobody asked for.
           conflictedCopy: { create: false, condition: copyCondition },

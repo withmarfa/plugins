@@ -495,6 +495,7 @@ export class AppleBridgeStub {
     this.deleted.delete(id);
     const back = { ...gone, changedAt: this.now() };
     this.reminders.set(id, back);
+    this.bringBackUnder(back);
     return back;
   }
 
@@ -514,11 +515,21 @@ export class AppleBridgeStub {
     return found;
   }
 
-  private remove(reminder: StubReminder): void {
+  // A subtask deleted by itself comes back at the top of its list, and one deleted
+  // with its parent comes back with it.
+  private remove(reminder: StubReminder, parent: string | null = null): void {
     for (const child of [...this.reminders.values()])
-      if (child.parent === reminder.id) this.remove(child);
+      if (child.parent === reminder.id) this.remove(child, reminder.id);
     this.reminders.delete(reminder.id);
-    this.deleted.set(reminder.id, { ...reminder });
+    this.deleted.set(reminder.id, { ...reminder, parent });
+  }
+
+  private bringBackUnder({ id, list, changedAt }: StubReminder): void {
+    for (const child of [...this.deleted.values()]) {
+      if (child.parent !== id) continue;
+      this.deleted.delete(child.id);
+      this.reminders.set(child.id, { ...child, list, changedAt });
+    }
   }
 
   private completeOccurrence(series: StubReminder): void {
@@ -1407,6 +1418,7 @@ export class AppleBridgeStub {
       restored.parent = null;
     if (list.id !== gone.list) restored.section = null;
     this.reminders.set(id, restored);
+    this.bringBackUnder(restored);
     return { notApplied: [], restored: "now", ...this.answerFor(restored) };
   }
 

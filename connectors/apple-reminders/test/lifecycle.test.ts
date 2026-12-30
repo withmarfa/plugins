@@ -15,6 +15,8 @@ import {
   problem,
   problems,
   reminderRow,
+  tagsOf,
+  targets,
   writes,
 } from "./helpers.js";
 import { listType, reminderType, world, type World } from "./world.js";
@@ -617,6 +619,137 @@ describe("a trash and a restore", () => {
   });
 });
 
+describe("a reminder recovered in Reminders after Marfa deleted it", () => {
+  const recovered = async (
+    id: string,
+    { answered = true } = {},
+  ): Promise<void> => {
+    w.marfa.trash(reminderRow(w, id).id);
+    if (!answered) w.bridge.loseNext = /\/delete$/;
+    await ok(w);
+    await ok(w);
+    expect(reminderRow(w, id).state).toBe("trashed");
+    w.harness.clock.advance(3_600_000);
+    w.bridge.restoreOnPhone(id);
+    await ok(w);
+  };
+
+  it.each([true, false])(
+    "comes out of the bin with its list, its tags and an edit made there (answered: %s)",
+    async (answered) => {
+      const home = w.bridge.list("Home");
+      const { id } = w.bridge.reminder("Back", home, {
+        notes: "Old",
+        tags: ["home"],
+      });
+      w.bridge.reminder("Other", w.inbox);
+      await ok(w);
+      await recovered(id, { answered });
+      expect(problem(w, "revived:")).toContain("it was brought back");
+      w.bridge.edit(id, { notes: "New" });
+      await ok(w);
+      const row = reminderRow(w, id);
+      expect(row).toMatchObject({
+        state: "active",
+        properties: { title: "Back", description: "New" },
+      });
+      expect(tagsOf(w, row.id)).toEqual(["home"]);
+      expect(targets(w, row.id, "in-collection")).toEqual([
+        listRow(w, home.id).id,
+      ]);
+      expect(writes(w)).toHaveLength(1);
+      expect(problems(w)).toEqual({});
+    },
+  );
+
+  it("comes out with its subtasks, but for one deleted in Reminders since", async () => {
+    const { id } = w.bridge.reminder("Parent", w.inbox);
+    const [kept, dropped] = ["Kept", "Dropped"].map((title) =>
+      w.bridge.reminder(title, w.inbox, { parent: id }),
+    );
+    if (kept === undefined || dropped === undefined) throw new Error("none");
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    w.marfa.trash(reminderRow(w, id).id);
+    await ok(w);
+    expect(reminderRow(w, kept.id).state).toBe("trashed");
+    w.bridge.restoreOnPhone(id);
+    w.bridge.deleteOnPhone(dropped.id);
+    await ok(w);
+    await ok(w);
+    const parent = reminderRow(w, id);
+    const child = reminderRow(w, kept.id);
+    expect([parent.state, child.state]).toEqual(["active", "active"]);
+    expect(targets(w, parent.id, "parent-of")).toContain(child.id);
+    expect(reminderRow(w, dropped.id).state).toBe("archived");
+    expect(w.bridge.reminders.has(dropped.id)).toBe(false);
+    expect(writes(w)).toHaveLength(1);
+    expect(problems(w)).toEqual({});
+  });
+
+  it("is deleted again where its row went to the bin once more after that, and stays where it was recovered since", async () => {
+    // One clock tells which of the two came last.
+    w.harness.clock.now = () => new Date(w.marfa.time);
+    const { id } = w.bridge.reminder("Back", w.inbox);
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    const row = reminderRow(w, id).id;
+    const again = (): void => {
+      w.marfa.advance(60_000);
+      w.marfa.restore(row);
+      w.marfa.trash(row);
+      w.marfa.advance(60_000);
+    };
+    w.marfa.trash(row);
+    await ok(w);
+    again();
+    await ok(w);
+    expect(w.marfa.byId(row).state).toBe("trashed");
+    w.bridge.restoreOnPhone(id);
+    again();
+    await ok(w);
+    expect(w.bridge.reminders.has(id)).toBe(false);
+    again();
+    w.bridge.restoreOnPhone(id);
+    await ok(w);
+    await ok(w);
+    expect(w.bridge.reminders.has(id)).toBe(true);
+    expect(w.marfa.byId(row).state).toBe("active");
+  });
+
+  it("stays in the bin where only a subtask of it is recovered", async () => {
+    const { id } = w.bridge.reminder("Parent", w.inbox);
+    const child = w.bridge.reminder("Child", w.inbox, { parent: id });
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    w.marfa.trash(reminderRow(w, id).id);
+    await ok(w);
+    w.bridge.restoreOnPhone(child.id);
+    await ok(w);
+    await ok(w);
+    expect(reminderRow(w, id).state).toBe("trashed");
+    expect(reminderRow(w, child.id).state).toBe("trashed");
+    w.bridge.restoreOnPhone(id);
+    await ok(w);
+    await ok(w);
+    expect(reminderRow(w, id).state).toBe("active");
+    expect(reminderRow(w, child.id).state).toBe("active");
+    expect(writes(w)).toHaveLength(1);
+  });
+
+  it("stays in the bin where only its deletion there was a person's", async () => {
+    const { id } = w.bridge.reminder("Gone", w.inbox);
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    w.bridge.deleteOnPhone(id);
+    w.marfa.trash(reminderRow(w, id).id);
+    await ok(w);
+    await ok(w);
+    expect(reminderRow(w, id).state).toBe("trashed");
+    expect(writes(w)).toEqual([]);
+  });
+});
+
 describe("a trash whose delete got no answer", () => {
   const deletes = /\/delete$/;
   const trashed = async (options: Partial<StubReminder> = {}) => {
@@ -645,15 +778,11 @@ describe("a trash whose delete got no answer", () => {
       expect(w.bridge.reminders.has(id)).toBe(false);
       w.bridge.restoreOnPhone(id);
       await ok(w);
-      expect(problems(w)[`declined:${row}`]).toContain(
-        '"Back" in Reminders: it is still in Reminders',
-      );
+      expect(problem(w, "revived:")).toContain("it was brought back");
+      expect(w.marfa.byId(row).state).toBe("active");
       await ok(w);
       expect(w.bridge.reminders.has(id)).toBe(true);
       expect(writes(w, deletes)).toHaveLength(isDropped ? 2 : 1);
-      w.marfa.restore(row);
-      await ok(w);
-      expect(w.marfa.byId(row).state).toBe("active");
       expect(problems(w)).toEqual({});
       w.marfa.trash(row);
       await ok(w);

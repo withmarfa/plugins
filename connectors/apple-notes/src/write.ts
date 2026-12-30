@@ -12,8 +12,10 @@ import {
 } from "@withmarfa/apple-bridge";
 import {
   Declined,
+  isBackAfterTrash,
   isBackSince,
   isDeleteIntent,
+  isUnansweredDelete,
   journaledDelete,
   LinkTaken,
   overHold,
@@ -47,6 +49,7 @@ import { ownWrite, settled, type Memory, type Unfinished } from "./memory.js";
 import {
   inCollection,
   noteEntry,
+  noteKey,
   readOnlyReasonOf,
   titleOf,
   untitledNote,
@@ -1056,17 +1059,55 @@ async function deleteNote(
   session: Session,
   writing: Writing,
 ): Promise<Entry | undefined> {
-  const { item } = change;
+  const { item, kind, delivered } = change;
   await session.library();
   const current = session.note(link);
-  if (current === undefined) return settleDelete(change, context);
+  if (current === undefined) {
+    // The library lists no note in Recently Deleted, so only what was sent before
+    // says that Marfa put this one there.
+    const isDeleted =
+      kind === "trashed" &&
+      (delivered === true || isUnansweredDelete(context.outbound.get(item.id)));
+    return settleDelete(
+      change,
+      context,
+      isDeleted ? deletedEntry(link) : undefined,
+    );
+  }
   // The kit doesn't say whether the trash reached Notes, so a live note may be
   // one brought back on the phone, which a purge must not delete.
-  if (change.kind === "purged") throw stillInNotes(item);
-  checkEditable(item, current, session, writing);
-  await sendOff(change, current, context, session, writing);
-  return settleDelete(change, context);
+  if (kind === "purged") throw stillInNotes(item);
+  if (!isBack(change, current, context)) {
+    checkEditable(item, current, session, writing);
+    await context.keepBeforeTrash(
+      item,
+      undefined,
+      noteEntry(current, session.view()),
+    );
+    await sendOff(change, current, context, session, writing);
+  }
+  return settleDelete(
+    change,
+    context,
+    deletedEntry(link, current.modified ?? undefined),
+  );
 }
+
+// Only the link: a note brought back as it was still has to read as changed.
+const deletedEntry = (link: string, changedAt?: string): Entry => ({
+  source_id: noteKey(link),
+  properties: { note_id: link },
+  ...(changedAt !== undefined && { changed_at: changedAt }),
+});
+
+// Whether somebody brought it back in Notes since Marfa deleted it.
+const isBack = (
+  change: Change,
+  { etag, modified }: Note,
+  { outbound }: Pick<WriteContext, "outbound">,
+): boolean =>
+  isBackSince(outbound.get(change.item.id), etag) ||
+  isBackAfterTrash(change, modified ?? undefined);
 
 async function sendOff(
   change: Change,
@@ -1262,7 +1303,11 @@ export async function preflight(
     const note = session.note(link);
     // A purge of a live note is declined, so it deletes nothing, and one that
     // is back stays.
-    if (note === undefined || kind === "purged" || isBackSince(held, note.etag))
+    if (
+      note === undefined ||
+      kind === "purged" ||
+      isBack(change, note, context)
+    )
       continue;
     const inFolder = byFolder.get(note.folder) ?? [];
     inFolder.push({ id: `note:${link}`, trashed });
