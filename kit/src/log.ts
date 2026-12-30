@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { shortestSecret } from "./environment.js";
 import type { Clock } from "./runtime.js";
 
@@ -13,6 +14,17 @@ function spelledAs(secret: string): string[] {
   const json = JSON.stringify(secret).slice(1, -1);
   return [secret, encoded, lowered(encoded), form, lowered(form), json];
 }
+
+// A vendor's ID can hold a person's address, as a calendar's does. Each gets a
+// mark of its own, since the key of a condition tells one ID from another.
+const address =
+  /[^\s"'`<>()[\]{},;:/|=]{1,256}(?:@|%40)(?:[a-z0-9-]{1,63}\.)+[a-z][a-z0-9-]{1,62}/gi;
+export const withoutAddresses = (text: string): string =>
+  text.replace(
+    address,
+    (found) =>
+      `…${createHash("sha256").update(found.replace(/%40/i, "@").toLowerCase()).digest("hex").slice(0, 6)}`,
+  );
 
 export type Level = "info" | "warn" | "error";
 
@@ -55,7 +67,7 @@ export class Logger {
     let out = text;
     for (const secret of this.secrets)
       out = out.split(secret).join("[redacted]");
-    return out;
+    return withoutAddresses(out);
   }
 
   info(message: string): void {

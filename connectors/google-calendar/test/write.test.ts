@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // The built kit, the same one the connector imports, so the errors it throws are the classes the run checks for.
 import { mark } from "../../../kit/src/agreement.js";
 import { start } from "../../../kit/dist/main.js";
+import { withoutAddresses as shown } from "../../../kit/src/log.js";
 import { Harness } from "../../../kit/test/harness.js";
 import { ScriptedServer, type Row } from "../../../kit/test/scripted-server.js";
 import {
@@ -76,6 +77,10 @@ afterEach(async () => {
     );
     expect(JSON.stringify(call.body ?? {})).not.toContain("attendees");
   }
+  // Nor does a condition or the log show the address in a calendar's ID.
+  expect(
+    JSON.stringify([harness.lines, harness.problems(), server.runs]),
+  ).not.toMatch(/(?:@|%40)example/);
   await server.stop();
   await google.stop();
   await calendar.stop();
@@ -2371,7 +2376,9 @@ describe("a trash, restore and purge", () => {
         calendar.calls.filter(asked).length,
         "the delete asked Google about the calendar",
       ).toBe(2);
-      expect(Object.values(conditions()).join(" ")).toContain(team);
+      expect(Object.values(conditions()).join(" ")).toContain(
+        "Its calendar is missing",
+      );
 
       await landed();
       expect(writes()).toEqual([
@@ -7593,7 +7600,9 @@ describe("a run that couldn't read a calendar", () => {
     server.edit(row(`${team}/e1`).id, { title: "Second" });
     stops[0]?.[1]();
     await landed();
-    expect(Object.keys(conditions())).toEqual([`calendar-refused:${team}`]);
+    expect(Object.keys(conditions())).toEqual([
+      shown(`calendar-refused:${team}`),
+    ]);
     expect(title()).toEqual(["Second", "Second"]);
   });
 });
@@ -7644,8 +7653,8 @@ it("reads other events while Google refuses a deferred event", async () => {
     );
     expect(progress()?.token).not.toBe(previous);
     expect(progress()?.deferred).toEqual([id]);
-    expect(conditions()[`events-deferred:${me}`]).toContain(id);
-    expect(conditions()[`calendar-refused:${me}`]).toBeUndefined();
+    expect(conditions()[shown(`events-deferred:${me}`)]).toContain(id);
+    expect(conditions()[shown(`calendar-refused:${me}`)]).toBeUndefined();
     expect(server.byId(one.id).state).toBe("active");
     expect(row(`${me}/neighbour`).properties["title"]).toBe(
       "Unrelated meeting",
@@ -7662,7 +7671,7 @@ it("reads other events while Google refuses a deferred event", async () => {
   expect(listIndex).toBeGreaterThanOrEqual(0);
   expect(calendar.calls.slice(listIndex + 1).some(afterLink)).toBe(true);
   expect(progress()?.deferred).toBeUndefined();
-  expect(conditions()[`events-deferred:${me}`]).toBeUndefined();
+  expect(conditions()[shown(`events-deferred:${me}`)]).toBeUndefined();
   expect(server.byId(one.id).properties["title"]).toBe("Revised planning");
   expect(calendar.event(me, id)?.["summary"]).toBe("Planning");
   expect(writes("PATCH").map((call) => call.body)).toEqual([

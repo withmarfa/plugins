@@ -33,6 +33,7 @@ import {
 import { CalendarApi, isGone, isJson, object, text, type Json } from "./api.js";
 import {
   calendarListScope,
+  calendarType,
   childOf,
   eventType,
   settings,
@@ -43,6 +44,7 @@ import {
 } from "./config.js";
 import {
   calendarOf,
+  calledBy,
   counted,
   deletingOf,
   descriptionToGoogle,
@@ -167,7 +169,7 @@ async function calendarFor(
   } catch (error) {
     if (!(error instanceof GoogleError)) throw error;
     throw new Unreachable(
-      `The calendar ${calendarId} is missing from the account's calendar list, and Google could not say whether it was removed (${error.message}), so nothing is changed on it until a later run`,
+      `Its calendar is missing from the account's calendar list, and Google could not say whether it was removed (${error.message}), so nothing is changed on it until a later run`,
     );
   }
   const calendar =
@@ -190,9 +192,7 @@ function linesOf(value: unknown): string[] {
 }
 
 function named(item: Item): string {
-  const title = textOf(item, "title") ?? untitled;
-  const link = textOf(item, "google_id");
-  return link === undefined ? `"${title}"` : `"${title}" (${link})`;
+  return `"${textOf(item, "title") ?? untitled}" (${item.id})`;
 }
 
 // The same id for every try, so a create sent again after a lost answer finds what the first made. Hex digits are base32hex ones, which Google takes.
@@ -308,7 +308,7 @@ async function calendarIn(
   const calendar = await calendarFor(session, calendarId);
   if (calendar === undefined) {
     throw new Refused(
-      `The account no longer has the calendar ${calendarId}, so ${named(item)} is not changed`,
+      `The account no longer has the calendar of ${named(item)}, so it is not changed`,
     );
   }
   return calendar;
@@ -703,7 +703,7 @@ async function create(
     throw new Refused(
       chosen === undefined
         ? `The account has no primary calendar to make ${named(item)} on`
-        : `The account has no calendar ${chosen} to make ${named(item)} on`,
+        : `The account no longer has the calendar to make ${named(item)} on`,
     );
   }
   if (!owned.has(calendar.role)) {
@@ -1184,7 +1184,7 @@ async function update(
       throw decline(
         item,
         target === undefined
-          ? `the account has no calendar ${destination}`
+          ? "the account no longer has the calendar it is moved to"
           : `the account can only read the calendar ${target.title}`,
       );
     }
@@ -1732,7 +1732,7 @@ async function checkSeries(
   for (const [one, status] of stepsOf(plan)) {
     const found = await occurrenceOf(session, parts, one);
     if (found === undefined && status === "confirmed") {
-      throw unfound(parts, one);
+      throw unfound(one);
     }
     const reason =
       found === undefined ? undefined : stepRefused(found, status, calendar);
@@ -1745,12 +1745,9 @@ async function checkSeries(
   if (refused.length > 0) throw decline(item, refused.join("; "));
 }
 
-function unfound(
-  parts: { calendarId: string; eventId: string },
-  one: Cancellation,
-): Unreachable {
+function unfound(one: Cancellation): Unreachable {
   return new Unreachable(
-    `Google Calendar lists a cancelled occurrence of ${linkOf(parts.calendarId, parts.eventId)} at ${startParam(one)} but did not find it by its start, so bringing it back waits for a later run`,
+    `Google Calendar lists a cancelled occurrence of the series at ${startParam(one)} but did not find it by its start, so bringing it back waits for a later run`,
   );
 }
 
@@ -1767,9 +1764,9 @@ async function applySeries(
   for (const [one, status] of stepsOf(plan)) {
     const found = await occurrenceOf(session, parts, one);
     if (found === undefined) {
-      if (status === "confirmed") throw unfound(parts, one);
+      if (status === "confirmed") throw unfound(one);
       context.log.info(
-        `Google Calendar holds no occurrence of ${linkOf(calendarId, seriesId)} at ${startParam(one)}, so there is none to cancel`,
+        `Google Calendar holds no occurrence of the series ${seriesId} at ${startParam(one)}, so there is none to cancel`,
       );
       continue;
     }
@@ -1780,7 +1777,7 @@ async function applySeries(
       // Changed in Google since `checkSeries`: the next run reads it and
       // declines the change there.
       throw new Unreachable(
-        `Google Calendar changed the occurrence ${linkOf(calendarId, id)} since Marfa checked it, so the change to its series waits for the next read`,
+        `Google Calendar changed the occurrence at ${startParam(one)} since Marfa checked it, so the change to its series waits for the next read`,
       );
     }
     await session.api.patch(calendarId, id, { status }, text(found, "etag"));
@@ -1963,7 +1960,7 @@ async function remade(
     throw decline(
       item,
       calendar === undefined
-        ? `the account no longer has the calendar ${parts.calendarId}`
+        ? "the account no longer has its calendar"
         : "the account can only read this calendar",
     );
   }
@@ -2361,8 +2358,11 @@ async function deleting(
         deleteRefused(event, calendar, changed.get(id) ?? []) === undefined
       );
     });
+    const { items } = await context.inspect(calendarType, {
+      links: [calendarId],
+    });
     found.push({
-      title: calendar.title,
+      title: calledBy(calendar.title, items[0]?.id),
       doomed: doomed.map(([id, { kind }]) => ({
         id: linkOf(calendarId, id),
         trashed: kind === "trashed",
