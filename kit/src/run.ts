@@ -6375,6 +6375,14 @@ export async function runOnce<E extends SettingsDeclaration>(
     const held = refusedOutbound.get(change.item.id);
     if (held === undefined) return false;
     const refused = held.change;
+    const status = lane(change.item.type).spec.outboundStatusField;
+    // The refused item can hold the value of an edit that wasn't sent with it.
+    const isCovered = [...change.changed].every(
+      (field) =>
+        refused.changed.has(field) ||
+        (field === status && change.statusAsAgreed === true),
+    );
+    if (!isCovered) return false;
     const changed = new Set([...refused.changed, ...change.changed]);
     const current = { ...change, kind: refused.kind, changed };
     Reflect.deleteProperty(current, "was");
