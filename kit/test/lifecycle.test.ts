@@ -703,7 +703,7 @@ describe("a kind that revives", () => {
         },
       );
 
-      it.each(["was declined"])(
+      it.each(["was declined", "was never sent"])(
         "stays there where the mapping adds a field and its trash %s",
         async (how) => {
           await binned(title, entry(whole));

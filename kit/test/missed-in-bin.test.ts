@@ -255,6 +255,33 @@ it("comes with the restore: a status that the vendor changed under a declined tr
   expect(harness.server.byId(id).properties["status"]).toBe("done");
 });
 
+it.each(["before the trash", "before the kind is carried again", "after it"])(
+  "comes with the restore: a change under a trash never sent as its kind wasn't carried, made %s",
+  async (when) => {
+    const { held, change, once } = service();
+    const changesIf = (now: string) => {
+      if (when === now) change("a", { title: "Theirs" });
+    };
+    change("a", { title: "Agreed" });
+    await once();
+    const { id } = harness.server.row("a");
+    held.carries = [];
+    await once();
+    changesIf("before the trash");
+    harness.server.trash(id);
+    await once();
+    changesIf("before the kind is carried again");
+    held.carries = [linkedType.id];
+    await once();
+    changesIf("after it");
+    await once();
+    harness.server.restore(id);
+    await once();
+    await once();
+    expect(harness.server.byId(id).properties["title"]).toBe("Theirs");
+  },
+);
+
 it("isn't there where the vendor undid, under a declined trash, what a run read just before", async () => {
   const { use, change, once } = service();
   change("a", { title: "Agreed" });

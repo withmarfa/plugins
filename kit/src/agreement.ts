@@ -294,8 +294,9 @@ export interface Agreement {
   // The fields that the kind carried at the trash. One mapped since was never
   // agreed. `Store.set` carries them as it does `trashWord`.
   trashFields?: string[];
-  // The vendor changed its item while the row was in the bin, and nothing of that
-  // is kept: the `rejoined` of the kind from which on a full read has brought it.
+  // The vendor changed its item while the row was in the bin, or can have where the
+  // trash was never sent, and nothing of that is kept: the `rejoined` of the kind
+  // from which on a full read has brought it.
   // `0` where the vendor declined the row's trash and has changed nothing since.
   missed?: number;
   // The `since` of the beginning of its kind the row was settled for, `unsettled`

@@ -7519,6 +7519,16 @@ export async function runOnce<E extends SettingsDeclaration>(
             );
         }
         next = settled.next;
+        // Nothing says what the vendor changed under a trash that is never sent.
+        if (
+          held !== undefined &&
+          held.state !== "trashed" &&
+          next.state === "trashed" &&
+          chosenTrash(item)
+        ) {
+          next.missed ??= (stored.rejoined?.[spec.type] ?? 0) + 1;
+          next.trashFields = [...kind.fields];
+        }
         noteOwnWord(id, ownWord(kind, item, next));
         // Left out where it doesn't fit: an item whose agreement is too large to
         // save doesn't sync, and a row with no mark is at most settled twice.
