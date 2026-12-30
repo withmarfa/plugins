@@ -615,10 +615,7 @@ async function takeOverState<E extends SettingsDeclaration>(
   const { connector, marfa, connectorId, process } = setup;
   const { restore, savedAt } = kept;
   const at = restore?.at ?? savedAt;
-  if (at === undefined || !isAnothers(kept, setup)) return;
-  // Such a state is judged by the age of its last key, which says too little alone:
-  // a clock that ran ahead as this Marfa was made does the same.
-  if (kept.instance === undefined && restore === undefined) return;
+  if (at === undefined || !isAnothers(kept, setup.instance)) return;
   const syncing = [...kinds.values()].flatMap(({ target, mapped }) =>
     // Any of the owner's items may be one of the creates left unnamed.
     mapped?.owner_items === true || kept.unanswered?.more !== undefined

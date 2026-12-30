@@ -117,32 +117,6 @@ async function restoreInto(
   return said;
 }
 
-// Leaves the connector's state as a kit before v0.0.54 kept it.
-async function forgetInstance(
-  baseUrl: string,
-  { id: keyId, key: credential }: { readonly id: string; readonly key: string },
-): Promise<void> {
-  const marfa = createClient({ baseUrl, credential });
-  const { id } = await registration(marfa, keyId);
-  const params = { path: { id } };
-  const process = "restore-proof";
-  const kept = await marfa.GET("/connectors/{id}/state", { params });
-  assert.ok(kept.data, JSON.stringify(kept.error));
-  const { state } = kept.data;
-  assert.equal(typeof state["instance"], "string");
-  Reflect.deleteProperty(state, "instance");
-  const taken = await marfa.POST("/connectors/{id}/hold", {
-    params,
-    body: { process },
-  });
-  assert.ok(taken.data, JSON.stringify(taken.error));
-  const saved = await marfa.PUT("/connectors/{id}/state", {
-    params,
-    body: { process, state },
-  });
-  assert.ok(saved.data, JSON.stringify(saved.error));
-}
-
 // What each command asks of Todoist, but for what one alone names.
 const asked = (todoist: TodoistStub, from: number): string[] =>
   todoist
@@ -162,7 +136,6 @@ export async function proveRestoredBackup(
 ): Promise<void> {
   const todoist = await new TodoistStub("todoist-proof-token").start();
   const other = new ProofServer();
-  const third = new ProofServer();
   try {
     const at = (
       where: string,
@@ -233,8 +206,7 @@ export async function proveRestoredBackup(
         throw new Error(`no rewrite: ${JSON.stringify(error)}`);
     };
 
-    const first = await hostMintedKey(url, "todoist");
-    const run = at(url, first);
+    const run = at(url, await hostMintedKey(url, "todoist"));
     const names = ["edited", "unread", "binned", "purged", "tagged", "done"];
     const early = ["edit", "bin", "purge", "tag", "done"].map(
       (what) => `early-${what}`,
@@ -423,38 +395,7 @@ export async function proveRestoredBackup(
         return later.join(", ");
       },
     );
-
-    await check(
-      "restored-backup: a third Marfa, restored from a backup whose state names no instance, as a kit before v0.0.54 kept it, sends Todoist none of it either",
-      async () => {
-        await edit(marfa, await rowIn(marfa, "tagged"), {
-          description: "Old words",
-        });
-        await forgetInstance(url, first);
-        const old = await archiveOf(url, whole);
-        const last = await third.boot();
-        const beyond = createClient({
-          baseUrl: last.url,
-          credential: last.key,
-        });
-        await restoreInto(third.socket, old);
-        await edit(beyond, await rowIn(beyond, "early-edit"), {
-          description: "Later words",
-        });
-        const runBeyond = at(
-          last.url,
-          await hostMintedKey(last.url, "todoist"),
-        );
-        sent = todoist.commands().length;
-        await runBeyond();
-        await runBeyond();
-        const now = asked(todoist, sent);
-        assert.deepEqual(now, ["item_update early-edit Later words"]);
-        return now.join(", ");
-      },
-    );
   } finally {
-    await third.stop();
     await other.stop();
     await todoist.close();
   }

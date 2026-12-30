@@ -113,24 +113,13 @@ export function restoredOf(value: unknown): Restored | undefined {
   };
 }
 
-// A key is minted after the instance that it is of, and both ids hold the time.
-const mintedAt = (id: string): number =>
-  /^[0-9a-f]{8}-[0-9a-f]{4}-7/.test(id)
-    ? Number.parseInt(id.slice(0, 8) + id.slice(9, 13), 16)
-    : Number.NaN;
-
-// A kit before v0.0.54 kept no instance in the state, only the keys it ran as.
-export function isAnothers(
-  { instance, ownKeys: [last] = [] }: Pick<Kept, "instance" | "ownKeys">,
-  here: { readonly instance: string; readonly keyId: string },
-): boolean {
-  if (instance !== undefined) return instance !== here.instance;
-  return (
-    last !== undefined &&
-    last !== here.keyId &&
-    mintedAt(last) < mintedAt(here.instance)
-  );
-}
+// One that names no instance is this one's own, unless Marfa says that a restore
+// brought it.
+export const isAnothers = (
+  { instance, restore }: Pick<Kept, "instance" | "restore">,
+  here: string,
+): boolean =>
+  instance === undefined ? restore !== undefined : instance !== here;
 
 export interface TakenOver {
   readonly instance: string;

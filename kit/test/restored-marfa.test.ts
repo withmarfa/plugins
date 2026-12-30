@@ -2505,66 +2505,18 @@ describe("a clock set back since the restore", () => {
   });
 });
 
-describe("a backup whose state names no instance", () => {
-  const minted = (at: string): string => {
-    const ms = Date.parse(at).toString(16).padStart(12, "0");
-    return `${ms.slice(0, 8)}-${ms.slice(8)}-7abc-8def-0123456789ab`;
-  };
-  const before = minted("2026-09-01T00:00:00.000Z");
-  const here = minted("2026-09-20T00:00:00.000Z");
-  const after = minted("2026-09-21T00:00:00.000Z");
-
-  it.each([
-    ["the last key is older than this Marfa", [before], true],
-    ["the last key was made here", [after, before], false],
-    ["the last key is the one that runs", ["key-1"], false],
-    ["it names no key", undefined, false],
-    ["an id tells no time", ["0190a000-0000-4000-8000-000000000001"], false],
-  ])("is told apart where %s", async (_when, ownKeys, isAnothers) => {
-    await things("one", "two", "end", "hub");
-    act("an edit", "one");
-    const kept = harness.kept();
-    Reflect.deleteProperty(kept, "instance");
-    if (ownKeys === undefined) Reflect.deleteProperty(kept, "ownKeys");
-    else kept["ownKeys"] = ownKeys;
-    harness.server.restoreElsewhere();
-    harness.server.instanceId = here;
-    act("a trash", "two");
-    expect(await run()).toEqual(
-      isAnothers ? ["trashed v-two"] : ["trashed v-two", "updated v-one title"],
-    );
-    expect(Object.keys(harness.problems()).includes("restored")).toBe(
-      isAnothers,
-    );
-    expect(harness.kept()["instance"]).toBe(here);
-  });
-
-  it("is not told apart where no restore brought it", async () => {
-    await things("one", "two", "end", "hub");
-    act("an edit", "one");
-    const kept = harness.kept();
-    Reflect.deleteProperty(kept, "instance");
-    kept["ownKeys"] = [before];
-    harness.server.instanceId = here;
-
-    expect(await run()).toEqual(["updated v-one title"]);
-    expect(harness.kept()).not.toHaveProperty("restored");
-    expect(harness.problems()).not.toHaveProperty("restored");
-    expect(harness.kept()["instance"]).toBe(here);
-  });
-
-  it("is not, while the key that runs is older than this Marfa's id says", async () => {
+it.each([true, false])(
+  "takes a state that names no instance as another's only where Marfa says that a restore brought it (%s)",
+  async (marks) => {
     await things("one", "end", "hub");
     act("an edit", "one");
-    const kept = harness.kept();
-    Reflect.deleteProperty(kept, "instance");
-    kept["ownKeys"] = [before];
-    harness.server.keyId = before;
-    harness.server.instanceId = here;
-    expect(await run()).toEqual(["updated v-one title"]);
-    expect(harness.kept()).not.toHaveProperty("restored");
-  });
-});
+    harness.server.restoreElsewhere({ marks });
+    Reflect.deleteProperty(harness.kept(), "instance");
+    expect(await run()).toEqual(marks ? [] : ["updated v-one title"]);
+    expect("restored" in harness.problems()).toBe(marks);
+    expect(harness.kept()["instance"]).toBe(harness.server.instanceId);
+  },
+);
 
 describe("the owner's items", () => {
   const target = "common.ticket.task";
