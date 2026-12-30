@@ -204,6 +204,7 @@ it("deletes an item that was made again since, under the ID that the service gav
   trash();
   await run();
   service.clear();
+  held.foundBy = undefined;
   held.gone = new Map([[id, "ours"]]);
   held.remaking = () => {
     typed("ours");
@@ -223,4 +224,26 @@ it("deletes what the service's answer named", async () => {
   await run();
   expect(deletes()).toEqual(["trashed theirs"]);
   expect(service.size).toBe(0);
+});
+
+it("deletes what the service's answer named, where Marfa took the link only once its title found it", async () => {
+  held.foundBy = undefined;
+  held.vendorIdFor = ({ kind }) => {
+    if (kind !== "created") return undefined;
+    typed("ours");
+    return "ours";
+  };
+  service.clear();
+  held.entries = [];
+  await harness.cutOff(
+    held,
+    ({ method, path }) => method === "PATCH" && path.includes(id),
+  );
+  expect(linkIn()).toBeUndefined();
+  held.foundBy = () => "likeness";
+  await run();
+  expect(linkIn()).toBe("ours");
+  trash();
+  await run();
+  expect(deletes()).toEqual(["trashed ours"]);
 });

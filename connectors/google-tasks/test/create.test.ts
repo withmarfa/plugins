@@ -317,6 +317,74 @@ test.each(["trash", "purge"])(
   },
 );
 
+describe.each([
+  [
+    "the choice is off and on",
+    [
+      [true, false],
+      [true, true],
+    ],
+  ],
+  [
+    "the kind is off and on, then the choice",
+    [
+      [false, true],
+      [true, false],
+      [true, true],
+    ],
+  ],
+  [
+    "the kind is off and on",
+    [
+      [false, true],
+      [true, true],
+    ],
+  ],
+] as const)(
+  "the owner's older tasks, where Google gave no answer and then %s",
+  (_, turns) => {
+    test.each(["down", "lost"] as const)(
+      "are made once (the creates: %s)",
+      async (kind) => {
+        w.marfa.mapOntoTickets("task");
+        const turn = async (
+          enabled: boolean,
+          owner_items: boolean,
+        ): Promise<void> => {
+          const { mapping } = w.marfa;
+          Object.assign(mapping.kinds["task"] ?? {}, { enabled, owner_items });
+          mapping.version += 1;
+          w.marfa.saveMapping();
+          await w.once();
+        };
+        await turn(true, false);
+        const titles = ["Milk", "Eggs", "Bread"];
+        for (const title of titles)
+          w.marfa.insert(undefined, { title }, ticket, "person");
+        await w.once();
+        w.tasks.arm(insert, { kind }, 100);
+        await turn(true, true);
+        w.tasks.disarm();
+        expect(titles.flatMap((title) => w.inGoogle(title))).toHaveLength(
+          kind === "lost" ? 3 : 0,
+        );
+        for (const [enabled, ownerItems] of turns) {
+          await turn(enabled, ownerItems);
+          await w.once();
+        }
+        await w.once();
+        for (const title of titles) {
+          expect(w.inGoogle(title)).toHaveLength(1);
+          expect(
+            w.marfa.rows.filter((row) => row.properties["title"] === title),
+          ).toHaveLength(1);
+        }
+        expect(w.harness.problems()).toEqual({});
+      },
+    );
+  },
+);
+
 test("a create that never landed is not said to be in Google where another item has the task", async () => {
   const first = w.make("Milk");
   const second = w.make("Milk");

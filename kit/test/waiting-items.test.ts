@@ -672,6 +672,29 @@ describe("where an item that waits stands", () => {
     expect(harness.server.mapping.rewrites).toHaveLength(1);
   });
 
+  it.each([
+    ["the service's answer named, though its title found it since", "id", true],
+    ["only its title found", "likeness", false],
+  ] as const)("is deleted by a link that %s", async (_, foundBy, isDeleted) => {
+    held.journaled = true;
+    const { id } = await twoWait();
+    harness.server.trash(id);
+    await ran();
+    harness.server.restore(id);
+    again(id);
+    held.foundBy = () => foundBy;
+    held.failAfterLink = { id, error: new Unreachable("no answer") };
+    await ran();
+    expect(harness.agreement(id)).toMatchObject({ link: "9" });
+    held.foundBy = () => "likeness";
+    await ran();
+    expect(held.remakes).toHaveLength(2);
+    expect(harness.kept()).not.toHaveProperty("outbound");
+    harness.server.trash(id);
+    await ran();
+    expect(sent()).toEqual(isDeleted ? ["trashed 9"] : []);
+  });
+
   it("is purged at the service by that link, whether a run saw it in the bin", async () => {
     const { id } = await twoWait();
     harness.server.trash(id);

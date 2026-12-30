@@ -27,6 +27,7 @@ import {
   unwrittenKey,
   withConnections,
   without as withoutFields,
+  alikeBy,
   withoutSent,
   withoutWriting,
   earlier,
@@ -4506,7 +4507,7 @@ export class Rows {
       }
     };
     keepHeld(item);
-    const alike = foundBy === "likeness" ? { alike: value } : {};
+    const alike = alikeBy(foundBy, value, before);
     if (before?.link !== value) {
       this.store.set(item.id, {
         vendor: {},

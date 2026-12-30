@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import type { Entry, JsonValue, Kind } from "./define.js";
+import type { Entry, FoundBy, JsonValue, Kind } from "./define.js";
 import { cleaned, fingerprint, instant, isOtherForm } from "./values.js";
 
 export const stateKey = "@state";
@@ -117,6 +117,18 @@ export const agreedUnder = (
 export const isAlike = ({ alike, link, linking }: Agreement): boolean =>
   alike !== undefined && alike === (linking ?? link);
 
+// The vendor's answer can have named the item before a run stopped, and the next one
+// finds the same one by likeness.
+export const alikeBy = (
+  foundBy: FoundBy,
+  value: string,
+  was: Agreement | undefined,
+): Pick<Agreement, "alike"> => {
+  const isNamed =
+    was?.alike !== value && [was?.link, was?.linking].includes(value);
+  return foundBy === "likeness" && !isNamed ? { alike: value } : {};
+};
+
 // The vendor can give its item another ID, which says nothing of who made it. A
 // link that the connector wrote over it is another item's.
 export function alikeAfter(
@@ -175,9 +187,6 @@ export interface Agreement {
   // seen to change.
   edited?: Record<string, string>;
   attempted?: string;
-  // One of the owner's items stopped syncing before its create had an answer, so
-  // what that made can have come in since as an item of the connector's.
-  unsynced?: true;
   // The link `setLink` is about to write, kept before the write is sent, so a
   // later run can tell it from one a person typed.
   linking?: string;

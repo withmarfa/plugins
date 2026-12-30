@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { defineConnector, type Change, type Entry } from "../src/define.js";
-import { Unreachable } from "../src/rows.js";
 import { start } from "./installed.js";
 import {
   Harness,
@@ -484,54 +483,6 @@ describe("the owner's items of a kind's target", () => {
       expect(held.made).toEqual([mine]);
     });
 
-    it.each([true, false])(
-      "are made once where the create had no answer before (journaled: %s)",
-      async (journaled) => {
-        mapTo(true);
-        const mine = make("Mine");
-        const held = service();
-        held.journaled = journaled;
-        const { vendorIdFor } = held;
-        held.vendorIdFor = (change) => {
-          if (change.kind !== "created") return undefined;
-          vendorIdFor?.(change);
-          throw new Unreachable("no answer");
-        };
-        await runs(held, 1);
-        turn(false, true);
-        await runs(held);
-        turn(true, false);
-        await runs(held);
-        expect(connectorRows()).toEqual(["v1", "s1"]);
-        turn(true, true);
-        // Killed once the state says that the owner's items sync.
-        let isPassed = false;
-        await harness.cutOff(held, () => {
-          const was = isPassed;
-          isPassed = JSON.stringify(harness.kept()["watched"]).includes(
-            "+owner",
-          );
-          return was;
-        });
-        expect(isPassed).toBe(true);
-        for (let run = 0; run < 2; run += 1) {
-          await runs(held, 1);
-          expect(harness.problems()).toEqual({
-            [`declined:${mine}`]: expect.stringMatching(
-              /never said whether it made .* change it in Marfa to make it there$/,
-            ) as unknown,
-          });
-        }
-        expect(held.made).toEqual([mine]);
-        held.vendorIdFor = vendorIdFor;
-        harness.server.edit(mine, { note: "Make it" });
-        await runs(held);
-        expect(held.made).toEqual([mine, mine]);
-        expect(harness.server.byId(mine).properties["vendor_id"]).toBe("s2");
-        expect(harness.problems()).toEqual({});
-      },
-    );
-
     it("stay where the choice was on all along, and are counted", async () => {
       mapTo(true);
       const held = service();
@@ -543,6 +494,30 @@ describe("the owner's items of a kind's target", () => {
       await runs(held, 1);
       expect(held.made).toEqual([]);
       expect(harness.problems()["from-before:test.entry"]).toMatch(/^1 row/);
+      harness.server.edit(mine, { title: "Mine again" });
+      await runs(held);
+      expect(held.made).toEqual([mine]);
+    });
+
+    it("stay where the kit then stopped the kind, and a run failed before it read the log", async () => {
+      mapTo(true);
+      const held = service();
+      await runs(held);
+      turn(false, true);
+      await runs(held);
+      const mine = make("Mine");
+      turn(true, true);
+      await runs(held, 1);
+      const type = harness.server.types.get(target);
+      if (type === undefined) throw new Error("not installed");
+      harness.server.types.delete(target);
+      await runs(held, 1);
+      harness.server.types.set(target, type);
+      harness.server.refuseWhere("GET /events", () => true, 503, "unavailable");
+      await harness.twoWay(held);
+      harness.server.stopRefusing();
+      await runs(held);
+      expect(held.made).toEqual([]);
       harness.server.edit(mine, { title: "Mine again" });
       await runs(held);
       expect(held.made).toEqual([mine]);

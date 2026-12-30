@@ -32,6 +32,7 @@ import {
   withConnections,
   withPosition,
   holdsSent,
+  alikeBy,
   isAlike,
   without,
   withoutSent,
@@ -5143,10 +5144,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         ? alikeLinkOf(id)
         : undefined;
     if (alike !== undefined) throw new Declined(leftByLikeness(id, alike));
-    if (change.kind === "created" && store.get(id)?.unsynced === true)
-      throw new Declined(
-        `the vendor never said whether it made ${id} before the owner's items stopped syncing, so it isn't made again. If the vendor lacks it, change it in Marfa to make it there`,
-      );
     vendorAsked.add(change.item.id);
     return connector.onChange(change, watchContext);
   };
@@ -7025,7 +7022,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     say(
       "purges-left",
       unread,
-      "that was done while such an item didn't sync, or Marfa's log doesn't show it to the connector",
+      "that was done while the connector didn't send such a change, or Marfa's log doesn't show it to the connector",
     );
     say("purges-left:restored", cameWith, `that was done before ${backup}`);
   };
@@ -8296,13 +8293,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       state: agreedState(item.state),
       edited,
     };
-    for (const key of [
-      "attempted",
-      "declined",
-      "delivered",
-      "unsynced",
-    ] as const)
-      Reflect.deleteProperty(next, key);
+    Reflect.deleteProperty(next, "attempted");
+    Reflect.deleteProperty(next, "declined");
+    Reflect.deleteProperty(next, "delivered");
     if (Object.keys(waiting).length > 0) next.waiting = waiting;
     next = statusUnsent(
       kind.fieldMap,
@@ -8341,7 +8334,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       vouch(kind, linkedAs(kind, item, value), {
         ...agreement,
         linking: value,
-        ...(foundBy === "likeness" && { alike: value }),
+        ...alikeBy(foundBy, value, agreement),
       }),
     );
     if ((await store.flush([item.id])).has(item.id))
@@ -10593,7 +10586,9 @@ export async function runOnce<E extends SettingsDeclaration>(
               type,
               spec !== undefined && starting(spec)
                 ? { ...record, on: false, ...withOwners(type) }
-                : record,
+                : stored.carried?.[type]?.owners === undefined
+                  ? record
+                  : { ...record, ...withOwners(type) },
             ];
           }),
         ),
@@ -11257,15 +11252,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         }
         continue;
       }
-      if (
-        agreement.link === undefined &&
-        agreement.attempted !== undefined &&
-        agreement.refused === undefined &&
-        !(pending !== undefined && tookNone(pending)) &&
-        ownersItem(spec, last) &&
-        isChosenAnew(on.spec)
-      )
-        agreement = { ...agreement, unsynced: true };
       const edits = readEdits(spec, seen, last, agreement, {
         vouch,
         settled: settledKinds.has(last.type),

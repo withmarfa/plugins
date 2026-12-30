@@ -125,7 +125,8 @@ export interface CarriedKind {
   // the bin by then is never carried, nor is one made by hand by then created
   // before it changes again. With `on` false, its rows are still being settled.
   since?: string;
-  // The type whose owner's items synced as the kind was last on, while it isn't.
+  // The type whose owner's items synced as the kind was last on, until it is on
+  // again and a run has passed the log.
   owners?: string;
 }
 

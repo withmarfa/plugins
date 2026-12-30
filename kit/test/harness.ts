@@ -580,7 +580,12 @@ export function twoWayConnector(held: Vendor) {
       }
       held.gone?.delete(change.item.id);
       held.duringRemake?.();
-      await context.setLink(change.item, id, "id");
+      await context.setLink(change.item, id, held.foundBy?.(change) ?? "id");
+      if (held.failAfterLink?.id === change.item.id) {
+        const { error } = held.failAfterLink;
+        held.failAfterLink = undefined;
+        throw error;
+      }
       if (intent !== undefined && held.steps === true)
         intent = await context.outbound.advance(change.item.id, intent.token, {
           request: { id: change.item.id, step: 2 },
