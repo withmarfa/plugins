@@ -2328,6 +2328,30 @@ describe("a repository taken out of the App while it keeps another", () => {
     },
   );
 
+  it.each(["left out by github_repositories", "in an App installed again"])(
+    "is read again after it was %s, though an issue made in it meanwhile waits, which is then posted once",
+    async (how) => {
+      const isLeftOut = how.startsWith("left out");
+      if (!isLeftOut) github.installations = [];
+      const away = isLeftOut ? { github_repositories: "someone/other" } : {};
+      await ok(away);
+      make("issue");
+      await ok(away);
+      await ok(away);
+      if (!isLeftOut) {
+        github.installations = [{ id: 7, login: "someone" }];
+        for (const one of github.repositories) one.installation = 7;
+      }
+      github.edit(issue, { title: "Edited on GitHub" });
+      await ok();
+      await settled();
+      expect(row(issue.node).properties["title"]).toBe("Edited on GitHub");
+      expect(github.issues.filter(({ title }) => title === "New")).toHaveLength(
+        1,
+      );
+    },
+  );
+
   it("is read again once it's back, though an issue made in it meanwhile waits, which is then posted once", async () => {
     takeOut();
     await ok();
