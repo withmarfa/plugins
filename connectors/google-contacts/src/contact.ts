@@ -31,9 +31,15 @@ const work = {
   department: "department",
 } as const;
 
-/** Google keeps pronouns only beside a gender, so without one they stay in Marfa. */
+/**
+ * Google keeps pronouns only beside a gender, so without one they stay in
+ * Marfa. Where the row still has a gender that Google doesn't, Google let go of
+ * both.
+ */
 export function finerFields(row: Properties, entry: Properties): string[] {
-  return text(row, "pronouns") !== undefined && !text(entry, "gender")
+  return text(row, "pronouns") !== undefined &&
+    text(row, "gender") === undefined &&
+    text(entry, "gender") === undefined
     ? ["pronouns"]
     : [];
 }
@@ -406,6 +412,8 @@ function edited(
   const wanted = new Set(
     [...all].filter((field) => !isSame(row[field], shown[field])),
   );
+  if (wanted.has("gender") && text(row, "pronouns") !== undefined)
+    wanted.add("pronouns");
   const next: Record<string, Json[]> = {};
   const any = (...fields: readonly string[]): boolean =>
     fields.some((field) => wanted.has(field));

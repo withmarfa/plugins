@@ -83,6 +83,15 @@ test("a contact made in Marfa is made in Google, in its new label and starred", 
   });
   expect(w.row(person).properties["original_values"]).toBeUndefined();
   expect(w.people.live).toHaveLength(2);
+  const wait = `google-contacts-pronouns:${ada.id}`;
+  expect(Object.keys(w.harness.problems())).toEqual([wait]);
+
+  w.soon();
+  w.marfa.edit(ada.id, { gender: "female" });
+  await w.settled();
+  expect(person.fields["genders"]).toMatchObject([
+    { value: "female", addressMeAs: "she/her" },
+  ]);
   expect(w.harness.problems()).toEqual({});
 });
 
@@ -108,6 +117,17 @@ test.each(faults)(
     expect(w.harness.problems()).toEqual({});
   },
 );
+
+test("a create with no answer is named with its item's ID", async () => {
+  const ada = w.make({ name: "Ada" });
+  w.people.arm(create, { kind: "lost" });
+  await w.once();
+  w.soon();
+  await w.once();
+  expect(JSON.stringify([w.harness.lines, w.marfa.runs])).toContain(
+    `never said whether it made \\"Ada\\" (${ada.id})`,
+  );
+});
 
 test("a create lost and then edited in Google is the same contact, with Google's edit", async () => {
   const ada = w.make({ name: "Ada", notes: "Mine" });

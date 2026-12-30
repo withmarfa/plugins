@@ -77,6 +77,7 @@ export {
   type KeptBatch,
 } from "./holds.js";
 export { main } from "./main.js";
+export { withoutAddresses } from "./log.js";
 export { exitCode } from "./exit.js";
 export { ConfigurationError, SettingsRefused } from "./environment.js";
 export {

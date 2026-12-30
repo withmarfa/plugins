@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
 import type { StubPerson } from "../../../scripts/proof/google-contacts-stub.js";
-import { named, World } from "./world.js";
+import { later, named, World } from "./world.js";
 
 let w: World;
 beforeEach(async () => {
@@ -244,6 +244,119 @@ test.each([["notes"], ["original_values"], ["phones"]])(
     expect(w.problems).not.toContain("Restore");
   },
 );
+
+test("a contact whose trash was declined stays once its row is purged, and a condition finds it", async () => {
+  w.mapped("phones");
+  const person = w.people.add({ ...full, phoneNumbers: [{ value: "1234" }] });
+  await w.once();
+  const { id } = w.row(person);
+  w.soon();
+  w.marfa.trash(id);
+  await w.settled();
+  w.later(61 * later);
+  w.marfa.purgeById(id);
+  await w.once();
+  expect(person.gone).toBeUndefined();
+  expect(w.problems).toContain("Marfa may not have held all of it");
+  expect(w.problems).toContain(`/person/${person.id}`);
+  expect(w.problems).not.toContain("Ada");
+});
+
+test("a contact with a label that Marfa didn't keep stays, though labels are on again before the purge", async () => {
+  const labels = (enabled: boolean): void => {
+    w.marfa.mapping.version += 1;
+    w.marfa.mapping.kinds["group"] = { enabled };
+  };
+  labels(false);
+  const club = w.people.addGroup("Club");
+  const person = w.people.add(named("Ada"), [club]);
+  const plain = w.people.add(named("Plain"));
+  await w.once();
+  const ids = [person, plain].map((one) => w.row(one).id);
+  w.soon();
+  w.marfa.trash(w.row(person).id);
+  await w.settled();
+  labels(true);
+  w.soon();
+  await w.settled();
+  for (const id of ids) w.marfa.purgeById(id);
+  await w.once();
+  expect([person.gone, plain.gone]).toEqual([undefined, "binned"]);
+});
+
+test.each([["phones"], ["updated_in_google_at"]])(
+  "of the contacts binned and purged between two runs, a mapping that drops %s keeps only those it can't bring back",
+  async (field) => {
+    w.mapped("phones", field);
+    const person = w.people.add({ ...full, phoneNumbers: [{ value: "1234" }] });
+    const plain = w.people.add(full);
+    await w.once();
+    w.soon();
+    for (const one of [person, plain]) w.marfa.purgeById(w.row(one).id);
+    await w.settled();
+    expect([person.gone, plain.gone]).toEqual([undefined, "binned"]);
+  },
+);
+
+test("a condition finds a contact that is known only by its address", async () => {
+  w.mapped("phones");
+  const person = w.people.add({
+    emailAddresses: [{ value: "ada@example.com" }],
+    phoneNumbers: [{ value: "1234" }],
+  });
+  await w.once();
+  const { id } = w.row(person);
+  w.soon();
+  w.marfa.trash(id);
+  await w.settled();
+  expect(w.harness.problems()[`declined:${id}`]).toContain(id);
+});
+
+test("purges of contacts that stay don't count toward the delete safety stop", async () => {
+  w.marfa.mapping.version += 1;
+  w.marfa.mapping.kinds["group"] = { enabled: false };
+  const club = w.people.addGroup("Club");
+  const kept = Array.from({ length: 30 }, (_, at) =>
+    w.people.add(named(`Kept ${String(at)}`), [club]),
+  );
+  const rest = Array.from({ length: 40 }, (_, at) =>
+    w.people.add(named(`Rest ${String(at)}`)),
+  );
+  await w.once();
+  const ids = kept.map((one) => w.row(one).id);
+  w.soon();
+  for (const id of ids) w.marfa.trash(id);
+  await w.once();
+  const value = w.confirmation("google_contacts_confirm_deletes");
+  await w.once({ google_contacts_confirm_deletes: value });
+  w.later(61 * later);
+  await w.once();
+  const [other] = rest;
+  if (other === undefined) throw new Error("no other contact");
+  for (const id of ids) w.marfa.purgeById(id);
+  w.soon();
+  w.marfa.trash(w.row(other).id);
+  await w.once();
+  expect(w.harness.problems()).not.toHaveProperty("deletes-held");
+  expect(other.gone).toBe("binned");
+});
+
+test("a contact restored after its trash was declined goes with a later purge", async () => {
+  const person = w.people.add({ ...full, phoneNumbers: [{ value: "1234" }] });
+  await w.once();
+  const { id } = w.row(person);
+  w.soon();
+  w.marfa.edit(id, { phones: null });
+  w.marfa.trash(id);
+  await w.once();
+  expect(person.gone).toBeUndefined();
+  w.marfa.restore(id);
+  w.soon();
+  await w.settled();
+  w.marfa.purgeById(id);
+  await w.once();
+  expect(person.gone).toBe("binned");
+});
 
 test("a trash before a merged list is read back keeps the contact until it is", async () => {
   const person = w.people.add({ ...full, phoneNumbers: [{ value: "1" }] });

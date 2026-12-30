@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { start } from "../../../kit/test/installed.js";
+import { withoutAddresses as shown } from "../../../kit/src/log.js";
 import { Harness } from "../../../kit/test/harness.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import {
@@ -828,7 +829,7 @@ describe("a series", () => {
     expect(await once()).toBe(0);
 
     expect(active()).toEqual([]);
-    expect(conditions()).not.toContain(`events-skipped:${me}`);
+    expect(conditions()).not.toContain(shown(`events-skipped:${me}`));
     const paths = eventCalls().map((call) => decodeURIComponent(call.path));
     expect(paths).toContain(`/calendar/v3/calendars/${me}/events/office`);
     expect(paths).toContain(`/calendar/v3/calendars/${me}/events/home`);
@@ -1087,11 +1088,42 @@ describe("a later run", () => {
     expect(await once()).toBe(0);
 
     expect(active()).toEqual([`${team}/t`]);
-    expect(conditions()).toContain(`calendar-refused:${me}`);
+    expect(conditions()).toContain(shown(`calendar-refused:${me}`));
     expect(tokens()[me]).toBeUndefined();
     expect(await once()).toBe(0);
     expect(active()).toEqual([`${me}/m`, `${team}/t`]);
-    expect(conditions()).not.toContain(`calendar-refused:${me}`);
+    expect(conditions()).not.toContain(shown(`calendar-refused:${me}`));
+  });
+
+  it("shows no address of a main calendar, and names it by its item in Marfa", async () => {
+    calendar.calendars = [{ ...primary(), summary: me }, writable()];
+    const event = (id: string) =>
+      timed(id, id, "2026-11-02T09:00:00Z", "2026-11-02T10:00:00Z");
+    calendar.put(me, event("held"));
+    server.entryRefusals.set(`${sub}:${me}/refused`, {
+      status: 400,
+      code: "invalid_properties",
+      message: `no place for ${me}/refused`,
+    });
+    calendar.put(me, event("refused"));
+    expect(await once()).toBe(0);
+    expect(conditions()).toContain(shown(`refused:${sub}:${me}/refused`));
+    calendar.put(me, { id: "broken", summary: "Broken" });
+    expect(
+      await once({ google_calendar_read_only_calendars: "nobody@example.com" }),
+    ).toBe(0);
+    const itemId = server.rows.find(
+      (one) => one.properties["calendar_id"] === me,
+    )?.id;
+    expect(harness.problems()[shown(`events-skipped:${me}`)]).toContain(
+      `Calendar ${String(itemId)}`,
+    );
+    calendar.failNext((call) => call.path.includes("/events"), 403);
+    expect(await once()).toBe(0);
+    expect(conditions()).toContain(shown(`calendar-refused:${me}`));
+    expect(
+      JSON.stringify([harness.lines, harness.problems(), server.runs]),
+    ).not.toMatch(/(?:@|%40)example/);
   });
 
   it("keeps the calendar's token back while an event cannot be read, and says which", async () => {
@@ -1104,7 +1136,7 @@ describe("a later run", () => {
     expect(await once()).toBe(0);
 
     expect(active()).toEqual([`${me}/fine`]);
-    expect(conditions()).toContain(`events-skipped:${me}`);
+    expect(conditions()).toContain(shown(`events-skipped:${me}`));
     expect(tokens()[me]?.token).toBeUndefined();
   });
 
@@ -1128,8 +1160,8 @@ describe("a later run", () => {
       expect(await once()).toBe(0);
 
       expect(active()).toEqual([`${me}/fine`, `${team}/t`]);
-      expect(conditions()).toContain(`events-skipped:${me}`);
-      expect(conditions()).not.toContain(`events-skipped:${team}`);
+      expect(conditions()).toContain(shown(`events-skipped:${me}`));
+      expect(conditions()).not.toContain(shown(`events-skipped:${team}`));
       expect(tokens()[me]?.token).toBeUndefined();
       expect(tokens()[team]?.token).toBeDefined();
     },
@@ -1159,7 +1191,7 @@ describe("a later run", () => {
       starts_at: "2026-11-02T09:00:00Z",
       ends_at: "2026-11-02T09:00:00Z",
     });
-    expect(conditions()).not.toContain(`events-skipped:${me}`);
+    expect(conditions()).not.toContain(shown(`events-skipped:${me}`));
   });
 });
 
@@ -1201,7 +1233,7 @@ describe("read only calendars", () => {
       }),
     ).toBe(0);
     expect(conditions()).toContain(
-      "read-only-calendar-unknown:nobody@example.com",
+      shown("read-only-calendar-unknown:nobody@example.com"),
     );
   });
 });
@@ -1381,7 +1413,7 @@ describe("the grant, kept", () => {
 });
 
 describe("a row Marfa refuses", () => {
-  const key = `refused:${sub}:${me}/weekly`;
+  const key = shown(`refused:${sub}:${me}/weekly`);
 
   it("waits while the calendar's token advances, and lands once Marfa takes it", async () => {
     calendar.put(
@@ -1517,7 +1549,7 @@ describe("a row Marfa refuses", () => {
     expect(active()).toEqual([`${me}/plain`]);
     expect(tokens()[me]?.token).not.toBe(firstToken);
     for (const id of ["a", "b"]) {
-      expect(conditions()).toContain(`refused:${sub}:${me}/${id}`);
+      expect(conditions()).toContain(shown(`refused:${sub}:${me}/${id}`));
     }
   });
 
@@ -1610,25 +1642,25 @@ describe("a check a run skips", () => {
       },
     );
     expect(await once()).toBe(0);
-    expect(conditions()).toContain(`calendar-refused:${me}`);
+    expect(conditions()).toContain(shown(`calendar-refused:${me}`));
 
     google.scope = `openid ${eventsScope}`;
     expect(await once()).toBe(0);
-    expect(conditions()).toContain(`calendar-refused:${me}`);
+    expect(conditions()).toContain(shown(`calendar-refused:${me}`));
 
     google.scope = `openid ${calendarListScope}`;
     expect(await once()).toBe(0);
-    expect(conditions()).toContain(`calendar-refused:${me}`);
+    expect(conditions()).toContain(shown(`calendar-refused:${me}`));
 
     google.scope = `openid ${eventsScope} ${calendarListScope}`;
     expect(await once()).toBe(0);
-    expect(conditions()).not.toContain(`calendar-refused:${me}`);
+    expect(conditions()).not.toContain(shown(`calendar-refused:${me}`));
   });
 
   it("keeps a calendar's skipped events condition while Google refuses the calendar", async () => {
     calendar.put(me, { id: "broken", summary: "Broken" });
     expect(await once()).toBe(0);
-    expect(conditions()).toContain(`events-skipped:${me}`);
+    expect(conditions()).toContain(shown(`events-skipped:${me}`));
     calendar.failNext(
       (call) =>
         call.path.includes(encodeURIComponent(me)) &&
@@ -1645,8 +1677,8 @@ describe("a check a run skips", () => {
 
     expect(await once()).toBe(0);
 
-    expect(conditions()).toContain(`calendar-refused:${me}`);
-    expect(conditions()).toContain(`events-skipped:${me}`);
+    expect(conditions()).toContain(shown(`calendar-refused:${me}`));
+    expect(conditions()).toContain(shown(`events-skipped:${me}`));
   });
 });
 
@@ -1679,12 +1711,12 @@ describe("a calendar missing from one listing", () => {
     expect(await once()).toBe(0);
 
     expect(row(`${team}/t`).state).toBe("active");
-    expect(conditions()).toContain(`calendar-unconfirmed:${team}`);
+    expect(conditions()).toContain(shown(`calendar-unconfirmed:${team}`));
 
     expect(await once()).toBe(0);
 
     expect(row(`${team}/t`).state).toBe("archived");
-    expect(conditions()).not.toContain(`calendar-unconfirmed:${team}`);
+    expect(conditions()).not.toContain(shown(`calendar-unconfirmed:${team}`));
   });
 
   it("keeps a refused calendar's condition while a run cannot read the calendar", async () => {
@@ -1703,18 +1735,18 @@ describe("a calendar missing from one listing", () => {
     );
     calendar.expire(team);
     expect(await once()).toBe(0);
-    expect(conditions()).toContain(`calendar-refused:${team}`);
+    expect(conditions()).toContain(shown(`calendar-refused:${team}`));
 
     calendar.calendars = [primary()];
     calendar.failNext((call) => call.path === `/calendar/v3${entry}`, 503);
     expect(await once()).toBe(0);
-    expect(conditions()).toContain(`calendar-unconfirmed:${team}`);
-    expect(conditions()).toContain(`calendar-refused:${team}`);
+    expect(conditions()).toContain(shown(`calendar-unconfirmed:${team}`));
+    expect(conditions()).toContain(shown(`calendar-refused:${team}`));
 
     calendar.unlisted = [writable()];
     expect(await once()).toBe(0);
     expect(asked(entry)).toBe(true);
-    expect(conditions()).toContain(`calendar-refused:${team}`);
+    expect(conditions()).toContain(shown(`calendar-refused:${team}`));
   });
 
   it("is archived without asking when it is still listed but the account can only read it", async () => {

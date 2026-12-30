@@ -13,6 +13,8 @@ Marfa marks an event read only, with the reason, when Google or the event's gues
 
 Just before the connector changes an event, it asks Google for the event. If the event changed there since Marfa last read it, your change waits for the next read, which settles the two field by field, and a condition names the event. Where your mapping leaves out `etag`, only a field that you also changed matters, and the later change of it wins at once. The connector then can't tell whether the `recurrence` of a series changed.
 
+Google takes the start and end of an event together, so a change of one is sent with the other as Google has it at that moment. If the event would then end before it starts, nothing is sent, and the condition `change-refused:<id>` says which of the two to change as well.
+
 ## Deleting and restoring
 
 An event you move to Marfa's bin is deleted in Google Calendar, and a purge after that sends nothing. Restore the row in Marfa, and the same event comes back in Google.
@@ -38,6 +40,8 @@ A series is one row whose `recurrence` holds its rule and an `EXDATE` for each d
 - **A rule changed on both sides** since the last run goes to Marfa's change, whichever was later, and Google's rule is gone from Google Calendar. The condition `repeat-overruled:<id>` holds Google's rule, because nothing else in Marfa keeps it: no conflicted copy is made. To use Google's rule instead, copy it into the event before the next run clears the condition. If you changed only dates in Marfa, Google's rule stays. An extra date (`RDATE`) is part of the rule.
 - **Where the connector can't tell** which of the two happened, such as when Marfa no longer keeps the version you both agreed on, when you put back a date after a run in which Google never answered, or when you edit the series and put it in the bin before the next run, the date stays cancelled. Take it out again to bring it back. Marfa's rule goes to Google, with the same condition if Google's differs.
 
+- **A new title, place, or description** goes on every occurrence, as it does in Google Calendar, and replaces what an occurrence had of its own there. A new title replaces an occurrence's own description too. The condition `occurrences-replaced:<id>` names the occurrences that had text of their own, or five of them if there are more, and says that Google replaced it. If Google hasn't said whether it took the change, the condition says that first. Where an occurrence has an item in Marfa, an earlier version of that item holds what Marfa last read there, except for a field that your mapping leaves out.
+
 ### Moving a series to another time
 
 When the start of a series moves to another time, date, or time zone, Google drops each date that was cancelled and each occurrence that was changed on its own. The connector keeps the cancelled dates: the request that moves the series also holds an `EXDATE` for each of them.
@@ -50,7 +54,7 @@ When the start of a series moves to another time, date, or time zone, Google dro
 - **An occurrence that you put in the bin on its own** can't come back by itself after the move. See [Deleting and restoring](#deleting-and-restoring).
 - **A series with some 250 cancelled dates or more** can't be moved or restored, because Google refuses that many in one series.
 
-The next scheduled run clears `dates-unmatched:<id>` and `occurrences-dropped:<id>`, whether or not you've acted on them.
+The next scheduled run clears `dates-unmatched:<id>`, `occurrences-dropped:<id>`, and `occurrences-replaced:<id>`, whether or not you've acted on them.
 
 ## Add it
 

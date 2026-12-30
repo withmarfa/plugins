@@ -1,4 +1,5 @@
 import {
+  Declined,
   isDeleteIntent,
   LinkTaken,
   Refused,
@@ -11,7 +12,13 @@ import {
 import { GoogleError, toChangeError } from "@withmarfa/google";
 import type { Contact } from "./api.js";
 import { groupType, personType, type Settings } from "./config.js";
-import { editContact, madeMain, withHeldWork } from "./contact.js";
+import {
+  editContact,
+  finerFields,
+  madeMain,
+  withHeldWork,
+  type Properties,
+} from "./contact.js";
 import { answerOf } from "./entry.js";
 import { connectionsTo, place, removeGroup, renameGroup } from "./groups.js";
 import type { Json } from "./json.js";
@@ -22,6 +29,7 @@ import {
   linkOf,
   named,
   noLongerHeld,
+  sayPronounsWait,
   sessionFor,
   type Session,
   type WriteContext,
@@ -84,14 +92,42 @@ export function carry(
         ? removeGroup(change, link, context, session)
         : renameGroup(change, link, context, session);
     if (deleting) return removePerson(change, link, context, session);
-    try {
-      return await changePerson(change, link, context, session);
-    } catch (error) {
-      // Google may have taken it, and its feed can tell of that minutes later.
-      session.askAgain(link);
-      throw error;
-    }
+    return carryPerson(change, link, context, session);
   });
+}
+
+async function carryPerson(
+  change: Change,
+  link: string,
+  context: WriteContext,
+  session: Session,
+): Promise<Entry | undefined> {
+  const { changed, connections, favorite, item, kind } = change;
+  const waits = (google: Properties): boolean =>
+    changed.has("pronouns") && finerFields(item.properties, google).length > 0;
+  // Alone, they go once the read brings a gender that Google gets, unless the
+  // mapping leaves it out.
+  if (
+    kind === "updated" &&
+    changed.size === 1 &&
+    connections === undefined &&
+    favorite === undefined &&
+    context.written(personType).includes("gender") &&
+    waits({})
+  )
+    throw new Declined(sayPronounsWait(item, context), { leave: true });
+  try {
+    const entry = await changePerson(change, link, context, session);
+    if (entry !== undefined && waits(entry.properties)) {
+      sayPronounsWait(item, context);
+      session.askAgain(link);
+    }
+    return entry;
+  } catch (error) {
+    // Google may have taken it, and its feed can tell of that minutes later.
+    session.askAgain(link);
+    throw error;
+  }
 }
 
 async function changePerson(
@@ -184,6 +220,7 @@ export function remake(
     }
     const link = linkOf(item);
     if (link === undefined) return false;
+    session.keeps(link, false);
     const isGroup = item.type === groupType;
     // Google can still answer for a label just deleted.
     if (

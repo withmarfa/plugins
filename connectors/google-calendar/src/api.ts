@@ -251,14 +251,17 @@ export class CalendarApi {
     }
   }
 
-  async inventory(calendarId: string): Promise<Json[]> {
+  // A description can hold 8 KB, so each is asked for only where it's needed.
+  async inventory(
+    calendarId: string,
+    withDescriptions = false,
+  ): Promise<Json[]> {
     try {
       const { items } = await this.pages(this.eventPath(calendarId), {
         singleEvents: "false",
         showDeleted: "true",
         maxResults: "2500",
-        fields:
-          "items(id,etag,updated,status,summary,recurringEventId,originalStartTime,start,end,location,eventType,locked,organizer,attendees),nextPageToken",
+        fields: `items(id,etag,updated,status,summary,recurringEventId,originalStartTime,start,end,location,eventType,locked,organizer,attendees${withDescriptions ? ",description" : ""}),nextPageToken`,
       });
       return items;
     } catch (error) {

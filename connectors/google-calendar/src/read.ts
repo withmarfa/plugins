@@ -26,6 +26,7 @@ import {
 import {
   appointment,
   calendarEntry,
+  calledBy,
   calendarOf,
   counted,
   deletingOf,
@@ -180,11 +181,11 @@ function selection(
       listed.chosen.set(calendar.id, calendar);
     } else left += 1;
   }
-  for (const id of named) {
+  for (const [at, id] of [...named].entries()) {
     if (!listed.onList.has(id)) {
       context.log.condition(
         `read-only-calendar-unknown:${id}`,
-        `google_calendar_read_only_calendars names ${id}, which is not in the account's calendar list, so nothing is read for it.`,
+        `Calendar ${String(at + 1)} of the ${String(named.size)} that google_calendar_read_only_calendars names is not in the account's calendar list, so nothing is read for it.`,
       );
     }
   }
@@ -208,6 +209,7 @@ interface Run extends Reading {
   readonly holdings: Holdings;
   readonly before: ReadonlySet<string>;
   readonly claimed: Set<string>;
+  readonly called: (calendar: Pick<CalendarInfo, "id" | "title">) => string;
 }
 
 async function save(
@@ -261,8 +263,14 @@ export async function readCalendars(reading: Reading): Promise<void> {
     }),
     ...Object.keys(progress),
   ]);
+  const itemOf = new Map(
+    heldCalendars.rows.map((row) => [row.properties["calendar_id"], row.id]),
+  );
+  const called: Run["called"] = ({ id, title }) =>
+    calledBy(title, itemOf.get(id));
   const run: Run = {
     ...reading,
+    called,
     holdings: new Holdings(context),
     before,
     claimed: new Set(),
@@ -286,14 +294,14 @@ export async function readCalendars(reading: Reading): Promise<void> {
         }
         log.condition(
           `calendar-unconfirmed:${id}`,
-          `${id} is missing from the account's calendar list, and Google could not say whether it was removed (${error.message}), so it and its events are kept.`,
+          `${called({ id, title: id })} is missing from the account's calendar list, and Google could not say whether it was removed (${error.message}), so it and its events are kept.`,
         );
         unreachedCalendar(context, id);
         continue;
       }
       if (found !== "gone" && found["deleted"] !== true) {
         log.info(
-          `${id} is missing from the account's calendar list, but Google still has it there, so it and its events are kept`,
+          `${called({ id, title: id })} is missing from the account's calendar list, but Google still has it there, so it and its events are kept`,
         );
         unreachedCalendar(context, id);
         continue;
@@ -312,7 +320,7 @@ export async function readCalendars(reading: Reading): Promise<void> {
       }
       log.condition(
         `calendar-refused:${calendar.id}`,
-        `${calendar.title} could not be read (${error.message}), so its rows are left as they are and the other calendars were read.`,
+        `${called(calendar)} could not be read (${error.message}), so its rows are left as they are and the other calendars were read.`,
       );
       unreachedCalendar(context, calendar.id);
     }
@@ -330,9 +338,10 @@ async function leave(run: Run, id: string): Promise<void> {
   );
   await scoped.archive(eventType, [...links]);
   await scoped.archive(calendarType, [id]);
-  await save(scoped, context, id, id, undefined);
+  const called = run.called({ id, title: id });
+  await save(scoped, context, id, called, undefined);
   context.log.info(
-    `${id} is no longer a calendar this connector reads, so it and its events are archived`,
+    `${called} is no longer a calendar this connector reads, so it and its events are archived`,
   );
 }
 
@@ -466,7 +475,7 @@ async function syncCalendar(
   if (plan.skipped.length > 0) {
     context.log.condition(
       `events-skipped:${calendar.id}`,
-      `${String(plan.skipped.length)} event${plan.skipped.length === 1 ? "" : "s"} of ${calendar.title} could not be read, such as ${plan.skipped.slice(0, 3).join(", ")}, so the calendar is read whole again on the next run.`,
+      `${String(plan.skipped.length)} event${plan.skipped.length === 1 ? "" : "s"} of ${run.called(calendar)} could not be read, such as ${plan.skipped.slice(0, 3).join(", ")}, so the calendar is read whole again on the next run.`,
     );
   }
   for (const id of waiting) if (asked.has(id)) deferred.add(id);
@@ -486,10 +495,10 @@ async function syncCalendar(
       );
     context.log.condition(
       `events-deferred:${calendar.id}`,
-      `${calendar.title} has ${String(deferred.size)} deferred event ${deferred.size === 1 ? "read" : "reads"}. ${reasons.join(" ")}`,
+      `${run.called(calendar)} has ${String(deferred.size)} deferred event ${deferred.size === 1 ? "read" : "reads"}. ${reasons.join(" ")}`,
     );
   }
-  await save(scoped, context, calendar.id, calendar.title, {
+  await save(scoped, context, calendar.id, run.called(calendar), {
     shape,
     ...(plan.skipped.length === 0 &&
       answer.syncToken !== undefined && { token: answer.syncToken }),
