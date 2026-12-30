@@ -125,7 +125,7 @@ export function linkOf(item: Item): string | undefined {
 export function named(item: Item): string {
   const full = textOf(item, item.type === groupType ? "title" : "name");
   const letters = Array.from(full ?? item.id);
-  return `"${letters.slice(0, 60).join("")}${letters.length > 60 ? "\u2026" : ""}"`;
+  return `"${letters.slice(0, 60).join("")}${letters.length > 60 ? "\u2026" : ""}" (${item.id})`;
 }
 
 /** To the last digit that both give, since Google's go past a millisecond. */

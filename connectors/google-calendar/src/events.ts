@@ -1,5 +1,6 @@
 import {
   journaledDelete,
+  withoutAddresses,
   type Entry,
   type JsonValue,
 } from "@withmarfa/connector";
@@ -81,13 +82,13 @@ export function calendarOf(item: Json): CalendarInfo | undefined {
 }
 
 /**
- * What a condition calls a calendar: by its item in Marfa where its title is an
- * address, as that of a main calendar is.
+ * What a condition calls a calendar: by its item in Marfa where its title holds
+ * an address, as that of a main calendar does.
  */
 export function calledBy(title: string, itemId: string | undefined): string {
-  if (!title.includes("@")) return title;
+  if (withoutAddresses(title) === title) return title;
   return itemId === undefined
-    ? "A calendar that is new to Marfa"
+    ? "A calendar that Marfa has no item for"
     : `Calendar ${itemId}`;
 }
 

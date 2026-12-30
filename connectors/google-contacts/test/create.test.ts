@@ -118,6 +118,17 @@ test.each(faults)(
   },
 );
 
+test("a create with no answer is named with its item's ID", async () => {
+  const ada = w.make({ name: "Ada" });
+  w.people.arm(create, { kind: "lost" });
+  await w.once();
+  w.soon();
+  await w.once();
+  expect(JSON.stringify([w.harness.lines, w.marfa.runs])).toContain(
+    `never said whether it made \\"Ada\\" (${ada.id})`,
+  );
+});
+
 test("a create lost and then edited in Google is the same contact, with Google's edit", async () => {
   const ada = w.make({ name: "Ada", notes: "Mine" });
   w.people.arm(create, { kind: "lost" });

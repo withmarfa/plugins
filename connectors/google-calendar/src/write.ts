@@ -708,7 +708,7 @@ async function create(
   }
   if (!owned.has(calendar.role)) {
     throw new Refused(
-      `The account can only read the calendar ${calendar.title}, so ${named(item)} is not made there`,
+      `The account can only read ${calendarSaid(change, calendar)}, so ${named(item)} is not made there`,
     );
   }
   return make(
@@ -726,6 +726,14 @@ function calendarsNamed(change: Change): Set<string> {
       return id === undefined ? [] : [id];
     }),
   );
+}
+
+/** What to call a calendar that the change connects the row to. */
+function calendarSaid(change: Change, calendar: CalendarInfo): string {
+  const row = change.connections?.[inCalendar]?.added.find(
+    (one) => calendarIdOf(one) === calendar.id,
+  );
+  return calledBy(calendar.title, row?.id);
 }
 
 async function replaceOccurrence(
@@ -1185,7 +1193,7 @@ async function update(
         item,
         target === undefined
           ? "the account no longer has the calendar it is moved to"
-          : `the account can only read the calendar ${target.title}`,
+          : `the account can only read ${calendarSaid(change, target)}`,
       );
     }
   }
@@ -1320,7 +1328,9 @@ async function sendOver<T>(
     if (plan?.replaced !== undefined)
       context.log.condition(
         `occurrences-replaced:${item.id}`,
-        `${plan.replaced}${unsaid}`,
+        unsaid === ""
+          ? plan.replaced
+          : `Google Calendar hasn't said if it took the change. If it did, ${plan.replaced}`,
       );
   };
   try {
@@ -1693,7 +1703,8 @@ async function replacedMessage(
   const unheld = [...lost].filter(
     (field) => !context.written(eventType).includes(field),
   );
-  return `This change to the series replaced the ${[...lost].join(" or ")} that ${counted(own.length, "occurrence")} had of ${own.length === 1 ? "its" : "their"} own: ${some.join(", ")}${more > 0 ? ` and ${String(more)} more` : ""}. The earlier versions of each in Marfa hold it${unheld.length === 0 ? "" : `, but for the ${unheld.join(" and ")}, which your mapping leaves out`}`;
+  // The list is last, since the end of a long condition is cut.
+  return `Google replaced the ${[...lost].join(" or ")} that ${counted(own.length, "occurrence")} had of ${own.length === 1 ? "its" : "their"} own. Where one has an item, an earlier version of it holds what Marfa last read there${unheld.length === 0 ? "" : `, but for the ${unheld.join(" and ")}, which your mapping leaves out`}. ${own.length === 1 ? "Occurrence" : "Occurrences"}: ${some.join(", ")}${more > 0 ? ` and ${String(more)} more` : ""}`;
 }
 
 function rulesChanged(change: Change, event: GoogleEvent): boolean {

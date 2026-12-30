@@ -16,9 +16,12 @@ function spelledAs(secret: string): string[] {
 }
 
 // A vendor's ID can hold a person's address, as a calendar's does. Each gets a
-// mark of its own, since the key of a condition tells one ID from another.
+// mark of its own, since the key of a condition tells one ID from another. A
+// quote may stand inside an address but not open one, and `icon@2x.png` is a
+// file's name.
 const address =
-  /[^\s"'`<>()[\]{},;:/|=]{1,256}(?:@|%40)(?:[a-z0-9-]{1,63}\.)+[a-z][a-z0-9-]{1,62}/gi;
+  /[^\s"'`<>()[\]{},;:/|=][^\s"`<>()[\]{},;:/|=]{0,255}(?:@|%40)(?!\dx\.)(?:[a-z0-9-]{1,63}\.)+[a-z][a-z0-9-]{1,62}/gi;
+/** The text with each email address in it shown as `…` and six characters of its hash. */
 export const withoutAddresses = (text: string): string =>
   text.replace(
     address,

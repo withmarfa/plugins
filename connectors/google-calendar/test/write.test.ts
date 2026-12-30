@@ -17,7 +17,11 @@ import {
   inCalendar,
 } from "../src/config.js";
 import { connector } from "../src/definition.js";
-import { descriptionToGoogle, sameDescription } from "../src/events.js";
+import {
+  calledBy,
+  descriptionToGoogle,
+  sameDescription,
+} from "../src/events.js";
 import { eventIdFor } from "../src/write.js";
 import {
   CalendarStub,
@@ -697,7 +701,39 @@ describe("an event made in Marfa", () => {
     expect(writes()).toEqual([]);
     expect(server.byId(one.id).properties["google_id"]).toBeUndefined();
     expect(Object.values(conditions()).join(" ")).toContain(
-      "can only read the calendar Holidays",
+      "can only read Holidays",
+    );
+  });
+
+  it.each(["made on", "moved to"])(
+    "names by its item a calendar titled with an address that an event is %s and the account can only read",
+    async (how) => {
+      calendar.calendars = calendar.calendars.map((one) =>
+        one["id"] === holidays ? { ...one, summary: "bob@example.com" } : one,
+      );
+      await landed();
+      const { id } = made(planning, how === "made on" ? holidays : me);
+      await landed();
+      if (how === "moved to") {
+        for (const edge of server.edges.filter(
+          (one) => one.edge_type === inCalendar && one.from_id === id,
+        ))
+          server.removeEdge(edge.id);
+        server.drawEdge(id, calendarRow(holidays).id, inCalendar);
+        await landed();
+      }
+
+      expect(Object.values(conditions()).join(" ")).toContain(
+        `can only read Calendar ${calendarRow(holidays).id}`,
+      );
+    },
+  );
+
+  it("calls a calendar by its title, unless that holds an address", () => {
+    expect(calledBy("Me @ work", "1")).toBe("Me @ work");
+    expect(calledBy("bob@example.com", "1")).toBe("Calendar 1");
+    expect(calledBy("bob@example.com", undefined)).toBe(
+      "A calendar that Marfa has no item for",
     );
   });
 
@@ -2916,7 +2952,10 @@ describe("a series", () => {
       async (edit, gone, what) => {
         server.edit(row(`${me}/weekly`).id, edit);
         await landed();
-        expect(said()).toContain(`replaced the ${what} that`);
+        expect(said()).toContain(`Google replaced the ${what} that`);
+        expect(said()).toContain(
+          "an earlier version of it holds what Marfa last read there",
+        );
         expect(
           [titled, placed, described, plain].filter((at) =>
             said()?.includes(`${at.slice(0, 10)} (${rowOf(at).id})`),
@@ -2939,7 +2978,9 @@ describe("a series", () => {
       await landed();
       expect(said()?.match(/\([0-9a-f-]{36}\)/g)).toHaveLength(5);
       expect(said()).toContain("and 2 more");
-      expect(said()).toContain("Google Calendar hasn't said");
+      expect(said()).toContain(
+        "Google Calendar hasn't said if it took the change. If it did, Google replaced",
+      );
     });
 
     it("names those of a series that is restored with another title", async () => {

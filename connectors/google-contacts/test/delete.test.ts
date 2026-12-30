@@ -298,6 +298,49 @@ test.each([["phones"], ["updated_in_google_at"]])(
   },
 );
 
+test("a condition finds a contact that is known only by its address", async () => {
+  w.mapped("phones");
+  const person = w.people.add({
+    emailAddresses: [{ value: "ada@example.com" }],
+    phoneNumbers: [{ value: "1234" }],
+  });
+  await w.once();
+  const { id } = w.row(person);
+  w.soon();
+  w.marfa.trash(id);
+  await w.settled();
+  expect(w.harness.problems()[`declined:${id}`]).toContain(id);
+});
+
+test("purges of contacts that stay don't count toward the delete safety stop", async () => {
+  w.marfa.mapping.version += 1;
+  w.marfa.mapping.kinds["group"] = { enabled: false };
+  const club = w.people.addGroup("Club");
+  const kept = Array.from({ length: 30 }, (_, at) =>
+    w.people.add(named(`Kept ${String(at)}`), [club]),
+  );
+  const rest = Array.from({ length: 40 }, (_, at) =>
+    w.people.add(named(`Rest ${String(at)}`)),
+  );
+  await w.once();
+  const ids = kept.map((one) => w.row(one).id);
+  w.soon();
+  for (const id of ids) w.marfa.trash(id);
+  await w.once();
+  const value = w.confirmation("google_contacts_confirm_deletes");
+  await w.once({ google_contacts_confirm_deletes: value });
+  w.later(61 * later);
+  await w.once();
+  const [other] = rest;
+  if (other === undefined) throw new Error("no other contact");
+  for (const id of ids) w.marfa.purgeById(id);
+  w.soon();
+  w.marfa.trash(w.row(other).id);
+  await w.once();
+  expect(w.harness.problems()).not.toHaveProperty("deletes-held");
+  expect(other.gone).toBe("binned");
+});
+
 test("a contact restored after its trash was declined goes with a later purge", async () => {
   const person = w.people.add({ ...full, phoneNumbers: [{ value: "1234" }] });
   await w.once();

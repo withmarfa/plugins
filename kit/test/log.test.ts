@@ -17,6 +17,13 @@ it("shows an address in an ID as a mark of its own, and nothing else as one", ()
   ).toBe(
     `GET /calendars/${mine?.slice(15, 22) ?? ""}/events of ${mine?.slice(15, 22) ?? ""}.`,
   );
-  const plain = "@withmarfa/client@0.0.187 at 09:00 @ home, of a@b";
+  const plain =
+    "@withmarfa/client@0.0.187 at 09:00 @ home, of a@b, in icon@2x.png";
   expect(logger.redact(plain)).toBe(plain);
+});
+
+it("hides an address with an apostrophe whole, and leaves the quotes around one", () => {
+  expect(
+    logger.redact("from sean.o'brien@example.com to 'me@example.com'."),
+  ).toMatch(/^from …[0-9a-f]{6} to '…[0-9a-f]{6}'\.$/);
 });

@@ -169,6 +169,7 @@ export async function holdDeletes(
   for (const { item, kind } of changes) {
     const link = linkOf(item);
     if (item.type !== personType || link === undefined) continue;
+    if (kind === "purged" && session.isKept(link)) continue;
     const pending = context.outbound.get(item.id);
     if (pending !== undefined) {
       if (!isDeleteIntent(pending)) continue;
