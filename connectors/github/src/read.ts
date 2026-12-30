@@ -1232,6 +1232,9 @@ async function readAll(
         `unsettled:${node}`,
         `a create GitHub may have made in ${at.repository.full_name} is not found yet, so ${at.repository.full_name} is not read this run`,
       );
+      // The create is looked for only in a repository that is kept.
+      if (kept[node] === undefined || kept[node].leaving === true)
+        await save(context.forScope(`repository:${node}`), node, next[node]);
       continue;
     }
     const checked = next[node]?.checked;
