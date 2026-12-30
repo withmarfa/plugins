@@ -1540,6 +1540,33 @@ describe("a trash, restore and purge", () => {
     expect(writes()).toHaveLength(sent);
   });
 
+  it("brings an event back at the start that Google had just before the trash, with the end that the person set", async () => {
+    calendar.getsCancelled = true;
+    const time = (at: string) => `2026-10-01T${at}:00Z`;
+    calendar.put(me, timed("e1", "One", time("09:00"), time("10:00")));
+    await landed();
+    const { id } = row(`${me}/e1`);
+    calendar.put(me, timed("e1", "One", time("08:00"), time("10:00")));
+    server.trash(id);
+    await landed();
+    expect(calendar.event(me, "e1")?.["status"]).toBe("cancelled");
+
+    server.restore(id);
+    server.edit(id, { ends_at: time("11:00") });
+    await landed();
+    await landed();
+    expect(calendar.event(me, "e1")).toMatchObject({
+      status: "confirmed",
+      start: { dateTime: time("08:00") },
+      end: { dateTime: time("11:00") },
+    });
+    expect(server.byId(id).properties).toMatchObject({
+      starts_at: time("08:00"),
+      ends_at: time("11:00"),
+    });
+    expect(conditions()).toEqual({});
+  });
+
   describe("of an event restored in Google", () => {
     let id: string;
     const restore = (changes = {}) => {
@@ -6368,6 +6395,115 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
     expect(conditions()[`change-refused:${one.id}`]).toContain(
       "ends before it starts",
     );
+  });
+
+  describe("of the start and end that changed in Google after the read", () => {
+    const day = "2026-10-01";
+    const hour = (time: string) => at(`${day}T${time}:00Z`);
+    const next = (time: string) => at(`2026-10-02T${time}:00Z`);
+    const whileSent = (id: string, change: Record<string, unknown>): void => {
+      server.beforeAnswer = () => {
+        const isRead = calendar.calls.some(
+          ({ path, query }) => path === eventPath(me) && "syncToken" in query,
+        );
+        if (!isRead) return;
+        server.beforeAnswer = undefined;
+        calendar.put(me, { ...calendar.event(me, id), ...change });
+      };
+    };
+
+    it.each([
+      [
+        "a start",
+        { start: hour("09:00"), end: hour("10:00") },
+        { starts_at: `${day}T09:30:00Z` },
+        { end: hour("17:00") },
+        { start: hour("09:30"), end: hour("17:00") },
+      ],
+      [
+        "an end",
+        { start: hour("09:00"), end: hour("10:00") },
+        { ends_at: `${day}T11:00:00Z` },
+        { start: hour("08:00") },
+        { start: hour("08:00"), end: hour("11:00") },
+      ],
+      [
+        "the start of an all-day event",
+        { start: on("2026-10-05"), end: on("2026-10-06") },
+        { starts_at: "2026-10-03T23:00:00Z" },
+        { end: on("2026-10-09") },
+        { start: on("2026-10-04"), end: on("2026-10-09") },
+      ],
+      [
+        "a time zone",
+        { start: hour("09:00"), end: hour("10:00") },
+        { timezone: la },
+        { start: hour("11:00"), end: hour("12:00") },
+        {
+          start: { ...hour("11:00"), timeZone: la },
+          end: { ...hour("12:00"), timeZone: la },
+        },
+      ],
+      [
+        "all day",
+        { start: hour("09:00"), end: hour("10:00") },
+        { all_day: true },
+        { end: next("10:00") },
+        { start: on(day), end: on("2026-10-03") },
+      ],
+    ])("sends %s beside what Google has", async (_, was, edit, news, then) => {
+      mapTo(from(...Object.keys(whole)));
+      calendar.put(me, { id: "e1", ...self, summary: "One", ...was });
+      await landed();
+
+      server.edit(dated("e1").id, edit);
+      whileSent("e1", news);
+      await landed();
+      expect(server.beforeAnswer).toBeUndefined();
+      expect(calendar.event(me, "e1")).toMatchObject(then);
+      expect(Object.keys(conditions())).toEqual([unwritten]);
+    });
+
+    it("sends nothing where an all-day event would start on the day that it now ends", async () => {
+      mapTo(from(...Object.keys(whole)));
+      const days = { start: on("2026-10-05"), end: on("2026-10-12") };
+      calendar.put(me, { id: "e1", ...self, summary: "One", ...days });
+      await landed();
+      const { id } = dated("e1");
+      server.edit(id, { starts_at: "2026-10-06T23:00:00Z" });
+      whileSent("e1", { end: on("2026-10-07") });
+      await landed();
+      expect(writes()).toEqual([]);
+      expect(conditions()[`change-refused:${id}`]).toContain(
+        "its ends_at is another in Google Calendar by now",
+      );
+    });
+
+    it("sends nothing where the two aren't possible together, and both once the person changes both", async () => {
+      mapTo(from(...Object.keys(whole)));
+      calendar.put(
+        me,
+        timed("e1", "One", `${day}T09:00:00Z`, `${day}T20:00:00Z`),
+      );
+      await landed();
+      const { id } = dated("e1");
+      server.edit(id, { starts_at: `${day}T18:00:00Z` });
+      whileSent("e1", { end: hour("17:00") });
+      await landed();
+      expect(writes()).toEqual([]);
+      expect(conditions()[`change-refused:${id}`]).toContain(
+        "its ends_at is another in Google Calendar by now",
+      );
+      await landed();
+
+      server.edit(id, { ends_at: `${day}T19:00:00Z` });
+      await landed();
+      expect(calendar.event(me, "e1")).toMatchObject({
+        start: hour("18:00"),
+        end: hour("19:00"),
+      });
+      expect(Object.keys(conditions())).toEqual([unwritten]);
+    });
   });
 
   it("deletes an event whose row, without its etag, was edited, binned and purged before a run", async () => {

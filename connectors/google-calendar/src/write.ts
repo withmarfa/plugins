@@ -330,7 +330,7 @@ interface Times {
 }
 
 // An all-day event as its dates in the event's own zone; a timed one as instants with the zone beside them, which a series needs to expand.
-// A field the row leaves out and the person didn't clear is as Google has it. An end left out is the start plus Google's length: whole days for an all-day event, since a day can be 23 or 25 hours.
+// What the person didn't change is as Google has it now. An end that the row has no place for is the start plus Google's length: whole days for an all-day event, since a day can be 23 or 25 hours.
 function timesOf(
   item: Item,
   calendar: CalendarInfo,
@@ -340,26 +340,36 @@ function timesOf(
   const google =
     event === undefined ? undefined : timesAtGoogle(event, calendar);
   const kept = (field: (typeof timeFields)[number]) =>
-    changed.has(field) || (item.properties[field] ?? null) !== null
-      ? undefined
-      : google;
+    changed.has(field) ? undefined : google;
   const starts =
     kept("starts_at")?.first ?? Date.parse(textOf(item, "starts_at") ?? "");
   if (!Number.isFinite(starts)) {
     throw new Refused(`${named(item)} has no start time Google can take`);
   }
-  const length = kept("ends_at");
+  const length =
+    textOf(item, "ends_at") === undefined ? kept("ends_at") : undefined;
   const parsed =
     length === undefined
-      ? Date.parse(textOf(item, "ends_at") ?? "")
+      ? (kept("ends_at")?.last ?? Date.parse(textOf(item, "ends_at") ?? ""))
       : starts + length.last - length.first;
   const ends = Number.isFinite(parsed) ? parsed : starts;
-  if (ends < starts) {
-    throw new Refused(`${named(item)} ends before it starts`);
+  const allDay = kept("all_day")?.allDay ?? item.properties["all_day"] === true;
+  const other = changed.has("starts_at") ? "ends_at" : "starts_at";
+  const inRow = Date.parse(textOf(item, other) ?? "");
+  const theirs = kept(other)?.[other === "ends_at" ? "last" : "first"];
+  const isNews =
+    theirs !== undefined && Number.isFinite(inRow) && theirs !== inRow;
+  // An all-day event lasts a day at least, which would move the end.
+  if (ends < starts || (allDay && isNews && ends === starts)) {
+    throw new Refused(
+      isNews
+        ? `${named(item)} would end before it starts, since its ${other} is another in Google Calendar by now, so nothing is sent. Change its ${other} in Marfa too`
+        : `${named(item)} ends before it starts`,
+    );
   }
   const zone =
     kept("timezone")?.zone ?? zoneOf(textOf(item, "timezone"), calendar.zone);
-  if (kept("all_day")?.allDay ?? item.properties["all_day"] === true) {
+  if (allDay) {
     // An all-day event has dates and no zone, so a midnight of Google's zone keeps its date when the row's zone is another.
     const zoneAt = (ms: number) =>
       google?.allDay === true && midnight(google.zone, ms) ? google.zone : zone;
@@ -383,7 +393,9 @@ function timesOf(
       end: { date: after, timeZone: zone },
     };
   }
-  const endZone = kept("end_timezone")?.endZone ?? textOf(item, "end_timezone");
+  const own = kept("end_timezone");
+  const endZone =
+    own === undefined ? textOf(item, "end_timezone") : own.endZone;
   return {
     allDay: false,
     start: { dateTime: iso(starts), timeZone: zone },

@@ -13,6 +13,8 @@ Marfa marks an event read only, with the reason, when Google or the event's gues
 
 Just before the connector changes an event, it asks Google for the event. If the event changed there since Marfa last read it, your change waits for the next read, which settles the two field by field, and a condition names the event. Where your mapping leaves out `etag`, only a field that you also changed matters, and the later change of it wins at once. The connector then can't tell whether the `recurrence` of a series changed.
 
+Google takes the start and end of an event together, so a change of one is sent with the other as Google has it at that moment. If the event would then end before it starts, nothing is sent, and the condition `change-refused:<id>` says which of the two to change as well.
+
 ## Deleting and restoring
 
 An event you move to Marfa's bin is deleted in Google Calendar, and a purge after that sends nothing. Restore the row in Marfa, and the same event comes back in Google.
