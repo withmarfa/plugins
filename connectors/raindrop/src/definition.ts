@@ -56,7 +56,7 @@ export function connector(options: Options = {}) {
     }
     return paced.pacer;
   };
-  const writing: Writing = { pacerFor };
+  const writing: Writing = { pacerFor, refiled: new Map() };
   return defineConnector({
     name: "raindrop",
     title: "Raindrop.io",
@@ -249,6 +249,7 @@ export function connector(options: Options = {}) {
         to_type_constraints: [bookmarkType.id],
       },
     ],
+    onePlace: [inCollection],
     settings,
     carries: (env) =>
       env.raindrop_read_only
@@ -277,7 +278,9 @@ export function connector(options: Options = {}) {
         thumbnail,
         apiUrl: env.raindrop_api_url,
         maxBytes: env.raindrop_file_max_bytes,
+        refiled: writing.refiled,
       });
+      writing.refiled.clear();
     },
     onChange: (change, context) => carry(change, context, writing),
     remake: (change, context) => remake(change, context, writing),

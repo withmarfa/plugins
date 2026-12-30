@@ -620,6 +620,28 @@ describe("a move between collections", () => {
     w.marfa.removeEdge(edgeOf(row.id, "in-collection"));
     await ok();
     expect(w.raindrop.bookmarks.get(one._id)?.collection.$id).toBe(-1);
+    expect(problems()).toEqual({});
+  });
+
+  it("that both sides made keeps the later one, and names the other", async () => {
+    const a = w.raindrop.collection("A");
+    const b = w.raindrop.collection("B");
+    const c = w.raindrop.collection("C");
+    const one = w.raindrop.bookmark("One", { collection: { $id: a._id } });
+    await ok();
+    const row = bookmarkRow(one._id);
+    w.marfa.removeEdge(edgeOf(row.id, "in-collection"));
+    w.marfa.drawEdge(row.id, collectionRow(b._id).id, "in-collection");
+    w.raindrop.move(one._id, c._id);
+    await ok();
+    expect(problems()[`move-lost:${row.id}`]).toContain(
+      collectionRow(b._id).id,
+    );
+    await ok();
+    expect(w.raindrop.bookmarks.get(one._id)?.collection.$id).toBe(c._id);
+    expect(w.marfa.targetsOf(row.id, "in-collection")).toEqual([
+      collectionRow(c._id).id,
+    ]);
   });
 
   it("that got no answer goes back where the person moved the bookmark back since", async () => {

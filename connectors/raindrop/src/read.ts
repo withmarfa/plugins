@@ -47,6 +47,7 @@ import {
   viewOnlyOf,
 } from "./rows.js";
 import { Unclaimed, type Kind } from "./journal.js";
+import type { Writing } from "./write.js";
 import { pack, unpack } from "./seen.js";
 import { heldThumbnails, makeThumbnails, type Covers } from "./thumbnails.js";
 
@@ -79,6 +80,7 @@ interface Shared {
   readonly undecided: boolean;
   /** What Raindrop refused to show, by the condition key that names it. */
   readonly refused: Map<string, string>;
+  readonly refiled: Writing["refiled"];
 }
 
 export const scopeName = "library";
@@ -135,6 +137,7 @@ export interface ReadOptions {
   readonly thumbnail: typeof thumbnailFromAddress;
   readonly apiUrl: string;
   readonly maxBytes: number;
+  readonly refiled: Writing["refiled"];
 }
 
 // A change in the fields written, such as a kind turned on, is read in full, since a read of what changed would bring them only onto the bookmarks Raindrop changed.
@@ -216,6 +219,7 @@ export async function read(
           one.change.kind === "trashed",
       ),
     refused: new Map(),
+    refiled: options.refiled,
   };
   if (shared.files.copies && user.pro === false) {
     context.log.condition(
@@ -791,8 +795,14 @@ async function write(
       viewOnly,
       wasIn.get(String(item._id)),
     );
+    const { changed_at: changedAt, ...entry } = bookmark.entry;
+    const isRefiled = shared.refiled.get(item._id) === bookmark.space;
     return {
       ...bookmark,
+      entry: {
+        ...entry,
+        ...(!isRefiled && { changed_at: changedAt }),
+      },
       highlights: bookmark.highlights.filter(
         ({ properties }) =>
           !leftHighlights.has(String(properties["highlight_id"])),
