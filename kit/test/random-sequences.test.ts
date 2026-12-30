@@ -2398,7 +2398,9 @@ class Sequence {
       unit.asides.size === 0 &&
       !unit.raced &&
       !unit.disputed &&
-      !unit.contested()
+      !unit.contested() &&
+      // A run hears of a move there, though Marfa can't show it.
+      !unit.wasSet("service", unheld)
     )
       this.find(one, "a condition that names an edit no one made", said);
   }
