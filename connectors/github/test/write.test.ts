@@ -2287,7 +2287,7 @@ describe("a repository taken out of the App while it keeps another", () => {
     await ok();
     make("issue");
     make("discussion");
-    for (const _ of [1, 2]) {
+    for (let runs = 0; runs < 2; runs += 1) {
       await ok();
       expect(marfa.problems.get("github")).toEqual({
         [`unreachable-in:${repository.node}`]: expect.stringContaining(
