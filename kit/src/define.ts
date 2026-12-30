@@ -1170,6 +1170,16 @@ export interface Connector<
    */
   readonly symmetric?: readonly string[];
   /**
+   * The connection types by which the vendor keeps an item in one place, such as a reminder's list. Where both sides moved an item, one move then stands and a condition names the other, as for any type that allows an item one.
+   * Answer a change that takes an item out of its place with where the vendor then has it, so that a condition says so where it stays.
+   */
+  readonly onePlace?: readonly string[];
+  /**
+   * The connection types for which a move at the vendor changes the entry's `changed_at`. Where both sides moved an item by one that is also in `onePlace`, or that allows an item one, the later move then stands. By a type that isn't listed here, Marfa's does.
+   * List a type only where the vendor's documentation or a look at its live service shows it: many a service leaves an item's time as it was.
+   */
+  readonly timedMoves?: readonly string[];
+  /**
    * Types whose changes go back to the vendor, by settings, so any kind can run read only; every type when `onChange` is set and this is not.
    * Asked at each run start once `checkEnv` accepts the settings: a `SettingsRefused` it throws stops the run and the process exits 4, and any other error fails the run.
    */

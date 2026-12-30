@@ -371,6 +371,54 @@ test("a task moves between lists and under another task, with what is under it",
   expect(w.harness.problems()).toEqual({});
 });
 
+test("a task that both sides moved goes to the later one's list, and one taken out of its list stays, each with a condition", async () => {
+  const { tasks } = w;
+  const [here, there] = [tasks.addList("Here"), tasks.addList("There")];
+  const [both, out] = [tasks.add("Both"), tasks.add("Out")];
+  await w.once();
+  w.apart(w.row(both), w.row(tasks.home));
+  w.into(w.row(both), w.row(here));
+  w.later();
+  tasks.move(both, { list: there });
+  w.apart(w.row(out), w.row(tasks.home));
+  await w.once();
+  expect(w.harness.problems()).toEqual({
+    [`move-lost:${w.row(both).id}`]: expect.stringContaining(
+      w.row(here).id,
+    ) as string,
+    [`one-place:${w.row(out).id}:in-collection`]: expect.stringContaining(
+      w.row(tasks.home).id,
+    ) as string,
+  });
+  await w.settled();
+  expect([both.list, out.list]).toEqual([there.id, tasks.home.id]);
+  expect(w.placeOf(w.row(both)).lists).toEqual(["There"]);
+  expect(w.placeOf(w.row(out)).lists).toEqual(["My Tasks"]);
+  expect(w.harness.problems()).toEqual({});
+});
+
+test("a task that both sides put under a parent stays under Marfa's, though it was edited later in Google", async () => {
+  const { tasks } = w;
+  const [theirs, mine] = [tasks.add("Theirs"), tasks.add("Mine")];
+  const task = tasks.add("Task");
+  await w.once();
+  tasks.move(task, { parent: theirs });
+  w.later();
+  w.under(w.row(task), w.row(mine));
+  w.later();
+  tasks.edit(task, { title: "Edited" });
+  await w.once();
+  expect(w.harness.problems()).toEqual({
+    [`move-kept:${w.row(task).id}`]: expect.stringContaining(
+      w.row(theirs).id,
+    ) as string,
+  });
+  await w.settled();
+  expect([task.parent, task.title]).toEqual([mine.id, "Edited"]);
+  expect(w.placeOf(w.row(task)).parents).toEqual(["Mine"]);
+  expect(w.harness.problems()).toEqual({});
+});
+
 test("a task whose move got no answer goes back where the person moved it back since", async () => {
   const { tasks } = w;
   const other = tasks.addList("Other");

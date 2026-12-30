@@ -842,6 +842,26 @@ describe("a change of which GitHub took some relations", () => {
       expect(parents()).toEqual([[first.node], [first.node]]);
     });
 
+    it("and keeps Marfa's where GitHub's user moved it too and then commented on it, and names the other", async () => {
+      const third = github.addIssue(github.repositories[0] ?? expect.fail());
+      await once();
+      move(second);
+      issue.parent = third.node;
+      github.addComment(issue, "Moved");
+      const { updated_at: movedAt = "" } =
+        marfa.edges.find(
+          ({ to_id: to, edge_type: type }) =>
+            to === row(second.node).id && type === "github.sub-issue-of",
+        ) ?? {};
+      expect(Date.parse(issue.updated_at)).toBeGreaterThan(Date.parse(movedAt));
+      expect(await once()).toContain(
+        `the vendor moved ${row(issue.node).id} too, to ${row(third.node).id}`,
+      );
+      await once();
+      expect(asked()).toEqual(["AddSubIssue"]);
+      expect(parents()).toEqual([[second.node], [second.node]]);
+    });
+
     it("and leaves it under the first where GitHub refuses the other", async () => {
       const elsewhere = github.addIssue(github.addRepository("other/tracker"));
       await once();

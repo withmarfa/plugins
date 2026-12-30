@@ -1346,6 +1346,22 @@ describe("an edit made in Marfa", () => {
     expect(placesOf(one.id)).toEqual([team]);
   });
 
+  it("keeps an event taken out of its calendar there, and says so", async () => {
+    const one = await read();
+    const edge = server.edges.find(
+      (e) => e.from_id === one.id && e.edge_type === inCalendar,
+    );
+    server.removeEdge(edge?.id ?? "");
+    await landed();
+    expect(harness.problems()).toEqual({
+      [`one-place:${one.id}:${inCalendar}`]: expect.stringContaining(
+        calendarRow(me).id,
+      ) as string,
+    });
+    expect(writes()).toEqual([]);
+    expect(placesOf(one.id)).toEqual([me]);
+  });
+
   it("moves the event back where a move got no answer and the person undid it", async () => {
     const one = await read();
     const place = (to: string): void => {
