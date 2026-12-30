@@ -617,6 +617,96 @@ describe("a trash and a restore", () => {
   });
 });
 
+describe("a trash whose delete got no answer", () => {
+  const deletes = /\/delete$/;
+  const trashed = async (options: Partial<StubReminder> = {}) => {
+    const { id } = w.bridge.reminder("Back", w.inbox, options);
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    const row = reminderRow(w, id).id;
+    w.marfa.trash(row);
+    return { id, row };
+  };
+
+  it.each([
+    ["", false],
+    [", the first of two never having reached it", true],
+  ])(
+    "leaves the reminder that is back on the phone%s",
+    async (_what, isDropped) => {
+      const { id, row } = await trashed();
+      if (isDropped) {
+        w.bridge.dropNext = deletes;
+        await ok(w);
+        expect(w.bridge.reminders.has(id)).toBe(true);
+      }
+      w.bridge.loseNext = deletes;
+      await ok(w);
+      expect(w.bridge.reminders.has(id)).toBe(false);
+      w.bridge.restoreOnPhone(id);
+      await ok(w);
+      expect(problems(w)[`declined:${row}`]).toContain(
+        '"Back" in Reminders: it is still in Reminders',
+      );
+      await ok(w);
+      expect(w.bridge.reminders.has(id)).toBe(true);
+      expect(writes(w, deletes)).toHaveLength(isDropped ? 2 : 1);
+      w.marfa.restore(row);
+      await ok(w);
+      expect(w.marfa.byId(row).state).toBe("active");
+      expect(problems(w)).toEqual({});
+      w.marfa.trash(row);
+      await ok(w);
+      expect(w.bridge.reminders.has(id)).toBe(false);
+    },
+  );
+
+  it("deletes the reminder on the next run where it never reached it", async () => {
+    const { id } = await trashed();
+    w.bridge.dropNext = deletes;
+    await ok(w);
+    expect(w.bridge.reminders.has(id)).toBe(true);
+    await ok(w);
+    expect(w.bridge.reminders.has(id)).toBe(false);
+    expect(problems(w)).toEqual({});
+  });
+
+  it("deletes the reminder that changed on the phone right before the delete, which wrote nothing", async () => {
+    const { id } = await trashed();
+    w.bridge.beforeWrite = () => {
+      w.bridge.beforeWrite = undefined;
+      w.bridge.edit(id, { title: "Changed" });
+    };
+    await ok(w);
+    expect(w.bridge.reminders.has(id)).toBe(true);
+    await ok(w);
+    expect(w.bridge.reminders.has(id)).toBe(false);
+  });
+
+  it("asks about none of a confirmed batch again", async () => {
+    const all = Array.from({ length: 30 }, (_, at) =>
+      w.bridge.reminder(`Task ${String(at)}`, w.inbox),
+    );
+    await ok(w);
+    for (const { id } of all.slice(0, 25)) w.marfa.trash(reminderRow(w, id).id);
+    expect(await w.once()).not.toBe(0);
+    const setting = "apple_reminders_confirm_deletes";
+    const value = confirmation(w, "deletes-held", setting);
+    w.bridge.beforeWrite = () => {
+      w.bridge.loseNext = deletes;
+    };
+    await ok(w, { [setting]: value });
+    w.bridge.beforeWrite = undefined;
+    w.bridge.loseNext = undefined;
+    expect(w.bridge.reminders.size).toBe(5);
+    for (const { id } of all.slice(0, 22)) w.bridge.restoreOnPhone(id);
+    await ok(w);
+    expect(w.bridge.reminders.size).toBe(27);
+    await ok(w);
+    expect(problems(w)).toEqual({});
+  });
+});
+
 describe("an archived row whose reminder or list is deleted in Reminders", () => {
   let gone: StubReminder;
   let row: Row;
