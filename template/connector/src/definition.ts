@@ -6,6 +6,7 @@ import {
   SettingsRefused,
   Unreachable,
   type Change,
+  type Entry,
   type Item,
   type TypeDefinition,
 } from "@withmarfa/connector";
@@ -131,6 +132,19 @@ function linkOf(item: Pick<Item, "properties">): string | undefined {
   const id = item.properties["example_id"];
   return typeof id === "string" && id !== "" ? id : undefined;
 }
+
+// Every entry carries the link; the kit refuses one without it.
+const entryOf = (item: VendorItem, key: string): Entry => ({
+  source_id: key,
+  properties: {
+    example_id: item.id,
+    title: item.title,
+    url: item.url,
+    note: item.note,
+  },
+  occurred_at: item.created,
+  changed_at: item.updated,
+});
 
 // The owner's mapping can leave a field out of the row, so a field the row lacks
 // is empty only where the change's `changed` or the context's `written` names it.
@@ -277,22 +291,11 @@ export function connector() {
       // An edit sent over an item this run did not hand over could replace a
       // newer change at the vendor, so it waits.
       unread(exampleItem.id, [...unshown, ...untitled.map((item) => item.id)]);
-      // Every entry carries the link; the kit refuses one without it.
       await context.upsert(
         exampleItem.id,
         live
           .filter((item) => item.title !== undefined)
-          .map((item) => ({
-            source_id: key(item),
-            properties: {
-              example_id: item.id,
-              title: item.title,
-              url: item.url,
-              note: item.note,
-            },
-            occurred_at: item.created,
-            changed_at: item.updated,
-          })),
+          .map((item) => entryOf(item, key(item))),
       );
       // Archive matches the link value when the type has a `link_field`, else
       // the source id: a read-only copy that drops `link_field` must archive by
@@ -366,15 +369,38 @@ export function connector() {
           );
         } else if (linked === undefined) {
           const id = await create();
-          // Linked first, so what follows changes this item and never makes
-          // another. A create sent again may be answered with what the first
-          // try made, since changed in Marfa or deleted with the row.
+          if (attempted === undefined) {
+            await context.setLink(item, id, "id");
+            return;
+          }
+          // A create sent again may be answered with what the first try made,
+          // deleted with the row or changed on either side since. It is read
+          // before it is linked, since no later try is a create that can settle
+          // it. The kit settles the changes, so nothing of the row is written
+          // over them here.
+          const look = async (): Promise<VendorItem> => {
+            const now = (await call(
+              env,
+              signal,
+              "GET",
+              pathOf(id),
+            )) as VendorItem;
+            if (now.deleted === true)
+              await call(env, signal, "PUT", pathOf(id), { deleted: false });
+            return now;
+          };
+          // A create sent again after a refusal takes a key of its own, which
+          // would make a second item, so a refused look only waits.
+          const made = await look().catch((error: unknown) => {
+            const failure = undelivered(error, change, signal);
+            throw failure instanceof Refused
+              ? new Unreachable(
+                  `${failure.message} to a look at what the create of ${item.id} made`,
+                )
+              : failure;
+          });
           await context.setLink(item, id, "id");
-          if (attempted !== undefined)
-            await call(env, signal, "PUT", pathOf(id), {
-              ...whole,
-              deleted: false,
-            });
+          context.settleFound(change, entryOf(made, id));
         } else {
           await call(env, signal, "PUT", pathOf(linked), {
             ...bodyOf(item, changed),

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   at,
+  awaitsLink,
   held,
   mark,
   outOfBin,
@@ -338,7 +339,8 @@ export function settleFields(
     "waiting",
     "moved",
     "theirs",
-    "sent",
+    // What a create with no answer sent still tells what it made.
+    ...(awaitsLink(agreement) ? [] : (["sent"] as const)),
     "beforeBin",
   ] as const) {
     Reflect.deleteProperty(next, key);

@@ -14,7 +14,6 @@ import {
   discussionType,
   issueType,
   commentsOn,
-  unmarked,
   type Discussion,
   type DiscussionComment,
 } from "./entries.js";
@@ -354,10 +353,6 @@ async function createRow(
     return undefined;
   }
   const { node } = repository;
-  const title = text(item, "title") ?? "";
-  if (title === "") {
-    throw new Refused(`${item.id} has no title, which GitHub requires`);
-  }
   const { attempted } = change;
   let where: Place;
   if (attempted === undefined) {
@@ -375,9 +370,11 @@ async function createRow(
         ),
       ] as const;
     });
-    if (made !== undefined) {
-      return place(change, context, where, made.discussion, true);
-    }
+    if (made !== undefined) return settleFound(change, context, made);
+  }
+  const title = text(item, "title") ?? "";
+  if (title === "") {
+    throw new Refused(`${item.id} has no title, which GitHub requires`);
   }
   const { octokit, owner, repo } = where;
   const wanted = text(item, "category")?.trim() ?? "";
@@ -418,45 +415,36 @@ async function createRow(
           await discussionsMadeSince(where, app, context.signal, sent),
         ),
       );
-      if (landed !== undefined) {
-        return place(change, context, where, landed.discussion, true);
-      }
+      if (landed !== undefined) return settleFound(change, context, landed);
       throw unlisted(context, item, node);
     }
     return refused(error, where, `the new discussion in ${owner}/${repo}`);
   }
   await context.setLink(item, posted.node, "id").catch(linkRefused);
-  return place(change, context, where, posted, false);
+  return place(change, context, where, posted);
 }
+
+const settleFound = (
+  change: Change,
+  context: Context,
+  { discussion }: { readonly discussion: Discussion },
+): never =>
+  context.settleFound(change, discussionAnswer(context, discussion), {
+    status: "open",
+  });
 
 async function place(
   change: Change,
   context: Context,
   where: Place,
   made: Discussion,
-  found: boolean,
 ): Promise<Entry> {
   const { item } = change;
   const { octokit, owner, repo } = where;
-  const patch: { title?: string; body?: string } = {};
-  if (found) {
-    const title = text(item, "title") ?? "";
-    const body = text(item, "body") ?? "";
-    if (title !== made.title) patch.title = title;
-    if (body !== unmarked(made.body)) patch.body = body;
-  }
   let current = made;
   try {
-    if (Object.keys(patch).length > 0) {
-      current = await updateDiscussion(octokit, made.node, patch);
-    }
-    if (
-      change.changed.has("status") &&
-      text(item, "status") === "closed" &&
-      (current.open || current.reason?.toUpperCase() !== closing(item))
-    ) {
+    if (change.changed.has("status") && text(item, "status") === "closed")
       current = await closeDiscussion(octokit, made.node, closing(item));
-    }
   } catch (error) {
     return refused(
       error,
@@ -567,7 +555,6 @@ async function createComment(
     return undefined;
   }
   const { octokit, repository } = found.place;
-  const body = text(item, "body") ?? "";
   let made =
     attempted === undefined
       ? undefined
@@ -624,14 +611,8 @@ async function createComment(
     }
   }
   onLinked?.(comment.node);
-  if (unmarked(comment.body) !== body) {
-    try {
-      comment = await updateDiscussionComment(octokit, comment.node, body);
-    } catch (error) {
-      return refused(error, found.place, `the change to ${item.id}`);
-    }
-  }
-  return commentAnswer(context, comment);
+  const answer = commentAnswer(context, comment);
+  return made === undefined ? answer : context.settleFound(change, answer);
 }
 
 export async function remakeDiscussions(

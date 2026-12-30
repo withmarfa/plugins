@@ -693,6 +693,24 @@ export interface WatchContext<E extends SettingsDeclaration> {
     sends?: Iterable<string>,
   ) => void;
   /**
+   * Ends a create or a remake that finds what an earlier try with no answer made,
+   * by throwing. Read the item, link the row to it with `setLink`, then call this
+   * with no request in between. Send nothing, and let the error through.
+   *
+   * The kit goes by what each try sent, what the row held then, and what both sides
+   * hold now, so it brings in what somebody changed at the vendor since, and calls
+   * `onChange` with what a person has changed in Marfa, as an update.
+   *
+   * `now` is the vendor's item as just read, mapped as `run` maps it. In `starts`,
+   * name what the vendor starts an item at in each field that the create sends by a
+   * request of its own once the row is linked, such as an open status.
+   */
+  readonly settleFound: (
+    change: Change,
+    now: Entry,
+    starts?: Readonly<Record<string, string>>,
+  ) => never;
+  /**
    * Whether the row left the bin because the vendor brought it back, or the
    * row whose trash took it, and not because a person restored it.
    */

@@ -135,9 +135,11 @@ export async function settle(
         throw error;
       }
       const { exact, live } = one;
+      if (live && held.change.kind === "created")
+        context.settleFound(held.change, one.entry(item));
       const entry = exact && live ? one.entry(item) : undefined;
       // Without an answer Marfa's values are agreed as sent, so what Google
-      // holds otherwise reads in as a change of Google's.
+      // holds otherwise of a task made again reads in as a change of Google's.
       await context.outbound.acknowledge(item.id, held.token, entry);
       return { entry, live };
     }
@@ -211,10 +213,10 @@ function createdEntry(
   list: string,
   session: Session,
 ): Entry {
-  session.seen.times.agreed(task.id, task.due, item.properties);
+  const dated = session.seen.times.agreed(task.id, task.due, item.properties);
   session.saveTimes();
   return {
-    ...taskEntry(session.account, task, list),
+    ...taskEntry(session.account, task, list, dated),
     connections: placeOf({ task, list }, session),
   };
 }
