@@ -32,9 +32,9 @@ export interface EdgeSeen {
   readonly at: string;
 }
 
-// What the log holds of a row on both sides of a position.
+// What the log holds of a row after a position.
 export interface Around {
-  // The row as its last frame by then shows it.
+  // The row as its last frame by then shows it, where any came after it.
   readonly before?: { readonly item: Item } & Tagged;
   readonly frames: readonly Frame[];
   readonly tags: readonly Tagged[];
@@ -293,13 +293,66 @@ export class Watch {
     }
   }
 
-  // What the whole log holds of each of these rows, up to `bound` where given, or
-  // nothing where it no longer holds every event after `position`.
+  // What the log holds of each of these rows after `position`, up to `bound` where
+  // given, or nothing where it no longer holds every event since.
   async around(
     position: string,
     ids: ReadonlySet<string>,
     bound?: string,
   ): Promise<Map<string, Around> | undefined> {
+    const since = await this.framesOf(ids, position, bound);
+    if (since === undefined) return undefined;
+    const after = shownNothing();
+    for (const frame of since)
+      this.take(frame, after, (raw) => this.marfa.viewed(raw));
+    // Read on its own: it holds all that a restore wrote, which few runs need.
+    const older = new Set(
+      [...after.tags.keys()].filter((id) => {
+        const seen = after.rows.get(id);
+        return (
+          seen?.purged !== true && seen?.frames[0]?.event !== "item.created"
+        );
+      }),
+    );
+    const before = new Map<string, Around["before"]>();
+    if (older.size > 0) {
+      const brought = await this.framesOf(older, undefined, position);
+      if (brought === undefined) return undefined;
+      for (const frame of brought) {
+        const data = parse(frame.data);
+        const raw = data["item"] as Item | undefined;
+        if (raw !== undefined)
+          before.set(raw.id, {
+            item: this.marfa.viewed(raw),
+            raw,
+            tags: tagsOf(data),
+          });
+      }
+    }
+    return new Map(
+      [...ids].map((id) => {
+        const then = before.get(id);
+        return [
+          id,
+          {
+            ...(then !== undefined && { before: then }),
+            frames: after.rows.get(id)?.frames ?? [],
+            tags: after.tags.get(id) ?? [],
+            edges: after.edges.get(id) ?? [],
+          },
+        ];
+      }),
+    );
+  }
+
+  // The frames of these rows after `from`, or nothing where the log no longer holds
+  // them all. Without it, all that the log holds. A request can end before a long log
+  // does, so the read goes on from there.
+  private async framesOf(
+    ids: ReadonlySet<string>,
+    from: string | undefined,
+    bound: string | undefined,
+  ): Promise<Read[] | undefined> {
     const isOf = ({ data }: Pick<Read, "data">): boolean => {
       const { item, edge } = parse(data) as { item?: Item; edge?: Edge };
       return [item?.id, edge?.from_id, edge?.to_id].some(
@@ -307,45 +360,22 @@ export class Watch {
       );
     };
     const parts: Part[] = [];
-    for (const [at, types] of this.groups().entries()) {
-      const edges = at === 0 && this.connections.size > 0;
-      let part = await this.stream(types, edges, bound, "0", isOf);
-      if (part.resync && part.retained !== undefined) {
-        if (above(String(part.retained - 1), position)) return undefined;
-        const oldest = String(part.retained - 1);
-        part = await this.stream(types, edges, bound, oldest, isOf);
+    for (const [group, types] of this.groups().entries()) {
+      const edges = group === 0 && this.connections.size > 0;
+      for (let at = from ?? "0"; ;) {
+        const part = await this.stream(types, edges, bound, at, isOf);
+        parts.push(part);
+        if (part.resync) {
+          const oldest = String((part.retained ?? 0) - 1);
+          // An event that Marfa can't read ends it with an oldest behind this.
+          if (from !== undefined || !above(oldest, at)) return undefined;
+          at = oldest;
+        } else if (part.incomplete === undefined) break;
+        else if (above(part.reached, at)) at = part.reached;
+        else throw new Error(part.incomplete);
       }
-      if (part.resync) return undefined;
-      if (part.incomplete !== undefined) throw new Error(part.incomplete);
-      parts.push(part);
     }
-    const before = new Map<string, Tagged>();
-    const after = shownNothing();
-    for (const frame of inOrder(parts)) {
-      if (above(frame.at, position)) {
-        this.take(frame, after, (raw) => this.marfa.viewed(raw));
-        continue;
-      }
-      const data = parse(frame.data);
-      const raw = data["item"] as Item | undefined;
-      if (raw !== undefined) before.set(raw.id, { raw, tags: tagsOf(data) });
-    }
-    const shown = new Map<string, Around>();
-    for (const id of ids) {
-      const then = before.get(id);
-      const frames = after.rows.get(id)?.frames ?? [];
-      // Such as one on a type that isn't read: no event is no word of it.
-      if (then === undefined && frames.length === 0) continue;
-      shown.set(id, {
-        ...(then !== undefined && {
-          before: { ...then, item: this.marfa.viewed(then.raw) },
-        }),
-        frames,
-        tags: after.tags.get(id) ?? [],
-        edges: after.edges.get(id) ?? [],
-      });
-    }
-    return shown;
+    return inOrder(parts);
   }
 
   private groups(): string[][] {

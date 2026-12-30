@@ -1858,22 +1858,113 @@ describe("what is told apart by the log, whatever the times say", () => {
     ]);
   });
 
-  it("asks the log for what it held before only where an item was changed here", async () => {
-    await things("one", "two", "end", "hub");
+  it("asks the log for what the restore brought only of an item that was changed here before a run settled it", async () => {
+    await things("one", "two", "three", "end", "hub");
     act("an edit", "one");
     restore();
-    const reads = async (): Promise<unknown[]> => {
+    const reads = async (): Promise<number> => {
       harness.server.requests = [];
       await run();
       return harness.server.requests.filter(
         ({ path, headers }) =>
           path === "/events" && headers["last-event-id"] === "0",
-      );
+      ).length;
     };
-    expect(await reads()).toEqual([]);
     act("an edit", "two");
-    expect(await reads()).toEqual([]);
+    expect(await reads()).toBe(1);
+    act("an edit", "two");
+    act("a purge", "three");
+    act("a new item", "two");
+    expect(await reads()).toBe(0);
   });
+
+  const turn = (enabled: boolean): void => {
+    const { mapping } = harness.server;
+    mapping.version += 1;
+    mapping.kinds["entry"] = { enabled, target_type: own };
+    harness.server.saveMapping();
+  };
+
+  it.each(skews)(
+    "makes no item that waited to be made for what was done to it while its kind was off (%i ms ahead)",
+    async (skew) => {
+      await waitingThen(skew, () => {
+        act("a new item", "one");
+      });
+      turn(false);
+      await run();
+      const made = id("made-one");
+      harness.server.patchEdges(made, () => {
+        harness.server.drawEdge(made, id("end"), blocks);
+      });
+      harness.server.setTags(made, ["mine"]);
+      pass(60_000);
+      turn(true);
+      expect(await run()).toEqual([]);
+      expect(await run()).toEqual([]);
+    },
+  );
+
+  // Done as the run asks for the log a given time.
+  const runWhile = async (
+    done: () => void,
+    isDue: (path: string, position: string | undefined) => boolean,
+  ): Promise<string[]> => {
+    let isDone = false;
+    const code = await harness.cutOff(held, ({ path, headers }) => {
+      if (!isDone && isDue(path, headers["last-event-id"])) {
+        isDone = true;
+        pass(1000);
+        done();
+      }
+      return false;
+    });
+    expect([code, isDone]).toEqual([0, true]);
+    return asked();
+  };
+
+  it("makes an item that waited to be made for an edit made as the run that turns its kind on goes on", async () => {
+    await waitingThen(0, () => {
+      act("a new item", "one");
+    });
+    turn(false);
+    await run();
+    pass(60_000);
+    turn(true);
+    const { cursor } = harness.kept();
+    expect(
+      await runWhile(
+        () => {
+          harness.server.edit(id("made-one"), { note: "Mine" });
+        },
+        (path, position) => path === "/events" && position === cursor,
+      ),
+    ).toEqual(["created v-one note title favorite:false"]);
+  });
+
+  it.each(["a connection", "a removed connection"])(
+    "sends %s made as the first run settles its item",
+    async (deed) => {
+      await waitingThen(0, () => {
+        act("an edit", "one");
+      });
+      let isLogRead = false;
+      const sent = await runWhile(
+        () => {
+          act(deed, "two");
+        },
+        (path) => {
+          const isDue = isLogRead && path.endsWith("/agreements/lookup");
+          isLogRead ||= path === "/events";
+          return isDue;
+        },
+      );
+      const done = deeds.find(({ name }) => name === deed);
+      expect([...sent, ...(await run())]).toEqual([
+        done && sentOf(done, "two"),
+      ]);
+    },
+  );
 
   it("goes by times where Marfa doesn't say where the restore ended", async () => {
     await things("one", "two", "three", "end", "hub");
@@ -2505,18 +2596,93 @@ describe("a clock set back since the restore", () => {
   });
 });
 
-it.each([true, false])(
-  "takes a state that names no instance as another's only where Marfa says that a restore brought it (%s)",
-  async (marks) => {
+describe("whether a restore brought the state", () => {
+  const said = (): boolean => "restored" in harness.problems();
+
+  it.each<[string, () => void]>([
+    [
+      "names no instance",
+      () => {
+        Reflect.deleteProperty(harness.kept(), "instance");
+      },
+    ],
+    [
+      "names this one, whose own backup it is",
+      () => {
+        harness.kept()["instance"] = harness.server.instanceId;
+      },
+    ],
+    [
+      "is a first run's, which saved over it as the restore ended",
+      () => {
+        const kept = harness.kept();
+        for (const key of Object.keys(kept)) Reflect.deleteProperty(kept, key);
+        kept["instance"] = harness.server.instanceId;
+      },
+    ],
+    [
+      "came with an earlier restore too",
+      () => {
+        harness.kept()["restored"] = { at: "2026-09-01T00:00:00.000Z" };
+      },
+    ],
+  ])("goes by Marfa's word where it %s", async (_which, make) => {
+    await things("one", "two", "end", "hub");
+    act("an edit", "one");
+    harness.server.restoreElsewhere();
+    make();
+    act("a trash", "two");
+    expect(await run()).toEqual(["trashed v-two"]);
+    expect(said()).toBe(true);
+    expect(await run()).toEqual([]);
+    expect(said()).toBe(false);
+  });
+
+  it("goes by the instance's name alone where Marfa doesn't say", async () => {
     await things("one", "end", "hub");
     act("an edit", "one");
-    harness.server.restoreElsewhere({ marks });
+    harness.server.restoreElsewhere({ marks: false });
     Reflect.deleteProperty(harness.kept(), "instance");
-    expect(await run()).toEqual(marks ? [] : ["updated v-one title"]);
-    expect("restored" in harness.problems()).toBe(marks);
-    expect(harness.kept()["instance"]).toBe(harness.server.instanceId);
-  },
-);
+    expect(await run()).toEqual(["updated v-one title"]);
+    expect(said()).toBe(false);
+  });
+
+  it("reads the log from where the restore ended, also where the kit before this kept another place", async () => {
+    await things("one", "two", "end", "hub");
+    harness.server.restoreElsewhere();
+    act("a trash", "one");
+    const from = String(harness.server.head);
+    expect(await run()).toEqual(["trashed v-one"]);
+    Object.assign(harness.kept()["restored"] as object, { from });
+    harness.server.purge("one");
+    expect(await run()).toEqual(["purged v-one"]);
+    expect(said()).toBe(false);
+  });
+
+  it.each<[string, () => Promise<void> | void]>([
+    ["nothing else happened", () => undefined],
+    [
+      "it was deleted and written anew",
+      async () => {
+        harness.server.clearState();
+        await run();
+      },
+    ],
+  ])("is taken over once, also where %s", async (_when, make) => {
+    await things("one", "two", "end", "hub");
+    act("an edit", "one");
+    harness.server.restoreElsewhere();
+    expect(await run()).toEqual([]);
+    await run();
+    await make();
+    act("an edit", "two");
+    held.unreachable = new Set([id("two")]);
+    expect(await run()).toEqual(["updated v-two title"]);
+    held.unreachable = undefined;
+    expect(await run()).toEqual(["updated v-two title"]);
+    expect(said()).toBe(false);
+  });
+});
 
 describe("the owner's items", () => {
   const target = "common.ticket.task";
@@ -2732,7 +2898,6 @@ it("lets go of all that names another instance's log or waited to be sent", () =
     carried: { [own]: { on: false, key: "sync", since: "now" } },
     restored: {
       at: "now",
-      from: "2",
       creates: packed(["c", "a", "b"].map((one) => keyHash("", one))),
       dropped: { waited: { carries: true, purges: 3, creates: 5 } },
     },

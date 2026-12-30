@@ -1316,11 +1316,11 @@ export class ScriptedServer {
     };
   }
 
-  /** Restores an archive of everything held here into another Marfa, which then
-   *  answers in this one's place. One before `connectors/state-restored` doesn't
-   *  say where the restore ended. */
-  restoreElsewhere({ marks = true } = {}): void {
-    this.instanceId = "another-instance";
+  /** Restores an archive of everything held here into another Marfa, or into this
+   *  one once its state was cleared, which then answers in this one's place. One
+   *  before `connectors/state-restored` doesn't say where the restore ended. */
+  restoreElsewhere({ marks = true, instance = "another-instance" } = {}): void {
+    this.instanceId = instance;
     const at = this.now();
     for (const source of this.states.keys()) this.statesAt.set(source, at);
     for (const agreements of this.agreementsBySource.values())
@@ -1339,6 +1339,14 @@ export class ScriptedServer {
           restored_at: at,
           restored_event_id: String(this.head),
         });
+  }
+
+  clearState(): void {
+    this.states.delete(this.keySource);
+    this.statesRestored.delete(this.keySource);
+    this.problems.delete(this.keySource);
+    this.agreementsBySource.delete(this.keySource);
+    this.purgedLinksBySource.delete(this.keySource);
   }
 
   linkOf(row: Pick<Row, "type" | "properties">): string | undefined {
@@ -2576,11 +2584,7 @@ export class ScriptedServer {
       parts[2] === "state" &&
       method === "DELETE"
     ) {
-      this.states.delete(this.keySource);
-      this.statesRestored.delete(this.keySource);
-      this.problems.delete(this.keySource);
-      this.agreementsBySource.delete(this.keySource);
-      this.purgedLinksBySource.delete(this.keySource);
+      this.clearState();
       send(200, { ok: true });
       return;
     }

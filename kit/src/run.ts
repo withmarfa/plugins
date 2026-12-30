@@ -231,7 +231,7 @@ import type { Clock } from "./runtime.js";
 import {
   asItStands,
   Dropped,
-  isAnothers,
+  cameRestored,
   SinceRestore,
   rememberUnsent,
   saysRestored,
@@ -615,7 +615,7 @@ async function takeOverState<E extends SettingsDeclaration>(
   const { connector, marfa, connectorId, process } = setup;
   const { restore, savedAt } = kept;
   const at = restore?.at ?? savedAt;
-  if (at === undefined || !isAnothers(kept, setup.instance)) return;
+  if (at === undefined || !cameRestored(kept, setup.instance)) return;
   const syncing = [...kinds.values()].flatMap(({ target, mapped }) =>
     // Any of the owner's items may be one of the creates left unnamed.
     mapped?.owner_items === true || kept.unanswered?.more !== undefined
@@ -3383,19 +3383,26 @@ export async function runOnce<E extends SettingsDeclaration>(
   }
   const stored = loaded ?? { state: {}, conditions: {} };
   const { restored } = stored;
+  const logAfter = (types: readonly string[], position?: string): Watch =>
+    new Watch(
+      setup.marfa,
+      types,
+      position,
+      setup.signal,
+      endsOf(connector.connections ?? []),
+    );
+  const restoreEnd = stored.restore?.eventId;
   const sinceRestore = new SinceRestore(restored?.at, async (ids) => {
-    if (restored?.from === undefined) return undefined;
+    if (restoreEnd === undefined) return undefined;
     // Marfa refuses one that it doesn't hold, which left no log either.
     const types = (applied.behind ?? []).flatMap(({ type, log }) =>
       log.cursor === undefined ? [] : [type],
     );
-    return new Watch(
-      setup.marfa,
-      [...watching, ...types],
-      undefined,
-      setup.signal,
-      endsOf(connector.connections ?? []),
-    ).around(restored.from, ids, read?.cursor);
+    return logAfter([...watching, ...types]).around(
+      restoreEnd,
+      ids,
+      read?.cursor,
+    );
   });
   const dropped = new Dropped(restored?.dropped, stored.conditions);
   const createsWaited = unpacked(restored?.creates);
@@ -7458,6 +7465,14 @@ export async function runOnce<E extends SettingsDeclaration>(
     );
     const since = begun?.since;
     const isRestored = beganRestored(spec.type);
+    if (isRestored && edges.size > 0) {
+      const { edges: later, incomplete } = await logAfter(
+        [spec.type],
+        read?.cursor,
+      ).read();
+      if (incomplete !== undefined) throw new Error(incomplete);
+      sinceRestore.noteEdges(later);
+    }
     let savesFirst = false;
     let differing = 0;
     for (const [id, row] of listed) {
@@ -7698,7 +7713,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     log: LogRead,
   ): Promise<void> => {
     if (restored === undefined) return;
-    const ids = new Set([
+    sinceRestore.forget();
+    await sinceRestore.know([
       ...[...settledKinds].flatMap(([type, rows]) =>
         beganRestored(type) ? [...rows.keys()] : [],
       ),
@@ -7712,11 +7728,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         seen.purged || store.get(id) === undefined ? [id] : [],
       ),
     ]);
-    const isWhole = !log.resync && stored.cursor === restored.from;
-    // That read follows no type that a kind has left.
-    for (const id of ids)
-      sinceRestore.note(id, log, isWhole && !rowsThere.has(id));
-    await sinceRestore.know(ids);
   };
   // A row on a type that its kind has left is settled there, as any other of the
   // kind.
@@ -11023,13 +11034,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       listed.set(one.item_id, one);
       linksHere.set(one.item_id, one.link);
     }
-    read = await new Watch(
-      setup.marfa,
-      watching,
-      cursor,
-      setup.signal,
-      endsOf(connector.connections ?? []),
-    ).read();
+    read = await logAfter(watching, cursor).read();
     connections.readTo = read.cursor;
     if (read.resync && cursor !== undefined) {
       raised.set(
@@ -11071,14 +11076,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     // had stopped, which the cursor has passed.
     const passedBy = new Map<string, LogRead>();
     for (const type of settledKinds.keys()) {
-      if (!beganRestored(type) || cursor === restored?.from) continue;
-      const log = await new Watch(
-        setup.marfa,
-        [type],
-        restored?.from,
-        setup.signal,
-        endsOf(connector.connections ?? []),
-      ).read();
+      if (!beganRestored(type) || cursor === restoreEnd) continue;
+      const log = await logAfter([type], restoreEnd).read();
       if (log.incomplete !== undefined) throw new Error(log.incomplete);
       passedBy.set(type, log);
       if (log.resync) sayLeftUnread(type, type);
@@ -11585,7 +11584,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     sayKept(
       "before",
       binnedBefore,
-      "in the bin before the connector sent changes of their kind",
+      "in the bin before this Marfa was restored, or before the connector sent changes of their kind",
     );
     await dropSharedPurges();
     for (const purge of [...purged.values()]) {

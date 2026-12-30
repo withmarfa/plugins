@@ -62,6 +62,13 @@ function taken(held: Vendor, change: Change): void {
   });
 }
 
+interface Restore {
+  // Whether the log is cut past the restore before the first run.
+  readonly isCut?: boolean;
+  // Into the Marfa that made the backup, whose state somebody cleared.
+  readonly isOwn?: boolean;
+}
+
 const right: Clocks = { there: 0, here: 0 };
 const wrong: Clocks[] = [
   { there: hour, here: 0 },
@@ -102,7 +109,7 @@ interface Played {
 async function play(
   seed: number,
   clocks: Clocks,
-  isCut: boolean,
+  { isCut = false, isOwn = false }: Restore = {},
 ): Promise<Played> {
   const draw = randomFrom(seed);
   const pick = <T>(of: readonly T[]): T =>
@@ -116,9 +123,17 @@ async function play(
   const theirs = new Set<string>();
   // What goes along with it.
   const along = new Set<string>();
+  // What the restore brought.
+  let restored = new Map<string, unknown>();
   let isHere = false;
-  // What is done while the kind is off is never sent.
+  // Of `here`, what was done while the kind was carried. What is done while it's off
+  // is never sent.
+  const owed = new Set<string>();
   let wasOff = false;
+  let hasMoved = false;
+  // Went to the bin here. Marfa answers no version of an item there, so what was
+  // changed of one before can count as what waited, which a condition then says.
+  const binned = new Set<string>();
   const pass = (ms: number): void => {
     harness.clock.advance(ms);
     server.advance(ms);
@@ -179,15 +194,26 @@ async function play(
         ];
         return what.map((one) => `${item.source_id ?? ""} ${one}`);
       });
-    const run = async (how = ""): Promise<void> => {
+    const run = async (how = "", isLast = false): Promise<void> => {
       const at = how === "cut off" ? 5 + Math.floor(draw() * 40) : Infinity;
       if (how === "unanswered") {
         held.unreachable = new Set(server.rows.map(({ id }) => id));
         held.duringChange = ({ item }) => held.unreachable?.add(item.id);
       }
+      // Somebody acts while the run goes on.
+      const acts =
+        isHere && !isLast && draw() < 0.5 ? 1 + Math.floor(draw() * 40) : 0;
       let requests = 0;
-      const code = await harness.cutOff(held, () => (requests += 1) > at);
-      if (at === Infinity && how === "" && code !== 0)
+      const code = await harness.cutOff(held, () => {
+        requests += 1;
+        if (requests === acts) {
+          steps.push(`at request ${String(acts)} of the next run`);
+          act();
+        }
+        return requests > at;
+      });
+      // One that somebody acts in may fail, and the next goes on.
+      if (at === Infinity && how === "" && acts === 0 && code !== 0)
         throw new Error(harness.lines.slice(-5).join("\n"));
       held.unreachable = undefined;
       held.duringChange = undefined;
@@ -200,6 +226,17 @@ async function play(
       steps.push(
         `run${how === "" ? "" : `, ${how}`}${at === Infinity ? "" : ` at ${String(at)}`}: ${now.join(", ")}`,
       );
+    };
+    const isCarried = (): boolean => {
+      const { enabled = true } = server.mapping.kinds["entry"] ?? {};
+      const carried = harness.kept()["carried"] as
+        Record<string, { on: boolean }> | undefined;
+      return enabled && (!wasOff || carried?.[own]?.on === true);
+    };
+    const doneHere = (what: string): void => {
+      here.add(what);
+      if (isCarried()) owed.add(what);
+      else owed.delete(what);
     };
     let made = 0;
     // Without the log, tags that are written again are sent as they then stand.
@@ -217,7 +254,7 @@ async function play(
       const name = row.source_id ?? "";
       const did = (what: string, ...of: string[]): void => {
         steps.push(`${isHere ? "here" : "there"}: ${what} ${name}`);
-        if (isHere) for (const one of of) here.add(`${name} ${one}`);
+        if (isHere) for (const one of of) doneHere(`${name} ${one}`);
       };
       const way = draw();
       const [field, tag, end] = [
@@ -235,7 +272,7 @@ async function play(
           "me",
         );
         steps.push(`${isHere ? "here" : "there"}: makes m${String(made)}`);
-        if (isHere) here.add(`m${String(made)} state`);
+        if (isHere) doneHere(`m${String(made)} state`);
       } else if (way < 0.35) {
         if (row.state === "trashed" || row.properties[field] === value) return;
         server.edit(row.id, { [field]: value });
@@ -282,6 +319,7 @@ async function play(
         // Out of the bin without the one that took it there, it goes to `remake`,
         // which this connector doesn't have.
         const isAlone = row.trashed_by_cascade === true;
+        const stood = holds();
         if (row.state === "trashed") server.restore(row.id);
         else if (row.state === "archived" || way < 0.8)
           server.transition(
@@ -290,11 +328,18 @@ async function play(
           );
         else server.trash(row.id);
         did(`moves to ${row.state}`, ...(isAlone ? [] : ["state"]));
+        if (isHere)
+          for (const { source_id: one = "", state } of server.rows)
+            if (state === "trashed" && stood.get(`${one} state`) !== state)
+              binned.add(one);
         if (isHere) along.add(`${name} state`);
         if (isHere && name === "a")
           for (const one of ["b", "c"]) {
             along.add(`${one} state`);
             here.delete(`${one} state`);
+            const now = holds().get(`${one} state`);
+            if (now !== stood.get(`${one} state`))
+              restored.set(`${one} state`, now);
           }
       } else {
         if (row.state !== "trashed") return;
@@ -319,13 +364,16 @@ async function play(
       if (way < 0.4) {
         mapping.kinds["entry"] = { enabled: !enabled, target_type: target };
         wasOff ||= isHere || enabled;
+        if (enabled) owed.clear();
         steps.push(`turned ${enabled ? "off" : "on"}`);
       } else if (way < 0.6) {
+        hasMoved = true;
         const next = target === "common.gone" ? before : "common.gone";
         before = target;
         mapping.kinds["entry"] = { enabled, target_type: next };
         steps.push(next === "common.gone" ? "is stopped" : "goes on");
       } else {
+        hasMoved = true;
         const next = target === other ? own : other;
         mapping.kinds["entry"] = { enabled, target_type: next };
         asks += 1;
@@ -400,13 +448,13 @@ async function play(
     }
     some(4);
     pass(-clocks.there + 60 * second + clocks.here);
-    server.restoreElsewhere();
-    const restored = holds();
+    server.restoreElsewhere(isOwn ? { instance: server.instanceId } : {});
+    restored = holds();
     const ids = new Map(
       server.rows.map(({ id, source_id }) => [source_id ?? "", id]),
     );
     isHere = true;
-    steps.push("restored elsewhere");
+    steps.push(isOwn ? "restored into itself" : "restored elsewhere");
     held.changes = [];
     pass(-clocks.here);
     some(5);
@@ -428,8 +476,8 @@ async function play(
       server.saveMapping();
       steps.push("on in the end");
     }
-    await run();
-    await run();
+    await run("", true);
+    await run("", true);
     const rows = server.rows
       .map(({ source_id, state, properties, id }) => ({
         source_id,
@@ -448,14 +496,16 @@ async function play(
     const stands = [...here].filter((one) => {
       const [name = ""] = one.split(" ");
       const state = after.get(`${name} state`);
-      // Nothing but the log shows an undo of what waited.
+      // As the service was last told, though it waited there as something else.
+      // Without the log, nothing shows such an undo of a field either.
       const isBack =
-        isCut && agreed.some((then) => then.get(one) === after.get(one));
+        (isCut || / (tag|favorite)/.test(one)) &&
+        agreed.some((then) => then.get(one) === after.get(one));
       return (
         !theirs.has(one) &&
         !isBack &&
-        !wasOff &&
-        !(maps && isMade(name)) &&
+        owed.has(one) &&
+        !(hasMoved && isMade(name)) &&
         after.get(one) !== restored.get(one) &&
         (state === "active" || (one.endsWith(" state") && !isMade(name)))
       );
@@ -473,7 +523,14 @@ async function play(
       rows,
       here,
       along,
-      stands: stands.filter((one) => !isNamed(one.split(" ")[0] ?? "")),
+      // With the log, a word is enough only for these, for a purge of what came in
+      // the bin, and for an item that waited to be made.
+      stands: stands.filter((one) => {
+        const [name = ""] = one.split(" ");
+        const isLeft =
+          isCut || isMade(name) || !after.has(one) || binned.has(name);
+        return !isLeft || !isNamed(name);
+      }),
     };
   } finally {
     await harness.close();
@@ -509,7 +566,7 @@ it.each(seeds)(
   "sends what was done here and nothing that waited, whatever the clocks said (seed %i)",
   async (seed) => {
     const [played, ...others] = await Promise.all(
-      [right, ...wrong].map((clocks) => play(seed, clocks, false)),
+      [right, ...wrong].map((clocks) => play(seed, clocks)),
     );
     if (played === undefined) return;
     const story = played.steps.join("\n");
@@ -523,10 +580,15 @@ it.each(seeds)(
   },
 );
 
-it.each(seeds)(
-  "sends or names what was done here where the log was cut, and nothing that waited (seed %i)",
-  async (seed) => {
-    const played = await play(seed, right, true);
+it.each(
+  seeds.flatMap((seed) => [
+    { seed, where: "where the log was cut", restore: { isCut: true } },
+    { seed, where: "in the Marfa that made it", restore: { isOwn: true } },
+  ]),
+)(
+  "sends or names what was done here $where, and nothing that waited (seed $seed)",
+  async ({ seed, restore }) => {
+    const played = await play(seed, right, restore);
     const story = [...played.steps, ...played.said].join("\n");
     expect(faultsOf(played), story).toEqual([]);
   },

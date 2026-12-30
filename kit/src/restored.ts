@@ -22,9 +22,6 @@ export interface Restored {
   // When, by this instance's clock. Each agreement that the archive brought was
   // saved at that very time.
   readonly at: string;
-  // Where this instance's log stood as the restore ended. A Marfa from before it
-  // kept that says nothing.
-  readonly from?: string;
   // The types, as written, whose owner's items may have waited there to be made
   // at the vendor.
   readonly owners?: readonly string[];
@@ -102,24 +99,25 @@ function droppedOf(value: unknown): KeptDropped | undefined {
 
 export function restoredOf(value: unknown): Restored | undefined {
   if (!isRecord(value) || typeof value["at"] !== "string") return undefined;
-  const { at, from, owners, creates } = value;
+  const { at, owners, creates } = value;
   const dropped = droppedOf(value["dropped"]);
   return {
     at,
-    ...(typeof from === "string" && { from }),
     ...(isTexts(owners) && { owners }),
     ...(typeof creates === "string" && { creates }),
     ...(dropped !== undefined && { dropped }),
   };
 }
 
-// One that names no instance is this one's own, unless Marfa says that a restore
-// brought it.
-export const isAnothers = (
-  { instance, restore }: Pick<Kept, "instance" | "restore">,
+// Whether a restore brought the state, and no run has taken it over yet. Without
+// Marfa's word on that, only the name of the instance tells.
+export const cameRestored = (
+  { instance, restore, restored }: Kept,
   here: string,
 ): boolean =>
-  instance === undefined ? restore !== undefined : instance !== here;
+  restore === undefined
+    ? instance !== undefined && instance !== here
+    : restored?.at !== restore.at;
 
 export interface TakenOver {
   readonly instance: string;
@@ -134,9 +132,9 @@ export interface TakenOver {
   }[];
 }
 
-// Another instance kept this state, and may have sent what waits in it since.
-// Its places in the log are of that instance's log too. Every kind then begins
-// here, as one that is turned on does.
+// Whoever kept this state may have sent what waits in it since the backup. Its
+// places in the log are of another log too. Every kind then begins here, as one
+// that is turned on does.
 export function takeOver(
   kept: Kept,
   { instance, at, from, owners, carries, kinds }: TakenOver,
@@ -177,7 +175,6 @@ export function takeOver(
   kept.instance = instance;
   kept.restored = {
     at,
-    ...(from !== undefined && { from }),
     ...(owners.length > 0 && { owners }),
     ...(everWaited.size > 0 && { creates: packed(everWaited) }),
     dropped: { waited },
@@ -270,21 +267,18 @@ export class SinceRestore {
     for (const [id, row] of shown ?? []) this.rows.set(id, row);
   }
 
-  // What a run's own read of the log says of a row, where that is enough: the row
-  // was made here, or nothing is said by a read of all since the restore.
-  note(id: string, { rows, tags, edges }: LogRead, isWhole: boolean): void {
-    // A row that a run compares whole is among them with no event.
-    const frames = (rows.get(id)?.frames ?? []).filter(
-      ({ event }) => event !== undefined,
-    );
-    const isMade = frames.some(({ event }) => event === "item.created");
-    const isQuiet = frames.length === 0 && !tags.has(id) && !edges.has(id);
-    if (isMade || (isWhole && isQuiet))
-      this.rows.set(id, {
-        frames,
-        tags: tags.get(id) ?? [],
-        edges: edges.get(id) ?? [],
-      });
+  // What was read before the run read its log may have changed by then.
+  forget(): void {
+    this.rows.clear();
+  }
+
+  // The connections are read after the log is, with what was done meanwhile.
+  noteEdges(edges: LogRead["edges"]): void {
+    for (const [id, later] of edges) {
+      const row = this.rows.get(id);
+      if (row !== undefined)
+        this.rows.set(id, { ...row, edges: [...row.edges, ...later] });
+    }
   }
 
   shown(id: string): Around | undefined {
@@ -293,7 +287,14 @@ export class SinceRestore {
 
   isChanged(kind: Spec, { id, updated_at }: Item, since: string): boolean {
     const row = this.rows.get(id);
-    return this.isLater(updated_at, since, row && isChanged(kind, row));
+    // A write of tags or connections can leave the item the backup's time.
+    const isDated =
+      since === this.at || row?.before?.raw.updated_at !== updated_at;
+    return this.isLater(
+      updated_at,
+      since,
+      row && isDated && isChanged(kind, row),
+    );
   }
 
   isBinned({ id, trashed_at, updated_at }: Item, since: string): boolean {
