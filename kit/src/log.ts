@@ -26,7 +26,7 @@ export const withoutAddresses = (text: string): string =>
   text.replace(
     address,
     (found) =>
-      `…${createHash("sha256").update(found.replace(/%40/i, "@").toLowerCase()).digest("hex").slice(0, 6)}`,
+      `…${createHash("sha256").update(found.replace(/%40/gi, "@").toLowerCase()).digest("hex").slice(0, 6)}`,
   );
 
 export type Level = "info" | "warn" | "error";
