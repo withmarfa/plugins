@@ -144,6 +144,31 @@ describe("a field the entry keeps", () => {
     expect(await ran(given)).toMatchObject({ summary: "Two: Hello" });
   });
 
+  it("leaves a template that takes part of it, and gives an empty one nothing rather than []", async () => {
+    mapFields({
+      title: { from: "title" },
+      summary: { template: "{{ note[:4] }}" },
+      label: { template: "{{ note[:4] }}!" },
+    });
+    const given = held();
+    await ran(given);
+    given.entries = [unread("Two")];
+    expect(await ran(given)).toMatchObject({
+      title: "Two",
+      summary: "Hell",
+      label: "Hell!",
+    });
+
+    const another = { title: "Three", vendor_id: "v2" };
+    given.entries = [
+      { ...unread("Three"), source_id: "a:2", properties: another },
+    ];
+    await ran(given);
+    const made = harness.server.row("a:2").properties;
+    expect(made["label"]).toBe("!");
+    expect(made).not.toHaveProperty("summary");
+  });
+
   it("makes a new row without it, rendering a template with it empty, and takes it once it can be read with nothing to put back", async () => {
     mapFields({
       title: { from: "title" },
