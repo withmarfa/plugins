@@ -585,7 +585,7 @@ export class TodoistStub {
         }
         this.made += 1;
         const made = `made-${String(this.made)}`;
-        const fields: Partial<StubTask> = this.fields(args);
+        const fields = this.fields(args);
         if (typeof project === "string") fields.project_id = project;
         const section = args["section_id"];
         // Todoist makes a task naming a section deleted since at the root of

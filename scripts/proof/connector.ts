@@ -24,14 +24,11 @@ import {
 
 const root = resolve(import.meta.dirname, "../../..");
 
-// `--allow-net` exists from Node 25 (v25.0.0); an older Node runs the bundle without the permission flags, outside the sandbox.
 export function bundleArguments(
   bundle: string,
   args: readonly string[],
-  node = process.versions.node,
 ): string[] {
-  const major = Number(node.split(".")[0]);
-  return [...(major >= 25 ? permissionFlags(bundle) : []), bundle, ...args];
+  return [...permissionFlags(bundle), bundle, ...args];
 }
 
 // When `PROOF_BUNDLES` names a folder of bundles (`scripts/bundle-connectors.ts`), a connector of the repository runs from its bundle under its host's permission flags, so the proof shows the same behavior from the bundle. A connector of the proof's own always runs as built.
@@ -44,8 +41,7 @@ export function startOf(entry: string, args: readonly string[]): string[] {
   if (bundles === undefined || own?.[1] === undefined) {
     return [entry, ...args];
   }
-  const bundle = bundleIn(bundles, own[1]);
-  return [...permissionFlags(bundle), bundle, ...args];
+  return bundleArguments(bundleIn(bundles, own[1]), args);
 }
 
 export async function launchProof(input: {

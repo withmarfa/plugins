@@ -1,7 +1,7 @@
 import { createServer, type RequestListener, type Server } from "node:http";
 import type { Socket } from "node:net";
 
-// Resetting a socket whose own `end()` is pending fails with EINVAL on Node 22 and 26, and the socket then never closes.
+// Resetting a socket whose own `end()` is pending fails with EINVAL on Node 26, and the socket then never closes.
 function drop(socket: Socket): void {
   if (socket.writableEnded && !socket.writableFinished) socket.destroy();
   else socket.resetAndDestroy();

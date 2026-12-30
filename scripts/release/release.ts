@@ -1,6 +1,6 @@
-//   node --experimental-strip-types scripts/release/release.ts build --version 0.0.13 --out <folder>
-//   node --experimental-strip-types scripts/release/release.ts absent --tag v0.0.13
-//   node --experimental-strip-types scripts/release/release.ts publish --tag v0.0.13 --dir <folder> --proof <bundle> [--dry-run]
+//   node scripts/release/release.ts build --version 0.0.13 --out <folder>
+//   node scripts/release/release.ts absent --tag v0.0.13
+//   node scripts/release/release.ts publish --tag v0.0.13 --dir <folder> --proof <bundle> [--dry-run]
 // `build` needs `marfa` (`scripts/monorepo.sh`, or `MARFA_BIN`). `absent` and `publish` need `gh`, with `GH_TOKEN` and `GH_REPO` set where it has no checkout.
 // Publishing creates a draft, uploads every asset and the attestation's bundle, checks the checksums, the installer and each host archive the draft holds against the bundle it holds with gh, runs this release's host and the previous one's on that bundle, and then publishes it, so the release is never left without its files and an immutable release can take them.
 import { execFile } from "node:child_process";

@@ -70,7 +70,7 @@ export class HighlightsClient extends Client {
     const source: unknown = Array.isArray(body) ? body[0] : undefined;
     if (!record(source) || !positive(source["id"]))
       throw unreadable("Readwise");
-    const made: unknown = source["modified_highlights"];
+    const made = source["modified_highlights"];
     if (!Array.isArray(made) || made.length > 1 || !made.every(positive))
       throw unreadable("Readwise");
     return { sourceId: source["id"], made: made[0] };

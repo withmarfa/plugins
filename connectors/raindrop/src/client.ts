@@ -41,7 +41,7 @@ export interface RaindropCollection {
   color?: string;
   cover?: string[] | string;
   sort?: number;
-  parent?: { $id?: number } | null;
+  parent?: { $id?: number | null } | null;
   access?: { level?: number; draggable?: boolean };
   collaborators?: unknown;
   count?: number;

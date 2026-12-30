@@ -274,8 +274,6 @@ function decodersFor(header: string | undefined): Transform[] {
         );
         break;
       case "zstd":
-        // Node 22.12 has no zstd decoder (Node 22.15 added it).
-        if (typeof zlib.createZstdDecompress !== "function") return [];
         decoders.push(
           zlib.createZstdDecompress({
             flush: zlib.constants.ZSTD_e_continue,
@@ -347,7 +345,7 @@ function onThisMachine(address: unknown): boolean {
 // content filter or firewall can refuse any address with EPERM too. With
 // several addresses Node gathers each attempt's error in `errors`.
 function refusedHere(error: unknown): boolean {
-  const attempts: unknown = (error as { errors?: unknown } | null)?.errors;
+  const attempts = (error as { errors?: unknown } | null)?.errors;
   return (
     Array.isArray(attempts) && attempts.length > 0 ? attempts : [error]
   ).every((one: unknown) => {

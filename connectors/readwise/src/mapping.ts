@@ -83,11 +83,7 @@ export const stockCover = {
 const stockCoverPath = new RegExp(stockCover.path);
 function isStockCover(value: string | null | undefined): boolean {
   const url = value ? URL.parse(value) : null;
-  return (
-    url !== null &&
-    url.host === stockCover.host &&
-    stockCoverPath.test(url.pathname)
-  );
+  return url?.host === stockCover.host && stockCoverPath.test(url.pathname);
 }
 export function date(value: string | null | undefined): string | undefined {
   return value &&

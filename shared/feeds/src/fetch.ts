@@ -42,7 +42,7 @@ const plainly: Record<string, string> = {
 // From the error's code, never its message, which a transport may write the address into.
 export function failureOf(error: unknown): string {
   for (
-    let at: unknown = error, depth = 0;
+    let at = error, depth = 0;
     at instanceof Error && depth < 8;
     at = at.cause, depth += 1
   ) {

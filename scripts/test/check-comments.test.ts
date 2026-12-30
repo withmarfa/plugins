@@ -43,15 +43,11 @@ function run(
     args = [],
   }: { env?: Record<string, string>; args?: string[] } = {},
 ) {
-  const result = spawnSync(
-    "node",
-    ["--experimental-strip-types", "--no-warnings", script, ...args],
-    {
-      cwd: repo,
-      encoding: "utf8",
-      env: { ...process.env, BASE: "", HEAD: "", ...env },
-    },
-  );
+  const result = spawnSync("node", [script, ...args], {
+    cwd: repo,
+    encoding: "utf8",
+    env: { ...process.env, BASE: "", HEAD: "", ...env },
+  });
   const flagged = [
     ...result.stdout.matchAll(/^::error file=([^,]*),line=(\d+)::/gm),
   ].map((match) => `${match[1] ?? ""}:${match[2] ?? ""}`);

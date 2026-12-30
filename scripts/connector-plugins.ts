@@ -1,7 +1,7 @@
 // Writes `connectors/<name>/plugin/` from each connector's own definition (the `connector()` its `src/definition.ts` exports, built to `dist/definition.js`), in the shape `marfa plugins check` reads. The guidance in `types/<id>.md` is the one hand-written part: a type with none, or guidance with no type, fails and leaves the files as they are.
 // The output must not depend on who runs it: a definition is built with only the settings it names as `widest`, so no caller's environment reaches it and a type a setting changes is written in its widest shape.
-//   node --experimental-strip-types scripts/connector-plugins.ts          writes the folders
-//   node --experimental-strip-types scripts/connector-plugins.ts --check  fails when one is out of date
+//   node scripts/connector-plugins.ts          writes the folders
+//   node scripts/connector-plugins.ts --check  fails when one is out of date
 // Run `pnpm build` first: the folders are read from what the build made.
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";

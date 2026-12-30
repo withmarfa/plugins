@@ -83,7 +83,7 @@ vi.mock("@jsquash/avif/codec/dec/avif_dec.js", async (original) => {
   };
 });
 
-// `@types/node` 22 declares no `WebAssembly`.
+// `@types/node` 26 declares no `WebAssembly`.
 const { WebAssembly: wasm } = globalThis as unknown as {
   WebAssembly: { compile(bytes: ArrayBuffer): Promise<object> };
 };

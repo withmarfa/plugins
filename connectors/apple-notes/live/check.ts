@@ -30,7 +30,7 @@ const args = new Set(
 const selfTest = args.has("--self-test");
 const writing = args.has("--write");
 
-const usage = `Usage: node --experimental-strip-types connectors/apple-notes/live/check.ts [--write [--folder <name>]] [--self-test]
+const usage = `Usage: node connectors/apple-notes/live/check.ts [--write [--folder <name>]] [--self-test]
 
   (no option)       Run the check against the Apple bridge on this Mac, with
                     the apple-notes key in APPLE_BRIDGE_KEY.
@@ -125,7 +125,7 @@ async function main(): Promise<number> {
   // Read once and removed, so no process the check starts inherits it.
   Reflect.deleteProperty(process.env, "APPLE_BRIDGE_KEY");
   let stub: InstanceType<StubModule["AppleNotesStub"]> | undefined;
-  let folders: Folders =
+  let folders =
     givenFolder === undefined ? appleScriptFolders : givenFolderOf(givenFolder);
   if (selfTest) {
     const { AppleNotesStub } = await load<StubModule>(

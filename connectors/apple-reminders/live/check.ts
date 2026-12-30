@@ -37,7 +37,7 @@ const madeFile = join(
   selfTest ? "made-self-test.json" : "made.json",
 );
 
-const usage = `Usage: node --experimental-strip-types connectors/apple-reminders/live/check.ts [--self-test | --clean]
+const usage = `Usage: node connectors/apple-reminders/live/check.ts [--self-test | --clean]
 
   (no option)   Run the check against the Apple bridge on this Mac, with the
                 apple-reminders key in APPLE_BRIDGE_KEY.

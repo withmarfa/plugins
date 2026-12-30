@@ -451,7 +451,10 @@ describe("markdownToHtml", () => {
   });
 
   it("sends text with no formatting as it is, entities and all", () => {
-    expect(markdownToHtml("Tom & Jerry < 3")).toBe("Tom & Jerry < 3");
+    for (const text of ["Tom & Jerry < 3", "  08:00 breakfast"]) {
+      expect(markdownToHtml(text)).toBe(text);
+      expect(htmlToMarkdown(markdownToHtml(text))).toBe(text);
+    }
   });
 
   it("wraps text whose escapes would be lost if it were sent as it is, so Google keeps the characters and the read gives the escapes back", () => {

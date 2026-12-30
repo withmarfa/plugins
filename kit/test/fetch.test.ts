@@ -154,7 +154,6 @@ const redirect =
     res.writeHead(status, { Location: to }).end();
   };
 
-const hasZstd = typeof zlib.zstdCompressSync === "function";
 const hosts = (value: string): PrivateHosts =>
   privateHostSet(value, "test_private_hosts");
 const local = { allowHttp: true, privateHosts: hosts("127.0.0.1") };
@@ -558,24 +557,21 @@ describe("the size cap", () => {
     await expect(response.text()).rejects.toBeInstanceOf(BodyTooLarge);
   });
 
-  it.skipIf(!hasZstd)(
-    "counts bytes decoded from zstd, so a zstd bomb stops at the cap",
-    async () => {
-      const bomb = zlib.zstdCompressSync(Buffer.alloc(8 << 20));
-      expect(bomb.byteLength).toBeLessThan(1 << 20);
-      route(ports.a, "/", (_seen, res) => {
-        res.writeHead(200, { "Content-Encoding": "zstd" }).end(bomb);
-      });
-      const response = await guardedFetch(a("/"), {
-        ...local,
-        maxBytes: 1 << 20,
-      });
-      await expect(response.text()).rejects.toBeInstanceOf(BodyTooLarge);
-      // Witness: under a cap the decoded body fits, it is read whole.
-      const whole = await guardedFetch(a("/"), { ...local, maxBytes: 9 << 20 });
-      expect((await whole.arrayBuffer()).byteLength).toBe(8 << 20);
-    },
-  );
+  it("counts bytes decoded from zstd, so a zstd bomb stops at the cap", async () => {
+    const bomb = zlib.zstdCompressSync(Buffer.alloc(8 << 20));
+    expect(bomb.byteLength).toBeLessThan(1 << 20);
+    route(ports.a, "/", (_seen, res) => {
+      res.writeHead(200, { "Content-Encoding": "zstd" }).end(bomb);
+    });
+    const response = await guardedFetch(a("/"), {
+      ...local,
+      maxBytes: 1 << 20,
+    });
+    await expect(response.text()).rejects.toBeInstanceOf(BodyTooLarge);
+    // Witness: under a cap the decoded body fits, it is read whole.
+    const whole = await guardedFetch(a("/"), { ...local, maxBytes: 9 << 20 });
+    expect((await whole.arrayBuffer()).byteLength).toBe(8 << 20);
+  });
 });
 
 describe("an abort signal", () => {
@@ -701,8 +697,7 @@ describe("what is sent and answered", () => {
       expect(got).toEqual(expected);
     });
 
-    // Node 22.12 has no zstd in zlib; Node 22.15 and later do. Node 22's own fetch decodes no zstd, so these expect Node 26's answer.
-    describe.skipIf(!hasZstd)("zstd", () => {
+    describe("zstd", () => {
       it.each([
         ["zstd", "zstd", () => zlib.zstdCompressSync("plain")],
         [
@@ -726,10 +721,7 @@ describe("what is sent and answered", () => {
             .end(whole.subarray(0, whole.length - 4));
         });
         const text = (await guardedFetch(a("/"), local)).text();
-        // Node 22's zstd decoder hands back what it could decode instead.
-        if (Number(process.versions.node.split(".")[0]) >= 24)
-          await expect(text).rejects.toThrow("unexpected end of file");
-        else expect("cut short".startsWith(await text)).toBe(true);
+        await expect(text).rejects.toThrow("unexpected end of file");
       });
     });
 

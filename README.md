@@ -34,7 +34,7 @@ A connector is a small process that holds a key to a Marfa instance. It register
 
 ## Run a connector by hand
 
-The connector runtime needs Node 22.12 or later. Repository tooling uses pnpm 11, which needs Node 22.13 or later.
+Connectors and the repository's tooling need Node 26 or later.
 
 The kit and proof use the published `@withmarfa/client` version pinned in their manifests and the lockfile. Install and build without a server checkout:
 

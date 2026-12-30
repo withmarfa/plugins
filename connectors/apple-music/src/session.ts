@@ -13,7 +13,6 @@ import type {
 } from "@withmarfa/connector";
 import {
   readLibrary,
-  type Album,
   type Answer,
   type Folder,
   type Library,
@@ -166,7 +165,7 @@ export class Session {
   }
 
   albums(): ReadonlySet<string> {
-    return new Set((this.read?.albums ?? []).map((one: Album) => one.id));
+    return new Set((this.read?.albums ?? []).map((one) => one.id));
   }
 
   places(): Places {

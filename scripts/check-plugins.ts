@@ -1,5 +1,5 @@
 // Runs `marfa plugins check` on every plugin source folder, as installing will judge it, and fails naming each folder that is refused. A folder of `types/` that is no plugin fails too.
-//   node --experimental-strip-types scripts/check-plugins.ts
+//   node scripts/check-plugins.ts
 // Run `scripts/monorepo.sh` first; `MARFA_BIN` names another `marfa`.
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";

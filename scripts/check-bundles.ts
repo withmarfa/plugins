@@ -1,5 +1,5 @@
 // Runs each connector bundle in a folder as the connector host will: under the permission flags, with `--help`, from an empty folder with no `node_modules` anywhere on its path. A bundle that needs anything it was not given fails here.
-//   node --experimental-strip-types scripts/check-bundles.ts <folder of bundles>
+//   node scripts/check-bundles.ts <folder of bundles>
 import type { Readable } from "node:stream";
 import { mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
