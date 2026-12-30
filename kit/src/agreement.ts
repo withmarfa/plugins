@@ -254,8 +254,8 @@ export interface Agreement {
   // or as `settledPartly` answers.
   settled?: string;
   // The `Carrying` the row was last settled for, the fields that settled,
-  // whether an entry was written since, and the fields agreed as empty that no
-  // entry has said are. One settled before the kit noted either doesn't say.
+  // whether an entry was written since, and the fields that no entry has given
+  // since they settled. One settled before the kit noted either doesn't say.
   carriedAs?: {
     id: string;
     fields: string[];

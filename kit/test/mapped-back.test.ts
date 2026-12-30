@@ -186,10 +186,7 @@ describe("a field on the way back to the kind's own type", () => {
     await ran();
     const { note, ...rest } = all;
     await movedOnto(mine, rest);
-    held.entries = held.entries.map((entry) => {
-      const { note: _, ...properties } = entry.properties;
-      return { ...entry, properties, keep: ["note"] };
-    });
+    lacksNote();
     carry(mine, { ...rest, summary: note });
     await ran();
     await movedOnto(own);
@@ -211,12 +208,24 @@ describe("a field on the way back to the kind's own type", () => {
     expect(row().properties["note"]).toBe("first");
   });
 
+  const nothing = (): void => undefined;
+  const lacksNote = (): void => {
+    serviceSets({ note: undefined });
+    held.entries = held.entries.map((entry) => ({ ...entry, keep: ["note"] }));
+  };
+  const isMappedAnew = (): void => {
+    held.entries = [];
+    const { title, ...rest } = all;
+    carry(mine, { ...rest, summary: title });
+  };
   it.each([
-    [false, "first"],
-    [true, undefined],
+    ["nothing", 0, nothing, "first"],
+    ["an entry that has it", 1, nothing, undefined],
+    ["an entry that doesn't have it", 1, lacksNote, "first"],
+    ["another mapping with no entry", 1, isMappedAnew, "first"],
   ])(
-    "goes by what was heard since where the agreement doesn't say (heard: %s)",
-    async (isHeard, note) => {
+    "goes by what came since, where the agreement doesn't say what was heard: %s",
+    async (_, runs, comes, note) => {
       await ran();
       await movedOnto(mine, all);
       serviceSets({ note: null });
@@ -224,9 +233,9 @@ describe("a field on the way back to the kind's own type", () => {
       const { carriedAs } = harness.agreement(row().id) as {
         carriedAs: { unheard?: string[] };
       };
-      expect(carriedAs.unheard).toEqual([]);
       delete carriedAs.unheard;
-      if (isHeard) await ran();
+      comes();
+      await ran(runs);
       await movedOnto(own);
       expect(row().properties["note"]).toBe(note);
     },

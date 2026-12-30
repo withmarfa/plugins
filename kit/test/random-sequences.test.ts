@@ -655,6 +655,7 @@ class Sequence {
   // of them and never lists. They are drawn apart too.
   private readonly mine = new Map<string, Mine>();
   private readonly mineDraw: () => number;
+  private readonly listDraw: () => number;
   // Leaves an edit that is sent again after no answer, for a later read to settle.
   private readonly leaves: boolean;
   private readonly unanswered = new Set<string>();
@@ -684,6 +685,8 @@ class Sequence {
   >();
   // Those whose note no run has yet looked for in its new place, which is empty.
   private readonly emptied = new Set<Thing>();
+  // Those that the service leaves out of what it lists until the runs that settle.
+  private readonly unlisted = new Set<string>();
   // What the kit wrote of the kind in the last run that ended well, and in this.
   private written = "";
   private writes = "";
@@ -695,6 +698,7 @@ class Sequence {
     this.random = randomFrom(seed);
     this.twinDraw = randomFrom(~seed);
     this.mineDraw = randomFrom(seed ^ 0x5bd1e995);
+    this.listDraw = randomFrom(seed ^ 0x3c6ef372);
     this.timed = this.chance(0.6);
     this.answers = this.chance(0.7) ? "whole" : "none";
     this.delta = this.chance(0.5);
@@ -814,7 +818,7 @@ class Sequence {
       this.record("vendor reads");
       this.look();
       this.read = this.now();
-      this.left = new Set();
+      this.left = new Set(this.unlisted);
       this.writes = JSON.stringify(context.written(testType.id));
       const whole = !this.delta || this.writes !== this.written;
       await context.upsert(
@@ -830,7 +834,8 @@ class Sequence {
           .filter(
             (one) =>
               (whole || one.changed > this.since || this.again.has(one.id)) &&
-              this.isShown(one),
+              this.isShown(one) &&
+              !this.unlisted.has(one.id),
           )
           .map((one) => this.entry(one)),
       );
@@ -1196,6 +1201,14 @@ class Sequence {
       one.open &&
       (row === undefined || row.properties["vendor_id"] === linkOf(one))
     );
+  }
+
+  private unlist(): void {
+    const read = [...this.things.values()].filter(({ fresh }) => !fresh);
+    const one = read[Math.floor(this.listDraw() * read.length)];
+    if (one === undefined) return;
+    this.unlisted.add(one.id);
+    this.steps.push(`the service stops listing ${one.id}`);
   }
 
   // What `remake` finds gone at the service, and the name it gives each again.
@@ -2582,10 +2595,12 @@ class Sequence {
         if (this.remaps && this.chance(this.returns ? 0.6 : 0.3)) this.remap();
         this.twin();
         this.changeMine();
+        if (this.remaps && this.listDraw() < 0.15) this.unlist();
         await this.sync(this.chance(0.7));
       }
       if (!this.on) this.remap();
       this.mendParts();
+      this.unlisted.clear();
       this.settling = true;
       for (let runs = 0; runs < 3; runs += 1) await this.sync(false);
       this.settling = false;
