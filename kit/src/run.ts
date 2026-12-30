@@ -7582,6 +7582,15 @@ export async function runOnce<E extends SettingsDeclaration>(
         next = settled.next;
         // It is by the backup's clock, and no frame from before it is read here.
         if (isRestored) Reflect.deleteProperty(next, "stateAt");
+        const { properties, connections: near } = held?.newer ?? {};
+        const kept = Object.keys({ ...properties, ...near });
+        if (isRestored && kept.length > 0 && next.state !== "trashed")
+          dropped.note(
+            "kept",
+            spec.type,
+            id,
+            `${id}: ${kept.map(namedField).join(", ")}`,
+          );
         // Nothing says what the vendor changed under a trash that is never sent.
         if (
           held !== undefined &&

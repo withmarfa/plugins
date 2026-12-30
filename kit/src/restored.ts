@@ -378,11 +378,11 @@ function isChanged(kind: Spec, { before, frames, tags }: Around): boolean {
   );
 }
 
-type Drop = "binned" | "made" | "changed";
+type Drop = "binned" | "made" | "changed" | "kept";
 
 export const saysRestored = (key: string): boolean =>
   key === "restored" ||
-  /^restored-(binned|made|changed):/.test(key) ||
+  /^restored-(binned|made|changed|kept):/.test(key) ||
   /^(purges|creates)-let-go:restored$/.test(key);
 
 const saidWaited = ({
@@ -431,6 +431,8 @@ function saidRows(
       return `${named} may have waited in ${backup} to be made at the vendor, so ${one ? "it is" : "they are"} not made there until ${one ? "it changes" : "each changes"}. If the vendor made one meanwhile, it can come in as another item`;
     case "changed":
       return `${named} ${one ? "holds a change" : "hold changes"} that waited in ${backup}, or that nothing shows was made since, so ${one ? "it stays" : "they stay"} in Marfa only. A change made from now on is sent`;
+    case "kept":
+      return `the vendor changed what is named here just before ${named} went to the bin. Nothing shows that ${one ? "it" : "each"} came out of the bin since ${backup}, so ${one ? "it keeps" : "they keep"} what Marfa has. If you want the vendor's, set it in Marfa`;
   }
 }
 
@@ -462,14 +464,14 @@ export class Dropped {
     );
   }
 
-  note(what: Drop, type: string, id: string): void {
+  note(what: Drop, type: string, id: string, named = id): void {
     const key = `${what}:${type}`;
     const rows = this.rows.get(key) ?? { first: [], ids: new Set() };
     this.rows.set(key, rows);
     const hash = keyHash("", id);
     if (rows.ids.has(hash)) return;
     rows.ids.add(hash);
-    if (rows.first.length < namedRows) rows.first.push(id);
+    if (rows.first.length < namedRows) rows.first.push(named);
   }
 
   get size(): number {
