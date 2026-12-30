@@ -67,6 +67,7 @@ import {
 import {
   discussionsRefusal,
   readNamedDiscussions,
+  repostedIn,
   syncDiscussions,
 } from "./discussions.js";
 import {
@@ -946,7 +947,13 @@ async function readAll(
       const since = await syncDiscussions(
         scoped,
         octokit,
-        { node, owner, name, hidden: privateIn(privacy, node) },
+        {
+          node,
+          owner,
+          name,
+          hidden: privateIn(privacy, node),
+          reposted: repostedIn(state),
+        },
         last,
         check,
         homesOf,
@@ -2372,7 +2379,7 @@ async function issuesOfComments(
 }
 
 async function readNamed(
-  context: Context,
+  context: Context & Pick<RootContext, "state">,
   listed: ReadonlyMap<
     string,
     { repository: RestRepository; installation: number }
@@ -2739,6 +2746,7 @@ async function readNamed(
         ),
       ),
       hidden: (node) => privateIn(privacy, node),
+      reposted: repostedIn(context.state),
       deferred: deferred.size > 0,
     });
     unseenDiscussions = read.unseen;

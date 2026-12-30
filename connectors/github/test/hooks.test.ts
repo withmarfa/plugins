@@ -857,7 +857,7 @@ describe("a run for deliveries", () => {
       );
       expect(row(kept.node).state).toBe("active");
       expect(row(parent.node).state).toBe("active");
-      expect(row(parent.node).properties["body"]).toBe("");
+      expect(row(parent.node).properties["body"]).toBe("Has a reply");
       expect(row(discussion.node).state).toBe("active");
     });
   });

@@ -280,6 +280,8 @@ export class GitHubStub {
   appClientId = "Iv1.test";
   appSlug = "marfa";
   loseNextCreate = false;
+  // The next delete of a discussion comment lands, and is answered as failed.
+  loseNextDelete = false;
   // Each close lands, and is answered as failed.
   losesCloses = false;
   failsCloses = false;
@@ -2241,7 +2243,7 @@ export class GitHubStub {
       createdAt: comment.created_at,
       updatedAt: comment.updated_at,
       deletedAt: comment.blanked === true ? comment.updated_at : null,
-      author: comment.blanked === true ? null : this.author(comment.user),
+      author: this.author(comment.user),
       replyTo: comment.parent === null ? null : { id: comment.parent },
       discussion: {
         id: discussion.node,
@@ -2590,6 +2592,10 @@ export class GitHubStub {
       send(200, notFound);
       return true;
     }
+    if (comment.blanked === true) {
+      send(200, forbidden);
+      return true;
+    }
     if (operation === "UpdateDiscussionComment") {
       comment.body = String(variables["body"]);
       comment.updated_at = this.now();
@@ -2604,6 +2610,11 @@ export class GitHubStub {
     }
     if (operation === "DeleteDiscussionComment") {
       this.removeDiscussionComment(comment);
+      if (this.loseNextDelete) {
+        this.loseNextDelete = false;
+        send(502, { message: "Server Error" });
+        return true;
+      }
       send(200, {
         data: { deleteDiscussionComment: { comment: { id: comment.node } } },
       });
@@ -3336,6 +3347,13 @@ function refusal(message: string): {
 const notFound = {
   data: null,
   errors: [{ type: "NOT_FOUND", message: "Could not resolve to a node" }],
+};
+
+const forbidden = {
+  data: null,
+  errors: [
+    { type: "FORBIDDEN", message: "Resource not accessible by integration" },
+  ],
 };
 
 const unavailable = {

@@ -168,14 +168,19 @@ async function doomedOn(
           goes: () => author === bot,
         });
       if (left(commentType).length === 0) continue;
-      for (const { node, author, repository } of await discussionCommentsByNode(
+      for (const {
+        node,
+        author,
+        deleted,
+        repository,
+      } of await discussionCommentsByNode(
         looker(context, app, installation, "discussions"),
         left(commentType),
       ))
         found.set(node, {
           kind: "discussion comment",
           repository,
-          goes: () => author === bot,
+          goes: () => author === bot && !deleted,
         });
     } catch (error) {
       if (

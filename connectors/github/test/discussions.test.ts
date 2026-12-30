@@ -215,10 +215,15 @@ describe("reading discussions", () => {
     ]);
   });
 
-  it("keeps a deleted comment that has replies as an empty row, and archives one deleted outright at the daily check", async () => {
+  it("keeps the text of a comment that GitHub blanks for its replies, and archives one deleted outright at the daily check", async () => {
     const discussion = github.addDiscussion(repository);
-    const parent = github.addDiscussionComment(discussion, "Parent");
-    github.addDiscussionComment(discussion, "Child", "bo", parent);
+    const parent = github.addDiscussionComment(discussion, "Parent", "ana");
+    const child = github.addDiscussionComment(
+      discussion,
+      "Child",
+      "bo",
+      parent,
+    );
     const lone = github.addDiscussionComment(discussion, "Lone");
     await ok();
     github.removeDiscussionComment(parent);
@@ -226,9 +231,33 @@ describe("reading discussions", () => {
     checkDue();
     await ok();
     expect(row(parent.node).state).toBe("active");
-    expect(row(parent.node).properties["body"]).toBe("");
-    expect(row(parent.node).properties["from"]).toBe("ghost");
+    expect(row(parent.node).properties).toMatchObject({
+      body: "Parent",
+      from: "ana",
+    });
+    expect(links(child.node, "comments-on")).toEqual([parent.node]);
     expect(row(lone.node).state).toBe("archived");
+  });
+
+  it("brings in no comment that GitHub blanked before a run read it, and has its replies on the discussion", async () => {
+    const discussion = github.addDiscussion(repository);
+    const parent = github.addDiscussionComment(discussion, "Parent");
+    const child = github.addDiscussionComment(
+      discussion,
+      "Child",
+      "bo",
+      parent,
+    );
+    github.removeDiscussionComment(parent);
+    await ok();
+    checkDue();
+    await ok();
+    expect(
+      marfa.rows
+        .filter((one) => one.type === "github.comment")
+        .map((one) => one.properties["body"]),
+    ).toEqual(["Child"]);
+    expect(links(child.node, "comments-on")).toEqual([discussion.node]);
   });
 
   it("follows a renamed category, and archives a discussion GitHub no longer returns at the daily check", async () => {
@@ -661,6 +690,134 @@ describe("a comment on a discussion", () => {
     expect(marfa.byId(id).properties["body"]).toBe("Written on GitHub");
   });
 
+  describe("that somebody replied to", () => {
+    const live = () =>
+      github.discussionComments
+        .filter((one) => one.blanked !== true && one.deleted !== true)
+        .map((one) => unmarked(one.body));
+
+    async function answered() {
+      await ok();
+      const { id } = marfa.insert(
+        undefined,
+        { body: "Ours", from: "me" },
+        "github.comment",
+        "person",
+      );
+      marfa.drawEdge(id, row(discussion.node).id, "comments-on");
+      await ok();
+      const [first] = github.discussionComments;
+      if (first === undefined) throw new Error("no comment was posted");
+      const reply = github.addDiscussionComment(
+        discussion,
+        "Theirs",
+        "bo",
+        first,
+      );
+      return { id, first, reply };
+    }
+
+    const inMarfa = (): unknown[] =>
+      marfa.rows
+        .filter((one) => one.type === "github.comment")
+        .map((one) => [
+          one.state,
+          one.properties["body"],
+          marfa.targetsOf(one.id, "comments-on"),
+        ]);
+
+    it("is posted again by each restore, under the row that keeps every reply", async () => {
+      const { id, first, reply } = await answered();
+      marfa.trash(id);
+      await ok();
+      expect(first.blanked).toBe(true);
+      marfa.restore(id);
+      await ok();
+      const second = github.discussionComments.at(-1);
+      if (second === undefined) throw new Error("nothing was posted");
+      const late = github.addDiscussionComment(discussion, "Late", "bo", first);
+      github.addDiscussionComment(discussion, "Next", "bo", second);
+      github.editDiscussion(discussion, {});
+      await ok();
+      marfa.trash(id);
+      await ok();
+      marfa.restore(id);
+      await ok();
+      checkDue();
+      await settled();
+      expect(live()).toEqual(["Theirs", "Late", "Next", "Ours"]);
+      expect([reply.parent, late.parent]).toEqual([first.node, first.node]);
+      expect(row(github.discussionComments.at(-1)?.node ?? "").id).toBe(id);
+      expect(inMarfa()).toEqual([
+        ["active", "Ours", [row(discussion.node).id]],
+        ["active", "Theirs", [id]],
+        ["active", "Late", [id]],
+        ["active", "Next", [id]],
+      ]);
+    });
+
+    it("keeps its reply where the run that restores it can't read GitHub", async () => {
+      const { id } = await answered();
+      marfa.trash(id);
+      await ok();
+      marfa.restore(id);
+      github.onAsked = ({ body }) => {
+        const { query } = (body ?? {}) as { query?: string };
+        if (query?.startsWith("query DiscussionList(") === true)
+          github.queriesFailing = 100;
+      };
+      expect((await once()).code).toBe(1);
+      github.onAsked = undefined;
+      github.queriesFailing = 0;
+      await settled();
+      expect(live()).toEqual(["Theirs", "Ours"]);
+      expect(inMarfa()).toEqual([
+        ["active", "Ours", [row(discussion.node).id]],
+        ["active", "Theirs", [id]],
+      ]);
+    });
+
+    it("is deleted and posted again once each where GitHub's answers are lost", async () => {
+      const { id } = await answered();
+      marfa.trash(id);
+      github.loseNextDelete = true;
+      expect(await ok()).not.toContain("refused");
+      expect(marfa.agreements.get(id)?.waiting).toBe(false);
+      marfa.restore(id);
+      github.loseNextCreate = true;
+      github.listLate = true;
+      expect(await ok()).toContain("waits");
+      expect(marfa.byId(id).properties["body"]).toBe("Ours");
+      await settled();
+      expect(live()).toEqual(["Theirs", "Ours"]);
+      expect(marfa.byId(id).properties["body"]).toBe("Ours");
+    });
+
+    it("keeps its text while its restore waits, and is sent no edit, trash or purge once it is blank", async () => {
+      const { id, first } = await answered();
+      marfa.trash(id);
+      await ok();
+      marfa.restore(id);
+      github.mutationsLimited = 1;
+      expect(await ok()).toContain("rate limit");
+      expect(marfa.byId(id).properties["body"]).toBe("Ours");
+      await ok();
+      const second = github.discussionComments.at(-1);
+      if (second === undefined || second === first)
+        throw new Error("nothing was posted");
+      github.addDiscussionComment(discussion, "Next", "bo", second);
+      github.removeDiscussionComment(second);
+      const sent = written().length;
+      marfa.edit(id, { body: "Edited" });
+      expect(await settled()).toContain("GitHub no longer shows");
+      marfa.trash(id);
+      await settled();
+      marfa.purgeById(id);
+      await settled();
+      expect(written()).toHaveLength(sent);
+    });
+  });
+
   // Each write waits a second behind the one before it, as in the test above.
   it("trashed with replies sends one delete, and the replies the bin took with it send none", async () => {
     await ok();
@@ -712,11 +869,11 @@ describe("a comment on a discussion", () => {
     for (const id of [top.id, reply.id, row(theirs.node).id]) {
       expect(marfa.byId(id).state).toBe("active");
     }
-    expect(written().slice(3)).toEqual([]);
+    expect(written().slice(3)).toEqual(["AddDiscussionComment"]);
 
     marfa.trash(reply.id);
     await settled();
-    expect(written().slice(3)).toEqual(["DeleteDiscussionComment"]);
+    expect(written().slice(4)).toEqual(["DeleteDiscussionComment"]);
     expect(ours?.deleted).toBe(true);
   });
 

@@ -29,6 +29,7 @@ import {
   discussionsByNode,
   discussionsRefusal,
   listDiscussions,
+  noteReposted,
   reopenDiscussion,
   updateDiscussion,
   updateDiscussionComment,
@@ -152,7 +153,8 @@ async function discussionAt(
       };
 }
 
-async function commentAt(
+// Blank ones too, which GitHub keeps in their discussion for their replies.
+async function shownAt(
   context: Context,
   app: App,
   item: Item,
@@ -170,6 +172,13 @@ async function commentAt(
         place: placeIn(context, app, comment.repository, "discussions-write"),
         comment,
       };
+}
+
+async function commentAt(
+  ...asked: Parameters<typeof shownAt>
+): ReturnType<typeof shownAt> {
+  const shown = await shownAt(...asked);
+  return shown?.comment.deleted === true ? undefined : shown;
 }
 
 async function refused(
@@ -234,7 +243,7 @@ async function threadIsDiscussion(
   if (change.kind === "created") return false;
   const node = text(item, "github_id");
   if (node === undefined) return false;
-  return (await commentAt(context, app, item, node)) !== undefined;
+  return (await shownAt(context, app, item, node)) !== undefined;
 }
 
 async function inDiscussion(
@@ -246,7 +255,7 @@ async function inDiscussion(
   if (thread.type !== commentType) return false;
   const node = text(thread, "github_id");
   if (node === undefined) return false;
-  return (await commentAt(context, app, thread, node)) !== undefined;
+  return (await shownAt(context, app, thread, node)) !== undefined;
 }
 
 export async function carryDiscussions(
@@ -472,7 +481,10 @@ async function carryComment(
     await goneOrWaits(context, app, change, "discussions");
     return undefined;
   }
-  if (!sends) return commentAnswer(context, found.comment);
+  // GitHub never moves a reply, and may name a blank comment as the one it answers.
+  const answer = (comment: DiscussionComment): Entry =>
+    commentAnswer(context, { ...comment, replyTo: undefined });
+  if (!sends) return answer(found.comment);
   const { octokit, owner, repo } = found.place;
   if (found.comment.author !== (await botOf(app, context.signal))) {
     throw new Declined(
@@ -483,21 +495,15 @@ async function carryComment(
   }
   if (binned) holdUncounted(context, item);
   if (change.kind === "trashed") {
-    await keepComment(
-      context,
-      item,
-      found.comment.body,
-      commentAnswer(context, found.comment),
-    );
+    await keepComment(context, item, found.comment.body, answer(found.comment));
   }
-  context.holdIfMoved(change, commentAnswer(context, found.comment));
+  context.holdIfMoved(change, answer(found.comment));
   try {
     if (binned) {
       await deleteDiscussionComment(octokit, node, { owner, repo });
       return undefined;
     }
-    return commentAnswer(
-      context,
+    return answer(
       await updateDiscussionComment(octokit, node, text(item, "body") ?? ""),
     );
   } catch (error) {
@@ -527,7 +533,7 @@ async function createComment(
   // A reply comments on its parent comment, so the discussion is the one GitHub holds that comment in.
   const discussionNode =
     thread?.type === commentType && hostNode !== undefined
-      ? (await commentAt(context, app, thread, hostNode))?.comment.discussion
+      ? (await shownAt(context, app, thread, hostNode))?.comment.discussion
       : hostNode;
   if (discussionNode === undefined) {
     context.log.condition(
@@ -635,9 +641,8 @@ export async function remakeDiscussions(
   const node = text(item, "github_id");
   if (node === undefined) return false;
   return waiting(change, async () => {
-    if ((await commentAt(context, app, item, node)) !== undefined) {
-      return false;
-    }
+    const shown = await shownAt(context, app, item, node);
+    if (shown?.comment.deleted === false) return false;
     if (change.unagreed?.has("from") === true) {
       throw new Unreachable(
         `${item.id}'s author in Marfa is not the one GitHub gave, and putting it back failed, so its restore waits`,
@@ -655,6 +660,7 @@ export async function remakeDiscussions(
         `${item.id} could not be made again on GitHub, so its restore waits`,
       );
     }
+    noteReposted(context.state, node, made.source_id, shown !== undefined);
     return true;
   });
 }

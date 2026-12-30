@@ -1,6 +1,10 @@
 import { GraphqlResponseError } from "@octokit/graphql";
 import { RequestError } from "@octokit/request-error";
-import type { RunContext, SettingsDeclaration } from "@withmarfa/connector";
+import type {
+  RunContext,
+  SettingsDeclaration,
+  State,
+} from "@withmarfa/connector";
 import {
   commentType,
   discussionCommentEntry,
@@ -517,7 +521,7 @@ export async function updateDiscussionComment(
   return answered(answer.updateDiscussionComment.comment);
 }
 
-// GraphQL answers NOT_FOUND alike for a gone comment and one the App may not touch: gone only where the comment no longer reads in a repository that still does.
+// GraphQL answers NOT_FOUND alike for a gone comment and one the App may not touch: gone only where the comment no longer reads in a repository that still does. One that GitHub keeps blank for its replies answers a second delete with FORBIDDEN.
 export async function deleteDiscussionComment(
   octokit: Client,
   id: string,
@@ -526,16 +530,74 @@ export async function deleteDiscussionComment(
   try {
     await octokit.graphql(mutations.delete, { id });
   } catch (error) {
+    if (!(error instanceof GraphqlResponseError)) throw error;
+    const [left] = await discussionCommentsByNode(octokit, [id]);
     if (
-      error instanceof GraphqlResponseError &&
-      error.errors?.every((one) => one.type === "NOT_FOUND") === true &&
-      (await discussionCommentsByNode(octokit, [id])).length === 0 &&
-      (await reads(octokit, where.owner, where.repo))
+      left?.deleted === true ||
+      (left === undefined &&
+        error.errors?.every((one) => one.type === "NOT_FOUND") === true &&
+        (await reads(octokit, where.owner, where.repo)))
     ) {
       return;
     }
     throw error;
   }
+}
+
+const repostedKey = "reposted";
+
+// By each comment that GitHub keeps blank for its replies, the one posted in its place.
+export type Reposted = Readonly<Record<string, string>>;
+
+export function repostedIn(state: Pick<State, "get">): Reposted {
+  return (state.get(repostedKey) ?? {}) as Reposted;
+}
+
+export function noteReposted(
+  state: State,
+  from: string,
+  to: string,
+  isBlank: boolean,
+): void {
+  const held = Object.entries(repostedIn(state)).map(([blank, now]) => [
+    blank,
+    now === from ? to : now,
+  ]);
+  // The new comment stands even where the rest of the run fails.
+  state.setFromRead(
+    repostedKey,
+    Object.fromEntries([...held, ...(isBlank ? [[from, to]] : [])]),
+  );
+}
+
+// GitHub names a blank comment as the one its replies answer for good, and lists it beside the one posted in its place.
+async function withoutBlanks(
+  context: Pick<Placing, "known">,
+  comments: readonly DiscussionComment[],
+  reposted: Reposted,
+): Promise<DiscussionComment[]> {
+  const blanks = new Set(
+    comments.flatMap((one) => (one.deleted ? [one.node] : [])),
+  );
+  if (blanks.size === 0) return [...comments];
+  const now = (blank: string): string => reposted[blank] ?? blank;
+  const answersBlank = ({ replyTo }: DiscussionComment): boolean =>
+    blanks.has(replyTo ?? "");
+  const known = await context.known(commentType, [
+    ...blanks,
+    ...[...blanks].map(now),
+    ...comments.filter(answersBlank).map((one) => one.node),
+  ]);
+  return comments
+    .filter((one) => !one.deleted || known.has(one.node))
+    .map((one) => {
+      if (!answersBlank(one)) return one;
+      const to = now(one.replyTo ?? "");
+      return {
+        ...one,
+        replyTo: known.has(to) ? to : known.has(one.node) ? undefined : null,
+      };
+    });
 }
 
 type Reading = Placing &
@@ -577,6 +639,7 @@ async function write(
   discussions: readonly Discussion[],
   comments: ReadonlyMap<string, readonly DiscussionComment[]>,
   hidden: boolean,
+  reposted: Reposted,
 ): Promise<void> {
   await context.upsert(
     discussionType,
@@ -584,9 +647,9 @@ async function write(
   );
   await context.upsert(
     commentType,
-    ordered([...comments.values()].flat()).map((one) =>
-      discussionCommentEntry(one, hidden),
-    ),
+    ordered(
+      await withoutBlanks(context, [...comments.values()].flat(), reposted),
+    ).map((one) => discussionCommentEntry(one, hidden)),
   );
 }
 
@@ -626,7 +689,13 @@ async function missingComments(
 export async function syncDiscussions(
   context: Reading,
   octokit: Client,
-  where: { node: string; owner: string; name: string; hidden: boolean },
+  where: {
+    node: string;
+    owner: string;
+    name: string;
+    hidden: boolean;
+    reposted: Reposted;
+  },
   last: { since: string } | undefined,
   full: boolean,
   homesOf: HomesOf,
@@ -667,6 +736,7 @@ export async function syncDiscussions(
     listing.found.filter((one) => comments.has(one.node)),
     comments,
     where.hidden,
+    where.reposted,
   );
   if (held !== undefined) {
     await archiveGone(context, octokit, held, comments, listing.found, (gone) =>
@@ -727,6 +797,7 @@ export async function readNamedDiscussions(
     synced: ReadonlySet<string>;
     clients: ReadonlyMap<number, Client>;
     hidden: (node: string) => boolean;
+    reposted: Reposted;
     deferred: boolean;
   },
 ): Promise<{ unseen: Set<string>; handled: Set<string> }> {
@@ -789,6 +860,7 @@ export async function readNamedDiscussions(
             .map((one) => [one.node, comments.get(one.node) ?? []]),
         ),
         where.hidden(node),
+        where.reposted,
       );
     }
     for (const all of comments.values()) settle(all.map((one) => one.node));
