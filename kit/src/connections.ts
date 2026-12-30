@@ -379,7 +379,7 @@ const drawnIn = (
     .get(from)
     ?.edges.find((edge) => edge.edge_type === type && edge.to_id === to);
 
-const unheld = "an item that Marfa doesn't hold";
+const notInMarfa = "an item that Marfa doesn't hold";
 
 const holdsOne = ({ cardinality }: ConnectionDefinition): boolean =>
   cardinality === "many-to-one" || cardinality === "one-to-one";
@@ -538,7 +538,7 @@ export class Connections {
   sayMoved(id: string, { moveKept = [], moveLost = [] }: Conflicts): void {
     if (moveKept.length > 0) {
       const to = this.store.settled(id, "moveKept", moveKept);
-      const advice = to.some((place) => place.startsWith(unheld))
+      const advice = to.some((place) => place.startsWith(notInMarfa))
         ? ""
         : ". For the vendor's instead, connect it there in Marfa";
       this.hooks.condition(
@@ -1412,7 +1412,7 @@ export class Connections {
           : {
               moveKept: theirs.map(
                 (target) =>
-                  `${known.get(keyOf(target))?.id ?? unheld} by ${type}`,
+                  `${known.get(keyOf(target))?.id ?? notInMarfa} by ${type}`,
               ),
             },
       }),
