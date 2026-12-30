@@ -1358,7 +1358,7 @@ describe("an item made again at the service that can't move back", () => {
     expect(only("1")).toMatchObject({ id, type: todo });
   });
 
-  it("comes in anew once the service has it again after its purge, where no rewrite was asked for", async () => {
+  it("comes in anew once the service changes it after its purge, where no rewrite was asked for", async () => {
     await ran();
     carry(todo);
     await ran();
@@ -1374,7 +1374,11 @@ describe("an item made again at the service that can't move back", () => {
     expect(sent()).toEqual(["purged 9"]);
     carry(own, false);
     await quiet();
-    service.set("9", entry("9", { title: "Entry 1" }));
+    harness.server.advance(60_000);
+    service.set("9", {
+      ...entry("9", { title: "Entry 1" }),
+      changed_at: new Date(harness.server.time).toISOString(),
+    });
     await ran();
     expect(only("1").type).toBe(own);
   });

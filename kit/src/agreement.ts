@@ -286,10 +286,15 @@ export interface Agreement {
   // The `since` of the beginning of its kind the row was settled for, `unsettled`
   // or as `settledPartly` answers.
   settled?: string;
-  // The `Carrying` the row was last settled for, the fields that settled, and
-  // whether an entry was written since. One settled before the kit noted that
-  // doesn't say.
-  carriedAs?: { id: string; fields: string[]; entered?: boolean };
+  // The `Carrying` the row was last settled for, the fields that settled,
+  // whether an entry was written since, and the fields that no entry has given
+  // since they settled. One settled before the kit noted either doesn't say.
+  carriedAs?: {
+    id: string;
+    fields: string[];
+    entered?: boolean;
+    unheard?: string[];
+  };
   // The carried fields whose agreed value a person wrote before the mapping
   // carried them, until one side changes it.
   byHand?: string[];
