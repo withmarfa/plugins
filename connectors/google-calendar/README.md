@@ -40,6 +40,8 @@ A series is one row whose `recurrence` holds its rule and an `EXDATE` for each d
 - **A rule changed on both sides** since the last run goes to Marfa's change, whichever was later, and Google's rule is gone from Google Calendar. The condition `repeat-overruled:<id>` holds Google's rule, because nothing else in Marfa keeps it: no conflicted copy is made. To use Google's rule instead, copy it into the event before the next run clears the condition. If you changed only dates in Marfa, Google's rule stays. An extra date (`RDATE`) is part of the rule.
 - **Where the connector can't tell** which of the two happened, such as when Marfa no longer keeps the version you both agreed on, when you put back a date after a run in which Google never answered, or when you edit the series and put it in the bin before the next run, the date stays cancelled. Take it out again to bring it back. Marfa's rule goes to Google, with the same condition if Google's differs.
 
+- **A new title, place, or description** goes on every occurrence, as it does in Google Calendar, and replaces what an occurrence had of its own there. A new title replaces an occurrence's own description too. The condition `occurrences-replaced:<id>` names the occurrences that lost text, or five of them if there are more. The earlier versions of their items in Marfa hold what was there, except for a field that your mapping leaves out.
+
 ### Moving a series to another time
 
 When the start of a series moves to another time, date, or time zone, Google drops each date that was cancelled and each occurrence that was changed on its own. The connector keeps the cancelled dates: the request that moves the series also holds an `EXDATE` for each of them.
@@ -52,7 +54,7 @@ When the start of a series moves to another time, date, or time zone, Google dro
 - **An occurrence that you put in the bin on its own** can't come back by itself after the move. See [Deleting and restoring](#deleting-and-restoring).
 - **A series with some 250 cancelled dates or more** can't be moved or restored, because Google refuses that many in one series.
 
-The next scheduled run clears `dates-unmatched:<id>` and `occurrences-dropped:<id>`, whether or not you've acted on them.
+The next scheduled run clears `dates-unmatched:<id>`, `occurrences-dropped:<id>`, and `occurrences-replaced:<id>`, whether or not you've acted on them.
 
 ## Add it
 

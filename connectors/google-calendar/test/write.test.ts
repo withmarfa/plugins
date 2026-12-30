@@ -2864,6 +2864,101 @@ describe("a series", () => {
     ]);
   });
 
+  describe("whose occurrences have text of their own", () => {
+    const [titled, placed, described, plain] = [
+      "2026-10-26T09:00:00Z",
+      "2026-11-02T09:00:00Z",
+      "2026-11-09T09:00:00Z",
+      "2026-11-16T09:00:00Z",
+    ] as const;
+    const idOf = (at: string) => `weekly_${at.replace(/[-:]/g, "")}`;
+    const rowOf = (at: string) => row(`${me}/${idOf(at)}`);
+    const own = (at: string, rest: Record<string, unknown> = {}): void => {
+      calendar.put(me, {
+        ...series,
+        recurrence: undefined,
+        start: { dateTime: at, timeZone: london },
+        end: { dateTime: at.replace("T09", "T11"), timeZone: london },
+        ...occurrence(at, { summary: "Planning", ...rest }),
+      });
+    };
+    const said = () =>
+      conditions()[`occurrences-replaced:${row(`${me}/weekly`).id}`];
+    const inventories = () =>
+      calendar.calls.filter(
+        ({ path, query }) =>
+          path === eventPath(me) && query["fields"] !== undefined,
+      );
+
+    beforeEach(async () => {
+      now = Date.parse("2026-10-20T00:00:00Z");
+      calendar.put(me, { ...series, recurrence: ["RRULE:FREQ=WEEKLY"] });
+      own(titled, { summary: "Budget" });
+      own(placed, { location: "Attic" });
+      own(described, { description: "Bring slides" });
+      own(plain);
+      await landed();
+    });
+
+    it.each([
+      [{ title: "Review" }, [titled, described], "title or description"],
+      [{ place: "Hall" }, [placed], "place"],
+      [{ description: "Agenda" }, [described], "description"],
+    ])(
+      "names those that %o of the series goes over",
+      async (edit, gone, what) => {
+        server.edit(row(`${me}/weekly`).id, edit);
+        await landed();
+        expect(said()).toContain(`replaced the ${what} that`);
+        expect(
+          [titled, placed, described, plain].filter((at) =>
+            said()?.includes(`${at.slice(0, 10)} (${rowOf(at).id})`),
+          ),
+        ).toEqual(gone);
+
+        await landed();
+        for (const at of [titled, placed, described, plain])
+          expect(rowOf(at).properties).toMatchObject(edit);
+        expect(conditions()).toEqual({});
+      },
+    );
+
+    it("names five of many, and says so too where Google never answered", async () => {
+      for (const day of ["01-04", "01-11", "01-18", "01-25", "02-01"])
+        own(`2027-${day}T09:00:00Z`, { summary: "Budget" });
+      await landed();
+      server.edit(row(`${me}/weekly`).id, { title: "Review" });
+      calendar.loseAnswer(({ method }) => method === "PATCH");
+      await landed();
+      expect(said()?.match(/\([0-9a-f-]{36}\)/g)).toHaveLength(5);
+      expect(said()).toContain("and 2 more");
+      expect(said()).toContain("Google Calendar hasn't said");
+    });
+
+    it("names those of a series that is restored with another title", async () => {
+      calendar.getsCancelled = true;
+      const { id } = row(`${me}/weekly`);
+      server.trash(id);
+      await landed();
+      server.restore(id);
+      server.edit(id, { title: "Review" });
+      await landed();
+      expect(said()).toContain("2 occurrences had of their own");
+    });
+
+    it("asks Google for nothing more where the edit replaces no text", async () => {
+      server.edit(row(`${me}/weekly`).id, { status: "tentative" });
+      await landed();
+      expect(writes("PATCH")).toHaveLength(1);
+      expect(inventories()).toEqual([]);
+      expect(conditions()).toEqual({});
+
+      server.edit(row(`${me}/weekly`).id, { title: "Review" });
+      await landed();
+      expect(inventories()).toHaveLength(1);
+    });
+  });
+
   it("cancels an occurrence whose date is added in Marfa, and brings it back when the date goes", async () => {
     calendar.put(me, series);
     await landed();
@@ -5988,11 +6083,11 @@ describe("a series", () => {
     await looked(() => {
       for (const other of others)
         calendar.put(me, { ...other, location: "Room 2" });
-      server.edit(one.id, { title: "Planning, moved" });
+      server.edit(one.id, { status: "tentative" });
       before = listings();
     });
 
-    expect(calendar.event(me, "weekly")?.["summary"]).toBe("Planning, moved");
+    expect(calendar.event(me, "weekly")?.["status"]).toBe("tentative");
     expect(listings() - before).toBe(1);
   });
 

@@ -202,6 +202,8 @@ export function eventIdFor(itemId: string): string {
     .digest("hex");
 }
 
+const mostNamed = 5;
+
 const reserved = new Set(["forbiddenForNonOrganizer", "requiredAccessLevel"]);
 
 function answerFor(error: unknown, item: Item): unknown {
@@ -1199,10 +1201,24 @@ async function update(
   );
   let plan: SeriesPlan | undefined;
   const move = moveOf(event, fields, zone);
-  if (move !== undefined || rulesChanged(change, event)) {
-    // Every cancelled occurrence, in whatever year: the row no longer says
-    // which dates it held, so a window would miss one removed beyond it.
-    const inventory = await session.api.inventory(parts.calendarId);
+  const isPlanned = move !== undefined || rulesChanged(change, event);
+  const hasTexts = textsReplaced(event, fields).length > 0;
+  // Every cancelled occurrence, in whatever year: the row no longer says
+  // which dates it held, so a window would miss one removed beyond it.
+  const inventory =
+    isPlanned || hasTexts
+      ? await session.api.inventory(parts.calendarId, hasTexts)
+      : [];
+  const replaced = await replacedMessage(
+    item,
+    event,
+    fields,
+    inventory.filter((raw) => raw["status"] !== "cancelled"),
+    from,
+    session,
+    context,
+  );
+  if (isPlanned) {
     // Decided before anything is sent, so a declined change sends nothing.
     plan = planSeries(
       change,
@@ -1258,7 +1274,7 @@ async function update(
   if (Object.keys(fields).length > 0) {
     current = await sendOver(
       item,
-      plan,
+      { ...plan, replaced },
       () =>
         session.api.patch(here, parts.eventId, fields, text(current, "etag")),
       context,
@@ -1283,7 +1299,8 @@ async function update(
 // Nothing else in Marfa keeps what Google had of a series, so what goes is said wherever Google may have let go of it.
 async function sendOver<T>(
   item: Item,
-  plan: Pick<SeriesPlan, "overruled" | "lost" | "dropped"> | undefined,
+  plan:
+    Pick<SeriesPlan, "overruled" | "lost" | "dropped" | "replaced"> | undefined,
   send: () => Promise<T>,
   context: WriteContext,
 ): Promise<T> {
@@ -1300,6 +1317,11 @@ async function sendOver<T>(
       );
     if (plan?.dropped !== undefined)
       context.log.condition(`occurrences-dropped:${item.id}`, plan.dropped);
+    if (plan?.replaced !== undefined)
+      context.log.condition(
+        `occurrences-replaced:${item.id}`,
+        `${plan.replaced}${unsaid}`,
+      );
   };
   try {
     const after = await send();
@@ -1337,6 +1359,8 @@ interface SeriesPlan {
   readonly lost?: { readonly about: string; readonly dates: string };
   /** What to say of the changed occurrences that come back as plain dates. */
   readonly dropped?: string | undefined;
+  /** What to say of the occurrences whose own text goes. */
+  readonly replaced?: string | undefined;
   /** Whether Google changed something of the series that the row doesn't show yet. */
   readonly isNews: boolean;
 }
@@ -1597,6 +1621,79 @@ async function backAsPlain(
     session.now(),
     "the series left their dates for a while. Make the changes again if you still need them. The earlier versions of each occurrence in Marfa show what they were",
   );
+}
+
+// What Google puts on every occurrence of a series whose title, description or place is changed, over what one had of its own (live calendar, 2026-12-27).
+const alsoReplaced: Readonly<Record<string, readonly TextField[]>> = {
+  summary: ["title", "description"],
+  description: ["description"],
+  location: ["place"],
+};
+
+function textsReplaced(event: GoogleEvent, fields: Json): TextField[] {
+  if (event.recurrence.length === 0) return [];
+  const all = Object.keys(fields).flatMap((key) => alsoReplaced[key] ?? []);
+  return textFields.filter((field) => all.includes(field));
+}
+
+/** What to say of the occurrences whose own text a change to their series replaces. */
+async function replacedMessage(
+  item: Item,
+  series: GoogleEvent,
+  fields: Json,
+  occurrences: readonly Json[],
+  calendar: CalendarInfo,
+  session: Session,
+  context: WriteContext,
+): Promise<string | undefined> {
+  const texts = textsReplaced(series, fields);
+  const isOwn = (raw: Json, field: TextField): boolean => {
+    const own = text(raw, textKeys[field]);
+    return (
+      own !== undefined &&
+      [series.raw, { ...series.raw, ...fields }].every((all) => {
+        const shared = text(all, textKeys[field]);
+        return field === "description"
+          ? !sameDescription(own, shared)
+          : own !== shared;
+      })
+    );
+  };
+  const lost = new Set<TextField>();
+  const own = occurrences.flatMap((raw) => {
+    const event = eventOf(raw);
+    const found = texts.filter((field) => isOwn(raw, field));
+    if (event?.recurringEventId !== series.id || found.length === 0) return [];
+    for (const field of found) lost.add(field);
+    return [event];
+  });
+  if (own.length === 0) return undefined;
+  const { items } = await context.inspect(eventType, {
+    links: own.map(({ id }) => linkOf(calendar.id, id)),
+  });
+  const ids = new Map(items.map((row) => [textOf(row, "google_id"), row.id]));
+  const zone = zoneOf(
+    text(object(series.raw, "start"), "timeZone"),
+    calendar.zone,
+  );
+  const isOver = (event: GoogleEvent): boolean =>
+    (timesAtGoogle(event, calendar)?.last ?? 0) <= session.now();
+  const some = own
+    .sort(
+      (a, b) => Number(isOver(a)) - Number(isOver(b)) || (a.id < b.id ? -1 : 1),
+    )
+    .slice(0, mostNamed)
+    .map((event) => {
+      const at = startOf(object(event.raw, "start"), zone)?.start;
+      const day = at?.kind === "day" ? at.day : at && localDate(zone, at.ms);
+      const id = ids.get(linkOf(calendar.id, event.id));
+      return [day, id && `(${id})`].filter(Boolean).join(" ");
+    });
+  const more = own.length - some.length;
+  const unheld = [...lost].filter(
+    (field) => !context.written(eventType).includes(field),
+  );
+  return `This change to the series replaced the ${[...lost].join(" or ")} that ${counted(own.length, "occurrence")} had of ${own.length === 1 ? "its" : "their"} own: ${some.join(", ")}${more > 0 ? ` and ${String(more)} more` : ""}. The earlier versions of each in Marfa hold it${unheld.length === 0 ? "" : `, but for the ${unheld.join(" and ")}, which your mapping leaves out`}`;
 }
 
 function rulesChanged(change: Change, event: GoogleEvent): boolean {
@@ -1906,10 +2003,21 @@ async function remade(
       ? fromRow(change, event?.raw ?? {}, calendar, mapped, isAsItWas)
       : patchOf(allowed.changed, item, shown, calendar);
   const plan = planRestored(allowed, shown, fields, calendar, session.now());
+  const replaced =
+    shown &&
+    (await replacedAsBack(
+      item,
+      shown,
+      fields,
+      plan,
+      calendar,
+      session,
+      context,
+    ));
   try {
     await sendOver(
       item,
-      plan,
+      { ...plan, replaced },
       () =>
         // A restore is tried for an event Google answers as gone: do not skip it.
         session.api.patch(
@@ -1971,6 +2079,38 @@ async function remade(
   }
   if (isAsItWas) throw decline(item, refused.join("; "));
   return true;
+}
+
+// A restored series brings back its changed occurrences, but for those called off.
+async function replacedAsBack(
+  item: Item,
+  series: GoogleEvent,
+  fields: Json,
+  plan: Restored | undefined,
+  calendar: CalendarInfo,
+  session: Session,
+  context: WriteContext,
+): Promise<string | undefined> {
+  if (textsReplaced(series, fields).length === 0) return undefined;
+  const calledOff = new Set(
+    datesIn(plan?.lines ?? [], calendar.zone).map(keyOf),
+  );
+  const back = (await session.api.inventory(calendar.id, true)).filter(
+    (raw) => {
+      const event = eventOf(raw);
+      const at = event && cancellationOf(event);
+      return at !== undefined && !calledOff.has(keyOf(at));
+    },
+  );
+  return replacedMessage(
+    item,
+    series,
+    fields,
+    back,
+    calendar,
+    session,
+    context,
+  );
 }
 
 // Why a restored series comes back as it was: it would stop repeating, or Marfa may not change the occurrence of a date that the person put back.
