@@ -1175,7 +1175,7 @@ export interface Connector<
    */
   readonly onePlace?: readonly string[];
   /**
-   * The connection types for which a move at the vendor changes the entry's `changed_at`. Where both sides moved an item, the later move then stands. By any other type, Marfa's does.
+   * The connection types for which a move at the vendor changes the entry's `changed_at`. Where both sides moved an item by one that is also in `onePlace`, or that allows an item one, the later move then stands. By a type that isn't listed here, Marfa's does.
    * List a type only where the vendor's documentation or a look at its live service shows it: many a service leaves an item's time as it was.
    */
   readonly timedMoves?: readonly string[];
