@@ -77,7 +77,7 @@ import {
   type Lists,
 } from "./lists.js";
 import { holdUncounted } from "./counted.js";
-import { whereOf } from "./placed.js";
+import { whereOf, type Home } from "./placed.js";
 import { readAgain, type Kept } from "./read.js";
 import { threads, unsettle } from "./unsettled.js";
 
@@ -271,21 +271,35 @@ function answerOf(context: Context, comment: Comment): Entry {
   );
 }
 
+// A new comment has nothing agreed of its own, so it goes by what is agreed of the item that it is on.
+export async function withPlacement(
+  change: Change,
+  context: Context,
+): Promise<Change> {
+  const thread =
+    change.kind === "created" && change.item.type === commentType
+      ? change.connections?.[commentsOn]?.added[0]
+      : undefined;
+  const home = thread && (await context.placementOf(thread))?.[inRepository];
+  return home === undefined
+    ? change
+    : { ...change, placement: { ...change.placement, [inRepository]: home } };
+}
+
 // The repository that the row sits in as agreed, or that a new one is to go in, never as its text says, where the connector no longer reads it.
 export function takenOutOf(
   context: Pick<Context, "state">,
   { item, kind, connections, placement }: Change,
-): { node: string; name: string } | undefined {
+): Home | undefined {
   // A comment goes where its thread is.
   const isPlaced = kind === "created" && item.type !== commentType;
-  const home = isPlaced
+  const row = isPlaced
     ? connections?.[inRepository]?.added[0]
     : placement?.[inRepository]?.[0];
-  if (home === undefined) return undefined;
-  const node = text(home, "github_id");
+  const node = row && text(row, "github_id");
   return node === undefined || allKept(context)[node] !== undefined
     ? undefined
-    : { node, name: text(home, "name") ?? "a repository" };
+    : { node, name: (row && text(row, "name")) ?? "a repository" };
 }
 
 export function holdTakenOut(context: Context, change: Change): void {

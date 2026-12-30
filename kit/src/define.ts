@@ -742,6 +742,13 @@ export interface WatchContext<E extends SettingsDeclaration> {
    */
   readonly drops: RunContext<E>["drops"];
   /**
+   * What `change.placement` says of the changed row, for another one, such as
+   * the row that a new comment is on. `undefined` where nothing is agreed.
+   */
+  readonly placementOf: (
+    item: Pick<Item, "id" | "type">,
+  ) => Promise<Change["placement"]>;
+  /**
    * Every active row connected that way to the row `target` names, whoever
    * wrote it, with its `position` (`null` if none), in no set order: a list's
    * whole order in Marfa. Empty where Marfa lacks the target; a row of a type

@@ -2693,7 +2693,8 @@ describe("the mark a create leaves", () => {
 });
 
 describe("a comment made or restored in Marfa that waits to be posted", () => {
-  type Thread = "issue" | "discussion" | "discussion comment";
+  const threads = ["issue", "discussion", "discussion comment"] as const;
+  type Thread = (typeof threads)[number];
   let near: Issue;
   let issue: Issue;
   let on: Record<Thread, { node: string; deleted?: boolean }>;
@@ -2730,6 +2731,26 @@ describe("a comment made or restored in Marfa that waits to be posted", () => {
     github.listLate = true;
     expect(await ok()).toContain("lists nothing it made yet");
   };
+  it.each(threads)(
+    "waits on the %s while the repository is out of the App, and is posted once it's back",
+    async (thread) => {
+      repository.installation = 2;
+      say(thread, "First");
+      await ok();
+      say(thread, "Second");
+      expect(await ok()).toContain(
+        "2 changes wait: someone/tracker isn't among the repositories",
+      );
+      expect(conditions()).toEqual([`unreachable-in:${repository.node}`]);
+      expect(github.writes()).toEqual([]);
+      repository.installation = 1;
+      await ok();
+      await settled();
+      expect(onGitHub().toSorted()).toEqual(["First", "Second"]);
+      expect(conditions()).toEqual([]);
+    },
+  );
+
   it.each([
     ["issue", "sent without an answer"],
     ["discussion", "never sent"],
@@ -2759,6 +2780,19 @@ describe("a comment made or restored in Marfa that waits to be posted", () => {
       expect(row(issue.node).properties["title"]).toBe("Edited");
       expect(onGitHub()).toEqual(["Ours"]);
       expect(inMarfa()).toEqual([[id, "active"]]);
+      expect(conditions()).toEqual([]);
+    },
+  );
+
+  it.each(threads)(
+    "isn't sent, and doesn't wait, where the %s was deleted on GitHub",
+    async (thread) => {
+      on[thread].deleted = true;
+      const id = say(thread);
+      expect(await ok()).toContain(
+        `GitHub no longer shows what ${id} is linked to`,
+      );
+      await settled();
       expect(conditions()).toEqual([]);
     },
   );

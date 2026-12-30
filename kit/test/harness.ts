@@ -14,6 +14,7 @@ import {
   type SettingsDeclaration,
   type Target,
   type TypeDefinition,
+  type WatchContext,
 } from "../src/define.js";
 import { start } from "./installed.js";
 import { Declined, Refused, Unreachable } from "../src/rows.js";
@@ -173,7 +174,9 @@ export interface Vendor {
   duringRemake?: (() => void) | undefined;
   // Runs once a remake is journaled, before what it makes again is linked.
   remaking?: (change: Change) => void;
-  duringChange?: ((change: Change) => void) | undefined;
+  duringChange?:
+    | ((change: Change, context: WatchContext<typeof testSettings>) => void)
+    | undefined;
   // The vendor's item as `onChange` reads it before it writes, handed to
   // `holdIfMoved` with the fields the write sends.
   now?: ((change: Change) => Entry | undefined) | undefined;
@@ -461,7 +464,7 @@ export function twoWayConnector(held: Vendor) {
     },
     async onChange(change, context) {
       held.changes.push(change);
-      held.duringChange?.(change);
+      held.duringChange?.(change, context);
       const now = held.now?.(change);
       if (now !== undefined) context.holdIfMoved(change, now, held.sends);
       const last = change.kind === "trashed" ? held.last?.(change) : undefined;

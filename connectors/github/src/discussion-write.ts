@@ -12,6 +12,7 @@ import {
   discussionCommentEntry,
   discussionEntry,
   discussionType,
+  issueType,
   commentsOn,
   unmarked,
   type Discussion,
@@ -253,6 +254,9 @@ async function inDiscussion(
 ): Promise<boolean> {
   if (thread.type === discussionType) return true;
   if (thread.type !== commentType) return false;
+  // GitHub can't say while the repository is out of the App.
+  const on = (await context.placementOf(thread))?.[commentsOn]?.[0];
+  if (on !== undefined) return on.type !== issueType;
   const node = text(thread, "github_id");
   if (node === undefined) return false;
   return (await shownAt(context, app, thread, node)) !== undefined;
@@ -539,6 +543,10 @@ async function createComment(
       ? (await shownAt(context, app, thread, hostNode))?.comment.discussion
       : hostNode;
   if (discussionNode === undefined) {
+    if (hostNode !== undefined) {
+      await goneOrWaits(context, app, change, "discussions");
+      return undefined;
+    }
     context.log.condition(
       `comment-unplaced:${item.id}`,
       `${item.id} is in no discussion's thread the App reads, so it is not sent to GitHub; put it in one with ${commentsOn}`,

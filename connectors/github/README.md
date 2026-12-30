@@ -55,11 +55,11 @@ If GitHub takes only part of an edit, such as the title but not the labels, or a
 
 ## When a repository is taken out of the App
 
-The items of a repository that you take out of the App are archived, and come back once you add it again. A change that you make to such an item meanwhile waits: an edit, a trash or a restore of an issue or a comment, an edit or a restore of a discussion, and a new issue or discussion in the repository. The condition `unreachable-in:<repository node ID>` names the repository and says how many changes wait.
+The items of a repository that you take out of the App are archived, and come back once you add it again. A change that you make to such an item meanwhile waits: an edit, a trash or a restore of an issue or a comment, an edit or a restore of a discussion, a new issue or discussion in the repository, and a new comment on what is in it. The condition `unreachable-in:<repository node ID>` names the repository and says how many changes wait.
 
 - **Once the repository is back,** the next runs send what waited. If GitHub changed the same field meanwhile, the later change wins, [as for any other edit](#a-change-made-in-both-places). A trash waits one more run, which counts it for [a large batch](#what-a-new-row-the-bin-and-a-restore-do-on-github).
 - **If the repository never comes back,** the change waits for good and the condition stands. Marfa keeps the item as you left it. To end the wait of an edit, set the field back to what it was. To end the wait of a trash or a restore, delete the item for good in Marfa. Nothing is then sent to GitHub.
-- **What doesn't wait.** The connector doesn't send a new comment on an issue or a discussion there, nor does it close or delete anything on GitHub for an item that you delete for good meanwhile, whether or not its trash waited. The same goes for a change to an item whose mapping [leaves out the connection to its repository](#map-a-kind-onto-another-type), because only that connection says which repository the item is in. The condition `target-gone:<id>` names each one.
+- **What doesn't wait.** The connector doesn't close or delete anything on GitHub for an item that you delete for good meanwhile, whether or not its trash waited. It also doesn't send a change to an item whose mapping [leaves out the connection to its repository](#map-a-kind-onto-another-type), or a new comment on such an item, because only that connection says which repository the item is in. The condition `target-gone:<id>` names each one.
 
 An issue, a discussion or a comment that was deleted on GitHub, in a repository that the App still reads, doesn't wait either. The change isn't sent, and `target-gone:<id>` names it.
 
