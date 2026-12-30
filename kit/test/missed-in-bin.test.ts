@@ -7,10 +7,11 @@ import {
   noteType,
   testFields,
   vendor,
+  type Vendor,
 } from "./harness.js";
 
 let harness: Harness;
-beforeEach(async () => {
+const open = async () => {
   harness = await Harness.create();
   harness.server.types.set(linkedType.id, { ...kindType });
   harness.server.types.set(noteType.id, { ...noteType });
@@ -19,7 +20,8 @@ beforeEach(async () => {
     type_permissions: { [linkedType.id]: "write", [noteType.id]: "write" },
     edge_permissions: { [near.id]: "write" },
   };
-});
+};
+beforeEach(open);
 afterEach(() => harness.close());
 
 const near = {
@@ -291,4 +293,64 @@ it("costs no read once the vendor has taken the trash", async () => {
   await once();
   expect(harness.server.byId(id).properties["title"]).toBe("Theirs");
   expect(reads).toEqual([[], []]);
+});
+
+describe.each<[string, (held: Vendor) => Promise<void> | void]>([
+  [
+    "Marfa was restored",
+    () => {
+      harness.server.restoreElsewhere();
+    },
+  ],
+  [
+    "the version it carries from changed",
+    (held) => {
+      held.carriesFrom = "later";
+    },
+  ],
+  [
+    "sending was turned off and on",
+    async (held) => {
+      held.carries = [];
+      await harness.twoWay(held);
+      held.carries = [linkedType.id];
+    },
+  ],
+])("in the run that is first to see the restore, once %s", (_, beginAgain) => {
+  const missed = async () => {
+    const one = service();
+    one.held.carries = [linkedType.id];
+    one.change("a", { title: "Agreed" });
+    await one.once();
+    const { id } = harness.server.row("a");
+    one.use.says = new Declined("not yours");
+    harness.server.trash(id);
+    await one.once();
+    one.change("a", { title: "Theirs" });
+    await one.once();
+    await beginAgain(one.held);
+    harness.server.restore(id);
+    return { ...one, id };
+  };
+
+  it("comes with it", async () => {
+    const { id, once } = await missed();
+    await once();
+    expect(harness.server.byId(id).properties["title"]).toBe("Theirs");
+  });
+
+  it("comes with it wherever that run is cut off", async () => {
+    let cuts = 0;
+    for (let at = 0, code = 1; code !== 0; at += 1) {
+      await harness.close();
+      await open();
+      const { id, held, once } = await missed();
+      let left = at;
+      code = await harness.cutOff(held, () => (left -= 1) < 0);
+      await once();
+      expect(harness.server.byId(id).properties["title"]).toBe("Theirs");
+      cuts += 1;
+    }
+    expect(cuts).toBeGreaterThan(10);
+  });
 });

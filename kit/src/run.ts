@@ -7366,6 +7366,17 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   // A bulk read leaves out the bin, so nothing shows the tags of those.
   const tagsUnread = new Set<string>();
+  const rejoinRestored = (
+    type: string,
+    item: Item,
+    agreement: Agreement | undefined,
+  ): boolean => {
+    const until = agreement?.missed ?? 0;
+    if (item.state === "trashed" || until <= (stored.rejoined?.[type] ?? 0))
+      return false;
+    stored.rejoined = { ...stored.rejoined, [type]: until };
+    return true;
+  };
   const settleRows = async (
     spec: Spec,
     listed: ReadonlyMap<string, TaggedRow>,
@@ -7384,6 +7395,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       ),
     );
     const isRestored = beganRestored(spec.type);
+    let savesFirst = false;
     let differing = 0;
     for (const [id, row] of listed) {
       const { item } = row;
@@ -7510,6 +7522,7 @@ export async function runOnce<E extends SettingsDeclaration>(
                 settled: isUnread ? settledPartly(begun.since) : begun.since,
               };
         if (fits(marked)) next = marked;
+        if (rejoinRestored(spec.type, item, held)) savesFirst = true;
         store.set(id, next);
       }
       if (link !== next.link) keepAgreedLink(kind, item, next);
@@ -7518,8 +7531,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (dropped.size > droppedKept) {
       droppedKept = dropped.size;
       sayDropped();
-      await saveOutbound();
+      savesFirst = true;
     }
+    if (savesFirst) await saveOutbound();
     await store.flush([...listed.keys()], check);
     if (!isRestored) sayFromBefore(spec.type, differing);
   };
@@ -11340,14 +11354,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (unpaired(kind, last, edits.next)) unagreed.add(id);
       store.set(id, edits.next);
       if (carriable(edits.next.waiting)) order.add(id);
-      const missedUntil = agreement.missed ?? 0;
-      if (
-        last.state !== "trashed" &&
-        missedUntil > (stored.rejoined?.[kind.type] ?? 0)
-      ) {
-        stored.rejoined = { ...stored.rejoined, [kind.type]: missedUntil };
-        rereads = true;
-      }
+      if (rejoinRestored(kind.type, last, agreement)) rereads = true;
     }
     // Kept first: once the restore is settled, nothing says that the row missed it.
     if (rereads) await saveOutbound();
