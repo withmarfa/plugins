@@ -127,7 +127,7 @@ Run `marfa plugins settings readwise --set readwise_books=true`. The default is 
 | You edit the private note (`notes`)                       | Stays in Marfa. From then on, `readwise_note` holds Readwise's note where the two differ                                                 |
 | You put a book in the bin, or delete it for good          | Moved to the deleted shelf                                                                                                               |
 | You restore a book from the bin                           | Put back on the shelf it was last on, with its rating, dates and lists. If that isn't known, it goes to `want_to_read`, with a condition |
-| You make a book                                           | Added, or connected to the one already there, which then [stays when you delete yours](#a-book-or-list-that-was-already-there)           |
+| You make a book                                           | Added, or connected to the one already there, which [can stay when you delete yours](#a-book-or-list-that-was-already-there)             |
 | You make, rename or describe a list                       | The same                                                                                                                                 |
 | You connect a book to a list, or remove it                | Put on the list, or taken off it                                                                                                         |
 | You put a list in the bin, or delete it for good          | Deleted for good. Its books stay                                                                                                         |
@@ -148,7 +148,7 @@ If Readwise never answers whether it moved a book to the deleted shelf, the conn
 
 ### A book or list that was already there
 
-If the connector connects a book you make to one in your library, that one is yours, so it stays on its shelf when you put the item in the bin or delete it for good. The same goes for a list of the same name that appeared while Readwise hadn't answered whether it made yours. The condition `declined:<id>` names it once, and you can delete it in Readwise. If you put a new list in the bin before Readwise answers, nothing is deleted either, and `readwise:books-left:<id>` says so.
+If the connector connects a book you make to one on a shelf in your library, that one might be yours, so it stays there when you put the item in the bin or delete it for good. Two kinds of book are deleted as usual: one that the connector took off the deleted shelf, and one that was added through Readwise's API while Readwise hadn't answered whether it made yours. The second can be from another app. A list of the same name that appeared while Readwise hadn't answered also stays. The condition `declined:<id>` names each book or list that stays once, and you can delete it in Readwise. If you put a new list in the bin before Readwise answers, nothing is deleted either, and `readwise:books-left:<id>` says so.
 
 ### Two pairs of fields
 

@@ -301,7 +301,10 @@ async function takeBook(
     const isMade =
       making?.op === "create-book" &&
       booksMadeBy(making, library).like.includes(found);
-    await take(found.id, isMade ? "id" : "likeness");
+    await take(
+      found.id,
+      isMade || found.status === deletedShelf ? "id" : "likeness",
+    );
     return found;
   }
   const product = identityOf(item.properties);
