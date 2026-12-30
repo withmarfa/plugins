@@ -220,6 +220,7 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
           to_type_constraints: [noteType.id],
         },
       ],
+      onePlace: [inCollection],
       settings,
       carries: (env) => (env.apple_notes_read_only ? [] : [noteType.id]),
       checkEnv(env) {

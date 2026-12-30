@@ -161,6 +161,8 @@ export function connectorWith(memory: Memory) {
           to_type_constraints: [reminderType.id],
         },
       ],
+      onePlace: [inCollection],
+      timedMoves: [inCollection],
       settings,
       carries: (env) =>
         env.apple_reminders_read_only ? [] : [reminderType.id, listType.id],

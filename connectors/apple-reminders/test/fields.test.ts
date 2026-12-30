@@ -740,6 +740,47 @@ describe("lists", () => {
       listRow(w, work.id).id,
     ]);
   });
+
+  it.each(["Reminders", "Marfa"])(
+    "keeps the later move, made in %s, where both sides moved a reminder",
+    async (later) => {
+      const [work, home] = [w.bridge.list("Work"), w.bridge.list("Home")];
+      const one = w.bridge.reminder("Move me", w.inbox);
+      await ok(w);
+      const row = reminderRow(w, one.id);
+      const [workRow, homeRow] = [listRow(w, work.id), listRow(w, home.id)];
+      w.bridge.edit(one.id, { list: home.id });
+      if (later === "Marfa") w.marfa.advance(24 * 3_600_000);
+      w.marfa.removeEdge(edgeOf(w, row.id, "in-collection"));
+      w.marfa.drawEdge(row.id, workRow.id, "in-collection");
+      await ok(w);
+      const [stands, other, said] =
+        later === "Marfa"
+          ? [workRow, homeRow, "move-kept:"]
+          : [homeRow, workRow, "move-lost:"];
+      expect(problem(w, said)).toContain(other.id);
+      await ok(w);
+      expect(listRow(w, w.bridge.reminders.get(one.id)?.list ?? "").id).toBe(
+        stands.id,
+      );
+      expect(targets(w, row.id, "in-collection")).toEqual([stands.id]);
+      expect(Object.keys(w.harness.problems())).toEqual([]);
+    },
+  );
+
+  it("keeps a reminder taken out of its list there, and says so", async () => {
+    const one = w.bridge.reminder("Stay", w.inbox);
+    await ok(w);
+    const row = reminderRow(w, one.id);
+    const inbox = listRow(w, w.inbox.id);
+    w.marfa.removeEdge(edgeOf(w, row.id, "in-collection"));
+    await ok(w);
+    expect(problem(w, `one-place:${row.id}`)).toContain(inbox.id);
+    expect(writes(w)).toEqual([]);
+    expect(targets(w, row.id, "in-collection")).toEqual([inbox.id]);
+    await ok(w);
+    expect(Object.keys(w.harness.problems())).toEqual([]);
+  });
 });
 
 describe("a parent with subtasks", () => {

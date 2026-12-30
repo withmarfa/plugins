@@ -71,6 +71,8 @@ export type WriteContext = WatchContext<typeof settings>;
 
 export interface Writing {
   readonly pacerFor: (perMinute: number) => Pacer;
+  /** The collection that this run put each of these bookmarks back in, whose change in Raindrop is then the connector's own. */
+  readonly refiled: Map<number, number>;
 }
 
 // The most characters Raindrop keeps in each bookmark field.
@@ -144,6 +146,7 @@ function sessionFor(context: WriteContext, writing: Writing): Session {
     },
     async moveFromUnsorted(item, bookmarks, collection) {
       afterTrashOf(item, isOf(...bookmarks.map(String)), context);
+      for (const id of bookmarks) writing.refiled.set(id, collection);
       return modifiedOf(
         await client.write("PUT", `raindrops/${String(unsorted)}`, {
           ids: bookmarks,
