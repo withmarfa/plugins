@@ -673,6 +673,109 @@ describe("the template, run as a process", () => {
     ]);
   });
 
+  it("keeps at the vendor a field that the owner's mapping moved after a create with no answer", async () => {
+    const note = "https://example.com/mine";
+    const mapped = (fields: Record<string, { from: string }>): void => {
+      marfa.mapping = {
+        version: marfa.mapping.version + 1,
+        kinds: {
+          item: {
+            enabled: true,
+            target_type: "example.item",
+            tier: "feed",
+            fields,
+          },
+        },
+        rewrites: [],
+      };
+      marfa.saveMapping();
+    };
+    mapped({ title: { from: "title" }, note: { from: "note" } });
+    const { id } = marfa.insert(
+      undefined,
+      { title: "Mine", note },
+      "example.item",
+      "person",
+    );
+    loseNext = "POST";
+    expect((await once()).code).toBe(0);
+    mapped({ title: { from: "title" }, url: { from: "note" } });
+    marfa.edit(id, { title: "Mine, edited" });
+    expect((await once()).code).toBe(0);
+    expect(items).toMatchObject([
+      { id: "made-1", title: "Mine, edited", note },
+    ]);
+    expect(marfa.byId(id).properties).toMatchObject({
+      example_id: "made-1",
+      url: note,
+    });
+  });
+
+  it("keeps what somebody changed at the vendor after a create with no answer", async () => {
+    const { id } = marfa.insert(
+      undefined,
+      { title: "Mine", note: "https://example.com/mine" },
+      "example.item",
+      "person",
+    );
+    loseNext = "POST";
+    expect((await once()).code).toBe(0);
+    const theirs = {
+      note: "https://example.com/theirs",
+      updated: new Date(Date.now() + 1000).toISOString(),
+    };
+    Object.assign(items[0] ?? {}, theirs);
+    marfa.edit(id, { title: "Mine, edited" });
+    expect((await once()).code).toBe(0);
+    const now = { title: "Mine, edited", note: theirs.note };
+    expect(items).toMatchObject([{ id: "made-1", ...now }]);
+    expect(marfa.byId(id).properties).toMatchObject(now);
+  });
+
+  it("keeps what somebody changed at the vendor though the look at what the create made fails", async () => {
+    const { id } = marfa.insert(
+      undefined,
+      { title: "Mine", note: "https://example.com/mine" },
+      "example.item",
+      "person",
+    );
+    loseNext = "POST";
+    expect((await once()).code).toBe(0);
+    const theirs = {
+      note: "https://example.com/theirs",
+      updated: new Date(Date.now() + 1000).toISOString(),
+    };
+    Object.assign(items[0] ?? {}, theirs);
+    // A link written before the look would make the row the later one.
+    marfa.advance(Date.now() + 5000 - marfa.time);
+    failLookup.add("made-1");
+    await once();
+    failLookup.delete("made-1");
+    expect((await once()).code).toBe(0);
+    const now = { title: "Mine", note: theirs.note };
+    expect(items).toMatchObject([{ id: "made-1", ...now }]);
+    expect(marfa.byId(id).properties).toMatchObject(now);
+  });
+
+  it("makes no second item where the vendor doesn't show what a create made yet", async () => {
+    const { id } = marfa.insert(
+      undefined,
+      { title: "Mine" },
+      "example.item",
+      "person",
+    );
+    loseNext = "POST";
+    expect((await once()).code).toBe(0);
+    const late = items.splice(0);
+    expect((await once()).code).toBe(0);
+    items.push(...late);
+    expect((await once()).code).toBe(0);
+    marfa.edit(id, { title: "Mine, edited" });
+    expect((await once()).code).toBe(0);
+    expect(items).toMatchObject([{ id: "made-1", title: "Mine, edited" }]);
+    expect(marfa.rows).toHaveLength(1);
+  });
+
   it("counts a plain edit as no conflict when the vendor lists the item unchanged", async () => {
     items = [
       {
