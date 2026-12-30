@@ -669,15 +669,20 @@ type Reading = Pick<
   "env" | "inspect" | "linked" | "state"
 >;
 
-// The songs Music holds in the playlist that aren't among `members`, though
-// Marfa has their rows.
+// The songs somebody took out of the playlist in Marfa: those the run read there
+// that aren't among `members`. One it didn't read may be new in Music.
 async function removedFrom(
   playlist: Playlist,
   members: Pick<ReadonlySet<string>, "has">,
   context: Pick<Reading, "inspect">,
+  { mirrored, waiting }: Session,
 ): Promise<string[]> {
+  const read = mirrored?.get(playlist.id);
   const missing = [...new Set(playlist.entries)].filter(
-    (one) => !members.has(one),
+    (one) =>
+      !members.has(one) &&
+      read?.has(one) !== false &&
+      (waiting === undefined || waiting.has(one)),
   );
   const removed: string[] = [];
   for (let at = 0; at < missing.length; at += 500) {
@@ -730,7 +735,7 @@ export async function endRemovals(
       const members = new Set(
         connected.rows.map((row) => textOf(row, "song_id")),
       );
-      const left = await removedFrom(playlist, members, context);
+      const left = await removedFrom(playlist, members, context, session);
       if (left.length > 0) continue;
     }
     const ended = judgeBatch({
@@ -755,7 +760,7 @@ async function holdRemovals(
   const decided = session.removals.get(playlist.id);
   if (decided instanceof Unreachable) throw decided;
   if (decided !== undefined) return;
-  const removing = await removedFrom(playlist, places, context);
+  const removing = await removedFrom(playlist, places, context, session);
   const size = new Set(playlist.entries).size;
   const over = overHold(removing.length, size);
   const { ask, kept, gone } = judgeBatch({
@@ -884,7 +889,7 @@ async function settle(
         baseline: null,
       });
     awaitListing(context.state, id);
-    await context.setLink(item, id);
+    await context.setLink(item, id, "id");
   };
   let answer: Answer;
   try {
@@ -901,7 +906,7 @@ async function settle(
     );
   session.took(answer);
   if (answer.made !== "deleted") awaitListing(context.state, answer.id);
-  await context.setLink(item, answer.id);
+  await context.setLink(item, answer.id, "id");
   if (answer.made === "deleted") {
     await context.outbound.acknowledge(item.id, held.token);
     return { entry: undefined, held: false };

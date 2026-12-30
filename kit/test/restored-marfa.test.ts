@@ -2533,6 +2533,20 @@ describe("the owner's items", () => {
     expect(harness.problems()[`restored-made:${own}`]).toContain(waited);
   });
 
+  it("are named too where the kind was turned off and on since the restore", async () => {
+    await mapped(true);
+    const waited = mine("waited");
+    restore();
+    for (const enabled of [true, false, true]) {
+      mapTo(false);
+      Object.assign(harness.server.mapping.kinds["entry"] ?? {}, { enabled });
+      await run();
+    }
+    mapTo(true);
+    expect(await run()).toEqual([]);
+    expect(harness.problems()[`restored-made:${own}`]).toContain(waited);
+  });
+
   it("are named where the owner turned them on by the first run, which no run of the backup read", async () => {
     await mapped(false);
     const waited = mine("waited");

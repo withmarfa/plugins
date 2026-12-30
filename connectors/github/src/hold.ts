@@ -29,6 +29,7 @@ import {
   looker,
   openingOf,
   refusedApp,
+  takenOutOf,
   text,
   unreachable,
 } from "./write.js";
@@ -123,13 +124,14 @@ const passes = (error: unknown): boolean =>
 
 // What GitHub would close or delete now, in the repository that it shows it in: a mapping may leave out the row's.
 async function doomedOn(
-  going: readonly Change[],
+  all: readonly Change[],
   context: Context,
   scope: Scope | undefined,
   app: App,
   fail: Fail,
 ): Promise<Doomed[]> {
   const kept = allKept(context);
+  const going = all.filter((one) => takenOutOf(context, one) === undefined);
   const found = new Map<
     string,
     { kind: Kind; repository: Home; goes: (item: Item) => boolean }
@@ -168,14 +170,19 @@ async function doomedOn(
           goes: () => author === bot,
         });
       if (left(commentType).length === 0) continue;
-      for (const { node, author, repository } of await discussionCommentsByNode(
+      for (const {
+        node,
+        author,
+        deleted,
+        repository,
+      } of await discussionCommentsByNode(
         looker(context, app, installation, "discussions"),
         left(commentType),
       ))
         found.set(node, {
           kind: "discussion comment",
           repository,
-          goes: () => author === bot,
+          goes: () => author === bot && !deleted,
         });
     } catch (error) {
       if (

@@ -8,10 +8,12 @@ import {
   BridgeUnavailable,
   BridgeUnreachable,
   NotTheBridge,
+  wroteNothing,
 } from "@withmarfa/apple-bridge";
 import {
   Declined,
   isBackSince,
+  isDeleteIntent,
   journaledDelete,
   LinkTaken,
   overHold,
@@ -275,12 +277,11 @@ async function carried(
   const { item, kind } = change;
   const deleting = kind === "trashed" || kind === "purged";
   const held = context.outbound.get(item.id);
-  if (held !== undefined) {
-    if (held.acknowledged) return undefined;
+  if (held?.acknowledged === true) return undefined;
+  if (held !== undefined && !isDeleteIntent(held))
     return deleting
       ? overtaken(held, change, context, session, writing)
       : (await settle(held, context, session, writing)).entry;
-  }
   const link = linkOf(item);
   if (link === undefined) {
     // Every create is journaled first, so a trash with nothing held has nothing to delete.
@@ -288,11 +289,11 @@ async function carried(
     return (await createNote(change, context, session, writing)).entry;
   }
   if (await standsForLocked(item, link, session, context)) {
+    if (deleting) return settleDelete(change, context);
     if (
-      deleting ||
-      (change.changed.size === 0 &&
-        change.tags === undefined &&
-        change.favorite === undefined)
+      change.changed.size === 0 &&
+      change.tags === undefined &&
+      change.favorite === undefined
     )
       return undefined;
     throw new Declined(
@@ -301,7 +302,7 @@ async function carried(
     );
   }
   return deleting
-    ? deleteNote(change, link, session, writing)
+    ? deleteNote(change, link, context, session, writing)
     : changeNote(change, link, context, session, writing);
 }
 
@@ -635,7 +636,7 @@ async function settle(
           request: { ...kept, lost: true, ...(id !== undefined && { id }) },
           baseline: null,
         });
-      if (error.id !== undefined) await context.setLink(item, error.id);
+      if (error.id !== undefined) await context.setLink(item, error.id, "id");
     }
     throw error;
   }
@@ -645,7 +646,7 @@ async function settle(
       `The Apple bridge made ${named(item)} without naming it, so the next run asks again`,
     );
   session.took(answer.note);
-  await context.setLink(item, answer.id);
+  await context.setLink(item, answer.id, "id");
   if (answer.made === "deleted") {
     await context.outbound.acknowledge(item.id, held.token);
     return { entry: undefined, held: false };
@@ -1051,31 +1052,52 @@ async function reported(
 async function deleteNote(
   change: Change,
   link: string,
+  context: WriteContext,
   session: Session,
   writing: Writing,
-): Promise<undefined> {
+): Promise<Entry | undefined> {
   const { item } = change;
   await session.library();
   const current = session.note(link);
-  if (current === undefined) return undefined;
-  // The kit doesn't say whether the trash reached Notes, and a run that fails
-  // keeps no state, so a live note may be one brought back on the phone,
-  // which a purge must not delete.
+  if (current === undefined) return settleDelete(change, context);
+  // The kit doesn't say whether the trash reached Notes, so a live note may be
+  // one brought back on the phone, which a purge must not delete.
   if (change.kind === "purged") throw stillInNotes(item);
   checkEditable(item, current, session, writing);
-  try {
-    await session.bridge.send(`/v1/notes/notes/${link}/delete`, {
-      request: uuidFor(item.id, "delete", current.etag),
-      etag: current.etag,
-    });
-  } catch (error) {
-    // Notes holds no trace of it, so nothing is left to delete.
-    if (!(error instanceof BridgeNotFound)) throw error;
-  }
-  session.drop(link);
-  writing.memory.unfinished.delete(link);
-  writing.memory.own.delete(link);
-  return undefined;
+  await sendOff(change, current, context, session, writing);
+  return settleDelete(change, context);
+}
+
+async function sendOff(
+  change: Change,
+  { id, etag }: Note,
+  context: WriteContext,
+  session: Session,
+  { memory }: Writing,
+): Promise<void> {
+  const { item } = change;
+  if (isBackSince(context.outbound.get(item.id), etag))
+    throw stillInNotes(item);
+  const send = async (): Promise<void> => {
+    try {
+      await session.bridge.send(`/v1/notes/notes/${id}/delete`, {
+        request: uuidFor(item.id, "delete", id, etag),
+        etag,
+      });
+    } catch (error) {
+      // Notes holds no trace of it, so nothing is left to delete.
+      if (!(error instanceof BridgeNotFound)) throw error;
+    }
+  };
+  await sendDelete(
+    change,
+    context,
+    { id, version: etag },
+    { send, isRefused: wroteNothing },
+  );
+  session.drop(id);
+  memory.unfinished.delete(id);
+  memory.own.delete(id);
 }
 
 function stillInNotes(item: Item): Declined {
@@ -1129,29 +1151,13 @@ async function overtaken(
   );
   const note = own === undefined ? undefined : session.note(own);
   if (note !== undefined) {
-    if (isBackSince(held, note.etag)) throw stillInNotes(item);
-    await sendDelete(
-      change,
-      context,
-      { id: note.id, version: note.etag },
-      {
-        send: async () => {
-          try {
-            await session.bridge.send(`/v1/notes/notes/${note.id}/delete`, {
-              request: uuidFor(item.id, "undo", note.id, note.etag),
-              etag: note.etag,
-            });
-          } catch (error) {
-            if (error instanceof BridgeUnavailable)
-              throw notApplied(error, writing);
-            if (!(error instanceof BridgeNotFound)) throw error;
-          }
-        },
-        isRefused: (error) =>
-          error instanceof Unreachable && error.requestNotApplied === true,
-      },
-    );
-    session.drop(note.id);
+    try {
+      await sendOff(change, note, context, session, writing);
+    } catch (error) {
+      throw error instanceof BridgeUnavailable
+        ? notApplied(error, writing)
+        : error;
+    }
   } else if (left.length > 0)
     context.log.condition(
       `apple-notes-left:${item.id}`,
@@ -1246,7 +1252,7 @@ export async function preflight(
     seen.add(item.id);
     const trashed = kind === "trashed";
     const held = context.outbound.get(item.id);
-    if (held !== undefined) {
+    if (held !== undefined && (held.acknowledged || !isDeleteIntent(held))) {
       if (!held.acknowledged && keptOf(held.request) !== undefined)
         inLibrary.push({ id: item.id, trashed });
       continue;
@@ -1254,8 +1260,10 @@ export async function preflight(
     const link = linkOf(item);
     if (link === undefined) continue;
     const note = session.note(link);
-    // A purge of a live note is declined, so it deletes nothing.
-    if (note === undefined || kind === "purged") continue;
+    // A purge of a live note is declined, so it deletes nothing, and one that
+    // is back stays.
+    if (note === undefined || kind === "purged" || isBackSince(held, note.etag))
+      continue;
     const inFolder = byFolder.get(note.folder) ?? [];
     inFolder.push({ id: `note:${link}`, trashed });
     byFolder.set(note.folder, inFolder);

@@ -290,7 +290,8 @@ export const keysBehind = (
 
 // The keys of rows that were in the bin on a type of the owner's, or purged from
 // it, each with a time by which it wasn't yet purged. Marfa shows the key no
-// tombstone there but while a rewrite waits.
+// tombstone there but while a rewrite waits, and none ever names the new link of
+// an item that got another ID.
 export class Buried {
   private readonly times = new Map<string, string>();
 

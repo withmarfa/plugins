@@ -81,7 +81,7 @@ function writer(fails = false) {
         method: "POST",
         body: JSON.stringify({ summary: change.item.properties["title"] }),
       });
-      await context.setLink(change.item, `made-${change.item.id}`);
+      await context.setLink(change.item, `made-${change.item.id}`, "id");
       return undefined;
     },
   });

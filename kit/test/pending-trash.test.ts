@@ -77,7 +77,7 @@ function fixture(under: readonly string[] = []) {
       sent.push(`remake ${String(item.source_id)}`);
       if (vendor.has("vendor-one")) return false;
       vendor.add("again");
-      await context.setLink(item, "again");
+      await context.setLink(item, "again", "id");
       return true;
     },
   });

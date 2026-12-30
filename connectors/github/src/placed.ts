@@ -58,7 +58,11 @@ export async function commentsUnder(
   threads: readonly string[],
   options: Options = {},
 ): Promise<Row[]> {
-  const on = async (target: string, ids: readonly string[]) =>
+  const on = async (
+    target: string,
+    ids: readonly string[],
+    asked: Options = options,
+  ) =>
     ids.length === 0
       ? []
       : [
@@ -67,15 +71,18 @@ export async function commentsUnder(
               commentType,
               commentsOn,
               { type: target, ids },
-              options,
+              asked,
             )
           )?.values() ?? []),
         ].flatMap(everyRow);
-  const top = await on(type, threads);
   // A reply is on the comment it answers, and only a discussion has any.
-  return type === discussionType
-    ? [...top, ...(await on(commentType, linksOf(top)))]
-    : top;
+  if (type !== discussionType) return on(type, threads);
+  // An archived comment too: GitHub keeps a deleted one blank under its replies.
+  const top = await on(type, threads, { ...options, state: "any" });
+  return [
+    ...top.filter((row) => options.state === "any" || row.state === "active"),
+    ...(await on(commentType, linksOf(top))),
+  ];
 }
 
 /** The repository GitHub shows each node in, `refused` where a token that could show it was not let to, and nothing where GitHub shows it to none. */

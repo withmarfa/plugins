@@ -309,6 +309,9 @@ export function settleFields(
       ),
     );
   const quietly = marksOf(quiet);
+  const { carriedAs } = agreement;
+  const unheard =
+    carriedAs === undefined ? [] : (carriedAs.unheard ?? kind.fields);
   const next: Agreement = {
     ...agreement,
     vendor: { ...without(agreement.vendor, settled), ...quietly },
@@ -317,7 +320,12 @@ export function settleFields(
       ...quietly,
       ...marksOf(byHand),
     },
-    carriedAs: { id, fields: [...settled], entered: false },
+    carriedAs: {
+      id,
+      fields: [...settled],
+      entered: false,
+      unheard: [...new Set([...unheard, ...settled])],
+    },
     byHand: [
       ...(agreement.byHand ?? []).filter(
         (field) => !settled.has(field) && kind.fields.includes(field),

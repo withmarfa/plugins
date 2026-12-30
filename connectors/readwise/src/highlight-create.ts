@@ -223,7 +223,7 @@ async function take(
   if ((await otherHolders(item, others, context)).length > 0)
     throw new AlreadyHeld();
   try {
-    await context.setLink(item, link);
+    await context.setLink(item, link, "likeness");
   } catch (error) {
     if (error instanceof LinkTaken) throw new AlreadyHeld();
     throw error;
@@ -279,7 +279,7 @@ async function send(
   if (attempt.api === "Reader") {
     const { id, made } = await vendor.reader.save(attempt.body);
     const link = readerIdentity(account, "highlight", id);
-    if (made) await context.setLink(item, link);
+    if (made) await context.setLink(item, link, "id");
     else {
       const note = (await readerHighlight(id, vendor))?.notes;
       // With Reader off, the row that holds it is linked by its Highlights ID.
@@ -295,7 +295,7 @@ async function send(
   }
   const { sourceId, made } = await vendor.highlights.create(attempt.body);
   if (made !== undefined) {
-    await context.setLink(item, identity(account, "highlight", made));
+    await context.setLink(item, identity(account, "highlight", made), "id");
     return { op: "fill", api: "Readwise", id: made, since };
   }
   const held = await findHighlight(

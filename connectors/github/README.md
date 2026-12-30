@@ -42,10 +42,24 @@ If GitHub takes only part of an edit, such as the title but not the labels, or a
 - **An issue that somebody reopened** on GitHub before the connector knew whether its own close arrived stays open, and its row comes out of the bin. So does one that was already reopened once before the bin, if anything on it changed since the close was sent, because GitHub doesn't say when an issue was reopened. A condition names an issue whose row was purged.
 - **A comment that somebody changed on GitHub** while it was in the bin with its issue shows the change once you restore the issue, or within a day where the connector only reads GitHub.
 - **A comment you put in the bin** is deleted on GitHub if the App wrote it, and posted again when you restore it, with the text that it last had on GitHub. If Marfa doesn't have that text, because your mapping leaves it out or somebody edited the comment just before the bin, and the text is too long to keep, the comment stays on GitHub, with a condition. A comment that somebody else wrote stays on GitHub.
+- **A discussion comment that somebody replied to** isn't removed when it's deleted. GitHub keeps an empty comment in its place, which holds the replies and can't be edited.
+  - **When you restore it,** the connector posts your text as a new comment. On GitHub, the replies stay under the empty one. In Marfa, they stay on your comment, and so do new replies to either.
+  - **When it's deleted on GitHub,** by its author for example, Marfa archives the comment, as it does one without replies. The replies stay. A comment that the App wrote is posted again when you put it, or its discussion, in the bin and restore it.
+  - **What Marfa never had.** A comment that was already empty when the connector first read it doesn't come in, and its replies are on the discussion itself. If you clear the connector's saved state, new replies to an empty comment go there too.
 - **A discussion or pull request you put in the bin** stays as it is on GitHub.
 - **Large batches.** The connector counts what the trashes and purges of one run would close and delete in each repository. Where that is more than 20 issues and more than a quarter of the open ones, more than 20 comments and more than a quarter of those there, the same for the two together, or more than 100, it sends nothing and stops. The condition `deletes-held` gives the value to store in `github_confirm_deletes`, which lets that one batch through. A batch that grows or shrinks needs a new value, and so does what is left of a held batch, however little.
   - **What counts.** The connector asks GitHub for each item at that moment, and counts it in the repository that GitHub shows it in, whatever your mapping keeps. An issue that is already closed, a discussion, a comment that the App didn't write and an item in a repository that `github_repositories` leaves out don't count.
   - **When GitHub can't count some of them,** such as during an outage, those wait for a run that can, a condition says why, and everything else goes on. The value in `github_confirm_deletes` isn't used up meanwhile.
+
+## When a repository is taken out of the App
+
+The items of a repository that you take out of the App are archived, and come back once you add it again. A change that you make to such an item meanwhile waits: an edit, a trash or a restore of an issue or a comment, an edit or a restore of a discussion, and a new issue or discussion in the repository. The condition `unreachable-in:<repository node ID>` names the repository and says how many changes wait.
+
+- **Once the repository is back,** the next runs send what waited. If GitHub changed the same field meanwhile, the later change wins, [as for any other edit](#a-change-made-in-both-places). A trash waits one more run, which counts it for [a large batch](#what-a-new-row-the-bin-and-a-restore-do-on-github).
+- **If the repository never comes back,** the change waits for good and the condition stands. Marfa keeps the item as you left it. To end the wait of an edit, set the field back to what it was. To end the wait of a trash or a restore, delete the item for good in Marfa. Nothing is then sent to GitHub.
+- **What doesn't wait.** The connector doesn't send a new comment on an issue or a discussion there, nor does it close or delete anything on GitHub for an item that you delete for good meanwhile, whether or not its trash waited. The same goes for a change to an item whose mapping [leaves out the connection to its repository](#map-a-kind-onto-another-type), because only that connection says which repository the item is in. The condition `target-gone:<id>` names each one.
+
+An issue, a discussion or a comment that was deleted on GitHub, in a repository that the App still reads, doesn't wait either. The change isn't sent, and `target-gone:<id>` names it.
 
 ## Add it
 

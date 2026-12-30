@@ -25,15 +25,25 @@ const ended = `${typeBack} ends ${String(keptDays)} days after`;
 
 const copied = "and a copy that the vendor holds then comes in as another item";
 
-export function outOfSight(waiting: "create" | "remake" | "change"): string {
-  const gone = "the item is gone from Marfa or has left the connector's types";
+export function outOfSight(
+  waiting: "create" | "remake" | "change",
+  // The condition that says how the item gets back to the kind's type.
+  waitsFor?: string,
+): string {
+  const [where, then] =
+    waitsFor === undefined
+      ? ["the item is gone from Marfa or has left the connector's types", ended]
+      : [
+          `the item waits for a rewrite to move it, as the condition \`${waitsFor}\` says`,
+          `The connector finishes it once the item has moved. For one that doesn't move, this ends ${String(keptDays)} days after`,
+        ];
   switch (waiting) {
     case "create":
-      return `${gone}, and the vendor may have made it, so nothing new of its type comes in. ${ended} the create was sent, ${copied}`;
+      return `${where}, and the vendor may have made it, so nothing new of its type comes in. ${then} the create was sent, ${copied}`;
     case "remake":
-      return `${gone}, and the vendor may have made it again, so nothing new of its type comes in. ${ended} the change was sent, ${copied}`;
+      return `${where}, and the vendor may have made it again, so nothing new of its type comes in. ${then} the change was sent, ${copied}`;
     case "change":
-      return `${gone}. ${ended} the change was sent`;
+      return `${where}. ${then} the change was sent`;
   }
 }
 

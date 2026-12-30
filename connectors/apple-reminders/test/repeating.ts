@@ -47,6 +47,8 @@ export async function repeating(
   const copies = () =>
     [...bridge.reminders.values()].filter(({ completed }) => completed);
   const onPhone = new Set<string>();
+  const deletes = /\/delete$/;
+  let fails: "dropNext" | "loseNext" | undefined;
   return {
     marfa,
     isOnce,
@@ -85,11 +87,22 @@ export async function repeating(
     sends: () => bridge.writes().length,
     run: async (losesAnswers) => {
       bridge.loseNext = losesAnswers ? /\/change$/ : undefined;
+      if (fails !== undefined) bridge[fails] = deletes;
+      fails = undefined;
       const code = await w.once();
       bridge.loseNext = undefined;
       if (isForgotten)
         for (const one of bridge.deleted.keys()) bridge.forget(one);
       return code;
+    },
+    bin: {
+      isGone: () => !bridge.reminders.has(there().id),
+      bringBack: () => {
+        bridge.restoreOnPhone(there().id);
+      },
+      loseNext: (isUnsent) => {
+        fails = isUnsent ? "dropNext" : "loseNext";
+      },
     },
     close: () => w.close(),
   };

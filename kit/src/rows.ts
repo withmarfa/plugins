@@ -27,6 +27,7 @@ import {
   unwrittenKey,
   withConnections,
   without as withoutFields,
+  alikeBy,
   withoutSent,
   withoutWriting,
   earlier,
@@ -58,7 +59,14 @@ import {
   statusVendorKey,
 } from "./status.js";
 import { retryDeadline } from "./outbound.js";
-import type { Archiving, Entry, Item, JsonValue, Target } from "./define.js";
+import type {
+  Archiving,
+  Entry,
+  FoundBy,
+  Item,
+  JsonValue,
+  Target,
+} from "./define.js";
 import {
   causeOf,
   limited,
@@ -3105,7 +3113,13 @@ export class Rows {
         }),
       ...(was?.copy !== undefined && { copy: was.copy }),
       ...(was?.carriedAs !== undefined && {
-        carriedAs: { ...was.carriedAs, ...(!unsaid && { entered: true }) },
+        carriedAs: {
+          ...was.carriedAs,
+          ...(!unsaid && { entered: true }),
+          unheard: (was.carriedAs.unheard ?? this.kind.fields).filter((field) =>
+            leftAsHeld(entry).has(field),
+          ),
+        },
       }),
       ...(this.kind.readsBack.length > 0 && {
         beside: {
@@ -4471,7 +4485,7 @@ export class Rows {
     };
   }
 
-  async setLink(item: Item, value: string): Promise<void> {
+  async setLink(item: Item, value: string, foundBy: FoundBy): Promise<void> {
     const assertOwned = (row: Item): void => {
       if (forRow(this.kind, row).owned === false)
         throw new Error("row ownership changed before linking");
@@ -4504,6 +4518,7 @@ export class Rows {
       }
     };
     keepHeld(item);
+    const alike = alikeBy(foundBy, value, before);
     if (before?.link !== value) {
       this.store.set(item.id, {
         vendor: {},
@@ -4511,6 +4526,7 @@ export class Rows {
         state: "active",
         ...before,
         linking: value,
+        ...alike,
       });
       await this.store.flush([item.id]);
       // Purged since, or on a type closed to the key: the link goes with the
@@ -4522,6 +4538,7 @@ export class Rows {
           marfa: marks,
           state: "active",
           link: agreedLink(value),
+          ...alike,
         });
         return;
       }

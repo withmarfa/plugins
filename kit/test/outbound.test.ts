@@ -246,7 +246,7 @@ it("keeps a create's confirmed link after a lost acknowledgment and leaves newer
       baseline: null,
     });
     sent += 1;
-    await context.setLink(change.item, "created-id");
+    await context.setLink(change.item, "created-id", "id");
     harness.server.edit(row.id, { title: "Newer" });
     harness.server.loseStateAnswer = true;
     await context.outbound.acknowledge(change.item.id, intent.token);
@@ -766,7 +766,7 @@ it("keeps a confirmed create link when its later refused step is corrected", asy
     });
     if (change.kind === "created") {
       creates++;
-      await context.setLink(change.item, "created-id");
+      await context.setLink(change.item, "created-id", "id");
       intent = await context.outbound.advance(change.item.id, intent.token, {
         request: { phase: "patch" },
         baseline: { created: "created-id" },
@@ -808,7 +808,7 @@ it("merges a newer vendor edit after a confirmed create's later step was refused
       });
       if (change.kind === "created") {
         creates++;
-        await context.setLink(change.item, "created-id");
+        await context.setLink(change.item, "created-id", "id");
         remote = {
           source_id: "manual",
           properties: { title: "Original", vendor_id: "created-id" },

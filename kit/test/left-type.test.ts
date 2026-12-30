@@ -114,6 +114,21 @@ it.each([true, false])(
   },
 );
 
+it("says that an item with an unanswered edit has left the type where a person moved it", async () => {
+  const held = { ...creating(), journaled: true };
+  expect(await harness.twoWay(held)).toBe(0);
+  const { id } = harness.server.edit(harness.server.row("a:1").id, {
+    title: "Mine",
+  });
+  held.unreachable = new Set([id]);
+  expect(await harness.twoWay(held)).toBe(0);
+  harness.server.retype(id, "test.other");
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(harness.problems()[`outbound-pending:${id}`]).toContain(
+    "is gone from Marfa or has left the connector's types",
+  );
+});
+
 it("says nothing more of an unanswered create once its item is purged", async () => {
   const held = creating();
   expect(await harness.twoWay(held)).toBe(0);

@@ -672,6 +672,29 @@ describe("where an item that waits stands", () => {
     expect(harness.server.mapping.rewrites).toHaveLength(1);
   });
 
+  it.each([
+    ["the service's answer named, though its title found it since", "id", true],
+    ["only its title found", "likeness", false],
+  ] as const)("is deleted by a link that %s", async (_, foundBy, isDeleted) => {
+    held.journaled = true;
+    const { id } = await twoWait();
+    harness.server.trash(id);
+    await ran();
+    harness.server.restore(id);
+    again(id);
+    held.foundBy = () => foundBy;
+    held.failAfterLink = { id, error: new Unreachable("no answer") };
+    await ran();
+    expect(harness.agreement(id)).toMatchObject({ link: "9" });
+    held.foundBy = () => "likeness";
+    await ran();
+    expect(held.remakes).toHaveLength(2);
+    expect(harness.kept()).not.toHaveProperty("outbound");
+    harness.server.trash(id);
+    await ran();
+    expect(sent()).toEqual(isDeleted ? ["trashed 9"] : []);
+  });
+
   it("is purged at the service by that link, whether a run saw it in the bin", async () => {
     const { id } = await twoWait();
     harness.server.trash(id);
@@ -882,12 +905,34 @@ describe("where an item that waits stands", () => {
     held.pushFail = undefined;
     carry(own);
     await ran();
-    expect(harness.problems()[`outbound-pending:${id}`]).toBeDefined();
+    expect(harness.problems()[`outbound-pending:${id}`]).toContain(
+      `waits for a rewrite to move it, as the condition \`rewrite:${String(asked)}\` says`,
+    );
     harness.server.trash(id);
     await ran(2);
     expect(service.has("1")).toBe(false);
     expect(said()).not.toContain(id);
     expect(harness.server.mapping.rewrites).toEqual([]);
+  });
+
+  it("is said to wait where an edit of it got no answer and no rewrite was asked for", async () => {
+    held.journaled = true;
+    await ran();
+    carry(todo);
+    await ran();
+    const { id } = set("1", { title: "Mine" });
+    held.pushFail = { id, error: new Unreachable("no answer") };
+    await ran();
+    carry(plan, false);
+    await ran();
+    const pending = (): string | undefined =>
+      harness.problems()[`outbound-pending:${id}`];
+    expect(harness.problems()).toHaveProperty("mapping-former:entry");
+    expect(pending()).toContain("the condition `mapping-former:entry` says");
+    harness.server.trash(id);
+    harness.server.purgeById(id);
+    await ran();
+    expect(pending() ?? "is gone from Marfa").toContain("is gone from Marfa");
   });
 
   it.each([
@@ -1313,7 +1358,7 @@ describe("an item made again at the service that can't move back", () => {
     expect(only("1")).toMatchObject({ id, type: todo });
   });
 
-  it("comes in anew once the service has it again after its purge, where no rewrite was asked for", async () => {
+  it("comes in anew once the service changes it after its purge, where no rewrite was asked for", async () => {
     await ran();
     carry(todo);
     await ran();
@@ -1329,7 +1374,11 @@ describe("an item made again at the service that can't move back", () => {
     expect(sent()).toEqual(["purged 9"]);
     carry(own, false);
     await quiet();
-    service.set("9", entry("9", { title: "Entry 1" }));
+    harness.server.advance(60_000);
+    service.set("9", {
+      ...entry("9", { title: "Entry 1" }),
+      changed_at: new Date(harness.server.time).toISOString(),
+    });
     await ran();
     expect(only("1").type).toBe(own);
   });

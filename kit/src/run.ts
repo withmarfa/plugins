@@ -32,6 +32,8 @@ import {
   withConnections,
   withPosition,
   holdsSent,
+  alikeBy,
+  isAlike,
   without,
   withoutSent,
   withoutSentEdges,
@@ -54,6 +56,7 @@ import type {
   ChangeKind,
   Connector,
   Entry,
+  FoundBy,
   Kind,
   SettingsDeclaration,
   SettingValues,
@@ -1393,6 +1396,7 @@ async function settleMoved(
     data.some(({ type }) => type === moving.to)
   )
     kept.rejoined = rejoining(kept, moving.type);
+  let missed = false;
   for (const row of data) {
     if (row.type !== moving.to) continue;
     const { id, properties } = row;
@@ -1448,6 +1452,14 @@ async function settleMoved(
     const item = plan.map.item(row);
     const landed =
       moving.landed[id] ?? landedIn(kind, item.properties, properties);
+    // An entry's mark of what it filled is agreed though the row, on its old type,
+    // had no place for it.
+    missed ||=
+      moving.from === moving.type &&
+      agreement.carriedAs?.entered === true &&
+      kind.fieldMap?.made.some(
+        (field) => at(agreement.vendor, field) !== at(landed.marks, field),
+      ) === true;
     const fresh = freshOn(kind, properties, agreement, before, now.fields);
     const people = new Set(byPeople.map(([, value]) => value));
     const settled = carrying.find(({ id }) => id === agreement.carriedAs?.id);
@@ -1499,6 +1511,11 @@ async function settleMoved(
       id,
       waitsConnected(due, read.get(id)?.edges ?? [], row.updated_at),
     );
+  }
+  // Kept first: once the rows are settled, nothing says that they missed it.
+  if (missed) {
+    kept.rejoined = rejoining(kept, moving.type);
+    await store.save(kept);
   }
   await store.flush();
   // One write, so a run that stops neither counts a row twice nor drops it.
@@ -1626,6 +1643,9 @@ function returning(
   };
   const candidates =
     former === undefined ? [row.properties, ...versions] : versions;
+  const { carriedAs } = agreement;
+  const isKnownEmpty = (field: string): boolean =>
+    carriedAs === undefined || carriedAs.unheard?.includes(field) === false;
   const edited = new Set<string>();
   const older: string[] = [];
   const restored: Record<string, string> = {};
@@ -1661,13 +1681,18 @@ function returning(
       } else if (original !== undefined && typeof read === "string")
         word = read;
       else older.push(field);
+      const isLanding =
+        typeof original === "string" &&
+        former.fields?.word(original) === paired?.base;
       // An exact local baseline can differ from the vendor's, for example
       // when the row policy kept it. The move preserves both sides.
       // One that a person cleared, unsent, takes the vendor's, which may have
       // changed since.
       const local =
         paired?.type === row.type &&
-        (keepsStatus || paired.choice !== null || word === undefined)
+        (keepsStatus ||
+          (paired.choice !== null && !isLanding) ||
+          word === undefined)
           ? paired.base
           : undefined;
       if (
@@ -1697,8 +1722,9 @@ function returning(
       found === undefined || !readable
         ? wanted
         : mark(held(landed(found), field));
-    if (readable && mark(value) !== wanted && mark(value) !== landsAs) {
-      edited.add(field);
+    const isEdit = mark(value) !== wanted && mark(value) !== landsAs;
+    if (isEdit && readable) edited.add(field);
+    if (readable && (isEdit || (wanted === "" && isKnownEmpty(field)))) {
       if (value === undefined) Reflect.deleteProperty(own, field);
       else own[field] = value;
       continue;
@@ -3516,6 +3542,16 @@ export async function runOnce<E extends SettingsDeclaration>(
   // its waiting changes stand until the fault is gone.
   const faulted = new Set<string>();
   const carriedKinds: Record<string, CarriedKind> = {};
+  const followsOwners = (target: string): boolean =>
+    stored.watched?.includes(`${target}+owner`) === true;
+  const withOwners = (type: string): Pick<CarriedKind, "owners"> => {
+    const { target, mapped } = applied.plan?.kinds.get(type) ?? {};
+    return target !== undefined &&
+      mapped?.owner_items === true &&
+      (stored.carried?.[type]?.owners === target || followsOwners(target))
+      ? { owners: target }
+      : {};
+  };
   for (const kind of connector.types) {
     const type = kind.type.id;
     const spec = specs.get(type);
@@ -3525,7 +3561,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       kindEnabled(kind, keptMapping ?? defaultMapping())
     ) {
       faulted.add(type);
-      if (was !== undefined) carriedKinds[type] = was;
+      if (was !== undefined)
+        carriedKinds[type] = { ...was, ...withOwners(type) };
       continue;
     }
     const key = kind.carriesFrom;
@@ -3537,7 +3574,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             ...(key !== undefined && { key }),
             ...(since !== undefined && { since }),
           }
-        : { on: false };
+        : { on: false, ...withOwners(type) };
   }
   const keptLanded = landedAfter(
     connector,
@@ -4254,6 +4291,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       return;
     }
     if (link !== undefined) {
+      if (buried.since(kind.type, [link]) !== undefined)
+        buried.note(kind.type, link, until);
       await setup.marfa.settleTombstones(kind.type, { links: [link] }, until);
     }
     if (item.source === kind.source && item.source_id !== undefined) {
@@ -5107,9 +5146,29 @@ export async function runOnce<E extends SettingsDeclaration>(
   });
   // The rows the connector was handed since more was marked as sent of them.
   const vendorAsked = new Set<string>();
+  const alikeLinkOf = (id: string): string | undefined => {
+    const record = outbound.get(id);
+    const agreement =
+      store.get(id) ??
+      (record?.confirmationAgreement &&
+        agreementIn(record.confirmationAgreement));
+    if (agreement !== undefined)
+      return isAlike(agreement) ? agreement.alike : undefined;
+    const kept = linksHere.get(id) ?? store.purgedLinks.get(id);
+    const { link, isAlike: wasAlike } = keptLink(kept ?? "");
+    return wasAlike ? link : undefined;
+  };
+  const leftByLikeness = (id: string, link: string): string =>
+    `the item${quoted(link)} at the vendor isn't deleted with ${id}, since the connector linked the two only by what they hold, so it may be one that you made there. If you don't want it, delete it there`;
   const callChange = (change: Change) => {
     if (connector.onChange === undefined)
       throw new Error("no outbound handler");
+    const { id } = change.item;
+    const alike =
+      change.kind === "trashed" || change.kind === "purged"
+        ? alikeLinkOf(id)
+        : undefined;
+    if (alike !== undefined) throw new Declined(leftByLikeness(id, alike));
     vendorAsked.add(change.item.id);
     return connector.onChange(change, watchContext);
   };
@@ -5520,7 +5579,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     log,
     remark,
     secret,
-    setLink: async (item, value) => {
+    setLink: async (item, value, foundBy) => {
       const { rows, spec } = lane(item.type);
       const waits = isWaiting(item.id);
       const holder =
@@ -5535,8 +5594,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         throw new LinkTaken(
           `the link${quoted(value)} is already carried by ${holder}, so it is not written onto ${item.id}`,
         );
-      if (waits) await linkWaiting(item, value);
-      else await rows.setLink(item, value);
+      if (waits) await linkWaiting(item, value, foundBy);
+      else await rows.setLink(item, value, foundBy);
       const agreement = store.get(item.id);
       if (
         agreement !== undefined &&
@@ -5743,6 +5802,8 @@ export async function runOnce<E extends SettingsDeclaration>(
   const linksHere = new Map<string, string>();
   // Those among them that no log this run read shows the purge of.
   const left = new Set<string>();
+  // The purges of a person's that this run read of items that don't sync now.
+  const notCarried = new Set<string>();
   let isLogPassed = false;
   // The items whose journaled change the vendor answered, out of the key's sight.
   const answeredUnseen = new Set<string>();
@@ -6822,6 +6883,22 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     leftRows.set(own, { ...leftRows.get(own), [type]: kept });
   };
+  // Marfa's tombstone names the natural key that a row was made with, and the
+  // entries of an item that got another ID since don't.
+  const noteRenamedPurges = async (
+    links: ReadonlyMap<string, ReadonlyMap<string, string>>,
+  ): Promise<void> => {
+    for (const [own, byKey] of links) {
+      const { tombstones } = await setup.marfa.lookup(own, {
+        source: lane(own).spec.source,
+        source_ids: [...byKey.keys()],
+      });
+      for (const { key, settled_at: since } of tombstones) {
+        const link = byKey.get(key);
+        if (link !== undefined) buried.note(own, link, since);
+      }
+    }
+  };
   // What the next run can't ask of the rows on a type that the kind then leaves.
   const noteOnTargets = (): void => {
     for (const [own, renamed] of onTargets) {
@@ -6960,8 +7037,12 @@ export async function runOnce<E extends SettingsDeclaration>(
       purged.set(id, unchecked);
     }
   };
-  // Not one whose purge a later run may still read: of a kind that is off, or
-  // that has rows on a type it left.
+  // Whether the connector could send changes of the kind, though it doesn't now.
+  const mayCarry = (own: string): boolean =>
+    connector.onChange !== undefined &&
+    connector.types.find(({ type }) => type.id === own)?.direction !== "in";
+  // Not one of a kind whose changes aren't sent now, which Marfa keeps until they
+  // are, nor one whose purge a later run may still read, on a type its kind left.
   const sayLeft = (
     listed: ReadonlyMap<string, PurgedLink>,
     isWhole: boolean,
@@ -6978,6 +7059,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         readHere.has(id) ||
         purgedBeforehand.has(id) ||
         outbound.has(id) ||
+        (!spec.twoWay && mayCarry(of)) ||
         formerOn(of).length > 0 ||
         unreadPurges.some(({ type }) => type === of)
       )
@@ -6997,7 +7079,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     say(
       "purges-left",
       unread,
-      "Marfa's log doesn't show that to the connector",
+      "that was done while the connector didn't send such a change, or Marfa's log doesn't show it to the connector",
     );
     say("purges-left:restored", cameWith, `that was done before ${backup}`);
   };
@@ -7252,17 +7334,33 @@ export async function runOnce<E extends SettingsDeclaration>(
     const since = carriedKinds[type]?.since;
     return since !== undefined && since === restored?.at;
   };
-  // An owner's item that can't have waited in the backup to be made at the vendor
-  // is as new there as one made since.
-  const begunFor = (spec: Spec, item: Item): CarriedKind | undefined =>
-    beganRestored(spec.type) &&
-    ownersItem(spec, item) &&
-    restored?.owners?.includes(
-      `${applied.plan?.map.out(spec.type) ?? spec.type}+owner`,
-    ) !== true &&
-    createsWaited?.has(keyHash("", item.id)) !== true
-      ? undefined
-      : carriedKinds[spec.type];
+  // Its owner's items didn't sync as the kind was last on.
+  const isChosenAnew = ({ type, ownerItems }: Spec): boolean => {
+    const target = applied.plan?.map.out(type) ?? type;
+    return (
+      ownerItems?.sync === true &&
+      stored.watched !== undefined &&
+      !followsOwners(target) &&
+      stored.carried?.[type]?.owners !== target
+    );
+  };
+  // What the owner turns on brings each of their items along, whenever the kind
+  // began, but for one that may have waited in a backup to be made at the vendor.
+  const begunFor = (spec: Spec, item: Item): CarriedKind | undefined => {
+    const begun = carriedKinds[spec.type];
+    if (
+      !ownersItem(spec, item) ||
+      !(beganRestored(spec.type) || isChosenAnew(spec))
+    )
+      return begun;
+    return restored !== undefined &&
+      (restored.owners?.includes(
+        `${applied.plan?.map.out(spec.type) ?? spec.type}+owner`,
+      ) === true ||
+        createsWaited?.has(keyHash("", item.id)) === true)
+      ? { on: true, since: restored.at }
+      : undefined;
+  };
   const sayDropped = (): void => {
     for (const [key, message] of dropped.conditions()) raised.set(key, message);
   };
@@ -7603,7 +7701,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         let taken = (await rows.holderBeside(item.id, link)) !== undefined;
         if (!taken)
           try {
-            await rows.setLink(item, link);
+            await rows.setLink(item, link, "id");
           } catch (error) {
             if (!(error instanceof LinkTaken)) throw error;
             taken = true;
@@ -7819,7 +7917,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       rows.linkOf(current.properties) !== agreement.link
     ) {
       try {
-        await rows.setLink(current, agreement.link);
+        await rows.setLink(current, agreement.link, "id");
       } catch (error) {
         if (!(error instanceof LinkTaken)) throw error;
         linkTaken.set(id, id);
@@ -8275,7 +8373,11 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   // The key writes no link on a row that waits, so what is agreed alone holds the
   // one that the vendor gave its item, until a move writes it.
-  const linkWaiting = async (item: Item, value: string): Promise<void> => {
+  const linkWaiting = async (
+    item: Item,
+    value: string,
+    foundBy: FoundBy,
+  ): Promise<void> => {
     const kind = forRow(lane(item.type).spec, item);
     await store.fetch([item.id]);
     const agreement = store.get(item.id);
@@ -8290,6 +8392,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       vouch(kind, linkedAs(kind, item, value), {
         ...agreement,
         linking: value,
+        ...alikeBy(foundBy, value, agreement),
       }),
     );
     if ((await store.flush([item.id])).has(item.id))
@@ -8931,6 +9034,26 @@ export async function runOnce<E extends SettingsDeclaration>(
   const settledMeanwhile = (record: OutboundRecord): Agreement | undefined => {
     const held = store.get(record.change.item.id);
     return held?.settled === record.agreement?.settled ? undefined : held;
+  };
+  // The condition that says how the item gets back from a type that its kind has
+  // left. Marfa shows the key none on a closed one, but keeps the link of each
+  // that was purged.
+  const movedBy = (record: OutboundRecord): string | undefined => {
+    const { id, type: own } = record.change.item;
+    const name = connector.types.find(({ type }) => type.id === own)?.name;
+    if (
+      name === undefined ||
+      agreedIn(record)?.link === undefined ||
+      linksHere.has(id) ||
+      formerOn(own).length === 0
+    )
+      return undefined;
+    const asked = applied.waiting?.find(({ rewrite }) =>
+      rewrite.kinds.includes(name),
+    );
+    return asked === undefined
+      ? `mapping-former:${name}`
+      : rewriteKey(asked.rewrite);
   };
   const overtaken = async (
     record: OutboundRecord,
@@ -10520,8 +10643,10 @@ export async function runOnce<E extends SettingsDeclaration>(
             return [
               type,
               spec !== undefined && starting(spec)
-                ? { ...record, on: false }
-                : record,
+                ? { ...record, on: false, ...withOwners(type) }
+                : stored.carried?.[type]?.owners === undefined
+                  ? record
+                  : { ...record, ...withOwners(type) },
             ];
           }),
         ),
@@ -10941,6 +11066,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     const notSent: string[] = [];
     const removed: string[] = [];
     const binnedBefore: string[] = [];
+    // By a kind's own type, the link of each purged row whose item got another ID,
+    // by the natural key that the row was made with.
+    const renamedPurges = new Map<string, Map<string, string>>();
     // The kit's own purges, of what the vendor withdrew, carry nothing back.
     const ownPurges = new Set(
       [...read.rows]
@@ -11069,7 +11197,14 @@ export async function runOnce<E extends SettingsDeclaration>(
       const settling = seen.purged && (settlesPending(id) || changing(pending));
       let agreement = store.get(id);
       if (kind.owned === false && !settling) {
-        if (seen.purged) unvouched.add(id);
+        if (seen.purged) {
+          unvouched.add(id);
+          if (
+            !unchosenTrash(last) &&
+            (ownersItem(spec, last) || spec.otherKind?.(last) !== undefined)
+          )
+            notCarried.add(id);
+        }
         continue;
       }
       // Of two rows agreed under one link, the one that gives it up is new,
@@ -11088,6 +11223,16 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       if (seen.purged) {
         const agreed = agreedLink(kind, seen, last);
+        const named = agreed.agreed ?? rows.linkOf(last.properties);
+        if (
+          named !== undefined &&
+          last.source_id !== undefined &&
+          onTargets.get(last.type)?.has(named) === true
+        )
+          renamedPurges.set(
+            last.type,
+            new Map(renamedPurges.get(last.type)).set(last.source_id, named),
+          );
         const other = relinked.get(id);
         if (other !== undefined) relinkedPurged.set(id, other);
         relinked.delete(id);
@@ -11143,11 +11288,16 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (found?.is === "with another")
           notePurgedWith(last.type, last, found.link, found.position);
         else if (found?.is === "unvouched") notSent.push(id);
-        else if (found?.is === "purge") {
+        else if (found?.is === "purge" && alikeLinkOf(id) !== undefined) {
+          unvouched.add(id);
+          raised.set(`declined:${id}`, leftByLikeness(id, found.link));
+        } else if (found?.is === "purge") {
           purged.set(id, found.purge);
           if (found.link !== rows.linkOf(last.properties))
             relinkedPurges.set(id, { type: last.type, link: found.link });
         }
+        if (!kind.twoWay && found === undefined && !unchosenTrash(last))
+          notCarried.add(id);
         // Once the purge is kept, since it may go by what the journal alone says.
         if (letsGo === true) {
           refusedOutbound.delete(id);
@@ -11163,7 +11313,11 @@ export async function runOnce<E extends SettingsDeclaration>(
         });
         if (made === "unagreed") unagreed.add(id);
         else if (made === "from before") {
-          if (beganRestored(last.type)) dropped.note("made", last.type, id);
+          if (
+            beganRestored(last.type) ||
+            (ownersItem(spec, last) && isChosenAnew(on.spec))
+          )
+            dropped.note("made", last.type, id);
         } else if (made !== undefined) {
           store.set(id, made);
           order.add(id);
@@ -11199,6 +11353,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (rereads) await saveOutbound();
     sayDropped();
     for (const one of behinds) noteBehind(one, notSent);
+    await noteRenamedPurges(renamedPurges);
     isBehindKept = true;
     for (const [own, { target, off }] of applied.plan?.kinds ?? []) {
       const kept = leftRows.get(own);
@@ -11233,7 +11388,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     await findTaken();
     for (const [id, seen] of read.rows) {
-      if (seen.purged) readHere.add(id);
+      if (seen.purged && !notCarried.has(id)) readHere.add(id);
     }
     sayLeft(listed, read.incomplete === undefined);
     // What a stopped run was about to write is settled by the edges, whatever
@@ -11419,12 +11574,16 @@ export async function runOnce<E extends SettingsDeclaration>(
         await dropSharedPurgedWith();
       }
       check();
+      const sent = (changes: ReadonlyMap<string, Change>): Change[] =>
+        [...changes]
+          .filter(([id]) => alikeLinkOf(id) === undefined)
+          .map(([, change]) => change);
       preflighting = true;
       try {
         await connector.preflight(
           {
-            purges: withPurgedWith(inventory.values()),
-            trashes: withPurgedWith(trashes.values()),
+            purges: withPurgedWith(sent(inventory)),
+            trashes: withPurgedWith(sent(trashes)),
           },
           watchContext,
         );
@@ -11557,7 +11716,10 @@ export async function runOnce<E extends SettingsDeclaration>(
         }
         if (record.operation === "remake") remadeUnseen.add(id);
         suspend(
-          outOfSight(captured.kind === "created" ? "create" : record.operation),
+          outOfSight(
+            captured.kind === "created" ? "create" : record.operation,
+            movedBy(record),
+          ),
         );
         return;
       }

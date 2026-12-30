@@ -1316,10 +1316,23 @@ describe("a kind mapped onto a type that holds another kind's rows", () => {
         harness.server.purgeById(id);
         await ran();
         expect(sent()).toEqual([]);
+        const named = harness.problems()["purges-left"];
         await ran();
         expect(sent()).toEqual([]);
+        expect(named ?? harness.problems()["purges-left"]).toContain("made1");
       },
     );
+
+    it("says nothing of its purge where Marfa's own clean-up put it in the bin", async () => {
+      await changePlaces(mine);
+      harness.server.trash(id, null);
+      harness.server.purgeById(id);
+      for (let run = 0; run < 2; run += 1) {
+        await ran();
+        expect(sent()).toEqual([]);
+        expect(harness.problems()).not.toHaveProperty("purges-left");
+      }
+    });
 
     it("sends no purge of it as of the kind that takes the type in the same run", async () => {
       held.entries = [];

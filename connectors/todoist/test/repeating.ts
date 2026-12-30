@@ -65,7 +65,9 @@ export async function repeating({
     setClock();
     todoist.edit(
       task().id,
-      "day" in change ? { due: dueOn(change.day) } : { content: change.title },
+      "day" in change
+        ? { due: { ...task().due, date: `${change.day}${time}` } }
+        : { content: change.title },
     );
   };
   let row: string | undefined;
@@ -85,6 +87,10 @@ export async function repeating({
       day: dayThere(),
       title: task().content,
       isOpen: !task().checked,
+      ...(!isOnce && { repeats: task().due?.["is_recurring"] === true }),
+    }),
+    repeat: (nth) => ({
+      recurrence_text: `every day for ${String(nth + 1)} weeks`,
     }),
     completeThere: () => {
       setClock();

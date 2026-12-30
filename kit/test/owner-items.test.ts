@@ -407,6 +407,123 @@ describe("the owner's items of a kind's target", () => {
     expect(harness.problems()["owner-items-copies"]).toMatch(/^1 entry/);
   });
 
+  it("have a purge named that was made while the choice was off", async () => {
+    mapTo(true);
+    const { id } = harness.server.insert(
+      undefined,
+      { title: "Mine" },
+      target,
+      owner,
+    );
+    const held = service();
+    await runs(held);
+    mapTo(false, 2);
+    harness.server.trash(id);
+    harness.server.purgeById(id);
+    await runs(held, 1);
+    expect(harness.problems()["purges-left"]).toContain("s1");
+  });
+
+  it("have a purge of one go without a word where another item holds its link", async () => {
+    mapTo(true);
+    const { id } = harness.server.insert(
+      undefined,
+      { title: "Mine" },
+      target,
+      owner,
+    );
+    const held = service();
+    await runs(held);
+    harness.server.insert(
+      "a:s1",
+      { title: "Mine", vendor_id: "s1" },
+      target,
+      "test",
+    );
+    harness.server.trash(id);
+    harness.server.purgeById(id);
+    await runs(held, 1);
+    expect(changesTo(held, id)).toEqual(["created"]);
+    expect(Object.keys(harness.problems())).not.toContain("purges-left");
+  });
+
+  describe("made before the kind was turned off and on", () => {
+    const turn = (enabled: boolean, ownerItems: boolean): void => {
+      mapTo(ownerItems, harness.server.mapping.version + 1);
+      Object.assign(harness.server.mapping.kinds["entry"] ?? {}, { enabled });
+    };
+    const make = (title: string): string =>
+      harness.server.insert(undefined, { title }, target, owner).id;
+
+    it("reach the service once the choice is on", async () => {
+      mapTo(false);
+      const mine = make("Mine");
+      const held = service();
+      await runs(held);
+      turn(false, false);
+      await runs(held);
+      turn(true, false);
+      await runs(held);
+      expect(held.made).toEqual([]);
+      turn(true, true);
+      await runs(held);
+      expect(held.made).toEqual([mine]);
+      expect(harness.problems()).toEqual({});
+    });
+
+    it("reach the service where the choice is made with the kind's return", async () => {
+      mapTo(false);
+      const mine = make("Mine");
+      const held = service();
+      await runs(held);
+      turn(false, false);
+      await runs(held);
+      turn(true, true);
+      await runs(held);
+      expect(held.made).toEqual([mine]);
+    });
+
+    it("stay where the choice was on all along, and are counted", async () => {
+      mapTo(true);
+      const held = service();
+      await runs(held);
+      turn(false, true);
+      await runs(held);
+      const mine = make("Mine");
+      turn(true, true);
+      await runs(held, 1);
+      expect(held.made).toEqual([]);
+      expect(harness.problems()["from-before:test.entry"]).toMatch(/^1 row/);
+      harness.server.edit(mine, { title: "Mine again" });
+      await runs(held);
+      expect(held.made).toEqual([mine]);
+    });
+
+    it("stay where the kit then stopped the kind, and a run failed before it read the log", async () => {
+      mapTo(true);
+      const held = service();
+      await runs(held);
+      turn(false, true);
+      await runs(held);
+      const mine = make("Mine");
+      turn(true, true);
+      await runs(held, 1);
+      const type = harness.server.types.get(target);
+      if (type === undefined) throw new Error("not installed");
+      harness.server.types.delete(target);
+      await runs(held, 1);
+      harness.server.types.set(target, type);
+      harness.server.refuseWhere("GET /events", () => true, 503, "unavailable");
+      await harness.twoWay(held);
+      harness.server.stopRefusing();
+      await runs(held);
+      expect(held.made).toEqual([]);
+      harness.server.edit(mine, { title: "Mine again" });
+      await runs(held);
+      expect(held.made).toEqual([mine]);
+    });
+  });
+
   it("are archived, never deleted, when the service deletes its copy", async () => {
     mapTo(true);
     const mine = harness.server.insert(

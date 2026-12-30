@@ -157,7 +157,8 @@ export interface DiscussionComment {
   deleted: boolean;
   author: string | null;
   discussion: string;
-  replyTo: string | null;
+  // `null` on the discussion itself, `undefined` where the reply's place in Marfa stays as it is.
+  replyTo: string | null | undefined;
   repository: { node: string; name: string };
 }
 
@@ -490,7 +491,7 @@ export function discussionCommentEntry(
     source_id: comment.node,
     properties: {
       github_id: comment.node,
-      body: comment.deleted ? "" : unmarked(comment.body),
+      body: unmarked(comment.body),
       from: comment.author ?? "ghost",
       repository: comment.repository.name,
       ...(hidden !== undefined && { private: hidden }),
@@ -500,11 +501,13 @@ export function discussionCommentEntry(
     changed_at: comment.updatedAt,
     connections: {
       // A reply comments on the comment it answers, so it has no second link to the discussion.
-      [commentsOn]: [
-        comment.replyTo === null
-          ? { type: discussionType, id: comment.discussion }
-          : { type: commentType, id: comment.replyTo },
-      ],
+      ...(comment.replyTo !== undefined && {
+        [commentsOn]: [
+          comment.replyTo === null
+            ? { type: discussionType, id: comment.discussion }
+            : { type: commentType, id: comment.replyTo },
+        ],
+      }),
       [inThread]: [],
       [childOf]: [],
       [inRepository]: [{ type: repositoryType, id: comment.repository.node }],

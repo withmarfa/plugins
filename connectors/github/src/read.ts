@@ -67,6 +67,7 @@ import {
 import {
   discussionsRefusal,
   readNamedDiscussions,
+  repostedIn,
   syncDiscussions,
 } from "./discussions.js";
 import {
@@ -946,7 +947,13 @@ async function readAll(
       const since = await syncDiscussions(
         scoped,
         octokit,
-        { node, owner, name, hidden: privateIn(privacy, node) },
+        {
+          node,
+          owner,
+          name,
+          hidden: privateIn(privacy, node),
+          reposted: repostedIn(state),
+        },
         last,
         check,
         homesOf,
@@ -1225,6 +1232,8 @@ async function readAll(
         `unsettled:${node}`,
         `a create GitHub may have made in ${at.repository.full_name} is not found yet, so ${at.repository.full_name} is not read this run`,
       );
+      // The create is looked for through what is kept, which can be out of date.
+      await save(context.forScope(`repository:${node}`), node, next[node]);
       continue;
     }
     const checked = next[node]?.checked;
@@ -2372,7 +2381,7 @@ async function issuesOfComments(
 }
 
 async function readNamed(
-  context: Context,
+  context: Context & Pick<RootContext, "state">,
   listed: ReadonlyMap<
     string,
     { repository: RestRepository; installation: number }
@@ -2739,6 +2748,7 @@ async function readNamed(
         ),
       ),
       hidden: (node) => privateIn(privacy, node),
+      reposted: repostedIn(context.state),
       deferred: deferred.size > 0,
     });
     unseenDiscussions = read.unseen;

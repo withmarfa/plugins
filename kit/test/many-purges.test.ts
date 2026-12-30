@@ -120,7 +120,7 @@ function fixture(options: Options = {}) {
       if (change.kind === "updated") {
         await context.outbound.save(change, { request: null, baseline: null });
         if (use.moveTo !== undefined)
-          await context.setLink(change.item, use.moveTo(change.item));
+          await context.setLink(change.item, use.moveTo(change.item), "id");
         throw new Refused("read only");
       }
       if (change.kind !== "purged" && change.kind !== "trashed") return;
