@@ -17,7 +17,7 @@ function spelledAs(secret: string): string[] {
 
 // A vendor's ID can hold a person's address, as a calendar's does. Each gets a
 // mark of its own, since the key of a condition tells one ID from another. A
-// quote may stand inside an address but not open one, and `icon@2x.png` is a
+// quote may stand inside an address but not open one, and `@2x.png` ends a
 // file's name.
 const address =
   /[^\s"'`<>()[\]{},;:/|=][^\s"`<>()[\]{},;:/|=]{0,255}(?:@|%40)(?!\dx\.)(?:[a-z0-9-]{1,63}\.)+[a-z][a-z0-9-]{1,62}/gi;

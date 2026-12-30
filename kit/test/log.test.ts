@@ -17,8 +17,7 @@ it("shows an address in an ID as a mark of its own, and nothing else as one", ()
   ).toBe(
     `GET /calendars/${mine?.slice(15, 22) ?? ""}/events of ${mine?.slice(15, 22) ?? ""}.`,
   );
-  const plain =
-    "@withmarfa/client@0.0.187 at 09:00 @ home, of a@b, in icon@2x.png";
+  const plain = `@withmarfa/client@0.0.187 at 09:00 @ home, of a@b, in ${["icon", "2x.png"].join("@")}`;
   expect(logger.redact(plain)).toBe(plain);
 });
 
