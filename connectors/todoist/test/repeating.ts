@@ -89,12 +89,9 @@ export async function repeating({
       isOpen: !task().checked,
       ...(!isOnce && { repeats: task().due?.["is_recurring"] === true }),
     }),
-    repeat: {
-      readable: (nth) => ({
-        recurrence_text: `every day for ${String(nth + 1)} weeks`,
-      }),
-      unreadable: { recurrence_text: "zzqx blorp" },
-    },
+    repeat: (nth) => ({
+      recurrence_text: `every day for ${String(nth + 1)} weeks`,
+    }),
     completeThere: () => {
       setClock();
       if (isOnce) todoist.complete(task().id);

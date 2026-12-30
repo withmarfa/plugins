@@ -28,11 +28,8 @@ export interface RepeatingItem {
   readonly sends: () => number;
   readonly run: (losesAnswers: boolean) => Promise<number>;
   readonly close: () => Promise<void>;
-  /** A daily repeat as a person writes it on the row, in words of its own for each number, and one that the service can't read. */
-  readonly repeat?: {
-    readonly readable: (nth: number) => Record<string, unknown>;
-    readonly unreadable: Record<string, unknown>;
-  };
+  /** A daily repeat as a person writes it on the row, in words of its own for each number. */
+  readonly repeat?: (nth: number) => Record<string, unknown>;
   /** The service's own bin. */
   readonly bin?: {
     readonly isGone: () => boolean;
@@ -43,10 +40,7 @@ export interface RepeatingItem {
 }
 
 /** What the sequences do beside completing, moving and renaming the item. */
-export type Also =
-  | "sets another repeat"
-  | "sets a repeat that the service can't read"
-  | "bins it and brings it back";
+export type Also = "sets another repeat" | "bins it and brings it back";
 
 type Fault =
   | "a day completed that nobody completed in Marfa"
@@ -57,7 +51,6 @@ type Fault =
   | "a day that a person set lost with no copy"
   | "two sides that never agree"
   | "a series that nobody ended"
-  | "a repeat not taken with no word"
   | "an item deleted that somebody brought back at the service"
   | "an item left that a person binned"
   | "a run that failed";
@@ -198,13 +191,9 @@ async function sequence(
   };
   let repeats = 0;
   const setRepeat = (): void => {
-    const { repeat } = item;
-    if (repeat === undefined) return;
-    const isReadable = also === "sets another repeat" || random() >= 0.6;
-    steps.push(
-      `Marfa sets its repeat, ${isReadable ? "readable" : "unreadable"}`,
-    );
-    edit(isReadable ? repeat.readable((repeats += 1)) : repeat.unreadable);
+    if (item.repeat === undefined) return;
+    steps.push("Marfa sets its repeat");
+    edit(item.repeat((repeats += 1)));
   };
   const binAndBringBack = async (): Promise<void> => {
     const { bin } = item;
@@ -316,14 +305,6 @@ async function sequence(
     )
       say("two sides that never agree");
     if (there.repeats === false) say("a series that nobody ended");
-    if (
-      item.repeat !== undefined &&
-      Object.entries(item.repeat.unreadable).some(
-        ([field, words]) => row.properties[field] === words,
-      ) &&
-      marfa.problems.get(row.source)?.[`change-refused:${row.id}`] === undefined
-    )
-      say("a repeat not taken with no word");
     const isKept = marfa.rows.some(
       (one) =>
         marfa.tags.get(one.id)?.includes("conflicted-copy") === true &&

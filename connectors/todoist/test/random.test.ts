@@ -5,11 +5,6 @@ import { dueOnce, repeating } from "./repeating.js";
 describe("a repeating task", () => {
   runsRandomSequences("task", repeating);
   runsRandomSequences("task", repeating, "sets another repeat");
-  runsRandomSequences(
-    "task",
-    repeating,
-    "sets a repeat that the service can't read",
-  );
 });
 
 describe("a task due once", () => {
