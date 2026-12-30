@@ -18,7 +18,7 @@ From the repository root:
 Put the key in `APPLE_BRIDGE_KEY`. The check and the connector find the bridge's port in the bridge's own settings:
 
 ```sh
-APPLE_BRIDGE_KEY=<key> node --experimental-strip-types connectors/apple-notes/live/check.ts
+APPLE_BRIDGE_KEY=<key> node connectors/apple-notes/live/check.ts
 ```
 
 The key is never printed. The check removes `APPLE_BRIDGE_KEY` from its environment as soon as it reads it, and gives it to the connector only as its `apple_bridge_key` setting on the local Marfa server.

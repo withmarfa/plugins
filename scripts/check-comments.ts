@@ -1,7 +1,7 @@
 // Fails when a line a change adds carries a whole-line comment the repository's comment rule bans.
 //
-//   BASE=<commit> HEAD=<commit> node --experimental-strip-types scripts/check-comments.ts   in CI: the lines added from BASE to HEAD
-//   node --experimental-strip-types scripts/check-comments.ts --all                          every line of the checked files counts as added
+//   BASE=<commit> HEAD=<commit> node scripts/check-comments.ts   in CI: the lines added from BASE to HEAD
+//   node scripts/check-comments.ts --all                          every line of the checked files counts as added
 //
 // Banned: our own issue or pull request numbers, the two markers for work left undone, the phrases that describe history,
 // and a doc paragraph of more than four prose lines. The cases are in `scripts/test/check-comments.test.ts`.

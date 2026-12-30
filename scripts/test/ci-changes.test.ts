@@ -648,8 +648,8 @@ describe("each job reads its answer", () => {
         '. "$HOME/.cargo/env" && cargo test --locked',
         "",
       ].join("\n"),
-      'node --experimental-strip-types scripts/bundle-connectors.ts --version 0.0.0 --out "${RUNNER_TEMP}/bundles"',
-      'node --experimental-strip-types scripts/check-bundles.ts "${RUNNER_TEMP}/bundles"',
+      'node scripts/bundle-connectors.ts --version 0.0.0 --out "${RUNNER_TEMP}/bundles"',
+      'node scripts/check-bundles.ts "${RUNNER_TEMP}/bundles"',
       "pnpm proof --group rss",
     ]);
     const launcher = (jobs["bundles"]?.steps ?? []).find((step) =>
@@ -708,17 +708,16 @@ describe("each job reads its answer", () => {
     );
   });
 
-  it("runs the tests on the oldest Node the runtime supports and on the pinned one", () => {
+  it("runs the tests once, on the pinned Node", () => {
     const tests = jobs["tests"];
     expect(parseJobs()["tests"]?.strategy?.matrix).toEqual({
       shard: [1, 2, 3, 4],
-      node: [22, "pinned"],
     });
     const setup = (tests?.steps ?? []).find((step) =>
       step.uses?.startsWith("actions/setup-node@"),
     );
     expect(setup?.with?.["node-version"]).toBe(
-      "${{ matrix.node == 'pinned' && needs.changes.outputs.node || matrix.node }}",
+      "${{ needs.changes.outputs.node }}",
     );
   });
 
@@ -743,7 +742,7 @@ describe("each job reads its answer", () => {
     );
     expect(commands("plugins")).toEqual([
       "scripts/monorepo.sh",
-      "node --experimental-strip-types scripts/check-plugins.ts",
+      "node scripts/check-plugins.ts",
     ]);
   });
 
@@ -815,14 +814,11 @@ describe("each job reads its answer", () => {
     const test = (jobs["tests"]?.steps ?? []).find((step) =>
       step.run?.includes("vitest run"),
     );
-    // The tests also fan out over the Node versions, so `job-total` is not
-    // the number of shards: the matrix says how many there are.
-    expect(parseJobs()["tests"]?.strategy?.matrix?.shard).toHaveLength(4);
     expect(test?.env).toEqual({
       SCOPE: "${{ needs.changes.outputs.scope }}",
       SHARD: "${{ matrix.shard }}/4",
       MARFA_SANDBOX_BIN:
-        "${{ matrix.node == 'pinned' && format('{0}/cargo/x86_64-unknown-linux-musl/release/sandbox', runner.temp) || '' }}",
+        "${{ runner.temp }}/cargo/x86_64-unknown-linux-musl/release/sandbox",
     });
     expect(test?.run).toContain('--shard "${SHARD}"');
     expect(test?.run).toContain("--passWithNoTests");
@@ -918,7 +914,7 @@ function parseJobs() {
           "timeout-minutes"?: number;
           strategy?: {
             "fail-fast"?: boolean;
-            matrix?: { shard?: number[]; node?: (number | string)[] };
+            matrix?: { shard?: number[] };
           };
         }
       >;

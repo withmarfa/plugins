@@ -17,7 +17,7 @@ WithMarfa's plugins for Marfa. A plugin is what an owner adds to a Marfa: a conn
 
 ## Commands
 
-Use Node 22.13 or later. No Marfa checkout is needed.
+Use Node 26 or later. No Marfa checkout is needed.
 
 - `pnpm install --frozen-lockfile`, then `pnpm build`. The tests and the proof run built code, so build again after a change.
 - `pnpm typecheck`, `pnpm lint`, `pnpm format:check`.
@@ -36,7 +36,7 @@ Use Node 22.13 or later. No Marfa checkout is needed.
 - **A connector reaches its vendor only through `guardedFetch`** (`@withmarfa/connector/fetch`), which refuses private and loopback addresses that the host's sandbox cannot. Lint refuses other ways to the network, but cannot see inside a library: hand `guardedFetch` to a library that sends its own requests, as the GitHub connector does with Octokit.
 - **A connector reads a setting that names its vendor's address with `providerAddress`,** given the vendor's origin as a constant in its code, so a credential goes only there.
 - **The transport to Marfa is `@withmarfa/client`** and nothing else.
-- **A connector runs on Node 22.12 or later,** and on the Node that `host/node.json` pins, which the host carries.
+- **A connector needs Node 26 or later.** The connector host carries the release that `host/node.json` pins.
 
 ## Secrets, privacy and telemetry
 

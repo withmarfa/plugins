@@ -442,7 +442,7 @@ interface WasmInstance {
   readonly exports: object;
 }
 
-// `@types/node` 22 declares no `WebAssembly`; this is the part used.
+// `@types/node` 26 declares no `WebAssembly`; this is the part used.
 const { WebAssembly: wasm } = globalThis as unknown as {
   WebAssembly: {
     compile(bytes: ArrayBuffer): Promise<object>;

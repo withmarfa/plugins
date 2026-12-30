@@ -35,7 +35,7 @@ const madeFile = join(
   selfTest ? "made-self-test.json" : "made.json",
 );
 
-const usage = `Usage: node --experimental-strip-types connectors/raindrop/live/check.ts [--self-test | --clean]
+const usage = `Usage: node connectors/raindrop/live/check.ts [--self-test | --clean]
 
   (no option)   Run the check against the Raindrop account whose test token
                 is in RAINDROP_TEST_TOKEN.

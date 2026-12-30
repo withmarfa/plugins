@@ -1,7 +1,7 @@
 // The Node release the connector host carries, pinned in `host/node.json` by version and the SHA-256 of each official archive. `update` and `verify` need `gpg`.
-//   node --experimental-strip-types scripts/node-pin.ts fetch <platform> --out <folder>
-//   node --experimental-strip-types scripts/node-pin.ts update <version>   (a release of the same major version)
-//   node --experimental-strip-types scripts/node-pin.ts verify
+//   node scripts/node-pin.ts fetch <platform> --out <folder>
+//   node scripts/node-pin.ts update <version>   (a release of the same major version)
+//   node scripts/node-pin.ts verify
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";

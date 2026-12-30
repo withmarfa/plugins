@@ -286,8 +286,6 @@ describe("bundling the host", () => {
     execFileSync(
       process.execPath,
       [
-        "--experimental-strip-types",
-        "--no-warnings",
         "--input-type=module",
         "--eval",
         `const { bundleHost } = await import(${JSON.stringify(join(here, "scripts", "release", "host-archive.ts"))}); await bundleHost(${JSON.stringify(join(out, "host.mjs"))}, { repository: ${JSON.stringify(defaultRepository)} });`,

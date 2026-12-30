@@ -5,7 +5,7 @@
   "type": "module",
   "packageManager": "pnpm@12.31.0",
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=26"
   },
   "scripts": {
     "build": "tsc -b",
@@ -14,14 +14,14 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",
-    "connectors:generate": "node --experimental-strip-types scripts/connector-plugins.ts",
-    "connectors:check": "node --experimental-strip-types scripts/connector-plugins.ts --check",
-    "kit:compare": "node --experimental-strip-types scripts/compare-kits.ts",
+    "connectors:generate": "node scripts/connector-plugins.ts",
+    "connectors:check": "node scripts/connector-plugins.ts --check",
+    "kit:compare": "node scripts/compare-kits.ts",
     "proof": "node scripts/dist/proof/main.js"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "^22.20.8",
+    "@types/node": "^26.6.12",
     "eslint": "^10.17.0",
     "prettier": "^3.10.3",
     "typescript": "~6.0.3",

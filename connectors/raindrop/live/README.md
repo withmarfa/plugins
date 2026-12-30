@@ -26,7 +26,7 @@ From the repository root:
 Put the token in `RAINDROP_TEST_TOKEN` and run:
 
 ```sh
-RAINDROP_TEST_TOKEN=<token> node --experimental-strip-types connectors/raindrop/live/check.ts
+RAINDROP_TEST_TOKEN=<token> node connectors/raindrop/live/check.ts
 ```
 
 The token is never printed or logged, and never reaches Marfa or the
@@ -36,7 +36,7 @@ WithMarfa's workbench does:
 
 ```sh
 aic-infisical-run --project-id ef9f1c46-c9ef-443d-836d-cb19c68d711f --env staging --path /local -- \
-  node --experimental-strip-types connectors/raindrop/live/check.ts
+  node connectors/raindrop/live/check.ts
 ```
 
 The check exits `0` when every statement holds, `1` when any fails, and `2`

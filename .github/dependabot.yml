@@ -27,10 +27,9 @@ updates:
           - "*"
         update-types:
           - "major"
-    # `@types/node` follows the oldest Node major `engines` names, so newer
-    # types never allow an API the runtime lacks. Look again when `engines`
-    # moves. typescript-eslint 8 admits TypeScript below 6.1. Look again when
-    # its peer range admits 7.
+    # `@types/node` follows the Node major `host/node.json` pins: move both by hand.
+    # typescript-eslint 8 admits TypeScript below 6.1. Look again when its peer
+    # range admits 7.
     ignore:
       - dependency-name: "@types/node"
         update-types:

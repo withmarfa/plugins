@@ -88,7 +88,7 @@ jobs:
           node-version: 26
           cache: pnpm
       - if: ${{ github.event_name == 'pull_request' }}
-        run: node --experimental-strip-types --no-warnings scripts/check-comments.ts
+        run: node scripts/check-comments.ts
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
@@ -109,12 +109,11 @@ jobs:
         run: pnpm exec vitest run scripts/test/tree.test.ts
 
   # The unit tests, in shards that each run a share of the test files, on the
-  # oldest Node the connector runtime supports and on the Node the connector
-  # host carries (`host/node.json`). A change to one connector alone runs that
-  # connector's tests (`scope`); anything else runs them all. A test that fails
-  # runs once more and is reported.
+  # Node the connector host carries (`host/node.json`). A change to one
+  # connector alone runs that connector's tests (`scope`); anything else runs
+  # them all. A test that fails runs once more and is reported.
   tests:
-    name: Tests ${{ matrix.shard }}/4 on ${{ matrix.node == 'pinned' && 'the pinned Node' || format('Node {0}', matrix.node) }}
+    name: Tests ${{ matrix.shard }}/4
     needs: changes
     if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]') && needs.changes.outputs.full != 'false' && (needs.changes.result != 'success' || needs.changes.outputs.tests != 'false') }}
     runs-on: ubuntu-latest
@@ -123,7 +122,6 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
-        node: [22, pinned]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -131,20 +129,19 @@ jobs:
           dest: ${{ runner.temp }}/setup-pnpm
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ matrix.node == 'pinned' && needs.changes.outputs.node || matrix.node }}
+          node-version: ${{ needs.changes.outputs.node }}
           cache: pnpm
       - run: scripts/monorepo.sh
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - name: Compile the Linux launcher
-        if: ${{ matrix.node == 'pinned' }}
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/cargo
         run: sh scripts/release/compile-native-launcher.sh
       - env:
           SCOPE: ${{ needs.changes.outputs.scope }}
           SHARD: ${{ matrix.shard }}/4
-          MARFA_SANDBOX_BIN: ${{ matrix.node == 'pinned' && format('{0}/cargo/x86_64-unknown-linux-musl/release/sandbox', runner.temp) || '' }}
+          MARFA_SANDBOX_BIN: ${{ runner.temp }}/cargo/x86_64-unknown-linux-musl/release/sandbox
         run: |
           paths=()
           if [ -n "${SCOPE}" ] && [ "${SCOPE}" != all ]; then
@@ -199,7 +196,7 @@ jobs:
         with:
           node-version: 26
       - run: scripts/monorepo.sh
-      - run: node --experimental-strip-types scripts/check-plugins.ts
+      - run: node scripts/check-plugins.ts
 
   # Bundles each connector into the one file the connector host runs, then runs
   # them on the Node the host carries (`host/node.json`) as the host will:
@@ -242,11 +239,11 @@ jobs:
           fi
           . "$HOME/.cargo/env" && cargo test --locked
       - name: Bundle every connector
-        run: node --experimental-strip-types scripts/bundle-connectors.ts --version 0.0.0 --out "${RUNNER_TEMP}/bundles"
+        run: node scripts/bundle-connectors.ts --version 0.0.0 --out "${RUNNER_TEMP}/bundles"
       - name: Run each bundle's --help under the permission flags
         env:
           MARFA_SANDBOX_BIN: ${{ runner.temp }}/cargo/x86_64-unknown-linux-musl/release/sandbox
-        run: node --experimental-strip-types scripts/check-bundles.ts "${RUNNER_TEMP}/bundles"
+        run: node scripts/check-bundles.ts "${RUNNER_TEMP}/bundles"
       - name: Run the RSS proof group from its bundle
         env:
           PROOF_BUNDLES: ${{ runner.temp }}/bundles
@@ -254,8 +251,7 @@ jobs:
         run: pnpm proof --group rss
 
   # The tests that start the macOS sandbox, with the Node the host carries,
-  # which they fetch and check. `vitest.config.ts` leaves them out on a Node
-  # older than its major version, hence the pinned Node to run them.
+  # which they fetch and check.
   macos:
     name: Sandbox on macOS
     needs: changes

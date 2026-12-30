@@ -668,11 +668,7 @@ describe("the generated plugin folder of each connector", () => {
   it("is the same whatever settings the caller's environment holds", async () => {
     const done = await run(
       process.execPath,
-      [
-        "--experimental-strip-types",
-        join(root, "scripts/connector-plugins.ts"),
-        "--check",
-      ],
+      [join(root, "scripts/connector-plugins.ts"), "--check"],
       {
         cwd: root,
         env: { ...process.env },

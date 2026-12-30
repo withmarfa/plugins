@@ -30,7 +30,7 @@ const args = new Set(
 const selfTest = args.has("--self-test");
 const writing = args.has("--write");
 
-const usage = `Usage: node --experimental-strip-types connectors/apple-notes/live/check.ts [--write [--folder <name>]] [--self-test]
+const usage = `Usage: node connectors/apple-notes/live/check.ts [--write [--folder <name>]] [--self-test]
 
   (no option)       Run the check against the Apple bridge on this Mac, with
                     the apple-notes key in APPLE_BRIDGE_KEY.

@@ -274,8 +274,6 @@ function decodersFor(header: string | undefined): Transform[] {
         );
         break;
       case "zstd":
-        // Node 22.12 has no zstd decoder (Node 22.15 added it).
-        if (typeof zlib.createZstdDecompress !== "function") return [];
         decoders.push(
           zlib.createZstdDecompress({
             flush: zlib.constants.ZSTD_e_continue,

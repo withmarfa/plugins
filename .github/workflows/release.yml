@@ -81,7 +81,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: node --experimental-strip-types scripts/release/release.ts absent --tag "${TAG}"
+        run: node scripts/release/release.ts absent --tag "${TAG}"
       - run: scripts/monorepo.sh
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
@@ -100,7 +100,7 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/cargo
         run: |
           if [ "${EVENT}" = push ]; then version="${TAG#v}"; else version="${REQUESTED}"; fi
-          node --experimental-strip-types scripts/release/release.ts build --version "${version}" --out release-assets
+          node scripts/release/release.ts build --version "${version}" --out release-assets
           for arch in x64 arm64; do
             case "$arch" in
               x64) machine='Advanced Micro Devices X86-64' ;;
@@ -205,4 +205,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
-        run: node --experimental-strip-types scripts/release/release.ts publish --tag "${TAG}" --dir release-assets --proof "${BUNDLE}"
+        run: node scripts/release/release.ts publish --tag "${TAG}" --dir release-assets --proof "${BUNDLE}"
