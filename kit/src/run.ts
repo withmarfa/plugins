@@ -1640,8 +1640,9 @@ function returning(
   };
   const candidates =
     former === undefined ? [row.properties, ...versions] : versions;
+  const { carriedAs } = agreement;
   const isKnownEmpty = (field: string): boolean =>
-    agreement.carriedAs?.unheard?.includes(field) === false;
+    carriedAs === undefined || carriedAs.unheard?.includes(field) === false;
   const edited = new Set<string>();
   const older: string[] = [];
   const restored: Record<string, string> = {};

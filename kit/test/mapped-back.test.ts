@@ -147,6 +147,16 @@ describe("a field on the way back to the kind's own type", () => {
     expect(sent()).toEqual(before);
   });
 
+  it("stays an empty text where a person emptied one made on the other type", async () => {
+    carry(mine, all);
+    await ran();
+    harness.server.edit(row().id, { note: "" });
+    serviceSets({ note: null });
+    await ran();
+    await movedOnto(own);
+    expect(row().properties["note"]).toBe("");
+  });
+
   it("holds the service's value where the other type had no place for it, and the owner's own", async () => {
     await ran();
     harness.server.edit(row().id, { extra: "the owner's" });
