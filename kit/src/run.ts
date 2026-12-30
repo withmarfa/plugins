@@ -8375,7 +8375,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     Reflect.deleteProperty(next, "attempted");
     Reflect.deleteProperty(next, "declined");
     Reflect.deleteProperty(next, "delivered");
-    if (change.kind === "trashed") next.missed ??= 0;
+    if (change.kind === "trashed") {
+      next.missed ??= 0;
+      next.trashFields = [...kind.fields];
+    }
     if (Object.keys(waiting).length > 0) next.waiting = waiting;
     next = statusUnsent(
       kind.fieldMap,
@@ -10148,6 +10151,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     // A vendor makes a row live; a state beside the create is carried next.
     const later = creates && item.state !== "active";
     const state = later ? "active" : agreedState(item.state);
+    // The vendor holds nothing of an item whose trash it answers with the link
+    // alone, so all that a later read states of it is news.
+    const isGone =
+      answered !== undefined &&
+      (answered.keep ?? []).length === 0 &&
+      Object.keys(answered.properties).every((one) => one === kind.link);
     let next = carried({
       fields: kind.fields,
       observe: (field) => kind.observed?.has(field) === true,
@@ -10156,8 +10165,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       state,
       changed,
       answered:
-        answered !== undefined && state === "trashed"
-          ? lane(kind.type).rows.narrowed(answered)
+        answered !== undefined && state === "trashed" && !isGone
+          ? lane(kind.type).rows.narrowed(answered, true)
           : answered,
       ...(isStart && {
         unfilled: kind.fields.filter(
@@ -10189,6 +10198,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       typeof delivered === "string"
     )
       next.delivered = delivered;
+    if (changeKind === "trashed" && !isGone)
+      next.trashFields = [...kind.fields];
     if (field !== undefined && previous !== undefined) {
       // Answers are partial. Only a reported word or clear is an observation.
       const observation = answered?.properties[field];

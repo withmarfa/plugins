@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Change, Entry } from "../src/define.js";
+import type { KindMapping } from "../src/mapping.js";
 import { Declined, Unreachable } from "../src/rows.js";
 import {
   Harness,
@@ -10,6 +11,8 @@ import {
   type Vendor,
 } from "./harness.js";
 import { start } from "./installed.js";
+
+type Fields = NonNullable<KindMapping["fields"]>;
 
 let harness: Harness;
 beforeEach(async () => {
@@ -568,6 +571,17 @@ describe("a kind that revives", () => {
         expect(now()).toEqual(["trashed", "open"]);
       });
 
+      it("stays there where the vendor reads the word back as a coarser one", async () => {
+        await begin("dropped");
+        held.readBack = { dropped: "done" };
+        held.entries = [at("done")];
+        await run();
+        expect(now()).toEqual(["trashed", "open"]);
+        held.entries = [at("open")];
+        await run();
+        expect(now()).toEqual(["active", "open"]);
+      });
+
       it("stays there where the mapping then lands the word elsewhere", async () => {
         await begin("dropped");
         const { mapping } = harness.server;
@@ -582,6 +596,137 @@ describe("a kind that revives", () => {
         await run();
         expect(now()).toEqual(["trashed", "open"]);
       });
+    },
+  );
+
+  describe.each([true, "delivered"] as const)(
+    "with revive as %s, a row in the bin whose fields the owner maps",
+    (revive) => {
+      const whole = { title: "One", note: "Theirs", status: "open" };
+      const entry = (properties: Record<string, string>): Entry => ({
+        source_id: "a:1",
+        properties: { vendor_id: "1", ...properties },
+      });
+      const title = { title: { from: "title" } };
+      let held: Vendor;
+      let id: string;
+      const map = (fields: Fields): void => {
+        const { mapping } = harness.server;
+        mapping.kinds["entry"] = {
+          enabled: true,
+          target_type: "my.thing",
+          fields,
+        };
+        mapping.version += 1;
+        harness.server.saveMapping();
+      };
+      const run = async (): Promise<void> => {
+        expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+      };
+      const state = (): string => harness.server.byId(id).state;
+      const binned = async (fields: Fields, answer: Entry): Promise<void> => {
+        const status = {
+          type: "status",
+          status_values: [
+            { value: "open", group: "not_started" },
+            { value: "done", group: "completed" },
+          ],
+        } as never;
+        const kindType = {
+          ...linkedType,
+          fields: { ...linkedType.fields, status },
+        };
+        harness.server.types.set(linkedType.id, { ...kindType });
+        harness.server.installType({
+          ...kindType,
+          id: "my.thing",
+          fields: { ...kindType.fields, summary: { type: "string" } },
+        });
+        map(fields);
+        held = {
+          ...vendor([entry(whole)]),
+          kindType,
+          kindFields: [...testFields, "status"],
+          revive,
+          answer: ({ kind }) => (kind === "trashed" ? answer : held.entries[0]),
+        };
+        await run();
+        ({ id } = harness.server.row("a:1"));
+        harness.server.trash(id);
+      };
+
+      it.each([
+        ["a template, the answer the link alone", "{{ title + '!' }}", {}],
+        [
+          "a template, the answer without its field",
+          "{{ title + '!' }}",
+          { status: "open" },
+        ],
+        ["a fixed value, the answer the link alone", undefined, {}],
+      ])(
+        "comes back once its item does, its title from %s",
+        async (_, template, answer) => {
+          const source = template === undefined ? { fixed: "F" } : { template };
+          await binned({ title: source }, entry(answer));
+          held.entries = [];
+          await run();
+          expect(harness.problems()).toEqual({});
+          await run();
+          expect(state()).toBe("trashed");
+          held.entries = [entry(whole)];
+          await run();
+          expect(state()).toBe("active");
+        },
+      );
+
+      it.each<[string, Fields]>([
+        ["a field", { note: { from: "note" } }],
+        ["a status", { status: { from: "status" } }],
+        ["a template", { summary: { template: "{{ note + '!' }}" } }],
+        ["a fixed value", { summary: { fixed: "F" } }],
+      ])(
+        "stays there where the mapping adds %s, until the vendor changes what was agreed",
+        async (_, added) => {
+          await binned(title, entry({ ...whole, status: "done" }));
+          held.entries = [entry({ ...whole, status: "done" })];
+          await run();
+          map({ ...title, ...added });
+          await run();
+          await run();
+          expect(state()).toBe("trashed");
+          held.entries = [entry({ ...whole, title: "Two" })];
+          await run();
+          expect(harness.server.byId(id)).toMatchObject({
+            state: "active",
+            properties: { title: "Two" },
+          });
+        },
+      );
+
+      it.each(["was declined"])(
+        "stays there where the mapping adds a field and its trash %s",
+        async (how) => {
+          await binned(title, entry(whole));
+          if (how === "was declined")
+            held.pushFail = { id, error: new Declined("not yours") };
+          else held.carries = [];
+          await run();
+          held.pushFail = undefined;
+          held.carries = undefined;
+          await run();
+          map({ ...title, note: { from: "note" } });
+          await run();
+          await run();
+          expect(state()).toBe("trashed");
+          harness.server.restore(id);
+          await run();
+          await run();
+          expect(harness.server.byId(id)).toMatchObject({
+            state: "active",
+            properties: { note: "Theirs" },
+          });
+        },
+      );
     },
   );
 

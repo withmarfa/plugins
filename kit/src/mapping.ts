@@ -338,8 +338,13 @@ export class FieldMap {
 
   // A value that cannot be written, such as a template that fails or a word
   // whose group the target lacks, is named in `unwrittenKey`, so the row keeps
-  // what it holds there, and raises a condition.
-  entry(entry: Entry, id?: string): { entry: Entry; faults: FieldFaults } {
+  // what it holds there, and raises a condition. The answer to a trash writes
+  // nothing, so there a template that fails only states no value.
+  entry(
+    entry: Entry,
+    id?: string,
+    isTrashed = false,
+  ): { entry: Entry; faults: FieldFaults } {
     const given = cleaned(entry.properties);
     const raw = entry.properties;
     const properties: Record<string, unknown> = {};
@@ -396,9 +401,10 @@ export class FieldMap {
         this.kindFields.map((one) => [one, given[one] ?? null]),
       );
       const rendered = render(source.template, context);
-      if (rendered.fault === undefined) {
+      if (rendered.fault === undefined || isTrashed) {
         // Still rendered, since a new row has nothing to keep.
-        if (rendered.text !== "") properties[key] = rendered.text;
+        if (rendered.text !== undefined && rendered.text !== "")
+          properties[key] = rendered.text;
         const reads = (name: string) =>
           templateNames(source.template).includes(name);
         if (entry.keep?.some(reads) === true) unwritten.push(key);

@@ -1151,12 +1151,12 @@ export class Rows {
     );
   }
 
-  narrowed(given: Entry): Entry {
+  narrowed(given: Entry, isTrashed = false): Entry {
     let entry = given;
     const mapped = this.kind.fieldMap;
     if (mapped !== undefined) {
       // Mapped from every field the vendor gave, before any is left out.
-      const shaped = mapped.entry(given);
+      const shaped = mapped.entry(given, undefined, isTrashed);
       for (const [key, message] of shaped.faults)
         this.hooks.condition(key, message);
       entry = shaped.entry;
@@ -2294,13 +2294,14 @@ export class Rows {
 
   private unchangedSince(agreement: Agreement, entry: Entry): boolean {
     const { fields, derived } = this.kind;
-    const compared = fields.filter((field) => !derived.has(field));
-    const status = this.statusField();
-    const { trashWord } = agreement;
+    const { trashFields, trashWord } = agreement;
+    const compared = fields.filter(
+      (field) => !derived.has(field) && trashFields?.includes(field) !== false,
+    );
+    const status = compared.find((field) => field === this.statusField());
     if (
       trashWord !== undefined &&
       status !== undefined &&
-      compared.includes(status) &&
       entry.keep?.includes(status) !== true
     ) {
       // Where each landed says nothing: two of the vendor's words can land as one,
@@ -2308,8 +2309,12 @@ export class Rows {
       const word =
         held(entry.properties, statusVendorKey) ??
         held(entry.properties, status);
+      const { vendor } = this.asRead({
+        ...agreement,
+        vendor: { ...agreement.vendor, [status]: trashWord },
+      });
       return (
-        mark(word) === trashWord &&
+        mark(word) === at(vendor, status) &&
         unchangedAtVendor(
           agreement,
           compared.filter((field) => field !== status),

@@ -750,6 +750,7 @@ export function fits(agreement: Agreement, spare = 0): boolean {
     edges: undefined,
     sent: undefined,
     beside: undefined,
+    trashFields: undefined,
   });
   return Buffer.byteLength(rest) <= recordBytes - spare;
 }
@@ -1078,6 +1079,7 @@ export class Store {
       "beforeTrash",
       "newer",
       "trashWord",
+      "trashFields",
       "beside",
       "occurrence",
       "unsaid",
@@ -1100,6 +1102,7 @@ export class Store {
       Reflect.deleteProperty(next, "beforeTrash");
       Reflect.deleteProperty(next, "newer");
       Reflect.deleteProperty(next, "trashWord");
+      Reflect.deleteProperty(next, "trashFields");
       Reflect.deleteProperty(next, "missed");
     }
     if (
@@ -1124,7 +1127,14 @@ export class Store {
     );
     Reflect.deleteProperty(next, "moved");
     if (moved.length > 0) next.moved = Object.fromEntries(moved);
-    for (const key of ["begun", "unsaid", "edges", "sent", "beside"] as const)
+    for (const key of [
+      "begun",
+      "unsaid",
+      "edges",
+      "sent",
+      "beside",
+      "trashFields",
+    ] as const)
       if (next[key] !== undefined && !fitsWhole(next))
         Reflect.deleteProperty(next, key);
     for (const key of ["unsent", "theirs", "edited", "moved"] as const)
