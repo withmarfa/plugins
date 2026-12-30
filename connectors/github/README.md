@@ -58,7 +58,7 @@ If GitHub takes only part of an edit, such as the title but not the labels, or a
 The items of a repository that you take out of the App are archived, and come back once you add it again. A change that you make to such an item meanwhile waits: an edit, a trash or a restore of an issue or a comment, an edit or a restore of a discussion, a new issue or discussion in the repository, and a new comment on what is in it. The condition `unreachable-in:<repository node ID>` names the repository and says how many changes wait.
 
 - **Once the repository is back,** the next runs send what waited. If GitHub changed the same field meanwhile, the later change wins, [as for any other edit](#a-change-made-in-both-places). A trash waits one more run, which counts it for [a large batch](#what-a-new-row-the-bin-and-a-restore-do-on-github).
-- **If the repository never comes back,** the change waits for good and the condition stands. Marfa keeps the item as you left it. To end the wait of an edit, set the field back to what it was. To end the wait of a trash or a restore, delete the item for good in Marfa. Nothing is then sent to GitHub.
+- **If the repository never comes back,** the change waits for good and the condition stands. Marfa keeps the item as you left it. To end the wait of an edit, set the field back to what it was. To end the wait of a trash, a restore or a new item, delete the item for good in Marfa. Nothing is then sent to GitHub.
 - **What doesn't wait.** The connector doesn't close or delete anything on GitHub for an item that you delete for good meanwhile, whether or not its trash waited. It also doesn't send a change to an item whose mapping [leaves out the connection to its repository](#map-a-kind-onto-another-type), or a new comment on such an item, because only that connection says which repository the item is in. The condition `target-gone:<id>` names each one.
 
 An issue, a discussion or a comment that was deleted on GitHub, in a repository that the App still reads, doesn't wait either. The change isn't sent, and `target-gone:<id>` names it.
@@ -68,7 +68,7 @@ An issue, a discussion or a comment that was deleted on GitHub, in a repository 
 When GitHub gives no answer to a new or restored comment, the comment may be there all the same. The connector ends each comment that it posts with a mark that GitHub's pages don't show, and looks for that mark on the issue or discussion before it posts the comment again.
 
 - **While it can't look,** such as while the App is uninstalled, the comment waits, and a condition names it. At most the repository of the issue or discussion isn't read meanwhile, and `unsettled:<repository node ID>` says so. Every other repository is read as usual.
-- **If you put a new comment in the bin before a run finds it,** the one on GitHub comes into Marfa as an item of its own. The condition `unanswered-create-trashed:<id>` says so. To delete it from GitHub, put that item in the bin.
+- **If you put a new or restored comment in the bin before a run finds it,** the one on GitHub comes into Marfa as an item of its own. For a new comment, the condition `unanswered-create-trashed:<id>` says so. To delete it from GitHub, put that item in the bin.
 
 ## Add it
 
