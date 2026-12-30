@@ -283,6 +283,10 @@ export interface Agreement {
   // What the vendor changed of a row in the bin since the two sides agreed, which
   // the row takes once it is out of the bin. `Store.set` carries it until then.
   newer?: Newer;
+  // The mark of the vendor's status word in its answer to the trash, as `paired`
+  // keeps the one from before. `Store.set` carries it until the row is agreed out
+  // of the bin.
+  trashWord?: string;
   // The `since` of the beginning of its kind the row was settled for, `unsettled`
   // or as `settledPartly` answers.
   settled?: string;
@@ -1636,7 +1640,7 @@ export interface CarriedInput {
 export function carried(input: CarriedInput): Agreement {
   const { fields, properties, state, changed, answered } = input;
   // A field the answer keeps says nothing of what the vendor holds.
-  const unknown = new Set(answered?.keep);
+  const unknown = answered === undefined ? new Set() : leftAsHeld(answered);
   const stated = cleaned(answered?.properties ?? {});
   let agreement = input.agreement;
   if (state !== "trashed") agreement = outOfBin(agreement);

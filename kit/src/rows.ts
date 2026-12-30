@@ -1150,7 +1150,7 @@ export class Rows {
     );
   }
 
-  private narrowed(given: Entry): Entry {
+  narrowed(given: Entry): Entry {
     let entry = given;
     const mapped = this.kind.fieldMap;
     if (mapped !== undefined) {
@@ -2288,7 +2288,30 @@ export class Rows {
   }
 
   private unchangedSince(agreement: Agreement, entry: Entry): boolean {
-    const status = this.kind.fieldMap?.statusField() ?? this.kind.statusField;
+    const { fields, derived } = this.kind;
+    const compared = fields.filter((field) => !derived.has(field));
+    const status = this.statusField();
+    const { trashWord } = agreement;
+    if (
+      trashWord !== undefined &&
+      status !== undefined &&
+      compared.includes(status) &&
+      entry.keep?.includes(status) !== true
+    ) {
+      // Where each landed says nothing: two of the vendor's words can land as one,
+      // and the mapping can have moved one since.
+      const word =
+        held(entry.properties, statusVendorKey) ??
+        held(entry.properties, status);
+      return (
+        mark(word) === trashWord &&
+        unchangedAtVendor(
+          agreement,
+          compared.filter((field) => field !== status),
+          entry,
+        )
+      );
+    }
     const word = held(entry.properties, statusVendorKey);
     const last = agreement.paired && lastVendorWord(agreement.paired);
     // A word the row has no place for is still a word the vendor gave.
@@ -2300,11 +2323,7 @@ export class Rows {
       last !== word
     )
       return false;
-    return unchangedAtVendor(
-      this.asRead(agreement),
-      this.kind.fields.filter((field) => !this.kind.derived.has(field)),
-      entry,
-    );
+    return unchangedAtVendor(this.asRead(agreement), compared, entry);
   }
 
   private afterSent(

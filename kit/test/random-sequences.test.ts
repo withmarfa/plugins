@@ -690,6 +690,9 @@ class Sequence {
   private readonly empties: boolean;
   // The service has a second word that ends an item.
   private readonly drops: boolean;
+  // The word that a trash gives an item at a service that ends what is trashed,
+  // until a restore. Drawn apart too.
+  private readonly ending: string | undefined;
   private onto: string = testType.id;
   private notePlace = "note";
   // Where the last run that ended well keeps the note of a row on that type.
@@ -764,6 +767,9 @@ class Sequence {
         },
       });
     }
+    const ends = randomFrom(seed ^ 0x6a09e667);
+    if (this.hasStatus && this.held.revive !== undefined && ends() < 0.5)
+      this.ending = this.drops ? dropped : ends() < 0.5 ? "done" : "started";
     if (this.makes) this.held.direction = "both";
     if (this.makes && (this.asText || this.chance(0.5))) {
       this.onto = other;
@@ -863,7 +869,7 @@ class Sequence {
       );
     };
     this.steps.push(
-      `seed ${String(seed)}: ${this.timed ? "timed" : "untimed"}, answers ${this.answers}, ${this.held.journaled ? "journaled" : "direct"}${this.delta ? ", reads what changed" : ""}${this.repeats ? ", repeats words" : ""}${compares ? ", compared before each write" : ""}${this.remaps ? ", mapped anew" : ""}${this.asText ? " with its status as text" : ""}${this.returns ? ", over and over" : ""}${this.connects ? ", mostly connections" : ""}${this.refines ? ", a finer word" : ""}${this.empties ? ", empties the note" : ""}${this.drops ? ", drops items" : ""}${this.leaves && this.held.journaled ? ", leaves an edit sent again" : ""}${this.fills ? ", fills in a note" : ""}${this.states ? ", states what a create finds" : ""}${this.restarts ? ", starts a status again" : ""}${this.parts ? ", with parts missing" : ""}${this.makes ? `, made in Marfa on ${this.onto}${this.asText ? " with the status as text" : ""}` : ""}${this.held.revive === undefined ? "" : ", revives"}, ${this.restores} on a restore${this.rereads ? "" : " from what a run read"}`,
+      `seed ${String(seed)}: ${this.timed ? "timed" : "untimed"}, answers ${this.answers}, ${this.held.journaled ? "journaled" : "direct"}${this.delta ? ", reads what changed" : ""}${this.repeats ? ", repeats words" : ""}${compares ? ", compared before each write" : ""}${this.remaps ? ", mapped anew" : ""}${this.asText ? " with its status as text" : ""}${this.returns ? ", over and over" : ""}${this.connects ? ", mostly connections" : ""}${this.refines ? ", a finer word" : ""}${this.empties ? ", empties the note" : ""}${this.drops ? ", drops items" : ""}${this.ending === undefined ? "" : `, ends what is trashed as ${this.ending}`}${this.leaves && this.held.journaled ? ", leaves an edit sent again" : ""}${this.fills ? ", fills in a note" : ""}${this.states ? ", states what a create finds" : ""}${this.restarts ? ", starts a status again" : ""}${this.parts ? ", with parts missing" : ""}${this.makes ? `, made in Marfa on ${this.onto}${this.asText ? " with the status as text" : ""}` : ""}${this.held.revive === undefined ? "" : ", revives"}, ${this.restores} on a restore${this.rereads ? "" : " from what a run read"}`,
     );
   }
 
@@ -958,6 +964,9 @@ class Sequence {
             .filter((name) => !kept.includes(name))
             .map((name) => [name, given(name)]),
         ),
+        ...(this.ending !== undefined &&
+          !one.open &&
+          !kept.includes("status") && { status: this.ending }),
         vendor_id: linkOf(one),
       },
       ...(kept.length > 0 && { keep: kept }),

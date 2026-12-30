@@ -4,6 +4,7 @@ import { Declined, Unreachable } from "../src/rows.js";
 import {
   Harness,
   linkedType,
+  testFields,
   twoWayConnector,
   vendor,
   type Vendor,
@@ -443,6 +444,143 @@ describe("a kind that revives", () => {
         held.entries = [noted("Changed")];
         expect(await harness.twoWay(held)).toBe(0);
         expect(now()).toEqual(["active", "Theirs", "Changed"]);
+      });
+    },
+  );
+
+  describe.each([true, "delivered"] as const)(
+    "with revive as %s, a row in the bin whose trash gave its item another status",
+    (revive) => {
+      const statusOf = (...values: [value: string, group: string][]) => ({
+        type: "status" as const,
+        status_values: values.map(([value, group]) => ({ value, group })),
+      });
+      const at = (status: string): Entry => ({
+        ...one,
+        properties: { ...one.properties, status },
+      });
+      let held: Vendor;
+      let id: string;
+      const begin = async (word: string, isMapped = true): Promise<void> => {
+        const { server } = harness;
+        const kindType = {
+          ...linkedType,
+          fields: {
+            ...linkedType.fields,
+            status: statusOf(
+              ["open", "not_started"],
+              ["paused", "in_progress"],
+              ["done", "completed"],
+              ["dropped", "completed"],
+            ) as never,
+          },
+        };
+        server.types.set(linkedType.id, { ...kindType });
+        server.installType({
+          ...linkedType,
+          id: "my.thing",
+          fields: {
+            ...linkedType.fields,
+            status: statusOf(["open", "not_started"], ["done", "completed"]),
+          },
+        });
+        if (isMapped) {
+          server.mapping.kinds["entry"] = {
+            enabled: true,
+            target_type: "my.thing",
+            fields: { title: { from: "title" }, status: { from: "status" } },
+          };
+          server.saveMapping();
+        }
+        held = {
+          ...vendor([at("open")]),
+          kindType,
+          kindFields: [...testFields, "status"],
+          revive,
+          answer: ({ kind }) => {
+            if (kind === "trashed") held.entries = [at(word)];
+            if (kind === "restored") held.entries = [at("open")];
+            return held.entries[0];
+          },
+        };
+        await run();
+        ({ id } = server.row("a:1"));
+        server.trash(id);
+        await run();
+      };
+      const run = async (): Promise<void> => {
+        expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+      };
+      const now = (): unknown[] => {
+        const { state, properties } = harness.server.byId(id);
+        return [state, properties["status"]];
+      };
+
+      it.each([
+        ["lands as another", "dropped", true],
+        ["has no place on the owner's type", "paused", true],
+        ["its own type lacks", "binned", false],
+      ])(
+        "stays there where the word %s, until the vendor changes it",
+        async (_, word, isMapped) => {
+          await begin(word, isMapped);
+          await run();
+          expect(now()).toEqual(["trashed", "open"]);
+          expect(kinds(held.changes)).toEqual(["trashed a:1"]);
+          held.entries = [at("open")];
+          await run();
+          expect(now()).toEqual(["active", "open"]);
+        },
+      );
+
+      it("comes back where the vendor gives it another word that lands alike", async () => {
+        await begin("dropped");
+        held.entries = [at("done")];
+        await run();
+        expect(now()).toEqual(["active", "done"]);
+      });
+
+      it.each([
+        ["lands as another", "dropped"],
+        ["has no place on the owner's type", "paused"],
+      ])(
+        "has its own status once restored where the word %s",
+        async (_, word) => {
+          await begin(word);
+          harness.server.restore(id);
+          await run();
+          await run();
+          expect(now()).toEqual(["active", "open"]);
+          expect(kinds(held.changes)).toEqual(["trashed a:1", "restored a:1"]);
+        },
+      );
+
+      it("stays there where it goes back to the bin before its restore is taken", async () => {
+        await begin("dropped");
+        harness.server.restore(id);
+        held.unreachable = new Set([id]);
+        await run();
+        harness.server.trash(id);
+        await run();
+        held.unreachable = undefined;
+        await run();
+        await run();
+        expect(now()).toEqual(["trashed", "open"]);
+      });
+
+      it("stays there where the mapping then lands the word elsewhere", async () => {
+        await begin("dropped");
+        const { mapping } = harness.server;
+        mapping.kinds["entry"] = {
+          ...mapping.kinds["entry"],
+          enabled: true,
+          status_overrides: { dropped: "open" },
+        };
+        mapping.version += 1;
+        harness.server.saveMapping();
+        await run();
+        await run();
+        expect(now()).toEqual(["trashed", "open"]);
       });
     },
   );

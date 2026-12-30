@@ -10102,14 +10102,18 @@ export async function runOnce<E extends SettingsDeclaration>(
     const field = kind.fieldMap?.statusField() ?? kind.statusField;
     // A vendor makes a row live; a state beside the create is carried next.
     const later = creates && item.state !== "active";
+    const state = later ? "active" : agreedState(item.state);
     let next = carried({
       fields: kind.fields,
       observe: (field) => kind.observed?.has(field) === true,
       agreement: base,
       properties: item.properties,
-      state: later ? "active" : agreedState(item.state),
+      state,
       changed,
-      answered,
+      answered:
+        answered !== undefined && state === "trashed"
+          ? lane(kind.type).rows.narrowed(answered)
+          : answered,
       ...(isStart && {
         unfilled: kind.fields.filter(
           (one) =>
@@ -10143,6 +10147,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (field !== undefined && previous !== undefined) {
       // Answers are partial. Only a reported word or clear is an observation.
       const observation = answered?.properties[field];
+      if (
+        state === "trashed" &&
+        observation !== undefined &&
+        answered?.keep?.includes(field) !== true
+      )
+        next.trashWord = mark(observation);
       const word =
         typeof observation === "string" &&
         (kind.fieldMap?.declaresOwn(observation) ??
@@ -10271,13 +10281,15 @@ export async function runOnce<E extends SettingsDeclaration>(
     { id, properties }: Item,
   ): Agreement => {
     // The answer to the trash gave it as a change, so said again it is no start.
-    const isGiven = (field: string): boolean =>
-      before?.beforeBin?.[field] !== undefined &&
-      [...startWords].some((word) => mark(word) === at(before.vendor, field));
+    const isGiven =
+      before?.trashWord !== undefined &&
+      before.trashWord !==
+        mark(before.paired && lastVendorWord(before.paired)) &&
+      [...startWords].some((word) => mark(word) === before.trashWord);
     return status === undefined ||
       changed.has(status) ||
       before?.newer?.properties[status] !== undefined ||
-      isGiven(status) ||
+      isGiven ||
       isWaiting(id)
       ? agreement
       : madeWithout(fieldMap, agreement, status, properties);
