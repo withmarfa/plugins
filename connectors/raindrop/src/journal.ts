@@ -37,6 +37,8 @@ export interface Undoing {
   op: "delete";
   kind: Kind;
   made: string;
+  /** As `sendDelete` keeps it. None where 0.0.62 kept the delete of what looked like what the create made. */
+  version?: string | null;
   bookmark?: string;
 }
 
@@ -69,6 +71,12 @@ export function requestOf(value: JsonValue): Request | undefined {
   }
   return value as unknown as Request;
 }
+
+/** The ID of what a kept write made, where Raindrop or the row said so. */
+export const madeIn = (request: Request): string | undefined =>
+  request.op === "delete" && request.version === undefined
+    ? undefined
+    : { made: undefined, ...request }.made;
 
 /** The highlights a kept create may have made: one the bookmark did not
  *  hold before, with the text, note and color the create sent. Raindrop
@@ -127,7 +135,7 @@ export function collectionMadeBy(
   );
 }
 
-// A read leaves these out: the create links its own row to what it made, and a read that wrote it first would make a second row. A create refused with 429 made nothing.
+// A read leaves these out, unless an item in Marfa has them already: the create links its own row to what it made, and a read that wrote it first would make a second row. A create refused with 429 made nothing.
 export class Unclaimed {
   private readonly bookmarks: Extract<Making, { kind: "bookmark" }>[] = [];
   private readonly collections: Extract<Making, { kind: "collection" }>[] = [];

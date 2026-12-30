@@ -2,7 +2,6 @@ import {
   journaledDelete,
   sendDelete,
   settleDelete,
-  Unreachable,
   type Change,
   type Deleting,
 } from "@withmarfa/connector";
@@ -14,11 +13,9 @@ import {
   identitiesOf,
   keptIdentities,
   none,
-  otherHolders,
   type Identities,
 } from "./highlight-outbound.js";
 import { remember, remembered } from "./highlight-memory.js";
-import type { Source } from "./export.js";
 import { identity } from "./mapping.js";
 import { readerIdentity } from "./reader.js";
 import { WriteRefused } from "./write-http.js";
@@ -48,22 +45,18 @@ function doomed(change: Change, context: OutboundContext): Identities {
     : { reader: undefined, highlights: step.id };
 }
 
-// Readwise gives a highlight no color or yellow (readwise.io/api_deets, read 2026-12-29).
-const isRecolored = (sources: readonly Source[], readerId: string): boolean =>
-  sources
-    .flatMap(({ highlights }) => highlights)
-    .some(
-      ({ external_id: id, color }) =>
-        id === readerId && !["", "yellow"].includes(color ?? ""),
-    );
-
-// Only the first try can have made anything, since the API refused any before it.
+/**
+ * The highlight that a create with no answer made, where the row is linked to it. One
+ * that only looks like it can be the person's own, marked a minute later, so it stays,
+ * and a condition says how to delete it.
+ */
 async function unanswered(
-  { item }: Change,
+  { item, kind }: Change,
   { tries: [sent], since }: Create,
   context: OutboundContext,
   { config: { account }, highlights, reader }: Vendor,
 ): Promise<Identities> {
+  // Only the first try can have made anything, since the API refused any before it.
   if (sent === undefined) return none;
   const start = Date.parse(since);
   const passage = passageOf(sent);
@@ -76,53 +69,41 @@ async function unanswered(
   const standing = inReader
     ? (await everyPage(reader, { ...query, category: "highlight" }))
         .filter(({ parent_id }) => parent_id === sent.body.parent_id)
-        .map((one) => ({
-          ...one,
-          text: one.content,
-          isBare: !one.notes && Object.keys(one.tags ?? {}).length === 0,
-        }))
+        .map((one) => ({ ...one, text: one.content }))
     : (await everyPage(highlights, query))
         .filter(({ source }) => source === ownSourceType)
         .flatMap((source) => source.highlights)
         .filter((one) => one.is_deleted !== true);
-  const madeAt = (one: { created_at?: string | null }) =>
-    Date.parse(one.created_at ?? "");
   const alike = standing.filter(
     (one) =>
       plainPassage(one.text ?? "") === passage &&
       !known.includes(String(one.id)) &&
-      !(madeAt(one) < start - overlapMs),
+      !(Date.parse(one.created_at ?? "") < start - overlapMs),
   );
   const exported =
     inReader && alike.length > 0 ? await everyPage(highlights, query) : [];
-  const found: typeof alike = [];
-  for (const one of alike) {
+  let isLeft = false;
+  for (const { id } of alike) {
     const links = inReader
       ? [
-          readerIdentity(account, "highlight", String(one.id)),
-          ...exportedLinks(exported, String(one.id), account),
+          readerIdentity(account, "highlight", String(id)),
+          ...exportedLinks(exported, String(id), account),
         ]
-      : [identity(account, "highlight", Number(one.id))];
-    if ((await otherHolders(item, links, context)).length === 0)
-      found.push(one);
+      : [identity(account, "highlight", Number(id))];
+    const { items, tombstones } = await context.inspect(item.type, { links });
+    if (items.some((one) => one.id !== item.id)) continue;
+    if (items.length > 0 || (kind === "purged" && tombstones.length > 0))
+      return inReader
+        ? { ...none, reader: String(id) }
+        : { ...none, highlights: Number(id) };
+    isLeft = true;
   }
-  const [one] = found;
-  if (one === undefined) return none;
-  // Only Marfa writes to its own sources, but the person can mark the same passage in Reader.
-  // The create sent the bare passage, so more than that is theirs, and else only the time tells.
-  const isOurs =
-    !("isBare" in one) ||
-    (one.isBare &&
-      !isRecolored(exported, one.id) &&
-      madeAt(one) >= start &&
-      madeAt(one) < start + overlapMs);
-  if (found.length > 1 || !isOurs)
-    throw new Unreachable(
-      `${sent.api} has a highlight of this text that this one may have made or that may be yours, so it is not deleted. Delete it there, or restore this one to keep it`,
+  if (isLeft)
+    context.log.condition(
+      `highlight-left:${item.id}`,
+      `The highlight ${item.id} went to the bin before ${sent.api} said whether it was made. ${sent.api} has a highlight of this text that may be it or may be yours, so nothing is deleted there. If it comes into Marfa as an item you don't want, put that in the bin to delete it in ${sent.api}`,
     );
-  return inReader
-    ? { ...none, reader: String(one.id) }
-    : { ...none, highlights: Number(one.id) };
+  return none;
 }
 
 const doomedId = ({ reader, highlights }: Identities) =>

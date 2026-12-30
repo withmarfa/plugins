@@ -608,7 +608,7 @@ export async function proveRaindrop(
     );
 
     await check(
-      "raindrop: a trash in Marfa that overtakes a lost create moves what the create made to Raindrop's Trash, and nothing is made again",
+      "raindrop: a trash in Marfa that overtakes a lost create deletes nothing, and what the create made comes in as a new item, whose own trash moves it to Raindrop's Trash",
       async () => {
         const link = "https://example.org/overtaken";
         raindrop.lose(/^POST raindrop$/);
@@ -620,16 +620,29 @@ export async function proveRaindrop(
         await trash(marfa, row.id);
         const sent = await sentDuring(once);
         await once();
-        const held = withLink(link);
+        const left = withLink(link).map(({ collection }) => collection.$id);
+        const imported = [...(await bookmarks()).values()].filter(
+          (one) => one.properties["url"] === link && one.id !== row.id,
+        );
+        const [came] = imported;
         const problems: string[] = [];
-        if (held.length !== 1)
-          problems.push(`${String(held.length)} bookmarks hold the link`);
-        if (held[0]?.collection.$id !== -99)
-          problems.push(`it is in ${String(held[0]?.collection.$id)}`);
-        if (sent.includes("POST raindrop"))
+        if (left.length !== 1 || left[0] === -99)
+          problems.push(`the bookmarks left are in ${left.join(", ")}`);
+        if (sent.some((one) => !one.startsWith("POST import/url/exists")))
           problems.push(`the trash sent ${sent.join(", ")}`);
+        if (imported.length !== 1 || came === undefined)
+          problems.push(`${String(imported.length)} rows were read in for it`);
+        else {
+          await trash(marfa, came.id);
+          await once();
+          const [last] = withLink(link);
+          if (last?.collection.$id !== -99)
+            problems.push(
+              `its own trash left it in ${String(last?.collection.$id)}`,
+            );
+        }
         if (problems.length > 0) throw new Error(problems.join("; "));
-        return `the trash sent ${sent.join(", ")}, and the one bookmark made is in Raindrop's Trash`;
+        return `the first trash sent ${sent.join(", ")}, one row was read in, and its trash moved the bookmark to Raindrop's Trash`;
       },
     );
 

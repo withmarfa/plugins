@@ -1062,6 +1062,27 @@ describe("a task binned again after its delete", () => {
     expect(w.harness.problems()).toEqual({});
   });
 
+  test("stays where somebody restores it in Google after that, and leaves the bin", async () => {
+    w.later();
+    w.tasks.edit(task, { deleted: false });
+    await w.settled();
+    await w.settled();
+    expect([task.deleted, state(task)]).toEqual([false, "active"]);
+    expect(w.harness.problems()).toEqual({});
+  });
+
+  test("goes where somebody restored it in Google before that", async () => {
+    await w.settled();
+    w.later();
+    w.tasks.edit(task, { deleted: false });
+    w.later();
+    w.marfa.restore(id);
+    w.marfa.trash(id);
+    await w.settled();
+    expect([task.deleted, state(task)]).toEqual([true, "trashed"]);
+    expect(w.harness.problems()).toEqual({});
+  });
+
   test.each(
     reads.flatMap((one) => [1, 2].map((runs) => [...one, runs] as const)),
   )(
@@ -1130,6 +1151,66 @@ describe("a task whose delete got no answer", () => {
       expect(task.deleted).toBe(true);
     },
   );
+
+  // Restored in Marfa and binned again, with no run in between that could read Google.
+  const binnedAgain = async (): Promise<void> => {
+    w.later();
+    w.marfa.restore(id);
+    w.google.onUserinfo = () => ({ status: 503, json: {} });
+    await w.once();
+    w.google.onUserinfo = () => undefined;
+    w.later();
+    w.marfa.trash(id);
+  };
+
+  test.each(["before the next run", "after it"] as const)(
+    "stays where its row is restored and binned again, and somebody then restores it in Google %s",
+    async (when) => {
+      w.marfa.trash(id);
+      await lose();
+      await binnedAgain();
+      if (when === "after it") await w.settled();
+      restore();
+      await w.settled();
+      await w.settled();
+      expect([task.deleted, state(task)]).toEqual([false, "active"]);
+      expect(w.harness.problems()).toEqual({});
+    },
+  );
+
+  test("stays where somebody restored it in Google before its row was restored and binned again", async () => {
+    w.marfa.trash(id);
+    await lose();
+    restore();
+    w.later();
+    w.marfa.restore(id);
+    w.marfa.trash(id);
+    await w.settled();
+    await w.settled();
+    expect([task.deleted, state(task), deletes()]).toEqual([
+      false,
+      "active",
+      1,
+    ]);
+  });
+
+  test("goes once binned again where Google said that it deleted nothing, though edited there since", async () => {
+    w.marfa.trash(id);
+    w.tasks.arm(on, { kind: "throttled" });
+    await w.once();
+    expect([task.deleted, deletes()]).toEqual([false, 1]);
+    await binnedAgain();
+    w.later();
+    w.tasks.edit(task, { title: "Edited" });
+    await w.settled();
+    await w.settled();
+    expect([task.deleted, state(task), deletes()]).toEqual([
+      true,
+      "trashed",
+      2,
+    ]);
+    expect(w.harness.problems()).toEqual({});
+  });
 
   test("stays once restored where the process ended before anything was saved", async () => {
     w.marfa.trash(id);

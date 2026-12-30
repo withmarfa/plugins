@@ -66,6 +66,7 @@ import type {
   PreflightContext,
   Target,
 } from "./define.js";
+import { journaledDelete } from "./deletes.js";
 import {
   Connections,
   connectionsKey,
@@ -10214,6 +10215,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     const change = restoreChange(record.superseding ?? record.change);
     const id = change.item.id;
     const { spec, rows } = lane(change.item.type);
+    // Also where a trash or purge overtook the create, whose row has no link.
+    unanswered.settle(id);
     await toldVendor(
       change,
       record.superseding === undefined ? record.operation : "change",
@@ -11567,11 +11570,16 @@ export async function runOnce<E extends SettingsDeclaration>(
           if (outcome.does === "restored") {
             const { row } = outcome;
             const held = agreement ?? agreedIn(record);
+            const { trashed_at: delivered } = captured.item;
+            const mayHaveLanded =
+              !tookNone(record) && journaledDelete(record)?.version !== null;
             if (held !== undefined)
-              store.set(
-                id,
-                restoredOver(held, row, read?.rows.get(id)?.frames ?? []),
-              );
+              store.set(id, {
+                ...restoredOver(held, row, read?.rows.get(id)?.frames ?? []),
+                ...(mayHaveLanded &&
+                  lane(row.type).spec.revive === "delivered" &&
+                  typeof delivered === "string" && { delivered }),
+              });
             await finishOutbound(id);
             carryAgain(row);
             return;

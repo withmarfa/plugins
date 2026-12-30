@@ -271,7 +271,7 @@ it.each([
   ["a document, Reader off", true, false],
   ["a document, Reader on", true, true],
 ])(
-  "never brings back a highlight binned after its create in %s lost its answer",
+  "leaves what a create in %s with no answer made, once its highlight is binned, until its new item is",
   async (_, onDocument, reader) => {
     const run = await fixture({ readwise_reader: reader });
     const article = run.vendor.documents.get("doc-1");
@@ -291,57 +291,25 @@ it.each([
     await run.once();
     expect(posted(run)).toBe(1);
     run.marfa.trash(id);
-    for (let runs = 0; runs < 3; runs++) await run.once();
-    expect(run.rows("readwise.highlight")).toHaveLength(before + 1);
-    expect(run.marfa.byId(id).state).toBe("trashed");
-    expect(
+    const made = () =>
       run.vendor.sources
         .flatMap(({ highlights }) => highlights)
-        .filter((one) => one.text === "a new one" && one.is_deleted !== true),
-    ).toEqual([]);
-    expect(problems(run)).toEqual([]);
-  },
-);
-
-it.each(["restored", "deleted in Reader"])(
-  "leaves a highlight in Reader that may be the person's until theirs is %s",
-  async (settled) => {
-    const run = await fixture({ readwise_reader: true });
-    const article = run.vendor.documents.get("doc-1");
-    if (article) article.html_content = "<p>Reader passage, a new one</p>";
+        .filter((one) => one.text === "a new one" && one.is_deleted !== true);
     await run.once();
-    const before = run.rows("readwise.highlight").length;
-    const { id } = run.marfa.insert(
-      undefined,
-      { text: "a new one" },
-      "readwise.highlight",
-    );
-    run.marfa.drawEdge(id, run.marfa.row("primary:source:1").id, excerpt);
-    run.vendor.fail("lost", /^POST/);
-    await run.once();
-    const [held] = [...run.vendor.documents.values()].filter(
-      ({ content }) => content === "a new one",
-    );
-    if (held === undefined) throw new Error("nothing was made");
-    held.created_at = new Date(Date.now() - 60_000).toISOString();
-    run.marfa.trash(id);
-    for (let runs = 0; runs < 2; runs++) await run.once();
-    expect(problems(run)).toContain(`unreachable:${id}`);
-    expect(run.vendor.documents.has(held.id)).toBe(true);
-    expect(run.rows("readwise.highlight")).toHaveLength(before + 1);
-
-    if (settled === "restored") run.marfa.restore(id);
-    else {
-      run.vendor.documents.delete(held.id);
-      for (const one of run.vendor.sources[0]?.highlights ?? [])
-        if (one.external_id === held.id) one.is_deleted = true;
-    }
+    expect(problems(run)).toContain(`highlight-left:${id}`);
     for (let runs = 0; runs < 3; runs++) await run.once();
+    expect(made()).toHaveLength(1);
     expect(problems(run)).toEqual([]);
-    expect(run.rows("readwise.highlight")).toHaveLength(before + 1);
-    expect(run.vendor.documents.has(held.id)).toBe(settled === "restored");
-    if (settled === "restored")
-      expect(run.marfa.byId(id).properties["reader_id"]).toBe(held.id);
+    expect(run.marfa.byId(id).state).toBe("trashed");
+    expect(run.rows("readwise.highlight")).toHaveLength(before + 2);
+    const left = run
+      .rows("readwise.highlight")
+      .find((one) => one.id !== id && one.properties["text"] === "a new one");
+    if (left === undefined) throw new Error("it did not come in");
+    run.marfa.trash(left.id);
+    for (let runs = 0; runs < 3; runs++) await run.once();
+    expect(made()).toEqual([]);
+    expect(run.rows("readwise.highlight")).toHaveLength(before + 2);
   },
 );
 
@@ -574,7 +542,7 @@ describe("a token Readwise refuses", () => {
   });
 
   it.each(["unauthorized", "forbidden"] as const)(
-    "may have made a highlight whose answer was lost before it was %s, so the bin takes that one too",
+    "may have made a highlight whose answer was lost before it was %s, so the bin names that one",
     async (refused) => {
       const run = await fixture();
       await run.once();
@@ -603,13 +571,14 @@ describe("a token Readwise refuses", () => {
       await run.once();
       run.marfa.trash(id);
       await run.once();
+      expect(problems(run)).toContain(`highlight-left:${id}`);
       await run.once();
-      expect(made()).toEqual([]);
+      expect(made()).toHaveLength(1);
       expect(
         run.marfa.rows.filter(
           ({ properties }) => properties["text"] === "a new one",
         ),
-      ).toHaveLength(1);
+      ).toHaveLength(2);
     },
   );
 

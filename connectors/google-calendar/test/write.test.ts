@@ -1687,6 +1687,38 @@ describe("a trash, restore and purge", () => {
       ]);
     });
 
+    const restoredInGoogle = (): void => {
+      server.advance(3_600_000);
+      calendar.put(me, { ...calendar.event(me, "e1"), status: "confirmed" });
+    };
+
+    it("stays where somebody restores it in Google after that, and leaves the bin", async () => {
+      restoredInGoogle();
+      await landed();
+      await landed();
+      expect([status(), server.byId(id).state]).toEqual([
+        "confirmed",
+        "active",
+      ]);
+      await landed();
+      expect(conditions()).toEqual({});
+    });
+
+    it("goes where somebody restored it in Google before that", async () => {
+      await landed();
+      restoredInGoogle();
+      server.advance(3_600_000);
+      server.restore(id);
+      server.trash(id);
+      await landed();
+      await landed();
+      expect([status(), server.byId(id).state]).toEqual([
+        "cancelled",
+        "trashed",
+      ]);
+      expect(conditions()).toEqual({});
+    });
+
     it.each(
       [
         ["the account", () => (google.onUserinfo = () => down)] as const,
@@ -1842,6 +1874,65 @@ describe("a trash, restore and purge", () => {
         expect([status(), deletes()]).toEqual(["cancelled", 2]);
       },
     );
+
+    // Restored in Marfa and binned again, with no run in between that could read Google.
+    const binnedAgain = async (): Promise<void> => {
+      server.advance(3_600_000);
+      server.restore(id);
+      google.onUserinfo = () => ({ status: 503, json: {} });
+      await once();
+      google.onUserinfo = () => undefined;
+      server.advance(3_600_000);
+      server.trash(id);
+    };
+
+    it.each(["before the next run", "after it"] as const)(
+      "stays where its row is restored and binned again, and somebody then restores it in Google %s",
+      async (when) => {
+        await lose();
+        await binnedAgain();
+        if (when === "after it") await landed();
+        server.advance(3_600_000);
+        restore();
+        await landed();
+        await landed();
+        expect([status(), server.byId(id).state]).toEqual([
+          "confirmed",
+          "active",
+        ]);
+        await landed();
+        expect(conditions()).toEqual({});
+      },
+    );
+
+    it("stays where somebody restored it in Google before its row was restored and binned again", async () => {
+      await lose();
+      restore();
+      server.advance(3_600_000);
+      server.restore(id);
+      server.trash(id);
+      await landed();
+      await landed();
+      expect([status(), deletes()]).toEqual(["confirmed", 1]);
+      expect(server.byId(id).state).toBe("active");
+    });
+
+    it("goes once binned again where Google said that it deleted nothing, though edited there since", async () => {
+      server.trash(id);
+      calendar.failNext(isDelete, 429);
+      await landed();
+      expect(status()).toBe("confirmed");
+      await binnedAgain();
+      server.advance(3_600_000);
+      calendar.put(me, { ...calendar.event(me, "e1"), summary: "Dinner" });
+      await landed();
+      await landed();
+      expect([status(), server.byId(id).state]).toEqual([
+        "cancelled",
+        "trashed",
+      ]);
+      expect(conditions()).toEqual({});
+    });
 
     it("stays once restored where its row was purged, and a condition names it", async () => {
       await lose();

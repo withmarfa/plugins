@@ -46,7 +46,7 @@ import {
   placementOf,
   viewOnlyOf,
 } from "./rows.js";
-import { Unclaimed } from "./journal.js";
+import { Unclaimed, type Kind } from "./journal.js";
 import { pack, unpack } from "./seen.js";
 import { heldThumbnails, makeThumbnails, type Covers } from "./thumbnails.js";
 
@@ -60,6 +60,7 @@ type Scope = Pick<
   | "log"
   | "signal"
   | "inspect"
+  | "known"
   | "unread"
   | "stillThere"
 >;
@@ -71,6 +72,8 @@ interface Shared {
   readonly covers: Covers | undefined;
   readonly hinted: boolean;
   readonly unclaimed: Unclaimed;
+  /** When the oldest bookmark last changed that was left out, itself or a highlight, since a create with no answer may have made it. */
+  left: string | undefined;
   // A bookmark whose move to Trash got no answer is read again by the run that
   // finds out whether it was restored since.
   readonly undecided: boolean;
@@ -203,6 +206,7 @@ export async function read(
       : undefined,
     hinted: context.hints !== undefined,
     unclaimed: new Unclaimed(context.pendingOutbound()),
+    left: kept.left,
     undecided: context
       .pendingOutbound()
       .some(
@@ -286,18 +290,25 @@ async function readLibrary(
   } else {
     context.log.unreached({ keys: [unsettledKey] });
     Files.unreached(context.log);
+    const { left } = shared;
     if (
+      left !== undefined ||
       last.changed !== stats.changed ||
       last.trash !== stats.trash ||
       last.all !== stats.all
     ) {
+      shared.left = undefined;
+      const cutoff = cutoffOf(last);
       const settled = await readChanged(
         scope,
         client,
         shared,
-        cutoffOf(last),
+        left === undefined
+          ? cutoff
+          : Math.min(cutoff, Date.parse(left) - overlap),
         stats,
       );
+      if (!settled && left !== undefined) leaveOut(shared, left);
       // Measured from the stats it began with, so a bookmark deleted for good while it read still makes the next run sweep. One Raindrop changed under every time leaves the last read where it was.
       await save(
         scope,
@@ -365,10 +376,11 @@ async function save(
   progress: Progress,
   shared: Shared,
 ): Promise<void> {
-  const rest = without(progress, "files", "thumbs", "thumbsCursor");
+  const rest = without(progress, "files", "thumbs", "thumbsCursor", "left");
   const files = shared.files.state();
   const result = await scope.state.checkpoint(progressKey, {
     ...rest,
+    ...(shared.left !== undefined && { left: shared.left }),
     ...(files !== undefined && { files }),
     ...coversOf(shared.covers),
   });
@@ -453,7 +465,11 @@ async function readHinted(
       goneCollections.push(id);
       continue;
     }
-    if (shared.unclaimed.collection(collection)) continue;
+    if (
+      shared.unclaimed.collection(collection) &&
+      (await leftOut(scope, "collection", [id])).size > 0
+    )
+      continue;
     // Raindrop named the parent, so it is taken as there.
     const parent = collection.parent?.$id;
     const present = new Set(typeof parent === "number" ? [parent] : []);
@@ -621,12 +637,35 @@ async function oneOf<T>(
   }
 }
 
+const typeOf: Record<Kind, string> = {
+  bookmark: bookmarkType.id,
+  collection: collectionType.id,
+  highlight: highlightType.id,
+};
+
+/** Those of these, which pending creates may have made, that no item in Marfa has. */
+async function leftOut(
+  scope: Scope,
+  kind: Kind,
+  ids: readonly string[],
+): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const known = await scope.known(typeOf[kind], ids);
+  return new Set(ids.filter((id) => !known.has(id)));
+}
+
+function leaveOut(shared: Shared, at: string | undefined): void {
+  if (at !== undefined && !(Date.parse(shared.left ?? "") <= Date.parse(at)))
+    shared.left = at;
+}
+
 async function readCollections(
   scope: Scope,
   client: RaindropClient,
-  { account, unclaimed, collections: listed, refused }: Shared,
+  shared: Shared,
   user: RaindropUser,
 ): Promise<void> {
+  const { account, unclaimed, collections: listed, refused } = shared;
   const collections = await listed();
   const present = new Set(collections.map((collection) => collection._id));
   const placement = placementOf(user.groups);
@@ -648,10 +687,17 @@ async function readCollections(
     }
     return entry;
   };
+  const left = await leftOut(
+    scope,
+    "collection",
+    collections
+      .filter((collection) => unclaimed.collection(collection))
+      .map(({ _id }) => String(_id)),
+  );
   await scope.upsert(
     collectionType.id,
     collections
-      .filter((collection) => !unclaimed.collection(collection))
+      .filter(({ _id }) => !left.has(String(_id)))
       .map((collection) => entryOf(collection, present)),
   );
 
@@ -704,8 +750,27 @@ async function write(
       .filter((item) => spaceOf(item) !== trash)
       .map(({ _id }) => String(_id)),
   );
+  const { unclaimed } = shared;
+  const left = await leftOut(
+    scope,
+    "bookmark",
+    items
+      .filter((item) => unclaimed.bookmark(item))
+      .map(({ _id }) => String(_id)),
+  );
+  const leftHighlights = await leftOut(
+    scope,
+    "highlight",
+    items.flatMap((item) => [...unclaimed.highlightsOf(item)]),
+  );
+  for (const { _id, highlights = [], lastUpdate } of items)
+    if (
+      left.has(String(_id)) ||
+      highlights.some((one) => leftHighlights.has(one._id))
+    )
+      leaveOut(shared, lastUpdate);
   const fresh = items.filter(
-    (item) => !seen.has(item._id) && !shared.unclaimed.bookmark(item),
+    ({ _id }) => !seen.has(_id) && !left.has(String(_id)),
   );
   for (const item of fresh) seen.add(item._id);
   if (fresh.length === 0) return;
@@ -726,16 +791,13 @@ async function write(
       viewOnly,
       wasIn.get(String(item._id)),
     );
-    const unclaimed = shared.unclaimed.highlightsOf(item);
-    return unclaimed.size === 0
-      ? bookmark
-      : {
-          ...bookmark,
-          highlights: bookmark.highlights.filter(
-            (highlight) =>
-              !unclaimed.has(String(highlight.properties["highlight_id"])),
-          ),
-        };
+    return {
+      ...bookmark,
+      highlights: bookmark.highlights.filter(
+        ({ properties }) =>
+          !leftHighlights.has(String(properties["highlight_id"])),
+      ),
+    };
   });
   await scope.upsert(
     bookmarkType.id,
@@ -975,8 +1037,11 @@ async function sweep(
   let baseline: Read = resumed ? readOf(now(), stats) : current.started;
   let asks = unsettledAsks;
   const goneAll = new Set<string>();
-  // This sweep offers every copy and file again.
-  if (!resumed) shared.files.relist();
+  // This sweep offers every copy and file again, and reads what was left out.
+  if (!resumed) {
+    shared.files.relist();
+    shared.left = undefined;
+  }
   const ledger = await ledgerOf(scope);
   let candidates = unpack(current.candidates);
   let more = current.more === true;

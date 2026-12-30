@@ -53,6 +53,7 @@ export {
   type WatchContext,
 } from "./define.js";
 export {
+  isBackAfterTrash,
   isBackSince,
   isDeleteIntent,
   isUnansweredDelete,
