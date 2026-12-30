@@ -30,6 +30,8 @@ export interface Writing {
 
 const againKey = "again";
 const mainKey = "unanswered-main";
+const keptKey = "kept";
+const mostKept = 1_000;
 const settleMs = 2_000;
 const settleTries = 4;
 
@@ -53,8 +55,13 @@ class Seen {
   constructor(
     readonly again: Set<string>,
     readonly mains: Map<string, RowEntry>,
+    /** The contacts that a trash left in Google, the last one newest. */
+    readonly kept: Set<string>,
   ) {}
 }
+
+const idsIn = (kept: unknown): Set<string> =>
+  new Set(Array.isArray(kept) ? (kept as string[]) : []);
 
 function mainsIn(kept: unknown): Map<string, RowEntry> {
   if (!isJson(kept)) return new Map();
@@ -84,10 +91,10 @@ export async function sessionFor(
     );
   let seen = runs.get(context.state);
   if (seen === undefined) {
-    const again = context.state.get(againKey);
     seen = new Seen(
-      new Set(Array.isArray(again) ? (again as string[]) : []),
+      idsIn(context.state.get(againKey)),
       mainsIn(context.state.get(mainKey)),
+      idsIn(context.state.get(keptKey)),
     );
     runs.set(context.state, seen);
   }
@@ -130,9 +137,16 @@ export function sameInstant(a: string, b: string): boolean {
   return one === other || Math.min(one.length, other.length) <= 3;
 }
 
+const readTimeOf = (item: Item): string | undefined =>
+  textOf(item, "updated_in_google_at");
+
+/** Whether the row says when Google last changed what it holds, which a mapping can leave out. */
+export const hasReadTime = (item: Item): boolean =>
+  readTimeOf(item) !== undefined;
+
 /** Whether the row holds the contact as Google does now. */
 export function isAsRead(item: Item, { updated }: Contact): boolean {
-  const row = textOf(item, "updated_in_google_at");
+  const row = readTimeOf(item);
   return row !== undefined && sameInstant(row, updated);
 }
 
@@ -187,6 +201,22 @@ export class Session {
 
   private keepMains(): void {
     this.state.setFromRead(mainKey, Object.fromEntries(this.seen.mains));
+  }
+
+  /**
+   * Notes whether a trash left the contact in Google. Once its row is purged,
+   * nothing says any more which labels Marfa had for it.
+   */
+  keeps(id: string, isKept: boolean): void {
+    const { kept } = this.seen;
+    const had = kept.delete(id);
+    if (!had && !isKept) return;
+    if (isKept) kept.add(id);
+    this.state.setFromRead(keptKey, [...kept].slice(-mostKept));
+  }
+
+  isKept(id: string): boolean {
+    return this.seen.kept.has(id);
   }
 
   wrote(contact: Contact): Contact {

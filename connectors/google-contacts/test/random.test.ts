@@ -100,13 +100,21 @@ class Trial {
   private readonly unseen = new Set<string>();
   private readonly binned = new Set<string>();
   private killed = false;
+  private readonly personType: string = personType;
 
   constructor(
     readonly w: World,
     seed: number,
+    // The list that the mapping leaves out, which Google alone then holds.
+    private readonly unmapped?: string,
   ) {
     this.random = new Random(seed * 7_919 + 1);
     this.side = new Random(seed * 104_729 + 3);
+    if (unmapped !== undefined) this.personType = w.mapped(unmapped);
+  }
+
+  private get inMapping(): readonly List[] {
+    return lists.filter(({ field }) => field !== this.unmapped);
   }
 
   private say(what: string): void {
@@ -248,7 +256,7 @@ class Trial {
       return;
     }
     if (random.chance(65)) {
-      const list = random.pick(lists);
+      const list = random.pick(this.inMapping);
       const held = (row.properties[list.field] ?? []) as Entries;
       const { organization, job_title, department } = row.properties;
       const next = this.changeList(
@@ -347,11 +355,13 @@ class Trial {
     const { random, w } = this;
     const { marfa } = w;
     const act = random.below(100);
-    const person = this.inMarfa(personType, "active");
+    const person = this.inMarfa(this.personType, "active");
     const group = this.inMarfa(groupType, "active");
     if (act < 45) {
       if (person !== undefined) this.editRow(person);
     } else if (act < 55) {
+      // One made on a type of the owner's own is no contact of the connector's.
+      if (this.unmapped !== undefined) return;
       const list = random.pick(lists);
       const made = w.make({
         name: random.chance(30) ? "Same Name" : `N${String((this.words += 1))}`,
@@ -390,7 +400,7 @@ class Trial {
       marfa.trash(person.id);
     } else if (act < 84) {
       const row = this.inMarfa(
-        random.chance(60) ? personType : groupType,
+        random.chance(60) ? this.personType : groupType,
         "trashed",
         "archived",
       );
@@ -400,7 +410,7 @@ class Trial {
       else marfa.transition(row.id, "active");
     } else if (act < 86) {
       const row = this.inMarfa(
-        random.chance(60) ? personType : groupType,
+        random.chance(60) ? this.personType : groupType,
         "trashed",
       );
       if (row === undefined) return;
@@ -752,12 +762,19 @@ class Trial {
 
   private remember(): void {
     this.joinedBefore.clear();
-    for (const [key, on] of this.memberships()) this.joinedBefore.set(key, on);
+    // Google goes on changing a contact whose trash was declined.
+    const declined = this.rows.filter(
+      (one) =>
+        one.state === "trashed" && this.contactOf(one)?.gone === undefined,
+    );
+    for (const [key, on] of this.memberships())
+      if (!declined.some(({ id }) => key.startsWith(id)))
+        this.joinedBefore.set(key, on);
   }
 
   private memberships(): Map<string, boolean> {
     const found = new Map<string, boolean>();
-    const people = this.rows.filter((one) => one.type === personType);
+    const people = this.rows.filter((one) => one.type === this.personType);
     const groups = this.rows.filter((one) => one.type === groupType);
     const held = new Set(
       this.w.marfa.edges.map((one) => `${one.from_id} ${one.to_id}`),
@@ -837,7 +854,10 @@ class Trial {
       }
       const shown = showContact(contact.fields);
       for (const [field, value] of Object.entries(shown))
-        if (canonical(value) !== canonical(row.properties[field]))
+        if (
+          field !== this.unmapped &&
+          canonical(value) !== canonical(row.properties[field])
+        )
           wrong.push(
             `${field} of ${short}: Marfa ${canonical(row.properties[field])}, Google ${canonical(value)}`,
           );
@@ -926,11 +946,15 @@ const seeds =
       )
     : [Number(one)];
 
-test.concurrent.each(seeds)(
-  "nothing a person entered is lost or doubled, seed %i",
-  async (seed) => {
+test.concurrent.each(
+  [undefined, "phones"].flatMap((unmapped) =>
+    seeds.map((seed) => ({ seed, unmapped })),
+  ),
+)(
+  "nothing a person entered is lost or doubled, seed $seed (unmapped: $unmapped)",
+  async ({ seed, unmapped }) => {
     const world = await World.open();
-    const trial = new Trial(world, seed);
+    const trial = new Trial(world, seed, unmapped);
     try {
       await trial.whole();
     } catch (error) {

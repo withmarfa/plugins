@@ -184,6 +184,7 @@ export function remake(
     }
     const link = linkOf(item);
     if (link === undefined) return false;
+    session.keeps(link, false);
     const isGroup = item.type === groupType;
     // Google can still answer for a label just deleted.
     if (

@@ -8,6 +8,9 @@ import {
 } from "./contact.js";
 import type { Session } from "./session.js";
 
+export const pageOf = (id: string): string =>
+  `https://contacts.google.com/person/${id}`;
+
 export function personEntry(account: string, contact: Contact): Entry {
   const { google, id, updated } = contact;
   return {
@@ -16,7 +19,7 @@ export function personEntry(account: string, contact: Contact): Entry {
     properties: {
       contact_id: id,
       ...showContact(google),
-      contact_url: `https://contacts.google.com/person/${id}`,
+      contact_url: pageOf(id),
       updated_in_google_at: updated,
       original_values: originalOf(google) ?? null,
     },
