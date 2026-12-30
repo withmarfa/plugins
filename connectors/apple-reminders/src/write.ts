@@ -568,7 +568,7 @@ async function settle(
         request: { ...kept, id, ...(parts.length > 0 && { unshown: parts }) },
         baseline: null,
       });
-    await context.setLink(item, id);
+    await context.setLink(item, id, "id");
   };
   let sent: unknown;
   try {
@@ -586,7 +586,7 @@ async function settle(
     );
   session.took(answer);
   if (answer.made === "deleted") {
-    await context.setLink(item, answer.id);
+    await context.setLink(item, answer.id, "id");
     await context.outbound.acknowledge(item.id, held.token);
     return { entry: undefined, held: false };
   }
@@ -600,7 +600,7 @@ async function settle(
       `Reminders doesn't show ${named(item)} with its ${missed.map((one) => one.part).join(", ")} yet, so the next run asks again`,
     );
   }
-  await context.setLink(item, answer.id);
+  await context.setLink(item, answer.id, "id");
   const finished =
     answer.made === "already"
       ? await resendUnshown(item, answer, kept, session, context, sending)

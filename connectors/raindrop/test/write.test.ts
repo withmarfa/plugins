@@ -2546,8 +2546,8 @@ function between(
 
 const writing = (method: string): boolean => method !== "GET";
 
-// Makes a bookmark in Marfa that the connector knows Raindrop has, but is yet to
-// file in its collection, which isn't made again.
+// Makes a bookmark in Marfa that Raindrop answered it has, but that the connector
+// is yet to file in its collection, which isn't made again.
 async function unfiled(settings?: Record<string, unknown>) {
   const top = w.raindrop.collection("Top");
   await ok(settings);
@@ -2555,8 +2555,13 @@ async function unfiled(settings?: Record<string, unknown>) {
   const row = person(bookmarkType, { url: "https://example.org/unfiled" });
   w.marfa.drawEdge(row.id, id, "in-collection");
   w.marfa.trash(id);
-  w.raindrop.lose(/^POST raindrop$/);
+  w.raindrop.refuse(/^POST raindrop$/, 503);
   await run(settings);
+  later(600_000);
+  w.raindrop.refuse(/^GET raindrop\/\d+$/, 503, undefined, 9);
+  await run(settings);
+  w.raindrop.recover();
+  later(600_000);
   w.marfa.restore(id);
   w.raindrop.refuse(/^POST collection$/, 503, undefined, 9);
   await run(settings);
@@ -3074,12 +3079,37 @@ describe("a lost create is matched only on proof", () => {
     expect(w.marfa.byId(row.id).properties["raindrop_id"]).toBe(
       String(made._id),
     );
+    // Only its address and title tell it from one of the owner's.
     w.marfa.trash(row.id);
     await ok();
-    expect(w.raindrop.bookmarks.get(made._id)?.collection.$id).toBe(-99);
-    expect(w.raindrop.bookmarks.get(owners._id)?.collection.$id).toBe(-1);
+    for (const { _id } of [made, owners])
+      expect(w.raindrop.bookmarks.get(_id)?.collection.$id).toBe(-1);
+    expect(problems()[`declined:${row.id}`]).toContain(String(made._id));
     expect(sent("POST", "raindrop")).toHaveLength(1);
   });
+
+  it.each(["trash", "purge"])(
+    "leaves the highlight that the owner made, where the create never landed, on a %s",
+    async (way) => {
+      const purges = { raindrop_purge_deletes: true };
+      const page = w.raindrop.bookmark("Page");
+      await ok(purges);
+      const row = person(highlightType, { text: "A passage" });
+      w.marfa.drawEdge(row.id, bookmarkRow(page._id).id, "excerpt-of");
+      w.raindrop.refuse(/^PUT raindrop\//, 503);
+      await run(purges);
+      const theirs = w.raindrop.highlight(page._id, "A passage", "yellow");
+      await ok(purges);
+      expect(w.marfa.byId(row.id).properties["highlight_id"]).toBe(theirs._id);
+      w.marfa.trash(row.id);
+      if (way === "purge") w.marfa.purgeById(row.id);
+      await ok(purges);
+      expect(w.raindrop.bookmarks.get(page._id)?.highlights).toHaveLength(1);
+      expect(problems()[`declined:${row.id}`]).toContain(theirs._id);
+      await ok(purges);
+      expect(problems()).toEqual({});
+    },
+  );
 
   it("touches neither of two new bookmarks at its address, and says so", async () => {
     await ok();

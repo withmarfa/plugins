@@ -37,6 +37,7 @@ export {
   type Archiving,
   type RowPolicy,
   type FieldPolicy,
+  type FoundBy,
   type Tombstone,
   type LocalCallback,
   type Log,

@@ -101,19 +101,54 @@ describe("a book made in Marfa", () => {
     },
   );
 
-  it("is deleted by a trash that overtakes its create, where the create made it", async () => {
+  it.each([
+    ["that overtakes its create", 1],
+    ["once a later run linked it", 2],
+  ])(
+    "is deleted by a trash %s, where the lost create made it",
+    async (_, before) => {
+      const run = await shelves();
+      await run.once();
+      const { id } = run.made("book", work);
+      run.vendor.fail("lost", /^POST .*books$/);
+      for (let runs = 0; runs < before; runs += 1) await run.once();
+      expect(run.books.books).toHaveLength(1);
+      run.marfa.trash(id);
+      await run.once();
+      await run.once();
+      expect(run.books.books[0]?.status).toBe("deleted");
+      expect(run.rows("readwise.book")).toHaveLength(1);
+      expect(run.problems()).toEqual({});
+    },
+  );
+
+  it("goes back to the deleted shelf that it was taken off", async () => {
     const run = await shelves();
+    const book = run.books.book(work);
+    run.books.shelve(book, "deleted");
     await run.once();
     const { id } = run.made("book", work);
-    run.vendor.fail("lost", /^POST .*books$/);
     await run.once();
-    expect(run.books.books).toHaveLength(1);
+    expect(run.row(book.id).id).toBe(id);
+    expect(book.status).toBe("want_to_read");
     run.marfa.trash(id);
     await run.once();
-    await run.once();
-    expect(run.books.books[0]?.status).toBe("deleted");
-    expect(run.rows("readwise.book")).toHaveLength(1);
+    expect(run.books.books).toEqual([book]);
+    expect(book.status).toBe("deleted");
     expect(run.problems()).toEqual({});
+  });
+
+  it("stays on the shelf that it was on before the item was made", async () => {
+    const run = await shelves();
+    await run.once();
+    const book = run.books.book({ ...work, status: "finished" });
+    const { id } = run.made("book", work);
+    await run.once();
+    expect(run.row(book.id).id).toBe(id);
+    run.marfa.trash(id);
+    await run.once();
+    expect(book.status).toBe("finished");
+    expect(Object.keys(run.problems())).toEqual([`declined:${id}`]);
   });
 
   it("leaves every other book to the person, where a trash overtakes its create", async () => {
@@ -532,6 +567,25 @@ it.each(["book", "list"] as const)(
         .sort(),
     ).toEqual(["active", "trashed"]);
     expect(run.problems()).toEqual({});
+  },
+);
+
+it.each(["before", "after"])(
+  "leaves a list that the person made where its create never landed, on a trash %s the two are linked",
+  async (when) => {
+    const run = await shelves();
+    await run.once();
+    const { id } = run.made("list", { title: "Winter" });
+    run.vendor.fail("down", /^POST .*lists$/);
+    await run.once();
+    const theirs = run.books.list("Winter");
+    if (when === "after") await run.once();
+    run.marfa.trash(id);
+    await run.once();
+    expect(run.books.lists).toEqual([theirs]);
+    expect(Object.keys(run.problems())).toEqual([
+      `${when === "after" ? "declined" : "readwise:books-left"}:${id}`,
+    ]);
   },
 );
 

@@ -161,7 +161,7 @@ function fixture(names: Record<string, Page>, delta = false, bins = false) {
         title: String(item.properties["title"]),
         ...(typeof under === "string" && { under }),
       });
-      await context.setLink(item, `${id}+`);
+      await context.setLink(item, `${id}+`, "id");
       return true;
     },
   });
