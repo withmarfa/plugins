@@ -2272,6 +2272,62 @@ describe("a repository taken out of the App while it keeps another", () => {
     expect(copies().map((one) => one.properties["title"])).toEqual(["Mine"]);
   });
 
+  const make = (kind: string) => {
+    const { id } = marfa.insert(
+      undefined,
+      { title: "New", ...(kind === "discussion" && { category: "General" }) },
+      `github.${kind}`,
+    );
+    marfa.drawEdge(id, row(repository.node).id, "github.in-repository");
+    return id;
+  };
+
+  it("has a new issue and a new discussion in it wait as an edit does, run after run", async () => {
+    takeOut();
+    await ok();
+    make("issue");
+    make("discussion");
+    for (const _ of [1, 2]) {
+      await ok();
+      expect(marfa.problems.get("github")).toEqual({
+        [`unreachable-in:${repository.node}`]: expect.stringContaining(
+          `2 changes wait: ${waits}`,
+        ) as unknown,
+      });
+    }
+  });
+
+  it.each(["issue", "discussion", "comment"])(
+    "gives the %s that was posted without an answer before it was taken out to its own row once it's back",
+    async (kind) => {
+      const id = kind === "comment" ? row(comment.node).id : make(kind);
+      if (kind === "comment") {
+        marfa.trash(id);
+        await ok();
+        marfa.restore(id);
+      }
+      github.loseNextCreate = true;
+      github.listLate = true;
+      await ok();
+      const all = () => [
+        ...github.issues,
+        ...github.discussions,
+        ...github.comments,
+      ];
+      const posted = all().find((one) => one.body?.includes(markOf(id)));
+      const { length } = all();
+      takeOut();
+      expect(await ok()).toContain("someone/tracker is out of the App's reach");
+      expect(await ok()).toContain(`1 change waits: ${waits}`);
+      putBack();
+      await ok();
+      await settled();
+      expect(all()).toHaveLength(length);
+      expect(posted).toBeDefined();
+      expect(marfa.byId(id).properties["github_id"]).toBe(posted?.node);
+    },
+  );
+
   it("is read again once it's back, though an issue made in it meanwhile waits, which is then posted once", async () => {
     takeOut();
     await ok();

@@ -271,12 +271,16 @@ function answerOf(context: Context, comment: Comment): Entry {
   );
 }
 
-// The repository that the row sits in as agreed, never as its text says, where the connector no longer reads it.
+// The repository that the row sits in as agreed, or that a new one is to go in, never as its text says, where the connector no longer reads it.
 export function takenOutOf(
   context: Pick<Context, "state">,
-  { placement }: Change,
+  { item, kind, connections, placement }: Change,
 ): { node: string; name: string } | undefined {
-  const home = placement?.[inRepository]?.[0];
+  // A comment goes where its thread is.
+  const isPlaced = kind === "created" && item.type !== commentType;
+  const home = isPlaced
+    ? connections?.[inRepository]?.added[0]
+    : placement?.[inRepository]?.[0];
   if (home === undefined) return undefined;
   const node = text(home, "github_id");
   return node === undefined || allKept(context)[node] !== undefined
@@ -291,11 +295,13 @@ export function holdTakenOut(context: Context, change: Change): void {
       ? kind !== "trashed" && kind !== "purged"
       : item.type === issueType || item.type === commentType;
   const home = sends ? takenOutOf(context, change) : undefined;
-  if (home !== undefined)
-    throw new Unreachable(
-      `${home.name} isn't among the repositories that the connector reads, so the changes to what is in it wait. If it was taken out of the App, add it again on GitHub`,
-      { scope: home.node },
-    );
+  if (home === undefined) return;
+  // Looked for before the repository is read again, or what an earlier send made there comes in as a row of its own.
+  if (change.attempted !== undefined) unsettle(context.state, home.node);
+  throw new Unreachable(
+    `${home.name} isn't among the repositories that the connector reads, so the changes to what is in it wait. If it was taken out of the App, add it again on GitHub`,
+    { scope: home.node },
+  );
 }
 
 function paused(node: string, kept: Kept): Unreachable {
