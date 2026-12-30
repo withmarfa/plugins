@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { defineConnector, type Change, type Entry } from "../src/define.js";
+import { Unreachable } from "../src/rows.js";
 import { start } from "./installed.js";
 import {
   Harness,
@@ -445,6 +446,107 @@ describe("the owner's items of a kind's target", () => {
     await runs(held, 1);
     expect(changesTo(held, id)).toEqual(["created"]);
     expect(Object.keys(harness.problems())).not.toContain("purges-left");
+  });
+
+  describe("made before the kind was turned off and on", () => {
+    const turn = (enabled: boolean, ownerItems: boolean): void => {
+      mapTo(ownerItems, harness.server.mapping.version + 1);
+      Object.assign(harness.server.mapping.kinds["entry"] ?? {}, { enabled });
+    };
+    const make = (title: string): string =>
+      harness.server.insert(undefined, { title }, target, owner).id;
+
+    it("reach the service once the choice is on", async () => {
+      mapTo(false);
+      const mine = make("Mine");
+      const held = service();
+      await runs(held);
+      turn(false, false);
+      await runs(held);
+      turn(true, false);
+      await runs(held);
+      expect(held.made).toEqual([]);
+      turn(true, true);
+      await runs(held);
+      expect(held.made).toEqual([mine]);
+      expect(harness.problems()).toEqual({});
+    });
+
+    it("reach the service where the choice is made with the kind's return", async () => {
+      mapTo(false);
+      const mine = make("Mine");
+      const held = service();
+      await runs(held);
+      turn(false, false);
+      await runs(held);
+      turn(true, true);
+      await runs(held);
+      expect(held.made).toEqual([mine]);
+    });
+
+    it.each([true, false])(
+      "are made once where the create had no answer before (journaled: %s)",
+      async (journaled) => {
+        mapTo(true);
+        const mine = make("Mine");
+        const held = service();
+        held.journaled = journaled;
+        const { vendorIdFor } = held;
+        held.vendorIdFor = (change) => {
+          if (change.kind !== "created") return undefined;
+          vendorIdFor?.(change);
+          throw new Unreachable("no answer");
+        };
+        await runs(held, 1);
+        turn(false, true);
+        await runs(held);
+        turn(true, false);
+        await runs(held);
+        expect(connectorRows()).toEqual(["v1", "s1"]);
+        turn(true, true);
+        // Killed once the state says that the owner's items sync.
+        let isPassed = false;
+        await harness.cutOff(held, () => {
+          const was = isPassed;
+          isPassed = JSON.stringify(harness.kept()["watched"]).includes(
+            "+owner",
+          );
+          return was;
+        });
+        expect(isPassed).toBe(true);
+        for (let run = 0; run < 2; run += 1) {
+          await runs(held, 1);
+          expect(harness.problems()).toEqual({
+            [`declined:${mine}`]: expect.stringMatching(
+              /never said whether it made .* change it in Marfa to make it there$/,
+            ) as unknown,
+          });
+        }
+        expect(held.made).toEqual([mine]);
+        held.vendorIdFor = vendorIdFor;
+        harness.server.edit(mine, { note: "Make it" });
+        await runs(held);
+        expect(held.made).toEqual([mine, mine]);
+        expect(harness.server.byId(mine).properties["vendor_id"]).toBe("s2");
+        expect(harness.problems()).toEqual({});
+      },
+    );
+
+    it("stay where the choice was on all along, and are counted", async () => {
+      mapTo(true);
+      const held = service();
+      await runs(held);
+      turn(false, true);
+      await runs(held);
+      const mine = make("Mine");
+      turn(true, true);
+      await runs(held, 1);
+      expect(held.made).toEqual([]);
+      expect(harness.problems()["from-before:test.entry"]).toMatch(/^1 row/);
+      harness.server.edit(mine, { title: "Mine again" });
+      await runs(held);
+      expect(held.made).toEqual([mine]);
+    });
   });
 
   it("are archived, never deleted, when the service deletes its copy", async () => {

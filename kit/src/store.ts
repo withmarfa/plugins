@@ -125,6 +125,8 @@ export interface CarriedKind {
   // the bin by then is never carried, nor is one made by hand by then created
   // before it changes again. With `on` false, its rows are still being settled.
   since?: string;
+  // The type whose owner's items synced as the kind was last on, while it isn't.
+  owners?: string;
 }
 
 export interface Misplaced {
@@ -381,7 +383,7 @@ function carriedOf(value: unknown): Record<string, CarriedKind> | undefined {
     (entry): entry is [string, CarriedKind] =>
       isRecord(entry[1]) &&
       typeof entry[1]["on"] === "boolean" &&
-      [entry[1]["key"], entry[1]["since"]].every(
+      [entry[1]["key"], entry[1]["since"], entry[1]["owners"]].every(
         (one) => one === undefined || typeof one === "string",
       ),
   );

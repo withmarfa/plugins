@@ -3518,6 +3518,16 @@ export async function runOnce<E extends SettingsDeclaration>(
   // its waiting changes stand until the fault is gone.
   const faulted = new Set<string>();
   const carriedKinds: Record<string, CarriedKind> = {};
+  const followsOwners = (target: string): boolean =>
+    stored.watched?.includes(`${target}+owner`) === true;
+  const withOwners = (type: string): Pick<CarriedKind, "owners"> => {
+    const { target, mapped } = applied.plan?.kinds.get(type) ?? {};
+    return target !== undefined &&
+      mapped?.owner_items === true &&
+      (stored.carried?.[type]?.owners === target || followsOwners(target))
+      ? { owners: target }
+      : {};
+  };
   for (const kind of connector.types) {
     const type = kind.type.id;
     const spec = specs.get(type);
@@ -3527,7 +3537,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       kindEnabled(kind, keptMapping ?? defaultMapping())
     ) {
       faulted.add(type);
-      if (was !== undefined) carriedKinds[type] = was;
+      if (was !== undefined)
+        carriedKinds[type] = { ...was, ...withOwners(type) };
       continue;
     }
     const key = kind.carriesFrom;
@@ -3539,7 +3550,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             ...(key !== undefined && { key }),
             ...(since !== undefined && { since }),
           }
-        : { on: false };
+        : { on: false, ...withOwners(type) };
   }
   const keptLanded = landedAfter(
     connector,
@@ -5132,6 +5143,10 @@ export async function runOnce<E extends SettingsDeclaration>(
         ? alikeLinkOf(id)
         : undefined;
     if (alike !== undefined) throw new Declined(leftByLikeness(id, alike));
+    if (change.kind === "created" && store.get(id)?.unsynced === true)
+      throw new Declined(
+        `the vendor never said whether it made ${id} before the owner's items stopped syncing, so it isn't made again. If the vendor lacks it, change it in Marfa to make it there`,
+      );
     vendorAsked.add(change.item.id);
     return connector.onChange(change, watchContext);
   };
@@ -7265,17 +7280,33 @@ export async function runOnce<E extends SettingsDeclaration>(
     const since = carriedKinds[type]?.since;
     return since !== undefined && since === restored?.at;
   };
-  // An owner's item that can't have waited in the backup to be made at the vendor
-  // is as new there as one made since.
-  const begunFor = (spec: Spec, item: Item): CarriedKind | undefined =>
-    beganRestored(spec.type) &&
-    ownersItem(spec, item) &&
-    restored?.owners?.includes(
-      `${applied.plan?.map.out(spec.type) ?? spec.type}+owner`,
-    ) !== true &&
-    createsWaited?.has(keyHash("", item.id)) !== true
-      ? undefined
-      : carriedKinds[spec.type];
+  // Its owner's items didn't sync as the kind was last on.
+  const isChosenAnew = ({ type, ownerItems }: Spec): boolean => {
+    const target = applied.plan?.map.out(type) ?? type;
+    return (
+      ownerItems?.sync === true &&
+      stored.watched !== undefined &&
+      !followsOwners(target) &&
+      stored.carried?.[type]?.owners !== target
+    );
+  };
+  // What the owner turns on brings each of their items along, whenever the kind
+  // began, but for one that may have waited in a backup to be made at the vendor.
+  const begunFor = (spec: Spec, item: Item): CarriedKind | undefined => {
+    const begun = carriedKinds[spec.type];
+    if (
+      !ownersItem(spec, item) ||
+      !(beganRestored(spec.type) || isChosenAnew(spec))
+    )
+      return begun;
+    return restored !== undefined &&
+      (restored.owners?.includes(
+        `${applied.plan?.map.out(spec.type) ?? spec.type}+owner`,
+      ) === true ||
+        createsWaited?.has(keyHash("", item.id)) === true)
+      ? { on: true, since: restored.at }
+      : undefined;
+  };
   const sayDropped = (): void => {
     for (const [key, message] of dropped.conditions()) raised.set(key, message);
   };
@@ -8265,9 +8296,13 @@ export async function runOnce<E extends SettingsDeclaration>(
       state: agreedState(item.state),
       edited,
     };
-    Reflect.deleteProperty(next, "attempted");
-    Reflect.deleteProperty(next, "declined");
-    Reflect.deleteProperty(next, "delivered");
+    for (const key of [
+      "attempted",
+      "declined",
+      "delivered",
+      "unsynced",
+    ] as const)
+      Reflect.deleteProperty(next, key);
     if (Object.keys(waiting).length > 0) next.waiting = waiting;
     next = statusUnsent(
       kind.fieldMap,
@@ -10557,7 +10592,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             return [
               type,
               spec !== undefined && starting(spec)
-                ? { ...record, on: false }
+                ? { ...record, on: false, ...withOwners(type) }
                 : record,
             ];
           }),
@@ -11211,13 +11246,26 @@ export async function runOnce<E extends SettingsDeclaration>(
         });
         if (made === "unagreed") unagreed.add(id);
         else if (made === "from before") {
-          if (beganRestored(last.type)) dropped.note("made", last.type, id);
+          if (
+            beganRestored(last.type) ||
+            (ownersItem(spec, last) && isChosenAnew(on.spec))
+          )
+            dropped.note("made", last.type, id);
         } else if (made !== undefined) {
           store.set(id, made);
           order.add(id);
         }
         continue;
       }
+      if (
+        agreement.link === undefined &&
+        agreement.attempted !== undefined &&
+        agreement.refused === undefined &&
+        !(pending !== undefined && tookNone(pending)) &&
+        ownersItem(spec, last) &&
+        isChosenAnew(on.spec)
+      )
+        agreement = { ...agreement, unsynced: true };
       const edits = readEdits(spec, seen, last, agreement, {
         vouch,
         settled: settledKinds.has(last.type),

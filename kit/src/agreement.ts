@@ -175,6 +175,9 @@ export interface Agreement {
   // seen to change.
   edited?: Record<string, string>;
   attempted?: string;
+  // One of the owner's items stopped syncing before its create had an answer, so
+  // what that made can have come in since as an item of the connector's.
+  unsynced?: true;
   // The link `setLink` is about to write, kept before the write is sent, so a
   // later run can tell it from one a person typed.
   linking?: string;

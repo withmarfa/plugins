@@ -653,6 +653,10 @@ class Sequence {
   private readonly purgeDraw: () => number;
   // What a person made on a type that the kind left, by its row.
   private readonly forgotten = new Map<string, Thing>();
+  // The owner's items sync only once the kind was off and on, with one there
+  // from before.
+  private readonly choosesLate: boolean;
+  private choosesOwners = true;
   // Leaves an edit that is sent again after no answer, for a later read to settle.
   private readonly leaves: boolean;
   private readonly unanswered = new Set<string>();
@@ -741,6 +745,7 @@ class Sequence {
       this.mapOnto();
       harness.server.saveMapping();
     }
+    this.choosesLate = this.onto === other && this.purgeDraw() < 0.5;
     this.held.journaled = this.chance(0.5);
     // One made again is journaled, as a lost answer leaves its name unknown.
     this.restores = this.pick([
@@ -980,7 +985,7 @@ class Sequence {
     this.harness.server.mapping.kinds["entry"] = {
       enabled: this.on,
       target_type: this.onto,
-      ...(this.makes && { owner_items: true }),
+      ...(this.makes && { owner_items: this.choosesOwners }),
       ...(this.onto === other && {
         fields: {
           title: { from: "title" },
@@ -2557,9 +2562,30 @@ class Sequence {
     this.steps.push(`a person makes ${id}, ${values.status}`);
   }
 
+  private async chooseLate(): Promise<void> {
+    for (const [on, owners] of [
+      [true, false],
+      [false, false],
+      [true, false],
+      [true, true],
+    ] as const) {
+      this.on = on;
+      this.choosesOwners = owners;
+      this.mapOnto();
+      this.harness.server.saveMapping();
+      this.steps.push(
+        `the kind is ${on ? "on" : "off"}, ${owners ? "with" : "without"} the owner's items`,
+      );
+      if (owners) return;
+      if (this.newest === undefined) this.make();
+      await this.sync(false);
+    }
+  }
+
   private async play(): Promise<void> {
     this.add();
     this.add();
+    if (this.choosesLate) await this.chooseLate();
     await this.sync(false);
     for (const one of this.things.values())
       for (const unit of one.units.values()) unit.settle();
