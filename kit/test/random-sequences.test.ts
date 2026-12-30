@@ -45,6 +45,7 @@ const faults = [
   "an item deleted at the service that nobody deleted",
   "a finer value that its row lost",
   "an item in Marfa that took another's link",
+  "a purge not sent of what the service holds, with nothing said",
   // The service told of its value once, as an edit in Marfa was the later one.
   "two sides that differ since a conflict was undone before it was sent",
   // The two sides agreed nothing yet, so the service's values stand.
@@ -643,6 +644,15 @@ class Sequence {
   // of them and never lists. They are drawn apart too.
   private readonly mine = new Map<string, Mine>();
   private readonly mineDraw: () => number;
+  // Purges that no run is to send, by the link that the service knows the item by,
+  // until a run says so. They are drawn apart too.
+  private readonly unsaid = new Map<
+    string,
+    { readonly one: Pick<Thing, "id" | "open">; readonly row: string }
+  >();
+  private readonly purgeDraw: () => number;
+  // What a person made on a type that the kind left, by its row.
+  private readonly forgotten = new Map<string, Thing>();
   // Leaves an edit that is sent again after no answer, for a later read to settle.
   private readonly leaves: boolean;
   private readonly unanswered = new Set<string>();
@@ -681,6 +691,7 @@ class Sequence {
     this.random = randomFrom(seed);
     this.twinDraw = randomFrom(~seed);
     this.mineDraw = randomFrom(seed ^ 0x5bd1e995);
+    this.purgeDraw = randomFrom(seed ^ 0x2545f491);
     this.timed = this.chance(0.6);
     this.answers = this.chance(0.7) ? "whole" : "none";
     this.delta = this.chance(0.5);
@@ -1109,7 +1120,17 @@ class Sequence {
         this.steps.push(`marfa removes ${one.thing} with an app's data`);
       } else if (row.state === "trashed") {
         if (way < 0.3) server.restore(id);
-        else server.purgeById(id);
+        else {
+          server.purgeById(id);
+          if (
+            one.isTheirs === true &&
+            typeof row.properties["vendor_id"] === "string"
+          )
+            this.unsaid.set(one.thing, {
+              one: { id: one.thing, open: true },
+              row: id,
+            });
+        }
         this.steps.push(
           `marfa ${way < 0.3 ? "restores" : "purges"} ${one.thing}`,
         );
@@ -1122,6 +1143,39 @@ class Sequence {
         this.steps.push(`marfa removes ${one.thing} with an app's data`);
       }
     }
+  }
+
+  // Purges what no run is to send: an item of a kind that is off, or one that a
+  // person made on a type that its kind has left.
+  private purgeUnsent(): void {
+    const { server } = this.harness;
+    if (this.purgeDraw() > 0.3) return;
+    for (const [id, one] of this.forgotten) {
+      this.forgotten.delete(id);
+      if (server.rows.some((row) => row.id === id))
+        this.purgeInSilence(id, one);
+    }
+    if (this.on) return;
+    const one = [...this.things.values()].find(
+      (each) =>
+        !each.fresh &&
+        each.open &&
+        each.unmade === undefined &&
+        this.row(each)?.state === "active",
+    );
+    const row = one && this.row(one);
+    if (one === undefined || row === undefined) return;
+    one.kept = true;
+    this.purgeInSilence(row.id, one);
+  }
+
+  private purgeInSilence(row: string, one: Thing): void {
+    const { server } = this.harness;
+    this.now();
+    server.trash(row);
+    server.purgeById(row);
+    this.unsaid.set(linkOf(one), { one, row });
+    this.steps.push(`marfa purges ${one.id}, which isn't to be sent`);
   }
 
   private takeMine({ kind, item }: Change, one: Mine): string | undefined {
@@ -1662,6 +1716,8 @@ class Sequence {
       if (one.isOwners !== true || type !== other) continue;
       this.things.delete(one.id);
       this.strays.delete(one);
+      if (one.row !== undefined && one.unmade === undefined && one.open)
+        this.forgotten.set(one.row, one);
     }
   }
 
@@ -1766,9 +1822,9 @@ class Sequence {
 
   private take(change: Change): Entry | undefined {
     const deletes = change.kind === "trashed" || change.kind === "purged";
-    const removed = this.removed.get(
-      String(change.item.properties["vendor_id"]),
-    );
+    const link = String(change.item.properties["vendor_id"]);
+    if (deletes) this.unsaid.delete(link);
+    const removed = this.removed.get(link);
     if (deletes && removed !== undefined)
       this.found.push([
         "an item deleted at the service that nobody deleted",
@@ -2097,6 +2153,15 @@ class Sequence {
 
   private said(ended: boolean): void {
     this.saidUnsent(ended);
+    for (const [key, message] of Object.entries(this.harness.problems()))
+      if (/^(purges?-|declined:)/.test(key))
+        for (const [link, { row }] of this.unsaid)
+          if (
+            key === "purges-let-go" ||
+            [link, row].some((name) => message.includes(name)) ||
+            / and \d+ more\b/.test(message)
+          )
+            this.unsaid.delete(link);
     for (const [key, message] of Object.entries(this.harness.problems())) {
       const [name, id] = key.split(":");
       const one = [...this.things.values()].find(({ row }) => row === id);
@@ -2191,6 +2256,18 @@ class Sequence {
 
   // What each side holds once three runs met no fault.
   private settled(): void {
+    // Until then, the condition says that nothing there syncs.
+    const waits = Object.keys(this.harness.problems()).some((key) =>
+      /^(rewrite|mapping-former):/.test(key),
+    );
+    for (const [link, { one }] of waits ? [] : this.unsaid) {
+      this.unsaid.delete(link);
+      if (one.open)
+        this.found.push([
+          "a purge not sent of what the service holds, with nothing said",
+          one.id,
+        ]);
+    }
     // Of an item in the bin, what was said of it stands until it is out again.
     const binned = new Set<string>();
     for (const [one, { place, value }] of this.strays) {
@@ -2533,6 +2610,7 @@ class Sequence {
         if (this.remaps && this.chance(this.returns ? 0.6 : 0.3)) this.remap();
         this.twin();
         this.changeMine();
+        this.purgeUnsent();
         await this.sync(this.chance(0.7));
       }
       if (!this.on) this.remap();

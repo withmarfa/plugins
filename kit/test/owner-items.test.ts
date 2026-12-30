@@ -407,6 +407,46 @@ describe("the owner's items of a kind's target", () => {
     expect(harness.problems()["owner-items-copies"]).toMatch(/^1 entry/);
   });
 
+  it("have a purge named that was made while the choice was off", async () => {
+    mapTo(true);
+    const { id } = harness.server.insert(
+      undefined,
+      { title: "Mine" },
+      target,
+      owner,
+    );
+    const held = service();
+    await runs(held);
+    mapTo(false, 2);
+    harness.server.trash(id);
+    harness.server.purgeById(id);
+    await runs(held, 1);
+    expect(harness.problems()["purges-left"]).toContain("s1");
+  });
+
+  it("have a purge of one go without a word where another item holds its link", async () => {
+    mapTo(true);
+    const { id } = harness.server.insert(
+      undefined,
+      { title: "Mine" },
+      target,
+      owner,
+    );
+    const held = service();
+    await runs(held);
+    harness.server.insert(
+      "a:s1",
+      { title: "Mine", vendor_id: "s1" },
+      target,
+      "test",
+    );
+    harness.server.trash(id);
+    harness.server.purgeById(id);
+    await runs(held, 1);
+    expect(changesTo(held, id)).toEqual(["created"]);
+    expect(Object.keys(harness.problems())).not.toContain("purges-left");
+  });
+
   it("are archived, never deleted, when the service deletes its copy", async () => {
     mapTo(true);
     const mine = harness.server.insert(

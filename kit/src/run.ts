@@ -5757,6 +5757,8 @@ export async function runOnce<E extends SettingsDeclaration>(
   const linksHere = new Map<string, string>();
   // Those among them that no log this run read shows the purge of.
   const left = new Set<string>();
+  // The purges of a person's that this run read of items that don't sync now.
+  const notCarried = new Set<string>();
   let isLogPassed = false;
   // The items whose journaled change the vendor answered, out of the key's sight.
   const answeredUnseen = new Set<string>();
@@ -6966,8 +6968,12 @@ export async function runOnce<E extends SettingsDeclaration>(
       purged.set(id, unchecked);
     }
   };
-  // Not one whose purge a later run may still read: of a kind that is off, or
-  // that has rows on a type it left.
+  // Whether the connector could send changes of the kind, though it doesn't now.
+  const mayCarry = (own: string): boolean =>
+    connector.onChange !== undefined &&
+    connector.types.find(({ type }) => type.id === own)?.direction !== "in";
+  // Not one of a kind whose changes aren't sent now, which Marfa keeps until they
+  // are, nor one whose purge a later run may still read, on a type its kind left.
   const sayLeft = (
     listed: ReadonlyMap<string, PurgedLink>,
     isWhole: boolean,
@@ -6984,6 +6990,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         readHere.has(id) ||
         purgedBeforehand.has(id) ||
         outbound.has(id) ||
+        (!spec.twoWay && mayCarry(of)) ||
         formerOn(of).length > 0 ||
         unreadPurges.some(({ type }) => type === of)
       )
@@ -7003,7 +7010,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     say(
       "purges-left",
       unread,
-      "Marfa's log doesn't show that to the connector",
+      "that was done while such an item didn't sync, or Marfa's log doesn't show it to the connector",
     );
     say("purges-left:restored", cameWith, `that was done before ${backup}`);
   };
@@ -11098,7 +11105,14 @@ export async function runOnce<E extends SettingsDeclaration>(
       const settling = seen.purged && (settlesPending(id) || changing(pending));
       let agreement = store.get(id);
       if (kind.owned === false && !settling) {
-        if (seen.purged) unvouched.add(id);
+        if (seen.purged) {
+          unvouched.add(id);
+          if (
+            !unchosenTrash(last) &&
+            (ownersItem(spec, last) || spec.otherKind?.(last) !== undefined)
+          )
+            notCarried.add(id);
+        }
         continue;
       }
       // Of two rows agreed under one link, the one that gives it up is new,
@@ -11180,6 +11194,8 @@ export async function runOnce<E extends SettingsDeclaration>(
           if (found.link !== rows.linkOf(last.properties))
             relinkedPurges.set(id, { type: last.type, link: found.link });
         }
+        if (!kind.twoWay && found === undefined && !unchosenTrash(last))
+          notCarried.add(id);
         // Once the purge is kept, since it may go by what the journal alone says.
         if (letsGo === true) {
           refusedOutbound.delete(id);
@@ -11255,7 +11271,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     await findTaken();
     for (const [id, seen] of read.rows) {
-      if (seen.purged) readHere.add(id);
+      if (seen.purged && !notCarried.has(id)) readHere.add(id);
     }
     sayLeft(listed, read.incomplete === undefined);
     // What a stopped run was about to write is settled by the edges, whatever

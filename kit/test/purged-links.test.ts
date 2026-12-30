@@ -806,6 +806,82 @@ describe("a purge made while its kind was off", () => {
     expect(links()).toEqual([]);
   });
 
+  it("is named once the connector sends changes of the kind again", async () => {
+    const service = new Service("a", "b");
+    withNotes(service);
+    await service.run();
+    service.held.carries = [noteType.id];
+    await service.run();
+    binAndPurge("a");
+    await service.run();
+    await service.run();
+    expect(conditions()).toEqual([]);
+    service.held.carries = undefined;
+    await service.run();
+    expect(service.deletes).toEqual([]);
+    expect(harness.problems()["purges-left"]).toContain("v-a");
+    expect(links()).toEqual([]);
+  });
+
+  it("is let go without a word where the kind only comes in", async () => {
+    const service = new Service("a", "b");
+    withNotes(service);
+    service.held.direction = "in";
+    service.held.carries = [noteType.id];
+    await service.run();
+    binAndPurge("a");
+    for (let run = 0; run < 2; run += 1) await service.run();
+    expect(conditions()).toEqual([]);
+    expect(links()).toEqual([]);
+  });
+
+  it("is let go without a word where Marfa's own clean-up put the item in the bin", async () => {
+    const service = new Service("a", "b");
+    withNotes(service);
+    service.held.carries = [noteType.id];
+    await service.run();
+    const id = idOf("a");
+    harness.server.trash(id, null);
+    harness.server.purgeById(id);
+    await service.run();
+    expect(links()).toEqual([]);
+    service.held.carries = undefined;
+    await service.run();
+    expect(conditions()).toEqual([]);
+  });
+
+  it("is let go without a word where the connector's policy left the item to the service", async () => {
+    const service = new Service("a", "b");
+    withNotes(service);
+    await service.run();
+    service.held.policy = () => ({ owned: false });
+    binAndPurge("a");
+    await service.run();
+    expect(service.deletes).toEqual([]);
+    expect(conditions()).toEqual([]);
+    expect(links()).toEqual([]);
+  });
+
+  it("is named where the kit had stopped the kind, since its type was missing", async () => {
+    const service = new Service("a", "b");
+    withNotes(service);
+    onto("common.probe");
+    await service.run();
+    const type = harness.server.types.get("common.probe");
+    harness.server.types.delete("common.probe");
+    await service.run();
+    if (type !== undefined) harness.server.types.set("common.probe", type);
+    binAndPurge("a");
+    harness.server.types.delete("common.probe");
+    await service.run();
+    expect(conditions()).not.toEqual([]);
+    if (type !== undefined) harness.server.types.set("common.probe", type);
+    await service.run();
+    const named = harness.problems()["purges-left"] ?? "";
+    expect(service.deletes.join() + named).toContain("v-a");
+    expect(links()).toEqual([]);
+  });
+
   it("isn't sent for one in the bin before the kind was on, and says what may remain", async () => {
     const service = new Service("a", "b");
     withNotes(service);
@@ -876,6 +952,17 @@ describe("the list of purged links", () => {
     await service.run();
     expect(service.deletes).toEqual(["v-b"]);
     expect(harness.problems()["purges-left:restored"]).toContain("v-a");
+    expect(links()).toEqual([]);
+  });
+
+  it("names an item purged in a restored Marfa before the connector first ran there", async () => {
+    const service = new Service("a", "b");
+    await service.run();
+    harness.server.restoreElsewhere();
+    const id = binAndPurge("a");
+    await service.run();
+    expect(service.deletes).toEqual([]);
+    expect(harness.problems()["purges-left"], id).toContain("v-a");
     expect(links()).toEqual([]);
   });
 
