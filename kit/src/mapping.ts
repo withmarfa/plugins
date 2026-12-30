@@ -639,10 +639,20 @@ export class TypeMap {
   }
 
   item<T extends Item>(item: T): T {
+    this.serve(item);
+    return this.viewed(item);
+  }
+
+  private serve(item: Pick<Item, "id" | "type">): void {
     this.served.set(item.id, item.type);
+    this.left.get(item.type)?.map?.serve(item);
+  }
+
+  // Notes nothing, for a row as it once was.
+  viewed<T extends Item>(item: T): T {
     const left = this.left.get(item.type);
     if (left !== undefined)
-      return left.map?.item(item) ?? { ...item, type: left.own };
+      return left.map?.viewed(item) ?? { ...item, type: left.own };
     const type = this.toOwn.get(item.type);
     const onTarget = this.onTarget.get(item.type);
     const onOwn =

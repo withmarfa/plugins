@@ -250,13 +250,11 @@ describe("on a Marfa restored from a backup", () => {
     held.changes = [];
     restore();
   }
-  function doHere(hasRun: boolean): string[] {
+  function doHere(): string[] {
     for (const [at, deed] of deeds.entries()) deed.act(`new${String(at)}`);
     harness.server.edit(id("both"), { note: "New" });
     return [
-      ...deeds.flatMap((deed, at) =>
-        hasRun || deed.dated ? [sentOf(deed, `new${String(at)}`)] : [],
-      ),
+      ...deeds.map((deed, at) => sentOf(deed, `new${String(at)}`)),
       "updated v-both note",
     ].sort();
   }
@@ -290,7 +288,7 @@ describe("on a Marfa restored from a backup", () => {
         harness = await Harness.create();
         await waiting(journaled);
         const codes = [await stopAt(first, taken)];
-        const here = doHere(harness.kept()["instance"] === "another-instance");
+        const here = doHere();
         codes.push(await stopAt(second, taken));
         expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
         expect(await harness.twoWay(held)).toBe(0);
@@ -1006,17 +1004,14 @@ describe("where a kind's items can't be settled at once", () => {
         const first = await run();
         deed.act("late");
         const second = await run();
-        expect([first, second]).toEqual([
-          deed.edits || deed.dated !== true ? [] : [sent("early")],
-          deed.edits ? [] : [sent("late")],
-        ]);
+        expect([first, second]).toEqual(
+          deed.edits ? [[], []] : [[sent("early")], [sent("late")]],
+        );
         go();
         const moved = await run();
         const after = await run();
         expect([...moved, ...after]).toEqual(
-          deed.edits
-            ? [...(deed.dated ? [sent("early")] : []), sent("late")]
-            : [],
+          deed.edits ? [sent("early"), sent("late")] : [],
         );
         expect(await run()).toEqual([]);
       },
@@ -1716,32 +1711,197 @@ const pass = (ms: number): void => {
 };
 
 describe("between the restore and the connector's first run", () => {
-  it.each(deeds)("sends $name, or says that it isn't sent", async (deed) => {
+  const cuts = [
+    { until: "the log still holds it", cut: () => undefined, times: false },
+    {
+      until: "the log no longer reaches back to the restore",
+      cut: () => {
+        harness.server.retired = harness.server.head;
+      },
+      times: true,
+    },
+  ];
+  it.each(cuts.flatMap((one) => deeds.map((deed) => ({ ...one, ...deed }))))(
+    "sends $name where $until, or names what isn't sent",
+    async ({ cut, times, ...deed }) => {
+      await things("one", "two", "end", "hub");
+      harness.server.edit(id("two"), { note: "Old" });
+      const one = id("one");
+      pass(hour);
+      restore();
+      pass(hour);
+      deed.act("one");
+      pass(hour);
+      cut();
+      const isSent = deed.dated === true || !times;
+      expect(await run()).toEqual(isSent ? [sentOf(deed, "one")] : []);
+      const first = said();
+      expect(first).toContain("restored: ");
+      const names = new RegExp(
+        `(edit-left|restored-|purges-left).*(${one}|v-one)`,
+      );
+      if (isSent) expect(first).not.toMatch(names);
+      else expect(first).toMatch(names);
+      expect(await run()).toEqual([]);
+      expect(Object.keys(harness.problems())).not.toContain("restored");
+      deed.act("two");
+      expect(await run()).toEqual([sentOf(deed, "two")]);
+    },
+  );
+});
+
+describe("what is told apart by the log, whatever the times say", () => {
+  const skews = [0, hour, -hour];
+  // Something that waits in a backup from a machine whose clock was off.
+  const waitingThen = async (
+    skew: number,
+    wait: () => unknown,
+  ): Promise<void> => {
     await things("one", "two", "end", "hub");
-    harness.server.edit(id("two"), { note: "Old" });
+    pass(skew);
+    wait();
+    pass(-skew);
+    pass(60_000);
+    restore();
+    pass(60_000);
+  };
+
+  it.each(skews)(
+    "sends a connection written with its item, and not the item's edit that waited (%i ms ahead)",
+    async (skew) => {
+      await waitingThen(skew, () => {
+        act("an edit", "one");
+      });
+      const { version } = harness.server.row("one");
+      harness.server.patchEdges(id("one"), () => {
+        act("a connection", "one");
+      });
+      expect(harness.server.row("one").version).toBe(version);
+      expect(await run()).toEqual(["updated v-one +connection"]);
+      expect(said()).toContain(`title on ${id("one")} waited in the backup`);
+    },
+  );
+
+  it.each(skews)(
+    "sends a tag set here, and not one that waited on the same item (%i ms ahead)",
+    async (skew) => {
+      await waitingThen(skew, () => {
+        harness.server.setTags(id("one"), ["b", "old"]);
+      });
+      harness.server.setTags(id("one"), ["b", "old", "new"]);
+      expect(await run()).toEqual(["updated v-one +new"]);
+      expect(await run()).toEqual([]);
+    },
+  );
+
+  it.each(skews)(
+    "makes no item that waited to be made for a write that changes nothing of it, and makes it once it changes (%i ms ahead)",
+    async (skew) => {
+      await waitingThen(skew, () => {
+        act("a new item", "one");
+      });
+      const made = id("made-one");
+      harness.server.edit(made, {});
+      expect(await run()).toEqual([]);
+      expect(harness.problems()[`restored-made:${own}`]).toContain(made);
+      harness.server.edit(made, {});
+      expect(await run()).toEqual([]);
+      harness.server.edit(made, { note: "Mine" });
+      expect(await run()).toEqual(["created v-one note title favorite:false"]);
+    },
+  );
+
+  it.each(skews)(
+    "purges nothing at the vendor of an item that the restore brought in the bin, and names it (%i ms ahead)",
+    async (skew) => {
+      await waitingThen(skew, () => {
+        act("a trash", "one");
+        act("a trash", "two");
+      });
+      harness.server.purge("one");
+      expect(await run()).toEqual([]);
+      expect(harness.problems()["purges-let-go:before"]).toContain("v-one");
+      harness.server.purge("two");
+      expect(await run()).toEqual([]);
+      expect(harness.problems()["purges-let-go:before"]).toContain("v-two");
+    },
+  );
+
+  it.each(skews)(
+    "sends a trash here of an item that went to the bin with another in the backup (%i ms ahead)",
+    async (skew) => {
+      await waitingThen(skew, () => {
+        act("a trash", "two");
+        harness.server.cascadeTrash(id("one"), id("two"));
+      });
+      expect(await run()).toEqual([]);
+      harness.server.restore(id("one"));
+      act("a trash", "one");
+      expect(await run()).toEqual(["trashed v-one"]);
+    },
+  );
+
+  it("agrees with an item made here, though the clock was set back since the restore", async () => {
+    await things("one", "end", "hub");
     pass(hour);
     restore();
-    pass(hour);
-    deed.act("one");
-    pass(hour);
-    expect(await run()).toEqual(
-      deed.dated === true ? [sentOf(deed, "one")] : [],
-    );
-    const first = said();
-    expect(first).toContain("restored: ");
-    if (deed.dated)
-      expect(first).not.toMatch(
-        new RegExp(
-          `(edit-left|restored-).*${harness.server.rows[0]?.id ?? ""}`,
-        ),
+    pass(-hour);
+    await run();
+    act("a new item", "one");
+    expect(await run()).toEqual(["created v-one title favorite:false"]);
+    harness.server.edit(id("made-one"), { note: "Mine" });
+    held.unreachable = new Set([id("made-one")]);
+    await run();
+    held.unreachable = undefined;
+    expect(await run()).toEqual([
+      expect.stringMatching(/^updated .* note$/) as string,
+    ]);
+  });
+
+  it("asks the log for what it held before only where an item was changed here", async () => {
+    await things("one", "two", "end", "hub");
+    act("an edit", "one");
+    restore();
+    const reads = async (): Promise<unknown[]> => {
+      harness.server.requests = [];
+      await run();
+      return harness.server.requests.filter(
+        ({ path, headers }) =>
+          path === "/events" && headers["last-event-id"] === "0",
       );
-    expect(first).toMatch(
-      /A tag, .* connection, .* archive, .* bin and a purge .* first ran here/,
+    };
+    expect(await reads()).toEqual([]);
+    act("an edit", "two");
+    expect(await reads()).toEqual([]);
+  });
+
+  it("goes by times where Marfa doesn't say where the restore ended", async () => {
+    await things("one", "two", "three", "end", "hub");
+    act("an edit", "one");
+    pass(hour);
+    harness.server.restoreElsewhere({ marks: false });
+    pass(hour);
+    act("an edit", "two");
+    act("an archive", "three");
+    expect(await run()).toEqual(["updated v-two title"]);
+    expect(harness.problems()[`restored-changed:${own}`]).toContain(
+      id("three"),
     );
-    expect(await run()).toEqual([]);
-    expect(Object.keys(harness.problems())).not.toContain("restored");
-    deed.act("two");
-    expect(await run()).toEqual([sentOf(deed, "two")]);
+    act("an archive", "two");
+    expect(await run()).toEqual(["archived v-two"]);
+  });
+
+  it("goes by times for an item that the log no longer shows as the restore brought it", async () => {
+    await things("one", "two", "end", "hub");
+    act("an edit", "one");
+    pass(hour);
+    restore();
+    harness.server.retired = harness.server.head;
+    pass(hour);
+    harness.server.edit(id("one"), { note: "New" });
+    act("an archive", "two");
+    expect(await run()).toEqual(["archived v-two", "updated v-one note"]);
+    expect(said()).toContain(`title on ${id("one")} waited in the backup`);
   });
 });
 
@@ -2089,46 +2249,38 @@ it("reads the versions only of what was changed here", async () => {
 });
 
 describe("what was done to an item since", () => {
-  const since = "2026-09-25T10:00:00.000Z";
-  const earlier = "2026-09-25T09:00:00.000Z";
-  const later = "2026-09-25T11:00:00.000Z";
   const kind = { twoWay: true, fields: ["title"] } as unknown as Spec;
-  const version = (title: string, until?: string, byKit = false) => ({
+  const version = (title: string, isReplaced = false, byKit = false) => ({
     properties: { title },
     byKit,
-    ...(until !== undefined && { until }),
+    isReplaced,
   });
   it.each<[string, Written[], string | undefined]>([
-    ["nothing", [version("a", earlier), version("b")], undefined],
-    ["a write", [version("a", later), version("b")], "a"],
+    ["nothing", [version("a"), version("b")], undefined],
+    ["a write", [version("a", true), version("b")], "a"],
     [
       "two writes",
-      [
-        version("z", earlier),
-        version("a", later),
-        version("b", later),
-        version("c"),
-      ],
+      [version("z"), version("a", true), version("b", true), version("c")],
       "a",
     ],
     [
       "the kit's own",
-      [version("a", later), version("b", undefined, true)],
+      [version("a", true), version("b", false, true)],
       undefined,
     ],
     [
       "the kit's own after a person's",
-      [version("a", later), version("b", later), version("c", undefined, true)],
+      [version("a", true), version("b", true), version("c", false, true)],
       "a",
     ],
   ])("goes by its versions: %s", (_what, versions, title) => {
-    expect(writtenSince(kind, ["title"], versions, since).get("title")).toEqual(
+    expect(writtenSince(kind, ["title"], versions).get("title")).toEqual(
       title === undefined ? undefined : { title },
     );
   });
 
   type State = "active" | "archived" | "trashed";
-  const move = (event: string, state: State, at = later) => ({
+  const move = (event: string, state: State, at = "") => ({
     event,
     item: { state, updated_at: at } as Item,
   });
@@ -2187,7 +2339,7 @@ describe("what was done to an item since", () => {
         "an archive undone, then a trash and that undone",
         "active",
         "active",
-        [changed("active", since), binned, back],
+        [changed("active", "earlier"), binned, back],
         "archived",
       ],
       [
@@ -2199,25 +2351,21 @@ describe("what was done to an item since", () => {
       ],
     ],
   )("goes by the log's moves: %s", (_what, state, agreed, frames, before) => {
-    // The clock may have been set back since the restore.
-    for (const trashed_at of [earlier, later])
-      expect(
-        stateBefore(
-          { state, ...(state === "trashed" && { trashed_at }) } as Item,
-          agreed,
-          frames,
-          since,
-        ),
-      ).toBe(before);
+    expect(stateBefore(state, agreed, frames, false)).toBe(before);
   });
 
-  it("goes by when it went to the bin where the log shows no move", () => {
-    const at = (trashed_at: string) =>
-      stateBefore({ state: "trashed", trashed_at }, "trashed", [], since);
-    expect([at(earlier), at(later)]).toEqual([undefined, "active"]);
-  });
+  it.each([
+    [false, undefined],
+    [true, "active"],
+  ] as const)(
+    "goes by whether it went to the bin since where the log shows no move: %s",
+    (isBinned, before) => {
+      expect(stateBefore("trashed", "trashed", [], isBinned)).toBe(before);
+    },
+  );
 
   it("goes by when its connections were made and taken away", () => {
+    const [earlier, later] = ["earlier", "later"];
     const edge = (to: string, created_at: string, updated_at = created_at) =>
       ({
         edge_type: blocks,
@@ -2234,7 +2382,10 @@ describe("what was done to an item since", () => {
     };
     expect(
       standingAt(
-        since,
+        {
+          drawn: ({ created_at }) => created_at === later,
+          moved: ({ updated_at }) => updated_at === later,
+        },
         {
           [blocks]: {
             old: null,
@@ -2296,6 +2447,46 @@ it("counts no connection as left here that was undone since, or that stands as a
   ]).toEqual([false, true, false, true, false]);
 });
 
+const year = 365 * 24 * hour;
+
+describe("a backup from a machine whose clock ran ahead", () => {
+  it.each(
+    [hour, year].flatMap((ahead) => deeds.map((deed) => ({ ...deed, ahead }))),
+  )(
+    "doesn't send $name that waited in it ($ahead ms ahead)",
+    async ({ ahead, ...deed }) => {
+      await things("one", "two", "end", "hub");
+      pass(ahead);
+      deed.act("one");
+      pass(-ahead);
+      restore();
+      expect(await run()).toEqual([]);
+      expect(await run()).toEqual([]);
+      deed.act("two");
+      expect(await run()).toEqual([sentOf(deed, "two")]);
+    },
+  );
+});
+
+describe("a restoring Marfa whose clock ran ahead and was then set right", () => {
+  it.each(deeds)(
+    "sends $name made before the first run, or says that it isn't sent",
+    async (deed) => {
+      await things("one", "two", "end", "hub");
+      pass(hour);
+      restore();
+      pass(-hour);
+      const one = id("one");
+      deed.act("one");
+      const made = harness.server.rows.at(-1)?.id ?? "";
+      const row = deed.name === "a new item" ? made : one;
+      const sent = await run();
+      if (sent.length > 0) expect(sent).toEqual([sentOf(deed, "one")]);
+      else expect(said()).toContain(row);
+    },
+  );
+});
+
 describe("a clock set back since the restore", () => {
   it("settles what the backup held once, and sends what is done once it has caught up", async () => {
     await things("one", "two", "end", "hub");
@@ -2339,42 +2530,24 @@ describe("a backup whose state names no instance", () => {
     harness.server.restoreElsewhere();
     harness.server.instanceId = here;
     act("a trash", "two");
-    harness.server.requests = [];
     expect(await run()).toEqual(
       isAnothers ? ["trashed v-two"] : ["trashed v-two", "updated v-one title"],
     );
-    expect(
-      harness.server.requests.some(
-        ({ method, path, query }) =>
-          method === "GET" &&
-          path.endsWith("/agreements") &&
-          !query.has("waiting"),
-      ),
-    ).toBe(isAnothers);
     expect(Object.keys(harness.problems()).includes("restored")).toBe(
       isAnothers,
     );
     expect(harness.kept()["instance"]).toBe(here);
   });
 
-  it.each([
-    ["the times of its agreements differ from the state's", false],
-    ["it has no agreement", true],
-  ])("is not told apart where %s", async (_when, isEmpty) => {
+  it("is not told apart where no restore brought it", async () => {
     await things("one", "two", "end", "hub");
-    pass(hour);
     act("an edit", "one");
-    await waits[1]?.[1]();
-    held.changes = [];
-    pass(hour);
     const kept = harness.kept();
     Reflect.deleteProperty(kept, "instance");
     kept["ownKeys"] = [before];
     harness.server.instanceId = here;
-    if (isEmpty) harness.server.agreements.clear();
 
-    const sent = await run();
-    if (!isEmpty) expect(sent).toEqual(["updated v-one title"]);
+    expect(await run()).toEqual(["updated v-one title"]);
     expect(harness.kept()).not.toHaveProperty("restored");
     expect(harness.problems()).not.toHaveProperty("restored");
     expect(harness.kept()["instance"]).toBe(here);

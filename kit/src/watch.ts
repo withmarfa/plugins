@@ -27,8 +27,23 @@ export interface Updated {
 // An edge of a row as a frame of the log at this position shows it.
 export interface EdgeSeen {
   readonly edge: Edge;
+  readonly made?: true;
   readonly gone: boolean;
   readonly at: string;
+}
+
+// What the log holds of a row on both sides of a position.
+export interface Around {
+  // The row as its last frame by then shows it.
+  readonly before?: { readonly item: Item } & Tagged;
+  readonly frames: readonly Frame[];
+  readonly tags: readonly Tagged[];
+  readonly edges: readonly EdgeSeen[];
+}
+
+interface Tagged {
+  readonly raw: Item;
+  readonly tags: string[];
 }
 
 export interface LogRead {
@@ -38,7 +53,7 @@ export interface LogRead {
   readonly updated: Updated[];
   readonly tagged: Map<string, string>;
   // Each row as every frame of it shows its tags.
-  readonly tags: Map<string, { readonly raw: Item; readonly tags: string[] }[]>;
+  readonly tags: Map<string, Tagged[]>;
   readonly cursor: string | undefined;
   readonly resync: boolean;
   readonly incomplete: string | undefined;
@@ -123,6 +138,34 @@ interface Part {
   readonly incomplete: string | undefined;
 }
 
+type Shown = Pick<
+  LogRead,
+  "rows" | "connected" | "edges" | "updated" | "tagged" | "tags"
+>;
+
+const shownNothing = (): Shown => ({
+  rows: new Map(),
+  connected: new Map(),
+  edges: new Map(),
+  updated: [],
+  tagged: new Map(),
+  tags: new Map(),
+});
+
+// A type in two groups' subtrees shows its frames in both.
+function inOrder(parts: readonly Part[]): Read[] {
+  const seen = new Set<string>();
+  return parts
+    .flatMap(({ frames }) => frames)
+    .filter(({ id }) => {
+      if (id === undefined) return true;
+      const isNew = !seen.has(id);
+      seen.add(id);
+      return isNew;
+    })
+    .sort((a, b) => order(a.at, b.at));
+}
+
 export class Watch {
   private readonly types: ReadonlySet<string>;
 
@@ -142,23 +185,13 @@ export class Watch {
   async read(): Promise<LogRead> {
     if (this.types.size === 0) {
       return {
-        rows: new Map(),
-        connected: new Map(),
-        edges: new Map(),
-        updated: [],
-        tagged: new Map(),
-        tags: new Map(),
+        ...shownNothing(),
         cursor: this.cursor,
         resync: false,
         incomplete: undefined,
       };
     }
-    const rows = new Map<string, Seen>();
-    const connected = new Map<string, string>();
-    const edges: LogRead["edges"] = new Map();
-    const updated: Updated[] = [];
-    const tagged = new Map<string, string>();
-    const tags: LogRead["tags"] = new Map();
+    const shown = shownNothing();
     let resync = this.cursor === undefined;
     let incomplete: string | undefined;
     let cursor: string | undefined;
@@ -184,20 +217,9 @@ export class Watch {
         if (cursor === undefined || above(cursor, part.reached))
           cursor = part.reached;
       }
-      // A type in two groups' subtrees shows its frames in both.
-      const seen = new Set<string>();
-      const merged: Read[] = [];
-      for (const frame of parts.flatMap((part) => part.frames)) {
-        if (cursor === undefined || above(frame.at, cursor)) continue;
-        if (frame.id !== undefined) {
-          if (seen.has(frame.id)) continue;
-          seen.add(frame.id);
-        }
-        merged.push(frame);
-      }
-      merged.sort((a, b) => order(a.at, b.at));
-      for (const frame of merged)
-        this.take(frame, { rows, connected, edges, updated, tagged, tags });
+      for (const frame of inOrder(parts))
+        if (cursor !== undefined && !above(frame.at, cursor))
+          this.take(frame, shown);
     }
 
     if (resync) {
@@ -214,12 +236,9 @@ export class Watch {
         }
       }
       return {
+        ...shownNothing(),
         rows: listed,
         connected: every,
-        edges: new Map(),
-        updated: [],
-        tagged: new Map(),
-        tags: new Map(),
         cursor: head,
         resync: true,
         incomplete:
@@ -232,12 +251,7 @@ export class Watch {
     // Never behind where the read began, so a reset log's marker repeats
     // nothing.
     return {
-      rows,
-      connected,
-      edges,
-      updated,
-      tagged,
-      tags,
+      ...shown,
       cursor: furthest(cursor, this.cursor),
       resync: false,
       incomplete,
@@ -279,6 +293,61 @@ export class Watch {
     }
   }
 
+  // What the whole log holds of each of these rows, up to `bound` where given, or
+  // nothing where it no longer holds every event after `position`.
+  async around(
+    position: string,
+    ids: ReadonlySet<string>,
+    bound?: string,
+  ): Promise<Map<string, Around> | undefined> {
+    const isOf = ({ data }: Pick<Read, "data">): boolean => {
+      const { item, edge } = parse(data) as { item?: Item; edge?: Edge };
+      return [item?.id, edge?.from_id, edge?.to_id].some(
+        (id) => id !== undefined && ids.has(id),
+      );
+    };
+    const parts: Part[] = [];
+    for (const [at, types] of this.groups().entries()) {
+      const edges = at === 0 && this.connections.size > 0;
+      let part = await this.stream(types, edges, bound, "0", isOf);
+      if (part.resync && part.retained !== undefined) {
+        if (above(String(part.retained - 1), position)) return undefined;
+        const oldest = String(part.retained - 1);
+        part = await this.stream(types, edges, bound, oldest, isOf);
+      }
+      if (part.resync) return undefined;
+      if (part.incomplete !== undefined) throw new Error(part.incomplete);
+      parts.push(part);
+    }
+    const before = new Map<string, Tagged>();
+    const after = shownNothing();
+    for (const frame of inOrder(parts)) {
+      if (above(frame.at, position)) {
+        this.take(frame, after, (raw) => this.marfa.viewed(raw));
+        continue;
+      }
+      const data = parse(frame.data);
+      const raw = data["item"] as Item | undefined;
+      if (raw !== undefined) before.set(raw.id, { raw, tags: tagsOf(data) });
+    }
+    const shown = new Map<string, Around>();
+    for (const id of ids) {
+      const then = before.get(id);
+      const frames = after.rows.get(id)?.frames ?? [];
+      // Such as one on a type that isn't read: no event is no word of it.
+      if (then === undefined && frames.length === 0) continue;
+      shown.set(id, {
+        ...(then !== undefined && {
+          before: { ...then, item: this.marfa.viewed(then.raw) },
+        }),
+        frames,
+        tags: after.tags.get(id) ?? [],
+        edges: after.edges.get(id) ?? [],
+      });
+    }
+    return shown;
+  }
+
   private groups(): string[][] {
     const types = this.marfa.eventTypes([...this.types]);
     const groups: string[][] = [];
@@ -294,6 +363,7 @@ export class Watch {
     edges: boolean,
     bound?: string,
     from = this.cursor,
+    keeps: (frame: Read) => boolean = () => true,
   ): Promise<Part> {
     const taken: Read[] = [];
     let last = from ?? "0";
@@ -337,12 +407,13 @@ export class Watch {
           }
           last = frame.id;
         }
-        taken.push({
+        const read = {
           at: last,
           id: frame.id,
           event: frame.event,
           data: frame.data,
-        });
+        };
+        if (keeps(read)) taken.push(read);
       }
     } catch (error) {
       if (!endedEarly(error) || closing.signal.aborted) throw error;
@@ -365,10 +436,9 @@ export class Watch {
 
   private take(
     frame: Read,
-    into: Pick<
-      LogRead,
-      "rows" | "connected" | "edges" | "updated" | "tagged" | "tags"
-    >,
+    into: Shown,
+    view = (raw: Item, tags: string[], isNew: boolean): Item =>
+      this.marfa.seen(raw, tags, isNew),
   ): void {
     const { rows, connected, edges, updated, tagged, tags } = into;
     if (edgeEvents.has(frame.event)) {
@@ -386,7 +456,12 @@ export class Watch {
         end === "to" ? [edge.to_id, edge.from_id] : [edge.from_id, edge.to_id];
       if (!connected.has(row)) connected.set(row, edge.updated_at);
       const shown = edges.get(row) ?? [];
-      shown.push({ edge, gone: frame.event === "edge.deleted", at: frame.at });
+      shown.push({
+        edge,
+        ...(frame.event === "edge.created" && { made: true }),
+        gone: frame.event === "edge.deleted",
+        at: frame.at,
+      });
       edges.set(row, shown);
       if (frame.event === "edge.updated") {
         updated.push({
@@ -403,7 +478,7 @@ export class Watch {
     const item =
       read === undefined
         ? undefined
-        : this.marfa.seen(read, tagsOf(data), frame.event === "item.created");
+        : view(read, tagsOf(data), frame.event === "item.created");
     if (read !== undefined) {
       const shown = tags.get(read.id) ?? [];
       shown.push({ raw: read, tags: tagsOf(data) });

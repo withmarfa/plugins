@@ -955,16 +955,22 @@ describe("the list of purged links", () => {
     expect(links()).toEqual([]);
   });
 
-  it("names an item purged in a restored Marfa before the connector first ran there", async () => {
-    const service = new Service("a", "b");
-    await service.run();
-    harness.server.restoreElsewhere();
-    const id = binAndPurge("a");
-    await service.run();
-    expect(service.deletes).toEqual([]);
-    expect(harness.problems()["purges-left"], id).toContain("v-a");
-    expect(links()).toEqual([]);
-  });
+  it.each([true, false])(
+    "deletes an item purged in a restored Marfa before the connector first ran there, or names it (in the log: %s)",
+    async (isLogged) => {
+      const service = new Service("a", "b");
+      await service.run();
+      harness.server.restoreElsewhere();
+      const id = binAndPurge("a");
+      if (!isLogged) harness.server.retired = harness.server.head;
+      await service.run();
+      expect(service.deletes).toEqual(isLogged ? ["v-a"] : []);
+      if (isLogged)
+        expect(harness.problems()).not.toHaveProperty("purges-left");
+      else expect(harness.problems()["purges-left"], id).toContain("v-a");
+      expect(links()).toEqual([]);
+    },
+  );
 
   it("is cleared without a word where the run that settled them got no answer to the clear", async () => {
     const service = new Service("a", "b", "c");
