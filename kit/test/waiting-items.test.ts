@@ -882,12 +882,34 @@ describe("where an item that waits stands", () => {
     held.pushFail = undefined;
     carry(own);
     await ran();
-    expect(harness.problems()[`outbound-pending:${id}`]).toBeDefined();
+    expect(harness.problems()[`outbound-pending:${id}`]).toContain(
+      `waits for a rewrite to move it, as the condition \`rewrite:${String(asked)}\` says`,
+    );
     harness.server.trash(id);
     await ran(2);
     expect(service.has("1")).toBe(false);
     expect(said()).not.toContain(id);
     expect(harness.server.mapping.rewrites).toEqual([]);
+  });
+
+  it("is said to wait where an edit of it got no answer and no rewrite was asked for", async () => {
+    held.journaled = true;
+    await ran();
+    carry(todo);
+    await ran();
+    const { id } = set("1", { title: "Mine" });
+    held.pushFail = { id, error: new Unreachable("no answer") };
+    await ran();
+    carry(plan, false);
+    await ran();
+    const pending = (): string | undefined =>
+      harness.problems()[`outbound-pending:${id}`];
+    expect(harness.problems()).toHaveProperty("mapping-former:entry");
+    expect(pending()).toContain("the condition `mapping-former:entry` says");
+    harness.server.trash(id);
+    harness.server.purgeById(id);
+    await ran();
+    expect(pending() ?? "is gone from Marfa").toContain("is gone from Marfa");
   });
 
   it.each([

@@ -8915,6 +8915,26 @@ export async function runOnce<E extends SettingsDeclaration>(
     const held = store.get(record.change.item.id);
     return held?.settled === record.agreement?.settled ? undefined : held;
   };
+  // The condition that says how the item gets back from a type that its kind has
+  // left. Marfa shows the key none on a closed one, but keeps the link of each
+  // that was purged.
+  const movedBy = (record: OutboundRecord): string | undefined => {
+    const { id, type: own } = record.change.item;
+    const name = connector.types.find(({ type }) => type.id === own)?.name;
+    if (
+      name === undefined ||
+      agreedIn(record)?.link === undefined ||
+      linksHere.has(id) ||
+      formerOn(own).length === 0
+    )
+      return undefined;
+    const asked = applied.waiting?.find(({ rewrite }) =>
+      rewrite.kinds.includes(name),
+    );
+    return asked === undefined
+      ? `mapping-former:${name}`
+      : rewriteKey(asked.rewrite);
+  };
   const overtaken = async (
     record: OutboundRecord,
     live: Item | undefined,
@@ -11529,7 +11549,10 @@ export async function runOnce<E extends SettingsDeclaration>(
         }
         if (record.operation === "remake") remadeUnseen.add(id);
         suspend(
-          outOfSight(captured.kind === "created" ? "create" : record.operation),
+          outOfSight(
+            captured.kind === "created" ? "create" : record.operation,
+            movedBy(record),
+          ),
         );
         return;
       }
