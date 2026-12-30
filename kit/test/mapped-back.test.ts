@@ -181,6 +181,56 @@ describe("a field on the way back to the kind's own type", () => {
     await movedOnto(own);
     expect(row().properties["note"]).toBe("first");
   });
+
+  it("keeps its last value where each entry since says that it doesn't have it", async () => {
+    await ran();
+    const { note, ...rest } = all;
+    await movedOnto(mine, rest);
+    held.entries = held.entries.map((entry) => {
+      const { note: _, ...properties } = entry.properties;
+      return { ...entry, properties, keep: ["note"] };
+    });
+    carry(mine, { ...rest, summary: note });
+    await ran();
+    await movedOnto(own);
+    await ran();
+    expect(row().properties["note"]).toBe("first");
+  });
+
+  it("keeps its last value where no entry came and the mapping then moved another field", async () => {
+    await ran();
+    const { note, title, status } = all;
+    await movedOnto(mine, { title, status });
+    held.entries = [];
+    carry(mine, { title, status, summary: note });
+    await ran();
+    carry(mine, { status, summary: note, note: title });
+    await ran();
+    await movedOnto(own);
+    await ran();
+    expect(row().properties["note"]).toBe("first");
+  });
+
+  it.each([
+    [false, "first"],
+    [true, undefined],
+  ])(
+    "goes by what was heard since where the agreement doesn't say (heard: %s)",
+    async (isHeard, note) => {
+      await ran();
+      await movedOnto(mine, all);
+      serviceSets({ note: null });
+      await ran();
+      const { carriedAs } = harness.agreement(row().id) as {
+        carriedAs: { unheard?: string[] };
+      };
+      expect(carriedAs.unheard).toEqual([]);
+      delete carriedAs.unheard;
+      if (isHeard) await ran();
+      await movedOnto(own);
+      expect(row().properties["note"]).toBe(note);
+    },
+  );
 });
 
 describe("a status that landed on another word of its group", () => {
@@ -343,6 +393,24 @@ describe("a purge of an item that got a new ID on the owner's type", () => {
     await ran(2);
     expect(rows()).toEqual([]);
   });
+
+  it.each([own, "my.other"])(
+    "stays gone where the kind is then mapped onto %s with no rewrite",
+    async (to) => {
+      harness.server.installType({
+        ...harness.server.types.get(mine),
+        id: "my.other",
+      });
+      harness.server.purgeById(row().id);
+      await ran(2);
+      expect(sent()).toEqual(["purged"]);
+      carry(to, to === own ? undefined : all);
+      await ran(2);
+      expect(
+        harness.server.rows.filter(({ source }) => source === "test"),
+      ).toEqual([]);
+    },
+  );
 
   it("lets it back in once the service changes it", async () => {
     harness.server.purgeById(row().id);

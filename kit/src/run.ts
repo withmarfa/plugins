@@ -1640,9 +1640,8 @@ function returning(
   };
   const candidates =
     former === undefined ? [row.properties, ...versions] : versions;
-  const { carriedAs } = agreement;
-  // Settled as the row stood, so an empty one says nothing of the vendor's.
-  const unheard = new Set(carriedAs?.entered === false ? carriedAs.fields : []);
+  const isKnownEmpty = (field: string): boolean =>
+    agreement.carriedAs?.unheard?.includes(field) === false;
   const edited = new Set<string>();
   const older: string[] = [];
   const restored: Record<string, string> = {};
@@ -1721,7 +1720,7 @@ function returning(
         : mark(held(landed(found), field));
     const isEdit = mark(value) !== wanted && mark(value) !== landsAs;
     if (isEdit && readable) edited.add(field);
-    if (readable && (isEdit || (wanted === "" && !unheard.has(field)))) {
+    if (readable && (isEdit || (wanted === "" && isKnownEmpty(field)))) {
       if (value === undefined) Reflect.deleteProperty(own, field);
       else own[field] = value;
       continue;
@@ -4059,18 +4058,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         for (const key of keys) ownTombstones.delete(`${type}\n${key}`);
       },
     },
-    buriedSince: (type: string, keys: readonly string[]) => {
-      const map = applied.plan?.map;
-      // Those on a type that a rewrite empties, which no later run reads.
-      for (const left of map?.leftBy(type) ?? []) {
-        const since = buried.since(left, keys);
-        if (since !== undefined)
-          for (const key of keys) buried.note(type, key, since);
-      }
-      return (
-        buried.since(type, keys) ?? buried.since(map?.out(type) ?? type, keys)
-      );
-    },
+    buriedSince: (type: string, keys: readonly string[]) =>
+      buried.since(type, keys),
     buried: (type: string, key: string, since: string) => {
       buried.note(type, key, since);
     },
@@ -4287,9 +4276,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       return;
     }
     if (link !== undefined) {
-      const target = applied.plan?.map.out(kind.type) ?? kind.type;
-      if (buried.since(target, [link]) !== undefined)
-        buried.note(target, link, until);
+      if (buried.since(kind.type, [link]) !== undefined)
+        buried.note(kind.type, link, until);
       await setup.marfa.settleTombstones(kind.type, { links: [link] }, until);
     }
     if (item.source === kind.source && item.source_id !== undefined) {
@@ -6843,8 +6831,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     leftRows.set(own, { ...leftRows.get(own), [type]: kept });
   };
   // Marfa's tombstone names the natural key that a row was made with, and the
-  // entries of an item that got another ID since don't. As that does, it stands
-  // for the type that the row was on.
+  // entries of an item that got another ID since don't.
   const noteRenamedPurges = async (
     links: ReadonlyMap<string, ReadonlyMap<string, string>>,
   ): Promise<void> => {
@@ -6853,10 +6840,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         source: lane(own).spec.source,
         source_ids: [...byKey.keys()],
       });
-      const target = applied.plan?.map.out(own) ?? own;
       for (const { key, settled_at: since } of tombstones) {
         const link = byKey.get(key);
-        if (link !== undefined) buried.note(target, link, since);
+        if (link !== undefined) buried.note(own, link, since);
       }
     }
   };

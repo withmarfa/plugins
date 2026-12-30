@@ -3100,7 +3100,13 @@ export class Rows {
         }),
       ...(was?.copy !== undefined && { copy: was.copy }),
       ...(was?.carriedAs !== undefined && {
-        carriedAs: { ...was.carriedAs, ...(!unsaid && { entered: true }) },
+        carriedAs: {
+          ...was.carriedAs,
+          ...(!unsaid && { entered: true }),
+          unheard: (was.carriedAs.unheard ?? this.kind.fields).filter((field) =>
+            leftAsHeld(entry).has(field),
+          ),
+        },
       }),
       ...(this.kind.readsBack.length > 0 && {
         beside: {

@@ -309,15 +309,26 @@ export function settleFields(
       ),
     );
   const quietly = marksOf(quiet);
+  const vendor = { ...without(agreement.vendor, settled), ...quietly };
+  const { carriedAs } = agreement;
+  const unheard =
+    carriedAs === undefined ? [] : (carriedAs.unheard ?? kind.fields);
   const next: Agreement = {
     ...agreement,
-    vendor: { ...without(agreement.vendor, settled), ...quietly },
+    vendor,
     marfa: {
       ...without(agreement.marfa, settled),
       ...quietly,
       ...marksOf(byHand),
     },
-    carriedAs: { id, fields: [...settled], entered: false },
+    carriedAs: {
+      id,
+      fields: [...settled],
+      entered: false,
+      unheard: [...new Set([...unheard, ...settled])].filter(
+        (field) => at(vendor, field) === "",
+      ),
+    },
     byHand: [
       ...(agreement.byHand ?? []).filter(
         (field) => !settled.has(field) && kind.fields.includes(field),
@@ -340,7 +351,6 @@ export function settleFields(
   // What the vendor holds of them is news to the row only once it is out of the bin,
   // so none of it brings the row back.
   if ([agreement.state, item.state].includes("trashed")) {
-    const { vendor } = next;
     for (const field of settled) {
       const last = at(agreement.vendor, field);
       const before = at(vendor, field);
