@@ -200,7 +200,8 @@ export interface Kept extends KeptHolds {
   leftRows?: Record<string, Record<string, LeftRows>>;
   buried?: Record<string, string>;
   // For each kind's own type, how many times rows that missed what the vendor
-  // sent, as they waited for a rewrite, were moved by one or came back to it.
+  // sent, as they waited for a rewrite or were in the bin, were moved by one or
+  // came back to it.
   rejoined?: Record<string, number>;
   // For each kind's own type, the keys of entries held back since their rows may
   // be on a former target under another key.
@@ -1099,6 +1100,7 @@ export class Store {
       Reflect.deleteProperty(next, "beforeTrash");
       Reflect.deleteProperty(next, "newer");
       Reflect.deleteProperty(next, "trashWord");
+      Reflect.deleteProperty(next, "missed");
     }
     if (
       Object.keys({

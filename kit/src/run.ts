@@ -5318,12 +5318,20 @@ export async function runOnce<E extends SettingsDeclaration>(
   const keepUnwritten = async (told: readonly Unwritten[]): Promise<void> => {
     await connections.know(told.map(({ given }) => given));
     const noted: string[] = [];
-    for (const { row, given, isTold } of told) {
+    for (const { row, given, isTold, isKept } of told) {
       const { id } = row;
       const found = inLane(id);
       const agreement = store.get(id);
       if (found === undefined || agreement === undefined) continue;
       const news = await newsOf(found, agreement, given);
+      if (!isKept) {
+        if (isTold || !isDeepStrictEqual(news.kept, agreement))
+          store.set(id, {
+            ...agreement,
+            missed: (stored.rejoined?.[found.spec.type] ?? 0) + 1,
+          });
+        continue;
+      }
       const kept = news.kept ?? { ...agreement, newer: { properties: {} } };
       const isCascaded = agreement.stateBy === "cascade";
       if (
@@ -6428,6 +6436,14 @@ export async function runOnce<E extends SettingsDeclaration>(
     const held = refusedOutbound.get(change.item.id);
     if (held === undefined) return false;
     const refused = held.change;
+    const status = lane(change.item.type).spec.outboundStatusField;
+    // The refused item can hold the value of an edit that wasn't sent with it.
+    const isCovered = [...change.changed].every(
+      (field) =>
+        refused.changed.has(field) ||
+        (field === status && change.statusAsAgreed === true),
+    );
+    if (!isCovered) return false;
     const changed = new Set([...refused.changed, ...change.changed]);
     const current = { ...change, kind: refused.kind, changed };
     Reflect.deleteProperty(current, "was");
@@ -7350,6 +7366,17 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   // A bulk read leaves out the bin, so nothing shows the tags of those.
   const tagsUnread = new Set<string>();
+  const rejoinRestored = (
+    type: string,
+    item: Item,
+    agreement: Agreement | undefined,
+  ): boolean => {
+    const until = agreement?.missed ?? 0;
+    if (item.state === "trashed" || until <= (stored.rejoined?.[type] ?? 0))
+      return false;
+    stored.rejoined = { ...stored.rejoined, [type]: until };
+    return true;
+  };
   const settleRows = async (
     spec: Spec,
     listed: ReadonlyMap<string, TaggedRow>,
@@ -7368,6 +7395,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       ),
     );
     const isRestored = beganRestored(spec.type);
+    let savesFirst = false;
     let differing = 0;
     for (const [id, row] of listed) {
       const { item } = row;
@@ -7494,6 +7522,7 @@ export async function runOnce<E extends SettingsDeclaration>(
                 settled: isUnread ? settledPartly(begun.since) : begun.since,
               };
         if (fits(marked)) next = marked;
+        if (rejoinRestored(spec.type, item, held)) savesFirst = true;
         store.set(id, next);
       }
       if (link !== next.link) keepAgreedLink(kind, item, next);
@@ -7502,8 +7531,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (dropped.size > droppedKept) {
       droppedKept = dropped.size;
       sayDropped();
-      await saveOutbound();
+      savesFirst = true;
     }
+    if (savesFirst) await saveOutbound();
     await store.flush([...listed.keys()], check);
     if (!isRestored) sayFromBefore(spec.type, differing);
   };
@@ -8337,6 +8367,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     Reflect.deleteProperty(next, "attempted");
     Reflect.deleteProperty(next, "declined");
     Reflect.deleteProperty(next, "delivered");
+    if (change.kind === "trashed") next.missed ??= 0;
     if (Object.keys(waiting).length > 0) next.waiting = waiting;
     next = statusUnsent(
       kind.fieldMap,
@@ -11132,6 +11163,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       }),
     );
     await store.fetch([...relinked.keys()]);
+    let rereads = false;
     for (const [id, { frames, purged: gone }] of read.rows) {
       const agreement = store.get(id);
       const type = frames.at(-1)?.item.type;
@@ -11334,7 +11366,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (unpaired(kind, last, edits.next)) unagreed.add(id);
       store.set(id, edits.next);
       if (carriable(edits.next.waiting)) order.add(id);
+      if (rejoinRestored(kind.type, last, agreement)) rereads = true;
     }
+    // Kept first: once the restore is settled, nothing says that the row missed it.
+    if (rereads) await saveOutbound();
     sayDropped();
     for (const one of behinds) noteBehind(one, notSent);
     await noteRenamedPurges(renamedPurges);

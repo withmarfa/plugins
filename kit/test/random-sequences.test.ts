@@ -538,6 +538,8 @@ interface Thing {
   // Its last trash or purge isn't sent, as the service refused it or the kit
   // can't vouch for its link, and a run said so.
   kept: boolean;
+  // The service declined its trash, and no run that ended well has seen it back.
+  isDeclined?: boolean;
   // A rewrite left it on the other type, where none of its values is carried,
   // since both sides were last checked.
   waited: boolean;
@@ -674,6 +676,10 @@ class Sequence {
   private choosesOwners = true;
   // Leaves an edit that is sent again after no answer, for a later read to settle.
   private readonly leaves: boolean;
+  // Declines or refuses most trashes, and its user goes on changing what it kept,
+  // until a person restores that. Drawn apart too.
+  private readonly keeps: boolean;
+  private readonly keptDraw: () => number;
   private readonly unanswered = new Set<string>();
   private on = true;
   // In the runs that meet no fault, when nobody edits during a change.
@@ -739,6 +745,8 @@ class Sequence {
     this.states = apart() < 0.7;
     this.leaves = apart() < 0.5;
     this.restarts = apart() < 0.5;
+    this.keeps = apart() < 0.5;
+    this.keptDraw = randomFrom(seed ^ 0x2545f491);
     if (this.refines)
       this.held.finer = (row, entry) =>
         row["note"] === finer && entry["note"] === coarser ? ["note"] : [];
@@ -869,7 +877,7 @@ class Sequence {
       );
     };
     this.steps.push(
-      `seed ${String(seed)}: ${this.timed ? "timed" : "untimed"}, answers ${this.answers}, ${this.held.journaled ? "journaled" : "direct"}${this.delta ? ", reads what changed" : ""}${this.repeats ? ", repeats words" : ""}${compares ? ", compared before each write" : ""}${this.remaps ? ", mapped anew" : ""}${this.asText ? " with its status as text" : ""}${this.returns ? ", over and over" : ""}${this.connects ? ", mostly connections" : ""}${this.refines ? ", a finer word" : ""}${this.empties ? ", empties the note" : ""}${this.drops ? ", drops items" : ""}${this.ending === undefined ? "" : `, ends what is trashed as ${this.ending}`}${this.leaves && this.held.journaled ? ", leaves an edit sent again" : ""}${this.fills ? ", fills in a note" : ""}${this.states ? ", states what a create finds" : ""}${this.restarts ? ", starts a status again" : ""}${this.parts ? ", with parts missing" : ""}${this.makes ? `, made in Marfa on ${this.onto}${this.asText ? " with the status as text" : ""}` : ""}${this.held.revive === undefined ? "" : ", revives"}, ${this.restores} on a restore${this.rereads ? "" : " from what a run read"}`,
+      `seed ${String(seed)}: ${this.timed ? "timed" : "untimed"}, answers ${this.answers}, ${this.held.journaled ? "journaled" : "direct"}${this.delta ? ", reads what changed" : ""}${this.repeats ? ", repeats words" : ""}${compares ? ", compared before each write" : ""}${this.remaps ? ", mapped anew" : ""}${this.asText ? " with its status as text" : ""}${this.returns ? ", over and over" : ""}${this.connects ? ", mostly connections" : ""}${this.refines ? ", a finer word" : ""}${this.empties ? ", empties the note" : ""}${this.drops ? ", drops items" : ""}${this.ending === undefined ? "" : `, ends what is trashed as ${this.ending}`}${this.leaves && this.held.journaled ? ", leaves an edit sent again" : ""}${this.fills ? ", fills in a note" : ""}${this.states ? ", states what a create finds" : ""}${this.restarts ? ", starts a status again" : ""}${this.parts ? ", with parts missing" : ""}${this.keeps ? ", keeps what is trashed" : ""}${this.makes ? `, made in Marfa on ${this.onto}${this.asText ? " with the status as text" : ""}` : ""}${this.held.revive === undefined ? "" : ", revives"}, ${this.restores} on a restore${this.rereads ? "" : " from what a run read"}`,
     );
   }
 
@@ -1913,6 +1921,34 @@ class Sequence {
     beside();
   }
 
+  private changeKept(): void {
+    if (!this.keeps || !this.on) return;
+    for (const one of this.things.values()) {
+      const row = this.row(one);
+      if (row === undefined || !one.open || one.fresh) continue;
+      if (row.state === "active" && !this.restored && this.keptDraw() < 0.2) {
+        this.now();
+        this.harness.server.trash(row.id);
+        one.kept = this.begins;
+        this.steps.push(`marfa trashes ${one.id}, which the service may keep`);
+      }
+      if (!(one.kept || one.isDeclined) || row.state !== "trashed") continue;
+      // A run is to read the change before the restore.
+      if (this.keptDraw() < 0.6) {
+        const names = [...one.units.keys()];
+        const name = names[Math.floor(this.keptDraw() * names.length)];
+        if (name !== undefined) this.edit("service", { id: one.id, name });
+        continue;
+      }
+      if (this.isLeft(row) || this.keptDraw() < 0.2) continue;
+      this.now();
+      this.harness.server.restore(row.id);
+      this.restored = true;
+      one.kept = this.begins;
+      this.steps.push(`marfa restores ${one.id}, which the service kept`);
+    }
+  }
+
   private take(change: Change): Entry | undefined {
     const deletes = change.kind === "trashed" || change.kind === "purged";
     const link = String(change.item.properties["vendor_id"]);
@@ -1997,6 +2033,14 @@ class Sequence {
       one.kept = true;
       throw new Refused("not allowed");
     }
+    if (this.keeps && change.kind === "trashed" && this.keptDraw() < 0.7) {
+      one.kept = true;
+      const isDeclined = this.keptDraw() < 0.7;
+      one.isDeclined ||= isDeclined;
+      this.steps.push(`  ${isDeclined ? "declines" : "refuses"} it`);
+      if (isDeclined) throw new Declined("not allowed");
+      throw new Refused("not allowed");
+    }
     for (const [name, value] of sent)
       this.saved.push({ unit: unitOf(one, name), value });
     for (const { units } of this.things.values())
@@ -2031,7 +2075,9 @@ class Sequence {
         );
       unit.sent(value, failing === undefined || failing === "refused");
     }
-    if (sent.length > 0 || change.kind !== "updated") one.changed = this.now();
+    // A restore of what the service kept changes nothing there.
+    const isMoved = change.kind === "restored" ? !one.open : deletes;
+    if (sent.length > 0 || isMoved) one.changed = this.now();
     if (deletes || change.kind === "restored") one.open = !deletes;
     if (change.kind === "purged") this.things.delete(one.id);
     if (failing !== undefined && failing !== "refused")
@@ -2040,7 +2086,12 @@ class Sequence {
       );
     if (failing === "killed") this.down = true;
     if (failing === "after") throw new Unreachable("no answer");
-    return this.answers === "whole"
+    // On a kind that revives, only this answer brings what the status is by now.
+    const mustAnswer =
+      this.keeps &&
+      this.held.revive !== undefined &&
+      change.kind === "restored";
+    return this.answers === "whole" || mustAnswer
       ? this.entry(one, undefined, deletes)
       : undefined;
   }
@@ -2136,6 +2187,7 @@ class Sequence {
         one.fresh &&= !this.on;
         const waits = waiting.includes(JSON.stringify(one.id));
         const row = this.row(one);
+        if (row?.state === "active") one.isDeclined = false;
         const isLeft = this.isLeft(row);
         one.waited ||= isLeft;
         for (const unit of one.units.values())
@@ -2397,7 +2449,12 @@ class Sequence {
         Object.keys(this.harness.problems()).some((key) =>
           key.startsWith("outbound-pending:"),
         );
-      if (one.open !== wantsOpen && !one.kept && !isHeld)
+      if (
+        one.open !== wantsOpen &&
+        !one.kept &&
+        one.isDeclined !== true &&
+        !isHeld
+      )
         this.find(
           one,
           wantsOpen
@@ -2546,7 +2603,7 @@ class Sequence {
     const [here, there] = [status.value("marfa"), status.value("service")];
     const said = `${row.state}, ${String(here)} here, ${String(there)} there`;
     const wantsOpen = row.state === "active";
-    if (one.open !== wantsOpen && !one.kept)
+    if (one.open !== wantsOpen && !one.kept && one.isDeclined !== true)
       this.find(
         one,
         wantsOpen
@@ -2722,6 +2779,7 @@ class Sequence {
         // A row in the bin keeps the kind from being mapped back.
         const stays = this.returns && (this.empties || this.drops);
         if (this.chance(stays ? 0.1 : this.returns ? 0.5 : 0.3)) this.move();
+        this.changeKept();
         if (this.parts && this.chance(0.3)) this.binPart();
         if (this.remaps && this.chance(this.returns ? 0.6 : 0.3)) this.remap();
         this.twin();

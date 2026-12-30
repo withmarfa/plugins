@@ -896,13 +896,14 @@ export interface Hooks {
   purged?(purges: readonly Purged[]): Promise<void>;
 }
 
-// An entry of a row in the bin that a restore makes again, whose item the vendor
-// still has.
+// An entry of a row in the bin whose item the vendor still has.
 export interface Unwritten {
   readonly row: Item;
   readonly given: Entry;
   // It says something that the two sides haven't agreed.
   readonly isTold: boolean;
+  // A restore makes the item again, from what is kept of it.
+  readonly isKept: boolean;
 }
 
 export interface Purged {
@@ -1781,21 +1782,25 @@ export class Rows {
   }
 
   // Of an entry the vendor may say only once, for a row in the bin whose own trash
-  // it hasn't taken: the restore asks for what isn't kept here again.
+  // it hasn't taken: once the row is restored, a full read brings what isn't kept.
   private keepUnwritten(row: Item, entry: Entry): void {
     const agreement = this.store.get(row.id);
     if (agreement === undefined) return;
     const isCascaded = agreement.stateBy === "cascade";
-    if (agreement.state === "trashed" && !isCascaded) return;
+    const isDeclined = agreement.state === "trashed" && !isCascaded;
+    if (isDeclined && agreement.missed === undefined) return;
+    const isChanged = !this.unchangedSince(agreement, entry);
     const isTold =
-      laterThan(entry.changed_at, agreement.changedAt) ||
-      !this.unchangedSince(agreement, entry);
+      isChanged || laterThan(entry.changed_at, agreement.changedAt);
     // Where a trash closes the item, what it says now can be the trash's own.
-    if (this.kind.revive === false) {
-      const given = this.given.get(entry.source_id) ?? entry;
-      this.unwritten.push({ row, given, isTold });
-      return;
-    }
+    const isKept = this.kind.revive === false && !isDeclined;
+    this.unwritten.push({
+      row,
+      given: this.given.get(entry.source_id) ?? entry,
+      isTold: isKept ? isTold : isChanged,
+      isKept,
+    });
+    if (isKept || isDeclined) return;
     const tags = this.tagsNoted(agreement, agreement.tags, entry);
     if (tags === undefined && (agreement.doubted === true || !isTold)) return;
     const next: Agreement = {
