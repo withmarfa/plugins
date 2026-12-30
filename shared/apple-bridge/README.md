@@ -88,6 +88,7 @@ const answer = await bridge.send("/v1/reminders/reminders", {
 - **A write is never reported as not made unless a signed answer says so.** Only a signed `4xx` or `503` says that. For anything else, `send` throws `BridgeOutcomeUnknown`: the bridge's signed `504 outcome_unknown`, any other signed answer that is not a JSON `200`, no answer in 15 seconds, or a connection that drops after the request was sent.
 - **A connection refused before anything was sent** is still `BridgeUnreachable`.
 - **After a `BridgeOutcomeUnknown`,** the write may be in the app or not. Send the same body again in a later run, with the same `request` value where the route takes one, so that the bridge can find what it made and make nothing twice. The kit's `context.outbound` keeps a request for that. Where the bridge's `504` for a create names the new reminder's or list's `id`, the error carries it.
+- **`wroteNothing(error)`** says whether an error proves that the bridge wrote nothing, as the kit's `sendDelete` asks with `isRefused`.
 
 ## What it throws
 

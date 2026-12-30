@@ -19,6 +19,7 @@ export {
   BridgeUnavailable,
   BridgeUnreachable,
   NotTheBridge,
+  wroteNothing,
 } from "./errors.js";
 export {
   checkAccountsSetting,
