@@ -147,7 +147,7 @@ function fixture(quotes: Record<string, Quote>) {
             title: String(change.item.properties["title"]),
             color: colorOf(change.beforeTrash),
           });
-          await context.setLink(change.item, id);
+          await context.setLink(change.item, id, "id");
           if (fault.linked === link) {
             delete fault.linked;
             throw new Unreachable("the answer was lost");

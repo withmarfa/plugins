@@ -836,7 +836,7 @@ async function replace(
     instance = found.raw;
   }
   try {
-    await context.setLink(item, target);
+    await context.setLink(item, target, "id");
   } catch (error) {
     if (!(error instanceof LinkTaken)) throw error;
     throw new Refused(
@@ -1026,7 +1026,7 @@ async function settle(
   const calendar = await calendarIn(session, making.calendarId, item);
   await prepareRetry(held, context);
   const made = await insertOnce(item, calendar, making, session, context);
-  await context.setLink(item, linkOf(calendar.id, making.eventId));
+  await context.setLink(item, linkOf(calendar.id, making.eventId), "id");
   const entry =
     made === undefined ? undefined : entryOf(session, calendar, made);
   await context.outbound.acknowledge(item.id, held.token, entry);
@@ -1268,7 +1268,7 @@ async function update(
       target.id,
       etag,
     );
-    await context.setLink(item, linkOf(target.id, parts.eventId));
+    await context.setLink(item, linkOf(target.id, parts.eventId), "id");
     here = target.id;
   }
   if (plan?.first !== undefined) {

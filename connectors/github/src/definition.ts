@@ -44,7 +44,7 @@ import {
 import { releaseFields } from "./releases.js";
 import { scopeOf } from "./scope.js";
 import { readOnly, setUp } from "./setup.js";
-import { assigneesReadable, carry, remake } from "./write.js";
+import { assigneesReadable, carry, holdTakenOut, remake } from "./write.js";
 import comment from "./github.comment.json" with { type: "json" };
 import discussion from "./github.discussion.json" with { type: "json" };
 import issue from "./github.issue.json" with { type: "json" };
@@ -680,6 +680,7 @@ export function connector(settings: Settings = {}) {
       }),
     async onChange(change, context) {
       holdUnasked(context, change);
+      holdTakenOut(context, change);
       const app = appOf(context.env);
       const handled = await carryDiscussions(change, context, app);
       return handled === undefined
@@ -687,6 +688,7 @@ export function connector(settings: Settings = {}) {
         : handled.entry;
     },
     async remake(change, context) {
+      holdTakenOut(context, change);
       const app = appOf(context.env);
       return (
         (await remakeDiscussions(change, context, app)) ??

@@ -252,7 +252,7 @@ export function linkRefused(error: unknown): never {
 }
 
 // One that left the installation but is kept for its clean-up is not among them: the App can no longer reach it.
-export function allKept(context: Context): Record<string, Kept> {
+export function allKept(context: Pick<Context, "state">): Record<string, Kept> {
   const value = context.state.get("repositories");
   return typeof value === "object" && value !== null
     ? Object.fromEntries(
@@ -268,6 +268,39 @@ function answerOf(context: Context, comment: Comment): Entry {
   return commentEntry(
     comment,
     allKept(context)[comment.repository.node]?.private,
+  );
+}
+
+// The repository that the row sits in as agreed, or that a new one is to go in, never as its text says, where the connector no longer reads it.
+export function takenOutOf(
+  context: Pick<Context, "state">,
+  { item, kind, connections, placement }: Change,
+): { node: string; name: string } | undefined {
+  // A comment goes where its thread is.
+  const isPlaced = kind === "created" && item.type !== commentType;
+  const home = isPlaced
+    ? connections?.[inRepository]?.added[0]
+    : placement?.[inRepository]?.[0];
+  if (home === undefined) return undefined;
+  const node = text(home, "github_id");
+  return node === undefined || allKept(context)[node] !== undefined
+    ? undefined
+    : { node, name: text(home, "name") ?? "a repository" };
+}
+
+export function holdTakenOut(context: Context, change: Change): void {
+  const { item, kind } = change;
+  const sends =
+    item.type === discussionType
+      ? kind !== "trashed" && kind !== "purged"
+      : item.type === issueType || item.type === commentType;
+  const home = sends ? takenOutOf(context, change) : undefined;
+  if (home === undefined) return;
+  // Looked for before the repository is read again, or what an earlier send made there comes in as a row of its own.
+  if (change.attempted !== undefined) unsettle(context.state, home.node);
+  throw new Unreachable(
+    `${home.name} isn't among the repositories that the connector reads, so the changes to what is in it wait. If it was taken out of the App, add it again on GitHub`,
+    { scope: home.node },
   );
 }
 
@@ -929,7 +962,7 @@ export async function linkMade<
   for (const one of candidates) {
     if (!markedFor(one.body ?? "", item.id)) continue;
     try {
-      await context.setLink(item, one.node_id);
+      await context.setLink(item, one.node_id, "id");
       return one;
     } catch (error) {
       if (!(error instanceof LinkTaken)) throw error;
@@ -1309,7 +1342,7 @@ async function createIssue(
       `the new issue in ${owner}/${repo}`,
     );
   }
-  await context.setLink(item, posted.node_id).catch(linkRefused);
+  await context.setLink(item, posted.node_id, "id").catch(linkRefused);
   return placeIssue(change, context, app, where, posted, false);
 }
 
@@ -1529,7 +1562,7 @@ async function createComment(
       linked = true;
     }
     if (!linked) {
-      await context.setLink(item, made.node_id).catch(linkRefused);
+      await context.setLink(item, made.node_id, "id").catch(linkRefused);
     }
   }
   if (unmarked(made.body ?? "") !== body) {

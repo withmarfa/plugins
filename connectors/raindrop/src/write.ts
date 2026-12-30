@@ -459,7 +459,13 @@ async function settle(
     }
     if (found !== undefined) {
       try {
-        await context.setLink(item, found.id);
+        await context.setLink(
+          item,
+          found.id,
+          request.kind === "bookmark" && request.made !== undefined
+            ? "id"
+            : "likeness",
+        );
       } catch (error) {
         if (!(error instanceof LinkTaken)) throw error;
         // Another row holds it, so it may be the owner's, not this create's.
@@ -479,7 +485,7 @@ async function settle(
   const isFound = found !== undefined;
   if (found === undefined) {
     found = await send(item, sending, session);
-    await context.setLink(item, found.id);
+    await context.setLink(item, found.id, "id");
   }
   let entry = found.entry;
   if (sending.kind === "bookmark") {

@@ -39,8 +39,8 @@ interface Plan {
   id: string;
   body: ReaderBody;
   updates: ReaderBody;
-  // Whether the create made the document, so a trash or purge that overtakes the rest claims it; one Reader held before is the person's.
-  made?: boolean;
+  // Whether the create made the document, so a trash or purge that overtakes the rest claims it; one Reader held before is the person's. One that only its address shows may be too.
+  made?: boolean | "likeness";
 }
 interface Settlement {
   account: string;
@@ -162,7 +162,8 @@ function plan(value: unknown, config: ReaderConfig, change: Change): Plan {
     ) ||
     typeof value["id"] !== "string" ||
     (value["kind"] === "source-create-update" &&
-      typeof value["made"] !== "boolean")
+      typeof value["made"] !== "boolean" &&
+      value["made"] !== "likeness")
   )
     throw new Refused("invalid or changed Reader intent context");
   const result = value as unknown as Plan;
@@ -533,7 +534,7 @@ async function madeBy(
   context: Context,
 ): Promise<string | undefined> {
   if (operation.kind === "source-create-update")
-    return operation.made === true ? operation.id : undefined;
+    return operation.made === false ? undefined : operation.id;
   if (held.requestNotApplied === true) return undefined;
   const saved = held.baseline as { ids: string[]; existing: unknown };
   if (saved.existing !== null) return undefined;
@@ -691,7 +692,7 @@ async function performChange(
           kind: "source-create-update",
           body: updates,
           updates: {},
-          made: true,
+          made: "likeness",
           id: adopted.id,
         };
         baseline = json(values(adopted, Object.keys(updates)));
@@ -847,7 +848,8 @@ async function performChange(
           !object(previous) &&
           Array.isArray(ids) &&
           !ids.includes(readerId) &&
-          !(matched && retryProvenNotApplied),
+          !(matched && retryProvenNotApplied) &&
+          (matched ? "likeness" : true),
       } satisfies Plan),
       baseline: json(baseline),
     });
@@ -878,6 +880,7 @@ async function performChange(
     await context.setLink(
       held.change.item,
       readerIdentity(config.account, "document", readerId),
+      operation.made === true ? "id" : "likeness",
     );
   const kept = overtaken.filter((field) => field !== "reading_progress");
   if (kept.length > 0)

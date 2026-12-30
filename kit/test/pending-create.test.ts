@@ -54,7 +54,7 @@ function fixture() {
     calls.push(`create ${made}`);
     vendor.set(made, change.item.properties["title"] as string);
     if (lose) throw new Unreachable(`${id} got no answer`);
-    await context.setLink(change.item, made);
+    await context.setLink(change.item, made, "id");
     await context.outbound.acknowledge(id, intent.token);
   };
   const connector = defineConnector({
@@ -722,7 +722,7 @@ it("hands a trash the pending remake it overtakes", async () => {
         lose = false;
         throw new Unreachable("the remake got no answer");
       }
-      await context.setLink(change.item, "remade-one");
+      await context.setLink(change.item, "remade-one", "id");
       await context.outbound.acknowledge(change.item.id, intent.token);
       return true;
     },
@@ -795,7 +795,7 @@ it("keeps the pending create, without failing the run, when onChange leaves it u
         lost = false;
         throw new Unreachable("the create got no answer");
       }
-      await context.setLink(change.item, `made-${change.item.id}`);
+      await context.setLink(change.item, `made-${change.item.id}`, "id");
       await context.outbound.acknowledge(change.item.id, intent.token);
       return undefined;
     },
