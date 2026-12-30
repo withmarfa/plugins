@@ -1056,6 +1056,98 @@ describe("removing many songs", () => {
     expect(w.bridge.playlists.get(list.id)?.entries).toHaveLength(69);
   });
 
+  describe("while many are put in there in Music", () => {
+    const begin = async () => {
+      const all = songs(
+        ...Array.from({ length: 100 }, (_, at) => `Song ${String(at)}`),
+      );
+      const list = w.bridge.playlist("Big", all.slice(0, 60));
+      const exit = w.running();
+      await w.harness.clock.sleeping(10_000);
+      return {
+        all,
+        row: playlistRow(w, list.id),
+        inMusic: () => w.bridge.playlists.get(list.id)?.entries.length,
+        fill: () => {
+          list.entries = all.map((one) => one.id);
+        },
+        looks: async (times: number) => {
+          for (let at = 0; at < times; at += 1) {
+            await w.harness.clock.wake(10_000);
+            await w.harness.clock.sleeping(10_000);
+          }
+        },
+        end: async () => {
+          w.harness.stop();
+          expect(await exit).toBe(0);
+        },
+      };
+    };
+
+    it.each([
+      ["", 0],
+      [", some with another change waiting in Marfa", 100],
+    ])("removes the one taken out in Marfa%s", async (_what, rated) => {
+      const { all, row, inMusic, fill, looks, end } = await begin();
+      fill();
+      for (const one of all.slice(0, 1)) leave(one, row);
+      for (const one of all.slice(60, rated))
+        w.marfa.edit(songRow(w, one.id).id, { rating: 4 });
+      await looks(1);
+      expect(inMusic()).toBe(99);
+      await looks(1);
+      expect(problems(w)).toEqual({});
+      await end();
+    });
+
+    it("holds as many as are taken out in Marfa, over two looks", async () => {
+      const { all, row, inMusic, fill, looks, end } = await begin();
+      fill();
+      for (const one of all.slice(0, 20)) leave(one, row);
+      w.bridge.refusals.push({
+        target: /\/change$/,
+        status: 503,
+        body: {
+          error: "unavailable",
+          message: "The bridge can't reach Music.",
+          reason: "music_not_running",
+          retry: false,
+        },
+      });
+      await looks(1);
+      for (const one of all.slice(20, 60)) leave(one, row);
+      await looks(1);
+      expect(inMusic()).toBe(100);
+      expect(asked()).toMatch(/^60:/);
+      await end();
+    });
+
+    it("doesn't count those that Music gains in a playlist the run reads again", async () => {
+      const all = songs(
+        ...Array.from({ length: 100 }, (_, at) => `Song ${String(at)}`),
+      );
+      const [first, second] = ["One", "Two"].map((name) =>
+        w.bridge.playlist(name, all.slice(0, 60)),
+      );
+      if (!first || !second) throw new Error("no playlists");
+      await ok(w);
+      for (const one of all.slice(0, 1)) leave(one, playlistRow(w, first.id));
+      for (const one of all.slice(1, 2)) leave(one, playlistRow(w, second.id));
+      w.bridge.meanwhile.push({
+        target: /\/change$/,
+        then: () => {
+          for (const list of [first, second])
+            list.entries = all.map(({ id }) => id);
+        },
+      });
+      await ok(w);
+      expect(asked()).toBeUndefined();
+      expect([first, second].map(({ entries }) => entries.length)).toEqual([
+        99, 99,
+      ]);
+    });
+  });
+
   // The same 25 of 30 songs taken out of two playlists.
   async function sharedBy() {
     const all = songs(
