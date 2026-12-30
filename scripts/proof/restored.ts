@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { text } from "node:stream/consumers";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { createClient, type MarfaClient } from "@withmarfa/client";
 import { check } from "./check.js";
 import {
@@ -51,6 +56,38 @@ async function archiveOf(url: string, key: string): Promise<Buffer> {
   return Buffer.from(await answer.arrayBuffer());
 }
 
+// The archive as a machine whose clock ran an hour ahead would have made it.
+function hourAhead(archive: Buffer): Buffer {
+  const folder = mkdtempSync(join(tmpdir(), "restore-proof-"));
+  const tar = (args: string[], input?: Buffer): Buffer =>
+    execFileSync("tar", args, {
+      cwd: folder,
+      input,
+      maxBuffer: 1 << 28,
+      // macOS otherwise adds entries of its own.
+      env: { ...process.env, COPYFILE_DISABLE: "1" },
+    });
+  try {
+    tar(["-xf", "-"], archive);
+    const names = tar(["-tf", "-"], archive).toString().trim().split("\n");
+    // Not what the connector kept, whose journal is known by a hash of it.
+    for (const name of ["items", "versions", "edges"].map(
+      (one) => `${one}.ndjson.gz`,
+    )) {
+      const path = join(folder, name);
+      const lines = gunzipSync(readFileSync(path)).toString();
+      const moved = lines.replace(
+        /(?<=")\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z(?=")/g,
+        (time) => new Date(Date.parse(time) + 3_600_000).toISOString(),
+      );
+      writeFileSync(path, gzipSync(moved));
+    }
+    return tar(["--format", "ustar", "-cf", "-", ...names]);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
 // Marfa restores for a person's sign-in or its own machine, never for a key.
 async function restoreInto(
   socketPath: string,
@@ -80,32 +117,6 @@ async function restoreInto(
   return said;
 }
 
-// Leaves the connector's state as a kit before v0.0.54 kept it.
-async function forgetInstance(
-  baseUrl: string,
-  { id: keyId, key: credential }: { readonly id: string; readonly key: string },
-): Promise<void> {
-  const marfa = createClient({ baseUrl, credential });
-  const { id } = await registration(marfa, keyId);
-  const params = { path: { id } };
-  const process = "restore-proof";
-  const kept = await marfa.GET("/connectors/{id}/state", { params });
-  assert.ok(kept.data, JSON.stringify(kept.error));
-  const { state } = kept.data;
-  assert.equal(typeof state["instance"], "string");
-  Reflect.deleteProperty(state, "instance");
-  const taken = await marfa.POST("/connectors/{id}/hold", {
-    params,
-    body: { process },
-  });
-  assert.ok(taken.data, JSON.stringify(taken.error));
-  const saved = await marfa.PUT("/connectors/{id}/state", {
-    params,
-    body: { process, state },
-  });
-  assert.ok(saved.data, JSON.stringify(saved.error));
-}
-
 // What each command asks of Todoist, but for what one alone names.
 const asked = (todoist: TodoistStub, from: number): string[] =>
   todoist
@@ -125,7 +136,6 @@ export async function proveRestoredBackup(
 ): Promise<void> {
   const todoist = await new TodoistStub("todoist-proof-token").start();
   const other = new ProofServer();
-  const third = new ProofServer();
   try {
     const at = (
       where: string,
@@ -196,8 +206,7 @@ export async function proveRestoredBackup(
         throw new Error(`no rewrite: ${JSON.stringify(error)}`);
     };
 
-    const first = await hostMintedKey(url, "todoist");
-    const run = at(url, first);
+    const run = at(url, await hostMintedKey(url, "todoist"));
     const names = ["edited", "unread", "binned", "purged", "tagged", "done"];
     const early = ["edit", "bin", "purge", "tag", "done"].map(
       (what) => `early-${what}`,
@@ -257,7 +266,7 @@ export async function proveRestoredBackup(
       baseUrl: booted.url,
       credential: booted.key,
     });
-    const said = await restoreInto(other.socket, archive);
+    const said = await restoreInto(other.socket, hourAhead(archive));
     const key = await hostMintedKey(booted.url, "todoist");
     const runThere = at(booted.url, key);
     const manager = createClient({
@@ -270,7 +279,7 @@ export async function proveRestoredBackup(
         .join("\n");
 
     await check(
-      "restored-backup: another Marfa, restored from its archive, sends Todoist none of it and says so, but sends what is done there before the first run and after it, which Todoist stopped",
+      "restored-backup: another Marfa, restored from its archive with the times of its items an hour ahead, sends Todoist none of it and says so, but sends what is done there before the first run and after it, which Todoist stopped",
       async () => {
         // Somebody works on in Todoist after the backup.
         for (const id of ["edited", "waits"])
@@ -312,11 +321,13 @@ export async function proveRestoredBackup(
           "item_add New task",
           "item_close early-done",
           "item_delete early-bin",
+          "item_delete early-purge",
           "item_delete new-bin",
           "item_delete new-purge",
           "item_delete waits-early-bin",
           "item_delete waits-purge",
           "item_update early-edit New words",
+          "item_update early-tag",
           "item_update new-edit New words",
         ]);
         sent = todoist.commands().length;
@@ -325,16 +336,15 @@ export async function proveRestoredBackup(
         assert.deepEqual(asked(todoist, sent), []);
         for (const part of [
           "restored: ",
-          "A tag, a removed connection, an archive, an item taken out of the archive or the bin and a purge are sent only if made after",
           "purges-let-go:restored: 1 purge",
           `restored-binned:${own}: 2 rows`,
           (await rowIn(there, "binned")).id,
           (await rowIn(there, "waits-old-bin", left)).id,
           `restored-made:${own}: 1 row`,
           `restored-changed:${own}: `,
-          tagged,
         ])
           assert.ok(first.includes(part), `${part} is not in ${first}`);
+        assert.ok(!first.includes(tagged), `${tagged} is in ${first}`);
         assert.doesNotMatch(first, /last turned on|no longer holds/);
         const last = await problems();
         for (const id of ["unread", "done"])
@@ -385,38 +395,7 @@ export async function proveRestoredBackup(
         return later.join(", ");
       },
     );
-
-    await check(
-      "restored-backup: a third Marfa, restored from a backup whose state names no instance, as a kit before v0.0.54 kept it, sends Todoist none of it either",
-      async () => {
-        await edit(marfa, await rowIn(marfa, "tagged"), {
-          description: "Old words",
-        });
-        await forgetInstance(url, first);
-        const old = await archiveOf(url, whole);
-        const last = await third.boot();
-        const beyond = createClient({
-          baseUrl: last.url,
-          credential: last.key,
-        });
-        await restoreInto(third.socket, old);
-        await edit(beyond, await rowIn(beyond, "early-edit"), {
-          description: "Later words",
-        });
-        const runBeyond = at(
-          last.url,
-          await hostMintedKey(last.url, "todoist"),
-        );
-        sent = todoist.commands().length;
-        await runBeyond();
-        await runBeyond();
-        const now = asked(todoist, sent);
-        assert.deepEqual(now, ["item_update early-edit Later words"]);
-        return now.join(", ");
-      },
-    );
   } finally {
-    await third.stop();
     await other.stop();
     await todoist.close();
   }

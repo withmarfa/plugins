@@ -28,9 +28,8 @@ import {
   watchedFields,
   type Spec,
 } from "./rows.js";
-import { fromBefore } from "./settling.js";
 import { literalOf, pairedOn, statusAsSeen, statusUnsent } from "./status.js";
-import { purgeOf, type CarriedKind, type Purge } from "./store.js";
+import { purgeOf, type Purge } from "./store.js";
 import type { Seen } from "./watch.js";
 
 // A purge with where the log holds it, for a state with no room for the row.
@@ -80,7 +79,8 @@ export function readPurge(
     // The link that it was agreed under, and whether Marfa holds that.
     readonly agreed: string | undefined;
     readonly isHeld: boolean;
-    readonly begun: CarriedKind | undefined;
+    // Before its kind began.
+    readonly isBinnedBefore: boolean;
     // Whether the run asks which rows were purged with another.
     readonly notesTaken: boolean;
     readonly keepsProperties: boolean;
@@ -123,8 +123,7 @@ export function readPurge(
         !pending.acknowledged &&
         !making(pending))) && { letsGo: true }),
   };
-  if (fromBefore(last.trashed_at ?? last.updated_at, known.begun))
-    return { ...rest, found: { is: "from before" } };
+  if (known.isBinnedBefore) return { ...rest, found: { is: "from before" } };
   if (!kind.twoWay || kind.link === undefined) return rest;
   if (unchosenTrash(last))
     return known.notesTaken &&
@@ -161,7 +160,7 @@ export function readUnagreed(
   known: {
     readonly inMarfa: boolean;
     readonly setAside: () => boolean;
-    readonly begun: CarriedKind | undefined;
+    readonly isFromBefore: boolean;
   },
 ): Agreement | "unagreed" | "from before" | undefined {
   const kind = forRow(spec, last);
@@ -169,7 +168,7 @@ export function readUnagreed(
   if (kind.link === undefined || linkOf(kind, last.properties) !== undefined)
     return known.setAside() ? undefined : "unagreed";
   if (last.state !== "active" || !known.inMarfa) return undefined;
-  if (fromBefore(last.updated_at, known.begun)) return "from before";
+  if (known.isFromBefore) return "from before";
   return {
     vendor: {},
     marfa: {},

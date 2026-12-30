@@ -10,20 +10,18 @@ import { withoutPlace, type LeftRows } from "./left-rows.js";
 import type { Edge, TaggedRow } from "./marfa.js";
 import { unpackPositions } from "./purges.js";
 import { making } from "./replay.js";
-import type { Spec } from "./rows.js";
+import { watchedFields, type Spec } from "./rows.js";
 import { wireOf } from "./shipped.js";
 import { rememberMove } from "./status.js";
 import type { CarriedKind, Kept } from "./store.js";
 import { backup, unsentMark } from "./unsent.js";
-import type { EdgeSeen, Frame } from "./watch.js";
+import type { Around, EdgeSeen, Frame, LogRead } from "./watch.js";
 
 // What the state keeps of the restore that brought it.
 export interface Restored {
-  // When, by this instance's clock. An agreement saved by then came with the
-  // archive, and a change made later was made here.
+  // When, by this instance's clock. Each agreement that the archive brought was
+  // saved at that very time.
   readonly at: string;
-  // Where this instance's log stood as the connector first ran here.
-  readonly from?: string;
   // The types, as written, whose owner's items may have waited there to be made
   // at the vendor.
   readonly owners?: readonly string[];
@@ -31,6 +29,21 @@ export interface Restored {
   readonly creates?: string;
   readonly dropped?: KeptDropped;
 }
+
+// The restore that brought a state, as Marfa says it: its time, and the newest event
+// of the log once it had written everything.
+export interface Restore {
+  readonly at: string;
+  readonly eventId: string;
+}
+
+export const restoreOf = ({
+  restored_at: at,
+  restored_event_id: eventId,
+}: Readonly<Record<string, unknown>>): Restore | undefined =>
+  typeof at === "string" && typeof eventId === "string"
+    ? { at, eventId }
+    : undefined;
 
 // What isn't sent, until a run that ended well has said so.
 export interface KeptDropped {
@@ -86,35 +99,25 @@ function droppedOf(value: unknown): KeptDropped | undefined {
 
 export function restoredOf(value: unknown): Restored | undefined {
   if (!isRecord(value) || typeof value["at"] !== "string") return undefined;
-  const { at, from, owners, creates } = value;
+  const { at, owners, creates } = value;
   const dropped = droppedOf(value["dropped"]);
   return {
     at,
-    ...(typeof from === "string" && { from }),
     ...(isTexts(owners) && { owners }),
     ...(typeof creates === "string" && { creates }),
     ...(dropped !== undefined && { dropped }),
   };
 }
 
-// A key is minted after the instance that it is of, and both ids hold the time.
-const mintedAt = (id: string): number =>
-  /^[0-9a-f]{8}-[0-9a-f]{4}-7/.test(id)
-    ? Number.parseInt(id.slice(0, 8) + id.slice(9, 13), 16)
-    : Number.NaN;
-
-// A kit before v0.0.54 kept no instance in the state, only the keys it ran as.
-export function isAnothers(
-  { instance, ownKeys: [last] = [] }: Pick<Kept, "instance" | "ownKeys">,
-  here: { readonly instance: string; readonly keyId: string },
-): boolean {
-  if (instance !== undefined) return instance !== here.instance;
-  return (
-    last !== undefined &&
-    last !== here.keyId &&
-    mintedAt(last) < mintedAt(here.instance)
-  );
-}
+// Whether a restore brought the state, and no run has taken it over yet. Without
+// Marfa's word on that, only the name of the instance tells.
+export const cameRestored = (
+  { instance, restore, restored }: Kept,
+  here: string,
+): boolean =>
+  restore === undefined
+    ? instance !== undefined && instance !== here
+    : restored?.at !== restore.at;
 
 export interface TakenOver {
   readonly instance: string;
@@ -129,9 +132,9 @@ export interface TakenOver {
   }[];
 }
 
-// Another instance kept this state, and may have sent what waits in it since.
-// Its places in the log are of that instance's log too. Every kind then begins
-// here, as one that is turned on does.
+// Whoever kept this state may have sent what waits in it since the backup. Its
+// places in the log are of another log too. Every kind then begins here, as one
+// that is turned on does.
 export function takeOver(
   kept: Kept,
   { instance, at, from, owners, carries, kinds }: TakenOver,
@@ -172,7 +175,6 @@ export function takeOver(
   kept.instance = instance;
   kept.restored = {
     at,
-    ...(from !== undefined && { from }),
     ...(owners.length > 0 && { owners }),
     ...(everWaited.size > 0 && { creates: packed(everWaited) }),
     dropped: { waited },
@@ -241,11 +243,136 @@ export function rememberUnsent(
     : { ...next, paired: { ...next.paired, base } };
 }
 
-type Drop = "binned" | "made" | "changed";
+// Tells what was done since a restore, or since a kind began later. An archive's
+// times are of another clock, so what this instance's log shows after the restore
+// was done here, whatever its time, and the rest came with the archive.
+export class SinceRestore {
+  private readonly rows = new Map<string, Around>();
+  private isLost = false;
+
+  constructor(
+    private readonly at: string | undefined,
+    // Nothing where the log no longer reaches back to the restore. Times are then
+    // all there is to go by.
+    private readonly read: (
+      ids: ReadonlySet<string>,
+    ) => Promise<ReadonlyMap<string, Around> | undefined>,
+  ) {}
+
+  async know(ids: Iterable<string>): Promise<void> {
+    const wanted = new Set([...ids].filter((id) => !this.rows.has(id)));
+    if (this.at === undefined || this.isLost || wanted.size === 0) return;
+    const shown = await this.read(wanted);
+    this.isLost = shown === undefined;
+    for (const [id, row] of shown ?? []) this.rows.set(id, row);
+  }
+
+  // What was read before the run read its log may have changed by then.
+  forget(): void {
+    this.rows.clear();
+  }
+
+  // The connections are read after the log is, with what was done meanwhile.
+  noteEdges(edges: LogRead["edges"]): void {
+    for (const [id, later] of edges) {
+      const row = this.rows.get(id);
+      if (row !== undefined)
+        this.rows.set(id, { ...row, edges: [...row.edges, ...later] });
+    }
+  }
+
+  shown(id: string): Around | undefined {
+    return this.rows.get(id);
+  }
+
+  isChanged(kind: Spec, { id, updated_at }: Item, since: string): boolean {
+    const row = this.rows.get(id);
+    // A write of tags or connections can leave the item the backup's time.
+    const isDated =
+      since === this.at || row?.before?.raw.updated_at !== updated_at;
+    return this.isLater(
+      updated_at,
+      since,
+      row && isDated && isChanged(kind, row),
+    );
+  }
+
+  isBinned({ id, trashed_at, updated_at }: Item, since: string): boolean {
+    const isHere = this.rows
+      .get(id)
+      ?.frames.some(
+        ({ event = "", item }) => moves.has(event) && item.state === "trashed",
+      );
+    return this.isLater(trashed_at ?? updated_at, since, isHere);
+  }
+
+  // Whether this version of the row gave way to the next.
+  isReplaced(
+    id: string,
+    { version, created_at }: { version: number; created_at: string },
+    since: string,
+  ): boolean {
+    const before = this.rows.get(id)?.before;
+    return this.isLater(
+      created_at,
+      since,
+      before && version >= before.raw.version,
+    );
+  }
+
+  isDrawn(id: string, edge: Edge, since: string): boolean {
+    const isHere = this.edgeSeen(id, edge)?.some(({ made }) => made === true);
+    return this.isLater(edge.created_at, since, isHere);
+  }
+
+  isMoved(id: string, edge: Edge, since: string): boolean {
+    const isHere = this.edgeSeen(id, edge)?.some(({ gone }) => !gone);
+    return this.isLater(edge.updated_at, since, isHere);
+  }
+
+  private edgeSeen(id: string, edge: Edge): EdgeSeen[] | undefined {
+    return this.rows.get(id)?.edges.filter((one) => one.edge.id === edge.id);
+  }
+
+  private isLater(
+    time: string,
+    since: string,
+    isHere: boolean | undefined,
+  ): boolean {
+    if (isHere === undefined) return laterThan(time, since);
+    return isHere && (since === this.at || laterThan(time, since));
+  }
+}
+
+// Marfa writes the text that it reads from a file onto its item, and a write of
+// connections alone is logged as the item's too. Neither changes the item.
+function isChanged(kind: Spec, { before, frames, tags }: Around): boolean {
+  if (
+    frames.some(
+      ({ event = "" }) => event === "item.created" || moves.has(event),
+    )
+  )
+    return true;
+  if (before === undefined) return frames.length > 0;
+  const tagsIn = (one: Pick<TaggedRow, "tags">): string =>
+    mark([...one.tags].sort());
+  return (
+    tags.some((one) => tagsIn(one) !== tagsIn(before)) ||
+    frames.some(({ item }) =>
+      watchedFields(kind).some(
+        (field) =>
+          unsentMark(kind, item, field) !==
+          unsentMark(kind, before.item, field),
+      ),
+    )
+  );
+}
+
+type Drop = "binned" | "made" | "changed" | "kept";
 
 export const saysRestored = (key: string): boolean =>
   key === "restored" ||
-  /^restored-(binned|made|changed):/.test(key) ||
+  /^restored-(binned|made|changed|kept):/.test(key) ||
   /^(purges|creates)-let-go:restored$/.test(key);
 
 const saidWaited = ({
@@ -255,7 +382,7 @@ const saidWaited = ({
 }: LetGo): [string, string][] => [
   [
     "restored",
-    `the connector's state came with ${backup}${carries ? ", so nothing that waited there is sent to the vendor. An edit, a connection, a trash or a new item made here since is sent. A tag, a removed connection, an archive, an item taken out of the archive or the bin and a purge are sent only if made after the connector first ran here. For an earlier one, undo it, let the connector run and make it again. An item purged earlier may still be at the vendor" : ""}`,
+    `the connector's state came with ${backup}${carries ? ", so nothing that waited there is sent to the vendor. What is done here since the restore is sent, but for what another condition names" : ""}`,
   ],
   ...(purges === 0
     ? []
@@ -294,6 +421,8 @@ function saidRows(
       return `${named} may have waited in ${backup} to be made at the vendor, so ${one ? "it is" : "they are"} not made there until ${one ? "it changes" : "each changes"}. If the vendor made one meanwhile, it can come in as another item`;
     case "changed":
       return `${named} ${one ? "holds a change" : "hold changes"} that waited in ${backup}, or that nothing shows was made since, so ${one ? "it stays" : "they stay"} in Marfa only. A change made from now on is sent`;
+    case "kept":
+      return `the vendor changed what is named here just before ${named} went to the bin. Nothing shows that ${one ? "it" : "each"} came out of the bin since ${backup}, so ${one ? "it keeps" : "they keep"} what Marfa has. If you want the vendor's, set it in Marfa`;
   }
 }
 
@@ -325,14 +454,14 @@ export class Dropped {
     );
   }
 
-  note(what: Drop, type: string, id: string): void {
+  note(what: Drop, type: string, id: string, named = id): void {
     const key = `${what}:${type}`;
     const rows = this.rows.get(key) ?? { first: [], ids: new Set() };
     this.rows.set(key, rows);
     const hash = keyHash("", id);
     if (rows.ids.has(hash)) return;
     rows.ids.add(hash);
-    if (rows.first.length < namedRows) rows.first.push(id);
+    if (rows.first.length < namedRows) rows.first.push(named);
   }
 
   get size(): number {
@@ -393,11 +522,12 @@ export interface StoodAt {
 
 export const asItStands: StoodAt = { fields: new Map(), tagsWritten: false };
 
-// One version of a row by the kind's own names, and when the next replaced it.
+// One version of a row by the kind's own names, and whether the next replaced it
+// since.
 export interface Written {
   readonly properties: Readonly<Record<string, unknown>>;
   readonly byKit: boolean;
-  readonly until?: string;
+  readonly isReplaced: boolean;
 }
 
 // The kit's own write, such as the move of a row onto another type, can change
@@ -406,13 +536,12 @@ export function writtenSince(
   kind: Spec,
   fields: readonly string[],
   versions: readonly Written[],
-  since: string,
 ): StoodAt["fields"] {
   const written = new Map<string, Written["properties"]>();
   for (let at = versions.length - 1; at > 0; at -= 1) {
     const [before, after] = [versions[at - 1], versions[at]];
-    if (!laterThan(before?.until, since)) break;
-    if (before === undefined || after === undefined || after.byKit) continue;
+    if (before?.isReplaced !== true) break;
+    if (after === undefined || after.byKit) continue;
     for (const field of fields)
       if (unsentMark(kind, before, field) !== unsentMark(kind, after, field))
         written.set(field, before.properties);
@@ -425,15 +554,15 @@ const moves = new Set(["item.trashed", "item.restored", "item.state_changed"]);
 // A change of state moves no version, so the log alone says when a row left the
 // bin or the archive, and it is read from after the restore.
 export function stateBefore(
-  { state, trashed_at }: Pick<Item, "state" | "trashed_at">,
+  state: Item["state"],
   agreed: Agreement["state"],
   frames: readonly Frame[],
-  since: string,
+  isBinned: boolean,
 ): Agreement["state"] | undefined {
   const moved = frames.filter(({ event = "" }) => moves.has(event));
   const first = moved[0]?.item;
   if (state === "trashed")
-    return first === undefined && !laterThan(trashed_at ?? undefined, since)
+    return first === undefined && !isBinned
       ? undefined
       : agreed === "trashed"
         ? "active"
@@ -452,7 +581,7 @@ export function stateBefore(
 // The connections as they stood at `since`, as far as the edges and the log say.
 // `shown` holds what this instance's log says of the row.
 export function standingAt(
-  since: string,
+  is: Record<"drawn" | "moved", (edge: Edge) => boolean>,
   standing: Readonly<Record<string, Readonly<Record<string, number | null>>>>,
   agreement: Agreement,
   edges: readonly Edge[],
@@ -471,20 +600,16 @@ export function standingAt(
         if (
           edge.edge_type !== type ||
           position === undefined ||
-          !laterThan(edge.updated_at, since)
+          !is.moved(edge)
         )
           continue;
-        if (!laterThan(edge.created_at, since) && agreed.includes(edge.to_id))
+        if (!is.drawn(edge) && agreed.includes(edge.to_id))
           place(edge.to_id, position);
         else before.delete(edge.to_id);
       }
       const wire = wireOf(type);
       for (const { edge, gone } of shown)
-        if (
-          gone &&
-          edge.edge_type === wire.edge &&
-          !laterThan(edge.created_at, since)
-        )
+        if (gone && edge.edge_type === wire.edge && !is.drawn(edge))
           place(wire.inbound ? edge.from_id : edge.to_id, null);
       return [type, Object.fromEntries(before)];
     }),

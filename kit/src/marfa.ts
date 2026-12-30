@@ -46,7 +46,7 @@ export type RowBatchResult = components["schemas"]["RowBatchResult"];
 // Edges one bulk request carries, well inside the door's 5000.
 const edgePage = 1000;
 
-export const agreementsPage = 200;
+const agreementsPage = 200;
 
 export interface PurgedLink {
   readonly item_id: string;
@@ -529,6 +529,11 @@ export class Marfa {
   seen<T extends Item>(item: T, tags?: readonly string[], created = false): T {
     if (tags !== undefined) this.noteTags(item.id, tags, created);
     return this.types?.item(item) ?? item;
+  }
+
+  // The same of a row as it once was, which says nothing of how it stands.
+  viewed(item: Item): Item {
+    return this.types?.viewed(item) ?? item;
   }
 
   private noteTags(id: string, tags: readonly string[], created = false): void {

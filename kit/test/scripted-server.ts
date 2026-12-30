@@ -682,6 +682,10 @@ export class ScriptedServer {
   readonly problems = new Map<string, Record<string, string>>();
   readonly states = new Map<string, Record<string, unknown>>();
   private readonly statesAt = new Map<string, string>();
+  private readonly statesRestored = new Map<
+    string,
+    { restored_at: string; restored_event_id: string }
+  >();
   private readonly agreementsBySource = new Map<string, Map<string, Held>>();
   private readonly purgedLinksBySource = new Map<
     string,
@@ -1312,10 +1316,11 @@ export class ScriptedServer {
     };
   }
 
-  /** Restores an archive of everything held here into another Marfa, which then
-   *  answers in this one's place. */
-  restoreElsewhere(): void {
-    this.instanceId = "another-instance";
+  /** Restores an archive of everything held here into another Marfa, or into this
+   *  one once its state was cleared, which then answers in this one's place. One
+   *  before `connectors/state-restored` doesn't say where the restore ended. */
+  restoreElsewhere({ marks = true, instance = "another-instance" } = {}): void {
+    this.instanceId = instance;
     const at = this.now();
     for (const source of this.states.keys()) this.statesAt.set(source, at);
     for (const agreements of this.agreementsBySource.values())
@@ -1327,6 +1332,21 @@ export class ScriptedServer {
     this.log.length = 0;
     for (const row of this.rows) this.announce("item.created", row);
     for (const edge of this.edges) this.announceEdge("edge.created", edge);
+    this.statesRestored.clear();
+    if (marks)
+      for (const source of this.states.keys())
+        this.statesRestored.set(source, {
+          restored_at: at,
+          restored_event_id: String(this.head),
+        });
+  }
+
+  clearState(): void {
+    this.states.delete(this.keySource);
+    this.statesRestored.delete(this.keySource);
+    this.problems.delete(this.keySource);
+    this.agreementsBySource.delete(this.keySource);
+    this.purgedLinksBySource.delete(this.keySource);
   }
 
   linkOf(row: Pick<Row, "type" | "properties">): string | undefined {
@@ -1731,6 +1751,13 @@ export class ScriptedServer {
     this.edges.push(edge);
     this.announceEdge("edge.created", edge);
     return edge;
+  }
+
+  /** `PATCH /items/{id}` with edges alone, which is logged as the item's too, at
+   *  the version it had (`versions/update-edges-only`). */
+  patchEdges(id: string, write: () => void): void {
+    this.announce("item.updated", this.byId(id));
+    write();
   }
 
   removeEdge(id: string): void {
@@ -2557,10 +2584,7 @@ export class ScriptedServer {
       parts[2] === "state" &&
       method === "DELETE"
     ) {
-      this.states.delete(this.keySource);
-      this.problems.delete(this.keySource);
-      this.agreementsBySource.delete(this.keySource);
-      this.purgedLinksBySource.delete(this.keySource);
+      this.clearState();
       send(200, { ok: true });
       return;
     }
@@ -2638,6 +2662,10 @@ export class ScriptedServer {
           this.connectorState === undefined
             ? null
             : (this.statesAt.get(this.keySource) ?? this.now()),
+        ...(this.statesRestored.get(this.keySource) ?? {
+          restored_at: null,
+          restored_event_id: null,
+        }),
       });
       return;
     }

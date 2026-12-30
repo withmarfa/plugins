@@ -1176,3 +1176,94 @@ it.each([1, 2, 6])(
     expect(said()).toEqual([]);
   },
 );
+
+describe("in a backup that another Marfa was restored from", () => {
+  const elsewhere = (): void => {
+    harness.server.restoreElsewhere();
+    harness.server.advance(1000);
+  };
+  const binnedThere = async (fault?: "before", dated = true) => {
+    const at = () => (dated ? { at: now() } : {});
+    const f = service({ a: { ...old, ...at() } });
+    await f.once();
+    f.held.set("a", { ...theirs, ...at() });
+    f.use.fault = fault;
+    await binned("a", f);
+    expect(newer("a")).toBeDefined();
+    elsewhere();
+    return f;
+  };
+
+  it.each([true, false])(
+    "is there again after the item's restore here (a run before it: %s)",
+    async (between) => {
+      const f = await binnedThere();
+      if (between) await f.once();
+      await restored("a", f);
+      expect([...f.held]).toMatchObject([["a+", theirs]]);
+      expect(row("a").properties["note"]).toBe("Theirs");
+    },
+  );
+
+  it("keeps Marfa's where nothing shows that it left the bin here, and names what was kept", async () => {
+    const f = await binnedThere();
+    const { id } = row("a");
+    harness.server.restore(id);
+    harness.server.retired = harness.server.head;
+    await f.once();
+    expect([...f.held]).toEqual([]);
+    expect(row("a").properties["note"]).toBe("Old");
+    expect(harness.problems()[`restored-kept:${linkedType.id}`]).toMatch(
+      new RegExp(`${id}: note\\)`),
+    );
+  });
+
+  it("keeps what a person set here since, and takes the rest", async () => {
+    const f = await binnedThere();
+    const { id } = row("a");
+    harness.server.restore(id);
+    harness.server.advance(1000);
+    harness.server.edit(id, { note: "Mine" });
+    await f.once();
+    await f.once();
+    expect(row("a").properties).toMatchObject({ ...theirs, note: "Mine" });
+    expect([...f.held.values()]).toMatchObject([{ ...theirs, note: "Mine" }]);
+  });
+
+  it.each(
+    [true, false].flatMap((between) =>
+      [true, false].map((dated) => ({ between, dated })),
+    ),
+  )(
+    "never replaces what the vendor changed since, where the trash waited (a run before it: $between, dated: $dated)",
+    async ({ between, dated }) => {
+      const f = await binnedThere("before", dated);
+      const newest = { title: "Later", note: "Newest" };
+      f.held.set("a", { ...newest, ...(dated && { at: now() }) });
+      if (between) await f.once();
+      await restored("a", f);
+      await f.once();
+      expect([...f.held]).toMatchObject([["a", newest]]);
+      expect(row("a").properties).toMatchObject(newest);
+    },
+  );
+
+  it.each([true, false])(
+    "doesn't bring an edit that waited there to the vendor (a run before it: %s)",
+    async (between) => {
+      const f = service({ a: { ...old, at: now() } });
+      await f.once();
+      harness.server.advance(1000);
+      harness.server.edit(row("a").id, { note: "Mine" });
+      f.held.set("a", { title: "Theirs", note: "Old", at: now() });
+      f.use.fault = "before";
+      await binned("a", f);
+      elsewhere();
+      if (between) await f.once();
+      await restored("a", f);
+      await f.once();
+      expect(f.held.get("a")).toMatchObject({ title: "Theirs", note: "Old" });
+      expect(row("a").properties["title"]).toBe("Theirs");
+    },
+  );
+});

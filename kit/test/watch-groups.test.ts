@@ -50,6 +50,7 @@ class Log {
     return {
       eventTypes: (named: readonly string[]) => [...named],
       seen: (raw: Item) => raw,
+      viewed: (raw: Item) => raw,
       events: (
         types: readonly string[],
         cursor: string | undefined,
@@ -203,5 +204,37 @@ describe("a log read of many types", () => {
     ]);
     expect(read.cursor).toBe("3");
     expect(read.incomplete).toBeUndefined();
+  });
+});
+
+describe("what the log holds of a row around a position", () => {
+  const around = (log: Log) =>
+    new Watch(
+      log.marfa(),
+      ["x.type0"],
+      undefined,
+      new AbortController().signal,
+    ).around("4", new Set(["row"]));
+
+  it("goes on from where a request ended before the log did", async () => {
+    const log = new Log();
+    for (let at = 0; at < 7; at += 1) log.add("item.updated", "x.type0", "row");
+    log.cut.set(1, 1).set(3, 2).set(4, 1);
+    const row = (await around(log))?.get("row");
+    expect(log.asked.map(({ cursor }) => cursor)).toEqual([
+      ...["4", "5"],
+      ...["0", "2", "3"],
+    ]);
+    expect(row?.frames).toHaveLength(3);
+    expect(row?.before?.item.id).toBe("row");
+  });
+
+  it("fails where a request gets no further", async () => {
+    const log = new Log();
+    for (let at = 0; at < 7; at += 1) log.add("item.updated", "x.type0", "row");
+    log.cut.set(1, 1).set(2, 0);
+    await expect(around(log)).rejects.toThrow(
+      "the watch completion marker was not received",
+    );
   });
 });

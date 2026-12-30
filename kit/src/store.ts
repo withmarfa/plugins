@@ -30,7 +30,13 @@ import type { JsonValue, Item } from "./define.js";
 import type { Marfa } from "./marfa.js";
 import { isMapping, type KindMapping, type Mapping } from "./mapping.js";
 import type { Carrying, LeftOut, Moving, Places } from "./carrying.js";
-import { restoredOf, withoutDropped, type Restored } from "./restored.js";
+import {
+  restoredOf,
+  restoreOf,
+  withoutDropped,
+  type Restore,
+  type Restored,
+} from "./restored.js";
 import type { ChoiceSeen } from "./tags.js";
 import type { LeftRows } from "./left-rows.js";
 import { linkToKeep } from "./purged-links.js";
@@ -146,11 +152,21 @@ export interface RowCount {
   readonly binned: number;
 }
 
+// A save that only gave Marfa its link leaves the agreement as old as it was.
+const savedAtOf = (
+  agreement: Agreement | undefined,
+  updatedAt: string,
+  restoredAt: string | undefined,
+): string =>
+  updatedAt === restoredAt ? updatedAt : (agreement?.savedAt ?? updatedAt);
+
 export interface Kept extends KeptHolds {
   // The instance whose log `cursor` and every position here are of.
   instance?: string;
-  // When the instance saved it, by its own clock. No part of the document.
+  // When the instance saved it, by its own clock, and the restore that brought it.
+  // No part of the document.
   savedAt?: string;
+  restore?: Restore;
   restored?: Restored;
   statusWriters?: string[];
   // Key ids this connector has run as, newest first. A successor recognizes an
@@ -797,7 +813,9 @@ export class Store {
   readonly skipped = new Set<string>();
   // As Marfa answers them, by the purged item's ID.
   readonly purgedLinks = new Map<string, string>();
-  // An agreement last saved by then is unsettled.
+  // An agreement last saved at that very time came with the restore, and is
+  // unsettled, as is one saved by the time that its kind began.
+  restoredAt: string | undefined;
   begunAt: string | undefined;
 
   constructor(
@@ -831,9 +849,11 @@ export class Store {
     )
       throw new Error("invalid state snapshot");
     const { updated_at: savedAt } = snapshot;
+    const restore = restoreOf(snapshot);
     return {
       ...keptOf(snapshot["state"], snapshot["problems"]),
       ...(typeof savedAt === "string" && { savedAt }),
+      ...(restore !== undefined && { restore }),
     };
   }
 
@@ -844,10 +864,15 @@ export class Store {
     updatedAt: string,
   ): Agreement | undefined {
     const agreement = agreementOf(record);
-    return agreement === undefined ||
-      this.begunAt === undefined ||
-      agreement.settled === this.begunAt ||
-      laterThan(agreement.savedAt ?? updatedAt, this.begunAt)
+    const { begunAt, restoredAt } = this;
+    const savedAt = savedAtOf(agreement, updatedAt, restoredAt);
+    const isSettled =
+      savedAt !== restoredAt &&
+      (begunAt === undefined ||
+        begunAt === restoredAt ||
+        agreement?.settled === begunAt ||
+        laterThan(savedAt, begunAt));
+    return agreement === undefined || isSettled
       ? agreement
       : { ...agreement, settled: unsettled };
   }
@@ -1335,7 +1360,7 @@ export class Store {
       if (row.link !== null || agreement?.link === undefined) continue;
       const dated = {
         ...agreement,
-        savedAt: agreement.savedAt ?? row.updated_at,
+        savedAt: savedAtOf(agreement, row.updated_at, this.restoredAt),
       };
       // Without its time, the write would pass for a later agreement.
       if (!fitsWhole(dated)) continue;
