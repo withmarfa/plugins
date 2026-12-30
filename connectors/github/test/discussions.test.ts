@@ -792,22 +792,14 @@ describe("a comment on a discussion", () => {
       ]);
     });
 
-    it("keeps new replies too where GitHub refuses the edit that follows the new comment", async () => {
+    it("keeps new replies too where GitHub's answer to the new comment is lost", async () => {
       const { id, first } = await answered();
-      // GitHub gives the text back without the newline, so the new comment is edited once more.
-      marfa.edit(id, { body: "Ours\n" });
-      await settled();
       marfa.trash(id);
       await ok();
       marfa.restore(id);
-      github.onAsked = ({ body }) => {
-        const { query } = (body ?? {}) as { query?: string };
-        if (query?.startsWith("mutation UpdateDiscussionComment") !== true)
-          return;
-        github.onAsked = undefined;
-        github.mutationsLimited = 1;
-      };
-      expect(await ok()).toContain("rate limit");
+      github.loseNextCreate = true;
+      github.listLate = true;
+      expect(await ok()).toContain("waits");
       await settled();
       const late = github.addDiscussionComment(discussion, "Late", "bo", first);
       github.editDiscussion(discussion, {});

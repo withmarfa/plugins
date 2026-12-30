@@ -25,7 +25,6 @@ import {
   discussionType,
   inRepository,
   issueEntry,
-  issueOfRest,
   markedFor,
   markOf,
   unmarked,
@@ -883,7 +882,7 @@ function rowLists(
 }
 
 async function listChanges(
-  { agreed, attempted, made }: Change,
+  { agreed, made }: Change,
   { signal }: Context,
   app: App,
   where: Place,
@@ -895,7 +894,7 @@ async function listChanges(
     const base = agreed?.[field];
     if (base !== undefined) return namesIn(field, base);
     // Nothing is agreed of a create that got no answer, but GitHub tells what it made.
-    if (attempted === undefined && made === undefined) return [];
+    if (made === undefined) return [];
     left ??= await leftBy(where, issue.number, await botOf(app, signal));
     return left[field];
   };
@@ -1023,6 +1022,32 @@ async function issuesMadeSince(
       issue.user?.login === bot &&
       issue.created_at >= since,
   );
+}
+
+async function linkIssue(
+  context: Context,
+  app: App,
+  item: Item,
+  octokit: Client,
+  where: { owner: string; repo: string },
+  attempted: string,
+): Promise<IssueNow | undefined> {
+  const made: (RestIssue & { now: IssueNow })[] = [];
+  for (const one of await issuesMadeSince(
+    octokit,
+    app,
+    context.signal,
+    where,
+    attempted,
+  )) {
+    if (!markedFor(one.body ?? "", item.id)) continue;
+    // Read before the link, since a later try finds no create to settle once the row is linked.
+    const now = await issueAt(context, app, one.node_id);
+    if (now === undefined)
+      throw new Error("GitHub lists it, but doesn't show it yet");
+    made.push({ ...one, now });
+  }
+  return (await linkMade(context, item, made))?.now;
 }
 
 async function commentsMadeSince(
@@ -1308,30 +1333,24 @@ async function createIssue(
     return undefined;
   }
   const { node } = repository;
-  const title = text(item, "title") ?? "";
-  if (title === "") {
-    throw new Refused(`${item.id} has no title, which GitHub requires`);
-  }
   const { attempted } = change;
   let where: Place;
   if (attempted === undefined) {
     where = await repositoryAt(context, app, node);
   } else {
-    let made: RestIssue | undefined;
+    let made: IssueNow | undefined;
     [where, made] = await looking(context, item, node, async () => {
       const at = await repositoryAt(context, app, node);
       return [
         at,
-        await linkMade(
-          context,
-          item,
-          await issuesMadeSince(at.octokit, app, context.signal, at, attempted),
-        ),
+        await linkIssue(context, app, item, at.octokit, at, attempted),
       ] as const;
     });
-    if (made !== undefined) {
-      return placeIssue(change, context, app, where, made, true);
-    }
+    if (made !== undefined) return settleFound(change, context, made);
+  }
+  const title = text(item, "title") ?? "";
+  if (title === "") {
+    throw new Refused(`${item.id} has no title, which GitHub requires`);
   }
   const { octokit, owner, repo } = where;
   let posted: RestIssue;
@@ -1352,15 +1371,9 @@ async function createIssue(
   } catch (error) {
     if (mayHaveLanded(error)) {
       const landed = await looking(context, item, node, async () =>
-        linkMade(
-          context,
-          item,
-          await issuesMadeSince(octokit, app, context.signal, where, sent),
-        ),
+        linkIssue(context, app, item, octokit, where, sent),
       );
-      if (landed !== undefined) {
-        return placeIssue(change, context, app, where, landed, true);
-      }
+      if (landed !== undefined) return settleFound(change, context, landed);
       throw unlisted(context, item, node);
     }
     return refusedOrWaits(
@@ -1371,8 +1384,11 @@ async function createIssue(
     );
   }
   await context.setLink(item, posted.node_id, "id").catch(linkRefused);
-  return placeIssue(change, context, app, where, posted, false);
+  return placeIssue(change, context, app, where, posted);
 }
+
+const settleFound = (change: Change, context: Context, made: IssueNow): never =>
+  context.settleFound(change, entryNow(context, made), { status: "open" });
 
 async function placeIssue(
   change: Change,
@@ -1380,35 +1396,19 @@ async function placeIssue(
   app: App,
   where: Place,
   made: RestIssue,
-  found: boolean,
 ): Promise<Entry | undefined> {
   const { item } = change;
   const { octokit, owner, repo } = where;
-  const patch: Record<string, unknown> = {};
-  const held = issueOfRest(made, { node: "", name: "" }, null);
-  if (found) {
-    const title = text(item, "title") ?? "";
-    const body = text(item, "body") ?? "";
-    if (title !== held.title) patch["title"] = title;
-    if (body !== unmarked(held.body ?? "")) patch["body"] = body;
-  }
-  if (change.changed.has("status")) {
-    const state = wanted(item.properties["status"]);
-    if (state.state === "closed" || (found && made.state !== "open")) {
-      Object.assign(patch, state);
-    }
-  }
-  const rows = rowLists(context, item, new Set(listFields), !found);
-  const lists = found
-    ? await listChanges(change, context, app, where, held, rows)
-    : [];
+  const state = change.changed.has("status")
+    ? wanted(item.properties["status"])
+    : undefined;
+  const rows = rowLists(context, item, new Set(listFields), true);
   try {
-    if (Object.keys(patch).length > 0)
+    if (state?.state === "closed")
       await octokit.request(
         "PATCH /repos/{owner}/{repo}/issues/{issue_number}",
-        { owner, repo, issue_number: made.number, ...patch },
+        { owner, repo, issue_number: made.number, ...state },
       );
-    await carryLists(context, item, where, made.number, lists);
   } catch (error) {
     await refusedOrWaits(
       error,
@@ -1417,12 +1417,11 @@ async function placeIssue(
       `the change to ${owner}/${repo}#${String(made.number)}`,
     );
   }
-  if (!found)
-    ignored(
-      context,
-      item,
-      missingFrom(namesIn("assignees", item.properties["assignees"]), made),
-    );
+  ignored(
+    context,
+    item,
+    missingFrom(namesIn("assignees", item.properties["assignees"]), made),
+  );
   const related = none();
   await relations(context, app, item, made.node_id, change, where, related);
   const answer = await answerIssue(context, app, where, made.node_id, related);
@@ -1526,7 +1525,7 @@ async function createComment(
   }
   const { octokit, owner, repo, repository } = thread.place;
   const { number } = thread.issue;
-  const body = text(item, "body") ?? "";
+  let isPosted = false;
   let made =
     attempted === undefined
       ? undefined
@@ -1585,14 +1584,12 @@ async function createComment(
       linked = true;
     }
     if (!linked) {
+      isPosted = true;
       await context.setLink(item, made.node_id, "id").catch(linkRefused);
     }
   }
-  if (unmarked(made.body ?? "") !== body) {
-    return answerOf(context, await updateComment(octokit, made.node_id, body));
-  }
   // GitHub's own answer, which a read straight after may not show yet.
-  return answerOf(context, {
+  const answer = answerOf(context, {
     node: made.node_id,
     body: made.body ?? "",
     url: made.html_url,
@@ -1602,6 +1599,7 @@ async function createComment(
     issue: issueNode,
     repository,
   });
+  return isPosted ? answer : context.settleFound(change, answer);
 }
 
 // Thrown outside `waiting`, which would leave the repository unread for as long as the author can't be put back.

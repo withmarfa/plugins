@@ -28,8 +28,9 @@ export function markedFor(body: string, rowId: string): boolean {
   return body.trimEnd().endsWith(markOf(rowId));
 }
 
+// A text can end in line ends of its own, so only the two that set the mark apart go with it. GitHub's page saves a text with CRLF.
 export function unmarked(body: string): string {
-  return body.replace(/\s*<!-- marfa:[0-9a-f]{16} -->\s*$/, "");
+  return body.replace(/(?:\r?\n\r?\n)?<!-- marfa:[0-9a-f]{16} -->\s*$/, "");
 }
 
 function issueBody(body: string | null): string | null {
