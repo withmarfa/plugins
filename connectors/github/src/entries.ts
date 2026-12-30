@@ -491,13 +491,12 @@ export function discussionCommentEntry(
     source_id: comment.node,
     properties: {
       github_id: comment.node,
-      ...(!comment.deleted && { body: unmarked(comment.body) }),
+      body: unmarked(comment.body),
       from: comment.author ?? "ghost",
       repository: comment.repository.name,
       ...(hidden !== undefined && { private: hidden }),
       url: comment.url,
     },
-    ...(comment.deleted && { keep: ["body"] }),
     occurred_at: comment.createdAt,
     changed_at: comment.updatedAt,
     connections: {

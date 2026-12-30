@@ -215,7 +215,7 @@ describe("reading discussions", () => {
     ]);
   });
 
-  it("keeps the text of a comment that GitHub blanks for its replies, and archives one deleted outright at the daily check", async () => {
+  it("archives a comment that GitHub deleted at the daily check, also one that it keeps blank for its replies, which stay on it", async () => {
     const discussion = github.addDiscussion(repository);
     const parent = github.addDiscussionComment(discussion, "Parent", "ana");
     const child = github.addDiscussionComment(
@@ -230,13 +230,28 @@ describe("reading discussions", () => {
     github.removeDiscussionComment(lone);
     checkDue();
     await ok();
-    expect(row(parent.node).state).toBe("active");
+    const late = github.addDiscussionComment(discussion, "Late", "bo", parent);
+    checkDue();
+    await ok();
+    expect(row(lone.node).state).toBe("archived");
+    expect(row(parent.node).state).toBe("archived");
     expect(row(parent.node).properties).toMatchObject({
       body: "Parent",
       from: "ana",
     });
-    expect(links(child.node, "comments-on")).toEqual([parent.node]);
-    expect(row(lone.node).state).toBe("archived");
+    for (const { node } of [child, late]) {
+      expect(row(node).state).toBe("active");
+      expect(links(node, "comments-on")).toEqual([parent.node]);
+    }
+    github.removeDiscussionComment(child);
+    checkDue();
+    await ok();
+    expect(row(child.node).state).toBe("archived");
+    expect(row(late.node).state).toBe("active");
+    discussion.deleted = true;
+    checkDue();
+    await ok();
+    expect(row(late.node).state).toBe("archived");
   });
 
   it("brings in no comment that GitHub blanked before a run read it, and has its replies on the discussion", async () => {
@@ -777,6 +792,31 @@ describe("a comment on a discussion", () => {
       ]);
     });
 
+    it("keeps new replies too where GitHub refuses the edit that follows the new comment", async () => {
+      const { id, first } = await answered();
+      // GitHub gives the text back without the newline, so the new comment is edited once more.
+      marfa.edit(id, { body: "Ours\n" });
+      await settled();
+      marfa.trash(id);
+      await ok();
+      marfa.restore(id);
+      github.onAsked = ({ body }) => {
+        const { query } = (body ?? {}) as { query?: string };
+        if (query?.startsWith("mutation UpdateDiscussionComment") !== true)
+          return;
+        github.onAsked = undefined;
+        github.mutationsLimited = 1;
+      };
+      expect(await ok()).toContain("rate limit");
+      await settled();
+      const late = github.addDiscussionComment(discussion, "Late", "bo", first);
+      github.editDiscussion(discussion, {});
+      await ok();
+      expect(links(late.node, "comments-on")).toEqual([
+        marfa.byId(id).properties["github_id"],
+      ]);
+    });
+
     it("is deleted and posted again once each where GitHub's answers are lost", async () => {
       const { id } = await answered();
       marfa.trash(id);
@@ -799,8 +839,12 @@ describe("a comment on a discussion", () => {
       await ok();
       marfa.restore(id);
       github.mutationsLimited = 1;
+      checkDue();
       expect(await ok()).toContain("rate limit");
-      expect(marfa.byId(id).properties["body"]).toBe("Ours");
+      expect(marfa.byId(id)).toMatchObject({
+        state: "active",
+        properties: { body: "Ours" },
+      });
       await ok();
       const second = github.discussionComments.at(-1);
       if (second === undefined || second === first)

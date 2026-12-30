@@ -524,6 +524,7 @@ async function createComment(
   change: Change,
   context: Context,
   app: App,
+  onLinked?: (node: string) => void,
 ): Promise<Entry | undefined> {
   const { item } = change;
   const thread =
@@ -617,6 +618,7 @@ async function createComment(
       await context.setLink(item, comment.node).catch(linkRefused);
     }
   }
+  onLinked?.(comment.node);
   if (unmarked(comment.body) !== body) {
     try {
       comment = await updateDiscussionComment(octokit, comment.node, body);
@@ -654,13 +656,14 @@ export async function remakeDiscussions(
         `${item.id} is gone from GitHub and was written there by someone other than the App, so it is not posted again under the App's name`,
       );
     }
-    const made = await createComment(again, context, app);
+    const made = await createComment(again, context, app, (to) => {
+      noteReposted(context.state, node, to, shown !== undefined);
+    });
     if (made === undefined) {
       throw new Unreachable(
         `${item.id} could not be made again on GitHub, so its restore waits`,
       );
     }
-    noteReposted(context.state, node, made.source_id, shown !== undefined);
     return true;
   });
 }

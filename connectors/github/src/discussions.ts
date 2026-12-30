@@ -584,12 +584,11 @@ async function withoutBlanks(
   const answersBlank = ({ replyTo }: DiscussionComment): boolean =>
     blanks.has(replyTo ?? "");
   const known = await context.known(commentType, [
-    ...blanks,
     ...[...blanks].map(now),
     ...comments.filter(answersBlank).map((one) => one.node),
   ]);
   return comments
-    .filter((one) => !one.deleted || known.has(one.node))
+    .filter((one) => !one.deleted)
     .map((one) => {
       if (!answersBlank(one)) return one;
       const to = now(one.replyTo ?? "");
@@ -659,20 +658,24 @@ function absentFrom(
 ): Map<string, string> {
   const absent = new Map<string, string>();
   for (const [link, read] of comments) {
-    const shown = new Set(read.map((one) => one.node));
+    const shown = new Set(
+      read.flatMap((one) => (one.deleted ? [] : [one.node])),
+    );
     for (const comment of held.get(link) ?? [])
       if (!shown.has(comment)) absent.set(comment, link);
   }
   return absent;
 }
 
-// A comment deleted but with replies is returned, blank, so is not among them.
+// One that GitHub keeps blank for its replies is gone too.
 async function confirmedGone(
   octokit: Client,
   absent: readonly string[],
 ): Promise<string[]> {
   const alive = new Set(
-    (await discussionCommentsByNode(octokit, absent)).map((one) => one.node),
+    (await discussionCommentsByNode(octokit, absent)).flatMap((one) =>
+      one.deleted ? [] : [one.node],
+    ),
   );
   return absent.filter((link) => !alive.has(link));
 }

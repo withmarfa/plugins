@@ -842,7 +842,12 @@ describe("a run for deliveries", () => {
     const kept = github.addDiscussionComment(discussion, "Stays");
     const lone = github.addDiscussionComment(discussion, "Deleted soon");
     const parent = github.addDiscussionComment(discussion, "Has a reply");
-    github.addDiscussionComment(discussion, "Reply", "bo", parent);
+    const reply = github.addDiscussionComment(
+      discussion,
+      "Reply",
+      "bo",
+      parent,
+    );
     await watching(async () => {
       github.removeDiscussionComment(lone);
       github.removeDiscussionComment(parent);
@@ -857,8 +862,18 @@ describe("a run for deliveries", () => {
       );
       expect(row(kept.node).state).toBe("active");
       expect(row(parent.node).state).toBe("active");
-      expect(row(parent.node).properties["body"]).toBe("Has a reply");
       expect(row(discussion.node).state).toBe("active");
+      deliver("discussion_comment", {
+        action: "deleted",
+        comment: { node_id: parent.node },
+        discussion: { node_id: discussion.node },
+      });
+      await until(
+        () => row(parent.node).state === "archived",
+        "the comment that GitHub keeps blank being archived",
+      );
+      expect(row(parent.node).properties["body"]).toBe("Has a reply");
+      expect(row(reply.node).state).toBe("active");
     });
   });
 
