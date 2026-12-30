@@ -95,6 +95,7 @@ export function connectorWith(
       },
     ],
     onePlace: [inCollection],
+    timedMoves: [inCollection],
     settings,
     signIn,
     carries: (env) => (env.google_tasks_read_only ? [] : [taskType, listType]),

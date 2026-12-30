@@ -1216,11 +1216,12 @@ export class Connections {
       ...(said === undefined ? agreed : []),
       ...live.map(([, row]) => row.id),
     ]);
-    const current = await this.own(
-      edges,
-      kind,
-      new Set([...agreed, ...wanted, ...binned.map(([, row]) => row.id)]),
-    );
+    const vendors = new Set([
+      ...agreed,
+      ...wanted,
+      ...binned.map(([, row]) => row.id),
+    ]);
+    const current = await this.own(edges, kind, vendors);
     const mirror =
       !this.isRetired(spec.type, type) &&
       (this.mirrored(spec, type) || seeding);
@@ -1272,10 +1273,15 @@ export class Connections {
       mirror || !(holdsOne(kind) || this.onePlace.has(type))
         ? []
         : [...current.values()].filter((edge) => !own.includes(edge.to_id));
-    const places = await this.rows(drawn.map((edge) => edge.to_id));
     // The vendor can't be asked to put it in a place that it doesn't have.
-    const atVendor = await this.told([...places.values()]);
-    const mine = drawn.filter((edge) => atVendor.has(edge.to_id));
+    const atVendor = await this.told(
+      [...this.lanes.values()].flatMap(({ rows }) =>
+        drawn.flatMap((edge) => rows.known(edge.to_id) ?? []),
+      ),
+    );
+    const mine = drawn.filter(
+      ({ to_id: to }) => vendors.has(to) || atVendor.has(to),
+    );
     const theirs =
       mine.length === 0 || said === undefined || unread
         ? []

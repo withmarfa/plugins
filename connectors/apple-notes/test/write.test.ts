@@ -533,20 +533,20 @@ describe("a note's folder", () => {
       w.marfa.removeEdge(one.id);
   };
 
-  it("is the later one where both sides moved the note, and the other is named", async () => {
+  it("is Marfa's where both sides moved the note, and the other is named", async () => {
     const [work, home] = [w.bridge.folder("Work"), w.bridge.folder("Home")];
     const { note, row } = await held("First");
     takeOut(row);
     w.marfa.drawEdge(row.id, folderRow(w, work.id).id, "in-collection");
     w.bridge.edit(note.id, { folder: home.id });
     await ok(w);
-    expect(problems(w)[`move-lost:${row.id}`]).toContain(
-      folderRow(w, work.id).id,
+    expect(problems(w)[`move-kept:${row.id}`]).toContain(
+      folderRow(w, home.id).id,
     );
     await ok(w);
-    expect(w.bridge.notes.get(note.id)?.folder).toBe(home.id);
-    expect(folders(row)).toEqual([folderRow(w, home.id).id]);
-    expect(writes(/./)).toEqual([]);
+    expect(w.bridge.notes.get(note.id)?.folder).toBe(work.id);
+    expect(folders(row)).toEqual([folderRow(w, work.id).id]);
+    expect(writes(/./)).toHaveLength(1);
   });
 
   it("stays where a person took the note out of it, with a condition", async () => {

@@ -157,8 +157,20 @@ describe.each(["many-to-one", "many-to-many"] as const)(
     });
 
     it.each([
-      ["earlier", () => (there("C"), here("B"))],
-      ["at a time it doesn't say", () => (here("B"), there("C", false))],
+      [
+        "earlier",
+        () => {
+          there("C");
+          here("B");
+        },
+      ],
+      [
+        "at a time it doesn't say",
+        () => {
+          here("B");
+          there("C", false);
+        },
+      ],
       [
         "later by a type whose moves it may not time",
         () => {

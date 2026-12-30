@@ -250,6 +250,7 @@ export function connector(options: Options = {}) {
       },
     ],
     onePlace: [inCollection],
+    timedMoves: [inCollection],
     settings,
     carries: (env) =>
       env.raindrop_read_only

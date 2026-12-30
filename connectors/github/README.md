@@ -22,7 +22,9 @@ When GitHub fails to answer for one repository, the run reads the others, leaves
 
 ## A change made in both places
 
-When you change an issue in Marfa and GitHub changes the same field before the next run, the later change wins. Where GitHub's is later, the issue takes GitHub's value and your change is kept as a conflicted copy: a row tagged `conflicted-copy` beside the issue, holding the issue as you left it, with a condition that names it. Copy what you need into the issue on GitHub, then put the copy in the bin. The connector never makes a conflicted copy on GitHub, even if you remove its tag. A comment or discussion takes the later change and keeps no copy. So does an issue whose parent changed in both places, with a condition that names the parent that it didn't get.
+When you change an issue in Marfa and GitHub changes the same field before the next run, the later change wins. Where GitHub's is later, the issue takes GitHub's value and your change is kept as a conflicted copy: a row tagged `conflicted-copy` beside the issue, holding the issue as you left it, with a condition that names it. Copy what you need into the issue on GitHub, then put the copy in the bin. The connector never makes a conflicted copy on GitHub, even if you remove its tag. A comment or discussion takes the later change and keeps no copy.
+
+Where an issue's parent changed in both places, the one set in Marfa stands, whichever change is later, since GitHub leaves the issue's time as it was. A condition names the parent that GitHub had.
 
 Before the connector sends a change, it looks the item up on GitHub. If somebody changed the same field there and no run has read that yet, such as while GitHub's hourly limit is low, the later change wins in the same way. If GitHub changes the field once more in that moment, your change waits for the next run, and a condition names the item.
 
