@@ -821,7 +821,7 @@ describe("a completion sent with a repeat that Todoist can't read", () => {
       });
       expect(todoist.commands("item_close")).toHaveLength(1);
       expect(problems()[`change-refused:${row.id}`]).toContain(
-        'could not read the recurrence "zzqx blorp", so task r keeps repeating "every day"',
+        "could not read the words in recurrence_text, so task r keeps its old repeat",
       );
     },
   );
@@ -862,6 +862,128 @@ describe("a completion sent with a repeat that Todoist can't read", () => {
     expect(problems()[`change-refused:${row.id}`]).toContain(
       "is due once and isn't completed",
     );
+  });
+});
+
+describe("a repeat that Todoist can't read, sent with no answer", () => {
+  const words = "zzqx blorp";
+  const kept =
+    "could not read the words in recurrence_text, so task r keeps its old repeat";
+  const refusal = (id: string) => problems()[`change-refused:${id}`];
+  const lost = async (due?: ReturnType<typeof daily>): Promise<Row> => {
+    const row = await repeating("r", due);
+    marfa.edit(row.id, { recurrence_text: words });
+    later();
+    todoist.loseAnswer("item_update");
+    await once();
+    expect(todoist.tasks.get("r")?.due).toMatchObject({
+      string: words,
+      is_recurring: false,
+    });
+    later();
+    return row;
+  };
+
+  it.each([
+    ["", undefined],
+    [", and again with none", "loseAnswer"],
+    [", and again, never reaching it", "answerNothing"],
+  ] as const)(
+    "gives the task its old repeat again%s, and says so",
+    async (_what, fails) => {
+      const { id } = await lost();
+      if (fails !== undefined) {
+        todoist[fails]("item_update");
+        await once();
+        later();
+      }
+      await once();
+      expect(todoist.tasks.get("r")?.due).toEqual(daily("2026-10-05"));
+      expect(refusal(id)).toContain(kept);
+      const sent = todoist.commands().length;
+      await once();
+      expect(todoist.commands()).toHaveLength(sent);
+      expect(refusal(id)).toContain(kept);
+      expect(valueOf("r", "recurrence_text")).toBe(words);
+      expect(copies()).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["", false],
+    [", though giving its repeat back got no answer", true],
+  ])(
+    "moves on by one date where it's completed in Marfa meanwhile%s",
+    async (_what, isLostAgain) => {
+      const { id } = await lost();
+      marfa.edit(id, done);
+      if (isLostAgain) {
+        todoist.loseAnswer("item_update");
+        await once();
+        later();
+      }
+      for (let runs = 0; runs < 3; runs += 1) await once();
+      openOn("r", "2026-10-06");
+      expect(todoist.tasks.get("r")?.due).toEqual(daily("2026-10-06"));
+      expect(todoist.commands("item_close")).toHaveLength(1);
+      expect(refusal(id)).toContain(kept);
+    },
+  );
+
+  it("keeps the date that a person gave the task in Todoist, where the words stayed", async () => {
+    const { id } = await lost();
+    const { due } = todoist.tasks.get("r") ?? {};
+    todoist.edit("r", { due: { ...due, date: "2026-10-09" } });
+    await once();
+    expect(todoist.tasks.get("r")?.due).toEqual(daily("2026-10-09"));
+    expect(refusal(id)).toContain(kept);
+  });
+
+  it("leaves a date that a person picked in Todoist in place of the words", async () => {
+    const { id } = await lost();
+    const due = { ...daily("2026-10-09", "9 Oct"), is_recurring: false };
+    todoist.edit("r", { due });
+    await once();
+    expect(problems()[`conflict-lost:${id}`]).toContain("recurrence_text");
+    await once();
+    expect(todoist.tasks.get("r")?.due).toEqual(due);
+  });
+
+  it("says that the task is completed where a person completed it in Todoist, and repeats once it's reopened", async () => {
+    const { id } = await lost();
+    todoist.complete("r");
+    await once();
+    expect(refusal(id)).toContain(`${kept}, but it's completed`);
+    marfa.edit(id, { status: "not_started", completed_at: null });
+    later();
+    await once();
+    await once();
+    openOn("r", "2026-10-05");
+    expect(todoist.tasks.get("r")?.due).toEqual(daily("2026-10-05"));
+  });
+
+  it("gives it back where the run reads only what changed in Marfa, since a create got no answer", async () => {
+    const { id } = await lost();
+    marfa.insert(undefined, { title: "New" }, "todoist.task", "person");
+    todoist.answerNothing("item_add");
+    todoist.answerNothing("item_update");
+    await once();
+    later();
+    await once();
+    expect(todoist.tasks.get("r")?.due).toEqual(daily("2026-10-05"));
+    expect(refusal(id)).toContain(kept);
+    expect(copies()).toEqual([]);
+  });
+
+  it("gives it back in the language that Todoist holds the words in", async () => {
+    todoist.speak("de");
+    await lost({ ...daily("2026-10-05"), lang: "de" });
+    todoist.speak("en");
+    await once();
+    expect(todoist.tasks.get("r")?.due).toEqual({
+      ...daily("2026-10-05"),
+      lang: "de",
+    });
   });
 });
 
