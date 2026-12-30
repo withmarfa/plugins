@@ -18,7 +18,7 @@ import { writeSecret, writeWhole } from "../src/files.js";
 import { Home } from "../src/home.js";
 import { takeInputs } from "../src/inputs.js";
 import { maxHeapMb, permissionFlags } from "../src/permission-flags.js";
-import type { Assigned } from "../src/marfa.js";
+import { hostApi, type Assigned } from "../src/marfa.js";
 import { pollMs } from "../src/supervisor.js";
 import {
   assigned,
@@ -1383,7 +1383,7 @@ describe("the connector host's supervisor", () => {
       await poll();
       expect(held().map((one) => one.detail)).toEqual([
         "its code or command line is wrong; it waits for another version",
-        "a setting is missing or wrong; it waits for the owner to change its settings and run it",
+        "a setting is missing or wrong; it waits for the owner to change its settings or ask for a run",
       ]);
       expect(held()[1]?.nextStart).toBeUndefined();
     });
@@ -1728,6 +1728,247 @@ describe("the connector host's supervisor", () => {
     clock.advance(2 * minute);
     await step();
     await until(() => starts("rss").length === 3);
+  });
+
+  describe("while it is held after exit 4", () => {
+    // Held, with a registration for the key it was minted.
+    async function held(over: Partial<Assigned["connector"]> = {}) {
+      const host = supervised();
+      const base = assigned(
+        "rss",
+        "0.0.1",
+        host.server.serve("rss", connectorCode({ exit: 4 })),
+      );
+      const entry: Assigned = {
+        ...base,
+        connector: { ...base.connector, ...over },
+      };
+      host.api.connectors = [entry];
+      await host.step();
+      const registered = (change: Partial<Assigned> = {}): void => {
+        host.api.connectors = [
+          {
+            ...entry,
+            key_id: "id-1",
+            key_minted: true,
+            registration_id: "reg-1",
+            ...change,
+          },
+        ];
+      };
+      const exited = async (times: number): Promise<void> => {
+        await until(
+          () =>
+            host.lines.filter((line) => line.includes("exited 4")).length ===
+            times,
+        );
+        await host.supervisor.settled();
+      };
+      // The answers to a held read are waited for by no one.
+      const check = async (): Promise<void> => {
+        await host.poll();
+        await new Promise((resolve) => setImmediate(resolve));
+        await host.supervisor.settled();
+      };
+      await exited(1);
+      return { ...host, registered, exited, check };
+    }
+
+    const signsIn: Partial<Assigned["connector"]> = {
+      sign_in: {
+        kind: "oauth2",
+        provider: "google",
+        scopes: ["read"],
+        client_id_setting: "client_id",
+        client_secret_setting: "client_secret",
+        token_setting: "refresh_token",
+      },
+    };
+
+    it("starts it at the first check that reads other settings, with its own key, and once", async () => {
+      const host = await held();
+      host.registered();
+      await host.check();
+      for (let at = 0; at < 3; at++) await host.check();
+      expect(host.spawned("rss")).toBe(1);
+      expect(host.api.settingsReads).toHaveLength(4);
+      expect(host.api.settingsReads[0]).toEqual({
+        registration: "reg-1",
+        key: host.api.keys[0],
+      });
+      host.api.settingsAnswer = "digest-2";
+      await host.check();
+      await until(() => host.spawned("rss") === 2);
+      expect(host.lines).toContain(
+        "rss: its settings changed, so it starts again",
+      );
+      await host.exited(2);
+      for (let at = 0; at < 3; at++) await host.check();
+      expect(host.spawned("rss")).toBe(2);
+    });
+
+    it("reads the baseline once a poll has followed the exit, not at each tick", async () => {
+      const host = await held();
+      host.registered();
+      expect(host.api.polls).toBe(1);
+      host.clock.advance(1000);
+      await host.step();
+      expect(host.api.polls).toBe(2);
+      expect(host.api.settingsReads).toHaveLength(1);
+      for (let tick = 0; tick < 3; tick++) await host.step();
+      expect(host.api.settingsReads).toHaveLength(1);
+    });
+
+    it("takes the baseline once a poll names the registration", async () => {
+      const host = await held();
+      await host.check();
+      expect(host.api.settingsReads).toEqual([]);
+      host.registered();
+      await host.check();
+      expect(host.spawned("rss")).toBe(1);
+      host.api.settingsAnswer = "digest-2";
+      await host.check();
+      await until(() => host.spawned("rss") === 2);
+    });
+
+    it("takes nothing from a failed read, before the baseline or after it, and logs each reason once", async () => {
+      const host = await held();
+      host.registered();
+      host.api.settingsAnswer = new Error("503 unavailable");
+      await host.check();
+      await host.check();
+      host.api.settingsAnswer = "digest-1";
+      await host.check();
+      host.api.settingsAnswer = new Error("403 forbidden");
+      await host.check();
+      host.api.settingsAnswer = "digest-1";
+      await host.check();
+      expect(host.spawned("rss")).toBe(1);
+      expect(
+        host.lines.filter((line) => line.includes("could not check whether")),
+      ).toEqual([
+        expect.stringContaining("503 unavailable"),
+        expect.stringContaining("403 forbidden"),
+      ]);
+      host.api.settingsAnswer = "digest-2";
+      await host.check();
+      await until(() => host.spawned("rss") === 2);
+    });
+
+    it("waits for no read, and takes nothing from one that answers after the hold ended", async () => {
+      const host = await held();
+      host.registered();
+      await host.check();
+      const answers: ((digest: string) => void)[] = [];
+      host.api.settingsAnswer = new Promise((resolve) => answers.push(resolve));
+      await host.check();
+      await host.check();
+      expect(host.api.settingsReads).toHaveLength(2);
+      host.registered({ run_requested_at: "2026-11-23T09:10:00Z" });
+      await host.poll();
+      await until(() => host.spawned("rss") === 2);
+      await host.exited(2);
+      answers[0]?.("digest-2");
+      await new Promise((resolve) => setImmediate(resolve));
+      host.api.settingsAnswer = "digest-1";
+      await host.check();
+      await host.check();
+      expect(host.spawned("rss")).toBe(2);
+      expect(host.lines.join("\n")).not.toContain("its settings changed");
+      await host.supervisor.stop();
+    });
+
+    it("reads nothing while the owner has it paused, and compares with what it read before", async () => {
+      const host = await held();
+      host.registered();
+      await host.check();
+      host.registered({ paused: true });
+      host.api.settingsAnswer = "digest-2";
+      await host.check();
+      expect(host.api.settingsReads).toHaveLength(1);
+      host.registered();
+      await host.check();
+      await until(() => host.spawned("rss") === 2);
+    });
+
+    it("starts it for a changed secret, and keeps neither the secret nor the digest where they can be read", async () => {
+      const host = await held();
+      const secret = { value: "first-secret-value" };
+      const digests: string[] = [];
+      const marfa = hostApi("https://marfa.example.com", "key", () =>
+        Promise.resolve(
+          marfaAnswer(200, {
+            plugin: "rss",
+            settings: [
+              { name: "rss_token", ...secret, set: true, unreadable: false },
+            ],
+            missing: [],
+          }),
+        ),
+      );
+      vi.spyOn(host.api, "settingsDigest").mockImplementation(
+        async (registration, key, signal) => {
+          const digest = await marfa.settingsDigest(registration, key, signal);
+          digests.push(digest);
+          return digest;
+        },
+      );
+      // The answer is read for real, so it takes more than one turn.
+      const read = async (times: number): Promise<void> => {
+        await host.poll();
+        await until(() => digests.length === times);
+        await host.supervisor.settled();
+      };
+      host.registered();
+      await read(1);
+      await read(2);
+      expect(host.spawned("rss")).toBe(1);
+      secret.value = "second-secret-value";
+      await read(3);
+      await until(() => host.spawned("rss") === 2);
+      const said = [
+        host.lines.join("\n"),
+        JSON.stringify(host.supervisor.status()),
+        everyFile(host.home.root),
+      ].join("\n");
+      for (const kept of [
+        "first-secret-value",
+        "second-secret-value",
+        ...digests,
+      ])
+        expect(said).not.toContain(kept);
+    });
+
+    it("starts it once the owner signs in again, though the settings read the same", async () => {
+      const host = await held(signsIn);
+      host.api.signIn = "connector_sign_in_required";
+      host.registered();
+      await host.check();
+      await host.check();
+      host.api.signIn = new Error("503 connector_sign_in_unavailable");
+      await host.check();
+      expect(host.spawned("rss")).toBe(1);
+      host.api.signIn = "token";
+      await host.check();
+      await until(() => host.spawned("rss") === 2);
+      expect(host.lines).toContain(
+        "rss: its sign-in changed, so it starts again",
+      );
+    });
+
+    it("asks a sign-in that gives a token once, and one that is not declared never", async () => {
+      const signed = await held(signsIn);
+      signed.registered();
+      for (let at = 0; at < 3; at++) await signed.check();
+      expect(signed.api.signInAsks).toBe(1);
+      expect(signed.api.settingsReads).toHaveLength(3);
+      expect(signed.spawned("rss")).toBe(1);
+      const unsigned = await held();
+      unsigned.registered();
+      await unsigned.check();
+      await unsigned.check();
+      expect(unsigned.api.signInAsks).toBe(0);
+    });
   });
 
   it("restarts after exit 1, and a crash loop waits longer each time", async () => {

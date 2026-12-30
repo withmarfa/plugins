@@ -14,6 +14,7 @@ import type {
   Minted,
   Registration,
   SelfAnswer,
+  SignInAnswer,
   StartFailure,
 } from "../src/marfa.js";
 import type { Decision, Mode } from "../src/sandbox.js";
@@ -197,6 +198,32 @@ export class ScriptedApi implements HostApi {
     key: string;
     setting: string;
   }[] = [];
+
+  // What a held connector's reads answer, or a promise the test settles itself.
+  settingsAnswer: string | Error | Promise<string> = "digest-1";
+  signIn: SignInAnswer | Error = "token";
+  readonly settingsReads: { registration: string; key: string }[] = [];
+  signInAsks = 0;
+
+  settingsDigest(
+    registration: string,
+    key: string,
+    signal: AbortSignal,
+  ): Promise<string> {
+    this.settingsReads.push({ registration, key });
+    const answer = this.settingsAnswer;
+    signal.throwIfAborted();
+    return answer instanceof Error
+      ? Promise.reject(answer)
+      : Promise.resolve(answer);
+  }
+
+  signInAnswer(): Promise<SignInAnswer> {
+    this.signInAsks += 1;
+    return this.signIn instanceof Error
+      ? Promise.reject(this.signIn)
+      : Promise.resolve(this.signIn);
+  }
 
   self(): Promise<SelfAnswer> {
     this.polls += 1;

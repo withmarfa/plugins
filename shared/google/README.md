@@ -26,7 +26,7 @@ Where the owner has not signed in, Marfa refuses the token with `connector_not_s
 
 ## Stopping for the owner
 
-Marfa answers `connector_sign_in_required` when Google ends a grant (`invalid_grant`) or refuses a client it does not know or has not authorized (`invalid_client` or `unauthorized_client`), and `connector_sign_in_settings_missing` when it cannot read the client ID or secret. A grant that belongs to another Google account than the connector's rows is refused by the connector itself. Only the owner can mend any of these, so the connector raises the condition and throws `SettingsRefused` with the condition's message, caused by the `GoogleError`. The kit fails the run and exits with code 4, and the connector's host waits for the settings to change instead of restarting it.
+Marfa answers `connector_sign_in_required` when Google ends a grant (`invalid_grant`) or refuses a client it does not know or has not authorized (`invalid_client` or `unauthorized_client`), and `connector_sign_in_settings_missing` when it cannot read the client ID or secret. A grant that belongs to another Google account than the connector's rows is refused by the connector itself. Only the owner can mend any of these, so the connector raises the condition and throws `SettingsRefused` with the condition's message, caused by the `GoogleError`. The kit fails the run and exits with code 4, and the connector's host waits for the settings or the sign-in to change instead of restarting it.
 
 ## Use in a connector
 

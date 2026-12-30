@@ -274,6 +274,8 @@ describe("the connector host's calls to Marfa", () => {
           api.connectorKeyId("marfa_k1_rss", signal),
           api.reportSandbox("rss", "key-2", "on", 1),
           api.registration("reg-1", "marfa_k1_rss"),
+          api.settingsDigest("reg-1", "marfa_k1_rss", signal),
+          api.signInAnswer("reg-1", "marfa_k1_rss", signal),
           api.privateHosts(
             "reg-1",
             "marfa_k1_rss",
@@ -673,6 +675,121 @@ describe("the connector host's calls to Marfa", () => {
           AbortSignal.timeout(50),
         ),
       ).rejects.toThrow();
+    });
+  });
+
+  describe("reading what a held connector waits on", () => {
+    const origin = "https://marfa.example.com";
+    const setting = (over: Record<string, unknown> = {}) => ({
+      name: "rss_token",
+      kind: "text",
+      secret: true,
+      required: true,
+      multiline: false,
+      value: "a secret",
+      set: true,
+      unreadable: false,
+      ...over,
+    });
+    const digestOf = async (...settings: unknown[]) => {
+      const { send, sent } = recorder(
+        marfaAnswer(200, { plugin: "rss", settings, missing: [] }),
+      );
+      const digest = await hostApi(origin, "key", send).settingsDigest(
+        "reg-1",
+        "marfa_k1_connector",
+        AbortSignal.timeout(5000),
+      );
+      return { digest, sent };
+    };
+
+    it("answers a digest of the settings, read with the connector's own key", async () => {
+      const { digest, sent } = await digestOf(setting());
+      expect(digest).toMatch(/^[0-9a-f]{64}$/);
+      expect(sent).toEqual([
+        {
+          method: "GET",
+          url: `${origin}/connectors/reg-1/settings`,
+          auth: "Bearer marfa_k1_connector",
+          body: undefined,
+        },
+      ]);
+    });
+
+    it.each([
+      ["name", { name: "rss_other" }],
+      ["value", { value: "another secret" }],
+      ["set mark", { set: false }],
+      ["unreadable mark", { unreadable: true }],
+    ])("answers another digest for another %s", async (_, over) => {
+      expect((await digestOf(setting(over))).digest).not.toBe(
+        (await digestOf(setting())).digest,
+      );
+    });
+
+    it("answers the same digest whatever order the settings come in", async () => {
+      const other = setting({ name: "rss_url", value: "nas.example" });
+      expect((await digestOf(other, setting())).digest).toBe(
+        (await digestOf(setting(), other)).digest,
+      );
+    });
+
+    it("answers a token or what the owner has to mend, and never the token", async () => {
+      const { send, sent } = recorder(
+        marfaAnswer(200, {
+          access_token: "ya29.token",
+          expires_at: "2026-11-23T10:00:00.000Z",
+          scopes: [],
+        }),
+        marfaAnswer(409, { error: { code: "connector_sign_in_required" } }),
+      );
+      const api = hostApi(origin, "key", send);
+      const ask = () =>
+        api.signInAnswer(
+          "reg-1",
+          "marfa_k1_connector",
+          AbortSignal.timeout(5000),
+        );
+      await expect(ask()).resolves.toBe("token");
+      await expect(ask()).resolves.toBe("connector_sign_in_required");
+      expect(sent[0]).toMatchObject({
+        method: "POST",
+        url: `${origin}/connectors/reg-1/access-token`,
+        auth: "Bearer marfa_k1_connector",
+      });
+    });
+
+    it.each([
+      [503, "connector_sign_in_unavailable"],
+      [409, "connector_sign_in_not_declared"],
+      [401, "unauthorized"],
+    ])("proves nothing by a %i %s to a sign-in", async (status, code) => {
+      const { send } = recorder(marfaAnswer(status, { error: { code } }));
+      await expect(
+        hostApi(origin, "key", send).signInAnswer(
+          "reg-1",
+          "marfa_k1_connector",
+          AbortSignal.timeout(5000),
+        ),
+      ).rejects.toThrow(`${String(status)} ${code}`);
+    });
+
+    it("quotes nothing of an answer it cannot read, which can hold a secret", async () => {
+      const broken = (): Promise<Response> =>
+        Promise.resolve(
+          new Response('hunter2-secret"', {
+            headers: marfaAnswer(200, {}).headers,
+          }),
+        );
+      const api = hostApi(origin, "key", broken);
+      const signal = AbortSignal.timeout(5000);
+      for (const read of [
+        api.settingsDigest("reg-1", "marfa_k1_connector", signal),
+        api.signInAnswer("reg-1", "marfa_k1_connector", signal),
+      ])
+        await expect(read).rejects.toThrow(
+          /^it did not answer, or its answer could not be read$/,
+        );
     });
   });
 });

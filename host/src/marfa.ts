@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   CONTRACT_HEADER,
   ContractMismatchError,
@@ -64,6 +65,22 @@ function refusedKey(answer: Refusal): boolean {
     answer.code === "unauthorized"
   );
 }
+
+// A parser's message can quote the answer it could not read, which can hold a secret or a token.
+function unquoted(answer: Refusal): string {
+  return answer.from === "nothing"
+    ? "it did not answer, or its answer could not be read"
+    : answer.reason;
+}
+
+const signInCodes = [
+  "connector_not_signed_in",
+  "connector_sign_in_required",
+  "connector_sign_in_settings_missing",
+] as const;
+
+// What Marfa answers a sign-in's access token with: one, or what the owner has to mend.
+export type SignInAnswer = "token" | (typeof signInCodes)[number];
 
 const uncredentialed =
   (send: typeof fetch): typeof fetch =>
@@ -201,6 +218,17 @@ export interface HostApi {
     setting: string,
     signal: AbortSignal,
   ): Promise<string | undefined>;
+  // A digest of the settings as the connector reads them: only this leaves, since the answer holds the secrets.
+  settingsDigest(
+    registration: string,
+    credential: string,
+    signal: AbortSignal,
+  ): Promise<string>;
+  signInAnswer(
+    registration: string,
+    credential: string,
+    signal: AbortSignal,
+  ): Promise<SignInAnswer>;
 }
 
 // The `instance_id` of the Marfa a host is linked to, once an answer has given it.
@@ -424,6 +452,36 @@ export function hostApi(
         held.value.trim() !== ""
         ? held.value
         : undefined;
+    },
+    async settingsDigest(registration, credential, signal) {
+      const answer = await call(origin, () =>
+        connectorClient(credential).GET("/connectors/{id}/settings", {
+          params: { path: { id: registration } },
+          signal,
+        }),
+      );
+      if (!answer.ok) throw new Error(unquoted(answer));
+      const held = answer.data.settings
+        .map(({ name, value, set, unreadable }) =>
+          JSON.stringify([name, value, set, unreadable]),
+        )
+        .sort();
+      return createHash("sha256").update(JSON.stringify(held)).digest("hex");
+    },
+    async signInAnswer(registration, credential, signal) {
+      const answer = await call(origin, () =>
+        connectorClient(credential).POST("/connectors/{id}/access-token", {
+          params: { path: { id: registration } },
+          signal,
+        }),
+      );
+      if (answer.ok) return "token";
+      const code =
+        answer.from === "marfa" && answer.status === 409
+          ? signInCodes.find((one) => one === answer.code)
+          : undefined;
+      if (code === undefined) throw new Error(unquoted(answer));
+      return code;
     },
   };
 }

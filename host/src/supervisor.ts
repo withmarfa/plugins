@@ -19,6 +19,7 @@ import {
   type HostApi,
   type Minted,
   type Registration,
+  type SignInAnswer,
 } from "./marfa.js";
 import { messageOf } from "./message.js";
 import {
@@ -48,7 +49,7 @@ const restartMs = 5 * second;
 const longestRestartMs = 5 * minute;
 const healthyMs = 10 * minute;
 
-// Marfa gives no sign when a connector's settings change.
+// What a held connector was refused can be mended with no change to see, such as a fault of its service.
 const settingsRetryMs = 30 * minute;
 
 const codeRetryMs = minute;
@@ -179,7 +180,20 @@ type Hold =
       fingerprint: string;
       keyMinted: boolean;
     }
-  | ({ kind: "settings"; version: string; until: number } & ToldBridge);
+  | SettingsHold;
+
+// The baseline is what is read first once it is held. A change made before that read waits for `until`.
+interface SettingsHold extends ToldBridge {
+  kind: "settings";
+  version: string;
+  until: number;
+  // Only a later poll names the registration as it is after the exit, and each poll gives one read.
+  readAt: number;
+  reading?: boolean;
+  settings?: string;
+  signIn?: SignInAnswer;
+  changed?: "settings" | "sign-in";
+}
 
 interface ToldBridge {
   // The Apple bridge's port it was told, where it uses the bridge.
@@ -265,6 +279,7 @@ interface Slot {
   uncheckedAt?: number | undefined;
   uncheckedReason?: string | undefined;
   reachError?: string | undefined;
+  heldReadError?: string | undefined;
   unresolved: Set<string>;
   noCodeVersion?: string | undefined;
   intervalRefused?: string | undefined;
@@ -659,10 +674,18 @@ export class Supervisor {
     const request = entry.run_requested_at;
     const asked = request !== null && request !== slot.actedRequest;
     this.endWait(slot, entry.version, code, asked ? request : undefined);
-    if (slot.hold !== undefined) {
-      if (!this.lifted(slot.hold, entry, code, now, asked)) return;
-      if (slot.hold.kind === "key") slot.mintedFor3 = false;
-      this.log(`${plugin}: what held it back changed, so it starts again`);
+    const { hold } = slot;
+    if (hold !== undefined) {
+      if (!this.lifted(hold, entry, code, now, asked)) {
+        // Not waited for, so a slow Marfa holds up no start, stop or run the owner asks for.
+        if (hold.kind === "settings") void this.readHeld(slot, hold);
+        return;
+      }
+      if (hold.kind === "key") slot.mintedFor3 = false;
+      const changed = hold.kind === "settings" ? hold.changed : undefined;
+      this.log(
+        `${plugin}: ${changed === undefined ? "what held it back" : `its ${changed}`} changed, so it starts again`,
+      );
       slot.hold = undefined;
       slot.restartAt = undefined;
     }
@@ -926,6 +949,60 @@ export class Supervisor {
     return undefined;
   }
 
+  private async readHeld(slot: Slot, hold: SettingsHold): Promise<void> {
+    const { entry, seenAt } = slot;
+    const registration = entry.registration_id;
+    if (hold.reading === true || registration === null || seenAt <= hold.readAt)
+      return;
+    hold.reading = true;
+    hold.readAt = seenAt;
+    // An answer can arrive after the hold it was asked for has gone.
+    const stale = (): boolean =>
+      slot.hold !== hold || this.stopping || this.stranger;
+    try {
+      const key = readIfThere(this.options.home.key(slot.plugin));
+      if (key === undefined) return;
+      const signal = AbortSignal.any([
+        this.halt.signal,
+        AbortSignal.timeout(this.options.settingsMs ?? settingsReadMs),
+      ]);
+      const settings = await this.options.api.settingsDigest(
+        registration,
+        key,
+        signal,
+      );
+      if (stale()) return;
+      hold.settings ??= settings;
+      if (settings !== hold.settings) hold.changed = "settings";
+      // Signing in again can leave the settings as they were. A sign-in that gave a token was not why it is held, so it is asked for no other.
+      else if (
+        entry.connector.sign_in !== undefined &&
+        hold.signIn !== "token"
+      ) {
+        const signIn = await this.options.api.signInAnswer(
+          registration,
+          key,
+          signal,
+        );
+        if (stale()) return;
+        hold.signIn ??= signIn;
+        if (signIn !== hold.signIn) hold.changed = "sign-in";
+      }
+      slot.heldReadError = undefined;
+      if (hold.changed !== undefined) this.kick(slot);
+    } catch (error) {
+      if (stale()) return;
+      const reason = messageOf(error);
+      if (slot.heldReadError !== reason)
+        this.log(
+          `${slot.plugin}: could not check whether its settings changed (${reason}); it stays held, and the host checks again after the next poll`,
+        );
+      slot.heldReadError = reason;
+    } finally {
+      hold.reading = false;
+    }
+  }
+
   private fenceWait(slot: Slot): number {
     return doubling(fenceCheckMs, longestFenceCheckMs, slot.fenceChecks + 1);
   }
@@ -1004,6 +1081,7 @@ export class Supervisor {
       case "settings":
         return (
           asked ||
+          hold.changed !== undefined ||
           entry.version !== hold.version ||
           now >= hold.until ||
           this.bridgeMoved(hold, now)
@@ -1361,10 +1439,13 @@ export class Supervisor {
         kind: "settings",
         version: entry.version,
         until: now + settingsRetryMs,
+        readAt: now,
         bridge: running.bridge,
       };
+      // The baseline is read after a poll, and a change made before it is missed until the retry.
+      this.nextPollAt = now;
       this.log(
-        `${said}; it starts again when the owner asks it to run, or in ${duration(settingsRetryMs)}`,
+        `${said}; it starts again once its ${entry.connector.sign_in === undefined ? "settings change" : "settings or sign-in change"}, when the owner asks it to run, or in ${duration(settingsRetryMs)}`,
       );
     } else {
       slot.crashes += 1;
@@ -1553,7 +1634,9 @@ export class Supervisor {
           );
         if (hold?.kind === "settings")
           return stopped(
-            "a setting is missing or wrong; it waits for the owner to change its settings and run it",
+            entry.connector.sign_in === undefined
+              ? "a setting is missing or wrong; it waits for the owner to change its settings or ask for a run"
+              : "a setting or the sign-in is missing or wrong; it waits for the owner to change its settings, sign in again or ask for a run",
             this.stranger ? undefined : hold.until,
           );
         if (this.stranger)
