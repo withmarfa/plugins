@@ -79,7 +79,7 @@ export async function accessTokenOf(
     if (!(error instanceof Refusal)) throw error;
     const code = codes.find((one) => one === error.code);
     if (code === undefined) throw error;
-    const reason: unknown = error.details["reason"];
+    const reason = error.details["reason"];
     throw new AccessTokenRefused(
       error.message,
       code,

@@ -1084,7 +1084,7 @@ async function changeReminder(
               ).connections,
             },
       );
-    return answer.reminder ?? null;
+    return answer.reminder;
   };
   const parts = {
     ...(Object.keys(set).length > 0 && { set }),

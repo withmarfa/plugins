@@ -205,9 +205,7 @@ function known<T extends { __typename: string }>(
   nodes: (T | null)[],
   typename: string,
 ): T[] {
-  return nodes.filter(
-    (node): node is T => node !== null && node.__typename === typename,
-  );
+  return nodes.filter((node): node is T => node?.__typename === typename);
 }
 
 export function reasonOf(value: string | null): string | null {

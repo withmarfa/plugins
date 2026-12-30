@@ -6,7 +6,7 @@ import { createResettingServer } from "../../../scripts/proof/resetting-server.j
 
 export const vectorKey = "mab1_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
 
-export const vectorKeyBytes: Buffer = (() => {
+export const vectorKeyBytes = (() => {
   const bytes = keyBytesOf(vectorKey);
   if (bytes === undefined) throw new Error("the vector key is a key");
   return bytes;
@@ -22,7 +22,7 @@ export async function thrown(promise: Promise<unknown>): Promise<unknown> {
 // Every message, cause and field an error carries, as one string.
 export function everything(error: unknown): string {
   const parts: string[] = [];
-  for (let at: unknown = error; at instanceof Error; at = at.cause) {
+  for (let at = error; at instanceof Error; at = at.cause) {
     parts.push(at.message, at.stack ?? "", JSON.stringify(at));
   }
   return parts.join("\n");

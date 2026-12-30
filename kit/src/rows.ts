@@ -1976,7 +1976,7 @@ export class Rows {
         : undefined;
     const wanted = row.source === this.kind.source ? markOf(entry) : undefined;
     const readOnlyReason =
-      wanted !== undefined && wanted !== (row.read_only_reason ?? null)
+      wanted !== undefined && wanted !== row.read_only_reason
         ? wanted
         : undefined;
     const writes =

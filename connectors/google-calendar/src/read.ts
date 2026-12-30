@@ -768,7 +768,7 @@ async function planEvents(
       continue;
     }
     const seen = cancelled.get(id) ?? [];
-    let all: Cancellation[] = seen;
+    let all = seen;
     if (run.context.hints !== undefined || again.has(id)) {
       // The row may hold the edit this run sends, or lack a date Google cancelled, so no cancellation is carried over from it: Google is asked for those of every year, once per calendar.
       if (!whole) {

@@ -125,7 +125,7 @@ async function main(): Promise<number> {
   // Read once and removed, so no process the check starts inherits it.
   Reflect.deleteProperty(process.env, "APPLE_BRIDGE_KEY");
   let stub: InstanceType<StubModule["AppleNotesStub"]> | undefined;
-  let folders: Folders =
+  let folders =
     givenFolder === undefined ? appleScriptFolders : givenFolderOf(givenFolder);
   if (selfTest) {
     const { AppleNotesStub } = await load<StubModule>(

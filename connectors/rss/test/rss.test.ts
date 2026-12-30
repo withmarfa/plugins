@@ -2761,10 +2761,12 @@ describe("the connector, run as a process", () => {
     expect(marfa.rows).toHaveLength(2);
   });
 
-  const progress = (
-    marfa: ScriptedServer,
-  ): Record<string, { validators?: object; key?: string }> =>
-    (marfa.connectorState?.["state"] as { feeds: never }).feeds;
+  const progress = (marfa: ScriptedServer) =>
+    (
+      marfa.connectorState?.["state"] as {
+        feeds: Record<string, { validators?: object; key?: string }>;
+      }
+    ).feeds;
 
   it("keeps the other feed's reading progress when one feed has an entry Marfa refuses, and asks the refused feed again", async () => {
     const entryKey =

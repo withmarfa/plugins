@@ -629,7 +629,8 @@ export function markdownToHtml(markdown: string): string {
     /&(?:amp|lt|gt|quot|#39);/g,
     (one) => entities[one] ?? one,
   );
-  return plain === markdown && !/<[a-z/!]/i.test(plain)
-    ? plain
+  // The converter drops the spaces a paragraph opens with (marked 18.4).
+  return plain === markdown.replace(/^ +/, "") && !/<[a-z/!]/i.test(plain)
+    ? markdown
     : `<span>${html}</span>`;
 }

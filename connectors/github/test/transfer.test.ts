@@ -421,7 +421,7 @@ describe("a transferred issue", () => {
     });
     await once();
     // Neither repository's row answers with a move to the new issue.
-    const moved: Issue = github.transfer(away, target);
+    const moved = github.transfer(away, target);
     const stub = github.issues.find((one) => one.node === away.node);
     if (stub !== undefined) delete stub.movedTo;
     await once();

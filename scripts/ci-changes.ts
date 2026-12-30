@@ -292,7 +292,7 @@ function changedPaths({ base, head, push }: Change): string[] {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  let answer: Answer = classify([]);
+  let answer = classify([]);
   let draft = false;
   try {
     const change = readChange();

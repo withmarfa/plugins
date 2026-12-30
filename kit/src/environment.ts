@@ -37,7 +37,7 @@ export class SettingsRefused extends Error {
 
 export function settingsRefused(error: unknown): boolean {
   for (
-    let at: unknown = error, depth = 0;
+    let at = error, depth = 0;
     at instanceof Error && depth < 8;
     at = at.cause, depth += 1
   ) {

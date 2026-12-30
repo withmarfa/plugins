@@ -621,7 +621,7 @@ describe("each job reads its answer", () => {
     const workflows = join(root, ".github", "workflows");
     for (const name of readdirSync(workflows)) {
       const text = readFileSync(join(workflows, name), "utf8");
-      expect(text, name).not.toMatch(/node-version:\s*['"]?2[6-9]/);
+      expect(text, name).not.toMatch(/node-version:\s*['"]?\d+\./);
     }
   });
 

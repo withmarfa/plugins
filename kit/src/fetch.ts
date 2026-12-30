@@ -347,7 +347,7 @@ function onThisMachine(address: unknown): boolean {
 // content filter or firewall can refuse any address with EPERM too. With
 // several addresses Node gathers each attempt's error in `errors`.
 function refusedHere(error: unknown): boolean {
-  const attempts: unknown = (error as { errors?: unknown } | null)?.errors;
+  const attempts = (error as { errors?: unknown } | null)?.errors;
   return (
     Array.isArray(attempts) && attempts.length > 0 ? attempts : [error]
   ).every((one: unknown) => {

@@ -12,7 +12,7 @@ export const digestOf = (value: string): string =>
 
 /** The digests of the values Marfa replaced at Readwise in one field, the first one first. */
 export function replacedIn(item: Item, field: Written): string[] {
-  const held: unknown = item.properties["readwise_replaced"];
+  const held = item.properties["readwise_replaced"];
   const prefix = `${field}:`;
   return Array.isArray(held)
     ? held

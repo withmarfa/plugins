@@ -916,8 +916,8 @@ export class Marfa {
       for (const field of Object.keys(data.fields)) fields.add(field);
       for (const table of Object.keys(data.tables ?? {})) tables.add(table);
       for (const role of data.roles ?? []) roles.add(role);
-      link ??= data.link_field ?? undefined;
-      titleField ??= data.display_hints?.title_field ?? undefined;
+      link ??= data.link_field;
+      titleField ??= data.display_hints?.title_field;
       if (status === undefined) {
         const declared = Object.entries(data.fields).find(
           ([, definition]) => definition.type === "status",
@@ -929,7 +929,7 @@ export class Marfa {
           };
       }
       if (next !== id) above.push(next);
-      next = data.parent ?? undefined;
+      next = data.parent;
     }
     return { id, fields, tables, link, above, roles, status, titleField };
   }

@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { defineConnector, type SettingsDeclaration } from "../src/index.js";
+import {
+  defineConnector,
+  type SettingsDeclaration,
+  type TypeDefinition,
+} from "../src/index.js";
 
 const settings = [
   { name: "hook_secret", label: "Secret", kind: "text", secret: true },
   { name: "plain_value", label: "Value", kind: "text" },
 ] as const satisfies SettingsDeclaration;
 
-const type = { id: "x.item", label: "Item" } as never;
+const type: TypeDefinition = { id: "x.item", label: "Item", fields: {} };
 
 type Kinds = "item" | "note";
 

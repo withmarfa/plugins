@@ -17,7 +17,7 @@ WithMarfa's plugins for Marfa. A plugin is what an owner adds to a Marfa: a conn
 
 ## Commands
 
-Use Node 22.13 or later, which pnpm 11 needs. No Marfa checkout is needed.
+Use Node 22.13 or later. No Marfa checkout is needed.
 
 - `pnpm install --frozen-lockfile`, then `pnpm build`. The tests and the proof run built code, so build again after a change.
 - `pnpm typecheck`, `pnpm lint`, `pnpm format:check`.

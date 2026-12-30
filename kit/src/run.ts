@@ -9732,7 +9732,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           });
           if (answer !== undefined) await tagAnswer(change.item, answer);
           await finishOutbound(change.item.id);
-          return { taken: true, answer: answer ?? undefined };
+          return { taken: true, answer };
         } catch (error) {
           if (error instanceof Unreachable) {
             unreached(change, error);
