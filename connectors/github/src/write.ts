@@ -929,7 +929,7 @@ export async function linkMade<
   for (const one of candidates) {
     if (!markedFor(one.body ?? "", item.id)) continue;
     try {
-      await context.setLink(item, one.node_id);
+      await context.setLink(item, one.node_id, "id");
       return one;
     } catch (error) {
       if (!(error instanceof LinkTaken)) throw error;
@@ -1309,7 +1309,7 @@ async function createIssue(
       `the new issue in ${owner}/${repo}`,
     );
   }
-  await context.setLink(item, posted.node_id).catch(linkRefused);
+  await context.setLink(item, posted.node_id, "id").catch(linkRefused);
   return placeIssue(change, context, app, where, posted, false);
 }
 
@@ -1529,7 +1529,7 @@ async function createComment(
       linked = true;
     }
     if (!linked) {
-      await context.setLink(item, made.node_id).catch(linkRefused);
+      await context.setLink(item, made.node_id, "id").catch(linkRefused);
     }
   }
   if (unmarked(made.body ?? "") !== body) {

@@ -410,7 +410,7 @@ async function createRow(
     }
     return refused(error, where, `the new discussion in ${owner}/${repo}`);
   }
-  await context.setLink(item, posted.node).catch(linkRefused);
+  await context.setLink(item, posted.node, "id").catch(linkRefused);
   return place(change, context, where, posted, false);
 }
 
@@ -608,7 +608,7 @@ async function createComment(
       linked = true;
     }
     if (!linked) {
-      await context.setLink(item, comment.node).catch(linkRefused);
+      await context.setLink(item, comment.node, "id").catch(linkRefused);
     }
   }
   if (unmarked(comment.body) !== body) {

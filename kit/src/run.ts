@@ -32,6 +32,7 @@ import {
   withConnections,
   withPosition,
   holdsSent,
+  isAlike,
   without,
   withoutSent,
   withoutSentEdges,
@@ -54,6 +55,7 @@ import type {
   ChangeKind,
   Connector,
   Entry,
+  FoundBy,
   Kind,
   SettingsDeclaration,
   SettingValues,
@@ -5107,9 +5109,29 @@ export async function runOnce<E extends SettingsDeclaration>(
   });
   // The rows the connector was handed since more was marked as sent of them.
   const vendorAsked = new Set<string>();
+  const alikeLinkOf = (id: string): string | undefined => {
+    const record = outbound.get(id);
+    const agreement =
+      store.get(id) ??
+      (record?.confirmationAgreement &&
+        agreementIn(record.confirmationAgreement));
+    if (agreement !== undefined)
+      return isAlike(agreement) ? agreement.alike : undefined;
+    const kept = linksHere.get(id) ?? store.purgedLinks.get(id);
+    const { link, isAlike: wasAlike } = keptLink(kept ?? "");
+    return wasAlike ? link : undefined;
+  };
+  const leftByLikeness = (id: string, link: string): string =>
+    `the item${quoted(link)} at the vendor isn't deleted with ${id}, since the connector linked the two only by what they hold, so it may be one that you made there. If you don't want it, delete it there`;
   const callChange = (change: Change) => {
     if (connector.onChange === undefined)
       throw new Error("no outbound handler");
+    const { id } = change.item;
+    const alike =
+      change.kind === "trashed" || change.kind === "purged"
+        ? alikeLinkOf(id)
+        : undefined;
+    if (alike !== undefined) throw new Declined(leftByLikeness(id, alike));
     vendorAsked.add(change.item.id);
     return connector.onChange(change, watchContext);
   };
@@ -5512,7 +5534,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     log,
     remark,
     secret,
-    setLink: async (item, value) => {
+    setLink: async (item, value, foundBy) => {
       const { rows, spec } = lane(item.type);
       const waits = isWaiting(item.id);
       const holder =
@@ -5527,8 +5549,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         throw new LinkTaken(
           `the link${quoted(value)} is already carried by ${holder}, so it is not written onto ${item.id}`,
         );
-      if (waits) await linkWaiting(item, value);
-      else await rows.setLink(item, value);
+      if (waits) await linkWaiting(item, value, foundBy);
+      else await rows.setLink(item, value, foundBy);
       const agreement = store.get(item.id);
       if (
         agreement !== undefined &&
@@ -7587,7 +7609,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         let taken = (await rows.holderBeside(item.id, link)) !== undefined;
         if (!taken)
           try {
-            await rows.setLink(item, link);
+            await rows.setLink(item, link, "id");
           } catch (error) {
             if (!(error instanceof LinkTaken)) throw error;
             taken = true;
@@ -7803,7 +7825,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       rows.linkOf(current.properties) !== agreement.link
     ) {
       try {
-        await rows.setLink(current, agreement.link);
+        await rows.setLink(current, agreement.link, "id");
       } catch (error) {
         if (!(error instanceof LinkTaken)) throw error;
         linkTaken.set(id, id);
@@ -8258,7 +8280,11 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   // The key writes no link on a row that waits, so what is agreed alone holds the
   // one that the vendor gave its item, until a move writes it.
-  const linkWaiting = async (item: Item, value: string): Promise<void> => {
+  const linkWaiting = async (
+    item: Item,
+    value: string,
+    foundBy: FoundBy,
+  ): Promise<void> => {
     const kind = forRow(lane(item.type).spec, item);
     await store.fetch([item.id]);
     const agreement = store.get(item.id);
@@ -8273,6 +8299,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       vouch(kind, linkedAs(kind, item, value), {
         ...agreement,
         linking: value,
+        ...(foundBy === "likeness" && { alike: value }),
       }),
     );
     if ((await store.flush([item.id])).has(item.id))
@@ -11145,7 +11172,10 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (found?.is === "with another")
           notePurgedWith(last.type, last, found.link, found.position);
         else if (found?.is === "unvouched") notSent.push(id);
-        else if (found?.is === "purge") {
+        else if (found?.is === "purge" && alikeLinkOf(id) !== undefined) {
+          unvouched.add(id);
+          raised.set(`declined:${id}`, leftByLikeness(id, found.link));
+        } else if (found?.is === "purge") {
           purged.set(id, found.purge);
           if (found.link !== rows.linkOf(last.properties))
             relinkedPurges.set(id, { type: last.type, link: found.link });
@@ -11411,12 +11441,16 @@ export async function runOnce<E extends SettingsDeclaration>(
         await dropSharedPurgedWith();
       }
       check();
+      const sent = (changes: ReadonlyMap<string, Change>): Change[] =>
+        [...changes]
+          .filter(([id]) => alikeLinkOf(id) === undefined)
+          .map(([, change]) => change);
       preflighting = true;
       try {
         await connector.preflight(
           {
-            purges: withPurgedWith(inventory.values()),
-            trashes: withPurgedWith(trashes.values()),
+            purges: withPurgedWith(sent(inventory)),
+            trashes: withPurgedWith(sent(trashes)),
           },
           watchContext,
         );

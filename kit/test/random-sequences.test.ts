@@ -545,6 +545,8 @@ interface Mine {
   atService: boolean;
   unanswered: boolean;
   removed: boolean;
+  // The service's user made the like of it, as the create never landed.
+  isTheirs?: boolean;
 }
 
 function unitOf({ id, units }: Thing, name: string): Unit {
@@ -781,6 +783,8 @@ class Sequence {
       const twin = this.twins.get(change.item.id);
       return twin === undefined ? this.create(change) : linkOf(twin);
     };
+    this.held.foundBy = ({ item }) =>
+      this.mine.get(item.id)?.isTheirs === true ? "likeness" : "id";
     this.held.last = ({ item }) => {
       const one =
         this.rereads && this.restores === "made again" && this.named(item);
@@ -1120,7 +1124,7 @@ class Sequence {
     }
   }
 
-  private takeMine({ kind }: Change, one: Mine): string | undefined {
+  private takeMine({ kind, item }: Change, one: Mine): string | undefined {
     const failing =
       this.faulty && this.mineDraw() < 0.4
         ? this.mineDraw() < 0.5
@@ -1130,12 +1134,18 @@ class Sequence {
     this.steps.push(
       `  sent ${kind} ${one.thing}${failing === undefined ? "" : `, fails ${failing}`}`,
     );
-    const deletes = kind === "trashed" || kind === "purged";
-    if (deletes && one.removed && one.atService)
+    // With no link, a connector finds only the like of it, and leaves that.
+    const deletes =
+      (kind === "trashed" || kind === "purged") &&
+      (one.isTheirs !== true ||
+        typeof item.properties["vendor_id"] === "string");
+    if (deletes && one.atService && (one.removed || one.isTheirs === true))
       this.found.push([
         "an item deleted at the service that nobody deleted",
         `${one.thing}: ${kind}`,
       ]);
+    if (kind === "created" && !one.atService && failing !== undefined)
+      one.isTheirs = this.mineDraw() < 0.3;
     if (kind === "created" || kind === "restored") one.atService = true;
     if (deletes) one.atService = false;
     one.unanswered = failing !== undefined;

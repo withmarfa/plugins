@@ -58,7 +58,14 @@ import {
   statusVendorKey,
 } from "./status.js";
 import { retryDeadline } from "./outbound.js";
-import type { Archiving, Entry, Item, JsonValue, Target } from "./define.js";
+import type {
+  Archiving,
+  Entry,
+  FoundBy,
+  Item,
+  JsonValue,
+  Target,
+} from "./define.js";
 import {
   causeOf,
   limited,
@@ -4466,7 +4473,7 @@ export class Rows {
     };
   }
 
-  async setLink(item: Item, value: string): Promise<void> {
+  async setLink(item: Item, value: string, foundBy: FoundBy): Promise<void> {
     const assertOwned = (row: Item): void => {
       if (forRow(this.kind, row).owned === false)
         throw new Error("row ownership changed before linking");
@@ -4499,6 +4506,7 @@ export class Rows {
       }
     };
     keepHeld(item);
+    const alike = foundBy === "likeness" ? { alike: value } : {};
     if (before?.link !== value) {
       this.store.set(item.id, {
         vendor: {},
@@ -4506,6 +4514,7 @@ export class Rows {
         state: "active",
         ...before,
         linking: value,
+        ...alike,
       });
       await this.store.flush([item.id]);
       // Purged since, or on a type closed to the key: the link goes with the
@@ -4517,6 +4526,7 @@ export class Rows {
           marfa: marks,
           state: "active",
           link: agreedLink(value),
+          ...alike,
         });
         return;
       }

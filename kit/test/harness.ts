@@ -5,6 +5,7 @@ import {
   type Change,
   type ConnectionDefinition,
   type Entry,
+  type FoundBy,
   type Inbound,
   type Item,
   type Kind,
@@ -200,6 +201,8 @@ export interface Vendor {
   comparesBeforeWrite?: boolean;
   unreachableIn?: Map<string, string> | undefined;
   vendorIdFor?: ((change: Change) => string | undefined) | undefined;
+  // How it found what `vendorIdFor` answers, by its ID where unset.
+  foundBy?: ((change: Change) => FoundBy) | undefined;
   // Another item that `onChange` links beside the one it is handed.
   linksBeside?: ((change: Change) => [Item, string] | undefined) | undefined;
   gone?: Map<string, string>;
@@ -505,9 +508,10 @@ export function twoWayConnector(held: Vendor) {
         throw error;
       }
       const id = held.vendorIdFor?.(change);
-      if (id !== undefined) await context.setLink(change.item, id);
+      if (id !== undefined)
+        await context.setLink(change.item, id, held.foundBy?.(change) ?? "id");
       const beside = held.linksBeside?.(change);
-      if (beside !== undefined) await context.setLink(...beside);
+      if (beside !== undefined) await context.setLink(...beside, "id");
       if (held.failAfterLink?.id === change.item.id) {
         const { error } = held.failAfterLink;
         held.failAfterLink = undefined;
@@ -576,7 +580,7 @@ export function twoWayConnector(held: Vendor) {
       }
       held.gone?.delete(change.item.id);
       held.duringRemake?.();
-      await context.setLink(change.item, id);
+      await context.setLink(change.item, id, "id");
       if (intent !== undefined && held.steps === true)
         intent = await context.outbound.advance(change.item.id, intent.token, {
           request: { id: change.item.id, step: 2 },

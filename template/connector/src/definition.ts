@@ -369,7 +369,7 @@ export function connector() {
           // Linked first, so what follows changes this item and never makes
           // another. A create sent again may be answered with what the first
           // try made, since changed in Marfa or deleted with the row.
-          await context.setLink(item, id);
+          await context.setLink(item, id, "id");
           if (attempted !== undefined)
             await call(env, signal, "PUT", pathOf(id), {
               ...whole,

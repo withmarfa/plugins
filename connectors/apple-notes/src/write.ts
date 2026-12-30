@@ -635,7 +635,7 @@ async function settle(
           request: { ...kept, lost: true, ...(id !== undefined && { id }) },
           baseline: null,
         });
-      if (error.id !== undefined) await context.setLink(item, error.id);
+      if (error.id !== undefined) await context.setLink(item, error.id, "id");
     }
     throw error;
   }
@@ -645,7 +645,7 @@ async function settle(
       `The Apple bridge made ${named(item)} without naming it, so the next run asks again`,
     );
   session.took(answer.note);
-  await context.setLink(item, answer.id);
+  await context.setLink(item, answer.id, "id");
   if (answer.made === "deleted") {
     await context.outbound.acknowledge(item.id, held.token);
     return { entry: undefined, held: false };

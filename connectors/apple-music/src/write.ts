@@ -884,7 +884,7 @@ async function settle(
         baseline: null,
       });
     awaitListing(context.state, id);
-    await context.setLink(item, id);
+    await context.setLink(item, id, "id");
   };
   let answer: Answer;
   try {
@@ -901,7 +901,7 @@ async function settle(
     );
   session.took(answer);
   if (answer.made !== "deleted") awaitListing(context.state, answer.id);
-  await context.setLink(item, answer.id);
+  await context.setLink(item, answer.id, "id");
   if (answer.made === "deleted") {
     await context.outbound.acknowledge(item.id, held.token);
     return { entry: undefined, held: false };

@@ -144,7 +144,7 @@ function fixture(
       const made = `again-${link}`;
       lists.set(made, String(item.properties["title"]));
       calls.push(`remake list ${link}`);
-      await context.setLink(item, made);
+      await context.setLink(item, made, "id");
       return true;
     },
     async onChange(change, context) {
@@ -169,7 +169,7 @@ function fixture(
         calls.push(`create ${String(item.properties["title"])}`);
         if (list) lists.set(made, item.properties["title"] as string);
         if (lost.delete("create")) throw new Unreachable("the answer was lost");
-        await context.setLink(item, made);
+        await context.setLink(item, made, "id");
         if (!list) {
           const [to] = change.connections?.[inList.id]?.added ?? [];
           tasks.set(made, {

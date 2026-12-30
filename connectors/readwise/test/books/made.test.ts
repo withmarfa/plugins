@@ -535,6 +535,25 @@ it.each(["book", "list"] as const)(
   },
 );
 
+it.each(["before", "after"])(
+  "leaves a list that the person made where its create never landed, on a trash %s the two are linked",
+  async (when) => {
+    const run = await shelves();
+    await run.once();
+    const { id } = run.made("list", { title: "Winter" });
+    run.vendor.fail("down", /^POST .*lists$/);
+    await run.once();
+    const theirs = run.books.list("Winter");
+    if (when === "after") await run.once();
+    run.marfa.trash(id);
+    await run.once();
+    expect(run.books.lists).toEqual([theirs]);
+    expect(Object.keys(run.problems())).toEqual([
+      `${when === "after" ? "declined" : "readwise:books-left"}:${id}`,
+    ]);
+  },
+);
+
 it("makes a list of its own once a token works, beside one of its name the person made meanwhile", async () => {
   const run = await shelves();
   await run.once();

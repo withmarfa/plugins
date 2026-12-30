@@ -751,6 +751,7 @@ describe("the bin", () => {
         await run.context.setLink(
           item,
           `primary:${source === book ? "" : "reader-"}highlight:${String(id)}`,
+          "id",
         );
         await run.change(bin(item));
         expect(left()).toEqual([]);
