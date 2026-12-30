@@ -4178,11 +4178,12 @@ export async function runOnce<E extends SettingsDeclaration>(
         `the connector names ${id} as symmetric, which it does not declare as many-to-many between the same types and without a position`,
       );
   }
-  for (const id of connector.onePlace ?? [])
-    if (connector.connections?.some((one) => one.id === id) !== true)
-      throw new Error(
-        `the connector names ${id} in onePlace, which it does not declare`,
-      );
+  for (const list of ["onePlace", "timedMoves"] as const)
+    for (const id of connector[list] ?? [])
+      if (connector.connections?.some((one) => one.id === id) !== true)
+        throw new Error(
+          `the connector names ${id} in ${list}, which it does not declare`,
+        );
   const connections = new Connections(
     setup.marfa,
     new Map((connector.connections ?? []).map((kind) => [kind.id, kind])),
@@ -4196,6 +4197,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     trigger === "schedule",
     new Set(connector.symmetric),
     new Set(connector.onePlace),
+    new Set(connector.timedMoves),
   );
   const lane = (type: string): { spec: Spec; rows: Rows } => {
     const found = lanes.get(type);
@@ -10055,7 +10057,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     ) {
       if (moved !== undefined) {
         connections.tookOut(item.id, moved);
-        connections.sayStays(item.id, moved, answered.connections);
+        if (!moved.deferred)
+          connections.sayStays(item.id, moved, answered.connections);
       }
       answeredConnections.set(
         item.id,

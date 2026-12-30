@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Change, ConnectionDefinition, Entry } from "../src/define.js";
-import { Unreachable } from "../src/rows.js";
+import { Declined, Unreachable } from "../src/rows.js";
 import {
   Harness,
   linkedType,
@@ -141,6 +141,7 @@ describe.each(["many-to-one", "many-to-many"] as const)(
       };
       held.connections = [connection];
       if (cardinality === "many-to-many") held.onePlace = [inList];
+      held.timedMoves = [inList];
       held.answer = take;
       await run();
       expect(shown()).toEqual(["A"]);
@@ -156,13 +157,20 @@ describe.each(["many-to-one", "many-to-many"] as const)(
     });
 
     it.each([
-      ["earlier", true],
-      ["at a time it doesn't say", false],
+      ["earlier", () => (there("C"), here("B"))],
+      ["at a time it doesn't say", () => (here("B"), there("C", false))],
+      [
+        "later by a type whose moves it may not time",
+        () => {
+          held.timedMoves = [];
+          here("B");
+          there("C");
+        },
+      ],
     ])(
       "stands where Marfa moved it, as the service moved it %s, and the service's is named",
-      async (_, isTimed) => {
-        there("C", isTimed);
-        here("B");
+      async (_, move) => {
+        move();
         const changes = await run();
         expect(
           changes.map(({ connections }) => connections?.[inList]),
@@ -170,6 +178,7 @@ describe.each(["many-to-one", "many-to-many"] as const)(
           { added: [{ id: row("B").id }], removed: [{ id: row("C").id }] },
         ]);
         expect(said("move-kept")).toContain(row("C").id);
+        expect(said("move-kept")).toContain("connect it there in Marfa");
         expect(said("move-lost")).toBeUndefined();
         await settlesOn("B");
       },
@@ -229,6 +238,20 @@ describe.each(["many-to-one", "many-to-many"] as const)(
         expect(place).toBe("B");
         expect(shown()).toEqual(["B"]);
         expect(said("move-kept")).toBeDefined();
+        await settlesOn("B");
+      },
+    );
+
+    it.each(["elsewhere", "C"])(
+      "is named without advice to connect it to %s, which Marfa doesn't hold",
+      async (to) => {
+        harness.server.purgeById(row("C").id);
+        gone = ["C"];
+        there(to);
+        here("B");
+        await run();
+        expect(said("move-kept")).toContain("an item that Marfa doesn't hold");
+        expect(said("move-kept")).not.toContain("connect it there");
         await settlesOn("B");
       },
     );
@@ -315,6 +338,42 @@ describe.each(["many-to-one", "many-to-many"] as const)(
       expect(harness.problems()).toEqual({});
     });
 
+    it("isn't moved by a person who puts it where the service has no place", async () => {
+      keeps = true;
+      const { server } = harness;
+      const { id: own } = server.insert(
+        undefined,
+        { title: "Own" },
+        noteType.id,
+      );
+      held.vendorIdFor = ({ kind, item: { id } }) => {
+        if (kind === "created" && id === own) throw new Declined("no lists");
+        return undefined;
+      };
+      here(undefined);
+      server.drawEdge(row("item").id, own, inList);
+      await run();
+      const settles = async (at: List): Promise<void> => {
+        for (let runs = 0; runs < 2; runs += 1) {
+          expect(await run()).toEqual([]);
+          expect(place).toBe(at);
+          expect(server.targetsOf(row("item").id, inList).toSorted()).toEqual(
+            cardinality === "many-to-one"
+              ? [own]
+              : [own, row(at).id].toSorted(),
+          );
+        }
+      };
+      const names = () =>
+        Object.keys(harness.problems()).map((key) => key.split(":")[0]);
+      const waits = cardinality === "many-to-one" ? ["connection-refused"] : [];
+      expect(names().toSorted()).toEqual([...waits, "declined"]);
+      await settles("A");
+      there("C");
+      await settles("C");
+      expect(names().toSorted()).toEqual([...waits, "declined"]);
+    });
+
     it("goes the same way after a run that stops at any request, and is named", async () => {
       const unsaid: number[] = [];
       for (let stop = 0; stop < 40; stop += 1) {
@@ -347,11 +406,14 @@ describe.each(["many-to-one", "many-to-many"] as const)(
   },
 );
 
-it("a connector that keeps items in one place by a type it doesn't declare is refused at start", async () => {
-  harness = await Harness.create();
-  held = vendor();
-  held.onePlace = ["test.other"];
-  await expect(harness.twoWay(held)).rejects.toThrow(
-    "names test.other in onePlace, which it does not declare",
-  );
-});
+it.each(["onePlace", "timedMoves"] as const)(
+  "a connector that names a type it doesn't declare in %s is refused at start",
+  async (list) => {
+    harness = await Harness.create();
+    held = vendor();
+    held[list] = ["test.other"];
+    await expect(harness.twoWay(held)).rejects.toThrow(
+      `names test.other in ${list}, which it does not declare`,
+    );
+  },
+);

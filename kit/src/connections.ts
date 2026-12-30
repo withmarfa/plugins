@@ -379,6 +379,8 @@ const drawnIn = (
     .get(from)
     ?.edges.find((edge) => edge.edge_type === type && edge.to_id === to);
 
+const unheld = "an item that Marfa doesn't hold";
+
 const holdsOne = ({ cardinality }: ConnectionDefinition): boolean =>
   cardinality === "many-to-one" || cardinality === "one-to-one";
 
@@ -413,6 +415,7 @@ export class Connections {
     private readonly tryAgain = true,
     private readonly symmetric: ReadonlySet<string> = new Set(),
     private readonly onePlace: ReadonlySet<string> = new Set(),
+    private readonly timedMoves: ReadonlySet<string> = new Set(),
   ) {}
 
   isRetired(row: string, connection: string): boolean {
@@ -533,11 +536,16 @@ export class Connections {
   }
 
   sayMoved(id: string, { moveKept = [], moveLost = [] }: Conflicts): void {
-    if (moveKept.length > 0)
+    if (moveKept.length > 0) {
+      const to = this.store.settled(id, "moveKept", moveKept);
+      const advice = to.some((place) => place.startsWith(unheld))
+        ? ""
+        : ". For the vendor's instead, connect it there in Marfa";
       this.hooks.condition(
         `move-kept:${id}`,
-        `the vendor moved ${id} too, to ${this.store.settled(id, "moveKept", moveKept).join(" and ")}, which is not written: the move made in Marfa stands and is carried back. For the vendor's instead, connect it there in Marfa`,
+        `the vendor moved ${id} too, to ${to.join(" and ")}, which is not written: the move made in Marfa stands and is carried back${advice}`,
       );
+    }
     if (moveLost.length > 0)
       this.hooks.condition(
         `move-lost:${id}`,
@@ -1260,10 +1268,14 @@ export class Connections {
     const own = agreement.connections?.[type] ?? [];
     // Where each side put an item that has one place. One that a side only took
     // out has no conflict with the other's move, which takes it out too.
-    const mine =
+    const drawn =
       mirror || !(holdsOne(kind) || this.onePlace.has(type))
         ? []
         : [...current.values()].filter((edge) => !own.includes(edge.to_id));
+    const places = await this.rows(drawn.map((edge) => edge.to_id));
+    // The vendor can't be asked to put it in a place that it doesn't have.
+    const atVendor = await this.told([...places.values()]);
+    const mine = drawn.filter((edge) => atVendor.has(edge.to_id));
     const theirs =
       mine.length === 0 || said === undefined || unread
         ? []
@@ -1284,6 +1296,7 @@ export class Connections {
     // One that Marfa can't draw is being deleted, and the item with it.
     const takesTheirs =
       theirs.length > 0 &&
+      this.timedMoves.has(type) &&
       laterThan(changedAt, movedAt) &&
       theirs.every(
         (target) =>
@@ -1393,7 +1406,7 @@ export class Connections {
           : {
               moveKept: theirs.map(
                 (target) =>
-                  `${known.get(keyOf(target))?.id ?? "an item that Marfa doesn't hold"} by ${type}`,
+                  `${known.get(keyOf(target))?.id ?? unheld} by ${type}`,
               ),
             },
       }),

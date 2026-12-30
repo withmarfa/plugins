@@ -219,6 +219,7 @@ export interface Vendor {
   retired?: { type: string; connection: string }[];
   symmetric?: string[];
   onePlace?: string[];
+  timedMoves?: string[];
   readOnly?: string[];
   unreadable?: (field: string, value: unknown) => boolean;
   derived?: string[];
@@ -384,6 +385,7 @@ export function twoWayConnector(held: Vendor) {
     ...(held.retired !== undefined && { retired: held.retired }),
     ...(held.symmetric !== undefined && { symmetric: held.symmetric }),
     ...(held.onePlace !== undefined && { onePlace: held.onePlace }),
+    ...(held.timedMoves !== undefined && { timedMoves: held.timedMoves }),
     carries: () => held.carries ?? [testType.id, noteType.id],
     ...(held.readsOnCarry === true && { readsOnCarry: true }),
     ...(held.preflight !== undefined && {
