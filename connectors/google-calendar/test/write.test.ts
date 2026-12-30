@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // The built kit, the same one the connector imports, so the errors it throws are the classes the run checks for.
 import { mark } from "../../../kit/src/agreement.js";
 import { start } from "../../../kit/dist/main.js";
+import { withoutAddresses as shown } from "../../../kit/src/log.js";
 import { Harness } from "../../../kit/test/harness.js";
 import { ScriptedServer, type Row } from "../../../kit/test/scripted-server.js";
 import {
@@ -16,7 +17,11 @@ import {
   inCalendar,
 } from "../src/config.js";
 import { connector } from "../src/definition.js";
-import { descriptionToGoogle, sameDescription } from "../src/events.js";
+import {
+  calledBy,
+  descriptionToGoogle,
+  sameDescription,
+} from "../src/events.js";
 import { eventIdFor } from "../src/write.js";
 import {
   CalendarStub,
@@ -76,6 +81,10 @@ afterEach(async () => {
     );
     expect(JSON.stringify(call.body ?? {})).not.toContain("attendees");
   }
+  // Nor does a condition or the log show the address in a calendar's ID.
+  expect(
+    JSON.stringify([harness.lines, harness.problems(), server.runs]),
+  ).not.toMatch(/(?:@|%40)example/);
   await server.stop();
   await google.stop();
   await calendar.stop();
@@ -692,7 +701,39 @@ describe("an event made in Marfa", () => {
     expect(writes()).toEqual([]);
     expect(server.byId(one.id).properties["google_id"]).toBeUndefined();
     expect(Object.values(conditions()).join(" ")).toContain(
-      "can only read the calendar Holidays",
+      "can only read Holidays",
+    );
+  });
+
+  it.each(["made on", "moved to"])(
+    "names by its item a calendar titled with an address that an event is %s and the account can only read",
+    async (how) => {
+      calendar.calendars = calendar.calendars.map((one) =>
+        one["id"] === holidays ? { ...one, summary: "bob@example.com" } : one,
+      );
+      await landed();
+      const { id } = made(planning, how === "made on" ? holidays : me);
+      await landed();
+      if (how === "moved to") {
+        for (const edge of server.edges.filter(
+          (one) => one.edge_type === inCalendar && one.from_id === id,
+        ))
+          server.removeEdge(edge.id);
+        server.drawEdge(id, calendarRow(holidays).id, inCalendar);
+        await landed();
+      }
+
+      expect(Object.values(conditions()).join(" ")).toContain(
+        `can only read Calendar ${calendarRow(holidays).id}`,
+      );
+    },
+  );
+
+  it("calls a calendar by its title, unless that holds an address", () => {
+    expect(calledBy("Me @ work", "1")).toBe("Me @ work");
+    expect(calledBy("bob@example.com", "1")).toBe("Calendar 1");
+    expect(calledBy("bob@example.com", undefined)).toBe(
+      "A calendar that Marfa has no item for",
     );
   });
 
@@ -1540,6 +1581,33 @@ describe("a trash, restore and purge", () => {
     expect(writes()).toHaveLength(sent);
   });
 
+  it("brings an event back at the start that Google had just before the trash, with the end that the person set", async () => {
+    calendar.getsCancelled = true;
+    const time = (at: string) => `2026-10-01T${at}:00Z`;
+    calendar.put(me, timed("e1", "One", time("09:00"), time("10:00")));
+    await landed();
+    const { id } = row(`${me}/e1`);
+    calendar.put(me, timed("e1", "One", time("08:00"), time("10:00")));
+    server.trash(id);
+    await landed();
+    expect(calendar.event(me, "e1")?.["status"]).toBe("cancelled");
+
+    server.restore(id);
+    server.edit(id, { ends_at: time("11:00") });
+    await landed();
+    await landed();
+    expect(calendar.event(me, "e1")).toMatchObject({
+      status: "confirmed",
+      start: { dateTime: time("08:00") },
+      end: { dateTime: time("11:00") },
+    });
+    expect(server.byId(id).properties).toMatchObject({
+      starts_at: time("08:00"),
+      ends_at: time("11:00"),
+    });
+    expect(conditions()).toEqual({});
+  });
+
   describe("of an event restored in Google", () => {
     let id: string;
     const restore = (changes = {}) => {
@@ -2344,7 +2412,9 @@ describe("a trash, restore and purge", () => {
         calendar.calls.filter(asked).length,
         "the delete asked Google about the calendar",
       ).toBe(2);
-      expect(Object.values(conditions()).join(" ")).toContain(team);
+      expect(Object.values(conditions()).join(" ")).toContain(
+        "Its calendar is missing",
+      );
 
       await landed();
       expect(writes()).toEqual([
@@ -2835,6 +2905,106 @@ describe("a series", () => {
         body: { recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=TU"] },
       }),
     ]);
+  });
+
+  describe("whose occurrences have text of their own", () => {
+    const [titled, placed, described, plain] = [
+      "2026-10-26T09:00:00Z",
+      "2026-11-02T09:00:00Z",
+      "2026-11-09T09:00:00Z",
+      "2026-11-16T09:00:00Z",
+    ] as const;
+    const idOf = (at: string) => `weekly_${at.replace(/[-:]/g, "")}`;
+    const rowOf = (at: string) => row(`${me}/${idOf(at)}`);
+    const own = (at: string, rest: Record<string, unknown> = {}): void => {
+      calendar.put(me, {
+        ...series,
+        recurrence: undefined,
+        start: { dateTime: at, timeZone: london },
+        end: { dateTime: at.replace("T09", "T11"), timeZone: london },
+        ...occurrence(at, { summary: "Planning", ...rest }),
+      });
+    };
+    const said = () =>
+      conditions()[`occurrences-replaced:${row(`${me}/weekly`).id}`];
+    const inventories = () =>
+      calendar.calls.filter(
+        ({ path, query }) =>
+          path === eventPath(me) && query["fields"] !== undefined,
+      );
+
+    beforeEach(async () => {
+      now = Date.parse("2026-10-20T00:00:00Z");
+      calendar.put(me, { ...series, recurrence: ["RRULE:FREQ=WEEKLY"] });
+      own(titled, { summary: "Budget" });
+      own(placed, { location: "Attic" });
+      own(described, { description: "Bring slides" });
+      own(plain);
+      await landed();
+    });
+
+    it.each([
+      [{ title: "Review" }, [titled, described], "title or description"],
+      [{ place: "Hall" }, [placed], "place"],
+      [{ description: "Agenda" }, [described], "description"],
+    ])(
+      "names those that %o of the series goes over",
+      async (edit, gone, what) => {
+        server.edit(row(`${me}/weekly`).id, edit);
+        await landed();
+        expect(said()).toContain(`Google replaced the ${what} that`);
+        expect(said()).toContain(
+          "an earlier version of it holds what Marfa last read there",
+        );
+        expect(
+          [titled, placed, described, plain].filter((at) =>
+            said()?.includes(`${at.slice(0, 10)} (${rowOf(at).id})`),
+          ),
+        ).toEqual(gone);
+
+        await landed();
+        for (const at of [titled, placed, described, plain])
+          expect(rowOf(at).properties).toMatchObject(edit);
+        expect(conditions()).toEqual({});
+      },
+    );
+
+    it("names five of many, and says so too where Google never answered", async () => {
+      for (const day of ["01-04", "01-11", "01-18", "01-25", "02-01"])
+        own(`2027-${day}T09:00:00Z`, { summary: "Budget" });
+      await landed();
+      server.edit(row(`${me}/weekly`).id, { title: "Review" });
+      calendar.loseAnswer(({ method }) => method === "PATCH");
+      await landed();
+      expect(said()?.match(/\([0-9a-f-]{36}\)/g)).toHaveLength(5);
+      expect(said()).toContain("and 2 more");
+      expect(said()).toContain(
+        "Google Calendar hasn't said if it took the change. If it did, Google replaced",
+      );
+    });
+
+    it("names those of a series that is restored with another title", async () => {
+      calendar.getsCancelled = true;
+      const { id } = row(`${me}/weekly`);
+      server.trash(id);
+      await landed();
+      server.restore(id);
+      server.edit(id, { title: "Review" });
+      await landed();
+      expect(said()).toContain("2 occurrences had of their own");
+    });
+
+    it("asks Google for nothing more where the edit replaces no text", async () => {
+      server.edit(row(`${me}/weekly`).id, { status: "tentative" });
+      await landed();
+      expect(writes("PATCH")).toHaveLength(1);
+      expect(inventories()).toEqual([]);
+      expect(conditions()).toEqual({});
+
+      server.edit(row(`${me}/weekly`).id, { title: "Review" });
+      await landed();
+      expect(inventories()).toHaveLength(1);
+    });
   });
 
   it("cancels an occurrence whose date is added in Marfa, and brings it back when the date goes", async () => {
@@ -5961,11 +6131,11 @@ describe("a series", () => {
     await looked(() => {
       for (const other of others)
         calendar.put(me, { ...other, location: "Room 2" });
-      server.edit(one.id, { title: "Planning, moved" });
+      server.edit(one.id, { status: "tentative" });
       before = listings();
     });
 
-    expect(calendar.event(me, "weekly")?.["summary"]).toBe("Planning, moved");
+    expect(calendar.event(me, "weekly")?.["status"]).toBe("tentative");
     expect(listings() - before).toBe(1);
   });
 
@@ -6368,6 +6538,115 @@ describe("what the mapping leaves out, fixes or fills from a template", () => {
     expect(conditions()[`change-refused:${one.id}`]).toContain(
       "ends before it starts",
     );
+  });
+
+  describe("of the start and end that changed in Google after the read", () => {
+    const day = "2026-10-01";
+    const hour = (time: string) => at(`${day}T${time}:00Z`);
+    const next = (time: string) => at(`2026-10-02T${time}:00Z`);
+    const whileSent = (id: string, change: Record<string, unknown>): void => {
+      server.beforeAnswer = () => {
+        const isRead = calendar.calls.some(
+          ({ path, query }) => path === eventPath(me) && "syncToken" in query,
+        );
+        if (!isRead) return;
+        server.beforeAnswer = undefined;
+        calendar.put(me, { ...calendar.event(me, id), ...change });
+      };
+    };
+
+    it.each([
+      [
+        "a start",
+        { start: hour("09:00"), end: hour("10:00") },
+        { starts_at: `${day}T09:30:00Z` },
+        { end: hour("17:00") },
+        { start: hour("09:30"), end: hour("17:00") },
+      ],
+      [
+        "an end",
+        { start: hour("09:00"), end: hour("10:00") },
+        { ends_at: `${day}T11:00:00Z` },
+        { start: hour("08:00") },
+        { start: hour("08:00"), end: hour("11:00") },
+      ],
+      [
+        "the start of an all-day event",
+        { start: on("2026-10-05"), end: on("2026-10-06") },
+        { starts_at: "2026-10-03T23:00:00Z" },
+        { end: on("2026-10-09") },
+        { start: on("2026-10-04"), end: on("2026-10-09") },
+      ],
+      [
+        "a time zone",
+        { start: hour("09:00"), end: hour("10:00") },
+        { timezone: la },
+        { start: hour("11:00"), end: hour("12:00") },
+        {
+          start: { ...hour("11:00"), timeZone: la },
+          end: { ...hour("12:00"), timeZone: la },
+        },
+      ],
+      [
+        "all day",
+        { start: hour("09:00"), end: hour("10:00") },
+        { all_day: true },
+        { end: next("10:00") },
+        { start: on(day), end: on("2026-10-03") },
+      ],
+    ])("sends %s beside what Google has", async (_, was, edit, news, then) => {
+      mapTo(from(...Object.keys(whole)));
+      calendar.put(me, { id: "e1", ...self, summary: "One", ...was });
+      await landed();
+
+      server.edit(dated("e1").id, edit);
+      whileSent("e1", news);
+      await landed();
+      expect(server.beforeAnswer).toBeUndefined();
+      expect(calendar.event(me, "e1")).toMatchObject(then);
+      expect(Object.keys(conditions())).toEqual([unwritten]);
+    });
+
+    it("sends nothing where an all-day event would start on the day that it now ends", async () => {
+      mapTo(from(...Object.keys(whole)));
+      const days = { start: on("2026-10-05"), end: on("2026-10-12") };
+      calendar.put(me, { id: "e1", ...self, summary: "One", ...days });
+      await landed();
+      const { id } = dated("e1");
+      server.edit(id, { starts_at: "2026-10-06T23:00:00Z" });
+      whileSent("e1", { end: on("2026-10-07") });
+      await landed();
+      expect(writes()).toEqual([]);
+      expect(conditions()[`change-refused:${id}`]).toContain(
+        "its ends_at is another in Google Calendar by now",
+      );
+    });
+
+    it("sends nothing where the two aren't possible together, and both once the person changes both", async () => {
+      mapTo(from(...Object.keys(whole)));
+      calendar.put(
+        me,
+        timed("e1", "One", `${day}T09:00:00Z`, `${day}T20:00:00Z`),
+      );
+      await landed();
+      const { id } = dated("e1");
+      server.edit(id, { starts_at: `${day}T18:00:00Z` });
+      whileSent("e1", { end: hour("17:00") });
+      await landed();
+      expect(writes()).toEqual([]);
+      expect(conditions()[`change-refused:${id}`]).toContain(
+        "its ends_at is another in Google Calendar by now",
+      );
+      await landed();
+
+      server.edit(id, { ends_at: `${day}T19:00:00Z` });
+      await landed();
+      expect(calendar.event(me, "e1")).toMatchObject({
+        start: hour("18:00"),
+        end: hour("19:00"),
+      });
+      expect(Object.keys(conditions())).toEqual([unwritten]);
+    });
   });
 
   it("deletes an event whose row, without its etag, was edited, binned and purged before a run", async () => {
@@ -7362,7 +7641,9 @@ describe("a run that couldn't read a calendar", () => {
     server.edit(row(`${team}/e1`).id, { title: "Second" });
     stops[0]?.[1]();
     await landed();
-    expect(Object.keys(conditions())).toEqual([`calendar-refused:${team}`]);
+    expect(Object.keys(conditions())).toEqual([
+      shown(`calendar-refused:${team}`),
+    ]);
     expect(title()).toEqual(["Second", "Second"]);
   });
 });
@@ -7413,8 +7694,8 @@ it("reads other events while Google refuses a deferred event", async () => {
     );
     expect(progress()?.token).not.toBe(previous);
     expect(progress()?.deferred).toEqual([id]);
-    expect(conditions()[`events-deferred:${me}`]).toContain(id);
-    expect(conditions()[`calendar-refused:${me}`]).toBeUndefined();
+    expect(conditions()[shown(`events-deferred:${me}`)]).toContain(id);
+    expect(conditions()[shown(`calendar-refused:${me}`)]).toBeUndefined();
     expect(server.byId(one.id).state).toBe("active");
     expect(row(`${me}/neighbour`).properties["title"]).toBe(
       "Unrelated meeting",
@@ -7431,7 +7712,7 @@ it("reads other events while Google refuses a deferred event", async () => {
   expect(listIndex).toBeGreaterThanOrEqual(0);
   expect(calendar.calls.slice(listIndex + 1).some(afterLink)).toBe(true);
   expect(progress()?.deferred).toBeUndefined();
-  expect(conditions()[`events-deferred:${me}`]).toBeUndefined();
+  expect(conditions()[shown(`events-deferred:${me}`)]).toBeUndefined();
   expect(server.byId(one.id).properties["title"]).toBe("Revised planning");
   expect(calendar.event(me, id)?.["summary"]).toBe("Planning");
   expect(writes("PATCH").map((call) => call.body)).toEqual([

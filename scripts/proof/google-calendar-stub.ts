@@ -343,7 +343,27 @@ export class CalendarStub {
     const isMoved = start !== undefined || recurrence !== undefined;
     if ((isMoved || isBack) && Array.isArray(next["recurrence"]))
       this.settle(store, written, isBack);
+    this.spread(store, found.event, written);
     return [200, written];
+  }
+
+  // As a live calendar did on 2026-12-27. A changed title, place or description of a series goes over what an occurrence had of its own, and a changed title over its own description too.
+  private spread(store: Map<string, Stored>, was: Json, series: Json): void {
+    const changed = ["summary", "location", "description"].filter(
+      (key) => was[key] !== series[key],
+    );
+    if (changed.includes("summary")) changed.push("description");
+    if (changed.length === 0) return;
+    for (const { event } of [...store.values()]) {
+      if (event["recurringEventId"] !== series["id"]) continue;
+      if (event["status"] === "cancelled") continue;
+      const next = { ...event };
+      for (const key of changed) {
+        Reflect.deleteProperty(next, key);
+        if (series[key] !== undefined) next[key] = series[key];
+      }
+      this.write(store, next);
+    }
   }
 
   // As a live calendar did on 2026-12-26. An occurrence that its changed series has no date for, or that an `EXDATE` line

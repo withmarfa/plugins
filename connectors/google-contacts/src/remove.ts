@@ -21,15 +21,22 @@ import {
   singleFields,
   type Properties,
 } from "./contact.js";
-import { personEntry } from "./entry.js";
+import { pageOf, personEntry } from "./entry.js";
 import { contactEntry, heldOf } from "./groups.js";
 import {
+  hasReadTime,
   isAsRead,
   linkOf,
   named,
   type Session,
   type WriteContext,
 } from "./session.js";
+
+const why = {
+  back: "it was restored or changed there after Marfa deleted it",
+  changed: "it changed there since Marfa last read it",
+  more: "Marfa may not have held all of it",
+} as const;
 
 /**
  * Deletes the contact, which Google keeps in its Trash for 30 days. The row is
@@ -43,29 +50,40 @@ export async function removePerson(
   session: Session,
 ): Promise<Entry | undefined> {
   const { item, kind } = change;
+  const isPurge = kind === "purged";
+  // The row is gone, so its contact's page is what finds it.
+  const stays = (reason: keyof typeof why): Declined => {
+    session.keeps(link, false);
+    return new Declined(
+      `Google Contacts still holds a contact that was deleted for good in Marfa: ${why[reason]}. Delete it in Google Contacts if you don't want it: ${pageOf(link)}`,
+    );
+  };
   const contact = await session.api.contact(link);
   const isBack =
     contact !== undefined &&
     isBackSince(context.outbound.get(item.id), contact.etag);
   if (isBack) {
-    if (kind === "purged")
-      throw new Declined(
-        `Google Contacts still holds ${named(item)}, which was deleted for good in Marfa: it was restored or changed there after Marfa deleted it. Delete it in Google Contacts if you don't want it.`,
-      );
+    if (isPurge) throw stays("back");
     session.askAgain(link);
   } else if (contact !== undefined) {
-    if (kind !== "purged") {
-      await mustBringBack(item, contact, context, session);
+    if (isPurge && hasReadTime(item) && !isAsRead(item, contact))
+      throw stays("changed");
+    const lacks = await lacking(item, contact, context, session);
+    if (isPurge) {
+      if (lacks !== undefined || session.isKept(link)) throw stays("more");
+    } else {
+      session.keeps(link, lacks !== undefined);
+      if (lacks !== undefined)
+        throw new Declined(
+          `Marfa doesn't delete ${named(item)} in Google Contacts. ${lacks}`,
+        );
       const kept = await heldOf(item, session.seen.gone ?? [], context);
       const listed = await session.groups();
       await context.keepBeforeTrash(item, undefined, {
         ...contactEntry(session.account, contact, listed, kept),
         keep: ["image_url"],
       });
-    } else if (!isAsRead(item, contact))
-      throw new Declined(
-        `Google Contacts still holds ${named(item)}, which was deleted for good in Marfa: it changed there since Marfa last read it. Delete it in Google Contacts if you don't want it.`,
-      );
+    }
     await sendDelete(
       change,
       context,
@@ -74,7 +92,10 @@ export async function removePerson(
     );
     session.memory.deleted(link);
   }
-  if (kind === "purged") session.answeredMain(item.id);
+  if (isPurge) {
+    session.answeredMain(item.id);
+    session.keeps(link, false);
+  }
   // A contact recovered from Google's Trash brings its row back, and the
   // delete itself must not read as a change that does.
   return settleDelete(change, context, {
@@ -104,12 +125,13 @@ async function gotLabel(
   return held === undefined || held.length < labels.length;
 }
 
-async function mustBringBack(
+/** Why the row isn't enough to make the contact again, or `undefined` where it is. */
+async function lacking(
   item: Item,
   contact: Contact,
   context: WriteContext,
   session: Session,
-): Promise<void> {
+): Promise<string | undefined> {
   const { written } = session.seen;
   const { google } = contact;
   const inGoogle = personEntry(session.account, contact).properties;
@@ -125,19 +147,16 @@ async function mustBringBack(
     (context.drops(personType, inCollection) &&
       (await labelsOf(contact, session)).length > 0)
   )
-    throw new Declined(
-      `Marfa doesn't delete ${named(item)} in Google Contacts. Your mapping leaves out some of what Google holds of it, so Marfa couldn't bring it back whole. Delete it in Google Contacts if you don't want it.`,
-    );
+    return "Your mapping leaves out some of what Google holds of it, so Marfa couldn't bring it back whole. Delete it in Google Contacts if you don't want it.";
   const row: Record<string, unknown> = { ...item.properties };
   // Google has nothing new, so where a single value differs, a person changed it
   // in Marfa just before the trash, and a restore brings theirs.
   if (isAsRead(item, contact))
     for (const field of singleFields)
       if (!isSame(row[field], null)) row[field] = inGoogle[field];
-  if (lost(row) || (await gotLabel(item, contact, context, session)))
-    throw new Declined(
-      `Marfa doesn't delete ${named(item)} in Google Contacts. Google holds details of it that Marfa doesn't, so Marfa couldn't bring it back whole. Restore it, let the next run bring the two together, and delete it again.`,
-    );
+  return lost(row) || (await gotLabel(item, contact, context, session))
+    ? "Google holds details of it that Marfa doesn't, so Marfa couldn't bring it back whole. Restore it, let the next run bring the two together, and delete it again."
+    : undefined;
 }
 
 export async function holdDeletes(
@@ -150,6 +169,7 @@ export async function holdDeletes(
   for (const { item, kind } of changes) {
     const link = linkOf(item);
     if (item.type !== personType || link === undefined) continue;
+    if (kind === "purged" && session.isKept(link)) continue;
     const pending = context.outbound.get(item.id);
     if (pending !== undefined) {
       if (!isDeleteIntent(pending)) continue;

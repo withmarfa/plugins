@@ -1,12 +1,16 @@
 import type { Entry, Item } from "@withmarfa/connector";
 import type { Contact, Group } from "./api.js";
 import {
+  finerFields,
   isSame,
   organizationFields,
   originalOf,
   showContact,
 } from "./contact.js";
 import type { Session } from "./session.js";
+
+export const pageOf = (id: string): string =>
+  `https://contacts.google.com/person/${id}`;
 
 export function personEntry(account: string, contact: Contact): Entry {
   const { google, id, updated } = contact;
@@ -16,7 +20,7 @@ export function personEntry(account: string, contact: Contact): Entry {
     properties: {
       contact_id: id,
       ...showContact(google),
-      contact_url: `https://contacts.google.com/person/${id}`,
+      contact_url: pageOf(id),
       updated_in_google_at: updated,
       original_values: originalOf(google) ?? null,
     },
@@ -48,8 +52,11 @@ export function answerOf(
   sent: Iterable<string>,
 ): Entry {
   const entry = personEntry(session.account, contact);
+  const unheld = finerFields(item.properties, entry.properties);
   const changed = [...sent].filter(
-    (field) => !isSame(item.properties[field], entry.properties[field]),
+    (field) =>
+      !unheld.includes(field) &&
+      !isSame(item.properties[field], entry.properties[field]),
   );
   if (changed.length === 0) return entry;
   // One sent as another organization may be Google's main one.

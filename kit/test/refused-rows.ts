@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { withoutAddresses } from "../src/log.js";
 import { knownRefused } from "./known-refused-rows.js";
 import {
   definitionBeside,
@@ -116,7 +117,9 @@ export function refusedRows(setup: QuietRun): void {
           const others = apart(rows);
           others.splice(others.indexOf(kind.type.id), 1);
           expect(apart(activeRows(marfa))).toEqual(others);
-          expect(said(marfa)).toEqual([`refused:${refused()}`]);
+          expect(said(marfa)).toEqual([
+            withoutAddresses(`refused:${refused()}`),
+          ]);
           expect(progressOf(marfa)).toEqual(progress);
 
           marfa.entryRefusals.clear();
@@ -143,7 +146,9 @@ export function refusedRows(setup: QuietRun): void {
             const refused = refuseOne(marfa, kind.type.id);
             for (let at = 0; at < refusing; at += 1)
               expect(await failureOf(held)).toBeUndefined();
-            expect(said(marfa)).toEqual([`refused:${refused()}`]);
+            expect(said(marfa)).toEqual([
+              withoutAddresses(`refused:${refused()}`),
+            ]);
 
             held.remove(kind.name, refused());
             marfa.entryRefusals.clear();
@@ -158,7 +163,9 @@ export function refusedRows(setup: QuietRun): void {
             for (let at = 0; at < taking; at += 1)
               expect(await failureOf(held)).toBeUndefined();
             expect(arrived).toEqual([]);
-            expect(problemsOf(marfa)).not.toContain(`refused:${refused()}`);
+            expect(problemsOf(marfa)).not.toContain(
+              withoutAddresses(`refused:${refused()}`),
+            );
             expect(marfa.connectorState).not.toHaveProperty("waitingRows");
           } finally {
             await held.stop();
