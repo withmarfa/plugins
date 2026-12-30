@@ -532,10 +532,12 @@ export interface Change {
    */
   readonly agreed?: Readonly<Record<string, JsonValue>>;
   /**
-   * When a create, remake, or trash or purge overtaking one whose answer was
-   * lost (or a trash of a row whose create got no link, carried with none even
-   * if the row has one since) was first sent, so the vendor may hold what it
+   * When a create or remake was first sent, so the vendor may hold what it
    * made: look there before making another, or delete it.
+   *
+   * A trash or purge has it only where it overtakes one in the outbound journal.
+   * A trash also has it where a create never linked its row, and goes with no
+   * link even if the row has one since.
    *
    * It may be long ago, so a match can belong to another row, which `setLink`
    * refuses.
@@ -741,6 +743,13 @@ export interface WatchContext<E extends SettingsDeclaration> {
    * leave a dropped connection out, which says nothing of where the row sits.
    */
   readonly drops: RunContext<E>["drops"];
+  /**
+   * What `change.placement` says of the changed row, for another one, such as
+   * the row that a new comment is on. `undefined` where nothing is agreed.
+   */
+  readonly placementOf: (
+    item: Pick<Item, "id" | "type">,
+  ) => Promise<Change["placement"]>;
   /**
    * Every active row connected that way to the row `target` names, whoever
    * wrote it, with its `position` (`null` if none), in no set order: a list's

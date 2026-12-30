@@ -12,6 +12,7 @@ import {
   discussionCommentEntry,
   discussionEntry,
   discussionType,
+  issueType,
   commentsOn,
   unmarked,
   type Discussion,
@@ -43,6 +44,7 @@ import {
   botOf,
   commentAgain,
   goneOrWaits,
+  holdUnagreed,
   keepComment,
   linkMade,
   linkRefused,
@@ -61,7 +63,6 @@ import {
   type Context,
   type Place,
 } from "./write.js";
-import { everywhere } from "./unsettled.js";
 
 const reasons = {
   resolved: "RESOLVED",
@@ -253,6 +254,9 @@ async function inDiscussion(
 ): Promise<boolean> {
   if (thread.type === discussionType) return true;
   if (thread.type !== commentType) return false;
+  // GitHub can't say while the repository is out of the App.
+  const on = (await context.placementOf(thread))?.[commentsOn]?.[0];
+  if (on !== undefined) return on.type !== issueType;
   const node = text(thread, "github_id");
   if (node === undefined) return false;
   return (await shownAt(context, app, thread, node)) !== undefined;
@@ -266,11 +270,13 @@ export async function carryDiscussions(
   const { item } = change;
   if (item.type === discussionType) {
     return {
-      entry: await waiting(change, () => carryDiscussion(change, context, app)),
+      entry: await waiting(change, context, () =>
+        carryDiscussion(change, context, app),
+      ),
     };
   }
   if (item.type !== commentType) return undefined;
-  return waiting(change, async (): Promise<Handled> => {
+  return waiting(change, context, async (): Promise<Handled> => {
     if (!(await threadIsDiscussion(change, context, app))) return undefined;
     return { entry: await carryComment(change, context, app) };
   });
@@ -537,6 +543,10 @@ async function createComment(
       ? (await shownAt(context, app, thread, hostNode))?.comment.discussion
       : hostNode;
   if (discussionNode === undefined) {
+    if (hostNode !== undefined) {
+      await goneOrWaits(context, app, change, "discussions");
+      return undefined;
+    }
     context.log.condition(
       `comment-unplaced:${item.id}`,
       `${item.id} is in no discussion's thread the App reads, so it is not sent to GitHub; put it in one with ${commentsOn}`,
@@ -545,12 +555,7 @@ async function createComment(
   }
   const replyNode = thread?.type === commentType ? hostNode : undefined;
   const { attempted } = change;
-  const found =
-    attempted === undefined
-      ? await discussionAt(context, app, item, discussionNode)
-      : await looking(context, item, everywhere, () =>
-          discussionAt(context, app, item, discussionNode),
-        );
+  const found = await discussionAt(context, app, item, discussionNode);
   if (found === undefined) {
     await goneOrWaits(
       context,
@@ -637,19 +642,18 @@ export async function remakeDiscussions(
   const { item } = change;
   if (item.type !== commentType) return undefined;
   const thread = change.placement?.[commentsOn]?.[0];
-  if (thread === undefined || !(await inDiscussion(thread, context, app))) {
-    return undefined;
-  }
+  const isHere =
+    thread !== undefined &&
+    (await waiting(change, context, () => inDiscussion(thread, context, app)));
+  if (!isHere) return undefined;
   const node = text(item, "github_id");
   if (node === undefined) return false;
-  return waiting(change, async () => {
-    const shown = await shownAt(context, app, item, node);
-    if (shown?.comment.deleted === false) return false;
-    if (change.unagreed?.has("from") === true) {
-      throw new Unreachable(
-        `${item.id}'s author in Marfa is not the one GitHub gave, and putting it back failed, so its restore waits`,
-      );
-    }
+  const shown = await waiting(change, context, () =>
+    shownAt(context, app, item, node),
+  );
+  if (shown?.comment.deleted === false) return false;
+  holdUnagreed(change);
+  return waiting(change, context, async () => {
     const again = await commentAgain(change, app, context.signal);
     if (again === undefined) {
       throw new Declined(

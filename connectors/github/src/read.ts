@@ -132,7 +132,7 @@ import {
 } from "./placed.js";
 import { ReadWhole } from "./read-whole.js";
 import { Stars, starsKept, type Reader } from "./stars.js";
-import { everywhere, takeUnsettled } from "./unsettled.js";
+import { takeUnsettled, threads } from "./unsettled.js";
 import {
   askIssue,
   commentsOf,
@@ -313,7 +313,6 @@ const readPrefixes = [
 
 class Coverage {
   readonly keys = new Set([
-    "unsettled",
     "rate-limit-reserve",
     "clock-skew",
     ...notificationConditions,
@@ -457,14 +456,7 @@ async function readAll(
     (type) => context.written(type).length > 0,
   );
   const unsettled = takeUnsettled(state);
-  if (unsettled.has(everywhere)) {
-    log.condition(
-      "unsettled",
-      "a create GitHub may have made is not found yet, so nothing is read from GitHub this run",
-    );
-    return;
-  }
-  coverage.reached("unsettled");
+  const unsettledThreads = takeUnsettled(state, threads);
   const rollup = new Rollup(log);
   const kept = keptOf(state.get("repositories"));
   const personal =
@@ -670,6 +662,10 @@ async function readAll(
     new Set(discussionClients.values()),
     Object.values(kept).every((one) => answered.has(one.installation)),
   );
+  // What is in a thread that GitHub shows to no installation isn't read either.
+  if (unsettledThreads.size > 0)
+    for (const home of (await homesOf([...unsettledThreads])).values())
+      unsettled.add(home);
   const releases = releaseOn(context);
   const releaseClients = new Map<number, Client>();
   const releaseWhere = (node: string): Where | undefined => {

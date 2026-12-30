@@ -2523,7 +2523,7 @@ export class Connections {
   }
 
   async placementOf(
-    item: Item,
+    item: Pick<Item, "type">,
     spec: Spec,
     agreement: Agreement,
   ): Promise<Record<string, Item[]> | undefined> {

@@ -5404,6 +5404,17 @@ export async function runOnce<E extends SettingsDeclaration>(
     accessToken,
     linked,
     drops,
+    placementOf: async (item) => {
+      check();
+      const spec = lanes.get(item.type)?.spec;
+      await store.fetch([item.id]);
+      const agreement = store.get(item.id);
+      return (
+        spec &&
+        agreement &&
+        (await connections.placementOf(item, spec, agreement))
+      );
+    },
     members,
     inspect,
     written,

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { ConnectionDefinition, Entry } from "../src/define.js";
+import type { Change, ConnectionDefinition, Entry } from "../src/define.js";
 import { Harness, vendor, type Vendor } from "./harness.js";
 
 let harness: Harness;
@@ -2052,6 +2052,28 @@ describe("a read-only connection type on a two-way kind", () => {
         (change.placement?.["test.blocks"] ?? []).map((row) => row.id),
       ),
     ).toEqual([[two.id]]);
+  });
+
+  it("tells a create the same of another row", async () => {
+    const held = mirrored([entry(1, [2]), entry(2), entry(3)]);
+    await harness.twoWay(held);
+    const one = harness.server.row("a:1");
+    harness.server.removeEdge(harness.server.edges[0]?.id ?? "");
+    harness.server.drawEdge(
+      one.id,
+      harness.server.row("a:3").id,
+      "test.blocks",
+    );
+    make("Four");
+    held.entries = [];
+    let placement: Promise<Change["placement"]> | undefined;
+    held.duringChange = (_, context) => {
+      placement = context.placementOf(one);
+    };
+    expect(await harness.twoWay(held)).toBe(0);
+    expect((await placement)?.["test.blocks"]?.map((row) => row.id)).toEqual([
+      harness.server.row("a:2").id,
+    ]);
   });
 
   it("is put back when changed in Marfa, carried nowhere, and the run names it", async () => {
