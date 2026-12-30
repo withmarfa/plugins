@@ -3,7 +3,7 @@
 WithMarfa's plugins for Marfa. A plugin is what an owner adds to a Marfa: a connector, a family of common types (`common.*`) with guidance on using them, or both. This repository holds the connectors, the kit and template they are built from, the connector host that runs them, and the common type families.
 
 - **Names.** Never call this repository a directory, registry or marketplace. Marfa's docs keep their Catalog as the reference of everything a Marfa can hold. The Marfa plugin for Claude Code and Codex is withmarfa/marfa-plugin, a different thing.
-- **Public, before release.** This repository is public while development continues. Public visibility is not a release milestone.
+- **Public, before release.** This repository is public while development continues, which is not a release milestone.
 
 ## Where things are
 
@@ -33,30 +33,51 @@ Use Node 22.13 or later, which pnpm 11 needs. No Marfa checkout is needed.
 - **A definition declares every type the connector can ever write, in its widest shape,** and reads no `process.env`. A host-minted key writes only the types the plugin declares.
 - **A connector names no tier when it creates an item.** The server gives the item the tier the owner's mapping chose, `feed` by default. Moving an item between tiers otherwise is a person's or an app's act.
 - **A connector writes to its vendor only through the kit's watch phase,** and only where its brief says it carries changes back.
-- **A connector reaches its vendor only through `guardedFetch`** (`@withmarfa/connector/fetch`), which refuses private and loopback addresses that the host's sandbox cannot. It reads a setting that names the vendor's address with `providerAddress`, given the vendor's origin as a constant in its code, so a credential goes only there. Lint refuses other ways to the network, but cannot see inside a library: hand a library that sends its own requests `guardedFetch`, as Octokit is.
+- **A connector reaches its vendor only through `guardedFetch`** (`@withmarfa/connector/fetch`), which refuses private and loopback addresses that the host's sandbox cannot. Lint refuses other ways to the network, but cannot see inside a library: hand `guardedFetch` to a library that sends its own requests, as the GitHub connector does with Octokit.
+- **A connector reads a setting that names its vendor's address with `providerAddress`,** given the vendor's origin as a constant in its code, so a credential goes only there.
 - **The transport to Marfa is `@withmarfa/client`** and nothing else.
-- TypeScript, strict. The connector runtime supports Node 22.12 or later, and the host carries the Node that `host/node.json` pins.
-- Removed means gone: no shims, no aliases, no compatibility paths.
+- **A connector runs on Node 22.12 or later,** and on the Node that `host/node.json` pins, which the host carries.
 
 ## Secrets, privacy and telemetry
 
-- **A connector's settings and secrets live in Marfa.** The owner sets them, and the kit reads them at the start of every run. The environment holds only `MARFA_API_URL`, `MARFA_API_KEY`, the telemetry settings and, for a connector that uses the Apple bridge, `MARFA_APPLE_BRIDGE_PORT`, which the connector host sets (`shared/apple-bridge/README.md`). The tests, the proof and `scripts/` also set `MARFA_CONNECTOR_STAND_INS=1`, without which a connector refuses a vendor's stand-in on this machine; the connector host never sets it or passes it on. Nothing in this repository holds a value, and `--setup` prints commands and writes no file.
+- **A connector's settings and secrets live in Marfa.** The owner sets them, and the kit reads them at the start of every run. Nothing in this repository holds a value, and `--setup` prints commands and writes no file.
+- **A connector's environment holds only** `MARFA_API_URL`, `MARFA_API_KEY`, the telemetry settings and, for a connector that uses the Apple bridge, `MARFA_APPLE_BRIDGE_PORT`, which the connector host sets (`shared/apple-bridge/README.md`).
+- **`MARFA_CONNECTOR_STAND_INS=1` is for the tests, the proof and `scripts/`.** Without it, a connector refuses a vendor's stand-in on this machine. The connector host never sets it or passes it on.
 - **The kit redacts every secret** from the log, conditions, run reports, errors and telemetry as soon as it reads it.
-- **The host's keys** (`host.key` and `connectors/<plugin>/key`) are mode 600. A connector's key goes only into that connector's `MARFA_API_KEY`, never on a command line or in `status`. The host deletes the connectors' keys when the Marfa it is linked to refuses its own (another Marfa refusing it at that address deletes nothing), when it is installed again and when a connector leaves it.
+- **The host's keys** (`host.key` and `connectors/<plugin>/key`) are mode 600. A connector's key goes only into that connector's `MARFA_API_KEY`, never on a command line or in `status`. The host deletes the connectors' keys when it is installed again, when a connector leaves it, and when the Marfa it is linked to refuses the host's own key. When another Marfa answers at that address and refuses the key, the host deletes nothing.
 - **Marfa sends nothing about itself until its owner sets where.** Shipped code carries no vendor token, name or dependency, and sends nothing by default. The kit exports telemetry over OTLP only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and loads that code only then.
-- **A failure must reach the owner.** A failed run is recorded in Marfa with its error. A start that fails before the connector is registered is logged, and exported when telemetry is on. The connector host records a failed run for a connector that ended with an error it did not report itself, or that it cannot start because its code is refused or its sandbox cannot be checked. A failure before telemetry starts, such as a missing `MARFA_API_KEY`, is logged only.
-- **No personal detail of any machine or person** in this repository: no absolute paths, hostnames, account names or credentials. Configuration comes from the environment.
+- **A failure must reach the owner.** Who records it depends on when it happens:
+  - A run that fails is recorded in Marfa with its error, by the kit.
+  - A connector that ends with an error it did not report, or that cannot start because its code is refused or its sandbox cannot be checked, gets a failed run from the connector host.
+  - A start that fails before the connector registers is logged, and exported when telemetry is on. A failure before telemetry starts, such as a missing `MARFA_API_KEY`, is logged only.
+
+## Tests
+
+- **A new proof group** needs an entry in `scripts/proof/shards.ts` and a runner in `scripts/proof/main.ts`. Refresh a group's `seconds` when its time changes a lot, since they balance the shards.
+- **A test never asserts how long something took.** It counts the work, or relies on the test timeout to end a hang.
+- **Make an HTTP stub that unit test files share with `createResettingServer`** (`scripts/proof/resetting-server.ts`), not `createServer`, and call `closeAllConnections` before `close`, which closes idle connections itself. Otherwise each stopped server keeps a port for 30 seconds on macOS, and full runs side by side use up the machine's ports.
+- **A failed test runs once more in CI,** and the job summary lists each one that then passed. A test listed more than once gets an issue and a fix.
+
+## Working here
+
+- Read Code Review Rules, at the end of this file, before you build: a finished change is held to them.
+- American English in code, comments, commits and prose.
+- Strict TypeScript.
+- Removed means gone: no shims, aliases or compatibility paths.
+- No personal details of any machine or person: no absolute paths, hostnames, account names or credentials. Configuration comes from the environment.
 
 ## Getting work to `main`
 
-- American English in code, comments and commits. Scoped Conventional Commits (`feat(kit):`, `fix(rss):`).
-- Work in a feature branch and a pull request. Never push `main`.
-- Make worktrees in `.claude/worktrees/` (`git worktree add .claude/worktrees/<name> -b <branch> origin/main`). Once the work is merged, remove the worktree and its local branch (`git worktree remove`, then `git branch -D`, because git sees a squash-merged branch as unmerged) and run `git pull --ff-only` on `main`. If git refuses a removal, report it rather than forcing it.
-- **A draft runs only `Checks`, without the tests.** Marking it ready, and every push after, runs everything the change can affect. The required checks are `Full CI` and `Pull request description`, which wants the sections Summary, Changes, Testing, Notes for reviewers and Checklist. On a draft the gate is named `Draft CI`, so `Full CI` stays expected and blocks the merge until the ready run finishes.
+- Make worktrees in `.claude/worktrees/`: `git worktree add .claude/worktrees/<name> -b <branch> origin/main`.
+- Use scoped Conventional Commits, such as `feat(kit):` or `fix(rss):`.
+- Work reaches `main` only through a pull request from a feature branch. Never push `main`.
+- Open a pull request as a draft, with the sections **Summary**, **Changes**, **Testing**, **Notes for reviewers** and **Checklist**. Fill in the first three and tick every box honestly, or the required check `Pull request description` fails.
+- **A draft runs only `Checks`, without the tests.** Marking it ready, and every push after, runs everything the change can affect. The required checks are `Full CI` and `Pull request description`. On a draft the gate is named `Draft CI`, so `Full CI` stays expected and blocks the merge until the ready run finishes.
 - **A session merges its own pull request** once the review its risk calls for is done, with that depth stated on the pull request: squash, branch deleted. It waits for every required check, except in the admin-merge cases below.
 - CodeQL is not a required check, so auto-merge ignores it: wait for its run to finish green before you merge a change to code. The dependency audit is not required either.
 - **Getting finished work to `main` comes first.** Branches need not be up to date with `main`, so update one only for a conflict or for something on `main` it needs. When `main` is red, fix it first in one small pull request, because a red `main` fails every open pull request's checks.
-- Never hold back a push or a check to ration runners. Keep stacked changes in order and cancel superseded runs.
+- Never hold back a push or a check to ration runners. Merge a stack in order, and cancel superseded runs.
+- **After the merge,** remove the worktree with `git worktree remove`, then its branch with `git branch -D`, because git sees a squash-merged branch as unmerged. Then run `git pull --ff-only` on `main`. If git refuses a removal, report it rather than forcing it.
 
 ### Admin merges
 
@@ -68,7 +89,9 @@ Use Node 22.13 or later, which pnpm 11 needs. No Marfa checkout is needed.
 4. A pull request that failed only because `main` was red, once `main` is fixed, when the only failed jobs are the ones `main` broke and its local quick checks pass. It needs no rebase and no full rerun.
 5. A clean update from `main` of a head that passed `Full CI`, once the run the update starts is cancelled and `git diff origin/main...HEAD` shows the same change as before the update.
 
-A change to data, access, the Marfa pin (`scripts/monorepo.commit`), a migration or a release always waits for `Full CI` to pass. GitHub merges no draft, so mark one ready and cancel the run that starts first. After an admin merge, watch the merged commit's runs on `main` and fix `main` forward if one fails.
+A change to data, access, the Marfa pin (`scripts/monorepo.commit`), a migration or a release waits for `Full CI` to pass, except for a clean update from `main` of a head that already passed it.
+
+GitHub merges no draft, so mark one ready and cancel the run that starts first. After an admin merge, watch the merged commit's runs on `main` and fix `main` forward if one fails.
 
 ### Dependabot pull requests
 
@@ -82,10 +105,6 @@ A run that Dependabot starts is held: its jobs are skipped and `Full CI` stays e
 - **Every job runs on a standard GitHub-hosted runner,** never a personal self-hosted runner or a paid third-party one.
 - **`scripts/ci-changes.ts` decides which jobs a change runs,** and a skipped job passes its required check. `scripts/test/ci-changes.test.ts` pins the rules, and any doubt runs everything.
 - **Markdown under `types/<name>/` and `connectors/<name>/plugin/` is code,** because a type's guidance ships in the plugin. It runs `Plugins` and `Proof`.
-- **A new proof group** needs an entry in `scripts/proof/shards.ts` and a runner in `scripts/proof/main.ts`. Refresh a group's `seconds` when its time changes a lot, since they balance the shards.
-- **A test never asserts how long something took.** It counts the work, or relies on the test timeout to end a hang.
-- **An HTTP stub that unit test files share is made with `createResettingServer`** (`scripts/proof/resetting-server.ts`), not `createServer`, and calls `closeAllConnections` before `close`, which closes idle connections itself. Otherwise each stopped server keeps a port for 30 seconds on macOS, and full runs side by side use up the machine's.
-- **A failed test runs once more in CI,** and the job summary lists each one that then passed. A test listed more than once gets an issue and a fix.
 - A job's time limit is about twice its usual longest time. Keep it so when a job gets slower or faster.
 - A scheduled workflow that fails opens, or comments on, one issue titled `Scheduled run failed: <workflow>`.
 
