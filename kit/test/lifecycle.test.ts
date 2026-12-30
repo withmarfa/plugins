@@ -491,6 +491,45 @@ describe("a kind that revives", () => {
     },
   );
 
+  it.each([
+    ["got no answer", "delivered", {}, true],
+    [
+      "took nothing",
+      "delivered",
+      { requestNotApplied: true, retryAt: "2026-09-25T09:00:01.000Z" },
+      undefined,
+    ],
+    ["got no answer", true, {}, undefined],
+  ] as const)(
+    "tells a second trash of a first that %s, with revive as %s",
+    async (_, revive, options, delivered) => {
+      const held = vendor([one]);
+      held.revive = revive;
+      held.journaled = true;
+      await harness.twoWay(held);
+      const { id } = harness.server.row("a:1");
+      held.answer = () => {
+        throw new Unreachable("no answer", options);
+      };
+      harness.server.trash(id);
+      await harness.twoWay(held);
+      harness.clock.advance(60_000);
+      // A read that shows the item live proves that the first took nothing.
+      held.entries = [];
+      harness.server.restore(id);
+      held.duringChange = () => {
+        throw new Unreachable("the vendor is down");
+      };
+      await harness.twoWay(held);
+      held.duringChange = undefined;
+      held.answer = () => one;
+      harness.server.trash(id);
+      await harness.twoWay(held);
+      const last = held.changes.at(-1);
+      expect([last?.kind, last?.delivered]).toEqual(["trashed", delivered]);
+    },
+  );
+
   it.each(["before the run", "as the run reads"])(
     "carries a person's second trash, made %s, though the vendor brought the item back after the first",
     async (when) => {
