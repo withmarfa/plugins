@@ -178,7 +178,7 @@ export const connector = defineConnector({
         title: item.properties["title"],
         body: item.properties["body"] ?? "",
       });
-      await context.setLink(item, issue.id);
+      await context.setLink(item, issue.id, "id");
     } else if (change.kind === "trashed" || change.kind === "purged") {
       // Never linked: the stub keeps no key a lost create could be found by.
       if (item.properties["issue_id"] === undefined) return undefined;

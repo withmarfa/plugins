@@ -329,6 +329,14 @@ export class AppleNotesStub {
       if (one.note === id) this.attachments.delete(at);
   }
 
+  /** Brings a note back from Recently Deleted on the phone. */
+  restoreOnPhone(id: string): void {
+    const gone = this.deleted.get(id);
+    if (gone === undefined) throw new Error(`the stub deleted no note ${id}`);
+    this.deleted.delete(id);
+    this.notes.set(id, { ...gone, modified: this.now() });
+  }
+
   /** Recently Deleted lets a note go for good. */
   forget(id: string): void {
     this.deleted.delete(id);

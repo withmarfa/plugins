@@ -129,7 +129,7 @@ export async function settle(
     const found = await madeBy(making, session);
     for (const one of found) {
       try {
-        await context.setLink(item, one.id);
+        await context.setLink(item, one.id, "likeness");
       } catch (error) {
         if (error instanceof LinkTaken) continue;
         throw error;
@@ -233,7 +233,7 @@ async function send(
       session.now,
     );
     (await session.lists()).set(list.id, list);
-    await context.setLink(item, list.id);
+    await context.setLink(item, list.id, "id");
     entry = listEntry(session.account, list, await session.defaultList());
   } else {
     const list = making.list ?? "";
@@ -260,7 +260,7 @@ async function send(
       return send(next, alone, context, session);
     }
     session.took(task, list);
-    await context.setLink(item, task.id);
+    await context.setLink(item, task.id, "id");
     entry = createdEntry(item, task, list, session);
   }
   await context.outbound.acknowledge(item.id, held.token, entry);

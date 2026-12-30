@@ -169,6 +169,13 @@ export class BridgeUnreachable extends Error {
   }
 }
 
+/** Whether an error of a write proves that the bridge wrote nothing. */
+export const wroteNothing = (error: unknown): boolean =>
+  error instanceof BridgeUnavailable ||
+  error instanceof BridgeConflict ||
+  error instanceof BridgeRejected ||
+  error instanceof BridgeUnreachable;
+
 export function approveMessage(plugin: string, port: number): string {
   return `The Apple bridge refused this plugin's key, or whatever answers on port ${String(port)} is not the bridge. Run \`apple-bridge approve ${plugin} | marfa plugins secret ${plugin} ${keySetting}\` to give ${plugin} a new key, and check that the bridge is the program on that port.`;
 }

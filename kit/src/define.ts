@@ -640,6 +640,14 @@ export interface OutboundJournal {
   acknowledge(itemId: string, token: string, answer?: Entry): Promise<void>;
 }
 
+/**
+ * `"id"` where the vendor's answer named the item that the connector links, or it
+ * carries an ID or a mark that the connector gave it, and `"likeness"` where only
+ * what it holds, such as its title, tells it. The kit sends no trash or purge of a
+ * row linked by likeness, since a person can have made that item.
+ */
+export type FoundBy = "id" | "likeness";
+
 export interface WatchContext<E extends SettingsDeclaration> {
   readonly env: SettingValues<E>;
   /** As `RunContext.accessToken` does. */
@@ -655,7 +663,11 @@ export interface WatchContext<E extends SettingsDeclaration> {
   readonly remark: (message: string) => void;
   readonly secret: Secret;
   /** Writes the vendor's id onto the link property at the change's version, retrying once if the row moved. A value another row carries is refused, naming both. */
-  readonly setLink: (item: Item, value: string) => Promise<void>;
+  readonly setLink: (
+    item: Item,
+    value: string,
+    foundBy: FoundBy,
+  ) => Promise<void>;
   /**
    * Keeps an edit from replacing a field the vendor has changed since the two
    * sides last agreed, by throwing. Call it once the change is known to be one

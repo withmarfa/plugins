@@ -347,10 +347,16 @@ describe("a large batch of closes and comment deletes", () => {
       }),
     );
     const talks = some(10, () => github.addDiscussion(repository));
+    const blank = talks.map((talk) => {
+      const comment = github.addDiscussionComment(talk, "Ours", bot);
+      github.addDiscussionComment(talk, "A reply", "ana", comment);
+      return comment;
+    });
     const last = github.addIssue(repository);
     const theirs = some(10, () => github.addComment(last, "Theirs"));
     await ok();
-    trash([...issues, ...closed, ...talks, ...theirs]);
+    for (const comment of blank) github.removeDiscussionComment(comment);
+    trash([...issues, ...closed, ...blank, ...talks, ...theirs]);
     await ok();
     expect(open(issues)).toBe(0);
     expect(theirs.some((one) => one.deleted === true)).toBe(false);

@@ -8,12 +8,17 @@ import {
   BridgeUnavailable,
   BridgeUnreachable,
   NotTheBridge,
+  wroteNothing,
 } from "@withmarfa/apple-bridge";
 import {
   Declined,
+  isBackSince,
+  isDeleteIntent,
   LinkTaken,
   overHold,
   Refused,
+  sendDelete,
+  settleDelete,
   Unreachable,
   type Change,
   type Entry,
@@ -396,12 +401,11 @@ async function carried(
   const { item, kind } = change;
   const deleting = kind === "trashed" || kind === "purged";
   const held = context.outbound.get(item.id);
-  if (held !== undefined) {
-    if (held.acknowledged) return undefined;
+  if (held?.acknowledged === true) return undefined;
+  if (held !== undefined && !isDeleteIntent(held))
     return deleting
-      ? overtaken(held, context, session, sending)
+      ? overtaken(held, change, context, session, sending)
       : (await settle(held, context, session, sending)).entry;
-  }
   const link = linkOf(item);
   if (link === undefined) {
     // Every create is journaled first, so a trash with nothing held has nothing to delete.
@@ -417,7 +421,7 @@ async function carried(
       : changeList(change, link, session, writing, sending);
   }
   return deleting
-    ? deleteReminder(change, link, session, writing, sending)
+    ? deleteReminder(change, link, context, session, writing, sending)
     : changeReminder(change, link, context, session, writing, sending);
 }
 
@@ -564,7 +568,7 @@ async function settle(
         request: { ...kept, id, ...(parts.length > 0 && { unshown: parts }) },
         baseline: null,
       });
-    await context.setLink(item, id);
+    await context.setLink(item, id, "id");
   };
   let sent: unknown;
   try {
@@ -582,7 +586,7 @@ async function settle(
     );
   session.took(answer);
   if (answer.made === "deleted") {
-    await context.setLink(item, answer.id);
+    await context.setLink(item, answer.id, "id");
     await context.outbound.acknowledge(item.id, held.token);
     return { entry: undefined, held: false };
   }
@@ -596,7 +600,7 @@ async function settle(
       `Reminders doesn't show ${named(item)} with its ${missed.map((one) => one.part).join(", ")} yet, so the next run asks again`,
     );
   }
-  await context.setLink(item, answer.id);
+  await context.setLink(item, answer.id, "id");
   const finished =
     answer.made === "already"
       ? await resendUnshown(item, answer, kept, session, context, sending)
@@ -1115,35 +1119,66 @@ async function changeReminder(
 async function deleteReminder(
   change: Change,
   link: string,
+  context: WriteContext,
   session: Session,
   writing: Writing,
   sending: Sending,
-): Promise<undefined> {
+): Promise<Entry | undefined> {
   const { item } = change;
   await session.library();
   const current = session.reminder(link);
-  if (current === undefined) return undefined;
-  // The kit doesn't say whether the trash reached Reminders, and a run that
-  // fails keeps no state, so a live reminder may be one brought back on the
-  // phone, which a purge must not delete.
+  if (current === undefined) return settleDelete(change, context);
+  // The kit doesn't say whether the trash reached Reminders, so a live reminder
+  // may be one brought back on the phone, which a purge must not delete.
   if (change.kind === "purged") throw stillInReminders(item);
   checkRow(item, session.list(current.list), writing);
-  const subtasks = session.subtasksOf(link);
+  return sendOff(change, "reminder", link, context, session, sending);
+}
+
+// A reminder brought back as it was has the same `etag`.
+const versionOf = ({ etag, changedAt }: Reminder): string =>
+  `${etag} ${changedAt ?? ""}`;
+
+async function sendOff(
+  change: Change,
+  kind: Undoing["kind"],
+  id: string,
+  context: WriteContext,
+  session: Session,
+  sending: Sending,
+): Promise<Entry | undefined> {
+  const { item } = change;
+  await session.library();
+  const reminder = kind === "reminder" ? session.reminder(id) : undefined;
+  const current = reminder ?? session.list(id);
+  if (current === undefined) return settleDelete(change, context);
+  const version = reminder ? versionOf(reminder) : current.etag;
+  if (isBackSince(context.outbound.get(item.id), version))
+    throw stillInReminders(item);
+  const subtasks = reminder ? session.subtasksOf(id) : [];
   const body = {
-    request: uuidFor(item.id, "delete", current.etag),
+    request: uuidFor(item.id, "delete", id, current.etag),
     etag: current.etag,
-    subtasks,
+    ...(reminder && { subtasks }),
   };
   sending(body);
-  try {
-    await session.bridge.send(`/v1/reminders/reminders/${link}/delete`, body);
-  } catch (error) {
-    // Reminders holds no trace of it, so nothing is left to delete.
-    if (!(error instanceof BridgeNotFound)) throw error;
-  }
-  session.dropReminder(link);
-  for (const one of subtasks) session.dropReminder(one);
-  return undefined;
+  const send = async (): Promise<void> => {
+    try {
+      await session.bridge.send(`${createTarget(kind)}/${id}/delete`, body);
+    } catch (error) {
+      // Reminders holds no trace of it, so nothing is left to delete.
+      if (!(error instanceof BridgeNotFound)) throw error;
+    }
+  };
+  await sendDelete(
+    change,
+    context,
+    { kind, id, version },
+    { send, isRefused: wroteNothing },
+  );
+  if (kind === "list") session.dropList(id);
+  else for (const one of [id, ...subtasks]) session.dropReminder(one);
+  return settleDelete(change, context);
 }
 
 async function changeList(
@@ -1215,68 +1250,26 @@ async function deleteList(
 // sent again, which the bridge answers with what it made, and that is deleted.
 async function overtaken(
   held: OutboundIntent,
+  change: Change,
   context: WriteContext,
   session: Session,
   sending: Sending,
-): Promise<undefined> {
-  const { item } = held.change;
+): Promise<Entry | undefined> {
   const kept = keptOf(held.request);
-  if (kept === undefined) throw unknownWrite(item);
-  let undoing: Undoing | undefined;
-  let token = held.token;
-  if (kept.op === "delete") {
-    // An earlier run may have sent this delete and lost its answer, so a live
-    // reminder may be one brought back on the phone, as in `deleteReminder`:
-    // a trash replayed here is declined as a purge is.
-    await session.library();
-    if (kept.kind === "reminder" && session.reminder(kept.id) !== undefined)
-      throw stillInReminders(item);
-    undoing = kept;
-  } else {
+  if (kept === undefined) throw unknownWrite(change.item);
+  let made: string | undefined;
+  if (kept.op === "delete") made = kept.id;
+  else {
     sending(kept.body);
     const answer = answerOf(
       await session.bridge.send(createTarget(kept.kind), kept.body),
     );
     session.took(answer);
-    if (answer.id !== undefined && answer.made !== "deleted") {
-      undoing = { op: "delete", kind: kept.kind, id: answer.id };
-      token = (
-        await context.outbound.advance(item.id, token, {
-          request: { ...undoing },
-          baseline: null,
-        })
-      ).token;
-    }
+    if (answer.made !== "deleted") made = answer.id;
   }
-  if (undoing !== undefined) {
-    await session.library();
-    const etag =
-      undoing.kind === "list"
-        ? session.list(undoing.id)?.etag
-        : session.reminder(undoing.id)?.etag;
-    if (etag !== undefined) {
-      const body: Record<string, JsonValue> = {
-        request: uuidFor(item.id, "undo", undoing.id),
-        etag,
-        ...(undoing.kind === "reminder" && {
-          subtasks: session.subtasksOf(undoing.id),
-        }),
-      };
-      sending(body);
-      try {
-        await session.bridge.send(
-          `/v1/reminders/${undoing.kind === "list" ? "lists" : "reminders"}/${undoing.id}/delete`,
-          body,
-        );
-      } catch (error) {
-        if (!(error instanceof BridgeNotFound)) throw error;
-      }
-      if (undoing.kind === "list") session.dropList(undoing.id);
-      else session.dropReminder(undoing.id);
-    }
-  }
-  await context.outbound.acknowledge(item.id, token);
-  return undefined;
+  return made === undefined
+    ? settleDelete(change, context)
+    : sendOff(change, kept.kind, made, context, session, sending);
 }
 
 // A restored row comes back as the same reminder: nothing is made while
@@ -1381,7 +1374,7 @@ export async function preflight(
     seen.add(item.id);
     const trashed = kind === "trashed";
     const held = context.outbound.get(item.id);
-    if (held !== undefined) {
+    if (held !== undefined && (held.acknowledged || !isDeleteIntent(held))) {
       if (!held.acknowledged && keptOf(held.request) !== undefined)
         inLibrary.push({ id: item.id, trashed });
       continue;
@@ -1394,8 +1387,14 @@ export async function preflight(
       continue;
     }
     const reminder = session.reminder(link);
-    // A purge of a live reminder is declined, so it deletes nothing.
-    if (reminder === undefined || kind === "purged") continue;
+    // A purge of a live reminder is declined, so it deletes nothing, and one
+    // that is back stays.
+    if (
+      reminder === undefined ||
+      kind === "purged" ||
+      isBackSince(held, versionOf(reminder))
+    )
+      continue;
     const takes = session.subtasksOf(link).map((one) => `reminder:${one}`);
     const deleting: Deleting = {
       id: `reminder:${link}`,

@@ -2183,6 +2183,191 @@ describe("where a write lands", () => {
   });
 });
 
+describe("a repository taken out of the App while it keeps another", () => {
+  const waits = "someone/tracker isn't among the repositories";
+  let issue: Issue;
+  let comment: ReturnType<typeof ours>;
+  let near: Issue;
+
+  beforeEach(async () => {
+    const other = github.addRepository("someone/other");
+    near = github.addIssue(other, { title: "Near" });
+    issue = github.addIssue(repository, { title: "Before", labels: ["old"] });
+    comment = ours(issue, "Said");
+    await ok();
+  });
+
+  const takeOut = () => {
+    repository.installation = 2;
+  };
+  const putBack = () => {
+    repository.installation = 1;
+  };
+  const conditions = () => Object.keys(marfa.problems.get("github") ?? {});
+
+  it("has the edits of what is in it wait under one condition, looking none up to send it, and sent once it's back", async () => {
+    const discussion = github.addDiscussion(repository, { title: "Talk" });
+    const answer = github.addDiscussionComment(discussion, "Yes", bot);
+    const gone = github.addIssue(repository, { title: "Goes" });
+    await ok();
+    marfa.edit(row(issue.node).id, { title: "Mine", labels: ["mine"] });
+    marfa.edit(row(comment.node).id, { body: "Said, edited" });
+    marfa.edit(row(discussion.node).id, { title: "Talk, edited" });
+    marfa.edit(row(answer.node).id, { body: "Yes, edited" });
+    marfa.edit(row(gone.node).id, { title: "Goes, edited" });
+    marfa.edit(row(near.node).id, { title: "Near, edited" });
+    takeOut();
+    expect(await ok()).toContain(`5 changes wait: ${waits}`);
+    expect(near.title).toBe("Near, edited");
+    const before = github.asked.length;
+    await ok();
+    expect(conditions()).toEqual([`unreachable-in:${repository.node}`]);
+    const asked = JSON.stringify(github.asked.slice(before));
+    for (const { node } of [comment, discussion, answer])
+      expect(asked).not.toContain(`"${node}"`);
+    gone.deleted = true;
+    putBack();
+    expect(await settled()).toContain(
+      `GitHub no longer shows what ${row(gone.node).id} is linked to`,
+    );
+    expect(issue).toMatchObject({ title: "Mine", labels: ["mine"] });
+    expect([comment.body, discussion.title, answer.body]).toEqual([
+      "Said, edited",
+      "Talk, edited",
+      "Yes, edited",
+    ]);
+    expect(conditions()).toEqual([]);
+  });
+
+  it("has a trash wait, then a restore, and each carried once it's back", async () => {
+    const ids = [row(issue.node).id, row(comment.node).id];
+    for (const id of ids.toReversed()) marfa.trash(id);
+    takeOut();
+    expect(await ok()).toContain(`2 changes wait: ${waits}`);
+    putBack();
+    await ok();
+    await settled();
+    expect([issue.state, comment.deleted]).toEqual(["closed", true]);
+    takeOut();
+    await ok();
+    for (const id of ids) marfa.restore(id);
+    expect(await ok()).toContain(`2 changes wait: ${waits}`);
+    putBack();
+    await ok();
+    await settled();
+    expect(issue.state).toBe("open");
+    expect(unmarked(github.comments.at(-1)?.body ?? "")).toBe("Said");
+    expect(ids.map((id) => marfa.byId(id).state)).toEqual(["active", "active"]);
+  });
+
+  it("settles an edit that waited as a conflict where GitHub changed the same field meanwhile", async () => {
+    marfa.edit(row(issue.node).id, { title: "Mine" });
+    takeOut();
+    await ok();
+    github.edit(issue, { title: "Theirs" });
+    putBack();
+    await settled();
+    expect(issue.title).toBe("Theirs");
+    expect(row(issue.node).properties["title"]).toBe("Theirs");
+    expect(copies().map((one) => one.properties["title"])).toEqual(["Mine"]);
+  });
+
+  const make = (kind: string) => {
+    const { id } = marfa.insert(
+      undefined,
+      { title: "New", ...(kind === "discussion" && { category: "General" }) },
+      `github.${kind}`,
+    );
+    marfa.drawEdge(id, row(repository.node).id, "github.in-repository");
+    return id;
+  };
+
+  it("has a new issue and a new discussion in it wait as an edit does, run after run", async () => {
+    takeOut();
+    await ok();
+    make("issue");
+    make("discussion");
+    for (let runs = 0; runs < 2; runs += 1) {
+      await ok();
+      expect(marfa.problems.get("github")).toEqual({
+        [`unreachable-in:${repository.node}`]: expect.stringContaining(
+          `2 changes wait: ${waits}`,
+        ) as unknown,
+      });
+    }
+  });
+
+  it.each(["issue", "discussion", "comment"])(
+    "gives the %s that was posted without an answer before it was taken out to its own row once it's back",
+    async (kind) => {
+      const id = kind === "comment" ? row(comment.node).id : make(kind);
+      if (kind === "comment") {
+        marfa.trash(id);
+        await ok();
+        marfa.restore(id);
+      }
+      github.loseNextCreate = true;
+      github.listLate = true;
+      await ok();
+      const all = () => [
+        ...github.issues,
+        ...github.discussions,
+        ...github.comments,
+      ];
+      const posted = all().find((one) => one.body?.includes(markOf(id)));
+      const { length } = all();
+      takeOut();
+      expect(await ok()).toContain("someone/tracker is out of the App's reach");
+      expect(await ok()).toContain(`1 change waits: ${waits}`);
+      putBack();
+      await ok();
+      await settled();
+      expect(all()).toHaveLength(length);
+      expect(posted).toBeDefined();
+      expect(marfa.byId(id).properties["github_id"]).toBe(posted?.node);
+    },
+  );
+
+  it.each(["left out by github_repositories", "in an App installed again"])(
+    "is read again after it was %s, though an issue made in it meanwhile waits, which is then posted once",
+    async (how) => {
+      const isLeftOut = how.startsWith("left out");
+      if (!isLeftOut) github.installations = [];
+      const away = isLeftOut ? { github_repositories: "someone/other" } : {};
+      await ok(away);
+      make("issue");
+      await ok(away);
+      await ok(away);
+      if (!isLeftOut) {
+        github.installations = [{ id: 7, login: "someone" }];
+        for (const one of github.repositories) one.installation = 7;
+      }
+      github.edit(issue, { title: "Edited on GitHub" });
+      await ok();
+      await settled();
+      expect(row(issue.node).properties["title"]).toBe("Edited on GitHub");
+      expect(github.issues.filter(({ title }) => title === "New")).toHaveLength(
+        1,
+      );
+    },
+  );
+
+  it("is read again once it's back, though an issue made in it meanwhile waits, which is then posted once", async () => {
+    takeOut();
+    await ok();
+    const made = marfa.insert(undefined, { title: "New" }, "github.issue");
+    marfa.drawEdge(made.id, row(repository.node).id, "github.in-repository");
+    await ok();
+    putBack();
+    await ok();
+    await settled();
+    expect(row(issue.node).state).toBe("active");
+    expect(github.issues.filter(({ title }) => title === "New")).toHaveLength(
+      1,
+    );
+  });
+});
+
 describe("a delete GitHub answers as not found", () => {
   it("is not taken as done while the comment is still there: the trash waits, and lands once GitHub takes it", async () => {
     const issue = github.addIssue(repository);

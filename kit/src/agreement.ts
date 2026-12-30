@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import type { Entry, JsonValue, Kind } from "./define.js";
+import type { Entry, FoundBy, JsonValue, Kind } from "./define.js";
 import { cleaned, fingerprint, instant, isOtherForm } from "./values.js";
 
 export const stateKey = "@state";
@@ -113,6 +113,36 @@ export const agreedUnder = (
   marfa: { ...agreement.marfa, [field]: mark(link) },
 });
 
+// Whether the vendor's item can be one that a person made there.
+export const isAlike = ({ alike, link, linking }: Agreement): boolean =>
+  alike !== undefined && alike === (linking ?? link);
+
+// The vendor's answer can have named the item before a run stopped, and the next one
+// finds the same one by likeness.
+export const alikeBy = (
+  foundBy: FoundBy,
+  value: string,
+  was: Agreement | undefined,
+): Pick<Agreement, "alike"> => {
+  const isNamed =
+    was?.alike !== value && [was?.link, was?.linking].includes(value);
+  return foundBy === "likeness" && !isNamed ? { alike: value } : {};
+};
+
+// The vendor can give its item another ID, which says nothing of who made it. A
+// link that the connector wrote over it is another item's.
+export function alikeAfter(
+  was: Agreement | undefined,
+  next: Agreement,
+): string | undefined {
+  const alike = next.alike ?? was?.alike;
+  if (alike === undefined || [next.link, next.linking].includes(alike))
+    return alike;
+  return alike === was?.link && next.link !== was.linking
+    ? next.link
+    : undefined;
+}
+
 // The kind that the vendor holds the item as, by its own type.
 export const agreedAs = ({
   of,
@@ -160,6 +190,9 @@ export interface Agreement {
   // The link `setLink` is about to write, kept before the write is sent, so a
   // later run can tell it from one a person typed.
   linking?: string;
+  // The link, or the one about to be written, where only likeness found the
+  // vendor's item. `Store.set` carries it for as long as that item stays linked.
+  alike?: string;
   // When the create that made and linked the row was first sent, until a change
   // is carried: its fields were never agreed.
   made?: string;

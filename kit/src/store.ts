@@ -1,9 +1,11 @@
 import {
   agreedAs,
   agreementIn,
+  alikeAfter,
   at,
   held,
   holdsSent,
+  isAlike,
   laterThan,
   stateKey,
   tagsAsMarks,
@@ -123,6 +125,9 @@ export interface CarriedKind {
   // the bin by then is never carried, nor is one made by hand by then created
   // before it changes again. With `on` false, its rows are still being settled.
   since?: string;
+  // The type whose owner's items synced as the kind was last on, until it is on
+  // again and a run has passed the log.
+  owners?: string;
 }
 
 export interface Misplaced {
@@ -379,7 +384,7 @@ function carriedOf(value: unknown): Record<string, CarriedKind> | undefined {
     (entry): entry is [string, CarriedKind] =>
       isRecord(entry[1]) &&
       typeof entry[1]["on"] === "boolean" &&
-      [entry[1]["key"], entry[1]["since"]].every(
+      [entry[1]["key"], entry[1]["since"], entry[1]["owners"]].every(
         (one) => one === undefined || typeof one === "string",
       ),
   );
@@ -1077,6 +1082,9 @@ export class Store {
     ] as const)
       if (next[key] === undefined && was?.[key] !== undefined)
         Object.assign(next, { [key]: was[key] });
+    const alike = alikeAfter(was, next);
+    Reflect.deleteProperty(next, "alike");
+    if (alike !== undefined) next.alike = alike;
     const of = (was && agreedAs(was)) ?? this.hooks?.kindOf(id);
     if (of !== undefined) next.of = of;
     for (const key of ["byHand", "unsent", "wrote", "beside"] as const)
@@ -1156,6 +1164,7 @@ export class Store {
       : linkToKeep(
           agreement.of ?? this.ownTypeOf(id),
           agreement.linking ?? agreement.link,
+          isAlike(agreement),
         );
   }
 
@@ -1293,7 +1302,7 @@ export class Store {
       const set = batch.flatMap(({ id, waiting, agreement }) => {
         const link =
           this.linkKept(id, agreement) ??
-          linkToKeep(types.get(id), agreement.link);
+          linkToKeep(types.get(id), agreement.link, isAlike(agreement));
         return link === undefined
           ? []
           : [{ item_id: id, waiting, record: agreement, link }];

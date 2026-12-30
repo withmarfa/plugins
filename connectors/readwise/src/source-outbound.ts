@@ -37,7 +37,7 @@ export async function createSource(
   { config: { account } }: Vendor,
 ): Promise<Entry> {
   const link = unsentSource(account, item.id);
-  await context.setLink(item, link);
+  await context.setLink(item, link, "id");
   return {
     source_id: item.source_id ?? link,
     properties: { ...item.properties, account, canonical_key: link },
@@ -56,10 +56,10 @@ export async function linkSource(
   const share = sharedSource(account, source.id);
   if (link !== unsentSource(account, source.id) && link !== share) return;
   try {
-    await context.setLink(source, identity(account, "source", id));
+    await context.setLink(source, identity(account, "source", id), "id");
   } catch (error) {
     if (!(error instanceof LinkTaken)) throw error;
-    if (link !== share) await context.setLink(source, share);
+    if (link !== share) await context.setLink(source, share, "id");
     context.log.condition(`readwise:shared-source:${source.id}`, shared);
   }
 }

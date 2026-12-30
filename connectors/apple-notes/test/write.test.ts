@@ -1438,6 +1438,45 @@ describe("a note put in the bin in Marfa", () => {
     expect(problems(w)).toEqual({});
   });
 
+  it.each([
+    ["", false],
+    [", the first of two never having reached it", true],
+  ])(
+    "stays where it is back on the phone after its delete got no answer%s",
+    async (_what, isDropped) => {
+      const { note, row } = await held("Keep me");
+      w.marfa.trash(row.id);
+      if (isDropped) {
+        w.bridge.dropNext = /\/delete$/;
+        await ok(w);
+        expect(w.bridge.notes.has(note.id)).toBe(true);
+      }
+      w.bridge.loseNext = /\/delete$/;
+      await ok(w);
+      expect(w.bridge.notes.has(note.id)).toBe(false);
+      w.bridge.restoreOnPhone(note.id);
+      await ok(w);
+      expect(problems(w)[`declined:${row.id}`]).toContain(
+        "it is still in Notes",
+      );
+      await ok(w);
+      expect(w.bridge.notes.has(note.id)).toBe(true);
+      expect(writes(/\/delete$/)).toHaveLength(isDropped ? 2 : 1);
+    },
+  );
+
+  it("stays where Notes locked it once it was back, after its delete got no answer", async () => {
+    const { note, row } = await held("Keep me");
+    w.marfa.trash(row.id);
+    w.bridge.loseNext = /\/delete$/;
+    await ok(w);
+    w.bridge.restoreOnPhone(note.id);
+    w.bridge.edit(note.id, { locked: true });
+    await ok(w);
+    expect(w.bridge.notes.has(note.id)).toBe(true);
+    expect(problems(w)).toEqual({});
+  });
+
   it("is never made again when Notes no longer holds it", async () => {
     const { note, row } = await held("Gone soon");
     w.marfa.trash(row.id);

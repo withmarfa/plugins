@@ -10,6 +10,7 @@ import {
   type Deleting,
   type DeletingFrom,
   type Entry,
+  type FoundBy,
   type Item,
 } from "@withmarfa/connector";
 import { remember, remembered } from "../highlight-memory.js";
@@ -173,10 +174,11 @@ async function settle(
 async function link(
   item: Item,
   value: string,
+  foundBy: FoundBy,
   context: OutboundContext,
 ): Promise<void> {
   try {
-    await context.setLink(item, value);
+    await context.setLink(item, value, foundBy);
   } catch (error) {
     if (error instanceof LinkTaken)
       throw new Refused(
@@ -283,8 +285,8 @@ async function takeBook(
   const { item } = change;
   const standing = library.find(({ id }) => id === bookId(item, account));
   if (standing !== undefined) return standing;
-  const take = async (id: number) => {
-    await link(item, identity(account, "book", id), context);
+  const take = async (id: number, foundBy: FoundBy) => {
+    await link(item, identity(account, "book", id), foundBy, context);
     remember("taken", `book:${String(id)}`, context);
   };
   const like = booksLike(item.properties, library);
@@ -293,8 +295,16 @@ async function takeBook(
       "Readwise Books has several books like this one, so it stays in Marfa. Give it the `isbn` or the `asin` of the one you mean",
     );
   const [found] = like;
+  const making = pendingMaking(change, context);
   if (found !== undefined) {
-    await take(found.id);
+    // Only an app makes one that Books says came from its API.
+    const isMade =
+      making?.op === "create-book" &&
+      booksMadeBy(making, library).like.includes(found);
+    await take(
+      found.id,
+      isMade || found.status === deletedShelf ? "id" : "likeness",
+    );
     return found;
   }
   const product = identityOf(item.properties);
@@ -302,11 +312,11 @@ async function takeBook(
     throw new Refused(
       "Readwise Books needs an `isbn`, an `asin`, or a `title` and an `author` to make a book",
     );
-  if (pendingMaking(change, context) === undefined)
+  if (making === undefined)
     await keep(change, context, makingBook(product, library));
   const id = await client.create(product);
   try {
-    await take(id);
+    await take(id, "id");
   } catch (error) {
     // Books puts a deleted book it is asked for back on a shelf.
     const before = library.find((book) => book.id === id);
@@ -549,6 +559,7 @@ async function createList(
     const made = madeBy(pending, lists, context);
     if (made.length > 1) throw unsure("list");
     [list] = made;
+    const foundBy = list === undefined ? "id" : "likeness";
     if (list === undefined) {
       if (pending === undefined)
         await keep(change, context, {
@@ -563,7 +574,7 @@ async function createList(
       });
       lists.push(list);
     }
-    await link(item, listLink(account, list.id), context);
+    await link(item, listLink(account, list.id), foundBy, context);
     remember("taken", `list:${list.id}`, context);
   }
   if (list.name !== name || (list.description ?? "") !== description)
@@ -610,9 +621,11 @@ async function removeList(
   }
   const making = pendingMaking(change, context);
   if (making === undefined) return;
-  const made = madeBy(making, await lists(), context);
-  if (made.length > 1) throw unsure("list");
-  for (const list of made) await client.removeList(list.id);
+  if (madeBy(making, await lists(), context).length > 0)
+    context.log.condition(
+      `readwise:books-left:${change.item.id}`,
+      `The list ${change.item.id} went to the bin before Readwise Books said whether it was made. Readwise Books has a list of its name that may be it or may be yours, so nothing is deleted there. If it comes into Marfa as an item you don't want, put that in the bin to delete it in Readwise Books`,
+    );
 }
 
 /** Puts back on a list made again the books still connected to it. One on the deleted shelf joins no list, and goes back with its own restore. */

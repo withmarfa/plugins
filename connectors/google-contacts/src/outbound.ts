@@ -92,7 +92,7 @@ export async function settle(
   if (step.op === "fill") {
     // A run that stopped right after the link was written didn't keep it as the
     // connector's own, and the kit puts back one it doesn't know.
-    await context.setLink(item, step.group);
+    await context.setLink(item, step.group, "id");
     return fill(held, step.group, context, session);
   }
   if (held.requestNotApplied !== true) {
@@ -102,7 +102,7 @@ export async function settle(
     } else {
       const [id] = await session.api.contactsMarked(step.marker);
       if (id !== undefined) {
-        await context.setLink(item, id);
+        await context.setLink(item, id, "id");
         session.askAgain(id);
         return heard(held, context);
       }
@@ -156,7 +156,7 @@ async function send(
     ),
   );
   memory.makes(contact.id, session.now());
-  await context.setLink(item, contact.id);
+  await context.setLink(item, contact.id, "id");
   const answer = answerOf(session, item, contact, filled(item.properties));
   await context.outbound.acknowledge(item.id, token, answer);
   session.answeredMain(item.id);
@@ -190,7 +190,7 @@ async function made(
   const { item, kind } = held.change;
   (await session.groups()).set(group.id, group);
   session.memory.makes(group.id, session.now());
-  await context.setLink(item, group.id);
+  await context.setLink(item, group.id, "id");
   if (kind !== "restored") return heard(held, context);
   const before = linkOf(item);
   if (before !== undefined) session.seen.remade.set(before, group.id);

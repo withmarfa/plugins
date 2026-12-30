@@ -523,6 +523,19 @@ describe("a kind mapped onto a type its connections do not take", () => {
     ).toContain("your mapping keeps no connection to one");
   });
 
+  it("lets go of an edit to an issue whose repository was taken out, and names it, where the mapping drops the connection", async () => {
+    map("issue");
+    github.addIssue(github.addRepository("someone/other"));
+    const tracker = github.addRepository("someone/tracker");
+    const issue = github.addIssue(tracker, { title: "Before" });
+    await ok();
+    const { id } = row(issue.node);
+    marfa.edit(id, { title: "Mine" });
+    tracker.installation = 2;
+    await ok();
+    expect(problems()).toEqual([`target-gone:${id}`]);
+  });
+
   it("archives an issue and a comment as soon as GitHub's delivery says they are deleted, and keeps the rest", async () => {
     for (const kind of Object.keys(targets)) map(kind);
     const repository = github.addRepository("someone/tracker");

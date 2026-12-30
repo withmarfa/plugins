@@ -234,7 +234,7 @@ function service(
         ...(over !== undefined && { under: linkOf({ item: over }) }),
         ...(pages["a"]?.at !== undefined && { at: now() }),
       });
-      await context.setLink(item, id);
+      await context.setLink(item, id, "id");
       return true;
     },
   });

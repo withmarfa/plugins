@@ -1672,7 +1672,7 @@ async function add(
           "Todoist took the create without naming the task it made; link the row to its task by hand",
         );
       }
-      if (link) await context.setLink(item, taskId);
+      if (link) await context.setLink(item, taskId, "id");
       return taskId;
     }
     const projectId = sending.args["project_id"];
