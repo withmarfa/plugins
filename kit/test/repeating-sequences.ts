@@ -15,7 +15,12 @@ export interface RepeatingItem {
   readonly dayOf: (row: Row) => string | undefined;
   /** The date as a person writes it on the row. */
   readonly dateOn: (day: string) => Record<string, unknown>;
-  readonly there: () => { day: string; title: string; isOpen: boolean };
+  readonly there: () => {
+    day: string;
+    title: string;
+    isOpen: boolean;
+    repeats?: boolean;
+  };
   readonly completeThere: () => void;
   readonly editThere: (change: { day: string } | { title: string }) => void;
   /** The days that the connector completed, in order. */
@@ -23,7 +28,25 @@ export interface RepeatingItem {
   readonly sends: () => number;
   readonly run: (losesAnswers: boolean) => Promise<number>;
   readonly close: () => Promise<void>;
+  /** A daily repeat as a person writes it on the row, in words of its own for each number, and one that the service can't read. */
+  readonly repeat?: {
+    readonly readable: (nth: number) => Record<string, unknown>;
+    readonly unreadable: Record<string, unknown>;
+  };
+  /** The service's own bin. */
+  readonly bin?: {
+    readonly isGone: () => boolean;
+    readonly bringBack: () => void;
+    /** The next run's delete isn't answered, and with `isUnsent` never reaches the service. */
+    readonly loseNext: (isUnsent: boolean) => void;
+  };
 }
+
+/** What the sequences do beside completing, moving and renaming the item. */
+export type Also =
+  | "sets another repeat"
+  | "sets a repeat that the service can't read"
+  | "bins it and brings it back";
 
 type Fault =
   | "a day completed that nobody completed in Marfa"
@@ -33,6 +56,10 @@ type Fault =
   | "a completion not sent with no word"
   | "a day that a person set lost with no copy"
   | "two sides that never agree"
+  | "a series that nobody ended"
+  | "a repeat not taken with no word"
+  | "an item deleted that somebody brought back at the service"
+  | "an item left that a person binned"
   | "a run that failed";
 
 const dayAt = (after: number): string =>
@@ -70,12 +97,13 @@ async function sequence(
   seed: number,
   make: () => Promise<RepeatingItem>,
   kind: string,
+  also: Also | undefined,
 ): Promise<{ found: Fault[]; steps: string[] }> {
   const random = randomFrom(seed);
   const fails = seed % 2 === 0;
-  const hasDate = seed % 4 < 3;
+  const hasDate = also !== undefined || seed % 4 < 3;
   const completesAgain = seed % 4 === 2;
-  const bins = seed % 8 > 5;
+  const bins = also === undefined && seed % 8 > 5;
   const item = await make();
   const { marfa } = item;
   if (!hasDate) mapOntoTask(marfa, kind, ["title", "status"]);
@@ -168,7 +196,48 @@ async function sequence(
     setApart();
     steps.push(`service moves to ${item.there().day}`);
   };
+  let repeats = 0;
+  const setRepeat = (): void => {
+    const { repeat } = item;
+    if (repeat === undefined) return;
+    const isReadable = also === "sets another repeat" || random() >= 0.6;
+    steps.push(
+      `Marfa sets its repeat, ${isReadable ? "readable" : "unreadable"}`,
+    );
+    edit(isReadable ? repeat.readable((repeats += 1)) : repeat.unreadable);
+  };
+  const binAndBringBack = async (): Promise<void> => {
+    const { bin } = item;
+    if (bin === undefined) return;
+    const { id } = item.row();
+    const how = (["answered", "unanswered", "unsent"] as const)[
+      Math.floor(random() * 3)
+    ];
+    steps.push(`Marfa bins it, ${how ?? ""}`);
+    marfa.trash(id);
+    if (how !== "answered") bin.loseNext(how === "unsent");
+    await run("well");
+    const isBack = bin.isGone() && random() < 0.6;
+    if (isBack) {
+      marfa.advance(1_000);
+      steps.push("service brings it back");
+      bin.bringBack();
+    }
+    await run("well");
+    if (isBack && bin.isGone())
+      say("an item deleted that somebody brought back at the service");
+    else if (!isBack && !bin.isGone()) say("an item left that a person binned");
+    marfa.advance(60_000);
+    steps.push("Marfa restores it");
+    marfa.restore(id);
+    await run("well");
+  };
   const act = async (at: number): Promise<void> => {
+    if (also !== undefined && random() < 0.25) {
+      if (also === "bins it and brings it back") await binAndBringBack();
+      else setRepeat();
+      return;
+    }
     const isCompleted = item.row().properties["status"] === "completed";
     const chance = random();
     if (bins && chance < 0.12) {
@@ -246,6 +315,15 @@ async function sequence(
       row.properties["title"] !== there.title
     )
       say("two sides that never agree");
+    if (there.repeats === false) say("a series that nobody ended");
+    if (
+      item.repeat !== undefined &&
+      Object.entries(item.repeat.unreadable).some(
+        ([field, words]) => row.properties[field] === words,
+      ) &&
+      marfa.problems.get(row.source)?.[`change-refused:${row.id}`] === undefined
+    )
+      say("a repeat not taken with no word");
     const isKept = marfa.rows.some(
       (one) =>
         marfa.tags.get(one.id)?.includes("conflicted-copy") === true &&
@@ -262,15 +340,16 @@ async function sequence(
 export function runsRandomSequences(
   kind: string,
   make: () => Promise<RepeatingItem>,
+  also?: Also,
 ): void {
   it(
-    `completes each day once, and loses none, over ${String(count)} random sequences from ${String(first)}`,
+    `completes each day once, and loses none, over ${String(count)} random sequences${also === undefined ? "" : ` where a person ${also}`} from ${String(first)}`,
     { timeout: 60_000 + count * 3_000 },
     async () => {
       const seeds: Partial<Record<Fault, number[]>> = {};
       let example = "";
       for (let seed = first; seed < first + count; seed += 1) {
-        const { found, steps } = await sequence(seed, make, kind);
+        const { found, steps } = await sequence(seed, make, kind, also);
         if (found.length > 0 && example === "")
           example = [`seed ${String(seed)}`, ...steps].join("\n");
         for (const fault of new Set(found)) (seeds[fault] ??= []).push(seed);
