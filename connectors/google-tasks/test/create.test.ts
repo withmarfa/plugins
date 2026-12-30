@@ -112,6 +112,96 @@ test("a create lost and then edited in Google is the same task, with Google's ed
   expect(task.notes).toBe("Soya");
 });
 
+describe("a create lost and then edited on both sides", () => {
+  let made: Row;
+  beforeEach(async () => {
+    made = w.make("Milk", { body: "Oat" });
+    w.tasks.arm(insert, { kind: "lost" });
+    await w.once();
+  });
+  const there = (notes: string): void => {
+    const [task] = w.inGoogle("Milk");
+    if (task === undefined) throw new Error("not made");
+    w.later();
+    w.tasks.edit(task, { notes });
+  };
+  const here = (body: string): void => {
+    w.later();
+    w.marfa.edit(made.id, { body });
+  };
+  const ends = async (body: string, named: string[]): Promise<void> => {
+    await w.once();
+    expect(Object.keys(w.harness.problems())).toEqual(
+      named.map((one) => `${one}:${made.id}`),
+    );
+    await w.settled();
+    expect(w.inGoogle("Milk").map(({ notes }) => notes)).toEqual([body]);
+    expect(w.marfa.byId(made.id).properties["body"]).toBe(body);
+  };
+
+  test("holds Google's text where that is the later", async () => {
+    here("Mine");
+    there("Soya");
+    await ends("Soya", ["conflict-lost"]);
+  });
+
+  test("holds Marfa's text where that is the later", async () => {
+    there("Soya");
+    here("Mine");
+    await ends("Mine", ["conflict-kept"]);
+  });
+
+  // The request that was kept says what Google was sent, whatever the row held since.
+  test("holds that somebody cleared the text last, as the row held it at a later try", async () => {
+    here("");
+    w.tasks.arm(/^GET /, { kind: "down" });
+    await w.once();
+    w.tasks.disarm();
+    here("Oat");
+    there("");
+    await w.once();
+    await w.settled();
+    expect(w.inGoogle("Milk").map(({ notes }) => notes)).toEqual([""]);
+    expect(w.marfa.byId(made.id).properties["body"] ?? "").toBe("");
+  });
+
+  test("holds the text that a person set back after another try and Google's", async () => {
+    here("Mine");
+    w.tasks.arm(/^GET /, { kind: "down" });
+    await w.once();
+    w.tasks.disarm();
+    there("Soya");
+    here("Oat");
+    await ends("Oat", ["conflict-kept"]);
+  });
+});
+
+test.each([
+  ["another day", "2026-12-24T09:30:00.000Z", "2026-12-25T10:00:00.000Z"],
+  ["another time", "2026-12-24T09:30:00.000Z", "2026-12-24T11:00:00.000Z"],
+  ["none", "2026-12-24T09:30:00.000Z", null],
+  ["a time, where it had a day", "2026-12-23", "2026-12-20T09:30:00.000Z"],
+])(
+  "a create lost and then given %s in Marfa sends that with no word",
+  async (_, made, due_at) => {
+    const { id } = w.make("Milk", {
+      due_at: made,
+      ...(!made.includes("T") && { precision: "day" }),
+    });
+    w.tasks.arm(insert, { kind: "lost" });
+    await w.once();
+    w.later();
+    w.marfa.edit(id, { due_at, precision: null });
+    await w.once();
+    expect(w.problems).not.toContain("conflict");
+    await w.settled();
+    expect(w.inGoogle("Milk").map(({ due }) => due?.slice(0, 10))).toEqual([
+      due_at?.slice(0, 10),
+    ]);
+    expect(w.marfa.byId(id).properties["due_at"] ?? null).toBe(due_at);
+  },
+);
+
 describe.each(["its own type", "a ticket", "a field of text"] as const)(
   "the status of a task made on %s",
   (on) => {

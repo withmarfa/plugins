@@ -202,6 +202,26 @@ describe("a time set in Marfa for the first time", () => {
   });
 });
 
+test("a time given in Marfa to a day that Google had moved conflicts with nothing", async () => {
+  await w.once();
+  const { id } = w.make("Milk");
+  await w.once();
+  w.later();
+  w.marfa.edit(id, { due_at: "2026-12-22", precision: "day" });
+  await w.once();
+  const [task] = w.inGoogle("Milk");
+  if (task === undefined) throw new Error("not made");
+  w.later();
+  w.tasks.edit(task, { due: google("2026-12-20") });
+  await w.once();
+  w.later();
+  const due_at = "2026-12-21T09:30:00.000Z";
+  w.marfa.edit(id, { due_at, precision: null });
+  await w.once();
+  expect(w.problems).not.toContain("conflict");
+  expect(w.marfa.byId(id).properties["due_at"]).toBe(due_at);
+});
+
 test("a date Google can't hold is refused and named", async () => {
   const task = w.tasks.add("Task", { due: google("2026-12-20") });
   await w.once();

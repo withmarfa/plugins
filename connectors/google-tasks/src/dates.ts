@@ -78,7 +78,8 @@ const mostKept = 2_000;
 
 /**
  * What was last said to Marfa for each task with a time, which Google can't
- * hold: saying it again is no change, and a day moved in Google keeps the time.
+ * hold, and for each day just written: saying it again is no change, and a day
+ * moved in Google keeps the time.
  */
 export class Times {
   private readonly kept: Map<string, Kept>;
@@ -129,19 +130,30 @@ export class Times {
       return said;
     }
     if (kept?.day === day) return kept.stated;
-    if (held.due_at?.includes("T") !== true) return said;
+    if (held.due_at?.includes("T") !== true) {
+      // Google moved it, so an edit made later is no change of Google's.
+      if (kept !== undefined && same(kept.stated, plain(kept.day)))
+        this.kept.delete(id);
+      return said;
+    }
     if (own !== day && kept === undefined && !news) return said;
     const stated = own === day ? held : onDay(held, day);
     this.keep(id, day, stated);
     return stated;
   }
 
-  /** After a write, what Marfa and Google agreed is what the row says. */
-  agreed(id: string, day: string | undefined, row: Properties): void {
+  /**
+   * After a write, what Marfa and Google agreed is what the row says, if Google
+   * holds its day. Returns how to state that.
+   */
+  agreed(id: string, day: string | undefined, row: Properties): Dated {
     const held = datedOf(row);
-    if (day !== undefined && dayOrNone(held) === day && !same(held, plain(day)))
-      this.keep(id, day, held);
-    else this.kept.delete(id);
+    if (day === undefined || dayOrNone(held) !== day) {
+      this.kept.delete(id);
+      return plain(day);
+    }
+    this.keep(id, day, held);
+    return held;
   }
 
   private keep(id: string, day: string, stated: Dated): void {
