@@ -7525,10 +7525,8 @@ export async function runOnce<E extends SettingsDeclaration>(
           held.state !== "trashed" &&
           next.state === "trashed" &&
           chosenTrash(item)
-        ) {
+        )
           next.missed ??= (stored.rejoined?.[spec.type] ?? 0) + 1;
-          next.trashFields = [...kind.fields];
-        }
         noteOwnWord(id, ownWord(kind, item, next));
         // Left out where it doesn't fit: an item whose agreement is too large to
         // save doesn't sync, and a row with no mark is at most settled twice.
@@ -8385,10 +8383,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     Reflect.deleteProperty(next, "attempted");
     Reflect.deleteProperty(next, "declined");
     Reflect.deleteProperty(next, "delivered");
-    if (change.kind === "trashed") {
-      next.missed ??= 0;
-      next.trashFields = [...kind.fields];
-    }
+    if (change.kind === "trashed") next.missed ??= 0;
     if (Object.keys(waiting).length > 0) next.waiting = waiting;
     next = statusUnsent(
       kind.fieldMap,
@@ -10208,8 +10203,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       typeof delivered === "string"
     )
       next.delivered = delivered;
-    if (changeKind === "trashed" && !isGone)
-      next.trashFields = [...kind.fields];
     if (field !== undefined && previous !== undefined) {
       // Answers are partial. Only a reported word or clear is an observation.
       const observation = answered?.properties[field];

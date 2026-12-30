@@ -2294,10 +2294,8 @@ export class Rows {
 
   private unchangedSince(agreement: Agreement, entry: Entry): boolean {
     const { fields, derived } = this.kind;
-    const { trashFields, trashWord } = agreement;
-    const compared = fields.filter(
-      (field) => !derived.has(field) && trashFields?.includes(field) !== false,
-    );
+    const { trashWord } = agreement;
+    const compared = fields.filter((field) => !derived.has(field));
     const status = compared.find((field) => field === this.statusField());
     if (
       trashWord !== undefined &&

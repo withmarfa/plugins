@@ -160,12 +160,7 @@ const fill = (left: number): void => {
     record["positions"] = { "test.near": { ["x".repeat(length)]: 1 } };
   };
   pad(1);
-  const lasting = {
-    ...record,
-    waiting: undefined,
-    edges: undefined,
-    trashFields: undefined,
-  };
+  const lasting = { ...record, waiting: undefined, edges: undefined };
   pad(1 + most - left - JSON.stringify(lasting).length);
 };
 const free = (): void => {

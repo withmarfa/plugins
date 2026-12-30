@@ -55,12 +55,11 @@ it.each<[string, Partial<Agreement>]>([
       ],
     },
   ],
-  ["what the kind carried at a trash", { trashFields: ["note"] }],
 ])("leaves out %s where the agreement has no room for it", async (_, extra) => {
   const bare: Agreement = {
     vendor: { note: "1" },
     marfa: { note: "0" },
-    state: "trashed",
+    state: "active",
     link: agreedLink(""),
     waiting: { note: "2026-09-28T10:05:00.000Z" },
   };

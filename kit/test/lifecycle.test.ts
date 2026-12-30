@@ -607,7 +607,6 @@ describe("a kind that revives", () => {
         source_id: "a:1",
         properties: { vendor_id: "1", ...properties },
       });
-      const title = { title: { from: "title" } };
       let held: Vendor;
       let id: string;
       const map = (fields: Fields): void => {
@@ -676,55 +675,6 @@ describe("a kind that revives", () => {
           held.entries = [entry(whole)];
           await run();
           expect(state()).toBe("active");
-        },
-      );
-
-      it.each<[string, Fields]>([
-        ["a field", { note: { from: "note" } }],
-        ["a status", { status: { from: "status" } }],
-        ["a template", { summary: { template: "{{ note + '!' }}" } }],
-        ["a fixed value", { summary: { fixed: "F" } }],
-      ])(
-        "stays there where the mapping adds %s, until the vendor changes what was agreed",
-        async (_, added) => {
-          await binned(title, entry({ ...whole, status: "done" }));
-          held.entries = [entry({ ...whole, status: "done" })];
-          await run();
-          map({ ...title, ...added });
-          await run();
-          await run();
-          expect(state()).toBe("trashed");
-          held.entries = [entry({ ...whole, title: "Two" })];
-          await run();
-          expect(harness.server.byId(id)).toMatchObject({
-            state: "active",
-            properties: { title: "Two" },
-          });
-        },
-      );
-
-      it.each(["was declined", "was never sent"])(
-        "stays there where the mapping adds a field and its trash %s",
-        async (how) => {
-          await binned(title, entry(whole));
-          if (how === "was declined")
-            held.pushFail = { id, error: new Declined("not yours") };
-          else held.carries = [];
-          await run();
-          held.pushFail = undefined;
-          held.carries = undefined;
-          await run();
-          map({ ...title, note: { from: "note" } });
-          await run();
-          await run();
-          expect(state()).toBe("trashed");
-          harness.server.restore(id);
-          await run();
-          await run();
-          expect(harness.server.byId(id)).toMatchObject({
-            state: "active",
-            properties: { note: "Theirs" },
-          });
         },
       );
     },
