@@ -1,3 +1,4 @@
+import { appendFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import type { Change, Entry, TypeDefinition } from "../src/define.js";
 import { Declined, Refused, Unreachable } from "../src/rows.js";
@@ -16,6 +17,8 @@ import type { Row } from "./scripted-server.js";
 // `RANDOM_SEQUENCES` is how many to run, and `RANDOM_SEED` where to begin.
 const count = Number(process.env["RANDOM_SEQUENCES"] ?? 0);
 const first = Number(process.env["RANDOM_SEED"] ?? Date.now() % 1_000_000);
+// A file that `scripts/compare-kits.ts` reads each sequence's history from.
+const histories = process.env["RANDOM_HISTORIES"];
 
 const faults = [
   "a value sent that no one typed",
@@ -553,6 +556,8 @@ function unitOf({ id, units }: Thing, name: string): Unit {
 class Sequence {
   readonly steps: string[] = [];
   readonly found: [Fault, string][] = [];
+  // Set only for a comparison, which goes on to the next seed.
+  threw: string | undefined;
   private readonly random: () => number;
   private readonly things = new Map<string, Thing>();
   // By each link, the items that went with an app's data, which nobody deleted.
@@ -640,6 +645,8 @@ class Sequence {
   private readonly leaves: boolean;
   private readonly unanswered = new Set<string>();
   private on = true;
+  // In the runs that meet no fault, when nobody edits during a change.
+  private settling = false;
   // Restored since the last run that ended well: a restore made as the kind is
   // turned off isn't sent, so the service has nothing to state the item for.
   private restored = false;
@@ -755,8 +762,10 @@ class Sequence {
       type_permissions: { [testType.id]: "write", [noteType.id]: "write" },
       edge_permissions: { [inList]: "write", [nearTo]: "write" },
     };
-    this.held.duringChange = () => {
-      if (this.chance(0.15)) this.edit(this.pick(["marfa", "service"]));
+    this.held.duringChange = (change) => {
+      this.record("vendor takes", change);
+      if (!this.settling && this.chance(0.15))
+        this.edit(this.pick(["marfa", "service"]));
     };
     const compares = this.chance(0.5);
     if (compares)
@@ -779,9 +788,11 @@ class Sequence {
     };
     this.held.answer = (change) => this.take(change);
     this.held.remaking = (change) => {
+      this.record("vendor makes again", change);
       this.remake(change);
     };
     this.held.twoWayRead = async (context) => {
+      this.record("vendor reads");
       this.look();
       this.read = this.now();
       this.left = new Set();
@@ -818,12 +829,24 @@ class Sequence {
     try {
       await one.play();
     } catch (error) {
+      one.record(`threw ${String(error)}`);
       // Marfa can refuse to hold what a fault made of a value.
-      if (one.found.length === 0) throw error;
+      if (one.found.length === 0) {
+        if (histories === undefined) throw error;
+        one.threw = String(error);
+      }
     } finally {
       await harness.close();
     }
     return one;
+  }
+
+  // What only a comparison of two histories reads.
+  private record(what: string, of?: unknown): void {
+    if (histories === undefined) return;
+    this.steps.push(
+      `  ${what}${of === undefined ? "" : ` ${JSON.stringify(of, ordered)}`}`,
+    );
   }
 
   private chance(of: number): boolean {
@@ -1883,7 +1906,8 @@ class Sequence {
       ]);
     const unreached = faulty && this.chance(0.15);
     this.held.preflight = unreached
-      ? () => {
+      ? (inventory) => {
+          this.record("vendor is asked before deletes", inventory);
           throw new Unreachable("the service is down");
         }
       : undefined;
@@ -1893,9 +1917,11 @@ class Sequence {
     this.down = false;
     this.began = this.now();
     this.saved = [];
-    server.beforeAnswer = ({ method, path }) => {
+    server.beforeAnswer = ({ method, path, query, body }) => {
       // A hold not let go keeps the next run from starting.
       if (path.endsWith("/hold")) return;
+      if (method !== "GET" && !postedReads.test(path))
+        this.record(`marfa ${method} ${path}?${query.toString()}`, body);
       if (left === 0) this.down = true;
       left -= 1;
       if (this.down)
@@ -1908,6 +1934,10 @@ class Sequence {
     this.making.clear();
     this.logged = this.harness.lines.length;
     const code = await this.harness.twoWay(this.held);
+    this.record(
+      `run ended ${String(code)}, conditions`,
+      this.harness.problems(),
+    );
     if (code !== 0) this.stoppedAt = this.now();
     // Linked, and stopped before anything was agreed: it goes as the row stands.
     if (code !== 0 && this.held.journaled !== true)
@@ -2497,16 +2527,49 @@ class Sequence {
       }
       if (!this.on) this.remap();
       this.mendParts();
-      const during = this.held.duringChange;
-      this.held.duringChange = undefined;
+      this.settling = true;
       for (let runs = 0; runs < 3; runs += 1) await this.sync(false);
-      this.held.duringChange = during;
+      this.settling = false;
       this.settled();
     }
+    this.recordEnd();
+  }
+
+  private recordEnd(): void {
+    const { rows, tags, edges } = this.harness.server;
+    for (const row of rows)
+      this.record("marfa ends with", { ...row, tags: tags.get(row.id) });
+    for (const edge of edges) this.record("marfa ends with", edge);
+    for (const { id, links, open, units } of this.things.values())
+      this.record("service ends with", {
+        id,
+        links,
+        open,
+        values: Object.fromEntries(
+          [...units].map(([name, unit]) => [name, unit.value("service")]),
+        ),
+      });
+    for (const one of this.mine.values()) this.record("service ends with", one);
   }
 }
 
 const linkOf = ({ id, links }: Thing): string => links.at(-1) ?? id;
+
+// POSTs to Marfa that write nothing.
+const postedReads = /\/(lookup|tombstones|bulk-get|normalize)$/;
+
+// Sets as lists and keys in order, so that neither reads as a difference.
+const ordered = (_: string, value: unknown): unknown =>
+  value instanceof Set
+    ? [...value].sort()
+    : value !== null && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(
+          // A field is named `toString`, which sorting whole entries would call.
+          Object.entries(value).sort(([one], [other]) =>
+            one.localeCompare(other),
+          ),
+        )
+      : value;
 
 const isConnection = (name: string): boolean =>
   name === list || places.includes(name);
@@ -2540,7 +2603,16 @@ it(
     const tally = new Map<Fault, number>(faults.map((fault) => [fault, 0]));
     const shown = new Map<Fault, string[]>(faults.map((fault) => [fault, []]));
     for (let seed = first; seed < first + count; seed += 1) {
-      const { steps, found } = await Sequence.run(seed);
+      const { steps, found, threw } = await Sequence.run(seed);
+      if (histories !== undefined) {
+        const counted =
+          threw === undefined ? found : [["a sequence that threw", threw]];
+        appendFileSync(
+          histories,
+          `${JSON.stringify({ seed, steps, found: counted })}\n`,
+        );
+        continue;
+      }
       for (const [fault, said] of found) {
         tally.set(fault, (tally.get(fault) ?? 0) + 1);
         const seen = shown.get(fault) ?? [];
@@ -2548,6 +2620,7 @@ it(
           seen.push([...steps, `${fault}: ${said}`].join("\n"));
       }
     }
+    if (histories !== undefined) return;
     console.log(
       [
         `${String(count)} sequences from seed ${String(first)}`,
