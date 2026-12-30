@@ -317,6 +317,8 @@ export class AppleBridgeStub {
   readonly refusedInProcess = new Map<string, string>();
   /** The next write whose target matches is applied, and its answer is lost. */
   loseNext: RegExp | undefined;
+  /** The next write whose target matches is not applied, and gets no answer. */
+  dropNext: RegExp | undefined;
   /** Basic fields the next new reminder's save doesn't keep, each answered `outcome_unknown`. */
   readonly droppedOnCreate = new Set<
     "title" | "notes" | "due" | "priority" | "url"
@@ -795,6 +797,10 @@ export class AppleBridgeStub {
       throw notFound();
     }
     this.beforeWrite?.(path);
+    if (this.dropNext?.test(path) === true) {
+      this.dropNext = undefined;
+      throw outcomeUnknown();
+    }
     const input = this.input(body);
     const id = "([0-9A-F-]{36})";
     let found: RegExpExecArray | null;
