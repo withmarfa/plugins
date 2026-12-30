@@ -5259,12 +5259,20 @@ export async function runOnce<E extends SettingsDeclaration>(
   const keepUnwritten = async (told: readonly Unwritten[]): Promise<void> => {
     await connections.know(told.map(({ given }) => given));
     const noted: string[] = [];
-    for (const { row, given, isTold } of told) {
+    for (const { row, given, isTold, isKept } of told) {
       const { id } = row;
       const found = inLane(id);
       const agreement = store.get(id);
       if (found === undefined || agreement === undefined) continue;
       const news = await newsOf(found, agreement, given);
+      if (!isKept) {
+        if (isTold || !isDeepStrictEqual(news.kept, agreement))
+          store.set(id, {
+            ...agreement,
+            missed: (stored.rejoined?.[found.spec.type] ?? 0) + 1,
+          });
+        continue;
+      }
       const kept = news.kept ?? { ...agreement, newer: { properties: {} } };
       const isCascaded = agreement.stateBy === "cascade";
       if (
@@ -8239,6 +8247,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     Reflect.deleteProperty(next, "attempted");
     Reflect.deleteProperty(next, "declined");
     Reflect.deleteProperty(next, "delivered");
+    if (change.kind === "trashed") next.missed ??= 0;
     if (Object.keys(waiting).length > 0) next.waiting = waiting;
     next = statusUnsent(
       kind.fieldMap,
@@ -10992,6 +11001,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       }),
     );
     await store.fetch([...relinked.keys()]);
+    let rereads = false;
     for (const [id, { frames, purged: gone }] of read.rows) {
       const agreement = store.get(id);
       const type = frames.at(-1)?.item.type;
@@ -11168,7 +11178,17 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (unpaired(kind, last, edits.next)) unagreed.add(id);
       store.set(id, edits.next);
       if (carriable(edits.next.waiting)) order.add(id);
+      const missedUntil = agreement.missed ?? 0;
+      if (
+        last.state !== "trashed" &&
+        missedUntil > (stored.rejoined?.[kind.type] ?? 0)
+      ) {
+        stored.rejoined = { ...stored.rejoined, [kind.type]: missedUntil };
+        rereads = true;
+      }
     }
+    // Kept first: once the restore is settled, nothing says that the row missed it.
+    if (rereads) await saveOutbound();
     sayDropped();
     for (const one of behinds) noteBehind(one, notSent);
     isBehindKept = true;
