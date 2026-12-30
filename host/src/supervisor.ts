@@ -958,7 +958,11 @@ export class Supervisor {
     hold.readAt = seenAt;
     // An answer can arrive after the hold it was asked for has gone.
     const stale = (): boolean =>
-      slot.hold !== hold || this.stopping || this.stranger;
+      slot.hold !== hold ||
+      this.stopping ||
+      this.stranger ||
+      slot.removed ||
+      slot.entry.paused;
     try {
       const key = readIfThere(this.options.home.key(slot.plugin));
       if (key === undefined) return;
