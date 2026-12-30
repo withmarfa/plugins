@@ -63,6 +63,13 @@ The items of a repository that you take out of the App are archived, and come ba
 
 An issue, a discussion or a comment that was deleted on GitHub, in a repository that the App still reads, doesn't wait either. The change isn't sent, and `target-gone:<id>` names it.
 
+## A comment that GitHub may have posted
+
+When GitHub gives no answer to a new or restored comment, the comment may be there all the same. The connector ends each comment that it posts with a mark that GitHub's pages don't show, and looks for that mark on the issue or discussion before it posts the comment again.
+
+- **While it can't look,** such as while the App is uninstalled, the comment waits, and a condition names it. At most the repository of the issue or discussion isn't read meanwhile, and `unsettled:<repository node ID>` says so. Every other repository is read as usual.
+- **If you put a new comment in the bin before a run finds it,** the one on GitHub comes into Marfa as an item of its own. The condition `unanswered-create-trashed:<id>` says so. To delete it from GitHub, put that item in the bin.
+
 ## Add it
 
 1. Install the plugin: `marfa plugins install github`.

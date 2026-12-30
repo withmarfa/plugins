@@ -2691,3 +2691,75 @@ describe("the mark a create leaves", () => {
     expect(markedFor(`Text\n\n${markOf("row-2")}`, "row-1")).toBe(false);
   });
 });
+
+describe("a comment made or restored in Marfa that waits to be posted", () => {
+  type Thread = "issue" | "discussion" | "discussion comment";
+  let near: Issue;
+  let issue: Issue;
+  let on: Record<Thread, { node: string; deleted?: boolean }>;
+
+  beforeEach(async () => {
+    near = github.addIssue(github.addRepository("someone/other"));
+    issue = github.addIssue(repository);
+    const discussion = github.addDiscussion(repository, { title: "Talk" });
+    on = {
+      issue,
+      discussion,
+      "discussion comment": github.addDiscussionComment(discussion, "Theirs"),
+    };
+    await ok();
+  });
+
+  const say = (thread: Thread, body = "Ours"): string => {
+    const { id } = marfa.insert(undefined, { body }, "github.comment");
+    marfa.drawEdge(id, row(on[thread].node).id, "comments-on");
+    return id;
+  };
+  const onGitHub = (): string[] =>
+    [...github.comments, ...github.discussionComments]
+      .filter((one) => one.deleted !== true && one.body !== "Theirs")
+      .map((one) => unmarked(one.body));
+  const inMarfa = (): unknown[] =>
+    marfa.rows
+      .filter((one) => one.type === "github.comment")
+      .filter((one) => one.properties["body"] !== "Theirs")
+      .map((one) => [one.id, one.state]);
+  const conditions = () => Object.keys(marfa.problems.get("github") ?? {});
+  const unanswered = async () => {
+    github.loseNextCreate = true;
+    github.listLate = true;
+    expect(await ok()).toContain("lists nothing it made yet");
+  };
+  it.each([
+    ["issue", "sent without an answer"],
+    ["discussion", "never sent"],
+    ["discussion comment", "never sent"],
+    ["discussion comment", "sent without an answer"],
+  ] as const)(
+    "is posted once on the %s after the App was installed again, %s before, and holds back its own repository alone",
+    async (thread, before) => {
+      let id = "";
+      if (before !== "never sent") {
+        id = say(thread);
+        await unanswered();
+      }
+      github.installations = [];
+      await ok();
+      if (before === "never sent") id = say(thread);
+      await ok();
+      await ok();
+      github.installations = [{ id: 7, login: "someone" }];
+      for (const one of github.repositories) one.installation = 7;
+      for (const one of [near, issue]) github.edit(one, { title: "Edited" });
+      await ok();
+      expect(row(near.node).properties["title"]).toBe("Edited");
+      expect(conditions()).toContain(`unsettled:${repository.node}`);
+      await ok();
+      await settled();
+      expect(row(issue.node).properties["title"]).toBe("Edited");
+      expect(onGitHub()).toEqual(["Ours"]);
+      expect(inMarfa()).toEqual([[id, "active"]]);
+      expect(conditions()).toEqual([]);
+    },
+  );
+});

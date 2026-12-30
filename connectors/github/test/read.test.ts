@@ -988,7 +988,7 @@ describe("read check coverage", () => {
     },
   );
 
-  it.each(["unsettled", "clock-skew", "suspended"] as const)(
+  it.each(["clock-skew", "suspended"] as const)(
     "preserves unread evidence after %s",
     async (skip) => {
       const repository = github.addRepository("someone/tracker");
@@ -1000,8 +1000,6 @@ describe("read check coverage", () => {
         "rate-limit-reserve": "old reserve",
         "clock-skew": "old clock",
       });
-      if (skip === "unsettled")
-        (envelope()["state"] as Record<string, unknown>)["unsettled"] = ["*"];
       if (skip === "clock-skew") github.clockAhead = 3600;
       if (skip === "suspended") installation().suspended = true;
       github.asked = [];
@@ -1016,8 +1014,6 @@ describe("read check coverage", () => {
       );
       expect(conditions()).toHaveProperty("issue-moved:unlinked", "old moved");
       expect(conditions()).toHaveProperty("rate-limit-reserve", "old reserve");
-      if (skip === "unsettled")
-        expect(conditions()).toHaveProperty("clock-skew", "old clock");
       expect(
         github.asked.filter((request) =>
           request.path.includes("/repos/someone/tracker/issues"),

@@ -79,7 +79,7 @@ import {
 import { holdUncounted } from "./counted.js";
 import { whereOf } from "./placed.js";
 import { readAgain, type Kept } from "./read.js";
-import { everywhere, unsettle } from "./unsettled.js";
+import { threads, unsettle } from "./unsettled.js";
 
 export type Context = WatchContext<SettingsDeclaration>;
 
@@ -230,7 +230,7 @@ export async function looking<T>(
         ? (unreachable(error) ?? error.message)
         : String(error);
     throw new Unreachable(
-      `${item.id} may already be on GitHub and could not be looked for (${why}), so its create waits and ${fence === everywhere ? "GitHub is" : "its repository is"} not read until it is found`,
+      `${item.id} may already be on GitHub and could not be looked for (${why}), so its create waits and its repository is not read until it is found`,
     );
   }
 }
@@ -915,7 +915,7 @@ export async function carry(
   context: Context,
   app: App,
 ): Promise<Entry | undefined> {
-  return waiting(change, async () => {
+  return waiting(change, context, async () => {
     if (change.item.type === issueType) {
       return carryIssue(change, context, app);
     }
@@ -936,14 +936,28 @@ function waitsFor(error: unknown, { item }: Change): unknown {
     : new Unreachable(`the change to ${item.id} waits: ${why}`);
 }
 
+// The issue or discussion where GitHub may have a comment that the row isn't linked to.
+function mayBeOn(change: Change): string | undefined {
+  const { item, attempted, connections, placement } = change;
+  if (attempted === undefined || item.type !== commentType) return undefined;
+  const thread =
+    connections?.[commentsOn]?.added[0] ?? placement?.[commentsOn]?.[0];
+  return thread && text(thread, "github_id");
+}
+
 export async function waiting<T>(
   change: Change,
+  context: Context,
   act: () => Promise<T>,
 ): Promise<T> {
   try {
     return await act();
   } catch (error) {
-    throw waitsFor(error, change);
+    const waits = waitsFor(error, change);
+    const thread = mayBeOn(change);
+    if (thread !== undefined && waits instanceof Unreachable)
+      unsettle(context.state, thread, threads);
+    throw waits;
   }
 }
 
@@ -1485,12 +1499,7 @@ async function createComment(
     return undefined;
   }
   const { attempted } = change;
-  const thread =
-    attempted === undefined
-      ? await issueAt(context, app, issueNode)
-      : await looking(context, item, everywhere, () =>
-          issueAt(context, app, issueNode),
-        );
+  const thread = await issueAt(context, app, issueNode);
   if (thread === undefined) {
     await goneOrWaits(
       context,
@@ -1581,6 +1590,14 @@ async function createComment(
   });
 }
 
+// Thrown outside `waiting`, which would leave the repository unread for as long as the author can't be put back.
+export function holdUnagreed({ item, unagreed }: Change): void {
+  if (unagreed?.has("from") !== true) return;
+  throw new Unreachable(
+    `${item.id}'s author in Marfa is not the one GitHub gave, and putting it back failed, so its restore waits`,
+  );
+}
+
 export async function remake(
   change: Change,
   context: Context,
@@ -1590,13 +1607,12 @@ export async function remake(
   if (item.type !== commentType) return false;
   const node = text(item, "github_id");
   if (node === undefined) return false;
-  return waiting(change, async () => {
-    if ((await commentAt(context, app, node)) !== undefined) return false;
-    if (change.unagreed?.has("from") === true) {
-      throw new Unreachable(
-        `${item.id}'s author in Marfa is not the one GitHub gave, and putting it back failed, so its restore waits`,
-      );
-    }
+  const found = await waiting(change, context, () =>
+    commentAt(context, app, node),
+  );
+  if (found !== undefined) return false;
+  holdUnagreed(change);
+  return waiting(change, context, async () => {
     const again = await commentAgain(change, app, context.signal);
     if (again === undefined) {
       throw new Declined(

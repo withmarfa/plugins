@@ -113,10 +113,7 @@ const stops: Record<string, () => void> = {
   "rate limited": () => {
     runLow("core", "graphql");
   },
-  "unsettled everywhere": () => {
-    unsettle("*");
-  },
-  "unsettled there": () => {
+  unsettled: () => {
     unsettle(repository.node);
   },
   refused: () => {
@@ -277,7 +274,7 @@ describe("an edit of what GitHub changed since it was last read", () => {
     for (const one of [issue, left])
       marfa.edit(row(one.node).id, { status: "not_started" });
     github.edit(issue, { state_reason: "not_planned" });
-    unsettle("*");
+    unsettle(repository.node);
     await ok();
     expect([issue.state, left.state]).toEqual(["closed", "open"]);
     expect(row(issue.node).properties["status"]).toBe("canceled");
@@ -295,7 +292,7 @@ describe("an edit of what GitHub changed since it was last read", () => {
         state_reason: "duplicate",
         closed_at: github.now(),
       });
-      if (!reads) unsettle("*");
+      if (!reads) unsettle(repository.node);
       await ok();
       await ok();
       expect(issue.state_reason).toBe("duplicate");
@@ -621,7 +618,7 @@ describe("an edit of what GitHub has not changed", () => {
     marfa.edit(row(issue.node).id, { title: "From Marfa", assignees: [{}] });
     marfa.types.set("github.issue", type);
     github.edit(issue, { assignees: ["someone"] });
-    unsettle("*");
+    unsettle(repository.node);
     await ok();
     expect(issue).toMatchObject({
       title: "From Marfa",
