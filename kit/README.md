@@ -559,6 +559,33 @@ A create that got no answer is tried again, and the connector first looks for wh
 - **A trash or a purge** of such a row deletes nothing at the vendor. The kit declines it without calling `onChange`, leaves it out of what `preflight` is handed, and names the vendor's item in `declined:<id>`, with how to delete it.
 - **Everything else** about the row is as with any link.
 
+#### Settling what an earlier create made
+
+What an earlier try made can have changed at the vendor before a later one finds it, and the row can have changed in Marfa. `context.settleFound(change, entry)` tells the two apart. Follow this order:
+
+1. Read the item, with every request that takes.
+2. Link the row to it with `setLink`.
+3. Call `settleFound` with the item as just read, mapped as `run` maps it. It ends the create by throwing, so send nothing and let the error through.
+
+Make no request between the link and the call. Once the row is linked, no later try is a create, so a read that fails there leaves nothing to settle the item. If a run ends between the two all the same, the next one can send the row's value over what somebody changed at the vendor.
+
+For each field, the kit keeps two things apart, an empty field as empty: what each try sent to the vendor, and what the row held at each try. They differ where a journal keeps the request, which every later try sends as it was. The kit then compares them with the vendor's item and the row:
+
+- **The vendor has a value that a try sent.** Nobody changed the field there, so what the row holds otherwise is a person's edit, and `onChange` is called with it as an update.
+- **The vendor has another value, and the row holds what it held at every try.** Somebody changed the field at the vendor, and the row takes it.
+- **The vendor has another value, and the row held something else at a try.** Both sides changed the field, and it's settled [as any conflict is](#states-and-conflicts): the later one wins and a condition names it.
+
+What follows from that:
+
+- **A field that the create sends by a request of its own,** such as the status of an item that the vendor always makes open: name what the vendor starts it at in the third argument, as in `{ status: "open" }`. Only that counts as sent, so send the second request only once the row is linked. A close that a later try finds is then never the create's own.
+- **A field in `merges`** that the vendor has with another value than any try sent is left to `onChange`, which is called with `change.made` and without `change.agreed`. Ask the vendor what the create left, and merge from that.
+- **A field that one try sent as empty and a later one filled** is sent again where the vendor holds none, since the first try may be the one that made the item.
+- **A field that the owner's mapping moved since** isn't cleared at the vendor because its new place is empty. The row takes the vendor's value. An edit made in the old place isn't sent, and `edit-left:<id>` names it, as on any row.
+- **Where the agreement doesn't say what was sent of a field,** because it had no room for that or an earlier release saved it, the row takes the vendor's value and nothing is sent. Where the vendor has none, what the row holds is sent. If the row held another one, `replaced:<type>:<field>` names the row, whose earlier versions still hold it. That holds only where the next try finds the item: if that try fails first, what it sent is taken for all that was sent, and nothing names the row's value.
+- **A value set back** isn't seen as a change. If a person changes a field and sets it back between two tries, and somebody changed it at the vendor, the row takes the vendor's value. If somebody at the vendor sets it back to what a try sent, the row's value is sent.
+- **A remake** that keeps no request in the [journal](#outbound-journal) can call it too. The row is then compared with what was agreed before its trash. Acknowledge a journaled remake instead.
+- **A journaled create** calls it in place of `outbound.acknowledge`, and the kit deletes the intent.
+
 #### A link another item took
 
 A person or an app can move the agreed link of a row onto another item of the same type. Nothing then says which of the two is the vendor's item, so nothing made in Marfa to either is sent.
@@ -609,7 +636,7 @@ Throw one of three errors, so that nothing is agreed, the row keeps the person's
 - A trash the vendor refuses leaves the journal at once, since the row's agreement keeps the refusal.
 - While a refusal stands, `change.refused` marks it. A refused write made nothing, so a create sent after one takes an idempotency key of its own from it, where a key kept across a lost answer would have the vendor answer the refusal again.
 - The reason kept with the row is cut to 200 bytes, and dropped where the row's agreement has no room for it beside the refusal. Where it has no room even for the refusal's mark, which the instance's cap on one agreement decides, nothing is remembered and the change is sent again each run, as its condition says.
-- Where a create is sent again after a try whose answer was lost, the vendor answers with what that try made, from the values the row held then. Link the row to that item first, then send what the row holds now over it, so a refused update leaves a linked row and the next change goes out as an edit.
+- Where a create is sent again after a try whose answer was lost, the vendor answers with what that try made, from the values the row held then. Read that item, link the row to it, and hand it to [`settleFound`](#settling-what-an-earlier-create-made) rather than send what the row holds over it.
 - Make the idempotency key of any other change from what is sent and from the vendor's item as it was when you decided to send it, such as its `etag`. A change that somebody undid at the vendor then goes under a new key, where the row's version alone would have the vendor answer that it's done and do nothing. If the vendor doesn't promise that every change moves such a mark, add the row's version. Otherwise a change that a person makes, takes back and makes again could go under its first key. Don't rely on the key for a change that isn't safe to make twice, because the version moves when a run writes onto the row. An item that repeats needs [`occurrences`](#the-definition).
 
 #### Settling an edit the vendor has overtaken

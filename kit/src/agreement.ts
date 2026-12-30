@@ -231,6 +231,9 @@ export interface Agreement {
   // until a read could show it: a vendor that then states it took it, though
   // its answer was lost, and one that says nothing of the row did not.
   sent?: Record<string, SentValue[]>;
+  // What the row held at a later try of a create that sent again what its journal
+  // kept, where that is something else.
+  tried?: Record<string, string[]>;
   // The conflicts that a run had settled and was yet to say.
   unsaid?: Conflicts;
   // The vendor's marks from before the trash it took, `""` for none, of the
@@ -906,9 +909,15 @@ export function noteWaiting(
   properties: Readonly<Record<string, unknown>>,
   seenAt: string,
 ): Noted {
+  const changed = changedInMarfa(agreement, fields, properties);
+  // Of a create with no answer, only its tries tell that a person emptied one.
+  const isEmptied = (field: string): boolean =>
+    agreement.attempted !== undefined &&
+    mark(held(properties, field)) === "" &&
+    lastTriedBut(agreement, field, "") !== undefined;
   return noteEdited(
     agreement,
-    changedInMarfa(agreement, fields, properties),
+    fields.filter((field) => changed.includes(field) || isEmptied(field)),
     properties,
     seenAt,
   );
@@ -1010,6 +1019,71 @@ export function withSent(
   return { ...agreement, sent: Object.fromEntries(sent) };
 }
 
+const marksAt = (
+  values: Agreement["sent"] = {},
+  field: string,
+): readonly string[] =>
+  (Object.hasOwn(values, field) ? values[field] : undefined)?.map(markOfSent) ??
+  [];
+
+const triedMarks = (
+  { sent, tried }: Pick<Agreement, "sent" | "tried">,
+  field: string,
+): readonly string[] => [...marksAt(sent, field), ...marksAt(tried, field)];
+
+export const wasSentAs = (
+  { sent }: Agreement,
+  field: string,
+  marked: string,
+): boolean => marksAt(sent, field).includes(marked);
+
+const wasTried = (
+  agreement: Agreement,
+  field: string,
+  marked: string,
+): boolean => triedMarks(agreement, field).includes(marked);
+
+// As `withSent`, of what the row holds at a try that sends what its journal kept.
+export function withTried(
+  agreement: Agreement,
+  values: Readonly<Record<string, SentValue>>,
+): Agreement {
+  const tried = { ...agreement.tried };
+  for (const [field, value] of Object.entries(values))
+    if (!wasTried(agreement, field, markOfSent(value)))
+      tried[field] = [...marksAt(tried, field), markOfSent(value)];
+  return Object.keys(tried).length === 0 ? agreement : { ...agreement, tried };
+}
+
+// The last mark that the row held at a try of the field other than this one.
+export const lastTriedBut = (
+  agreement: Pick<Agreement, "sent" | "tried">,
+  field: string,
+  marked: string,
+): string | undefined =>
+  triedMarks(agreement, field).findLast((one) => one !== marked);
+
+// Whether an earlier try may have sent the field and nothing says what: it was kept
+// by an earlier release, or with no room for that. It is `{}` where none was taken.
+export const isUntold = (
+  { attempted, sent }: Agreement,
+  field: string,
+): boolean =>
+  attempted !== undefined &&
+  (sent === undefined ||
+    (Object.keys(sent).length > 0 && !Object.hasOwn(sent, field)));
+
+// The vendor may hold what a create made that no row is linked to yet.
+export const awaitsLink = ({ link, attempted }: Agreement): boolean =>
+  link === undefined && attempted !== undefined;
+
+// Empty as the mapping left it where it moved the field, so nobody emptied it.
+export const isUnfilled = (
+  { carriedAs }: Agreement,
+  field: string,
+  marked: string,
+): boolean => marked === "" && carriedAs?.unheard?.includes(field) === true;
+
 export const wasSent = (
   { sent }: Agreement,
   field: string,
@@ -1020,7 +1094,7 @@ export const wasSent = (
   ) === true;
 
 export const holdsSent = (agreement: Agreement | undefined): boolean =>
-  agreement?.sent !== undefined ||
+  Object.keys(agreement?.sent ?? {}).length > 0 ||
   agreement?.tags?.sent !== undefined ||
   agreement?.edges?.sent !== undefined;
 
@@ -1034,14 +1108,22 @@ export function withoutSent(
   return next;
 }
 
+// Without what each try of a create sent and the row held.
+export function withoutTries(agreement: Agreement): Agreement {
+  const next = { ...agreement };
+  Reflect.deleteProperty(next, "sent");
+  Reflect.deleteProperty(next, "tried");
+  return next;
+}
+
 // With what `before` holds as sent in place of its own, none where it is left out.
 export function withSentAs(
   agreement: Agreement,
   before?: Agreement,
 ): Agreement {
-  const next: Agreement = { ...agreement };
-  Reflect.deleteProperty(next, "sent");
+  const next = withoutTries(agreement);
   if (before?.sent !== undefined) next.sent = before.sent;
+  if (before?.tried !== undefined) next.tried = before.tried;
   if (next.tags !== undefined) {
     next.tags = { ...next.tags };
     Reflect.deleteProperty(next.tags, "sent");

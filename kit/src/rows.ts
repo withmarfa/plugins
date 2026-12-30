@@ -11,6 +11,9 @@ import {
   createKey,
   held,
   lastEdited,
+  isUnfilled,
+  isUntold,
+  lastTriedBut,
   laterThan,
   leftAsHeld,
   mark,
@@ -37,6 +40,7 @@ import {
   type AgreedTags,
   type Merged,
   nextOccurrence,
+  noteWaiting,
   occurrenceOf,
   type Occurrence,
   sentIn,
@@ -45,6 +49,7 @@ import {
 } from "./agreement.js";
 import { namedField, stampStatus, unviewed, type FieldMap } from "./mapping.js";
 import {
+  asViewed,
   isUnheard,
   pairedAsMade,
   literalOf,
@@ -2344,7 +2349,11 @@ export class Rows {
     const stated = cleaned(entry.properties);
     const taken = this.sentTaken(
       agreement,
-      Object.keys(agreement.sent).filter(states),
+      Object.keys(agreement.sent).filter(
+        (field) =>
+          states(field) &&
+          !isUnfilled(agreement, field, mark(held(row.properties, field))),
+      ),
       row.properties,
       entry,
     );
@@ -2466,6 +2475,132 @@ export class Rows {
           ? doubted
           : [...doubted, status],
     };
+  }
+
+  // What the two sides last agreed on of an item that a create with no answer made.
+  // The vendor changed each field that it holds as no try sent it, and a person each
+  // that the row held otherwise at a try.
+  agreeFound(
+    id: string,
+    given: Entry,
+    starts: Readonly<Record<string, string>>,
+    // As it was kept before the try that found the item.
+    before: Agreement | undefined,
+  ): void {
+    const row = this.known(id);
+    const agreement = this.store.get(id);
+    if (row === undefined || agreement === undefined) return;
+    const { properties } = row;
+    const { fieldMap, link, merges = [], statusWords = [] } = this.kind;
+    const status = this.statusField();
+    const entry = this.withBeside(given, this.narrowed(given));
+    const kept = leftAsHeld(entry);
+    const fields = watchedFields(this.kind).filter(
+      (field) => field !== link && !mirrors(this.kind, field, properties),
+    );
+    const stated = cleaned(entry.properties);
+    // Moved by the mapping since they were sent, so an empty one is no edit.
+    const unfilled = before?.carriedAs?.unheard ?? [];
+    const untold = fields.filter(
+      (field) =>
+        before !== undefined &&
+        isUntold(before, field) &&
+        !Object.hasOwn(starts, field) &&
+        !unfilled.includes(field),
+    );
+    const unsettled = untold.filter((field) =>
+      [properties, stated].every((one) => mark(held(one, field)) !== ""),
+    );
+    const states = (field: string): boolean =>
+      ![...kept, ...unfilled, ...unsettled].includes(field);
+
+    const sent = { ...agreement.sent };
+    for (const field of fields.filter(states)) {
+      const start = starts[field];
+      // Of a row that never held one, nothing was asked beside what it starts at.
+      if (
+        start !== undefined &&
+        lastTriedBut(agreement, field, "") !== undefined
+      )
+        sent[field] = [
+          mark(field === status ? asViewed(fieldMap, start) : start),
+        ];
+      else if (untold.includes(field) || !Object.hasOwn(sent, field))
+        sent[field] = [""];
+    }
+    const paired =
+      status === undefined ? undefined : pairedAsMade(fieldMap, status, row);
+    const made = { ...agreement, sent, ...(paired && { paired }) };
+    const taken = this.sentTaken(made, fields, properties, entry);
+    const theirs: Record<string, string> = {};
+    const ours: Record<string, string> = {};
+    for (const field of fields) {
+      if (!states(field) || taken.has(field)) continue;
+      const now = mark(held(properties, field));
+      // The try that finds the item may not have sent what the row holds.
+      theirs[field] = lastTriedBut({ sent }, field, now) ?? now;
+      ours[field] =
+        lastTriedBut(agreement, field, now) ??
+        (merges.includes(field) ? "" : now);
+    }
+
+    // What a person has where one was moved to gives way to the vendor's, with a word.
+    const standing = [
+      ...unsettled,
+      ...unfilled.filter((field) => agreement.byHand?.includes(field)),
+    ];
+    const next = startedWith(
+      agreedOn(this.afterSent(made, row, entry, states), theirs, ours),
+      marksOf(
+        unfilled.filter(
+          (field) => taken.has(field) && !standing.includes(field),
+        ),
+        stated,
+      ),
+    );
+    next.marfa = { ...next.marfa, ...sideOf(standing, properties) };
+    next.byHand = [...new Set([...(next.byHand ?? []), ...standing])];
+    if (status !== undefined && paired !== undefined && status in theirs) {
+      const wordOf = (marked: string | undefined): string | null =>
+        [properties[status], starts[status], ...statusWords].find(
+          (one): one is string =>
+            typeof one === "string" && one !== "" && mark(one) === marked,
+        ) ?? null;
+      next.paired = {
+        ...(ours[status] === mark(held(properties, status))
+          ? paired
+          : pairedOn(fieldMap, paired, wordOf(ours[status]))),
+        vendor: wordOf(theirs[status]),
+      };
+    }
+    const noted = noteWaiting(
+      next,
+      fields.filter(
+        (field) =>
+          !unfilled.includes(field) || mark(held(properties, field)) !== "",
+      ),
+      properties,
+      row.updated_at,
+    );
+    const waiting: Readonly<Record<string, string>> = {
+      ...withoutFields(
+        agreement.waiting,
+        new Set([createKey, ...this.kind.fields]),
+      ),
+      ...noted.waiting,
+    };
+    for (const key of ["sent", "tried", "waiting"] as const)
+      Reflect.deleteProperty(next, key);
+    // Such a field is merged from what the create left at the vendor, which only the
+    // vendor can tell.
+    const isMerging = (field: string): boolean =>
+      Object.hasOwn(theirs, field) && Object.hasOwn(waiting, field);
+    if (!merges.some(isMerging)) Reflect.deleteProperty(next, "made");
+    this.store.set(id, {
+      ...next,
+      ...(Object.keys(waiting).length > 0 && { waiting, edited: noted.edited }),
+    });
+    this.reached.add(id);
   }
 
   // The occurrence that the vendor states follows the dates that it was sent.

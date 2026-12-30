@@ -19,6 +19,9 @@ import {
   held,
   isSince,
   laterThan,
+  awaitsLink,
+  isUnfilled,
+  wasSentAs,
   mark,
   noteEdited,
   noteWaiting,
@@ -37,10 +40,12 @@ import {
   without,
   withoutSent,
   withoutSentEdges,
+  withoutTries,
   withSent,
   withSentAs,
   type SentValue,
   withSentEdges,
+  withTried,
   withTry,
   type Agreement,
   type EdgeWrite,
@@ -5234,6 +5239,40 @@ export async function runOnce<E extends SettingsDeclaration>(
         compared,
       );
   };
+  // Once a create is answered, what each try sent says nothing more.
+  const settledCreate = ({ kind }: Change, agreement: Agreement): Agreement =>
+    kind === "created" ? withoutTries(agreement) : agreement;
+  const settleFound = (
+    { item, kind }: Change,
+    now: Entry,
+    starts: Readonly<Record<string, string>> = {},
+  ): never => {
+    const { id, type } = item;
+    const { rows, spec } = lane(type);
+    const isRemake = activeOutbound?.operation === "remake";
+    if (kind !== "created" && !isRemake)
+      throw new Error("settleFound is called only for a create or a remake");
+    if (isRemake && outbound.has(id))
+      throw new Error("a journaled remake is acknowledged, never settled");
+    if (spec.link !== undefined && store.get(id)?.link === undefined)
+      throw new Error("settleFound is called only once the row is linked");
+    // What a remake is of was agreed before.
+    if (!isRemake) {
+      // What a journaled create sent, its journal says.
+      const before = outbound.has(id) ? store.get(id) : sentBefore.get(id);
+      rows.agreeFound(id, now, starts, before);
+      const agreement = store.get(id);
+      if (agreement !== undefined)
+        store.set(id, connections.unknownAtVendor(spec, agreement));
+      sentBefore.delete(id);
+    }
+    unanswered.settle(id);
+    throw new Moved(
+      `the vendor already has ${id} from a create that got no answer, and what changed since could not be settled in this run; the next run settles it`,
+      now,
+      spec.fields,
+    );
+  };
   const unkeptText = (id: string, named: readonly string[]): string =>
     `the vendor changed ${named.map(namedField).join(", ")} of ${id} just before it went to the bin, and Marfa has no room to keep that for a restore, so the item stays at the vendor. To delete it, restore it, let a run bring the change to Marfa, and delete it again`;
   interface News {
@@ -5628,6 +5667,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         );
     },
     holdIfMoved,
+    settleFound,
     isRevived,
     keepBeforeTrash: async (item, value, now) => {
       check();
@@ -7757,13 +7797,14 @@ export async function runOnce<E extends SettingsDeclaration>(
         }
       }
       const agreed = store.get(item.id);
-      // A create sends the row as it stands, but one in the journal holds what the
-      // row held under the mapping of then.
+      // A create sends the row as it stands, but what one with no answer made holds
+      // what the row held under the mapping of then.
       if (
         agreed === undefined ||
         kind.owned === false ||
         (kind.link !== undefined &&
           agreed.link === undefined &&
+          !awaitsLink(agreed) &&
           outbound.get(item.id)?.change.kind !== "created") ||
         agreed.carriedAs?.id === last.id
       )
@@ -7792,7 +7833,11 @@ export async function runOnce<E extends SettingsDeclaration>(
           kind.twoWay &&
           !mirrors(kind, field, item.properties) &&
           agreement.byHand?.includes(field) !== true &&
-          markOf(raw.properties, place) !== written(place)
+          (awaitsLink(agreement)
+            ? agreement.sent !== undefined &&
+              !wasSentAs(agreement, field, markOf(raw.properties, place)) &&
+              !isUnfilled(agreement, field, markOf(raw.properties, place))
+            : markOf(raw.properties, place) !== written(place))
         )
           unsent[field] = { mark: markOf(raw.properties, place), place };
       }
@@ -8760,6 +8805,35 @@ export async function runOnce<E extends SettingsDeclaration>(
   }
   const movesBin = (item: Item, { state }: Agreement): boolean =>
     (item.state === "trashed") !== (state === "trashed");
+  // What the row holds at a try of a create, an empty field too: only that tells
+  // what a try with no answer made from what somebody changed there since.
+  const heldAtTry = (
+    kind: Spec,
+    agreement: Agreement,
+    { properties }: Item,
+  ): Record<string, SentValue> => {
+    const fields = watchedFields(kind).filter(
+      (field) =>
+        field !== kind.link &&
+        !mirrors(kind, field, properties) &&
+        !isUnfilled(agreement, field, markOf(properties, field)),
+    );
+    return sentValues(kind, fields, properties);
+  };
+  // Sent from where it is now, one that a person set since the mapping moved it is
+  // as any other.
+  const withFilled = (agreement: Agreement, { properties }: Item): Agreement =>
+    agreement.carriedAs?.unheard === undefined
+      ? agreement
+      : {
+          ...agreement,
+          carriedAs: {
+            ...agreement.carriedAs,
+            unheard: agreement.carriedAs.unheard.filter(
+              (field) => markOf(properties, field) === "",
+            ),
+          },
+        };
   // Each row's agreement from before this run marked more of it as sent.
   const sentBefore = new Map<string, Agreement>();
   // Keeps what is about to be sent of these rows, in one request, so the next
@@ -8799,6 +8873,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (agreement === undefined || before === undefined) return;
     const next = withSentAs(agreement, before);
     if (before.doubted !== true) Reflect.deleteProperty(next, "doubted");
+    // Without one, a later try can't tell that this sent nothing from an agreement
+    // that doesn't say what was sent.
+    if (awaitsLink(next) && before.attempted === undefined) next.sent ??= {};
     // It made the item all the same, with what connections isn't known.
     if (next.link !== before.link && agreement.edges !== undefined)
       next.edges = agreement.edges;
@@ -9864,7 +9941,13 @@ export async function runOnce<E extends SettingsDeclaration>(
       // The first try's time: a later one's would miss what the first made.
       sentBefore.set(current.id, agreement);
       store.set(current.id, {
-        ...withSentEdges(agreement, edges),
+        ...withSentEdges(
+          withFilled(
+            withSent(agreement, heldAtTry(kind, agreement, current)),
+            current,
+          ),
+          edges,
+        ),
         attempted: agreement.attempted ?? clock.now().toISOString(),
       });
       if ((await store.flush([current.id])).has(current.id)) return;
@@ -9963,6 +10046,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       await completeIntent(intent);
       return;
     }
+    const tried = store.get(current.id);
+    if (tried !== undefined)
+      store.set(current.id, settledCreate(change, tried));
     settle(kind, current, changeKind, changed, answered, moved);
     if (answered !== undefined)
       answers.set(current.id, { kind, item: current, answered });
@@ -10588,11 +10674,16 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (agreed === undefined)
           throw new Error("outbound settlement has no agreement");
         const { waiting, edited } = noteWaiting(
-          // The write's own row does not hold an edit made since.
+          // The write's own row does not hold an edit made since. The log says when
+          // that was, as linking the row moved its own time.
           {
             ...agreed,
-            waiting: { ...base.waiting, ...agreed.waiting },
-            edited: { ...base.edited, ...agreed.edited },
+            waiting: {
+              ...base.waiting,
+              ...agreed.waiting,
+              ...before?.waiting,
+            },
+            edited: { ...base.edited, ...agreed.edited, ...before?.edited },
           },
           watchedFields(kind),
           live.properties,
@@ -11916,6 +12007,18 @@ export async function runOnce<E extends SettingsDeclaration>(
             }
             const unsent = store.get(id);
             if (unsent !== undefined) sentBefore.set(id, unsent);
+            if (
+              unsent !== undefined &&
+              live !== undefined &&
+              change.kind === "created"
+            )
+              store.set(
+                id,
+                withTried(
+                  unsent,
+                  heldAtTry(forRow(lane(live.type).spec, live), unsent, live),
+                ),
+              );
             markJournaled(outbound.get(id) ?? record);
             if (remake)
               await invoke(sending, "remake", () => callRemake(sending));

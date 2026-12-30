@@ -1092,6 +1092,12 @@ export class Store {
     for (const key of ["byHand", "unsent", "wrote", "beside"] as const)
       if (Object.keys(next[key] ?? {}).length === 0)
         Reflect.deleteProperty(next, key);
+    // Only of a create that isn't settled do these say anything.
+    if (next.attempted === undefined && next.made === undefined) {
+      Reflect.deleteProperty(next, "tried");
+      if (Object.keys(next.sent ?? {}).length === 0)
+        Reflect.deleteProperty(next, "sent");
+    }
     if (
       next.state !== "trashed" &&
       next.waiting?.[stateKey] === undefined &&
@@ -1124,7 +1130,14 @@ export class Store {
     );
     Reflect.deleteProperty(next, "moved");
     if (moved.length > 0) next.moved = Object.fromEntries(moved);
-    for (const key of ["begun", "unsaid", "edges", "sent", "beside"] as const)
+    for (const key of [
+      "begun",
+      "unsaid",
+      "edges",
+      "tried",
+      "sent",
+      "beside",
+    ] as const)
       if (next[key] !== undefined && !fitsWhole(next))
         Reflect.deleteProperty(next, key);
     for (const key of ["unsent", "theirs", "edited", "moved"] as const)
