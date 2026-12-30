@@ -4459,7 +4459,7 @@ describe("a recurrence", () => {
       due: { date: "2026-10-05", is_recurring: false },
     });
     expect(summary()).toContain(
-      `the change to ${row.id} was refused, so it waits until the row changes in Marfa: Todoist could not read the words in recurrence_text, so task r is due once`,
+      `the change to ${row.id} was refused, so it waits until the row changes in Marfa: Todoist could not read the recurrence "zzqx blorp", so task r is due once`,
     );
     // The next read brings the title it carried, so what still differs is
     // another command, sent once more.
@@ -4474,7 +4474,7 @@ describe("a recurrence", () => {
       },
     ]);
     expect(updates[1]?.uuid).not.toBe(updates[0]?.uuid);
-    expect(summary()).toContain("could not read the words in recurrence_text");
+    expect(summary()).toContain('could not read the recurrence "zzqx blorp"');
     expect(marfa.byId(row.id).properties["recurrence_text"]).toBe("zzqx blorp");
   });
 
@@ -4613,13 +4613,13 @@ describe("a recurrence", () => {
       is_recurring: true,
     });
     expect(summary()).toContain(
-      `the change to ${row.id} was refused, so it waits until the row changes in Marfa: Todoist could not read the words in recurrence_text, so task r keeps its old repeat`,
+      `the change to ${row.id} was refused, so it waits until the row changes in Marfa: Todoist could not read the recurrence "zzqx blorp", so task r keeps repeating "every day"`,
     );
     await landed();
     await landed();
     expect(todoist.commands("item_update")).toHaveLength(2);
     expect(marfa.byId(row.id).properties["recurrence_text"]).toBe("zzqx blorp");
-    expect(summary()).toContain("could not read the words in recurrence_text");
+    expect(summary()).toContain('could not read the recurrence "zzqx blorp"');
   });
 
   it("goes back to a timed recurrence in its zone", async () => {
@@ -4784,7 +4784,7 @@ describe("a recurrence", () => {
       is_recurring: false,
     });
     expect(summary()).toContain(
-      `the change to ${row.id} was refused, so it waits until the row changes in Marfa: Todoist could not read the words in recurrence_text, so task ${made} is due once`,
+      `the change to ${row.id} was refused, so it waits until the row changes in Marfa: Todoist could not read the recurrence "zzqx blorp", so task ${made} is due once`,
     );
   });
 

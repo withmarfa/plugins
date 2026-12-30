@@ -1,6 +1,7 @@
 import {
   defineConnector,
   takeTurns,
+  type Entry,
   type Item,
   type Log,
   type TypeDefinition,
@@ -8,7 +9,6 @@ import {
 import {
   carry,
   createUnanswered,
-  keepsUnread,
   preflight,
   readOnly,
   remake,
@@ -73,7 +73,6 @@ export function connector() {
         finer: finerFields,
         occurrences,
         tags: true,
-        agreedBase: true,
         readOnly: ["url", "parent_id", "child_order", "recurrence"],
       },
     ],
@@ -102,35 +101,6 @@ export function connector() {
       const base = env.todoist_api_url;
       const editing = async () =>
         (await unsent()).get(taskType) ?? new Set<string>();
-      const write = async (
-        account: string,
-        timeZone: string,
-        tasks: readonly TodoistItem[],
-      ): Promise<void> => {
-        const once = tasks.filter(({ due }) => due?.is_recurring === false);
-        const edited = once.length === 0 ? new Set<string>() : await editing();
-        const links = once.map(({ id }) => id).filter((id) => edited.has(id));
-        const { items } =
-          links.length === 0
-            ? { items: [] }
-            : await inspect(taskType, { links });
-        const words = new Map(
-          items.map(({ properties }) => [
-            properties["todoist_id"],
-            properties["recurrence_text"],
-          ]),
-        );
-        await upsert(
-          taskType,
-          tasks.map((task) => ({
-            ...entryOf(account, timeZone, task),
-            // Sent by a try whose answer was lost, so nobody ended the repeat in Todoist.
-            ...(keepsUnread(words.get(task.id), task.due) && {
-              keep: ["recurrence_text"],
-            }),
-          })),
-        );
-      };
       const readEdited = async (): Promise<void> => {
         unread(taskType);
         holdReading(log);
@@ -159,11 +129,12 @@ export function connector() {
         const { rest, unanswered: silent } = await askAbout(ids, {
           base,
           token: env.todoist_api_token,
+          account: kept,
+          timeZone: typeof zone === "string" ? zone : "UTC",
           signal,
           log,
           placed,
-          write: (tasks) =>
-            write(kept, typeof zone === "string" ? zone : "UTC", tasks),
+          upsert,
           archive,
         });
         const last = rest[0] ?? ids.at(-1);
@@ -304,7 +275,10 @@ export function connector() {
       const upserting = answer.items.filter(
         (item) => item.is_deleted !== true && placed(item),
       );
-      await write(account, timeZone, upserting);
+      await upsert(
+        taskType,
+        upserting.map((item) => entryOf(account, timeZone, item)),
+      );
       await archive(
         taskType,
         answer.items
@@ -409,10 +383,12 @@ export function connector() {
       const asked = await askAbout(scheduled ? [...first, ...others] : first, {
         base,
         token: env.todoist_api_token,
+        account,
+        timeZone,
         signal,
         log,
         placed,
-        write: (tasks) => write(account, timeZone, tasks),
+        upsert,
         archive,
       });
       unread(taskType, [
@@ -533,19 +509,21 @@ async function askAbout(
   context: {
     base: string;
     token: string;
+    account: string;
+    timeZone: string;
     signal: AbortSignal;
     log: Log;
     placed: (item: TodoistItem) => boolean | Promise<boolean>;
-    write: (tasks: readonly TodoistItem[]) => Promise<void>;
+    upsert: (type: string, entries: readonly Entry[]) => Promise<void>;
     archive: (type: string, keys: readonly string[]) => Promise<void>;
   },
 ): Promise<{ rest: string[]; unanswered: Unheard[] }> {
   const { log } = context;
   const unknown: Unheard[] = [];
-  const found: TodoistItem[] = [];
+  const found: Entry[] = [];
   const gone: string[] = [];
   const write = async (): Promise<void> => {
-    await context.write(found.splice(0));
+    await context.upsert(taskType, found.splice(0));
     await context.archive(taskType, gone.splice(0));
   };
   let at = 0;
@@ -562,7 +540,7 @@ async function askAbout(
       else if (task === "forbidden" || task === "unknown") {
         unknown.push({ id, answer: task });
       } else if (await context.placed(task)) {
-        found.push(task);
+        found.push(entryOf(context.account, context.timeZone, task));
       }
       if (found.length + gone.length >= writtenEvery) await write();
     }
