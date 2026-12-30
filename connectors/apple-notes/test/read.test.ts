@@ -382,6 +382,24 @@ describe("a locked note", () => {
     });
   });
 
+  it("brings back the row it put in the bin for a locked note once Notes unlocks the note", async () => {
+    const folder = w.bridge.folder("Private");
+    const diary = w.bridge.note(folder, "Diary", "Dear diary");
+    w.bridge.note(folder, "Spare a", "Text");
+    await ok(w);
+    const { id } = noteRow(w, diary.id);
+    w.marfa.edit(id, { body: "Dear diary\n\nMore" });
+    await ok(w);
+    w.bridge.edit(diary.id, { locked: true });
+    await ok(w);
+    await ok(w);
+    expect(w.marfa.byId(id).state).toBe("trashed");
+    w.bridge.edit(diary.id, { locked: false });
+    await ok(w);
+    expect(w.marfa.byId(id).state).toBe("active");
+    expect(problems(w)[`revived:${id}`]).toContain("it was brought back");
+  });
+
   it("puts in the bin a row a person moved before the note was locked, and says its purge was refused", async () => {
     const folder = w.bridge.folder("Private");
     const diary = w.bridge.note(folder, "Diary", "Dear diary");

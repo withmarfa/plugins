@@ -53,6 +53,8 @@ type Fault =
   | "a series that nobody ended"
   | "an item deleted that somebody brought back at the service"
   | "an item left that a person binned"
+  | "a row out of the bin that nobody brought back"
+  | "a row in the bin of an item that somebody brought back at the service"
   | "a run that failed";
 
 const dayAt = (after: number): string =>
@@ -212,10 +214,21 @@ async function sequence(
       steps.push("service brings it back");
       bin.bringBack();
     }
-    await run("well");
-    if (isBack && bin.isGone())
-      say("an item deleted that somebody brought back at the service");
-    else if (!isBack && !bin.isGone()) say("an item left that a person binned");
+    for (let runs = 0; runs < 2; runs += 1) {
+      await run("well");
+      const isBinned = item.row().state === "trashed";
+      if (isBack && bin.isGone())
+        say("an item deleted that somebody brought back at the service");
+      else if (!isBack && !bin.isGone())
+        say("an item left that a person binned");
+      if (isBack && isBinned)
+        say(
+          "a row in the bin of an item that somebody brought back at the service",
+        );
+      else if (!isBack && !isBinned)
+        say("a row out of the bin that nobody brought back");
+    }
+    if (item.row().state !== "trashed") return;
     marfa.advance(60_000);
     steps.push("Marfa restores it");
     marfa.restore(id);

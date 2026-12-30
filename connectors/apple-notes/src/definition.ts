@@ -154,6 +154,7 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
             "account_name",
             "shared",
           ],
+          revive: "delivered",
           agreedBase: true,
           conflictedCopy: { create: false, condition: copyCondition },
           tags: true,

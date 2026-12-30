@@ -12,8 +12,10 @@ import {
 } from "@withmarfa/apple-bridge";
 import {
   Declined,
+  isBackAfterTrash,
   isBackSince,
   isDeleteIntent,
+  isUnansweredDelete,
   LinkTaken,
   overHold,
   Refused,
@@ -44,6 +46,7 @@ import {
   readLists,
   readOnlyReasonOf,
   reminderEntry,
+  reminderKey,
   reminderType,
   untitledList,
   untitledReminder,
@@ -1124,20 +1127,60 @@ async function deleteReminder(
   writing: Writing,
   sending: Sending,
 ): Promise<Entry | undefined> {
-  const { item } = change;
-  await session.library();
+  const { item, kind, delivered } = change;
+  const library = await session.library();
   const current = session.reminder(link);
-  if (current === undefined) return settleDelete(change, context);
+  if (current === undefined) {
+    // The library lists no deleted reminder, so only what was sent before says
+    // that Marfa deleted this one.
+    const isDeleted =
+      kind === "trashed" &&
+      (delivered === true || isUnansweredDelete(context.outbound.get(item.id)));
+    return settleDelete(
+      change,
+      context,
+      isDeleted ? deletedEntry(link) : undefined,
+    );
+  }
   // The kit doesn't say whether the trash reached Reminders, so a live reminder
   // may be one brought back on the phone, which a purge must not delete.
-  if (change.kind === "purged") throw stillInReminders(item);
-  checkRow(item, session.list(current.list), writing);
-  return sendOff(change, "reminder", link, context, session, sending);
+  if (kind === "purged") throw stillInReminders(item);
+  if (!isBack(change, current, context)) {
+    checkRow(item, session.list(current.list), writing);
+    // Reminders lets a deleted one go in time, and it is then made from the row.
+    await context.keepBeforeTrash(
+      item,
+      undefined,
+      reminderEntry(current, library),
+    );
+    await sendOff(change, "reminder", link, context, session, sending);
+  }
+  return settleDelete(
+    change,
+    context,
+    deletedEntry(link, current.changedAt ?? undefined),
+  );
 }
+
+// Only the link: a reminder brought back as it was still has to read as changed.
+const deletedEntry = (link: string, changedAt?: string): Entry => ({
+  source_id: reminderKey(link),
+  properties: { reminder_id: link },
+  ...(changedAt !== undefined && { changed_at: changedAt }),
+});
 
 // A reminder brought back as it was has the same `etag`.
 const versionOf = ({ etag, changedAt }: Reminder): string =>
   `${etag} ${changedAt ?? ""}`;
+
+// Whether somebody brought it back in Reminders since Marfa deleted it.
+const isBack = (
+  change: Change,
+  reminder: Reminder,
+  { outbound }: Pick<WriteContext, "outbound">,
+): boolean =>
+  isBackSince(outbound.get(change.item.id), versionOf(reminder)) ||
+  isBackAfterTrash(change, reminder.changedAt ?? undefined);
 
 async function sendOff(
   change: Change,
@@ -1146,12 +1189,12 @@ async function sendOff(
   context: WriteContext,
   session: Session,
   sending: Sending,
-): Promise<Entry | undefined> {
+): Promise<void> {
   const { item } = change;
   await session.library();
   const reminder = kind === "reminder" ? session.reminder(id) : undefined;
   const current = reminder ?? session.list(id);
-  if (current === undefined) return settleDelete(change, context);
+  if (current === undefined) return;
   const version = reminder ? versionOf(reminder) : current.etag;
   if (isBackSince(context.outbound.get(item.id), version))
     throw stillInReminders(item);
@@ -1178,7 +1221,6 @@ async function sendOff(
   );
   if (kind === "list") session.dropList(id);
   else for (const one of [id, ...subtasks]) session.dropReminder(one);
-  return settleDelete(change, context);
 }
 
 async function changeList(
@@ -1267,9 +1309,9 @@ async function overtaken(
     session.took(answer);
     if (answer.made !== "deleted") made = answer.id;
   }
-  return made === undefined
-    ? settleDelete(change, context)
-    : sendOff(change, kept.kind, made, context, session, sending);
+  if (made !== undefined)
+    await sendOff(change, kept.kind, made, context, session, sending);
+  return settleDelete(change, context);
 }
 
 // A restored row comes back as the same reminder: nothing is made while
@@ -1303,6 +1345,9 @@ async function remade(
     return true;
   }
   if (session.reminder(link) !== undefined) return false;
+  // Reminders brings a reminder's subtasks back with it, so one that it lacks was
+  // deleted there since.
+  if (await context.isRevived(item)) return false;
   waitFor(item, drawn(change, inCollection), context, session);
   const into = movedTo(change, undefined, context);
   const was = own(item, writing) ? textOf(item, "list_id") : undefined;
@@ -1392,7 +1437,7 @@ export async function preflight(
     if (
       reminder === undefined ||
       kind === "purged" ||
-      isBackSince(held, versionOf(reminder))
+      isBack(change, reminder, context)
     )
       continue;
     const takes = session.subtasksOf(link).map((one) => `reminder:${one}`);

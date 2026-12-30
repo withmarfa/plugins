@@ -325,8 +325,6 @@ export class AppleNotesStub {
     const note = this.must(id);
     this.notes.delete(id);
     this.deleted.set(id, note);
-    for (const [at, one] of this.attachments)
-      if (one.note === id) this.attachments.delete(at);
   }
 
   /** Brings a note back from Recently Deleted on the phone. */
