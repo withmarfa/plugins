@@ -184,6 +184,8 @@ class Unit {
   private heard: Value | undefined;
   // As it stood when the last run that ended well heard it.
   private known: Value;
+  // As a run last heard it while the item's row was in the bin.
+  private knownInBin: Value | undefined;
   // When a person last set it in Marfa, though it was undone since.
   setAt = 0;
   // Sent with no answer, by when, until a run that ended well read the service.
@@ -366,7 +368,8 @@ class Unit {
       this.aside = undefined;
       this.asides.clear();
     }
-    if (!inBin) this.known = heard;
+    if (inBin) this.knownInBin = heard;
+    else this.known = heard;
     this.unwritten.clear();
     for (const [value, at] of this.unanswered)
       if (read !== undefined && at < read) this.unanswered.delete(value);
@@ -397,6 +400,12 @@ class Unit {
         if (from !== undefined) from.reached = true;
       marfa.from = service.from = alike;
     }
+  }
+
+  // From what a run had heard, though it may only have put back what was agreed.
+  wasSetSinceBin(): boolean {
+    const before = this.before("service");
+    return before !== undefined && before === this.knownInBin;
   }
 
   contested(): boolean {
@@ -2460,6 +2469,7 @@ class Sequence {
       !unit.raced &&
       !unit.disputed &&
       !unit.contested() &&
+      !unit.wasSetSinceBin() &&
       // A run hears of a move there, though Marfa can't show it.
       !unit.wasSet("service", unheld)
     )
