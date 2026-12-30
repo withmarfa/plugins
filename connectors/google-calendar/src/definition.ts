@@ -95,6 +95,7 @@ export function connector(options?: GoogleOptions) {
     ],
     carries: () => [eventType],
     connections,
+    onePlace: [inCalendar],
     settings,
     signIn,
     async run(context) {

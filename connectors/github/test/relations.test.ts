@@ -842,6 +842,20 @@ describe("a change of which GitHub took some relations", () => {
       expect(parents()).toEqual([[first.node], [first.node]]);
     });
 
+    it("and keeps the later parent where GitHub's user moved it too, and names the other", async () => {
+      const third = github.addIssue(github.repositories[0] ?? expect.fail());
+      await once();
+      move(second);
+      issue.parent = third.node;
+      issue.updated_at = new Date(Date.now() + 3_600_000).toISOString();
+      expect(await once()).toContain(
+        `the vendor moved ${row(issue.node).id} later`,
+      );
+      await once();
+      expect(asked()).toEqual([]);
+      expect(parents()).toEqual([[third.node], [third.node]]);
+    });
+
     it("and leaves it under the first where GitHub refuses the other", async () => {
       const elsewhere = github.addIssue(github.addRepository("other/tracker"));
       await once();

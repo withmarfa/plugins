@@ -523,6 +523,44 @@ describe("text added in Marfa", () => {
   });
 });
 
+describe("a note's folder", () => {
+  const folders = (row: Row) => w.marfa.targetsOf(row.id, "in-collection");
+  const takeOut = (row: Row) => {
+    for (const one of w.marfa.edges.filter(
+      ({ from_id: from, edge_type: type }) =>
+        from === row.id && type === "in-collection",
+    ))
+      w.marfa.removeEdge(one.id);
+  };
+
+  it("is the later one where both sides moved the note, and the other is named", async () => {
+    const [work, home] = [w.bridge.folder("Work"), w.bridge.folder("Home")];
+    const { note, row } = await held("First");
+    takeOut(row);
+    w.marfa.drawEdge(row.id, folderRow(w, work.id).id, "in-collection");
+    w.bridge.edit(note.id, { folder: home.id });
+    await ok(w);
+    expect(problems(w)[`move-lost:${row.id}`]).toContain(
+      folderRow(w, work.id).id,
+    );
+    await ok(w);
+    expect(w.bridge.notes.get(note.id)?.folder).toBe(home.id);
+    expect(folders(row)).toEqual([folderRow(w, home.id).id]);
+    expect(writes(/./)).toEqual([]);
+  });
+
+  it("stays where a person took the note out of it, with a condition", async () => {
+    const { note, row } = await held("First");
+    takeOut(row);
+    await ok(w);
+    const folder = folderRow(w, note.folder).id;
+    expect(problems(w)[`one-place:${row.id}:in-collection`]).toContain(folder);
+    expect(folders(row)).toEqual([folder]);
+    await ok(w);
+    expect(problems(w)).toEqual({});
+  });
+});
+
 describe("a write whose answer was lost", () => {
   it("to another folder goes back where the person moved the note back since", async () => {
     const work = w.bridge.folder("Work");

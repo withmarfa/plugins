@@ -15,6 +15,8 @@ Just before the connector changes an event, it asks Google for the event. If the
 
 Google takes the start and end of an event together, so a change of one is sent with the other as Google has it at that moment. If the event would then end before it starts, nothing is sent, and the condition `change-refused:<id>` says which of the two to change as well.
 
+An event is on one calendar. To move it, connect it to another calendar in Marfa. Where someone moved it in Google too, the later move stands, with a condition that names the other. An event that you take off its calendar and put on no other stays where it is, with a condition.
+
 ## Deleting and restoring
 
 An event you move to Marfa's bin is deleted in Google Calendar, and a purge after that sends nothing. Restore the row in Marfa, and the same event comes back in Google.

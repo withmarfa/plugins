@@ -94,6 +94,7 @@ export function connectorWith(
         to_type_constraints: [taskType],
       },
     ],
+    onePlace: [inCollection],
     settings,
     signIn,
     carries: (env) => (env.google_tasks_read_only ? [] : [taskType, listType]),
