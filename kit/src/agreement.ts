@@ -283,6 +283,10 @@ export interface Agreement {
   // What the vendor changed of a row in the bin since the two sides agreed, which
   // the row takes once it is out of the bin. `Store.set` carries it until then.
   newer?: Newer;
+  // The vendor changed its item while the row was in the bin, and nothing of that
+  // is kept: the `rejoined` of the kind from which on a full read has brought it.
+  // `0` where the vendor declined the row's trash and has changed nothing since.
+  missed?: number;
   // The `since` of the beginning of its kind the row was settled for, `unsettled`
   // or as `settledPartly` answers.
   settled?: string;
