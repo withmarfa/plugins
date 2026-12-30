@@ -685,8 +685,10 @@ class Sequence {
   >();
   // Those whose note no run has yet looked for in its new place, which is empty.
   private readonly emptied = new Set<Thing>();
-  // Those that the service leaves out of what it lists until the runs that settle.
+  // Those that the service leaves out of what it lists, or lists without saying
+  // what their note is, until the runs that settle.
   private readonly unlisted = new Set<string>();
+  private readonly unnoted = new Set<string>();
   // What the kit wrote of the kind in the last run that ended well, and in this.
   private written = "";
   private writes = "";
@@ -901,11 +903,14 @@ class Sequence {
     // by the first read after it.
     const keeps =
       compared === undefined &&
-      this.chance(0.15) &&
-      this.faulty &&
+      ((this.chance(0.15) && this.faulty) || this.unnoted.has(one.id)) &&
       !one.fresh &&
       (one.open || this.held.revive === undefined);
-    const kept = keeps ? [this.pick(this.fields)] : [];
+    const kept = !keeps
+      ? []
+      : this.unnoted.has(one.id)
+        ? ["note"]
+        : [this.pick(this.fields)];
     if (keeps) this.left.add(one.id);
     const value = (name: string) => {
       const unit = one.units.get(name);
@@ -1207,8 +1212,11 @@ class Sequence {
     const read = [...this.things.values()].filter(({ fresh }) => !fresh);
     const one = read[Math.floor(this.listDraw() * read.length)];
     if (one === undefined) return;
-    this.unlisted.add(one.id);
-    this.steps.push(`the service stops listing ${one.id}`);
+    const isListed = this.listDraw() < 0.5;
+    (isListed ? this.unnoted : this.unlisted).add(one.id);
+    this.steps.push(
+      `the service stops listing ${isListed ? "the note of " : ""}${one.id}`,
+    );
   }
 
   // What `remake` finds gone at the service, and the name it gives each again.
@@ -1650,6 +1658,7 @@ class Sequence {
     if (ways.length === 0) return;
     const way = !this.on ? "on" : waiting ? "with its rows" : this.pick(ways);
     if (waiting && this.onto === other) return;
+    if (this.listDraw() < 0.5) this.unlist();
     for (const id of this.twins.keys()) this.dropTwin(id);
     this.look();
     if (way === "back") this.forgetOwners();
@@ -2595,12 +2604,12 @@ class Sequence {
         if (this.remaps && this.chance(this.returns ? 0.6 : 0.3)) this.remap();
         this.twin();
         this.changeMine();
-        if (this.remaps && this.listDraw() < 0.15) this.unlist();
         await this.sync(this.chance(0.7));
       }
       if (!this.on) this.remap();
       this.mendParts();
       this.unlisted.clear();
+      this.unnoted.clear();
       this.settling = true;
       for (let runs = 0; runs < 3; runs += 1) await this.sync(false);
       this.settling = false;
