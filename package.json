@@ -16,6 +16,7 @@
     "test": "vitest run",
     "connectors:generate": "node --experimental-strip-types scripts/connector-plugins.ts",
     "connectors:check": "node --experimental-strip-types scripts/connector-plugins.ts --check",
+    "kit:compare": "node --experimental-strip-types scripts/compare-kits.ts",
     "proof": "node scripts/dist/proof/main.js"
   },
   "devDependencies": {
