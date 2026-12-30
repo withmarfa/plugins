@@ -711,7 +711,7 @@ describe("each job reads its answer", () => {
   it("runs the tests on the oldest Node the runtime supports and on the pinned one", () => {
     const tests = jobs["tests"];
     expect(parseJobs()["tests"]?.strategy?.matrix).toEqual({
-      shard: [1, 2, 3],
+      shard: [1, 2, 3, 4],
       node: [22, "pinned"],
     });
     const setup = (tests?.steps ?? []).find((step) =>
@@ -801,10 +801,13 @@ describe("each job reads its answer", () => {
   });
 
   it("shards the tests and the proof, each shard on its own, with the count from the matrix", () => {
-    for (const name of ["tests", "proof"]) {
+    for (const [name, shards] of [
+      ["tests", [1, 2, 3, 4]],
+      ["proof", [1, 2, 3]],
+    ] as const) {
       const job = parseJobs()[name];
       expect(job?.strategy?.["fail-fast"], name).toBe(false);
-      expect(job?.strategy?.matrix?.shard, name).toEqual([1, 2, 3]);
+      expect(job?.strategy?.matrix?.shard, name).toEqual(shards);
     }
     expect(commands("proof")).toContain(
       "pnpm proof --shard ${{ matrix.shard }}/${{ strategy.job-total }}",
@@ -814,10 +817,10 @@ describe("each job reads its answer", () => {
     );
     // The tests also fan out over the Node versions, so `job-total` is not
     // the number of shards: the matrix says how many there are.
-    expect(parseJobs()["tests"]?.strategy?.matrix?.shard).toHaveLength(3);
+    expect(parseJobs()["tests"]?.strategy?.matrix?.shard).toHaveLength(4);
     expect(test?.env).toEqual({
       SCOPE: "${{ needs.changes.outputs.scope }}",
-      SHARD: "${{ matrix.shard }}/3",
+      SHARD: "${{ matrix.shard }}/4",
       MARFA_SANDBOX_BIN:
         "${{ matrix.node == 'pinned' && format('{0}/cargo/x86_64-unknown-linux-musl/release/sandbox', runner.temp) || '' }}",
     });
@@ -843,7 +846,7 @@ describe("each job reads its answer", () => {
     expect(limits).toEqual({
       changes: 5,
       checks: 10,
-      tests: 20,
+      tests: 30,
       proof: 45,
       plugins: 10,
       bundles: 25,
