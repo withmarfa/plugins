@@ -85,7 +85,7 @@ If you map the `reminder` kind onto `core.task`, or `list` onto `core.collection
 
 Put a reminder in Marfa's bin and then recover it from Recently Deleted in Reminders, and its row comes out of the bin at the next run, with its list, its tags and a condition that says so. The subtasks that Reminders brings back with it come out of the bin too.
 
-- **An answer that was lost.** If the bridge never answers whether Reminders deleted the reminder, the connector deletes it again only if it shows no change since. If it changed by then, it stays in Reminders and its row comes out of the bin the same way. An edit made on your phone counts as a recovery here, because Reminders doesn't tell the two apart.
+- **An answer that was lost.** If the bridge never answers whether Reminders deleted the reminder, the connector deletes it again only if it shows no change since. If it changed by then, it stays in Reminders and its row comes out of the bin the same way. Any change counts as a recovery here, such as an edit on your phone or a late iCloud upload, because Reminders doesn't tell them apart.
 - **A second time in the bin.** If you restore the row in Marfa and put it in the bin again before a run, the later act counts: a reminder recovered before that is deleted again, and one recovered after it stays.
 - **A subtask recovered alone.** If a subtask went to the bin with the reminder above it, recovering only the subtask doesn't bring its row back. Recover the reminder above it, or restore the row in Marfa.
 - **A row purged first.** If you delete the row for good in Marfa before a run sees the recovery, the reminder stays in Reminders, with a condition that names it.

@@ -99,7 +99,7 @@ Which rows Marfa purges:
 
 Marfa leaves every other row of a locked note as it is, raises no condition for it and writes nothing of it to Notes:
 
-- **A row in the bin**, whoever put it there. It stays until you purge or restore it, or the bin's retention ends. A row that Marfa put there because Notes locked the note also comes back once Notes unlocks it.
+- **A row in the bin**, whoever put it there. It stays until you purge or restore it, or the bin's retention ends. A row that Marfa put there because Notes locked the note also comes back once Notes unlocks it, unless the lock gave the note a new identifier.
 - **A row you restore from the bin** after Marfa put it there because Notes locked the note. It keeps its text and files.
 - **A row another source wrote**, such as a note you made in Marfa that the connector then made in Notes.
 
