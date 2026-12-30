@@ -532,10 +532,12 @@ export interface Change {
    */
   readonly agreed?: Readonly<Record<string, JsonValue>>;
   /**
-   * When a create, remake, or trash or purge overtaking one whose answer was
-   * lost (or a trash of a row whose create got no link, carried with none even
-   * if the row has one since) was first sent, so the vendor may hold what it
+   * When a create or remake was first sent, so the vendor may hold what it
    * made: look there before making another, or delete it.
+   *
+   * A trash or purge has it only where it overtakes one in the outbound journal.
+   * A trash also has it where a create never linked its row, and goes with no
+   * link even if the row has one since.
    *
    * It may be long ago, so a match can belong to another row, which `setLink`
    * refuses.

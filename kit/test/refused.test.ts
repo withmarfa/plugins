@@ -127,6 +127,44 @@ describe("a change the vendor refuses", () => {
     );
     expect(conditions()).toEqual({});
   });
+
+  it.each([
+    ["leaves the outbound journal", false],
+    ["stays in the outbound journal after a try that got no answer", true],
+  ])("to make a restored row again %s", async (_, isLost) => {
+    const held = vendor([one]);
+    held.journaled = true;
+    await harness.twoWay(held);
+    const row = harness.server.row("a:1");
+    harness.server.trash(row.id);
+    await harness.twoWay(held);
+    harness.server.restore(row.id);
+    held.entries = [];
+    held.gone = new Map([[row.id, "v1-again"]]);
+    if (isLost) {
+      held.unreachable = new Set([row.id]);
+      await harness.twoWay(held);
+      held.unreachable = undefined;
+    }
+    held.refused = new Map([[row.id, "the project is archived"]]);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(conditions()[`change-refused:${row.id}`]).toContain(
+      "the project is archived",
+    );
+    expect(harness.server.states.get("test")?.["outbound"] ?? []).toHaveLength(
+      isLost ? 1 : 0,
+    );
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.remakes).toHaveLength(isLost ? 2 : 1);
+
+    held.refused = undefined;
+    harness.server.edit(row.id, { title: "One, back" });
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.byId(row.id).properties["vendor_id"]).toBe(
+      "v1-again",
+    );
+    expect(conditions()).toEqual({});
+  });
 });
 
 describe("what a refusal remembers", () => {

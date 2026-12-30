@@ -2731,6 +2731,18 @@ describe("a comment made or restored in Marfa that waits to be posted", () => {
     github.listLate = true;
     expect(await ok()).toContain("lists nothing it made yet");
   };
+  // Posted again by its restore, with GitHub's answer lost.
+  const restored = async (thread: Thread): Promise<string> => {
+    const id = say(thread);
+    await ok();
+    marfa.trash(id);
+    await ok();
+    marfa.restore(id);
+    await unanswered();
+    expect(onGitHub()).toEqual(["Ours"]);
+    return id;
+  };
+
   it.each(threads)(
     "waits on the %s while the repository is out of the App, and is posted once it's back",
     async (thread) => {
@@ -2796,4 +2808,148 @@ describe("a comment made or restored in Marfa that waits to be posted", () => {
       expect(conditions()).toEqual([]);
     },
   );
+
+  it.each([
+    ["issue", "trashed"],
+    ["issue", "purged"],
+    ["discussion", "purged"],
+    ["discussion comment", "trashed"],
+  ] as const)(
+    "is deleted from the %s where it was %s after GitHub's answer was lost, once the repository can be read",
+    async (thread, left) => {
+      const id = await restored(thread);
+      marfa.trash(id);
+      if (left === "purged") marfa.purgeById(id);
+      repository.installation = 2;
+      await ok();
+      expect(await ok()).toContain("1 change waits: someone/tracker isn't");
+      expect(onGitHub()).toEqual(["Ours"]);
+      repository.installation = 1;
+      await ok();
+      await ok();
+      await settled();
+      expect(onGitHub()).toEqual([]);
+      expect(inMarfa()).toEqual(left === "purged" ? [] : [[id, "trashed"]]);
+      expect(conditions()).toEqual([]);
+    },
+  );
+
+  it("is let go where it was trashed after a post that never landed", async () => {
+    const id = await restored("issue");
+    const [, posted] = github.comments;
+    if (posted === undefined) throw new Error("nothing was posted");
+    posted.deleted = true;
+    marfa.trash(id);
+    const before = github.writes().length;
+    await ok();
+    await settled();
+    expect(github.writes()).toHaveLength(before);
+    expect(conditions()).toEqual([]);
+  });
+
+  it("isn't posted a third time where its restore got no answer, and it was trashed and restored again meanwhile", async () => {
+    const id = await restored("discussion");
+    marfa.trash(id);
+    repository.installation = 2;
+    await ok();
+    await ok();
+    repository.installation = 1;
+    await ok();
+    marfa.restore(id);
+    await ok();
+    await settled();
+    expect(onGitHub()).toEqual(["Ours"]);
+    expect(inMarfa()).toEqual([[id, "active"]]);
+  });
+
+  it.each(["issue", "discussion"] as const)(
+    "stays on the %s where it was purged after somebody changed it on GitHub, and comes in as an item",
+    async (thread) => {
+      const id = await restored(thread);
+      const theirs = `Edited there\n\n${markOf(id)}`;
+      if (thread === "issue") {
+        const posted = github.comments.at(-1);
+        if (posted === undefined) throw new Error("nothing was posted");
+        github.editComment(posted, theirs);
+      } else {
+        const posted = github.discussionComments.at(-1);
+        if (posted === undefined) throw new Error("nothing was posted");
+        github.editDiscussionComment(posted, theirs);
+      }
+      marfa.trash(id);
+      marfa.purgeById(id);
+      expect(await ok()).toContain("somebody changed its comment on GitHub");
+      await ok();
+      expect(onGitHub()).toEqual(["Edited there"]);
+      expect(inMarfa()).toEqual([[expect.not.stringMatching(id), "active"]]);
+    },
+  );
+
+  it("is deleted once its kind is written again, where it was purged meanwhile, and a condition names it until then", async () => {
+    const id = await restored("issue");
+    marfa.trash(id);
+    marfa.purgeById(id);
+    const readOnly = { github_read_only: "comment" };
+    await ok(readOnly);
+    await ok(readOnly);
+    expect(onGitHub()).toEqual(["Ours"]);
+    expect(inMarfa()).toEqual([]);
+    expect(conditions()).toContain(`outbound-pending:${id}`);
+    await ok();
+    await settled();
+    expect(onGitHub()).toEqual([]);
+    expect(conditions()).toEqual([]);
+  });
+
+  it("is deleted where it was purged with its issue", async () => {
+    await restored("issue");
+    const { id } = row(issue.node);
+    marfa.trash(id);
+    await ok();
+    marfa.purgeById(id);
+    await ok();
+    await settled();
+    expect(onGitHub()).toEqual([]);
+    expect(inMarfa()).toEqual([]);
+  });
+
+  it("is deleted where the run ended with the post, and it was trashed", async () => {
+    const id = say("issue");
+    await ok();
+    marfa.trash(id);
+    await ok();
+    marfa.restore(id);
+    const stopped = started();
+    github.onAsked = ({ method, path }) => {
+      if (method === "POST" && path.endsWith("/comments"))
+        stopped.child.kill("SIGKILL");
+    };
+    await expect(stopped).rejects.toThrow();
+    github.onAsked = undefined;
+    marfa.holder = undefined;
+    expect(onGitHub()).toEqual(["Ours"]);
+    marfa.trash(id);
+    await settled();
+    expect(onGitHub()).toEqual([]);
+    expect(inMarfa()).toEqual([[id, "trashed"]]);
+  });
+
+  it("waits unsent while many others have no answer yet", async () => {
+    const ids = ["1", "2", "3"].map((one) =>
+      say("discussion", one.repeat(60_000)),
+    );
+    await ok();
+    for (const id of ids) marfa.trash(id);
+    await ok();
+    for (const id of ids) marfa.restore(id);
+    github.mutationsFailing = 9;
+    const asked = github.writes().length;
+    await ok();
+    expect(github.writes()).toHaveLength(asked + 2);
+    github.mutationsFailing = 0;
+    await ok();
+    await ok();
+    expect(onGitHub()).toHaveLength(3);
+    expect(conditions()).toEqual([]);
+  });
 });

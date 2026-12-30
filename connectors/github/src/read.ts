@@ -132,7 +132,7 @@ import {
 } from "./placed.js";
 import { ReadWhole } from "./read-whole.js";
 import { Stars, starsKept, type Reader } from "./stars.js";
-import { takeUnsettled, threads } from "./unsettled.js";
+import { isPostedIn, takeUnsettled, threads } from "./unsettled.js";
 import {
   askIssue,
   commentsOf,
@@ -1834,9 +1834,11 @@ async function writeComments(
             })
           ).flatMap((row) => linkOf(row) ?? []),
         );
+  const isPosted = isPostedIn(context);
   const inScope = comments.filter(
     (comment) =>
-      where.scope.has(numberOf(comment)) || held.has(comment.node_id),
+      !isPosted(comment.body ?? "") &&
+      (where.scope.has(numberOf(comment)) || held.has(comment.node_id)),
   );
   const missing = inScope.map(numberOf).filter((number) => !nodes.has(number));
   for (const [number, id] of await nodesOfNumbers(
@@ -2717,6 +2719,7 @@ async function readNamed(
       ),
     ),
   );
+  const isPosted = isPostedIn(context);
   await upsert(
     commentType,
     await fileNotes(
@@ -2724,9 +2727,11 @@ async function readNamed(
       commentType,
       await withMovedComments(
         context,
-        [...comments.values()].map((comment) =>
-          commentEntry(comment, privateIn(privacy, comment.repository.node)),
-        ),
+        [...comments.values()]
+          .filter(({ body }) => !isPosted(body))
+          .map((comment) =>
+            commentEntry(comment, privateIn(privacy, comment.repository.node)),
+          ),
         new Set(moves.keys()),
       ),
     ),

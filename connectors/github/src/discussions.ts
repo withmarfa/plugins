@@ -26,6 +26,7 @@ import {
   type HomesOf,
   type Placing,
 } from "./placed.js";
+import { isPostedIn } from "./unsettled.js";
 
 // Asked a little early, so a discussion GitHub shows late under an earlier time is still read.
 const overlap = 5 * 60 * 1000;
@@ -600,7 +601,10 @@ async function withoutBlanks(
 }
 
 type Reading = Placing &
-  Pick<RunContext<SettingsDeclaration>, "upsert" | "archive" | "log" | "hints">;
+  Pick<
+    RunContext<SettingsDeclaration>,
+    "upsert" | "archive" | "log" | "hints" | "pendingOutbound"
+  >;
 
 async function heldComments(
   context: Pick<Reading, "linkedEach">,
@@ -640,6 +644,7 @@ async function write(
   hidden: boolean,
   reposted: Reposted,
 ): Promise<void> {
+  const isPosted = isPostedIn(context);
   await context.upsert(
     discussionType,
     discussions.map((one) => discussionEntry(one, hidden)),
@@ -647,7 +652,11 @@ async function write(
   await context.upsert(
     commentType,
     ordered(
-      await withoutBlanks(context, [...comments.values()].flat(), reposted),
+      await withoutBlanks(
+        context,
+        [...comments.values()].flat().filter(({ body }) => !isPosted(body)),
+        reposted,
+      ),
     ).map((one) => discussionCommentEntry(one, hidden)),
   );
 }

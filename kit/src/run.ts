@@ -6312,9 +6312,14 @@ export async function runOnce<E extends SettingsDeclaration>(
         !supersedes &&
         isOpen
       ) {
-        // The agreement keeps a trash's refusal, and many whole records would
-        // fill the state.
-        if (change.kind === "trashed") outbound.delete(change.item.id);
+        // The agreement keeps the refusal, and many whole records would fill
+        // the state. An earlier try of a remake may have landed all the same.
+        const madeNothing =
+          operation === "remake" &&
+          held.advanced !== true &&
+          !uncertain.has(held.token);
+        if (change.kind === "trashed" || madeNothing)
+          outbound.delete(change.item.id);
         else
           outbound.set(change.item.id, {
             ...held,

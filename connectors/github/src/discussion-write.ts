@@ -2,6 +2,7 @@ import { GraphqlResponseError } from "@octokit/graphql";
 import {
   Declined,
   Refused,
+  settleDelete,
   Unreachable,
   type Change,
   type Entry,
@@ -14,6 +15,7 @@ import {
   discussionType,
   issueType,
   commentsOn,
+  markedFor,
   unmarked,
   type Discussion,
   type DiscussionComment,
@@ -63,6 +65,7 @@ import {
   type Context,
   type Place,
 } from "./write.js";
+import { declineChanged, keeper, postedFor, type Keep } from "./unsettled.js";
 
 const reasons = {
   resolved: "RESOLVED",
@@ -236,6 +239,9 @@ async function threadIsDiscussion(
   app: App,
 ): Promise<boolean> {
   const { item } = change;
+  const posted =
+    change.kind === "created" ? undefined : postedFor(context, item);
+  if (posted !== undefined) return posted.on === "discussion";
   const thread =
     change.kind === "created"
       ? change.connections?.[commentsOn]?.added[0]
@@ -482,10 +488,12 @@ async function carryComment(
   const binned = change.kind === "trashed" || change.kind === "purged";
   const sends = binned || change.changed.has("body");
   if (!sends && change.kind !== "restored") return undefined;
-  const found = await commentAt(context, app, item, node);
+  const found =
+    (await commentAt(context, app, item, node)) ??
+    (binned ? await postedAt(context, app, item) : undefined);
   if (found === undefined) {
     await goneOrWaits(context, app, change, "discussions");
-    return undefined;
+    return settleDelete(change, context);
   }
   // GitHub never moves a reply, and may name a blank comment as the one it answers.
   const answer = (comment: DiscussionComment): Entry =>
@@ -499,15 +507,24 @@ async function carryComment(
         : `${item.id} was written on GitHub by someone other than the App, so its edit in Marfa is not sent`,
     );
   }
+  declineChanged(context, change, found.comment.body);
   if (binned) holdUncounted(context, item);
   if (change.kind === "trashed") {
-    await keepComment(context, item, found.comment.body, answer(found.comment));
+    await keepComment(
+      context,
+      item,
+      found.comment.body,
+      answer({ ...found.comment, node }),
+    );
   }
   context.holdIfMoved(change, answer(found.comment));
   try {
     if (binned) {
-      await deleteDiscussionComment(octokit, node, { owner, repo });
-      return undefined;
+      await deleteDiscussionComment(octokit, found.comment.node, {
+        owner,
+        repo,
+      });
+      return await settleDelete(change, context);
     }
     return answer(
       await updateDiscussionComment(octokit, node, text(item, "body") ?? ""),
@@ -526,11 +543,32 @@ async function carryComment(
   }
 }
 
+// What an earlier try posted without an answer, for a row that went to the bin before a run linked it.
+async function postedAt(
+  context: Context,
+  app: App,
+  item: Item,
+): ReturnType<typeof commentAt> {
+  const posted = postedFor(context, item);
+  if (posted === undefined) return undefined;
+  const at = await discussionAt(context, app, item, posted.thread);
+  if (at === undefined) return undefined;
+  const made = await commentsMadeSince(
+    at.place,
+    app,
+    context.signal,
+    posted.thread,
+    posted.sent,
+  );
+  const ours = made.find((one) => markedFor(one.body, item.id));
+  return ours && { place: at.place, comment: ours.comment };
+}
+
 async function createComment(
   change: Change,
   context: Context,
   app: App,
-  onLinked?: (node: string) => void,
+  { keep, onLinked }: { keep?: Keep; onLinked?: (node: string) => void } = {},
 ): Promise<Entry | undefined> {
   const { item } = change;
   const thread =
@@ -554,7 +592,7 @@ async function createComment(
     return undefined;
   }
   const replyNode = thread?.type === commentType ? hostNode : undefined;
-  const { attempted } = change;
+  const attempted = change.attempted ?? postedFor(context, item)?.sent;
   const found = await discussionAt(context, app, item, discussionNode);
   if (found === undefined) {
     await goneOrWaits(
@@ -586,6 +624,10 @@ async function createComment(
         );
   let comment = made?.comment;
   if (comment === undefined) {
+    await keep?.(
+      { on: "discussion", thread: discussionNode, repository },
+      marked(item),
+    );
     const sent = new Date().toISOString();
     let linked = false;
     try {
@@ -651,7 +693,12 @@ export async function remakeDiscussions(
   const shown = await waiting(change, context, () =>
     shownAt(context, app, item, node),
   );
-  if (shown?.comment.deleted === false) return false;
+  // Once it is being posted again, GitHub has said that the old one is gone.
+  if (
+    shown?.comment.deleted === false &&
+    postedFor(context, item) === undefined
+  )
+    return false;
   holdUnagreed(change);
   return waiting(change, context, async () => {
     const again = await commentAgain(change, app, context.signal);
@@ -660,14 +707,20 @@ export async function remakeDiscussions(
         `${item.id} is gone from GitHub and was written there by someone other than the App, so it is not posted again under the App's name`,
       );
     }
-    const made = await createComment(again, context, app, (to) => {
-      noteReposted(context.state, node, to, shown !== undefined);
+    const made = await createComment(again, context, app, {
+      keep: keeper(change, context),
+      onLinked: (to) => {
+        noteReposted(context.state, node, to, shown?.comment.deleted === true);
+      },
     });
     if (made === undefined) {
       throw new Unreachable(
         `${item.id} could not be made again on GitHub, so its restore waits`,
       );
     }
+    const held = context.outbound.get(item.id);
+    if (held !== undefined)
+      await context.outbound.acknowledge(item.id, held.token, made);
     return true;
   });
 }

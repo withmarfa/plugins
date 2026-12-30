@@ -22,7 +22,9 @@ import {
   type App,
 } from "./github.js";
 import { commentsByNode, issuesByNode, repositoriesByNode } from "./graph.js";
+import type { Home } from "./placed.js";
 import type { Scope } from "./scope.js";
+import { postedFor, type Posted } from "./unsettled.js";
 import {
   allKept,
   botOf,
@@ -56,10 +58,19 @@ interface Doomed extends Deleting {
   readonly home: Home;
 }
 
-interface Home {
-  readonly node: string;
-  readonly name: string;
+interface Shown {
+  readonly kind: Kind;
+  readonly repository: Home;
+  readonly goes: (item: Item) => boolean;
 }
+
+// A comment posted without an answer counts as there, though it may have never landed.
+const postedAs = (posted: Posted | undefined): Shown | undefined =>
+  posted && {
+    kind: posted.on === "issue" ? "comment" : "discussion comment",
+    repository: posted.repository,
+    goes: () => true,
+  };
 
 // Has the rows wait for what GitHub did not answer. Throws any other error.
 type Fail = (
@@ -132,12 +143,13 @@ async function doomedOn(
 ): Promise<Doomed[]> {
   const kept = allKept(context);
   const going = all.filter((one) => takenOutOf(context, one) === undefined);
-  const found = new Map<
-    string,
-    { kind: Kind; repository: Home; goes: (item: Item) => boolean }
-  >();
+  const found = new Map<string, Shown>();
   const unseen = () =>
-    going.filter(({ item }) => !found.has(text(item, "github_id") ?? ""));
+    going.filter(
+      ({ item }) =>
+        postedFor(context, item) === undefined &&
+        !found.has(text(item, "github_id") ?? ""),
+    );
   const left = (type: string): string[] =>
     unseen().flatMap(({ item }) =>
       item.type === type ? [text(item, "github_id") ?? ""] : [],
@@ -205,7 +217,7 @@ async function doomedOn(
     );
   return going.flatMap(({ kind: change, item }): Doomed[] => {
     const id = text(item, "github_id") ?? "";
-    const one = found.get(id);
+    const one = found.get(id) ?? postedAs(postedFor(context, item));
     return one?.goes(item) !== true ||
       kept[one.repository.node] === undefined ||
       // By the setting as it is now: the read has yet to pause what it leaves out.
