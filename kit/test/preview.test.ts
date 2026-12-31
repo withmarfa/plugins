@@ -157,6 +157,28 @@ describe("a mapping preview", () => {
     );
   });
 
+  it("with a draft that takes part of an empty field answers what a run writes by it", async () => {
+    const mapping = {
+      enabled: true,
+      target_type: target,
+      tier: "feed",
+      fields: {
+        title: { from: "title" },
+        note: { template: "{{ note[:2] }}!" },
+      },
+    } as const;
+    const bare: Entry = { source_id: "a:2", properties: { title: "Two" } };
+    const preview = ask({ mapping });
+    expect(await harness.once(vendor([bare]))).toBe(exitCode.stopped);
+    harness.server.mapping.kinds["entry"] = { ...mapping };
+    harness.server.mapping.version = 2;
+    expect(await harness.once(vendor([bare]))).toBe(exitCode.stopped);
+    expect(answered(preview.id).result).toMatchObject({
+      properties: { note: "!" },
+    });
+    expect(harness.server.row("a:2").properties).toMatchObject({ note: "!" });
+  });
+
   it("with a draft renders though the key does not write the kind's own type, unless the draft lands there", async () => {
     const mapping = {
       enabled: true,

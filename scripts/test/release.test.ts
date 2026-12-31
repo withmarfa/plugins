@@ -850,6 +850,7 @@ describe("the release workflow", () => {
   interface Job {
     needs?: string | string[];
     if?: string;
+    uses?: string;
     "runs-on": string;
     permissions?: Record<string, string>;
     steps: {
@@ -873,9 +874,57 @@ describe("the release workflow", () => {
     readFileSync(join(root, ".github/workflows/release.yml"), "utf8"),
   ) as Workflow;
 
-  it("runs for a pushed version tag and by hand, and for no branch", () => {
-    expect(workflow.on.push).toEqual({ tags: ["v*"] });
-    expect(workflow.on.workflow_dispatch).toBeDefined();
+  // What a release's proof is checked against, in `host/src/proof.ts` and in
+  // `PLUGINS_RELEASES` of withmarfa/marfa's `marfa-proof` crate: this file at
+  // the tag as signer, a `push` event and a GitHub-hosted runner. Shipped
+  // verifiers cannot be changed, so the workflow is what has to hold.
+  function breaksProof(held: Workflow): string[] {
+    const broken: string[] = [];
+    if (JSON.stringify(held.on.push) !== '{"tags":["v*"]}')
+      broken.push("a push other than of a v* tag");
+    if (Object.keys(held.on).sort().join() !== "push,workflow_dispatch")
+      broken.push("triggers other than a push and a manual run");
+    let attesting = 0;
+    for (const [name, job] of Object.entries(held.jobs)) {
+      // A called workflow would be the signer in this one's place.
+      if (job.uses !== undefined) {
+        broken.push(`${name} calls a workflow`);
+        continue;
+      }
+      const attests = job.steps.some((step) =>
+        /^actions\/attest(-build-provenance)?@/.test(step.uses ?? ""),
+      );
+      if (!attests) continue;
+      attesting += 1;
+      if (job.if !== "${{ github.event_name == 'push' }}")
+        broken.push(`${name} attests for more than a push`);
+      const hosted = /^(ubuntu|macos|windows)-(latest|[\d.]+)(-arm)?$/;
+      if (typeof job["runs-on"] !== "string" || !hosted.test(job["runs-on"]))
+        broken.push(`${name} attests off a GitHub-hosted runner`);
+    }
+    if (attesting === 0) broken.push("no job attests");
+    return broken;
+  }
+
+  it("holds to what every verifier checks of a release's proof", () => {
+    expect(breaksProof(workflow)).toEqual([]);
+  });
+
+  it.each<[string, (copy: Workflow, publish: Job) => void]>([
+    ["a branch push", (copy) => (copy.on.push = { branches: ["main"] })],
+    ["a manual run that attests", (_, publish) => delete publish.if],
+    ["a self-hosted runner", (_, job) => (job["runs-on"] = "self-hosted")],
+    [
+      "a job that calls a workflow",
+      (copy) =>
+        (copy.jobs["attest"] = {
+          uses: "./.github/workflows/attest.yml",
+        } as Job),
+    ],
+  ])("would not hold with %s", (_, change) => {
+    const copy = structuredClone(workflow);
+    change(copy, copy.jobs["publish"] ?? expect.fail("no publish job"));
+    expect(breaksProof(copy)).not.toEqual([]);
   });
 
   it("holds no permission by default, and each job only the ones it uses", () => {

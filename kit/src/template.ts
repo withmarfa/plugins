@@ -1,4 +1,5 @@
 import type { Environment } from "minijinja-js";
+import { slicesAsLists, sliceNoneAsEmpty } from "./slices.js";
 
 // MiniJinja fuel: the render's time bound, which holds the same on every
 // machine.
@@ -26,7 +27,7 @@ export async function loadTemplates(): Promise<void> {
 export function templateNames(source: string): string[] {
   if (engine === undefined) return [];
   try {
-    return engine.undeclaredVariablesInStr(source, false);
+    return engine.undeclaredVariablesInStr(slicesAsLists(source), false);
   } catch {
     return [];
   }
@@ -49,7 +50,7 @@ export function render(
     return { fault: "the template engine was not loaded" };
   let text: string;
   try {
-    text = engine.renderStr(source, values);
+    text = engine.renderStr(sliceNoneAsEmpty(source), values);
   } catch (error) {
     const kind =
       typeof error === "object" && error !== null && "kind" in error
