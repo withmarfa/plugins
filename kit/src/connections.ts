@@ -194,6 +194,9 @@ function turnedAbout(edge: Edge, kind: ConnectionDefinition): Edge {
   };
 }
 
+// By edge type, its edges by the row each reaches, where a read listed them all.
+export type EdgeListings = Map<string, ReadonlyMap<string, readonly Edge[]>>;
+
 // A listing of the edge type costs a request for every 500 edges of that type
 // in the instance, the ones the key may not read included, and so serves many
 // rows; one request for each row serves few. It is given up when it takes more
@@ -202,6 +205,7 @@ function turnedAbout(edge: Edge, kind: ConnectionDefinition): Edge {
 async function readInbound(
   marfa: Marfa,
   reads: readonly Inbound[],
+  listings: EdgeListings,
 ): Promise<void> {
   const byEdge = new Map<string, Inbound[]>();
   for (const read of reads) {
@@ -212,7 +216,7 @@ async function readInbound(
   }
   for (const [edgeType, group] of byEdge) {
     const listed =
-      group.length < listedFrom
+      listings.has(edgeType) || group.length < listedFrom
         ? undefined
         : await marfa.edgesOfType(edgeType, group.length);
     if (listed !== undefined) {
@@ -220,6 +224,10 @@ async function readInbound(
       for (const edge of listed) {
         into.set(edge.to_id, [...(into.get(edge.to_id) ?? []), edge]);
       }
+      listings.set(edgeType, into);
+    }
+    const into = listings.get(edgeType);
+    if (into !== undefined) {
       for (const { kind, item, edges } of group) {
         for (const edge of into.get(item.id) ?? []) {
           edges.push(turnedAbout(edge, kind));
@@ -254,6 +262,7 @@ export async function readEdges(
   type: string,
   ids: readonly string[],
   kinds: Iterable<ConnectionDefinition>,
+  listings: EdgeListings = new Map(),
 ): Promise<Map<string, { item: Item; edges: Edge[] }>> {
   const declared = [...kinds];
   const found = await marfa.edgesFrom(
@@ -278,6 +287,7 @@ export async function readEdges(
           )
           .map(({ item, edges }) => ({ kind, item, edges })),
       ),
+    listings,
   );
   return found;
 }
@@ -444,10 +454,35 @@ export class Connections {
 
   async edgesOf(
     ids: readonly string[],
+    listings?: EdgeListings,
   ): Promise<Map<string, { item: Item; edges: Edge[] }>> {
     const [type] = this.lanes.keys();
     if (ids.length === 0 || type === undefined) return new Map();
-    return readEdges(this.marfa, type, ids, this.kinds.values());
+    return readEdges(this.marfa, type, ids, this.kinds.values(), listings);
+  }
+
+  // Those of these rows whose connections `settleEnds` and `differ` would leave.
+  async unchanged(
+    type: string,
+    ids: readonly string[],
+    listings: EdgeListings,
+  ): Promise<ReadonlySet<string>> {
+    const connects = [...this.kinds.values()].some(
+      (kind) => kind.from_type_constraints?.includes(type) !== false,
+    );
+    if (!connects) return new Set(ids);
+    const stand = new Set<string>();
+    const found = await this.edgesOf(ids, listings);
+    for (const [id, { item, edges }] of found) {
+      const agreement = this.store.get(id);
+      if (
+        agreement !== undefined &&
+        this.drawnHere(item, agreement, edges).length === 0 &&
+        !(await this.differ(item, agreement, edges))
+      )
+        stand.add(id);
+    }
+    return stand;
   }
 
   // The connections a new row's create draws, which `connect` then finds. Left
@@ -593,6 +628,23 @@ export class Connections {
     );
   }
 
+  // Those of a connection that means the same from both ends which are not agreed.
+  private drawnHere(
+    item: Item,
+    agreement: Agreement | undefined,
+    edges: readonly Edge[],
+  ): Edge[] {
+    const spec = this.lanes.get(item.type)?.spec;
+    return spec === undefined
+      ? []
+      : edges.filter(
+          ({ edge_type: type, to_id: other }) =>
+            this.symmetric.has(type) &&
+            !this.mirrored(forRow(spec, item), type) &&
+            agreement?.connections?.[type]?.includes(other) !== true,
+        );
+  }
+
   // Of a connection that means the same from both ends, a person can draw a
   // second from the other end, or put one there in its place. What is agreed goes
   // to the end that it runs from now, and of two, the agreed or else the first
@@ -600,18 +652,9 @@ export class Connections {
   async settleEnds(
     changed: ReadonlyMap<string, { item: Item; edges: Edge[] }>,
   ): Promise<void> {
-    const drawn = [...changed].flatMap(([id, { item, edges }]) => {
-      const spec = this.lanes.get(item.type)?.spec;
-      const agreed = this.store.get(id)?.connections;
-      return spec === undefined
-        ? []
-        : edges.filter(
-            ({ edge_type: type, to_id: other }) =>
-              this.symmetric.has(type) &&
-              !this.mirrored(forRow(spec, item), type) &&
-              agreed?.[type]?.includes(other) !== true,
-          );
-    });
+    const drawn = [...changed].flatMap(([id, { item, edges }]) =>
+      this.drawnHere(item, this.store.get(id), edges),
+    );
     const others = new Set(drawn.map((edge) => edge.to_id));
     await this.store.fetch(others);
     const unread = [...others].filter((id) => !changed.has(id));

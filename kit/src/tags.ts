@@ -466,6 +466,21 @@ export function tagsChanged(
   );
 }
 
+// Whether settling the row's tags again would leave both sides, and what is
+// agreed of them, as they are.
+export function tagsStand(
+  read: TaggedRow,
+  choice: TagChoice,
+  agreed: AgreedTags | undefined,
+): boolean {
+  if (agreed?.epoch !== epochOf(choice)) return false;
+  const quiet = new Set(["epoch", "held", "marks", "favorite", "left"]);
+  return (
+    Object.keys(agreed).every((key) => quiet.has(key)) &&
+    !tagsChanged(read, choice, agreed)
+  );
+}
+
 function statesAgreed(
   agreed: AgreedTags | undefined,
   choice: TagChoice,

@@ -1458,19 +1458,38 @@ export class Marfa {
     state: "any" | "active",
     edges: boolean,
   ): AsyncGenerator<Item[]> {
-    const reads = this.types?.reads(type) ?? [type];
     const include = this.included(type, edges);
-    const tagged = this.types?.holdsLink(type) === true;
-    let page: Item[] = [];
+    for await (const page of this.listedPages(type, state, include))
+      yield page.map(({ item }) => item);
+  }
+
+  // The same in every state, each with its tags where they are asked for.
+  taggedPages(type: string, withTags: boolean): AsyncGenerator<TaggedRow[]> {
+    const include = withTags ? "metadata" : this.included(type, false);
+    return this.listedPages(type, "any", include);
+  }
+
+  private async *listedPages(
+    type: string,
+    state: "any" | "active",
+    include: "edges" | "metadata" | "edges,metadata" | undefined,
+  ): AsyncGenerator<TaggedRow[]> {
+    const reads = this.types?.reads(type) ?? [type];
+    const tagged = include?.includes("metadata") === true;
+    let page: TaggedRow[] = [];
     for (const read of reads)
-      for await (const { item, tags } of this.raw.walkOwnRows(
+      for await (const { item: raw, tags } of this.raw.walkOwnRows(
         read,
         state,
         include,
       )) {
         // One of a type below the target is listed with it, and again as its own.
-        if (item.type !== read && reads.includes(item.type)) continue;
-        page.push(this.seen(item, tagged ? tags : undefined));
+        if (raw.type !== read && reads.includes(raw.type)) continue;
+        page.push({
+          item: this.seen(raw, tagged ? tags : undefined),
+          raw,
+          tags,
+        });
         if (page.length < listingPage) continue;
         yield await this.siftedPage(type, page);
         page = [];
@@ -1482,13 +1501,20 @@ export class Marfa {
   // every row under its link, which other pages may hold.
   private async siftedPage(
     type: string,
-    rows: readonly Item[],
-  ): Promise<Item[]> {
-    const links = rows.flatMap((row) =>
-      typeof row.source_id === "string" ? [] : (this.types?.linkBy(row) ?? []),
+    rows: readonly TaggedRow[],
+  ): Promise<TaggedRow[]> {
+    const links = rows.flatMap(({ item }) =>
+      typeof item.source_id === "string"
+        ? []
+        : (this.types?.linkBy(item) ?? []),
     );
     if (links.length > 0) await this.lookup(type, { links });
-    return this.sifted(rows);
+    return this.siftedRows(rows);
+  }
+
+  private async siftedRows(rows: readonly TaggedRow[]): Promise<TaggedRow[]> {
+    const items = await this.sifted(rows.map(({ item }) => item));
+    return rows.map((row, at) => ({ ...row, item: items[at] ?? row.item }));
   }
 
   // Subtypes included, each under its own name.
@@ -1512,8 +1538,7 @@ export class Marfa {
       "metadata",
     ))
       rows.push({ item: this.seen(raw, tags), raw, tags });
-    const items = await this.sifted(rows.map(({ item }) => item));
-    return rows.map((row, at) => ({ ...row, item: items[at] ?? row.item }));
+    return this.siftedRows(rows);
   }
 
   private async *walkReads(

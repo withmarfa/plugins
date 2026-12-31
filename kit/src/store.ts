@@ -795,6 +795,17 @@ export function withRefusal(
   return fits(bare) ? bare : undefined;
 }
 
+// Whether Marfa lists it for every run, as `Store.waiting` reads. A copy is
+// always listed, so a run knows it before it reads a row.
+export const isListed = (agreement: Agreement): boolean =>
+  agreement.waiting !== undefined ||
+  agreement.tags?.due === true ||
+  agreement.unsaid !== undefined ||
+  agreement.unsent !== undefined ||
+  holdsSent(agreement) ||
+  agreement.edges?.writing !== undefined ||
+  agreement.copy === true;
+
 interface AgreementWrite {
   readonly item_id: string;
   readonly waiting: boolean;
@@ -962,6 +973,15 @@ export class Store {
       if (known !== undefined) found.set(id, known);
     }
     return found;
+  }
+
+  isRead(id: string): boolean {
+    return this.read.has(id) || this.pending.has(id);
+  }
+
+  // Lets go of what `fetch` read of it, unless the run has changed it since.
+  release(id: string): void {
+    if (!this.pending.has(id)) this.read.delete(id);
   }
 
   private async recoverStatus(
@@ -1269,15 +1289,7 @@ export class Store {
       const link = this.linkKept(id, agreement);
       set.push({
         item_id: id,
-        // A copy is always listed, so a run knows it before it reads a row.
-        waiting:
-          agreement.waiting !== undefined ||
-          agreement.tags?.due === true ||
-          agreement.unsaid !== undefined ||
-          agreement.unsent !== undefined ||
-          holdsSent(agreement) ||
-          agreement.edges?.writing !== undefined ||
-          agreement.copy === true,
+        waiting: isListed(agreement),
         record: agreement,
         ...(link !== undefined && { link }),
       });
