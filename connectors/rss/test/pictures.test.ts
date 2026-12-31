@@ -36,6 +36,7 @@ import {
   maxPicturesPerRun,
   mayPass,
   privateHostsFor,
+  readEntries,
   savePictures,
   textHash,
   titleOf,
@@ -474,6 +475,65 @@ describe("the pictures an entry points to", () => {
     expect(manifest("e1")).toEqual(first);
     expect(asked).toEqual([]);
     expect(filesOf("e1")).toHaveLength(1);
+  });
+
+  describe("an entry whose row holds a manifest and a thumbnail", () => {
+    const named = () => ({ rss_feeds: `news=${base}/one.json` });
+    let held: Record<string, unknown>;
+
+    beforeEach(async () => {
+      pictures["/a.png"] = { body: Buffer.from(drawn(scene(32, 32))) };
+      documents["/one.json"] = [
+        { id: "e1", title: "One", image: at("/a.png") },
+      ];
+      expect((await once()).code).toBe(0);
+      const { rss_pictures, thumbnail } = entry("e1").properties;
+      expect(rss_pictures).toMatchObject({ saved: [at("/a.png")] });
+      expect(thumbnail).toMatch(/^data:image/);
+      held = { rss_pictures, thumbnail };
+      documents["/one.json"] = [
+        { id: "e1", title: "One, renamed", image: at("/a.png") },
+      ];
+    });
+
+    for (const [when, more] of [
+      ["its feed changes it", () => ({})],
+      ["its feed is given a name, and so its row another key", named],
+    ] as const)
+      it(`is written once, with both, when ${when}`, async () => {
+        const { id, version } = entry("e1");
+        expect((await once(undefined, more())).code).toBe(0);
+        expect(entry("e1")).toMatchObject({
+          id,
+          version: version + 1,
+          properties: { title: "One, renamed", ...held },
+        });
+      });
+
+    it("is not written when the read of what its row holds fails, and has both once it is", async () => {
+      const before = structuredClone(entry("e1"));
+      // The write that follows looks the row up alike, so only the first is refused.
+      let read = false;
+      marfa.refuseWhere(
+        "POST /items/lookup",
+        ({ body }) => {
+          if (read) return false;
+          read = Object.hasOwn(body as object, "source_ids");
+          return read;
+        },
+        500,
+        "unreadable",
+      );
+      const refused = await once();
+      expect(refused.output).toContain("unreadable");
+      expect(entry("e1")).toEqual(before);
+
+      expect((await once()).code).toBe(0);
+      expect(entry("e1").properties).toMatchObject({
+        title: "One, renamed",
+        ...held,
+      });
+    });
   });
 
   it("records a refused picture as not kept, and does not ask for it again until the text changes", async () => {
@@ -1194,11 +1254,7 @@ describe("a picture listed at an http address", () => {
     const saved: Row[] = [];
     const requested: string[] = [];
     const context = {
-      held: (type: string) =>
-        Promise.resolve({
-          rows: type === "rss.entry" ? [entry] : saved,
-          waiting: [],
-        }),
+      heldPages: (type: string) => [type === "rss.entry" ? [entry] : saved],
       archive: () => Promise.resolve(),
       derive: (_: string, _keys: readonly string[], values: unknown) => {
         Object.assign(entry.properties, values);
@@ -1252,8 +1308,9 @@ describe("a picture listed at an http address", () => {
       requested,
       properties: entry.properties,
       manifest: () => entry.properties["rss_pictures"],
-      run: () =>
+      run: async () =>
         savePictures(context as never, {
+          entries: await readEntries(context as never, true),
           // From the kit's source, as the fetch above is: its fetch reads
           // only private hosts its own module made.
           privateHosts: privateHostSet(
@@ -1397,11 +1454,7 @@ describe("the time a pass over pictures may take", () => {
     let clock = 0;
     let n = 0;
     const context = {
-      held: (type: string) =>
-        Promise.resolve({
-          rows: type === "rss.entry" ? entries : saved,
-          waiting: [],
-        }),
+      heldPages: (type: string) => [type === "rss.entry" ? entries : saved],
       archive: () => Promise.resolve(),
       derive: (_: string, keys: readonly string[], values: unknown) => {
         manifests.push([keys, values]);
@@ -1439,6 +1492,7 @@ describe("the time a pass over pictures may take", () => {
       },
     };
     const done = await savePictures(context as never, {
+      entries: await readEntries(context as never, true),
       privateHosts: privateHosts(undefined),
       now: () => clock,
       fetch: () => {
