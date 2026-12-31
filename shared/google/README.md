@@ -22,11 +22,11 @@ A Google connector declares `signIn: googleSignIn(scopes)`, which the generator 
 
 To sign in, the owner makes a **Web application** OAuth client, adds `<sign-in address>/connect/oauth/callback` as its authorized redirect URI, sets the client ID and secret, and runs `marfa plugins sign-in <connector>`. Marfa sends the owner's browser to Google, exchanges the code it gets back and keeps the refresh token as `google_refresh_token`. The connector never sees a code, and the owner never sees the token.
 
-Where the owner has not signed in, Marfa refuses the token with `connector_not_signed_in`, and `connectGoogle` raises the condition `google:sign-in` and throws `SettingsRefused`, so the process exits with code 4 and waits for the settings to change. It calls Google for nothing.
+Where the owner has not signed in, Marfa refuses the token with `connector_not_signed_in`, and `connectGoogle` raises the condition `google:sign-in` and throws `SettingsRefused`, so the process exits with code 4 and waits for the settings or the sign-in to change. It calls Google for nothing.
 
 ## Stopping for the owner
 
-Marfa answers `connector_sign_in_required` when Google ends a grant (`invalid_grant`) or refuses a client it does not know or has not authorized (`invalid_client` or `unauthorized_client`), and `connector_sign_in_settings_missing` when it cannot read the client ID or secret. A grant that belongs to another Google account than the connector's rows is refused by the connector itself. Only the owner can mend any of these, so the connector raises the condition and throws `SettingsRefused` with the condition's message, caused by the `GoogleError`. The kit fails the run and exits with code 4, and the connector's host waits for the settings or the sign-in to change instead of restarting it.
+Marfa answers `connector_sign_in_required` when Google ends a grant (`invalid_grant`) or refuses a client it does not know or has not authorized (`invalid_client` or `unauthorized_client`), and `connector_sign_in_settings_missing` when it cannot read the client ID or secret. A grant that belongs to another Google account than the connector's rows is refused by the connector itself. Only the owner can mend any of these, so the connector raises the condition and throws `SettingsRefused` with the condition's message, caused by the `GoogleError`. The kit fails the run and exits with code 4, and the connector's host waits for the settings or the sign-in to change instead of restarting it. The host can't see a new sign-in that replaces a refused account, because Marfa gives a token both before and after it. After you sign in again, run `marfa plugins run <name>`, or wait up to 30 minutes.
 
 ## Use in a connector
 
