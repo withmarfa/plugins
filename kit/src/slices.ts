@@ -33,7 +33,6 @@ function endsValue(tokens: readonly Token[], at: number): boolean {
   return /^["'\d)\]}]/.test(text);
 }
 
-// Walks back over `a.b`, `a[0]` and `a()` to where the expression starts.
 function startOf(
   tokens: readonly Token[],
   openers: ReadonlyMap<number, number>,
@@ -54,7 +53,6 @@ function startOf(
   }
 }
 
-// Reads one `{{ }}` or `{% %}` tag from `from`, and answers where it ends.
 function readTag(source: string, from: number, found: Slice[]): number {
   const tokens: Token[] = [];
   const openers = new Map<number, number>();
@@ -77,15 +75,10 @@ function readTag(source: string, from: number, found: Slice[]): number {
       const opened = stack.pop();
       if (opened === undefined) continue;
       openers.set(index, opened.index);
-      if (
-        text !== "]" ||
-        opened.colons.length === 0 ||
-        !endsValue(tokens, opened.index - 1)
-      )
-        continue;
+      if (text !== "]" || opened.colons.length === 0) continue;
       const start = startOf(tokens, openers, opened.index - 1);
-      // A filter's or a test's arguments cannot be sliced: the engine
-      // refuses the template, and says so of the owner's own text.
+      // A filter or a test written after `|` or `is` cannot be sliced: the
+      // engine refuses the template, and says so of the owner's own text.
       const before = tokens[start - 1]?.text;
       if (before === "|" || before === "is") continue;
       found.push({
@@ -129,15 +122,15 @@ function edited(source: string, edits: Edit[]): string {
   return text + source.slice(from);
 }
 
-// The template with `none` sliced as empty text. Every other value reaches
-// the slice as the engine holds it: a filter written in JavaScript would turn
-// `1.0` into `1`.
+// Built-in filters only: a filter written in JavaScript would turn `1.0` into
+// `1`. A list, not parentheses: after a test written bare, as in
+// `is eq title[:2]`, the engine reads `(` as the test's argument list.
 export function sliceNoneAsEmpty(source: string): string {
   return edited(
     source,
     slicesOf(source).flatMap(({ start, open }): Edit[] => [
-      [start, 0, "(["],
-      [open, 0, ", '']|reject('none')|first)"],
+      [start, 0, "[["],
+      [open, 0, ", '']|reject('none')|first][0]"],
     ]),
   );
 }
@@ -155,9 +148,9 @@ export function slicesAsLists(source: string): string {
           : "";
       return [
         [start, 0, "(["],
-        [open, 1, `,(${empty(open)}`],
-        ...colons.map((at): Edit => [at, 1, `),(${empty(at)}`]),
-        [close, 1, ")])"],
+        [open, 1, `,${empty(open)}`],
+        ...colons.map((at): Edit => [at, 1, `,${empty(at)}`]),
+        [close, 1, "])"],
       ];
     }),
   );

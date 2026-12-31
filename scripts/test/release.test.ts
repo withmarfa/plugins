@@ -887,7 +887,10 @@ describe("the release workflow", () => {
     let attesting = 0;
     for (const [name, job] of Object.entries(held.jobs)) {
       // A called workflow would be the signer in this one's place.
-      if (job.uses !== undefined) broken.push(`${name} calls a workflow`);
+      if (job.uses !== undefined) {
+        broken.push(`${name} calls a workflow`);
+        continue;
+      }
       const attests = job.steps.some((step) =>
         /^actions\/attest(-build-provenance)?@/.test(step.uses ?? ""),
       );
@@ -912,12 +915,10 @@ describe("the release workflow", () => {
     ["a manual run that attests", (_, publish) => delete publish.if],
     ["a self-hosted runner", (_, job) => (job["runs-on"] = "self-hosted")],
     [
-      "an attestation moved to a called workflow",
+      "a job that calls a workflow",
       (copy) =>
-        (copy.jobs["publish"] = {
+        (copy.jobs["attest"] = {
           uses: "./.github/workflows/attest.yml",
-          "runs-on": "",
-          steps: [],
         } as Job),
     ],
   ])("would not hold with %s", (_, change) => {

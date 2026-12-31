@@ -40,7 +40,7 @@ describe("rendering a mapping's template", () => {
 });
 
 describe("a template that takes part of a field", () => {
-  const empty = { title: null, meta: { name: null }, size: 2 };
+  const empty = { title: null, filter: null, meta: { name: null }, size: 2 };
 
   it("writes nothing for an empty one, however it is reached", () => {
     for (const template of [
@@ -51,6 +51,7 @@ describe("a template that takes part of a field", () => {
       "{{ meta['name'][:2][:1] }}",
       "{% set t = title %}{{ t[:2] }}",
       "{% for c in (title)[:2] %}{{ c }}{% endfor %}",
+      "{{ filter[:2] }}",
     ])
       expect(render(template, empty), template).toEqual({ text: "" });
     expect(
@@ -64,6 +65,12 @@ describe("a template that takes part of a field", () => {
       { text: "o\u{1F600}|\u{1F600}l\u00e9|['a', 'b']" },
     );
     expect(render("{{ [1.0, 2.0][:1] }}", {}).text).toBe("[1.0]");
+    expect(
+      render("{{ 'he' is eq t[:2] }}|{{ 'b' is in tags[:2] }}", {
+        t: "hello",
+        tags: ["a", "b", "c"],
+      }).text,
+    ).toBe("True|True");
     expect(render("{{ t[:2] }}{{ nothing[:2] }}", values).fault).toContain(
       "undefined value",
     );
@@ -81,6 +88,7 @@ describe("a template that takes part of a field", () => {
   it("names what a slice reads, wherever in it the name stands", () => {
     for (const [template, names] of [
       ["{{ title[:2] }}", ["title"]],
+      ["{{ set[:2] }}", ["set"]],
       ["{{ (title or other)[start:] | upper }}", ["other", "start", "title"]],
       ["{{ {'a': 1}.a[lo:hi:step][0] }}", ["hi", "lo", "step"]],
       ["{% set t = title %}{{ t[:t2[:1]] }}", ["t2", "title"]],
