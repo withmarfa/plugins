@@ -881,6 +881,33 @@ describe("a trash, purge and restore made in Marfa", () => {
     expect(w.marfa.byId(row.id).state).toBe("active");
   });
 
+  it("leaves in Raindrop a highlight that goes to the bin with its bookmark, and makes none on its restore", async () => {
+    const one = w.raindrop.bookmark("One");
+    const lit = w.raindrop.highlight(one._id, "Lit");
+    await ok();
+    const row = bookmarkRow(one._id);
+    const { id } = rowOf(`highlight:${lit._id}`);
+    const highlightWrites = () =>
+      sent("PUT", /^raindrop\//).filter((each) =>
+        JSON.stringify(each.body).includes("highlights"),
+      );
+    w.marfa.trash(row.id);
+    await ok();
+    await ok();
+    expect(w.marfa.byId(id).state).toBe("trashed");
+    w.marfa.restore(row.id);
+    await ok();
+    await ok();
+    expect(w.marfa.byId(id).state).toBe("active");
+    expect(highlightWrites()).toEqual([]);
+    expect(problems()).toEqual({});
+    // The witness: binned on its own, it is removed there.
+    w.marfa.trash(id);
+    await ok();
+    expect(highlightWrites()).toHaveLength(1);
+    expect(w.raindrop.bookmarks.get(one._id)?.highlights).toEqual([]);
+  });
+
   it.each([
     ["failed", 503],
     ["Raindrop refused", 403],
@@ -897,7 +924,8 @@ describe("a trash, purge and restore made in Marfa", () => {
         important: true,
         highlights: [{ ...lit, note: "Theirs" }],
       });
-      for (const id of ids) w.marfa.trash(id);
+      // The highlight goes on its own: one that goes with its bookmark stays.
+      for (const id of ids.toReversed()) w.marfa.trash(id);
       w.raindrop.refuse(/^PUT raindrop\//, status, undefined, 2);
       await ok();
       for (const id of ids) w.marfa.restore(id);
@@ -1216,15 +1244,19 @@ it("removes a highlight only once its bookmark's move to Trash was answered", as
   const one = w.raindrop.bookmark("One");
   const lit = w.raindrop.highlight(one._id, "Lit");
   await ok();
-  w.raindrop.refuse(new RegExp(`^PUT raindrop/${String(one._id)}$`), 503);
+  const move = new RegExp(`^PUT raindrop/${String(one._id)}$`);
+  const { id } = rowOf(`highlight:${lit._id}`);
+  w.raindrop.refuse(move, 503);
+  w.marfa.trash(id);
+  await ok();
+  w.raindrop.refuse(move, 503);
   w.marfa.trash(bookmarkRow(one._id).id);
   await ok();
-  w.raindrop.refuse(new RegExp(`^PUT raindrop/${String(one._id)}$`), 503);
-  w.marfa.trash(rowOf(`highlight:${lit._id}`).id);
-  await ok();
+  expect(problems()[`unreachable:${id}`]).toContain("waits until Raindrop");
   await ok();
   await ok();
   expect(w.raindrop.bookmarks.get(one._id)?.collection.$id).toBe(-99);
+  expect(w.raindrop.bookmarks.get(one._id)?.highlights).toEqual([]);
   expect(problems()).toEqual({});
 });
 
@@ -1255,7 +1287,9 @@ describe("a bookmark whose move to Trash got no answer", () => {
   it.each([1, 2])(
     "still goes to Trash with %s of its highlights just made in Marfa",
     async (count) => {
-      const made = ["First", "Second"].slice(0, count).map(lit);
+      const passages = ["First", "Second"].slice(0, count);
+      const made = passages.map(lit);
+      const states = () => made.map(({ id }) => w.marfa.byId(id).state);
       w.marfa.trash(row);
       w.raindrop.refuse(moves(), 503, undefined, 1 + count);
       await ok();
@@ -1264,9 +1298,13 @@ describe("a bookmark whose move to Trash got no answer", () => {
       await ok();
       await ok();
       ends(-99, "trashed");
-      expect(made.map(({ id }) => w.marfa.byId(id).state)).toEqual(
-        made.map(() => "active"),
-      );
+      expect(texts()).toEqual([]);
+      expect(states()).toEqual(made.map(() => "trashed"));
+      w.marfa.restore(row);
+      await ok();
+      ends(-1, "active");
+      expect(states()).toEqual(made.map(() => "active"));
+      expect(texts()).toEqual(passages);
     },
   );
 
