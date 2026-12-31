@@ -4596,6 +4596,21 @@ export async function runOnce<E extends SettingsDeclaration>(
           .list()
           .filter((row) => row.type === type)
           .map((row) => shownWaiting(row, lane(type).spec.link));
+  // Each page takes its own turn, so the caller may write between two.
+  const heldPagesIn =
+    (
+      turn: <T>(work: () => Promise<T>) => Promise<T>,
+    ): RunContext<E>["heldPages"] =>
+    (type, options) => ({
+      async *[Symbol.asyncIterator]() {
+        const pages = heldPages(type, options);
+        for (;;) {
+          const page = await turn(() => pages.next());
+          if (page.done === true) return;
+          yield page.value;
+        }
+      },
+    });
   const context: RunContext<E> = {
     waitUntil,
     accessToken,
@@ -4673,6 +4688,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         drops,
         known: (type, keys) => serial(scope, () => known(type, keys)),
         held: (type, options) => serial(scope, () => heldRows(type, options)),
+        heldPages: heldPagesIn((work) => serial(scope, work)),
         inspect: (type, by) => serial(scope, () => inspect(type, by)),
         written,
         tables: tablesIn((work) => serial(scope, work)),
@@ -4697,6 +4713,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     drops,
     known: (type, keys) => unscoped(() => known(type, keys)),
     held: (type, options) => unscoped(() => heldRows(type, options)),
+    heldPages: heldPagesIn(unscoped),
     inspect: (type, by) => unscoped(() => inspect(type, by)),
     written,
     tables: tablesIn(unscoped),
@@ -5089,6 +5106,14 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (!ownersItem(spec, row)) return true;
     return spec.ownerItems?.sync === true;
   };
+  // Whether a row of the type carries its link, or is one the connector wrote.
+  const isHeld = (type: string, row: Item, state: "any" | "active") => {
+    const { rows, spec } = lane(type);
+    return spec.link === undefined ||
+      (state === "any" && row.source === spec.source)
+      ? row.source === spec.source
+      : rows.linkOf(row.properties) !== undefined;
+  };
   const listHeld = async (
     type: string,
     options: Parameters<RunContext<E>["held"]>[1],
@@ -5113,11 +5138,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       (state === "any" || row.state === "active") &&
       (scope === "connector"
         ? connectorHolds(row)
-        : options?.includeUnlinked === true ||
-          (spec.link === undefined ||
-          (state === "any" && row.source === spec.source)
-            ? row.source === spec.source
-            : rows.linkOf(row.properties) !== undefined));
+        : options?.includeUnlinked === true || isHeld(type, row, state));
     const owned = (row: Item) =>
       spec.otherKind?.(row) === undefined &&
       (forRow(spec, row).owned !== false || !ownersItem(spec, row));
@@ -5149,6 +5170,28 @@ export async function runOnce<E extends SettingsDeclaration>(
     ),
     waiting: waitingOf(type),
   });
+  const heldPages = async function* (
+    type: string,
+    {
+      fields,
+      state = "active",
+      edges = false,
+    }: Parameters<RunContext<E>["heldPages"]>[1],
+  ): AsyncGenerator<Item[]> {
+    const { rows, spec } = lane(type);
+    if (spec.off !== undefined) return;
+    for await (const page of setup.marfa.rowPages(type, state, edges)) {
+      const held = page.filter(
+        (row) =>
+          row.type === type &&
+          // Whose link an owner's item holds is known only with every row read.
+          !ownersItem(spec, row) &&
+          isHeld(type, row, state) &&
+          spec.otherKind?.(row) === undefined,
+      );
+      if (held.length > 0) yield rows.shown(held, fields);
+    }
+  };
   // The rows the connector was handed since more was marked as sent of them.
   const vendorAsked = new Set<string>();
   const alikeLinkOf = (id: string): string | undefined => {

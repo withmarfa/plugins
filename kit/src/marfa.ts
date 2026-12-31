@@ -1410,6 +1410,15 @@ export class Marfa {
     this.landed.writes += 1;
   }
 
+  private included(
+    type: string,
+    edges: boolean,
+  ): "edges" | "metadata" | "edges,metadata" | undefined {
+    if (this.types?.holdsLink(type) !== true)
+      return edges ? "edges" : undefined;
+    return edges ? "edges,metadata" : "metadata";
+  }
+
   /**
    * `/items?type=` matches subtypes, so callers filter by exact type.
    *
@@ -1429,13 +1438,7 @@ export class Marfa {
     const walk = this.walkReads(
       type,
       state,
-      edges
-        ? tagged
-          ? "edges,metadata"
-          : "edges"
-        : tagged
-          ? "metadata"
-          : undefined,
+      this.included(type, edges),
       bound?.most,
     );
     for await (const { item, tags } of walk) {
@@ -1446,6 +1449,45 @@ export class Marfa {
       counted = rows.filter((one) => bound.counts(one)).length;
       if (counted >= bound.most) return rows;
     }
+    return this.sifted(rows);
+  }
+
+  // The rows of `ownRows`, each once, up to a listing page at a time.
+  async *rowPages(
+    type: string,
+    state: "any" | "active",
+    edges: boolean,
+  ): AsyncGenerator<Item[]> {
+    const reads = this.types?.reads(type) ?? [type];
+    const include = this.included(type, edges);
+    const tagged = this.types?.holdsLink(type) === true;
+    let page: Item[] = [];
+    for (const read of reads)
+      for await (const { item, tags } of this.raw.walkOwnRows(
+        read,
+        state,
+        include,
+      )) {
+        // One of a type below the target is listed with it, and again as its own.
+        if (item.type !== read && reads.includes(item.type)) continue;
+        page.push(this.seen(item, tagged ? tags : undefined));
+        if (page.length < listingPage) continue;
+        yield await this.siftedPage(type, page);
+        page = [];
+      }
+    if (page.length > 0) yield await this.siftedPage(type, page);
+  }
+
+  // Only a row with no `source_id` can be a copy, and what tells it apart is
+  // every row under its link, which other pages may hold.
+  private async siftedPage(
+    type: string,
+    rows: readonly Item[],
+  ): Promise<Item[]> {
+    const links = rows.flatMap((row) =>
+      typeof row.source_id === "string" ? [] : (this.types?.linkBy(row) ?? []),
+    );
+    if (links.length > 0) await this.lookup(type, { links });
     return this.sifted(rows);
   }
 
