@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   defineConnector,
   type Connector,
+  type Entry,
   type RunContext,
 } from "../src/define.js";
 import { Gate, type Passage } from "../src/gate.js";
@@ -28,6 +29,8 @@ const second = 1000;
 const minute = 60_000;
 const hour = 60 * minute;
 const one = { source_id: "a:1", properties: { title: "One" } };
+
+const long = (at: number): string => String(at).padEnd(1_000, " long");
 
 async function until(holds: () => boolean): Promise<void> {
   const deadline = Date.now() + 5000;
@@ -733,6 +736,89 @@ describe("a run that meets the limit", () => {
     );
     expect(said()).not.toContain("the next run is in");
   });
+
+  // One entry at a time, until a run ends well. Calls `cutOff` as each other ends.
+  const importing = async (
+    entries: readonly Entry[],
+    requests: number,
+    {
+      cutOff,
+      checkpoints = false,
+    }: { cutOff?: (run: number) => void; checkpoints?: boolean } = {},
+  ): Promise<void> => {
+    const held = vendor();
+    held.read = async (context) => {
+      if (outcomes().includes("succeeded")) {
+        harness.stop();
+        return;
+      }
+      try {
+        for (let at = 0; at < entries.length; at += 20) {
+          const scope = context.forScope(`from ${String(at)}`);
+          for (const entry of entries.slice(at, at + 20))
+            await scope.upsert(testType.id, [entry]);
+          if (checkpoints) await scope.state.checkpoint("page", at);
+        }
+      } catch (error) {
+        cutOff?.(held.runs);
+        throw error;
+      }
+    };
+    harness.server.limit = { requests, windowMs: 4 * minute };
+    expect(await running(testConnector(held), "30m", 24 * hour)).toBe(0);
+    expect(outcomes()[0]).toBe("failed");
+    expect(outcomes().at(-1)).toBe("succeeded");
+  };
+  const longEntry = (at: number) => ({
+    source_id: `a:${String(at)}`,
+    properties: { title: String(at), note: long(at) },
+  });
+
+  it.each([true, false])(
+    "keeps what a person did, and writes what the vendor changed, between two runs that the limit cut off, with what was agreed kept: %s",
+    async (checkpoints) => {
+      const { server } = harness;
+      const entries = Array.from({ length: 500 }, (_, at) => longEntry(at));
+      const id = (at: number): string => server.row(`a:${String(at)}`).id;
+      const ids = new Map<number, string>();
+      await importing(entries, 300, {
+        checkpoints,
+        cutOff: (run) => {
+          if (run !== 3) return;
+          expect(server.rows.length).toBeGreaterThan(330);
+          expect(server.rows.length).toBeLessThan(500);
+          for (const at of [320, 321, 322, 323, 324]) ids.set(at, id(at));
+          server.edit(id(320), { title: "Mine" });
+          server.edit(id(321), { note: "Mine too" });
+          server.trash(id(322));
+          server.trash(id(323));
+          server.purgeById(ids.get(323) ?? "");
+          entries[324] = {
+            source_id: "a:324",
+            properties: { title: "Theirs", note: long(324) },
+          };
+          entries[325] = {
+            source_id: "a:325",
+            properties: { title: "325", note: long(1) },
+          };
+        },
+      });
+      const standing = (at: number): unknown[] => {
+        const row = server.row(`a:${String(at)}`);
+        return [row.state, row.properties["title"], row.properties["note"]];
+      };
+      expect(server.rows).toHaveLength(499);
+      expect(server.rows.map((row) => row.id)).not.toContain(ids.get(323));
+      expect([320, 321, 322, 324, 325].map(standing)).toEqual([
+        ["active", "320", long(320)],
+        ["active", "321", long(321)],
+        ["trashed", "322", long(322)],
+        ["active", "Theirs", long(324)],
+        ["active", "325", long(1)],
+      ]);
+      expect(harness.problems()["remembered"]).toContain("1 entry names a row");
+    },
+  );
 
   it("stops at once in a look's wait", async () => {
     const held = vendor([one]);

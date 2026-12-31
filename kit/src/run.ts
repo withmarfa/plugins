@@ -86,6 +86,7 @@ import {
   undoOf,
   type Carried,
   type Undo,
+  type EdgeListings,
 } from "./connections.js";
 import { collect, type Collected } from "./inbound.js";
 import { cap, keepSecret, reportCap, type Logger } from "./log.js";
@@ -267,6 +268,7 @@ import {
   type Purge,
   type RowCount,
   type Relinked,
+  isListed,
 } from "./store.js";
 import {
   keptPurges,
@@ -312,6 +314,7 @@ import {
   tagsChanged,
   withHeldTags,
   withTagsDue,
+  tagsStand,
 } from "./tags.js";
 import {
   backup,
@@ -1824,6 +1827,11 @@ const rewriteCommand = (
   binned: boolean,
 ): string =>
   `\`marfa plugins mapping rewrite ${plugin} --kind ${kind}\`${binned ? ", after you restore those in the bin or purge them" : ""}`;
+
+// What a full comparison keeps in memory of the rows that stand as agreed. A
+// connector can hand over one entry at a time, which asks for each row not kept,
+// so with none a run that Marfa's request limit ends gets no further than the last.
+const knownBytes = 16 * 1024 * 1024;
 
 // The keys of entries held back that the state names, and a condition shows.
 const heldBackKept = 50;
@@ -8015,6 +8023,96 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     return changed;
   };
+  // What a row that stands as agreed adds to the count of the kit's own writes, or
+  // nothing where the run may have something to do with it.
+  const ownIn = (row: TaggedRow): number | undefined => {
+    const { item } = row;
+    const agreement = store.get(item.id);
+    const { spec: on, rows } = lane(item.type);
+    const spec = specFor(on, item.id);
+    const kind = forRow(spec, item);
+    const link = rows.linkOf(item.properties);
+    if (
+      spec.otherKind?.(item) !== undefined ||
+      (link !== undefined && ownersItem(spec, item))
+    )
+      return undefined;
+    if (agreement === undefined) return kind.twoWay ? undefined : 0;
+    if (
+      isListed(agreement) ||
+      agreement.writing !== undefined ||
+      (kind.twoWay &&
+        (agreement.settled === unsettled || isSettledPartly(agreement)))
+    )
+      return undefined;
+    if (kind.link !== undefined && link !== agreement.link) return undefined;
+    const edits = readEdits(
+      spec,
+      { frames: [{ item }], purged: false },
+      item,
+      agreement,
+      { vouch, settled: false },
+    );
+    return !isDeepStrictEqual(edits.next, agreement) ||
+      (on.tags !== undefined && !tagsStand(row, on.tags, agreement.tags))
+      ? undefined
+      : edits.own;
+  };
+  let keptBytes = 0;
+  // Reads every row of the type into the log's read, as if the log had named it,
+  // less those that stand as agreed, which would not all fit in memory.
+  const compareWhole = async (
+    log: LogRead,
+    type: string,
+    listings: EdgeListings,
+  ): Promise<void> => {
+    const { tags } = lane(type).spec;
+    for await (const page of setup.marfa.taggedPages(
+      type,
+      tags !== undefined,
+    )) {
+      const rows = page.filter(({ item }) => item.type === type);
+      const ids = rows.map(({ item }) => item.id);
+      const unread = new Set(ids.filter((id) => !store.isRead(id)));
+      await store.fetch(ids);
+      const quiet = new Map<string, number>();
+      for (const row of rows) {
+        const { id } = row.item;
+        if (purged.has(id) || log.rows.has(id)) continue;
+        const count = ownIn(row);
+        if (count !== undefined) quiet.set(id, count);
+      }
+      const unchanged = await connections.unchanged(
+        type,
+        ids.filter((id) => quiet.has(id) && store.get(id) !== undefined),
+        listings,
+      );
+      for (const { item } of rows) {
+        const { id } = item;
+        const agreement = store.get(id);
+        const count = quiet.get(id);
+        if (
+          count !== undefined &&
+          (agreement === undefined || unchanged.has(id))
+        ) {
+          own += count;
+          if (keptBytes < knownBytes) {
+            keptBytes += JSON.stringify([item, agreement]).length;
+            lane(type).rows.adopt(item);
+          } else if (unread.has(id)) store.release(id);
+          continue;
+        }
+        const seen = log.rows.get(id);
+        log.rows.set(id, {
+          ...seen,
+          frames: [...(seen?.frames ?? []), { item }],
+          purged: false,
+        });
+        if (!log.connected.has(id) && (connector.connections?.length ?? 0) > 0)
+          log.connected.set(id, item.updated_at);
+      }
+    }
+  };
   let recorded = false;
   // The rows the log named that nothing was agreed for.
   const unagreed = new Set<string>();
@@ -11077,7 +11175,12 @@ export async function runOnce<E extends SettingsDeclaration>(
       listed.set(one.item_id, one);
       linksHere.set(one.item_id, one.link);
     }
-    read = await logAfter(watching, cursor).read();
+    const logged = await logAfter(watching, cursor).read();
+    if (logged.resync) {
+      const listings: EdgeListings = new Map();
+      for (const type of watching) await compareWhole(logged, type, listings);
+    }
+    read = logged;
     connections.readTo = read.cursor;
     if (read.resync && cursor !== undefined) {
       raised.set(
@@ -11123,7 +11226,12 @@ export async function runOnce<E extends SettingsDeclaration>(
       const log = await logAfter([type], restoreEnd).read();
       if (log.incomplete !== undefined) throw new Error(log.incomplete);
       passedBy.set(type, log);
-      if (log.resync) sayLeftUnread(type, type);
+      if (log.resync) {
+        sayLeftUnread(type, type);
+        for (const item of await setup.marfa.ownRows(type))
+          if (item.type === type)
+            log.rows.set(item.id, { frames: [{ item }], purged: false });
+      }
       for (const [id, seen] of log.rows) {
         const last = seen.frames.at(-1)?.item;
         if (!seen.purged || last === undefined) continue;
@@ -11148,16 +11256,10 @@ export async function runOnce<E extends SettingsDeclaration>(
         const known = (id: string): boolean => read?.rows.has(id) === true;
         // Listed after the log was read, so it shows each row as it stands, where
         // the rows of a kind that begins were listed before.
-        for (const item of begun === undefined
-          ? await setup.marfa.ownRows(type)
-          : [...begun.values()].map((row) => row.item)) {
-          if (item.type !== type) continue;
-          if (begun === undefined || !known(item.id))
-            read.rows.set(item.id, {
-              ...read.rows.get(item.id),
-              frames: [...(read.rows.get(item.id)?.frames ?? []), { item }],
-              purged: false,
-            });
+        if (begun === undefined) await compareWhole(read, type, new Map());
+        for (const { item } of begun?.values() ?? []) {
+          if (!known(item.id))
+            read.rows.set(item.id, { frames: [{ item }], purged: false });
           if (
             !read.connected.has(item.id) &&
             connections.typesFrom(type).length > 0
@@ -11177,8 +11279,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         "outbound mutations are blocked because the complete watch inventory is unavailable",
       );
     if (read.resync && read.incomplete === undefined) {
-      // Every row of the connector's types is in hand: one not among them
-      // was purged unseen, and each still relinked is found again below.
+      // Every row of the connector's types was read, and each that holds another
+      // link than the agreed one is in hand: one not among them was purged unseen,
+      // or holds the agreed one again. Each still relinked is found again below.
       for (const id of relinked.keys()) {
         if (!read.rows.has(id) && !rowsThere.has(id)) relinked.delete(id);
       }

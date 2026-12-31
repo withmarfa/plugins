@@ -269,3 +269,38 @@ it.each<[string, Partial<Vendor>]>([
     `the connector names ${held.symmetric?.[0] ?? ""} as symmetric`,
   );
 });
+
+it("moves to the end that it is drawn from again while the log lost the connector's place, also where people draw the type too", async () => {
+  const references = { ...related, id: "references" };
+  harness.server.grants = {
+    type_permissions: { [testType.id]: "write" },
+    edge_permissions: { [references.id]: "write" },
+  };
+  held.connections = [references];
+  held.symmetric = [references.id];
+  const named = [["a", "b"]];
+  held.twoWayRead = (context) =>
+    context.upsert(
+      testType.id,
+      items.map((id) => ({
+        source_id: id,
+        properties: { title: id, vendor_id: id },
+        connections: {
+          [references.id]: named
+            .filter((pair) => pair.includes(id))
+            .map((pair) => ({
+              type: testType.id,
+              id: pair.find((one) => one !== id) ?? "",
+            })),
+        },
+      })),
+    );
+  await run();
+  expect(await run()).toBe(0);
+  expect(shown()).toEqual(["a b"]);
+  erase();
+  harness.server.drawEdge(row("b").id, row("a").id, references.id, {});
+  harness.server.tooOld = true;
+  expect(await run()).toBe(0);
+  expect(shown()).toEqual(["b a"]);
+});

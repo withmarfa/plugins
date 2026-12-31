@@ -432,7 +432,9 @@ export function observe(
   if (stateBy !== undefined) next.stateBy = stateBy;
   if (stateBy !== undefined && stateAt !== undefined) next.stateAt = stateAt;
   if (Object.keys(waiting).length > 0) next.waiting = waiting;
-  if (edited !== undefined) next.edited = edited;
+  Reflect.deleteProperty(next, "edited");
+  if (edited !== undefined && Object.keys(edited).length > 0)
+    next.edited = edited;
   if (!carriable(next.waiting)) {
     Reflect.deleteProperty(next, "refused");
     Reflect.deleteProperty(next, "declined");

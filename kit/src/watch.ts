@@ -55,6 +55,8 @@ export interface LogRead {
   // Each row as every frame of it shows its tags.
   readonly tags: Map<string, Tagged[]>;
   readonly cursor: string | undefined;
+  // The log could not say what changed, so nothing above does. The rows are to
+  // be read whole after this, so that no change is missed before the cursor.
   readonly resync: boolean;
   readonly incomplete: string | undefined;
 }
@@ -223,22 +225,9 @@ export class Watch {
     }
 
     if (resync) {
-      // The head first, then the rows: a change landing between the two is
-      // then past the cursor rather than behind it.
       const head = await this.head();
-      const listed = new Map<string, Seen>();
-      const every = new Map<string, string>();
-      for (const type of this.types) {
-        for (const item of await this.marfa.ownRows(type)) {
-          if (item.type !== type) continue;
-          listed.set(item.id, { frames: [{ item }], purged: false });
-          if (this.connections.size > 0) every.set(item.id, item.updated_at);
-        }
-      }
       return {
         ...shownNothing(),
-        rows: listed,
-        connected: every,
         cursor: head,
         resync: true,
         incomplete:
