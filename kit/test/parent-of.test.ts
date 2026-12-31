@@ -524,11 +524,6 @@ describe("a declaration of parent-of", () => {
     expect(harness.lastRun().error).toContain(
       'cardinality is "one-to-many" here and "many-to-one" on the server, read from child-of\'s side',
     );
-    held.connections = [{ ...childOf, cascade_on_delete: "orphan" }];
-    expect(await harness.twoWay(held)).toBe(1);
-    expect(harness.lastRun().error).toContain(
-      'cascade_on_delete is "orphan" here and "cascade" on the server',
-    );
     harness.server.edgeTypes.set("parent-of", {
       ...harness.server.edgeTypes.get("parent-of"),
       reverse_name: "kid-of",

@@ -151,6 +151,18 @@ it.each<Partial<ConnectionDefinition>>([
   expect(registered()).toBe(0);
 });
 
+it("stops where Marfa holds the plugin's own connection type to another delete rule", async () => {
+  expect(await run()).toBe(0);
+  const held = harness.server.edgeTypes.get(connection.id);
+  if (held === undefined) throw new Error("No held definition");
+  held["cascade_on_delete"] = "cascade";
+  expect(await run()).toBe(1);
+  expect(harness.lastRun().error).toContain(
+    'cascade_on_delete is "orphan" here and "cascade" on the server',
+  );
+  expect(registered()).toBe(0);
+});
+
 it("stops on a connection type the plugin did not install, before a row is written", async () => {
   harness.server.installs = false;
   harness.server.installType({ ...testType });
