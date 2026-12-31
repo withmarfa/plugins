@@ -33,12 +33,12 @@ import { readDocument, TooBig } from "./parse.js";
 import {
   attachedTo,
   carrying,
-  naming,
   keptBy,
-  wrote,
+  naming,
   manifestField,
   pictureKind,
   pictureTypeId,
+  readEntries,
   savePictures,
 } from "./pictures.js";
 import rssEntry from "./rss.entry.json" with { type: "json" };
@@ -146,9 +146,6 @@ export function connector() {
       const { env, signal, state, log, forScope } = context;
       const feeds = feedList(env.rss_feeds);
       const allowed = privateHosts(env.rss_private_hosts);
-      // A write of an entry clears a property it leaves out, so each carries
-      // the manifest and the thumbnail its row holds.
-      const rows = await keptBy(context);
       const thumbnails = context.written(rssEntry.id).includes(thumbnailField);
       const keepsText = context.written(rssEntry.id).includes("body");
       const writtenNow = context.written(rssEntry.id).join(",");
@@ -457,7 +454,8 @@ export function connector() {
         raise(feed, now);
         signal.throwIfAborted();
         // Each feed has its own scope so a blocked checkpoint affects only that feed.
-        const filled = carrying(
+        const scope = forScope(feed.key);
+        const entries =
           was.length === 0
             ? parsed.entries
             : parsed.entries.map((entry) => {
@@ -466,15 +464,15 @@ export function connector() {
                   ...entry,
                   movedFrom: was.map((key) => `${key}${id}`),
                 };
-              }),
-          rows,
+              });
+        const filled = carrying(
+          entries,
+          await keptBy(scope, entries),
           thumbnails,
         );
         // Named with the picture kind off too: an entry that has left its feed
         // is not written again when the kind is turned on.
-        const written = keepsText ? filled : naming(filled);
-        await forScope(feed.key).upsert(rssEntry.id, written);
-        wrote(rows, written);
+        await scope.upsert(rssEntry.id, keepsText ? filled : naming(filled));
         const progress = await checkpointed(feed, id, now);
         if (!progress.committed) {
           kept[feed.key] = carried;
@@ -499,25 +497,32 @@ export function connector() {
         ...(held.was ?? []),
         ...(held.shared ?? []),
       ]);
-      const left = context
+      const refused = context
         .waiting(rssEntry.id)
-        .filter(
-          ({ key }) =>
-            !rows.has(key) &&
-            !followed.some((one) => key.startsWith(`${one}:`)),
-        );
-      if (left.length > 0)
-        await context.archive(
-          rssEntry.id,
-          left.map(({ key }) => key),
-        );
+        .map(({ key }) => key)
+        .filter((key) => !followed.some((one) => key.startsWith(`${one}:`)));
+      if (refused.length > 0) {
+        const { items } = await context.inspect(rssEntry.id, {
+          source_ids: refused,
+        });
+        const held = new Set(items.map((row) => row.source_id));
+        const left = refused.filter((key) => !held.has(key));
+        if (left.length > 0) await context.archive(rssEntry.id, left);
+      }
       state.set("feeds", { ...kept, ...Object.fromEntries(departed) });
+      // With the entry kind off, `heldPages` answers none of its rows, and
+      // every picture would be archived as one whose entry is gone.
+      const pictures = [pictureTypeId, rssEntry.id].every(
+        (type) => context.written(type).length > 0,
+      );
+      if (!pictures && !thumbnails) return;
+      const entries = await readEntries(context, keepsText);
       if (thumbnails) {
         // A thumbnail that cannot be made leaves the entry as it was and is no condition.
         try {
           const done = await makeThumbnails(context, {
             privateHosts: allowed,
-            rows,
+            rows: entries.unthumbed,
             refusals: (state.get("thumbnail_refusals") ??
               {}) as ThumbnailRefusals,
             cursor: state.get("thumbnail_cursor"),
@@ -533,20 +538,13 @@ export function connector() {
           log.info(`thumbnails: not made this run: ${failureOf(error)}`);
         }
       }
-      // With the entry kind off, `held` answers none of its rows, and every
-      // picture would be archived as one whose entry is gone.
-      if (
-        [pictureTypeId, rssEntry.id].some(
-          (type) => context.written(type).length === 0,
-        )
-      )
-        return;
+      if (!pictures) return;
       // The pictures are the last of the run, and a failure in them leaves the
       // feeds' progress as it is: the entries are read again only as they change.
       try {
         const done = await savePictures(context, {
           privateHosts: allowed,
-          keepsText,
+          entries,
         });
         log.info(
           `pictures: ${String(done.saved)} saved, ${String(done.notKept)} not kept, ${String(done.left)} left for the next run, ${String(done.swept)} archived with their entries, ${String(done.revived)} brought back with theirs`,

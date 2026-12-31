@@ -177,7 +177,7 @@ export function titleOf(address: string, type: PictureType): string {
 
 type Context = Pick<
   RunContext<SettingsDeclaration>,
-  "held" | "archive" | "derive" | "upsert" | "inspect" | "signal" | "log"
+  "heldPages" | "archive" | "derive" | "upsert" | "inspect" | "signal" | "log"
 >;
 
 // The owner's leave is for the feed it was given for, so a feed's text cannot send the connector to an internal host listed for another.
@@ -193,14 +193,6 @@ export function privateHostsFor(
   return host === hostOf(feed) && listed.has(host) ? listed : undefined;
 }
 
-function isAttached(picture: Item, entryRow: string): boolean {
-  return (
-    picture.edges?.[attachedTo.id]?.data.some(
-      (edge) => edge.to_id === entryRow,
-    ) ?? false
-  );
-}
-
 export interface Kept {
   readonly manifest?: Manifest;
   readonly image?: string;
@@ -209,48 +201,34 @@ export interface Kept {
   readonly origin?: unknown;
 }
 
+const keysOf = ({ source_id, movedFrom }: Entry): string[] =>
+  [source_id, movedFrom ?? []].flat();
+
+// Whole rows are answered, so a feed's are asked for a part at a time.
+const inspectedAtOnce = 500;
+
+// What the rows of these entries hold that a write of them must carry.
 export async function keptBy(
-  context: Pick<Context, "held">,
+  context: Pick<Context, "inspect">,
+  entries: readonly Entry[],
 ): Promise<Map<string, Kept>> {
   const kept = new Map<string, Kept>();
-  const { rows } = await context.held(rssEntry.id, { state: "any" });
-  for (const row of rows) {
-    if (row.source_id === undefined) continue;
-    const manifest = manifestOf(row.properties[manifestField]);
-    const image = row.properties["image_url"];
-    const thumbnail = row.properties["thumbnail"];
-    kept.set(row.source_id, {
-      ...(manifest !== undefined && { manifest }),
-      ...(typeof image === "string" && { image }),
-      ...(typeof thumbnail === "string" && { thumbnail }),
-      state: row.state,
-      origin: row.properties["feed_origin"],
+  const keys = entries.flatMap(keysOf);
+  for (let at = 0; at < keys.length; at += inspectedAtOnce) {
+    const { items } = await context.inspect(rssEntry.id, {
+      source_ids: keys.slice(at, at + inspectedAtOnce),
     });
+    for (const { source_id: id, properties } of items) {
+      if (id === undefined) continue;
+      const manifest = manifestOf(properties[manifestField]);
+      const thumbnail = properties["thumbnail"];
+      kept.set(id, {
+        ...(manifest !== undefined && { manifest }),
+        ...(typeof thumbnail === "string" && { thumbnail }),
+      });
+    }
   }
   return kept;
-}
-
-export function wrote(
-  kept: Map<string, Kept>,
-  written: readonly Entry[],
-): void {
-  for (const entry of written) {
-    const was = [entry.source_id, [entry.movedFrom ?? []].flat()]
-      .flat()
-      .map((id) => kept.get(id))
-      .find((one) => one !== undefined);
-    for (const id of [entry.movedFrom ?? []].flat()) kept.delete(id);
-    const manifest = manifestOf(entry.properties[manifestField]);
-    const image = entry.properties["image_url"];
-    const thumbnail = entry.properties["thumbnail"];
-    kept.set(entry.source_id, {
-      ...(manifest !== undefined && { manifest }),
-      ...(typeof image === "string" && { image }),
-      ...(typeof thumbnail === "string" && { thumbnail }),
-      state: was?.state ?? "active",
-      origin: entry.properties["feed_origin"],
-    });
-  }
 }
 
 // A write of an entry clears what it leaves out, so each entry carries what its row holds. The thumbnail goes only to an entry whose image is the address it was made from.
@@ -260,8 +238,7 @@ export function carrying(
   thumbnails: boolean,
 ): Entry[] {
   return entries.map((entry) => {
-    const held = [entry.source_id, [entry.movedFrom ?? []].flat()]
-      .flat()
+    const held = keysOf(entry)
       .map((id) => kept.get(id))
       .find((one) => one !== undefined);
     if (held === undefined) return entry;
@@ -304,12 +281,30 @@ export function naming(entries: readonly Entry[]): Entry[] {
   });
 }
 
+// An active entry that names pictures, or did.
+interface Pictured {
+  readonly row: string;
+  readonly id: string;
+  readonly origin: unknown;
+  readonly prior: Manifest | undefined;
+  readonly text: string;
+  readonly addresses: readonly string[];
+  readonly over: number;
+}
+
+export interface Entries {
+  // The rows of those active.
+  readonly active: ReadonlySet<string>;
+  readonly pictured: readonly Pictured[];
+  // By key, those whose thumbnail was not made from their image.
+  readonly unthumbed: Map<string, Kept>;
+}
+
 function namedBy(
-  { properties }: Item,
+  { body, image_url: image }: Item["properties"],
   prior: Manifest | undefined,
   keepsText: boolean,
-): { text: string; addresses: string[]; over: number } {
-  const { body, image_url: image } = properties;
+): Pick<Pictured, "text" | "addresses" | "over"> {
   return keepsText || prior === undefined
     ? { text: textHash(body, image), ...addressesOf(body, image) }
     : {
@@ -321,6 +316,40 @@ function namedBy(
         ],
         over: prior.over ?? 0,
       };
+}
+
+export async function readEntries(
+  context: Pick<Context, "heldPages">,
+  keepsText: boolean,
+): Promise<Entries> {
+  const active = new Set<string>();
+  const pictured: Pictured[] = [];
+  const unthumbed = new Map<string, Kept>();
+  const pages = context.heldPages(rssEntry.id, {
+    state: "any",
+    fields: ["body", "image_url", "feed_origin", "thumbnail", manifestField],
+  });
+  for await (const page of pages) {
+    for (const { id: row, source_id: id, state, properties } of page) {
+      if (state === "active") active.add(row);
+      if (id === undefined) continue;
+      const { feed_origin: origin, image_url: image, thumbnail } = properties;
+      if (
+        typeof image === "string" &&
+        heldThumbnail(
+          image,
+          typeof thumbnail === "string" ? thumbnail : undefined,
+        ) === undefined
+      )
+        unthumbed.set(id, { image, state, origin });
+      if (state !== "active") continue;
+      const prior = manifestOf(properties[manifestField]);
+      const named = namedBy(properties, prior, keepsText);
+      if (prior !== undefined || named.addresses.length > 0)
+        pictured.push({ row, id, origin, prior, ...named });
+    }
+  }
+  return { active, pictured, unthumbed };
 }
 
 export interface Saved {
@@ -336,7 +365,7 @@ export async function savePictures(
   context: Context,
   options: {
     privateHosts: PrivateHosts;
-    keepsText?: boolean;
+    entries: Pick<Entries, "active" | "pictured">;
     now?: () => number;
     fetch?: typeof fetchPicture;
   },
@@ -352,52 +381,47 @@ export async function savePictures(
     swept: 0,
     revived: 0,
   };
-  const { rows: entries } = await context.held(rssEntry.id, { state: "any" });
-  const states = new Map(entries.map((row) => [row.id, row]));
-  // The first read comes before anything is fetched or written, so when it fails the next run starts from what this one found.
-  const pictures = new Map<string, Item>();
-  const readPictures = async (): Promise<void> => {
-    const { rows } = await context.held(pictureTypeId, {
-      state: "any",
-      edges: true,
-    });
-    for (const row of rows) {
-      if (row.source_id !== undefined) pictures.set(row.source_id, row);
+  const { active, pictured } = options.entries;
+  // This read comes before anything is fetched or written, so when it fails the next run starts from what this one found.
+  const pictures = new Map<string, { state: string; attached: boolean }>();
+  const pages = context.heldPages(pictureTypeId, {
+    state: "any",
+    edges: true,
+    fields: [],
+  });
+  for await (const page of pages) {
+    for (const { source_id: id, state, edges } of page) {
+      if (id === undefined) continue;
+      const attached = edges?.[attachedTo.id]?.data.some(
+        (edge) => edge.to_id === entryOf(id),
+      );
+      pictures.set(id, { state, attached: attached === true });
     }
-  };
-  await readPictures();
+  }
+  const countNow = async (
+    ids: readonly string[],
+    state: string,
+  ): Promise<number> =>
+    (await context.inspect(pictureTypeId, { source_ids: ids })).items.filter(
+      (one) => one.state === state,
+    ).length;
 
   // A picture follows its entry out of use; the kit leaves a row a person has restored since, so what was archived is read back rather than assumed.
   const gone = [...pictures]
-    .filter(
-      ([id, row]) =>
-        row.state === "active" && states.get(entryOf(id))?.state !== "active",
-    )
+    .filter(([id, { state }]) => state === "active" && !active.has(entryOf(id)))
     .map(([id]) => id);
   if (gone.length > 0) {
     await context.archive(pictureTypeId, gone);
-    await readPictures();
-    result.swept = gone.filter(
-      (id) => pictures.get(id)?.state === "archived",
-    ).length;
+    result.swept = await countNow(gone, "archived");
   }
 
   // The kit brings back the pictures this connector archived when the entry is written again, and leaves the ones a person or anything else archived.
   const revival: string[] = [];
   let limit: string | undefined;
   let bytes = 0;
-  for (const entry of entries) {
-    const entryId = entry.source_id;
-    if (entryId === undefined || entry.state !== "active") continue;
-    const prior = manifestOf(entry.properties[manifestField]);
-    const { text, addresses, over } = namedBy(
-      entry,
-      prior,
-      options.keepsText !== false,
-    );
-    if (prior === undefined && addresses.length === 0) continue;
+  for (const { row, id: entryId, origin, prior, ...named } of pictured) {
+    const { text, addresses, over } = named;
     const same = prior?.text === text ? prior : undefined;
-    const origin = entry.properties["feed_origin"];
     const askAgain = (address: string, reason: string): boolean =>
       unasked(address, reason) ||
       (reason === noFeed && typeof origin === "string");
@@ -409,8 +433,8 @@ export async function savePictures(
         ([address, reason]) => !askAgain(address, reason),
       ) &&
       same.saved.every((address) => {
-        const row = pictures.get(pictureId(entry.id, address));
-        return row?.state === "active" && isAttached(row, entry.id);
+        const held = pictures.get(pictureId(row, address));
+        return held?.state === "active" && held.attached;
       })
     ) {
       continue;
@@ -434,15 +458,17 @@ export async function savePictures(
     }
 
     // A picture removed in Marfa is not saved again for this entry, and one already held is not fetched again.
-    const ids = new Map(open.map((a) => [a, pictureId(entry.id, a)]));
-    const missing = [...ids.values()].filter((id) => !pictures.has(id));
-    const purged = new Set(
-      missing.length === 0
-        ? []
-        : (
-            await context.inspect(pictureTypeId, { source_ids: missing })
-          ).tombstones.map((one) => one.key),
-    );
+    const ids = new Map(open.map((a) => [a, pictureId(row, a)]));
+    const unsure = [...ids.values()].filter((id) => {
+      const held = pictures.get(id);
+      return held?.state !== "active" || !held.attached;
+    });
+    const { items, tombstones } =
+      unsure.length === 0
+        ? { items: [], tombstones: [] }
+        : await context.inspect(pictureTypeId, { source_ids: unsure });
+    const rows = new Map(items.map((one) => [one.source_id, one]));
+    const purged = new Set(tombstones.map((one) => one.key));
     const repairs: Entry[] = [];
     const connection = {
       "attached-to": [{ type: rssEntry.id, id: entryId }],
@@ -457,18 +483,18 @@ export async function savePictures(
           continue;
         }
         next.saved.push(address);
-        const archived = held.state === "archived";
-        if (archived || !isAttached(held, entry.id)) {
+        const properties = rows.get(id)?.properties;
+        if (properties !== undefined) {
           repairs.push({
             source_id: id,
             properties: Object.fromEntries(
               pictureKind.fields
-                .filter((field) => held.properties[field] !== undefined)
-                .map((field) => [field, held.properties[field]]),
+                .filter((field) => properties[field] !== undefined)
+                .map((field) => [field, properties[field]]),
             ),
             connections: connection,
           });
-          if (archived) revival.push(id);
+          if (held.state === "archived") revival.push(id);
         }
         continue;
       }
@@ -502,7 +528,7 @@ export async function savePictures(
         later(address);
         continue;
       } else {
-        const row: Entry = {
+        const picture: Entry = {
           source_id: id,
           properties: {
             title: titleOf(address, got.mime_type),
@@ -515,7 +541,7 @@ export async function savePictures(
               Promise.resolve({ bytes: got.bytes, mime_type: got.mime_type }),
           },
         };
-        await context.upsert(pictureTypeId, [row]);
+        await context.upsert(pictureTypeId, [picture]);
         const after = await context.inspect(pictureTypeId, {
           source_ids: [id],
         });
@@ -523,7 +549,7 @@ export async function savePictures(
         if (typeof made?.properties["blob_ref"] === "string") {
           bytes += got.bytes.length;
           result.saved += 1;
-          pictures.set(id, made);
+          pictures.set(id, { state: made.state, attached: false });
           next.saved.push(address);
           continue;
         }
@@ -553,12 +579,7 @@ export async function savePictures(
       await context.derive(rssEntry.id, [entryId], { [manifestField]: next });
     }
   }
-  if (revival.length > 0) {
-    await readPictures();
-    result.revived = revival.filter(
-      (id) => pictures.get(id)?.state === "active",
-    ).length;
-  }
+  if (revival.length > 0) result.revived = await countNow(revival, "active");
   if (result.left > 0 && limit !== undefined) {
     context.log.condition(
       "pictures:limit",

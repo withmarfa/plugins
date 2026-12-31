@@ -440,6 +440,27 @@ export interface RunContext<E extends SettingsDeclaration> {
       most?: number;
     },
   ) => Promise<HeldRows>;
+  /**
+   * The rows `held` answers, in pages of up to 500, each row with its own columns
+   * and, of its properties, only `fields`. No page stays in memory once the next
+   * is asked for, so use it for a type that may hold many rows.
+   *
+   * - A read that fails throws, so a walk that ends has read every row. Walk
+   *   again from the start after a failure.
+   * - The run may write between pages. Each row comes once, as it stands when
+   *   its page is read, and one made during the walk may be left out.
+   * - An owner's item on a mapped kind's target is never among them, whatever the
+   *   mapping's `owner_items`.
+   * - A kind that is off has no page.
+   */
+  readonly heldPages: (
+    type: string,
+    options: {
+      fields: readonly string[];
+      state?: "any" | "active";
+      edges?: boolean;
+    },
+  ) => AsyncIterable<Item[]>;
   /** Fresh identity evidence, no agreement needed, every item state and purge tombstones. A failed read throws and never proves absence. */
   readonly inspect: (
     type: string,

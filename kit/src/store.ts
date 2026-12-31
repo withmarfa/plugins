@@ -935,6 +935,35 @@ export class Store {
     }
   }
 
+  // As this run knows them, for at most `perRequest` rows, keeping none that it
+  // reads but one whose status write got no answer, which is settled and saved.
+  async peek(ids: readonly string[]): Promise<ReadonlyMap<string, Agreement>> {
+    const found = new Map<string, Agreement>();
+    const unread = ids.filter(
+      (id) => !this.read.has(id) && !this.pending.has(id),
+    );
+    if (unread.length > 0) {
+      const { data } = await this.marfa.lookupAgreements(
+        this.connectorId,
+        unread,
+      );
+      for (const { item_id: id, record, updated_at: at } of data) {
+        const agreement = this.agreementOf(record, at);
+        if (agreement !== undefined) found.set(id, agreement);
+      }
+    }
+    await this.fetch(
+      [...found].flatMap(([id, { statusWrite }]) =>
+        statusWrite === undefined ? [] : [id],
+      ),
+    );
+    for (const id of ids) {
+      const known = this.get(id);
+      if (known !== undefined) found.set(id, known);
+    }
+    return found;
+  }
+
   private async recoverStatus(
     id: string,
     agreement: Agreement | undefined,

@@ -1277,13 +1277,34 @@ export class Rows {
   async answered(rows: readonly Item[]): Promise<Item[]> {
     if (this.kind.readsBack.length === 0) return [...rows];
     await this.store.fetch(rows.map(({ id }) => id));
-    return rows.map((row) => this.readBack(row));
+    return rows.map((row) => this.readBack(row, this.store.get(row.id)));
   }
 
-  private readBack(row: Item): Item {
+  // As `answered`, with these properties alone, and keeping no agreement.
+  async shown(
+    rows: readonly Item[],
+    fields: readonly string[],
+  ): Promise<Item[]> {
+    const agreed = this.kind.readsBack.some((field) => fields.includes(field))
+      ? await this.store.peek(rows.map(({ id }) => id))
+      : undefined;
+    return rows.map((row) => {
+      const { properties } =
+        agreed === undefined ? row : this.readBack(row, agreed.get(row.id));
+      return {
+        ...row,
+        properties: Object.fromEntries(
+          fields
+            .filter((field) => Object.hasOwn(properties, field))
+            .map((field) => [field, structuredClone(properties[field])]),
+        ),
+      };
+    });
+  }
+
+  private readBack(row: Item, agreement: Agreement | undefined): Item {
     const fields = this.kind.readsBack;
     if (fields.length === 0 || row.type !== this.kind.type) return row;
-    const agreement = this.store.get(row.id);
     const beside = agreement?.beside ?? {};
     const properties = { ...row.properties };
     const { carriedAs, byHand } = agreement ?? {};
@@ -3571,7 +3592,7 @@ export class Rows {
     }
     const holds = (row: Item): boolean => {
       if (when === undefined) return true;
-      const { properties } = this.readBack(row);
+      const { properties } = this.readBack(row, this.store.get(row.id));
       return guards.every(
         (field) => mark(held(properties, field)) === mark(held(when, field)),
       );

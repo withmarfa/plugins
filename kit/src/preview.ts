@@ -160,6 +160,11 @@ async function recentEntries<E extends SettingsDeclaration>(
     drops: () => false,
     known: () => Promise.resolve(new Set<string>()),
     held: () => Promise.resolve({ rows: [], waiting: [] }),
+    heldPages: () => ({
+      [Symbol.asyncIterator]: () => ({
+        next: () => Promise.resolve({ done: true as const, value: undefined }),
+      }),
+    }),
     inspect: () => Promise.resolve({ items: [], tombstones: [] }),
     written: (type: string): readonly string[] =>
       connector.types.find((kind) => kind.type.id === type)?.fields ?? [],
