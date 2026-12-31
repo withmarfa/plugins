@@ -288,6 +288,20 @@ describe("a two-way connector whose place in the log is gone, over many pages", 
     ).toEqual([1, 1, 2, 1]);
   });
 
+  it("connects a new row, as it creates it, to one that it had no room to keep", async () => {
+    const held = await synced();
+    held.entries = [
+      entry(rows, {
+        connections: { [blocks]: [{ type: linkedType.id, id: "v1000" }] },
+      }),
+    ];
+    harness.server.tooOld = true;
+    await run(held);
+    expect(
+      harness.server.requestsTo("POST", "/items/bulk").at(-1)?.body,
+    ).toMatchObject({ items: [{ edges: { [blocks]: [row(1000).id] } }] });
+  });
+
   it("doesn't take a row that is purged since it was read for one that is there", async () => {
     const held = await synced();
     const { server } = harness;

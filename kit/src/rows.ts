@@ -1089,6 +1089,13 @@ export class Rows {
       : undefined;
   }
 
+  private outlined(key: string): Outline | undefined {
+    const kept = this.outlines.get(key);
+    if (kept === undefined) return undefined;
+    const outline = JSON.parse(kept) as Outline;
+    return this.byId.has(outline.item.id) ? undefined : outline;
+  }
+
   // The rows of these entries that were kept in outline and are whole again.
   private recalled(entries: readonly Entry[]): Item[] {
     if (this.outlines.size === 0) return [];
@@ -1098,11 +1105,10 @@ export class Rows {
         this.kind.link === undefined
           ? `key:${entry.source_id}`
           : `link:${link ?? ""}`;
-      const kept = this.outlines.get(key);
+      const kept = this.outlined(key);
       if (kept === undefined || (link !== undefined && this.byLink.has(link)))
         return [];
-      const { item, agreement, texts } = JSON.parse(kept) as Outline;
-      if (this.byId.has(item.id)) return [];
+      const { item, agreement, texts } = kept;
       const properties = { ...item.properties };
       for (const [field, wanted] of Object.entries(texts)) {
         const text = held(entry.properties, field);
@@ -1152,7 +1158,8 @@ export class Rows {
   // The row an id names, where what the run has read settles it: an owner's item
   // may share its link with a row of the connector not read yet.
   standing(id: string): Item | undefined {
-    const row = this.byId.get(this.idOf(id) ?? "");
+    const key = this.kind.link === undefined ? `key:${id}` : `link:${id}`;
+    const row = this.byId.get(this.idOf(id) ?? "") ?? this.outlined(key)?.item;
     return row === undefined ||
       row.state === "trashed" ||
       ownersItem(this.kind, row)
