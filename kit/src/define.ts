@@ -39,9 +39,8 @@ export interface RowPolicy {
 }
 
 /**
- * A shipped connection type must repeat the instance's `cascade_on_delete` or
- * is refused: `parent-of` cascades from either end, `attached-to` bins the row
- * with its hosts. A custom type orphans.
+ * A shipped connection type runs under the instance's own `cascade_on_delete`,
+ * whatever is declared here. A custom type orphans.
  */
 export type ConnectionDefinition =
   components["schemas"]["EdgeTypeRegistrationRequest"];

@@ -158,25 +158,6 @@ describe("a file", () => {
 });
 
 describe("attached-to", () => {
-  it("is refused where it declares the instance's own type as one that orphans", async () => {
-    const held: Held = { entries: [issue], files: [], loads: 0 };
-    held.files = [file(held, "etag-1", "hello")];
-    const connector = withFiles(held);
-    const orphaning = {
-      ...connector,
-      connections: (connector.connections ?? []).map((kind) => ({
-        ...kind,
-        cascade_on_delete: "orphan" as const,
-      })),
-    };
-    expect(connector.connections?.[0]?.cascade_on_delete).toBe("with-hosts");
-    expect(await start(orphaning, harness.runtime(["--once"]))).toBe(1);
-    expect(harness.lastRun().error).toContain(
-      'cascade_on_delete is "orphan" here and "with-hosts" on the server',
-    );
-    expect(await once(held)).toBe(0);
-  });
-
   it("keeps a person's attachment of the connector's file, to a row of their own or of the connector's, and puts back none", async () => {
     const held: Held = { entries: [issue], files: [], loads: 0 };
     held.files = [file(held, "etag-1", "hello")];

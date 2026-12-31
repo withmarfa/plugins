@@ -121,21 +121,13 @@ describe("built-in references", () => {
     },
   );
 
-  it.each(["cascade", "with-hosts", "block"] as const)(
-    "refuses a declaration that gives a built-in the %s rule the instance does not",
-    async (cascade) => {
-      const held = referencing();
-      held.connections = [{ ...references, cascade_on_delete: cascade }];
-      expect(await harness.once(held)).toBe(1);
-      expect(harness.lastRun().error).toContain(
-        "differs from the instance's own",
-      );
-      expect(harness.lastRun().error).toContain(
-        `cascade_on_delete is "${cascade}" here and "orphan" on the server`,
-      );
-      expect(harness.server.requestsTo("POST", "/edge-types")).toEqual([]);
-    },
-  );
+  it("starts where Marfa deletes by a built-in otherwise than the declaration says", async () => {
+    const served = harness.server.edgeTypes.get("references");
+    if (served !== undefined) served["cascade_on_delete"] = "with-hosts";
+    const held = referencing([entry("source"), entry("highlight", ["source"])]);
+    expect(await harness.once(held), harness.lines.join("\n")).toBe(0);
+    expect(targets()).toEqual(["source"]);
+  });
 
   it("changes the agreed source while preserving unrelated references, including to another owned item", async () => {
     const held = referencing([

@@ -279,7 +279,10 @@ describe("an entry under a key the kit purged", () => {
 
   // Hosts `a` and `b`, each with `count` files on a `with-hosts` connection,
   // whose ids are as long as Apple Notes' (a UUID).
-  function withFiles(count: number) {
+  function withFiles(
+    count: number,
+    declared: "with-hosts" | "orphan" = "with-hosts",
+  ) {
     const fileType = {
       id: "test.file",
       label: "File",
@@ -330,7 +333,7 @@ describe("an entry under a key the kit purged", () => {
         {
           id: "attached-to",
           cardinality: "many-to-many",
-          cascade_on_delete: "with-hosts",
+          cascade_on_delete: declared,
           from_type_constraints: ["test.file"],
           to_type_constraints: [linkedType.id],
         },
@@ -353,22 +356,31 @@ describe("an entry under a key the kit purged", () => {
   const filesOf = (host: string) =>
     sourceIds().filter((id) => id?.startsWith(`f:${host}`)).length;
 
-  it("keeps a file purged with its host out no longer than the host", async () => {
-    const notes = withFiles(1);
-    const named = `f:${notes.fileId("a", 0)}`;
-    expect(await notes.once(), harness.lines.join("\n")).toBe(0);
-    const file = harness.server.row(named).id;
-    notes.purgeHost();
-    expect(await notes.once(), harness.lines.join("\n")).toBe(0);
-    expect(harness.server.rows.some((row) => row.id === file)).toBe(false);
-    notes.readAll();
-    expect(await notes.once(), harness.lines.join("\n")).toBe(0);
-    expect(sourceIds()).toEqual(["a", "b", named, `f:${notes.fileId("b", 0)}`]);
-    expect(harness.server.row(named).id).not.toBe(file);
-    expect(
-      harness.server.targetsOf(harness.server.row(named).id, "attached-to"),
-    ).toEqual([harness.server.row("a").id]);
-  });
+  // The stub's Marfa holds attached-to as `with-hosts`, whatever is declared.
+  it.each(["with-hosts", "orphan"] as const)(
+    "keeps a file purged with its host out no longer than the host, the declaration saying %s",
+    async (declared) => {
+      const notes = withFiles(1, declared);
+      const named = `f:${notes.fileId("a", 0)}`;
+      expect(await notes.once(), harness.lines.join("\n")).toBe(0);
+      const file = harness.server.row(named).id;
+      notes.purgeHost();
+      expect(await notes.once(), harness.lines.join("\n")).toBe(0);
+      expect(harness.server.rows.some((row) => row.id === file)).toBe(false);
+      notes.readAll();
+      expect(await notes.once(), harness.lines.join("\n")).toBe(0);
+      expect(sourceIds()).toEqual([
+        "a",
+        "b",
+        named,
+        `f:${notes.fileId("b", 0)}`,
+      ]);
+      expect(harness.server.row(named).id).not.toBe(file);
+      expect(
+        harness.server.targetsOf(harness.server.row(named).id, "attached-to"),
+      ).toEqual([harness.server.row("a").id]);
+    },
+  );
 
   it("lets a host with many parts back with every part", async () => {
     const notes = withFiles(150);
