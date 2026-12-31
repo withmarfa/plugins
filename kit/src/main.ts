@@ -190,15 +190,14 @@ function inboundDifferences(
 }
 
 // Holds each connection type to what this build carries, registering nothing. A
-// missing or differing type, beyond endpoints the installed type takes wider,
-// stops the start: an edge written to it would be refused or wrongly typed.
-async function checkConnections(
+// missing or differing type, beyond endpoints the installed type takes wider and
+// a shipped type's delete rule, stops the start: an edge written to it would be
+// refused or wrongly typed.
+function checkConnections(
   plugin: string,
   connections: readonly ConnectionDefinition[],
-  marfa: Marfa,
-): Promise<string | undefined> {
-  if (connections.length === 0) return undefined;
-  const served = await marfa.edgeTypes();
+  served: readonly EdgeType[],
+): string | undefined {
   const problems: string[] = [];
   for (const connection of connections) {
     const shipped = shippedConnection(connection.id);
@@ -225,6 +224,7 @@ async function checkConnections(
             ...connection,
             id: held.id,
             cardinality: held.cardinality,
+            cascade_on_delete: held.cascade_on_delete,
             from_type_constraints: held.from_type_constraints,
             to_type_constraints: held.to_type_constraints,
             ...(held.reverse_name !== undefined && {
@@ -253,6 +253,25 @@ async function checkConnections(
   return problems.length === 0
     ? undefined
     : differenceProblem(plugin, problems.join("; "));
+}
+
+// What a delete takes is Marfa's own rule for a type it ships, and the kit
+// acts by the connection's, so the served one replaces the declared.
+function underServedRules<E extends SettingsDeclaration>(
+  connector: Connector<E>,
+  served: readonly EdgeType[],
+): Connector<E> {
+  if (connector.connections === undefined) return connector;
+  return {
+    ...connector,
+    connections: connector.connections.map((connection) => {
+      const shipped = shippedConnection(connection.id);
+      const held = served.find((type) => type.id === shipped?.edge);
+      return held === undefined
+        ? connection
+        : { ...connection, cascade_on_delete: held.cascade_on_delete };
+    }),
+  };
 }
 
 function keyProblems<E extends SettingsDeclaration>(
@@ -460,6 +479,7 @@ async function registerAndCheck<E extends SettingsDeclaration>(
     held,
     closed,
     narrowed: undefined,
+    edgeTypes: [],
     problem,
     keyRefused,
   });
@@ -470,11 +490,9 @@ async function registerAndCheck<E extends SettingsDeclaration>(
     marfa,
   );
   if (step.problem !== undefined) return stopped(step.problem);
-  const problem = await checkConnections(
-    connector.name,
-    connector.connections ?? [],
-    marfa,
-  );
+  const connections = connector.connections ?? [];
+  const edgeTypes = connections.length === 0 ? [] : await marfa.edgeTypes();
+  const problem = checkConnections(connector.name, connections, edgeTypes);
   if (problem !== undefined) return stopped(problem);
   await nameSource(connector, marfa, logger);
   return {
@@ -485,6 +503,7 @@ async function registerAndCheck<E extends SettingsDeclaration>(
     held,
     closed,
     narrowed: step.narrowed,
+    edgeTypes,
     problem: undefined,
     keyRefused: false,
   };
@@ -502,6 +521,7 @@ interface Started {
   readonly held: HeldSettings | undefined;
   readonly closed: Closed;
   readonly narrowed: Narrowed | undefined;
+  readonly edgeTypes: readonly EdgeType[];
   readonly problem: string | undefined;
   readonly keyRefused: boolean;
 }
@@ -1174,7 +1194,7 @@ async function serve<E extends SettingsDeclaration>(
   })();
 
   const setup: RunSetup<E> = {
-    connector,
+    connector: underServedRules(connector, started.edgeTypes),
     values: {} as SettingValues<E>,
     marfa,
     connectorId,
@@ -1330,7 +1350,7 @@ async function serve<E extends SettingsDeclaration>(
       end("definition");
       return undefined;
     }
-    setup.connector = shaped;
+    setup.connector = underServedRules(shaped, started.edgeTypes);
     if (held !== undefined) setup.plugin = held.plugin;
     setup.values = values;
     return undefined;
