@@ -51,7 +51,8 @@ export function connectorCode(
     | "serve"
     | "slow-to-listen"
     | "stops-when-woken"
-    | "refused-when-woken" = "serve",
+    | "refused-when-woken"
+    | "unset-when-woken" = "serve",
 ): string {
   // A connector built on the kit listens for the wake signal only once it
   // has loaded, and until then the signal ends it.
@@ -62,7 +63,9 @@ export function connectorCode(
         ? `process.on("SIGUSR2", () => { console.log("WOKEN"); process.exit(0); });`
         : behavior === "refused-when-woken"
           ? `process.on("SIGUSR2", () => { console.log("WOKEN"); process.exit(3); });`
-          : `process.on("SIGUSR2", () => console.log("WOKEN"));`;
+          : behavior === "unset-when-woken"
+            ? `process.on("SIGUSR2", () => { console.log("WOKEN"); process.exit(4); });`
+            : `process.on("SIGUSR2", () => console.log("WOKEN"));`;
   const start = `import { createHash } from "node:crypto";
 ${listen}
 process.on("SIGTERM", () => { console.log("TERM"); process.exit(0); });
@@ -80,7 +83,8 @@ console.log("START " + JSON.stringify({
     behavior === "serve" ||
     behavior === "slow-to-listen" ||
     behavior === "stops-when-woken" ||
-    behavior === "refused-when-woken"
+    behavior === "refused-when-woken" ||
+    behavior === "unset-when-woken"
   )
     return `${start}setInterval(() => {}, 60_000);
 `;

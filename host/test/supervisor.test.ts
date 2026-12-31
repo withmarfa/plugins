@@ -1732,12 +1732,15 @@ describe("the connector host's supervisor", () => {
 
   describe("while it is held after exit 4", () => {
     // Held, with a registration for the key it was minted.
-    async function held(over: Partial<Assigned["connector"]> = {}) {
+    async function held(
+      over: Partial<Assigned["connector"]> = {},
+      behavior: Parameters<typeof connectorCode>[0] = { exit: 4 },
+    ) {
       const host = supervised();
       const base = assigned(
         "rss",
         "0.0.1",
-        host.server.serve("rss", connectorCode({ exit: 4 })),
+        host.server.serve("rss", connectorCode(behavior)),
       );
       const entry: Assigned = {
         ...base,
@@ -1770,7 +1773,7 @@ describe("the connector host's supervisor", () => {
         await new Promise((resolve) => setImmediate(resolve));
         await host.supervisor.settled();
       };
-      await exited(1);
+      if (typeof behavior === "object") await exited(1);
       return { ...host, registered, exited, check };
     }
 
@@ -2001,6 +2004,40 @@ describe("the connector host's supervisor", () => {
       await host.exited(3);
       for (let at = 0; at < 3; at++) await host.check();
       expect(host.spawned("rss")).toBe(3);
+    });
+
+    it.each([
+      ["the owner asked for a run while it was under way", false],
+      ["that run stayed up", true],
+    ])("forgets what a change started it with once %s", async (_, stays) => {
+      const host = await held({}, "unset-when-woken");
+      const asks = (at: string): void => {
+        host.registered({ run_requested_at: at });
+      };
+      const running = async (times: number): Promise<void> => {
+        await until(() => host.starts("rss").length === times);
+      };
+      await running(1);
+      asks("2026-11-23T09:10:00Z");
+      await host.poll();
+      await host.exited(1);
+      host.registered();
+      await host.check();
+      host.api.settingsAnswer = "digest-2";
+      await host.check();
+      await running(2);
+      if (stays) {
+        host.clock.advance(10 * minute);
+        // Woken by a pause, which asks for no run.
+        host.registered({ paused: true });
+      } else asks("2026-11-23T09:20:00Z");
+      await host.poll();
+      await host.exited(2);
+      host.api.settingsAnswer = "digest-3";
+      host.registered();
+      await host.check();
+      await host.check();
+      expect(host.spawned("rss")).toBe(2);
     });
 
     it("says of a sign-in that gave a token that a new one needs a run asked for", async () => {
