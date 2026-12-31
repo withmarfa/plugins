@@ -14,6 +14,7 @@ import type {
   Minted,
   Registration,
   SelfAnswer,
+  SignInAnswer,
   StartFailure,
 } from "../src/marfa.js";
 import type { Decision, Mode } from "../src/sandbox.js";
@@ -50,7 +51,8 @@ export function connectorCode(
     | "serve"
     | "slow-to-listen"
     | "stops-when-woken"
-    | "refused-when-woken" = "serve",
+    | "refused-when-woken"
+    | "unset-when-woken" = "serve",
 ): string {
   // A connector built on the kit listens for the wake signal only once it
   // has loaded, and until then the signal ends it.
@@ -61,7 +63,9 @@ export function connectorCode(
         ? `process.on("SIGUSR2", () => { console.log("WOKEN"); process.exit(0); });`
         : behavior === "refused-when-woken"
           ? `process.on("SIGUSR2", () => { console.log("WOKEN"); process.exit(3); });`
-          : `process.on("SIGUSR2", () => console.log("WOKEN"));`;
+          : behavior === "unset-when-woken"
+            ? `process.on("SIGUSR2", () => { console.log("WOKEN"); process.exit(4); });`
+            : `process.on("SIGUSR2", () => console.log("WOKEN"));`;
   const start = `import { createHash } from "node:crypto";
 ${listen}
 process.on("SIGTERM", () => { console.log("TERM"); process.exit(0); });
@@ -79,7 +83,8 @@ console.log("START " + JSON.stringify({
     behavior === "serve" ||
     behavior === "slow-to-listen" ||
     behavior === "stops-when-woken" ||
-    behavior === "refused-when-woken"
+    behavior === "refused-when-woken" ||
+    behavior === "unset-when-woken"
   )
     return `${start}setInterval(() => {}, 60_000);
 `;
@@ -197,6 +202,32 @@ export class ScriptedApi implements HostApi {
     key: string;
     setting: string;
   }[] = [];
+
+  // What a held connector's reads answer, or a promise the test settles itself.
+  settingsAnswer: string | Error | Promise<string> = "digest-1";
+  signIn: SignInAnswer | Error = "token";
+  readonly settingsReads: { registration: string; key: string }[] = [];
+  signInAsks = 0;
+
+  settingsDigest(
+    registration: string,
+    key: string,
+    signal: AbortSignal,
+  ): Promise<string> {
+    this.settingsReads.push({ registration, key });
+    const answer = this.settingsAnswer;
+    signal.throwIfAborted();
+    return answer instanceof Error
+      ? Promise.reject(answer)
+      : Promise.resolve(answer);
+  }
+
+  signInAnswer(): Promise<SignInAnswer> {
+    this.signInAsks += 1;
+    return this.signIn instanceof Error
+      ? Promise.reject(this.signIn)
+      : Promise.resolve(this.signIn);
+  }
 
   self(): Promise<SelfAnswer> {
     this.polls += 1;

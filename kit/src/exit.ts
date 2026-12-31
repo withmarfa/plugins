@@ -10,6 +10,6 @@ export const exitCode = {
   /** Marfa or the kit refused the key: mint it once, then stop. */
   key: 3,
   /** A required setting is missing, a value is invalid, or a run threw
-   *  SettingsRefused: wait for the settings to change. */
+   *  SettingsRefused: wait for the settings or the sign-in to change. */
   settings: 4,
 } as const;

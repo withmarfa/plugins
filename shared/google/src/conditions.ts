@@ -23,7 +23,7 @@ export function reconnectCondition(plugin: string): Condition {
 export function clientCondition(plugin: string, code: string): Condition {
   return {
     key: "google:client",
-    message: `Google does not accept this connector's OAuth client (${code}). Check that google_client_id and google_client_secret are those of a Web application client in your Google Cloud project, then sign in again with ${signIn(plugin)}. Until the settings change, this connector makes no Google calls.`,
+    message: `Google does not accept this connector's OAuth client (${code}). Check that google_client_id and google_client_secret are those of a Web application client in your Google Cloud project, then sign in again with ${signIn(plugin)}. Until you do, this connector makes no Google calls.`,
   };
 }
 

@@ -27,8 +27,8 @@ export function configurationError(error: unknown): error is Error {
 /**
  * What a run throws when the settings cannot work and only the owner can mend
  * them, such as a token its service ended: the run fails with the message, the
- * process exits 4, and the connector waits for the settings to change. The
- * message says what to do and holds no secret.
+ * process exits 4, and the connector waits for the settings or the sign-in to
+ * change. The message says what to do and holds no secret.
  */
 export class SettingsRefused extends Error {
   override name = "SettingsRefused";
