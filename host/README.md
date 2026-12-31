@@ -689,20 +689,25 @@ The kit's README ([Exit codes](../kit/README.md#exit-codes)) says what each code
 To see a change, the host reads the settings of a connector held after `4` with
 the connector's own key: once after the check that follows the exit, and once
 after each later check, which is every minute. It starts the connector when what
-it reads differs from the first read. It keeps only a SHA-256 of each setting's
-name, value and whether it is set and readable, in memory, and writes it
-nowhere. A read that fails changes nothing. The host reads nothing while the
-connector is paused.
+it reads differs from the first read. If a run that it started for a change
+exits `4` within 10 minutes, the host compares with what it read before that run
+instead, so a change saved in the meantime starts the connector at the first
+read. It keeps only a SHA-256 of each setting's name, value and whether it is set
+and readable, in memory, and writes it nowhere. A read that fails changes
+nothing. The host reads nothing while the connector is paused.
 
 Signing in again can leave the settings as they were, so for a connector that
 signs in the host also asks Marfa for its access token once. Where Marfa answers
 that the owner has to sign in or set the client, the host asks again after each
 check, and starts the connector when the answer changes. It keeps no token.
+Once Marfa gives a token, the host doesn't ask again, so signing in again with
+another account starts nothing until you run `marfa plugins run <name>`.
 
 Some changes don't show, and wait for the owner to ask for a run or for the next
 try in 30 minutes:
 
-- A change made between the exit and the first read, a few seconds in most
-  cases.
+- A change made after the connector read its settings at the start of its last
+  run, and before the host's first read after the exit, unless the host started
+  that run because it saw a change and the run exited within 10 minutes.
 - A new sign-in while Marfa still gave a token, such as signing in with another
   account after the connector refused the first one.

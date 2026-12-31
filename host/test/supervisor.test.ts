@@ -1969,6 +1969,63 @@ describe("the connector host's supervisor", () => {
       await unsigned.check();
       expect(unsigned.api.signInAsks).toBe(0);
     });
+
+    it("says nothing of a read that fails after the hold ended", async () => {
+      const host = await held();
+      host.registered();
+      await host.check();
+      const fails: ((error: Error) => void)[] = [];
+      host.api.settingsAnswer = new Promise((_, reject) => fails.push(reject));
+      await host.check();
+      host.registered({ run_requested_at: "2026-11-23T09:10:00Z" });
+      await host.poll();
+      await until(() => host.spawned("rss") === 2);
+      fails[0]?.(new Error("401 unauthorized"));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(host.lines.join("\n")).not.toContain("could not check whether");
+      await host.supervisor.stop();
+    });
+
+    it("sees settings saved while the run a change started was under way, at the cost of one start", async () => {
+      const host = await held();
+      host.registered();
+      await host.check();
+      host.api.settingsAnswer = "digest-2";
+      await host.check();
+      await until(() => host.spawned("rss") === 2);
+      // The run under way may or may not have read this one.
+      host.api.settingsAnswer = "digest-3";
+      await host.exited(2);
+      await host.check();
+      await until(() => host.spawned("rss") === 3);
+      await host.exited(3);
+      for (let at = 0; at < 3; at++) await host.check();
+      expect(host.spawned("rss")).toBe(3);
+    });
+
+    it("says of a sign-in that gave a token that a new one needs a run asked for", async () => {
+      const host = await held(signsIn);
+      host.registered();
+      await host.check();
+      expect(host.supervisor.status().connectors[0]?.detail).toBe(
+        "a setting or the sign-in account is missing or wrong; it waits for the owner to change its settings, or to sign in again and ask for a run",
+      );
+    });
+
+    it("logs a failed read again for a later hold", async () => {
+      const host = await held();
+      host.registered();
+      host.api.settingsAnswer = new Error("503 unavailable");
+      await host.check();
+      host.registered({ run_requested_at: "2026-11-23T09:10:00Z" });
+      await host.poll();
+      await until(() => host.spawned("rss") === 2);
+      await host.exited(2);
+      await host.check();
+      expect(
+        host.lines.filter((line) => line.includes("could not check whether")),
+      ).toHaveLength(2);
+    });
   });
 
   it("restarts after exit 1, and a crash loop waits longer each time", async () => {

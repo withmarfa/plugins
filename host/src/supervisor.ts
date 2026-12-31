@@ -182,7 +182,7 @@ type Hold =
     }
   | SettingsHold;
 
-// The baseline is what is read first once it is held. A change made before that read waits for `until`.
+// The baseline is what lifted the last hold, or else what is read first once it is held. A change made before that first read waits for `until`.
 interface SettingsHold extends ToldBridge {
   kind: "settings";
   version: string;
@@ -190,9 +190,10 @@ interface SettingsHold extends ToldBridge {
   // Only a later poll names the registration as it is after the exit, and each poll gives one read.
   readAt: number;
   reading?: boolean;
-  settings?: string;
-  signIn?: SignInAnswer;
+  settings?: string | undefined;
+  signIn?: SignInAnswer | undefined;
   changed?: "settings" | "sign-in";
+  readError?: string;
 }
 
 interface ToldBridge {
@@ -279,7 +280,7 @@ interface Slot {
   uncheckedAt?: number | undefined;
   uncheckedReason?: string | undefined;
   reachError?: string | undefined;
-  heldReadError?: string | undefined;
+  liftedHold?: SettingsHold | undefined;
   unresolved: Set<string>;
   noCodeVersion?: string | undefined;
   intervalRefused?: string | undefined;
@@ -686,9 +687,12 @@ export class Supervisor {
       this.log(
         `${plugin}: ${changed === undefined ? "what held it back" : `its ${changed}`} changed, so it starts again`,
       );
+      slot.liftedHold =
+        hold.kind === "settings" && changed !== undefined ? hold : undefined;
       slot.hold = undefined;
       slot.restartAt = undefined;
     }
+    if (asked) slot.liftedHold = undefined;
     const running = slot.running;
     if (running !== undefined) {
       if (running.stopping) return;
@@ -977,8 +981,13 @@ export class Supervisor {
       );
       if (stale()) return;
       hold.settings ??= settings;
-      if (settings !== hold.settings) hold.changed = "settings";
-      // Signing in again can leave the settings as they were. A sign-in that gave a token was not why it is held, so it is asked for no other.
+      if (settings !== hold.settings) {
+        hold.changed = "settings";
+        // The next hold compares with what lifts this one, and the sign-in was not asked at this read.
+        hold.settings = settings;
+        hold.signIn = undefined;
+      }
+      // Signing in again can leave the settings as they were. Once Marfa gave a token, a new sign-in answers the same, so it is not asked again.
       else if (
         entry.connector.sign_in !== undefined &&
         hold.signIn !== "token"
@@ -990,18 +999,22 @@ export class Supervisor {
         );
         if (stale()) return;
         hold.signIn ??= signIn;
-        if (signIn !== hold.signIn) hold.changed = "sign-in";
+        if (signIn !== hold.signIn) {
+          hold.changed = "sign-in";
+          // A token carried to the next hold would never be asked for again.
+          hold.signIn = signIn === "token" ? undefined : signIn;
+        }
       }
-      slot.heldReadError = undefined;
+      delete hold.readError;
       if (hold.changed !== undefined) this.kick(slot);
     } catch (error) {
       if (stale()) return;
       const reason = messageOf(error);
-      if (slot.heldReadError !== reason)
+      if (hold.readError !== reason)
         this.log(
-          `${slot.plugin}: could not check whether its settings changed (${reason}); it stays held, and the host checks again after the next poll`,
+          `${slot.plugin}: could not check whether its settings${entry.connector.sign_in === undefined ? "" : " or sign-in"} changed (${reason}); it stays held, and the host checks again after the next poll`,
         );
-      slot.heldReadError = reason;
+      hold.readError = reason;
     } finally {
       hold.reading = false;
     }
@@ -1390,6 +1403,7 @@ export class Supervisor {
     if (now - running.startedAt >= healthyMs) {
       slot.crashes = 0;
       slot.mintedFor3 = false;
+      slot.liftedHold = undefined;
     }
     const entry = slot.entry;
     const said = `${plugin}: ${describeExit(exit)}`;
@@ -1439,17 +1453,23 @@ export class Supervisor {
         `${said} again, on a key minted since the first refusal; it starts again once Marfa holds another version or key for it, or when the owner asks it to run`,
       );
     } else if (exit.code === 4) {
+      const last =
+        slot.liftedHold?.version === entry.version
+          ? slot.liftedHold
+          : undefined;
       slot.hold = {
         kind: "settings",
         version: entry.version,
         until: now + settingsRetryMs,
         readAt: now,
         bridge: running.bridge,
+        settings: last?.settings,
+        signIn: last?.signIn,
       };
-      // The baseline is read after a poll, and a change made before it is missed until the retry.
+      // The baseline is read after a poll, so the next poll is now.
       this.nextPollAt = now;
       this.log(
-        `${said}; it starts again once its ${entry.connector.sign_in === undefined ? "settings change" : "settings or sign-in change"}, when the owner asks it to run, or in ${duration(settingsRetryMs)}`,
+        `${said}; it starts again once its ${entry.connector.sign_in === undefined ? "settings change" : "settings change, or a sign-in it was missing is made"}, when the owner asks it to run, or in ${duration(settingsRetryMs)}`,
       );
     } else {
       slot.crashes += 1;
@@ -1640,7 +1660,9 @@ export class Supervisor {
           return stopped(
             entry.connector.sign_in === undefined
               ? "a setting is missing or wrong; it waits for the owner to change its settings or ask for a run"
-              : "a setting or the sign-in is missing or wrong; it waits for the owner to change its settings, sign in again or ask for a run",
+              : hold.signIn === "token"
+                ? "a setting or the sign-in account is missing or wrong; it waits for the owner to change its settings, or to sign in again and ask for a run"
+                : "a setting or the sign-in is missing or wrong; it waits for the owner to change its settings, sign in again or ask for a run",
             this.stranger ? undefined : hold.until,
           );
         if (this.stranger)
