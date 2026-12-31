@@ -1828,10 +1828,14 @@ const rewriteCommand = (
 ): string =>
   `\`marfa plugins mapping rewrite ${plugin} --kind ${kind}\`${binned ? ", after you restore those in the bin or purge them" : ""}`;
 
-// What a full comparison keeps in memory of the rows that stand as agreed. A
-// connector can hand over one entry at a time, which asks for each row not kept,
-// so with none a run that Marfa's request limit ends gets no further than the last.
+// What a full comparison keeps in memory of the rows that stand as agreed: the first
+// whole, then the others without their long texts. A connector can hand over one
+// entry at a time, which asks for each row not kept, so without these a run that
+// Marfa's request limit ends gets no further than the last.
 const knownBytes = 16 * 1024 * 1024;
+const outlineBytes = 96 * 1024 * 1024;
+// Past this much of the rows that differ, which are all kept, the outlines make room.
+const crowdedBytes = 32 * 1024 * 1024;
 
 // The keys of entries held back that the state names, and a condition shows.
 const heldBackKept = 50;
@@ -8059,6 +8063,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       : edits.own;
   };
   let keptBytes = 0;
+  let outlinedBytes = 0;
+  let differingBytes = 0;
   // Reads every row of the type into the log's read, as if the log had named it,
   // less those that stand as agreed, which would not all fit in memory.
   const compareWhole = async (
@@ -8099,9 +8105,17 @@ export async function runOnce<E extends SettingsDeclaration>(
           if (keptBytes < knownBytes) {
             keptBytes += JSON.stringify([item, agreement]).length;
             lane(type).rows.adopt(item);
-          } else if (unread.has(id)) store.release(id);
+          } else {
+            if (outlinedBytes < outlineBytes && differingBytes < crowdedBytes)
+              outlinedBytes += lane(type).rows.outline(item, agreement);
+            if (unread.has(id)) store.release(id);
+          }
           continue;
         }
+        const wasCrowded = differingBytes >= crowdedBytes;
+        differingBytes += JSON.stringify(item).length;
+        if (!wasCrowded && differingBytes >= crowdedBytes)
+          for (const { rows: held } of lanes.values()) held.dropOutlines();
         const seen = log.rows.get(id);
         log.rows.set(id, {
           ...seen,
