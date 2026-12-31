@@ -4,4 +4,4 @@
 
 **Body:** the source's notes and summary are `notes` and `description`. A blank title falls back to its readable title, then to `Readwise source` and its id.
 
-**Edges:** each highlight is connected to its source by `excerpt-of`.
+**Edges:** each highlight is connected to its source by `excerpt-of`, and goes to the bin with it, staying in Readwise.
