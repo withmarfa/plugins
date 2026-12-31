@@ -786,6 +786,7 @@ describe("the connector host's calls to Marfa", () => {
       for (const read of [
         api.settingsDigest("reg-1", "marfa_k1_connector", signal),
         api.signInAnswer("reg-1", "marfa_k1_connector", signal),
+        api.privateHosts("reg-1", "marfa_k1_connector", "rss_token", signal),
       ])
         await expect(read).rejects.toThrow(
           /^it did not answer, or its answer could not be read$/,

@@ -445,7 +445,7 @@ export function hostApi(
           signal,
         }),
       );
-      if (!answer.ok) throw new Error(answer.reason);
+      if (!answer.ok) throw new Error(unquoted(answer));
       const held = answer.data.settings.find((one) => one.name === setting);
       return held?.set === true &&
         typeof held.value === "string" &&
