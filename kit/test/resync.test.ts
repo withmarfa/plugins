@@ -259,15 +259,9 @@ describe("a two-way connector whose place in the log is gone, over many pages", 
     expect(harness.problems()[`link-taken:${id}`]).toContain(other);
   });
 
-  it("asks again only for a row handed over with another long text than it was dropped with", async () => {
+  it("asks again only for a row handed over that it had no room to keep", async () => {
     const held = await synced();
-    const other = { ...entry(396).properties, note: "y".repeat(60_000) };
-    held.entries = [
-      entry(5),
-      entry(395),
-      entry(396, { properties: other }),
-      entry(1000),
-    ];
+    held.entries = [entry(5), entry(1000)];
     harness.server.tooOld = true;
     const before = harness.server.requests.length;
     expect(await run(held)).toEqual([]);
@@ -275,31 +269,13 @@ describe("a two-way connector whose place in the log is gone, over many pages", 
     const links = asked
       .filter(({ path }) => path === "/items/lookup")
       .flatMap(({ body }) => (body as { links?: string[] }).links ?? []);
-    expect(links).toEqual(["v396"]);
-    expect(row(396).properties["note"]).toBe(other.note);
-    expect(row(395).properties["note"]).toBe(large);
+    expect(links).toEqual(["v1000"]);
     const agreed = asked
       .filter(({ path }) => path.endsWith("/agreements/lookup"))
       .flatMap(({ body }) => (body as { item_ids: string[] }).item_ids);
     expect(
-      [5, 395, 396, 1000].map(
-        (n) => agreed.filter((id) => id === row(n).id).length,
-      ),
-    ).toEqual([1, 1, 2, 1]);
-  });
-
-  it("connects a new row, as it creates it, to one that it had no room to keep", async () => {
-    const held = await synced();
-    held.entries = [
-      entry(rows, {
-        connections: { [blocks]: [{ type: linkedType.id, id: "v1000" }] },
-      }),
-    ];
-    harness.server.tooOld = true;
-    await run(held);
-    expect(
-      harness.server.requestsTo("POST", "/items/bulk").at(-1)?.body,
-    ).toMatchObject({ items: [{ edges: { [blocks]: [row(1000).id] } }] });
+      [5, 1000].map((n) => agreed.filter((id) => id === row(n).id).length),
+    ).toEqual([1, 2]);
   });
 
   it("doesn't take a row that is purged since it was read for one that is there", async () => {
@@ -487,31 +463,6 @@ describe("a kind mapped onto another type, whose rows are read whole", () => {
     expect(harness.problems()[`owner-item-link-held:${id}`]).toContain(
       row(5).id,
     );
-  });
-
-  it("asks for a row whose link another also holds, though it kept the other", async () => {
-    harness.server.mapping.kinds["entry"] = {
-      enabled: true,
-      target_type: target,
-      tier: "feed",
-    };
-    const held = vendor(Array.from({ length: pageOf }, (_, n) => entry(n)));
-    await run(held);
-    harness.server.insert(
-      "a:other",
-      { title: "Other", vendor_id: "v450" },
-      target,
-    );
-    held.entries = [entry(449), entry(450)];
-    harness.server.tooOld = true;
-    const before = harness.server.requests.length;
-    await run(held);
-    const links = harness.server.requests
-      .slice(before)
-      .filter(({ path }) => path === "/items/lookup")
-      .flatMap(({ body }) => (body as { links?: string[] }).links ?? []);
-    expect(links).toContain("v450");
-    expect(links).not.toContain("v449");
   });
 
   it("notes the link of an owner's item that syncs, so what the vendor keeps of it is never the connector's", async () => {

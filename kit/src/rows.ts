@@ -954,16 +954,6 @@ export interface LaterRefused {
   readonly why: string;
 }
 
-// A shorter text is kept as it is, since its mark would save little.
-const outlinedText = 100;
-
-interface Outline {
-  readonly item: Item;
-  readonly agreement: Agreement | undefined;
-  // By field, the mark of each long text that the item is kept without.
-  readonly texts: Readonly<Record<string, string>>;
-}
-
 export class Rows {
   private given: ReadonlyMap<string, Entry> = new Map();
   // What the kit set aside and sends again, by source ID: the fields for which
@@ -1020,9 +1010,6 @@ export class Rows {
   private readonly byLink = new Map<string, string>();
   private readonly byKey = new Map<string, string>();
   private readonly linkByRow = new Map<string, string>();
-  // Each an `Outline` as JSON, by the link that finds the row, or its natural key
-  // where its kind has no link.
-  private readonly outlines = new Map<string, string>();
 
   constructor(
     private readonly marfa: Marfa,
@@ -1055,91 +1042,6 @@ export class Rows {
     else this.apart.set(item.id, item);
   }
 
-  // Keeps a row that stands as agreed without its long texts, and answers how much
-  // that takes. An entry that holds the same texts gives the row back.
-  outline(item: Item, agreement: Agreement | undefined): number {
-    const key = this.outlineKey(item);
-    if (key === undefined) return 0;
-    const properties: Record<string, unknown> = {};
-    const texts: Record<string, string> = {};
-    for (const [field, value] of Object.entries(item.properties))
-      if (typeof value === "string" && value.length >= outlinedText)
-        texts[field] = mark(value);
-      else properties[field] = value;
-    const outline: Outline = {
-      item: { ...item, properties },
-      agreement,
-      texts,
-    };
-    const kept = JSON.stringify(outline);
-    this.outlines.set(key, kept);
-    return kept.length;
-  }
-
-  dropOutlines(): void {
-    this.outlines.clear();
-  }
-
-  private outlineKey(item: Item): string | undefined {
-    const link = this.linkOf(item.properties);
-    if (this.kind.link !== undefined)
-      return link === undefined ? undefined : `link:${link}`;
-    return item.source === this.kind.source && item.source_id !== undefined
-      ? `key:${item.source_id}`
-      : undefined;
-  }
-
-  private outlined(key: string): Outline | undefined {
-    const kept = this.outlines.get(key);
-    if (kept === undefined) return undefined;
-    const outline = JSON.parse(kept) as Outline;
-    return this.byId.has(outline.item.id) ? undefined : outline;
-  }
-
-  // The rows of these entries that were kept in outline and are whole again.
-  private recalled(entries: readonly Entry[]): Item[] {
-    if (this.outlines.size === 0) return [];
-    return entries.flatMap((entry) => {
-      const link = this.linkOf(cleaned(entry.properties));
-      const key =
-        this.kind.link === undefined
-          ? `key:${entry.source_id}`
-          : `link:${link ?? ""}`;
-      const kept = this.outlined(key);
-      if (kept === undefined || (link !== undefined && this.byLink.has(link)))
-        return [];
-      const { item, agreement, texts } = kept;
-      const properties = { ...item.properties };
-      for (const [field, wanted] of Object.entries(texts)) {
-        const text = held(entry.properties, field);
-        if (typeof text !== "string" || mark(text) !== wanted) return [];
-        properties[field] = text;
-      }
-      const row = { ...item, properties };
-      this.store.recall(row.id, agreement);
-      this.adopt(row);
-      return [row];
-    });
-  }
-
-  // Lets go of a row that its entry left as it was, which its outline still holds.
-  private letGo(row: Item): void {
-    const { id, source_id: key } = row;
-    if (
-      this.kind.twoWay ||
-      this.byId.get(id) !== row ||
-      this.connecting.has(id)
-    )
-      return;
-    const link = this.linkByRow.get(id);
-    if (link !== undefined && this.byLink.get(link) === id)
-      this.byLink.delete(link);
-    if (key !== undefined && this.byKey.get(key) === id) this.byKey.delete(key);
-    this.linkByRow.delete(id);
-    this.byId.delete(id);
-    this.vendorSaid.delete(id);
-  }
-
   // A row on a type that its kind has left, which no entry finds. It's shown under
   // the link it is agreed under, since the key can't write one there.
   waiting(id: string): Item | undefined {
@@ -1158,8 +1060,7 @@ export class Rows {
   // The row an id names, where what the run has read settles it: an owner's item
   // may share its link with a row of the connector not read yet.
   standing(id: string): Item | undefined {
-    const key = this.kind.link === undefined ? `key:${id}` : `link:${id}`;
-    const row = this.byId.get(this.idOf(id) ?? "") ?? this.outlined(key)?.item;
+    const row = this.byId.get(this.idOf(id) ?? "");
     return row === undefined ||
       row.state === "trashed" ||
       ownersItem(this.kind, row)
@@ -1458,7 +1359,6 @@ export class Rows {
         return [entry.source_id, entry];
       }),
     );
-    const recalled = this.recalled([...latest.values()]);
     await this.knowOf([...latest.values()]);
     // A create that waits holds back every entry but those of rows agreed before.
     if (this.kind.suspended !== undefined)
@@ -1637,7 +1537,6 @@ export class Rows {
     for (const page of paged(making)) {
       await this.createPage(page.map((one) => this.whole(one)));
     }
-    for (const row of recalled) this.letGo(row);
     this.again = undefined;
     this.given = new Map();
     if (again === undefined) this.judge(refusedAlike);
@@ -5016,7 +4915,6 @@ export class Rows {
       // The target alone says nothing of the kind's own type.
       if (named.fresh !== "target")
         for (const value of values) this.asked.add(`${prefix}${value}`);
-      for (const value of values) this.outlines.delete(`${prefix}${value}`);
       for (const item of found.data) this.adopt(item);
       for (const tombstone of found.tombstones) {
         this.buried.set(`${prefix}${tombstone.key}`, tombstone);

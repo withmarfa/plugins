@@ -979,11 +979,6 @@ export class Store {
     return this.read.has(id) || this.pending.has(id);
   }
 
-  // Takes what this run read of it before, and let go of.
-  recall(id: string, agreement: Agreement | undefined): void {
-    if (!this.isRead(id)) this.read.set(id, agreement ?? null);
-  }
-
   // Lets go of what `fetch` read of it, unless the run has changed it since.
   release(id: string): void {
     if (!this.pending.has(id)) this.read.delete(id);
