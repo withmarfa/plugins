@@ -274,7 +274,8 @@ it("brings back neither a document nor a highlight deleted for good, with both o
   };
   state.identities.start = "2026-10-01T00:00:00.000Z";
   await made.once();
-  for (const link of [document, highlight])
+  // The highlight goes first, on its own: purging the document would take it.
+  for (const link of [highlight, document])
     marfa.purgeById(only(made, link).id);
   for (const id of ["doc-1", "hi-1"])
     Object.assign(vendor.documents.get(id) ?? {}, {
@@ -303,7 +304,9 @@ it("doesn't bring back a document deleted for good once the export first has it,
       .rows("core.media.article")
       .map(({ properties }) => properties["title"]),
   ).toEqual(["Book"]);
-  expect(only(made, highlight).state).toBe("active");
+  // The highlight went with its document: not made again, and still at Reader.
+  expect(linked(made, highlight)).toEqual([]);
+  expect(vendor.documents.has("hi-1")).toBe(true);
 });
 
 it("saves each document's files once with files on Marfa's own file type, and again once the document changes", async () => {

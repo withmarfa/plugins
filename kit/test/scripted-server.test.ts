@@ -865,7 +865,6 @@ describe("a conflicted copy a client asks for", () => {
         references: "write",
         "parent-of": "write",
         "derived-from": "write",
-        "excerpt-of": "write",
       },
     };
     const original = server.insert("a:1", { title: "One" }, "test.entry");
@@ -880,7 +879,7 @@ describe("a conflicted copy a client asks for", () => {
     server.drawEdge(original.id, binned.id, "about");
     server.drawEdge(original.id, source.id, "derived-from");
     server.drawEdge(original.id, about.id, "about");
-    server.drawEdge(original.id, binned.id, "excerpt-of");
+    server.drawEdge(original.id, binned.id, "references");
     server.trash(binned.id);
 
     const made = await call("POST", "/items", {

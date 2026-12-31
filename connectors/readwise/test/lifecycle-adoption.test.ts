@@ -43,7 +43,7 @@ it.each(["safe", "lone-holder", "unknown-parent", "reactivated"])(
       cardinality: "many-to-one",
       from_type_constraints: ["*"],
       to_type_constraints: ["*"],
-      cascade_on_delete: "orphan",
+      cascade_on_delete: "with-hosts",
       property_schema: {},
       written_from: "from",
       shipped: true,

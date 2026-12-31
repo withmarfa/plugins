@@ -237,6 +237,7 @@ export function connector(options: Options = {}) {
         id: excerptOf,
         label: "Excerpt of",
         cardinality: "many-to-one",
+        cascade_on_delete: "with-hosts",
         from_type_constraints: [highlightType.id],
         to_type_constraints: [bookmarkType.id],
       },

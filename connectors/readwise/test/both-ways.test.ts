@@ -107,6 +107,32 @@ describe("a highlight made in Marfa", () => {
   });
 });
 
+it("keeps in Readwise a highlight that goes to the bin with its source, and makes none on its restore", async () => {
+  const run = await library({
+    ...book,
+    highlights: [{ id: 21, text: "Kindle passage" }],
+  });
+  await run.once();
+  const source = run.marfa.row("primary:source:2").id;
+  const { id } = run.marfa.row("primary:highlight:21");
+  run.marfa.trash(source);
+  await run.once();
+  await run.once();
+  expect(run.marfa.byId(id).state).toBe("trashed");
+  run.marfa.restore(source);
+  await run.once();
+  await run.once();
+  expect(run.marfa.byId(id).state).toBe("active");
+  expect(run.vendor.writes).toEqual([]);
+  expect(problems(run)).toEqual([]);
+  // The witness: binned on its own, it is deleted there.
+  run.marfa.trash(id);
+  await run.once();
+  expect(run.vendor.writes).toEqual([
+    { method: "DELETE", path: "/v2/highlights/21/", body: {} },
+  ]);
+});
+
 it("goes on carrying edits, and says what to do, where the highlights moved to a third type before a create was answered", async () => {
   const run = await library({
     ...book,
