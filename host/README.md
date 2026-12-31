@@ -684,7 +684,7 @@ A host acts on a service only by the rule in [Which service a host owns](#which-
 
 ### Exit codes and what the host does
 
-The kit's README ([Exit codes](../kit/README.md#exit-codes)) says what each code means and what mends it. The connector host acts on them: it starts a connector again after `1`, waiting 5 seconds and doubling to 5 minutes (the wait resets after 10 minutes running); a connector it did not stop exits `0` only when its run start read a pause, so the host starts it again, with no wait, at the first look that shows it not paused, and never sooner, since a connector started again would register and exit before its run; holds one that exited `2` until its version, fingerprint or code changes, mints a new key once after `3` and then holds until its version, fingerprint or key changes or the owner asks for a run, which tries the same key, unless Marfa refused it, and then a new one, and holds one that exited `4` until its settings or secrets change, the owner asks for a run or the version changes, or, for one told the Apple bridge's port, the bridge's settings name another, trying again every 30 minutes. Another version or other code ends any wait of the connector's and starts its count again, each run the owner asks for ends a wait once, and a connector that starts after put-offs starts its count of crashes at none.
+The kit's README ([Exit codes](../kit/README.md#exit-codes)) says what each code means and what mends it. The connector host acts on them: it starts a connector again after `1`, waiting 5 seconds and doubling to 5 minutes (the wait resets after 10 minutes running); a connector it did not stop exits `0` only when its run start read a pause, so the host starts it again, with no wait, at the first look that shows it not paused, and never sooner, since a connector started again would register and exit before its run; holds one that exited `2` until its version, fingerprint or code changes, mints a new key once after `3` and then holds until its version, fingerprint or key changes or the owner asks for a run, which tries the same key, unless Marfa refused it, and then a new one, and holds one that exited `4` until its settings, secrets or sign-in change, the owner asks for a run or the version changes, or, for one told the Apple bridge's port, the bridge's settings name another, trying again every 30 minutes. Another version or other code ends any wait of the connector's and starts its count again, each run the owner asks for ends a wait once, and a connector that starts after put-offs starts its count of crashes at none.
 
 To see a change, the host reads the settings of a connector held after `4` with
 the connector's own key: once after the check that follows the exit, and once
@@ -699,15 +699,15 @@ nothing. The host reads nothing while the connector is paused.
 Signing in again can leave the settings as they were, so for a connector that
 signs in the host also asks Marfa for its access token once. Where Marfa answers
 that the owner has to sign in or set the client, the host asks again after each
-check, and starts the connector when the answer changes. It keeps no token.
-Once Marfa gives a token, the host doesn't ask again, so signing in again with
-another account starts nothing until you run `marfa plugins run <name>`.
+check, and starts the connector when the answer changes. It keeps no token, and
+once Marfa gives one, it doesn't ask again.
 
 Some changes don't show, and wait for the owner to ask for a run or for the next
 try in 30 minutes:
 
 - A change made after the connector read its settings at the start of its last
-  run, and before the host's first read after the exit, unless the host started
-  that run because it saw a change and the run exited within 10 minutes.
+  run, and before the host's first read after the exit. A changed setting still
+  shows if the host started that run because it saw a change, the run exited
+  within 10 minutes, and the owner didn't ask for a run in the meantime.
 - A new sign-in while Marfa still gave a token, such as signing in with another
   account after the connector refused the first one.
