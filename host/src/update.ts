@@ -738,7 +738,8 @@ export async function updateRelease(
 export function checkedToday(checked: number, now: number): boolean {
   const age = now - checked;
   // A clock that was ahead can have left a time still to come.
-  return age >= 0 && age < dayMs;
+  // A round starts a day after the last one and can reach its check sooner than that one did.
+  return age >= 0 && age < dayMs - retryMs;
 }
 
 export interface DailyRequest extends UpdateRequest {

@@ -459,9 +459,10 @@ describe("the daily check of the Apple bridge", () => {
     await world.bridge.daily({}, never, now);
     expect(world.version()).toBe("0.0.9");
     const requests = world.asked.length;
-    await world.bridge.daily({}, never, now + dayMs - 1);
+    await world.bridge.daily({}, never, now + dayMs / 2);
     expect(world.asked).toHaveLength(requests);
-    await world.bridge.daily({}, never, now + dayMs);
+    // The next round starts a day later, and can reach the bridge sooner than this one did.
+    await world.bridge.daily({}, never, now + dayMs - 1500);
     expect(world.asked).toHaveLength(requests + 1);
   });
 
