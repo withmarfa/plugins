@@ -241,6 +241,67 @@ each check. `update` still works while the check is off.
 you start under your own supervisor: the service does not take it from your
 shell.
 
+## The Apple bridge
+
+Apple's plugins, such as `apple-reminders`, reach Apple's apps through the
+[Apple bridge](https://github.com/withmarfa/apple-bridge), a program that runs
+beside the host on the same Mac. The host can install, update and remove it. The
+bridge needs macOS 27 or later. The host doesn't have to be linked.
+
+```sh
+marfa-connector-host bridge install  # install the newest bridge, or update to it
+marfa-connector-host bridge remove   # turn the bridge off and remove it
+```
+
+`bridge install` never turns the bridge on. When the bridge is off, the command
+prints the command that turns it on. It installs the bridge in
+`~/Library/Application Support/WithMarfa/Apple Bridge`, where an app that
+carries the bridge also installs it, so it updates a bridge that an app
+installed. An update keeps the bridge's permissions and approvals. A bridge that
+is on restarts as the new version, and one that is off stays off.
+
+Before anything of a release runs, the host checks all of these:
+
+- GitHub's proof that the release workflow of withmarfa/apple-bridge built the
+  file at that release's tag, as it checks [its own updates](#updates).
+- The app's signature, with `codesign`: it must hold, and be the Developer ID
+  of WithMarfa's team for `so.marfa.apple-bridge`.
+- The app's version, which must be the release's.
+- The macOS that the app needs.
+
+The host then runs the app's own `install` command, which swaps the copy,
+restarts a bridge that is on, and puts the previous copy back if the new one
+doesn't start. The host gives it 4 minutes.
+
+The [daily check](#updates) updates the bridge too, after the host's own update,
+and `updates off` turns both off. It runs only while a linked host runs, so
+without one, run `bridge install` to update. When the host updates itself, the new release
+checks the bridge as it starts. The daily check never installs a bridge where
+there is none, and a failure with the bridge doesn't affect the host's own
+update or a connector. When the check can't go through, such as when GitHub
+doesn't answer, the host tries again after an hour. When the release is refused,
+or the bridge put its previous copy back, it tries again after a day.
+`status` says why. To try again at once, run
+`marfa-connector-host bridge install`.
+
+The host leaves alone a bridge that WithMarfa's team didn't sign, and one newer
+than the newest release, and `status` says so.
+
+`bridge remove` runs the bridge's own `uninstall` command, which also asks macOS
+to forget the bridge's permissions. The bridge's approvals and settings stay in
+its folder.
+
+### Exit codes of `bridge`
+
+| Code | Meaning                                                                                                                                                                                                                               |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`  | Done. This includes a bridge that was already the newest, or newer, and a `remove` with nothing to remove.                                                                                                                            |
+| `1`  | It failed, or there is no release to install yet. The message says why.                                                                                                                                                               |
+| `2`  | The command wasn't understood.                                                                                                                                                                                                        |
+| `69` | The bridge can't run here: this isn't a Mac, or its macOS is older than the bridge needs. Nothing changed.                                                                                                                            |
+| `76` | The new version didn't start, so the previous one is back. The message says whether that one runs.                                                                                                                                    |
+| `77` | Refused, and nothing changed: the release's proof, signature or version doesn't check out, the bridge that is installed isn't one that WithMarfa's team signed, or the bridge refused to install over another app's or team's bridge. |
+
 ## How often a connector runs
 
 Each connector runs on the interval Marfa gives it: the owner's choice from
@@ -264,6 +325,7 @@ marfa-connector-host logs [<plugin>] # the host's log, or one connector's
 marfa-connector-host update          # install a newer release beside this one
 marfa-connector-host update --check  # say whether there is one, and change nothing
 marfa-connector-host updates off     # turn the daily update check off (or on)
+marfa-connector-host bridge install  # install or update the Apple bridge on a Mac
 marfa-connector-host uninstall       # removes the service, the command and every file
 ```
 
@@ -277,6 +339,12 @@ leaves the link.
 Uninstall removes the `~/.local/bin/marfa-connector-host` link when it points
 at this install. After you uninstall, remove the host from your Marfa with
 `marfa hosts remove <host>` so its connectors can run elsewhere.
+
+Uninstall leaves the [Apple bridge](#the-apple-bridge) on the Mac, and prints the
+command that removes it. In a terminal, it asks whether to remove the bridge too.
+With `--yes` it doesn't ask; add `--bridge` to remove the bridge as well. If the
+bridge can't be removed, the host isn't removed either, and the command exits with
+a [code of `bridge`](#exit-codes-of-bridge).
 
 ### When something fails
 
@@ -390,8 +458,8 @@ tell these apart:
 
 ## JSON output
 
-For a script or an app, `status` and `update --check` take `--json` and print
-one JSON object.
+For a script or an app, `status`, `update --check`, `bridge install` and
+`bridge remove` take `--json` and print one JSON object.
 
 `marfa-connector-host status --json` exits `0` whether or not the host is
 linked or running. It exits `1`, and prints nothing on standard output, if it
@@ -412,6 +480,19 @@ can't read the host's files.
 | `poll_error`    | Why its latest request to Marfa failed, such as another Marfa answering at its address, or `null`.                                                                                                                                                                                                                                                                                                                                                                                         |
 | `degraded`      | `null` while every connector that runs is in the operating-system sandbox, that sandbox keeps this machine closed and hostname lookups work in it. Otherwise `connectors`, the plugins concerned; `sandboxed`, `false` when they run without the sandbox and `true` when the sandbox doesn't keep this machine closed or lookups fail in it; and `reason`, why, or `null` when the running host didn't say. When any connector runs without the sandbox, only those connectors are listed. |
 | `update_error`  | Why the latest update check, daily or `marfa-connector-host update`, didn't go through: the release was refused or the update waits. `null` when it went through or none has run.                                                                                                                                                                                                                                                                                                          |
+| `bridge`        | The Apple bridge on this Mac, as the next table describes, or `null` when there is none.                                                                                                                                                                                                                                                                                                                                                                                                   |
+
+The fields of `bridge`:
+
+| Field                 | Value                                                                                                                                                                                |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `version`             | The installed version, or `null` when the copy names none.                                                                                                                           |
+| `path`                | The installed app.                                                                                                                                                                   |
+| `signed_by_withmarfa` | Whether WithMarfa's team signed it. `null` when that couldn't be checked.                                                                                                            |
+| `service`             | What the bridge says of its service: `on`, `off`, `turnedOffInLoginItems` or `anotherProgram`. A later bridge can add others. `null` for version 0.0.7 and earlier, which don't say. |
+| `running`             | Whether the bridge runs, or `null` when that couldn't be told.                                                                                                                       |
+| `newest`              | The newest release when the host last looked, or `null`.                                                                                                                             |
+| `update_error`        | Why the latest update of the bridge, daily or `bridge install`, didn't go through, or `null`.                                                                                        |
 
 `marfa-connector-host update --check --json` asks which release is newest,
 and installs nothing.
@@ -424,6 +505,20 @@ and installs nothing.
 
 If the check fails, it writes a message to standard error, prints nothing on
 standard output and exits `1`.
+
+`marfa-connector-host bridge install --json` prints this once the command has
+succeeded:
+
+| Field     | Value                                              |
+| --------- | -------------------------------------------------- |
+| `release` | The version that is installed now.                 |
+| `newest`  | The newest published release.                      |
+| `updated` | Whether the command changed the installed version. |
+
+`marfa-connector-host bridge remove --json` prints `removed`: whether there was a
+bridge to remove. If either command fails, it writes a message to standard error,
+prints nothing on standard output and exits with a
+[code of `bridge`](#exit-codes-of-bridge).
 
 ## Files
 
@@ -440,6 +535,12 @@ on macOS, `$XDG_DATA_HOME/marfa/connector-host/` (by default
   does.
 - `update-error`: why the latest update check didn't go through, mode 600,
   removed once a check goes through.
+- `apple-bridge.json`: on a Mac with an Apple bridge, when it was last checked,
+  the newest release then, why the latest update didn't go through, and a release
+  whose install isn't known to have ended. Mode 600.
+- `apple-bridge.lock` and `apple-bridge-stage/`: present while the host installs
+  or removes the bridge, so only one command does, and while it checks the
+  release it downloaded.
 - `host.json`: the Marfa address, the host's name and ID, and `"updates": false`
   when the daily check is off.
 - `host.key`: the host's own key, mode 600.
@@ -493,6 +594,14 @@ No key is printed, logged or passed on a command line.
   check contacts only GitHub. These requests carry no key and no name of the
   host, your Marfa or its connectors. Turn the check off with
   `marfa-connector-host updates off`.
+- Only on a Mac that has an [Apple bridge](#the-apple-bridge) that WithMarfa's
+  team signed, in the same daily check and with the same setting:
+  `https://github.com/withmarfa/apple-bridge/releases/latest`, and only when it is
+  newer, or its install isn't known to have ended, that release's
+  `attestation.sigstore.json` and its `marfa-apple-bridge-<version>.zip`. A check
+  that can't go through asks again after an hour. `bridge install` makes the same
+  requests when you run it, also on a Mac that has no bridge. They go only to GitHub, and carry no key and no name of the
+  host, your Marfa, its connectors or the bridge's plugins.
 - When a connector ends with an error, or can't be started because its
   code is refused or its sandbox can't be checked, the host uses the connector's
   own key to read its registration and runs (`GET /keys/current`,

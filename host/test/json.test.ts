@@ -134,6 +134,7 @@ describe("status as JSON", () => {
       poll_error: null,
       degraded: null,
       update_error: null,
+      bridge: null,
     });
   });
 
@@ -167,6 +168,7 @@ describe("status as JSON", () => {
       poll_error: null,
       degraded: null,
       update_error: null,
+      bridge: null,
     });
   });
 
@@ -192,6 +194,7 @@ describe("status as JSON", () => {
       poll_error: null,
       degraded: null,
       update_error: null,
+      bridge: null,
     });
     expect(existsSync(home.root)).toBe(false);
   });
