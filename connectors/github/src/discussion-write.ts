@@ -261,6 +261,24 @@ async function inDiscussion(
   return (await shownAt(context, app, thread, node)) !== undefined;
 }
 
+// Where GitHub doesn't show the discussion, a comment it doesn't show either may
+// have moved with it.
+async function showsThread(
+  thread: Item,
+  context: Context,
+  app: App,
+): Promise<boolean> {
+  const on =
+    thread.type === commentType
+      ? (await context.placementOf(thread))?.[commentsOn]?.[0]
+      : thread;
+  const node = on?.type === discussionType ? text(on, "github_id") : undefined;
+  return (
+    node !== undefined &&
+    (await discussionAt(context, app, thread, node)) !== undefined
+  );
+}
+
 export async function carryDiscussions(
   change: Change,
   context: Context,
@@ -619,7 +637,7 @@ export async function remakeDiscussions(
   change: Change,
   context: Context,
   app: App,
-): Promise<boolean | undefined> {
+): Promise<boolean | "gone" | undefined> {
   const { item } = change;
   if (item.type !== commentType) return undefined;
   const thread = change.placement?.[commentsOn]?.[0];
@@ -633,6 +651,12 @@ export async function remakeDiscussions(
     shownAt(context, app, item, node),
   );
   if (shown?.comment.deleted === false) return false;
+  if (
+    change.withAnother === true &&
+    (shown !== undefined ||
+      (await waiting(change, context, () => showsThread(thread, context, app))))
+  )
+    return "gone";
   holdUnagreed(change);
   return waiting(change, context, async () => {
     const again = await commentAgain(change, app, context.signal);

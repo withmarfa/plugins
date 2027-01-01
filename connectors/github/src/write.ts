@@ -1614,7 +1614,7 @@ export async function remake(
   change: Change,
   context: Context,
   app: App,
-): Promise<boolean> {
+): Promise<boolean | "gone"> {
   const { item } = change;
   if (item.type !== commentType) return false;
   const node = text(item, "github_id");
@@ -1623,6 +1623,18 @@ export async function remake(
     commentAt(context, app, node),
   );
   if (found !== undefined) return false;
+  // A transfer gives an issue and its comments new nodes, so a comment counts as
+  // deleted only while GitHub still shows its issue.
+  const issue = change.placement?.[commentsOn]?.[0];
+  const issueNode =
+    issue?.type === issueType ? text(issue, "github_id") : undefined;
+  if (
+    change.withAnother === true &&
+    issueNode !== undefined &&
+    (await waiting(change, context, () => issueAt(context, app, issueNode))) !==
+      undefined
+  )
+    return "gone";
   holdUnagreed(change);
   return waiting(change, context, async () => {
     const again = await commentAgain(change, app, context.signal);

@@ -913,6 +913,58 @@ describe("a comment on a discussion", () => {
     expect(ours?.deleted).toBe(true);
   });
 
+  it.each([
+    ["with no reply", "the App"],
+    ["with no reply", "someone else"],
+    ["with a reply", "the App"],
+  ])(
+    "deleted on GitHub while in the bin with its discussion is archived once that is restored: %s, by %s",
+    async (reply, by) => {
+      await ok();
+      const top = row(discussion.node).id;
+      if (by === "the App") {
+        const made = marfa.insert(
+          undefined,
+          { body: "Ours", from: "me" },
+          "github.comment",
+          "person",
+        );
+        marfa.drawEdge(made.id, top, "comments-on");
+        await ok();
+      } else github.addDiscussionComment(discussion, "Theirs");
+      const comment = github.discussionComments.at(-1);
+      if (comment === undefined) throw new Error("no comment was posted");
+      const answer =
+        reply === "with a reply"
+          ? github.addDiscussionComment(discussion, "Reply", "bo", comment)
+          : undefined;
+      await settled();
+      const { id } = row(comment.node);
+      const sent = written();
+      marfa.trash(top);
+      await settled();
+      github.removeDiscussionComment(comment);
+      expect(comment.blanked).toBe(answer && true);
+      await settled();
+      marfa.restore(top);
+      await settled();
+      expect(marfa.byId(id).state).toBe("archived");
+      if (answer !== undefined) expect(row(answer.node).state).toBe("active");
+      expect(written()).toEqual(sent);
+
+      // The witness: one that is restored by itself is posted again.
+      if (by === "the App") {
+        marfa.transition(id, "active");
+        marfa.trash(top);
+        await settled();
+        marfa.restore(id);
+        await settled();
+        expect(marfa.byId(id).state).toBe("active");
+        expect(written().slice(sent.length)).toEqual(["AddDiscussionComment"]);
+      }
+    },
+  );
+
   it("trashed with replies, but written by someone else, stays on GitHub with its replies, and sends nothing", async () => {
     const theirs = github.addDiscussionComment(discussion, "Theirs");
     await ok();
