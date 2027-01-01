@@ -274,7 +274,8 @@ restarts a bridge that is on, and puts the previous copy back if the new one
 doesn't start. The host gives it 4 minutes.
 
 The [daily check](#updates) updates the bridge too, after the host's own update,
-and `updates off` turns both off. When the host updates itself, the new release
+and `updates off` turns both off. It runs only while a linked host runs, so
+without one, run `bridge install` to update. When the host updates itself, the new release
 checks the bridge as it starts. The daily check never installs a bridge where
 there is none, and a failure with the bridge doesn't affect the host's own
 update or a connector. When the check can't go through, such as when GitHub
@@ -596,9 +597,10 @@ No key is printed, logged or passed on a command line.
 - Only on a Mac that has an [Apple bridge](#the-apple-bridge) that WithMarfa's
   team signed, in the same daily check and with the same setting:
   `https://github.com/withmarfa/apple-bridge/releases/latest`, and only when it is
-  newer, that release's `attestation.sigstore.json` and its
-  `marfa-apple-bridge-<version>.zip`. `bridge install` makes the same requests
-  when you run it. They go only to GitHub, and carry no key and no name of the
+  newer, or its install isn't known to have ended, that release's
+  `attestation.sigstore.json` and its `marfa-apple-bridge-<version>.zip`. A check
+  that can't go through asks again after an hour. `bridge install` makes the same
+  requests when you run it, also on a Mac that has no bridge. They go only to GitHub, and carry no key and no name of the
   host, your Marfa, its connectors or the bridge's plugins.
 - When a connector ends with an error, or can't be started because its
   code is refused or its sandbox can't be checked, the host uses the connector's
