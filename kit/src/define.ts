@@ -572,9 +572,9 @@ export interface Change {
   readonly made?: string;
   readonly was?: "trashed" | "archived";
   /**
-   * On a remake, that the row is back from a trash nobody chose, another row's
-   * or Marfa's own clean-up, and the vendor was sent none. `remake` may then
-   * answer `"gone"`.
+   * On a remake, that the row went to the bin with another row and came back
+   * with one, and the vendor was sent no trash of it. `remake` may then answer
+   * `"gone"`. Absent on a row that was restored by itself.
    */
   readonly withAnother?: true;
   /**

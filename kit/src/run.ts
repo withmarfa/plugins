@@ -10038,9 +10038,12 @@ export async function runOnce<E extends SettingsDeclaration>(
       Reflect.deleteProperty(waiting, stateKey);
       const next: Agreement = {
         ...agreement,
-        state: "trashed",
-        stateBy: "cascade",
-        stateAt: item.updated_at,
+        // A trash of its own that the vendor took is what its restore answers.
+        ...(agreement.state !== "trashed" && {
+          state: "trashed",
+          stateBy: "cascade",
+          stateAt: item.updated_at,
+        }),
         waiting,
       };
       if (Object.keys(waiting).length === 0)
@@ -12361,7 +12364,12 @@ export async function runOnce<E extends SettingsDeclaration>(
             changed: new Set(edited),
             ...(Object.keys(handed).length > 0 && { connections: handed }),
             ...(cascade
-              ? { was: "trashed" as const, withAnother: true as const }
+              ? {
+                  was: "trashed" as const,
+                  ...(agreement.restoredWith === true && {
+                    withAnother: true as const,
+                  }),
+                }
               : agreement.state !== "active" && { was: agreement.state }),
             ...(agreement.beforeTrash !== undefined && {
               beforeTrash: agreement.beforeTrash,

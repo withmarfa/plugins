@@ -112,6 +112,7 @@ export function settleRow(
     "writing",
     "sent",
     "edges",
+    "restoredWith",
     ...(state === "trashed" ? [] : (["beforeBin"] as const)),
   ] as const)
     Reflect.deleteProperty(next, key);

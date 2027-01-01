@@ -1163,6 +1163,8 @@ export class Store {
     if (alike !== undefined) next.alike = alike;
     const of = (was && agreedAs(was)) ?? this.hooks?.kindOf(id);
     if (of !== undefined) next.of = of;
+    if (next.stateBy !== "cascade" || next.state === "trashed")
+      Reflect.deleteProperty(next, "restoredWith");
     for (const key of ["byHand", "unsent", "wrote", "beside"] as const)
       if (Object.keys(next[key] ?? {}).length === 0)
         Reflect.deleteProperty(next, key);

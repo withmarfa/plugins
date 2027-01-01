@@ -518,7 +518,7 @@ export async function createHighlight(
   return answer;
 }
 
-/** False where the highlight still stands, or its source sent it again, so the restore has nothing to make. `gone` where nobody chose its trash: that deletes nothing at Readwise, so a person did. */
+/** False where the highlight still stands, or its source sent it again, so the restore has nothing to make. `gone` where it came back with its source, whose trash deletes nothing at Readwise, so a person did. */
 export async function remakeHighlight(
   change: Change,
   context: OutboundContext,

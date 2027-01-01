@@ -170,6 +170,9 @@ export interface Agreement {
   stateBy?: "vendor" | "cascade";
   // When that happened, so a replayed frame from before it cannot undo it.
   stateAt?: string;
+  // Another row's restore brought it back, kept until `remake` is asked. `Store.set`
+  // drops it with the cascade.
+  restoredWith?: true;
   // The `trashed_at` of the trash that the vendor took, or may have where its answer
   // was lost, for a kind that revives only from that one.
   delivered?: string;

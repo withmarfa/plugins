@@ -105,6 +105,8 @@ export type Event =
       event: string;
       item: Row;
       metadata?: Record<string, unknown>;
+      /** The row whose restore brought this one back. */
+      restored_with?: { id: string; type: string };
     }
   | {
       id: number;
@@ -637,6 +639,8 @@ export class ScriptedServer {
   // A server before 0.0.166 names no `trashed_by_server` on an item in the
   // bin, and what it logged stays without it.
   trashedByServerField = true;
+  // Without it, as from a log that an older server wrote.
+  restoredWithField = true;
   // The registration is gone: every door under it answers 404 until the
   // connector registers again.
   lost = false;
@@ -1275,20 +1279,25 @@ export class ScriptedServer {
     return row;
   }
 
-  private unbin(row: Row, by: StateWriter | null, transition = false): void {
+  private unbin(
+    row: Row,
+    by: StateWriter | null,
+    transition = false,
+    restoredWith?: Row,
+  ): void {
     this.moved(row.id, by);
     row.state = "active";
     this.leaveBin(row);
     row.updated_at = this.now();
     if (transition) this.announce("item.state_changed", row);
-    this.announce("item.restored", row);
+    this.announce("item.restored", row, restoredWith);
     for (const taken of this.rows.filter(
       (candidate) =>
         candidate.state === "trashed" &&
         candidate.trashed_by_cascade === true &&
         candidate.trashed_with === row.id,
     ))
-      this.unbin(taken, by);
+      this.unbin(taken, by, false, row);
   }
 
   private leaveBin(row: Row): void {
@@ -1661,12 +1670,15 @@ export class ScriptedServer {
     this.wall += ms;
   }
 
-  private announce(event: string, row: Row): void {
+  private announce(event: string, row: Row, restoredWith?: Row): void {
     this.log.push({
       id: this.log.length + 1,
       event,
       item: this.marked(row),
       metadata: this.metadata(row),
+      ...(restoredWith !== undefined && {
+        restored_with: { id: restoredWith.id, type: restoredWith.type },
+      }),
     });
   }
 
@@ -3613,6 +3625,11 @@ export class ScriptedServer {
               event_type: event.event,
               item: this.wire(event.item),
               metadata: event.metadata,
+              ...(event.restored_with !== undefined &&
+                this.restoredWithField &&
+                this.permission(event.restored_with.type) !== "none" && {
+                  restored_with: event.restored_with.id,
+                }),
             },
         event.id,
       );
