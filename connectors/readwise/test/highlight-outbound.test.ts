@@ -963,6 +963,40 @@ describe("a restore from the bin", () => {
   it.each([
     ["kindle", book],
     ["reader", article],
+  ])(
+    "says that a %s highlight is gone where only its source's trash took it",
+    async (of, source) => {
+      for (const one of run.vendor.sources)
+        for (const held of one.highlights) held.is_deleted = true;
+      run.vendor.documents.delete("hi-1");
+      const change = back(row(of), source);
+      expect(await run.remake({ ...change, withAnother: true })).toBe("gone");
+      expect(run.sent()).toEqual([]);
+      // The witness: binned by itself, it is made again.
+      expect(await run.remake(change)).toBe(true);
+    },
+  );
+
+  it("takes what its source sent again of a highlight that went to the bin with it", async () => {
+    run.vendor.sendAgain();
+    run.vendor.deleteSent();
+    const [sent = 0] =
+      run.vendor.sources
+        .find(({ source }) => source === "kindle")
+        ?.highlights.filter((one) => !one.is_deleted)
+        .map(({ id }) => id) ?? [];
+    run.state.set("export", { returned: [[sent, 21]] });
+    const item = row("kindle");
+    expect(await run.remake({ ...back(item, book), withAnother: true })).toBe(
+      false,
+    );
+    expect(run.links.get(`primary:highlight:${String(sent)}`)).toBe(item.id);
+    expect(run.sent()).toEqual([]);
+  });
+
+  it.each([
+    ["kindle", book],
+    ["reader", article],
   ])("leaves a %s highlight made again as no favorite", async (of, source) => {
     await run.change(bin(row(of)));
     const answers: unknown[] = [];

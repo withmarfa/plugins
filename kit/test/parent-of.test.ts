@@ -450,6 +450,97 @@ describe("a trash of the series in Marfa", () => {
     expect(harness.server.byId(two.id).properties["vendor_id"]).toBe("again-2");
   });
 
+  describe("a row it took that somebody deleted at the vendor meanwhile", () => {
+    async function restored() {
+      const held = calendar([series(1), exception(2, 1), exception(3)]);
+      await harness.twoWay(held);
+      const [one, two, three] = [1, 2, 3].map(
+        (n) => harness.server.row(`a:${String(n)}`).id,
+      ) as [string, string, string];
+      harness.server.trash(one);
+      harness.server.trash(three);
+      held.entries = [series(1)];
+      await harness.twoWay(held);
+      harness.server.restore(one);
+      harness.server.restore(three);
+      held.lost = new Set([two]);
+      held.gone = new Map([[three, "again-3"]]);
+      held.changes.length = 0;
+      return { held, two, three };
+    }
+    const offered = (held: Vendor) =>
+      (held.remakes ?? []).map(({ change }) => [
+        change.item.source_id,
+        change.withAnother,
+      ]);
+
+    it("is archived, and nothing is sent for it", async () => {
+      const { held, two, three } = await restored();
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(offered(held)).toEqual([
+        ["a:1", undefined],
+        ["a:3", undefined],
+        ["a:2", true],
+      ]);
+      expect(harness.server.byId(two).state).toBe("archived");
+      expect(harness.agreement(two)).toMatchObject({
+        state: "archived",
+        stateBy: "vendor",
+      });
+      for (const key of ["attempted", "waiting", "doubted"])
+        expect(harness.agreement(two)).not.toHaveProperty(key);
+      expect(kinds(held.changes)).toEqual(["restored a:1"]);
+      // The witness: one binned by itself is made again.
+      expect(harness.server.byId(three)).toMatchObject({
+        state: "active",
+        properties: { vendor_id: "again-3" },
+      });
+
+      held.remakes = [];
+      held.changes.length = 0;
+      expect(await harness.twoWay(held)).toBe(0);
+      expect([held.remakes, held.changes]).toEqual([[], []]);
+      expect(harness.server.byId(two).state).toBe("archived");
+    });
+
+    it("is asked about again where Marfa refused its archive", async () => {
+      const { held, two } = await restored();
+      harness.server.refuseWhere(
+        `POST /items/${two}/transition`,
+        () => true,
+        400,
+        "invalid_transition",
+      );
+      await harness.twoWay(held);
+      expect(harness.server.byId(two).state).toBe("active");
+      expect(harness.agreement(two)).toMatchObject({ stateBy: "cascade" });
+      expect(harness.agreement(two)).not.toHaveProperty("attempted");
+
+      harness.server.stopRefusing();
+      held.remakes = [];
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(offered(held)).toEqual([["a:2", true]]);
+      expect(harness.server.byId(two).state).toBe("archived");
+    });
+
+    it("comes back when the vendor has it again", async () => {
+      const { held, two } = await restored();
+      await harness.twoWay(held);
+      expect(harness.server.byId(two).state).toBe("archived");
+      held.entries = [series(1), exception(2, 1)];
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(harness.server.byId(two).state).toBe("active");
+      expect(kinds(held.changes)).toEqual(["restored a:1"]);
+    });
+
+    it("cannot be one that was binned by itself", async () => {
+      const { held, three } = await restored();
+      held.lost = new Set([three]);
+      expect(await harness.twoWay(held)).toBe(1);
+      expect(harness.server.byId(three).state).toBe("active");
+    });
+  });
+
   it("carries no purge of the exceptions the trash took", async () => {
     const held = calendar([series(1), exception(2, 1)]);
     await harness.twoWay(held);

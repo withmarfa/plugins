@@ -133,6 +133,96 @@ it("keeps in Readwise a highlight that goes to the bin with its source, and make
   ]);
 });
 
+describe.each(["Highlights", "Reader"])(
+  "deleted in %s while in the bin with its source",
+  (api) => {
+    const isReader = api === "Reader";
+    const settings = isReader ? readerOn : {};
+    async function binned() {
+      const run = await library(
+        {
+          ...book,
+          ...(isReader && { source: "reader", external_id: "doc-2" }),
+          highlights: [
+            { id: 21, external_id: "hi-21", text: "Lost", note: "" },
+            { id: 22, external_id: "hi-22", text: "Kept", note: "" },
+          ],
+        },
+        { ...book, user_book_id: 3, title: "Other", highlights: [] },
+      );
+      if (isReader) {
+        run.vendor.documents.set("doc-2", {
+          id: "doc-2",
+          category: "article",
+          title: "Book",
+          location: "new",
+          html_content: "<p>Lost, and Kept</p>",
+        });
+        for (const [id, content] of [
+          ["hi-21", "Lost"],
+          ["hi-22", "Kept"],
+        ] as const)
+          run.vendor.documents.set(id, {
+            id,
+            category: "highlight",
+            parent_id: "doc-2",
+            content,
+            notes: "",
+          });
+      }
+      await run.once(settings);
+      const source = run.rows("readwise.highlight").map(({ id }) => id);
+      const [above] = under(run, source[0] ?? "");
+      if (above === undefined) throw new Error("the highlight has no source");
+      run.marfa.trash(above);
+      await run.once(settings);
+      const lose = (...ids: number[]) => {
+        for (const id of ids) {
+          const one = run.vendor.sources[0]?.highlights.find(
+            (each) => each.id === id,
+          );
+          if (one !== undefined) one.is_deleted = true;
+          run.vendor.documents.delete(`hi-${String(id)}`);
+        }
+      };
+      const states = () =>
+        Object.fromEntries(
+          run
+            .rows("readwise.highlight")
+            .map((row) => [row.properties["text"], row.state]),
+        );
+      const restored = async () => {
+        run.marfa.restore(above);
+        await run.once(settings);
+        await run.once(settings);
+      };
+      return { run, lose, states, restored };
+    }
+
+    it("is archived once the source is restored, and is not made again", async () => {
+      const { run, lose, states, restored } = await binned();
+      lose(21);
+      await run.once(settings);
+      await restored();
+      expect(states()).toEqual({ Lost: "archived", Kept: "active" });
+      expect(run.vendor.writes).toEqual([]);
+      expect(problems(run)).toEqual([]);
+    });
+
+    it("is archived with every other of a source deleted there too", async () => {
+      const { run, lose, states, restored } = await binned();
+      lose(21, 22);
+      const [source] = run.vendor.sources;
+      if (source !== undefined) source.is_deleted = true;
+      run.vendor.documents.delete("doc-2");
+      await run.once(settings);
+      await restored();
+      expect(states()).toEqual({ Lost: "archived", Kept: "archived" });
+      expect(run.vendor.writes).toEqual([]);
+    });
+  },
+);
+
 it("goes on carrying edits, and says what to do, where the highlights moved to a third type before a create was answered", async () => {
   const run = await library({
     ...book,

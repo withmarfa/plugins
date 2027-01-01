@@ -94,7 +94,7 @@ export function onChange(
 export function remake(
   change: Change,
   context: OutboundContext,
-): Promise<boolean> {
+): Promise<boolean | "gone"> {
   return mapped(async () => {
     if (books.inBooks(change)) return books.remake(change, context);
     return isHighlight(change)

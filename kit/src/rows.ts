@@ -3770,24 +3770,51 @@ export class Rows {
       this.checkStopped();
       this.batch.tried += 1;
       try {
-        const archived = await this.transition(row, "archived");
-        if (archived === undefined) continue;
-        this.index(archived);
-        const side = sideOf(this.kind.fields, archived.properties);
-        this.store.set(row.id, {
-          vendor: side,
-          marfa: side,
-          ...agreement,
-          state: "archived",
-          stateBy: "vendor",
-          stateAt: archived.updated_at,
-        });
-        this.count(row.id, "archived");
+        await this.putAway(row, agreement);
       } catch (error) {
         await this.absorb(error, key);
       }
     }
     this.judge();
+  }
+
+  // For a row out of the bin that the vendor was asked about by itself, so its
+  // archive is neither held nor left to the restore. Answers whether it landed.
+  async archiveGone(row: Item): Promise<boolean> {
+    this.checkStopped();
+    const agreement = this.store.get(row.id);
+    const settled = agreement && { ...agreement };
+    if (settled !== undefined) {
+      Reflect.deleteProperty(settled, "doubted");
+      for (const key of ["waiting", "edited"] as const) {
+        const rest = withoutFields(settled[key], new Set([stateKey]));
+        if (rest === undefined) Reflect.deleteProperty(settled, key);
+        else settled[key] = rest;
+      }
+    }
+    try {
+      return await this.putAway(row, settled);
+    } catch (error) {
+      await this.absorb(error, row.source_id ?? row.id);
+      return false;
+    }
+  }
+
+  private async putAway(row: Item, agreement?: Agreement): Promise<boolean> {
+    const archived = await this.transition(row, "archived");
+    if (archived === undefined) return false;
+    this.index(archived);
+    const side = sideOf(this.kind.fields, archived.properties);
+    this.store.set(row.id, {
+      vendor: side,
+      marfa: side,
+      ...agreement,
+      state: "archived",
+      stateBy: "vendor",
+      stateAt: archived.updated_at,
+    });
+    this.count(row.id, "archived");
+    return true;
   }
 
   async purge(keys: readonly string[]): Promise<void> {

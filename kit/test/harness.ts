@@ -213,6 +213,8 @@ export interface Vendor {
   // Another item that `onChange` links beside the one it is handed.
   linksBeside?: ((change: Change) => [Item, string] | undefined) | undefined;
   gone?: Map<string, string>;
+  // Rows that `remake` says somebody deleted at the vendor.
+  lost?: Set<string>;
   remakes?: { change: Change; runsBefore: number }[];
   /** Whether each remake's row was brought back by the vendor. */
   revived?: boolean[];
@@ -585,6 +587,7 @@ export function twoWayConnector(held: Vendor) {
         held.remakeFail = undefined;
         throw error;
       }
+      if (held.lost?.has(change.item.id) === true) return "gone";
       held.remaking?.(change);
       const id = held.gone?.get(change.item.id);
       if (id === undefined) {
