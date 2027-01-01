@@ -941,7 +941,12 @@ function linux(userHome: string, run: Exec, env: NodeJS.ProcessEnv): Place {
   };
 }
 
-function installing(home: Home, place: Place, send: typeof fetch = redeem) {
+function installing(
+  home: Home,
+  place: Place,
+  send: typeof fetch = redeem,
+  replace = false,
+) {
   const next = newService(home, place);
   if (next === undefined) throw new Error("no service");
   return install(
@@ -951,6 +956,7 @@ function installing(home: Home, place: Place, send: typeof fetch = redeem) {
     {
       owned: ownedService(home, place),
       service: { service: next, program: { args: ["/node"], home: home.root } },
+      replace,
     },
     send,
     { alive: () => false },
@@ -996,7 +1002,7 @@ describe("an install whose service does not load", () => {
     expect(existsSync(home.serviceRecord)).toBe(false);
     expect(existsSync(file)).toBe(false);
     const retry = launchd();
-    await installing(home, mac(userHome, retry, home.root));
+    await installing(home, mac(userHome, retry, home.root), redeem, true);
     expect(retry.calls.filter((call) => call[1] === "bootout")).toEqual([]);
     expect(existsSync(file)).toBe(true);
   });

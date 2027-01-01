@@ -622,7 +622,7 @@ export function serviceFor(
         const printed = failure(run, "launchctl", ["print", target]);
         if (printed?.status === 112)
           throw new ServiceRefused(
-            `launchd has no GUI session for this user (${printed.detail}), as over SSH, and a LaunchAgent loads only in a logged-in session. The link was not used. Log in to this Mac and run the command again, or run marfa-connector-host install with the same link and --no-service, then run \`marfa-connector-host run\` under your own supervisor.`,
+            `launchd has no GUI session for this user (${printed.detail}), as over SSH, and a LaunchAgent loads only in a logged-in session. The link was not used. Log in to this Mac and run the command again, or add --no-service to the same install command, then run \`marfa-connector-host run\` under your own supervisor.`,
           );
         if (!own && printed === undefined)
           throw new ServiceRefused(
@@ -637,7 +637,7 @@ export function serviceFor(
         if (failed === undefined) return [];
         const undone = restore(earlier);
         throw new ServiceRefused(
-          `This machine is linked, but launchd did not load the service ${label} (${failed.detail}), so ${undone}. ${loaded() ? `launchd already has a job named ${label}: if no host should run as ${label}, run launchctl bootout ${target} first. ` : ""}Install again with a new link, or run \`marfa-connector-host run\` under your own supervisor.`,
+          `This machine is linked, but launchd did not load the service ${label} (${failed.detail}), so ${undone}. ${loaded() ? `launchd already has a job named ${label}: if no host should run as ${label}, run launchctl bootout ${target} first. ` : ""}Install again with a new link and --replace, or run \`marfa-connector-host run\` under your own supervisor.`,
         );
       },
       stop() {
@@ -675,7 +675,7 @@ export function serviceFor(
         // container, `su`) both fail here.
         if (!tried(run, "systemctl", ["--user", "show-environment"]))
           throw new ServiceRefused(
-            "This machine has no systemd user manager the host can use (`systemctl --user` fails here), so no service can be installed. The link was not used. Run marfa-connector-host install with the same link and --no-service, then run `marfa-connector-host run` under your own supervisor.",
+            "This machine has no systemd user manager the host can use (`systemctl --user` fails here), so no service can be installed. The link was not used. Add --no-service to the same install command, then run `marfa-connector-host run` under your own supervisor.",
           );
         // A unit of this name in another folder of the search path would be shadowed by this file, and `restart` would then stop the job it runs.
         const fragment = fragmentPath(run, label);
@@ -697,7 +697,7 @@ export function serviceFor(
           const undone = restore(earlier);
           tried(run, "systemctl", ["--user", "daemon-reload"]);
           throw new ServiceRefused(
-            `This machine is linked, but systemd did not start the service ${label} (${error instanceof Error ? error.message : String(error)}), so ${undone}. Install again with a new link, or run \`marfa-connector-host run\` under your own supervisor.`,
+            `This machine is linked, but systemd did not start the service ${label} (${error instanceof Error ? error.message : String(error)}), so ${undone}. Install again with a new link and --replace, or run \`marfa-connector-host run\` under your own supervisor.`,
           );
         }
         return [

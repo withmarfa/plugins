@@ -5,7 +5,9 @@ import { homedir } from "node:os";
 import { basename } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
+  AlreadyLinked,
   install,
+  linkedExit,
   logs,
   ownRun,
   ownService,
@@ -44,9 +46,11 @@ import {
 const usage = `marfa-connector-host: runs the connectors your Marfa assigns to this machine.
 
 Usage:
-  marfa-connector-host install '<link>' [--no-service]
+  marfa-connector-host install '<link>' [--no-service] [--replace]
                                    Link this machine with the one-time link from
                                    \`marfa hosts add <name>\`, and start the service.
+                                   Over a linked host it changes nothing and
+                                   exits with ${String(linkedExit)}, unless --replace is given.
   marfa-connector-host status [--json]
                                    The host, and each connector it runs.
   marfa-connector-host logs [<plugin>]
@@ -122,7 +126,7 @@ async function main(args: string[]): Promise<number> {
   };
   switch (command) {
     case "install": {
-      if (!known(["--no-service"], 1)) return 2;
+      if (!known(["--no-service", "--replace"], 1)) return 2;
       const link = operands[0];
       if (link === undefined) {
         io.err(usage);
@@ -138,14 +142,16 @@ async function main(args: string[]): Promise<number> {
         return 1;
       }
       const owned = ownedService(home, here);
+      const replace = flags.includes("--replace");
       await install(
         home,
         link,
         io,
         service === undefined
-          ? { owned }
+          ? { owned, replace }
           : {
               owned,
+              replace,
               service: {
                 service,
                 program: installedProgram(home.root, import.meta.url),
@@ -364,5 +370,5 @@ try {
   process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
   explain(error);
-  process.exitCode = 1;
+  process.exitCode = error instanceof AlreadyLinked ? linkedExit : 1;
 }

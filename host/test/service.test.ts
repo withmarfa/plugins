@@ -217,7 +217,7 @@ WantedBy=default.target
     }
     expect(refusal).toBeInstanceOf(ServiceRefused);
     expect((refusal as Error).message).toBe(
-      `This machine is linked, but launchd did not load the service so.marfa.connector-host (Bootstrap failed: 5: Input/output error), so ${file} was removed. launchd already has a job named so.marfa.connector-host: if no host should run as so.marfa.connector-host, run launchctl bootout gui/501/so.marfa.connector-host first. Install again with a new link, or run \`marfa-connector-host run\` under your own supervisor.`,
+      `This machine is linked, but launchd did not load the service so.marfa.connector-host (Bootstrap failed: 5: Input/output error), so ${file} was removed. launchd already has a job named so.marfa.connector-host: if no host should run as so.marfa.connector-host, run launchctl bootout gui/501/so.marfa.connector-host first. Install again with a new link and --replace, or run \`marfa-connector-host run\` under your own supervisor.`,
     );
     expect(existsSync(file)).toBe(false);
   });

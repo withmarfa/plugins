@@ -276,7 +276,7 @@ export async function proveConnectorHost(
     const running = host;
 
     await check(
-      "connector-host: install redeems the one-time link with no service, keeps the host's key as mode 600 and prints it nowhere, and the same link again is refused and changes nothing",
+      "connector-host: install redeems the one-time link with no service, keeps the host's key as mode 600 and prints it nowhere; a second install exits 73, and with --replace Marfa refuses the used link; neither changes anything",
       async () => {
         const first = await running.command(["install", link, "--no-service"]);
         const keyFile = join(home, "host.key");
@@ -287,18 +287,26 @@ export async function proveConnectorHost(
         const key = readFileSync(keyFile, "utf8");
         const mode = statSync(keyFile).mode & 0o777;
         const again = await running.command(["install", link, "--no-service"]);
-        const printed =
-          first.stdout + first.stderr + again.stdout + again.stderr;
+        const used = await running.command([
+          "install",
+          link,
+          "--no-service",
+          "--replace",
+        ]);
+        const printed = [first, again, used]
+          .map((done) => done.stdout + done.stderr)
+          .join("");
         if (
           mode !== 0o600 ||
           printed.includes(key) ||
-          again.code !== 1 ||
+          again.code !== 73 ||
+          used.code !== 1 ||
           readFileSync(keyFile, "utf8") !== key
         )
           throw new Error(
-            `mode ${mode.toString(8)}, second install exited ${String(again.code)}: ${again.stderr}`,
+            `mode ${mode.toString(8)}, second install exited ${String(again.code)}: ${again.stderr}, with --replace ${String(used.code)}: ${used.stderr}`,
           );
-        return `host.key mode ${mode.toString(8)}; the same link again exited ${String(again.code)}: ${again.stderr.trim()}`;
+        return `host.key mode ${mode.toString(8)}; the same link again exited ${String(again.code)}, and with --replace ${String(used.code)}: ${used.stderr.trim()}`;
       },
     );
 

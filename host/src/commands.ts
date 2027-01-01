@@ -73,6 +73,35 @@ export class Refused extends Error {
   override name = "Refused";
 }
 
+// Apps read it, and `install.sh` exits with it too.
+export const linkedExit = 73;
+
+export class AlreadyLinked extends Refused {
+  override name = "AlreadyLinked";
+}
+
+// `install.sh` reads these files the same way, so change both together.
+function linkedHost(home: Home): HostFile | undefined {
+  try {
+    const host = readHost(home);
+    return readIfThere(home.hostKey)?.trim() ? host : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function refuseLinked(home: Home): void {
+  const host = linkedHost(home);
+  if (host === undefined) return;
+  throw new AlreadyLinked(
+    [
+      `This host is already linked: "${host.name}" to ${host.origin}. Nothing was changed, and the new link was not used.`,
+      "To replace it, which deletes every connector's key and code on this machine, run the same install command with --replace.",
+      "To keep it and only update the host, run: marfa-connector-host update",
+    ].join("\n"),
+  );
+}
+
 const runEndsMs = 75_000;
 
 export interface FolderWait {
@@ -152,6 +181,7 @@ export interface InstallTarget {
   // The service the folder holds now, which `install` stops and, when the new install is not the same service, removes.
   owned: Owned;
   service?: { service: Service; program: Program };
+  replace?: boolean;
 }
 
 // Redeeming ends the old key and gives the new one only in its answer, so redeem only once this process holds the folder's lock with the service stopped: a failure before then leaves the link unused.
@@ -164,6 +194,7 @@ export async function install(
   wait: FolderWait = {},
 ): Promise<void> {
   const { origin, code } = parseLink(link);
+  if (target.replace !== true) refuseLinked(home);
   const unused = "The link was not used.";
   const next = target.service;
   const old = ownService(target.owned, unused);
@@ -182,9 +213,11 @@ export async function install(
     lock = await folderLock(
       home,
       wait,
-      "marfa-connector-host install again with the same link, which was not used",
+      `marfa-connector-host install${target.replace === true ? " --replace" : ""} again with the same link, which was not used`,
       running,
     );
+    // Again under the lock: another install may have linked the folder since.
+    if (target.replace !== true) refuseLinked(home);
     redeemed = await redeem(origin, code, send);
   } catch (error) {
     lock?.release();

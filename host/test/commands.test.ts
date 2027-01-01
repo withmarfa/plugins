@@ -17,6 +17,7 @@ import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  AlreadyLinked,
   commandLink,
   install,
   logs,
@@ -102,6 +103,8 @@ const unsupported: Owned = { kind: "unsupported" };
 
 const bare: InstallTarget = { owned: { kind: "unrecorded" } };
 
+const replacing: InstallTarget = { ...bare, replace: true };
+
 function owning(service: Service): Owned {
   return { kind: "service", service };
 }
@@ -120,6 +123,18 @@ const exited: FolderWait = { alive: () => false };
 function leaping(): { monotonic: () => number } {
   let at = 0;
   return { monotonic: () => (at += 10_000) };
+}
+
+function contents(folder: string): [string, string | null][] {
+  return readdirSync(folder, { recursive: true, encoding: "utf8" })
+    .sort()
+    .map((name) => {
+      const path = join(folder, name);
+      return [
+        name,
+        statSync(path).isFile() ? readFileSync(path, "utf8") : null,
+      ];
+    });
 }
 
 function holdLock(home: Home): () => void {
@@ -219,6 +234,93 @@ describe("installing the connector host", () => {
     ]);
   });
 
+  it("changes nothing over a linked host, says which, and redeems nothing", async () => {
+    const home = await linked();
+    writeSecret(home.key("rss"), "marfa_k1_rss");
+    const before = contents(home.root);
+    const service = recordingService(scratch());
+    let asked = 0;
+    const refused = install(
+      home,
+      "https://other.example.com/connect#two",
+      printed(),
+      serving(service),
+      () => {
+        asked += 1;
+        return Promise.resolve(redeemed("marfa_k1_second"));
+      },
+    );
+    await expect(refused).rejects.toBeInstanceOf(AlreadyLinked);
+    await expect(refused).rejects.toThrow(
+      [
+        'This host is already linked: "Studio Mac" to https://marfa.example.com. Nothing was changed, and the new link was not used.',
+        "To replace it, which deletes every connector's key and code on this machine, run the same install command with --replace.",
+        "To keep it and only update the host, run: marfa-connector-host update",
+      ].join("\n"),
+    );
+    expect(asked).toBe(0);
+    expect(service.calls).toEqual([]);
+    expect(contents(home.root)).toEqual(before);
+  });
+
+  it("refuses a host linked while it waited for the folder, and starts the service again", async () => {
+    const home = freshHome();
+    const service = recordingService(scratch(), undefined, () => {
+      writeSecret(home.hostKey, "marfa_k1_first");
+      writeFileSync(
+        home.hostJson,
+        JSON.stringify({ origin: "https://first.example", id: "a", name: "A" }),
+      );
+    });
+    writeFileSync(service.file, "service");
+    mkdirSync(home.root, { recursive: true });
+    let asked = 0;
+    await expect(
+      install(
+        home,
+        "https://marfa.example.com/connect#two",
+        printed(),
+        serving(service),
+        () => {
+          asked += 1;
+          return Promise.resolve(redeemed("marfa_k1_second"));
+        },
+      ),
+    ).rejects.toBeInstanceOf(AlreadyLinked);
+    expect(asked).toBe(0);
+    expect(service.calls).toEqual(["stop", "start"]);
+    expect(readFileSync(home.hostKey, "utf8")).toBe("marfa_k1_first");
+    expect(existsSync(home.lock)).toBe(false);
+  });
+
+  const record = JSON.stringify({ origin: "https://old.example", id: "o" });
+  const whole = JSON.stringify({
+    origin: "https://old.example",
+    id: "o",
+    name: "Old",
+  });
+
+  it.each([
+    ["no host.json", undefined, "old"],
+    ["a host.json that is not JSON", "{", "old"],
+    ["a host.json with a field missing", record, "old"],
+    ["no key", whole, undefined],
+    ["an empty key", whole, "\n"],
+  ])("installs over a folder with %s", async (_, hostJson, key) => {
+    const home = freshHome();
+    mkdirSync(home.root, { recursive: true });
+    if (hostJson !== undefined) writeFileSync(home.hostJson, hostJson);
+    if (key !== undefined) writeSecret(home.hostKey, key);
+    await install(
+      home,
+      "https://marfa.example.com/connect#code",
+      printed(),
+      bare,
+      () => Promise.resolve(redeemed()),
+    );
+    expect(readFileSync(home.hostKey, "utf8")).toBe("marfa_k1_host_secret");
+  });
+
   it("replaces the identity on a new link and deletes every connector's key and code", async () => {
     const home = freshHome();
     await install(
@@ -235,7 +337,7 @@ describe("installing the connector host", () => {
       home,
       "https://marfa.example.com/connect#two",
       printed(),
-      bare,
+      replacing,
       () => Promise.resolve(redeemed("marfa_k1_second")),
     );
     expect(readFileSync(home.hostKey, "utf8")).toBe("marfa_k1_second");
@@ -258,7 +360,7 @@ describe("installing the connector host", () => {
           home,
           "https://marfa.example.com/connect#two",
           printed(),
-          service,
+          { ...service, replace: true },
           send,
         ),
       ).rejects.toThrow("Stop the running host first");
@@ -282,7 +384,7 @@ describe("installing the connector host", () => {
       home,
       "https://marfa.example.com/connect#two",
       printed(),
-      serving(service),
+      { ...serving(service), replace: true },
       () => {
         service.calls.push("redeem");
         return Promise.resolve(redeemed("marfa_k1_second"));
@@ -306,7 +408,7 @@ describe("installing the connector host", () => {
       asked += 1;
       return Promise.resolve(redeemed("marfa_k1_second"));
     };
-    const target = serving(service);
+    const target = { ...serving(service), replace: true };
     await expect(
       install(
         home,
@@ -317,7 +419,7 @@ describe("installing the connector host", () => {
         leaping(),
       ),
     ).rejects.toThrow(
-      `Stop the running host first: marfa-connector-host run, process ${String(process.pid)}, still uses ${home.root}. Once it has stopped, run marfa-connector-host install again with the same link, which was not used.`,
+      `Stop the running host first: marfa-connector-host run, process ${String(process.pid)}, still uses ${home.root}. Once it has stopped, run marfa-connector-host install --replace again with the same link, which was not used.`,
     );
     expect(asked).toBe(0);
     expect(service.calls).toEqual(["stop", "start"]);
@@ -368,7 +470,7 @@ describe("installing the connector host", () => {
         home,
         "https://marfa.example.com/connect#two",
         printed(),
-        bare,
+        replacing,
         () =>
           Promise.resolve(
             marfaAnswer(404, { error: { code: "connector_link_not_found" } }),
@@ -653,7 +755,7 @@ describe("running the connector host", () => {
     expect(exit).toBe(0);
     expect(existsSync(home.connectors)).toBe(false);
     expect(readFileSync(home.hostLog, "utf8")).toContain(
-      "install with a new link: marfa-connector-host install '<link>'",
+      "install with a new link: marfa-connector-host install '<link>' --replace",
     );
   });
 
@@ -815,7 +917,7 @@ describe("a host whose address another Marfa answers at", () => {
       home,
       "https://marfa.example.com/connect#new",
       printed(),
-      bare,
+      replacing,
       answering(now),
     );
     expect(existsSync(home.instanceId)).toBe(false);

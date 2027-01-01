@@ -240,7 +240,7 @@ export interface LinkedInstance {
 type Served = { id: string } | { unread: string };
 
 const newLink =
-  "install with a new link: marfa-connector-host install '<link>'";
+  "install with a new link: marfa-connector-host install '<link>' --replace";
 
 export function hostApi(
   origin: string,
