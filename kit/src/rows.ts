@@ -3779,7 +3779,7 @@ export class Rows {
   }
 
   // For a row out of the bin that the vendor was asked about by itself, so its
-  // archive is neither held nor left to the restore. Answers whether it landed.
+  // archive is neither held nor left to the restore.
   async archiveGone(row: Item): Promise<boolean> {
     this.checkStopped();
     const agreement = this.store.get(row.id);

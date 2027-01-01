@@ -368,7 +368,7 @@ async function remade(
       if ((found.highlights ?? []).some((one) => one._id === link)) {
         return false;
       }
-      // On a bookmark made again, it went with the one that Raindrop deleted.
+      // Not where the bookmark's ID has changed: the highlight went with the old one.
       if (
         change.withAnother === true &&
         textOf(item, "raindrop_bookmark") === bookmark
