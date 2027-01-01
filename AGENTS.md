@@ -46,6 +46,8 @@ Use Node 26 or later. No Marfa checkout is needed.
 - **The kit redacts every secret** from the log, conditions, run reports, errors and telemetry as soon as it reads it.
 - **The host's keys** (`host.key` and `connectors/<plugin>/key`) are mode 600. A connector's key goes only into that connector's `MARFA_API_KEY`, never on a command line or in `status`. The host deletes the connectors' keys when `install` links it again, when a connector leaves it, and when the Marfa it is linked to refuses the host's own key. When another Marfa answers at that address and refuses the key, the host deletes nothing.
 - **Marfa sends nothing about itself until its owner sets where.** Shipped code carries no vendor token, name or dependency, and sends nothing by default. The kit exports telemetry over OTLP only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and loads that code only then.
+- **The connector host asks GitHub for releases once a day, unless the owner turns that off:** for its own, and, only on a Mac that has an Apple bridge, for withmarfa/apple-bridge's. Neither request says anything of the instance. `host/README.md` lists every request.
+- **Nothing of a downloaded bridge runs before its proof, signature, version and macOS are checked** (`host/src/bridge.ts`). The repository, its numbers and the signing team are constants there, which a fork changes.
 - **A failure must reach the owner.** Who records it depends on when it happens:
   - A run that fails is recorded in Marfa with its error, by the kit.
   - A connector that ends with an error it did not report, or that cannot start because its code is refused or its sandbox cannot be checked, gets a failed run from the connector host.

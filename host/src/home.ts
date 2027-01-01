@@ -64,6 +64,18 @@ export class Home {
     return join(this.root, "update-error");
   }
 
+  get bridgeState(): string {
+    return join(this.root, "apple-bridge.json");
+  }
+
+  get bridgeLock(): string {
+    return join(this.root, "apple-bridge.lock");
+  }
+
+  get bridgeStage(): string {
+    return join(this.root, "apple-bridge-stage");
+  }
+
   get serviceRecord(): string {
     return join(this.root, "service.json");
   }

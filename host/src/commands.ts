@@ -10,6 +10,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { savedPort } from "@withmarfa/apple-bridge/port";
+import { bridgeLines, type BridgeReport } from "./bridge.js";
 import { spawnConnector } from "./child.js";
 import { ConnectorSandbox, sandboxWarning } from "./sandbox.js";
 import { CodeStore, type Transport } from "./code.js";
@@ -295,6 +296,8 @@ export interface RunOptions {
   tickMs?: number;
   version?: string;
   maintain?: (version: string, signal: AbortSignal) => Promise<UpdateOutcome>;
+  // Updates the Apple bridge, where this Mac has one.
+  maintainBridge?: (signal: AbortSignal) => Promise<void>;
   checkEveryMs?: number;
   retryMs?: number;
 }
@@ -428,19 +431,23 @@ export async function run(options: RunOptions): Promise<number> {
         performance.now() >= nextCheck
       ) {
         nextCheck = performance.now() + (options.checkEveryMs ?? dayMs);
+        const failed = (what: string) => (error: unknown) => {
+          if (checks.signal.aborted) return;
+          nextCheck = performance.now() + (options.retryMs ?? retryMs);
+          log(
+            `could not ${what}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        };
         checking = maintain(version, checks.signal)
-          .then(
-            (outcome) => {
-              if (outcome.kind === "updated") updatedTo = outcome.version;
-            },
-            (error: unknown) => {
-              if (checks.signal.aborted) return;
-              nextCheck = performance.now() + (options.retryMs ?? retryMs);
-              log(
-                `could not check for an update: ${error instanceof Error ? error.message : String(error)}`,
-              );
-            },
-          )
+          .then((outcome) => {
+            if (outcome.kind === "updated") updatedTo = outcome.version;
+          }, failed("check for an update"))
+          .then(async () => {
+            // The release this one stops for checks the bridge as it starts.
+            if (updatedTo === undefined && !checks.signal.aborted)
+              await options.maintainBridge?.(checks.signal);
+          })
+          .catch(failed("update the Apple bridge"))
           .finally(() => {
             checking = undefined;
           });
@@ -538,6 +545,8 @@ export interface StatusReport {
     sandboxed: boolean;
   } | null;
   update_error: string | null;
+  // `null` when this machine has no Apple bridge.
+  bridge: BridgeReport | null;
 }
 
 // Connectors without the sandbox come first: they have lost more than this machine.
@@ -564,6 +573,7 @@ function readState(
   home: Home,
   owned: Owned,
   moduleUrl: string,
+  bridge: BridgeReport | null,
 ): { report: StatusReport; current: HostStatus | undefined } {
   const host = readHost(home);
   const pid = holder(home.lock);
@@ -602,6 +612,7 @@ function readState(
       degraded: degradedBy(current),
       update_error:
         updateError === undefined || updateError === "" ? null : updateError,
+      bridge,
     },
   };
 }
@@ -611,8 +622,9 @@ export function statusJson(
   io: Io,
   owned: Owned,
   moduleUrl: string = import.meta.url,
+  bridge: BridgeReport | null = null,
 ): void {
-  io.out(JSON.stringify(readState(home, owned, moduleUrl).report));
+  io.out(JSON.stringify(readState(home, owned, moduleUrl, bridge).report));
 }
 
 function serviceLine(owned: Owned, installed: boolean): string | undefined {
@@ -635,12 +647,17 @@ export function status(
   io: Io,
   owned: Owned,
   moduleUrl: string = import.meta.url,
+  bridge: BridgeReport | null = null,
 ): void {
-  const { report, current } = readState(home, owned, moduleUrl);
+  const { report, current } = readState(home, owned, moduleUrl, bridge);
+  const sayBridge = (): void => {
+    if (bridge !== null) for (const line of bridgeLines(bridge)) io.out(line);
+  };
   if (!report.linked) {
     io.out(
       `This host is not linked. Run: marfa-connector-host install '<link>'`,
     );
+    sayBridge();
     return;
   }
   io.out(
@@ -653,6 +670,7 @@ export function status(
     io.out(`Last update check: ${report.update_error}`);
   const line = serviceLine(owned, report.service?.installed === true);
   if (line !== undefined) io.out(line);
+  sayBridge();
   if (current === undefined) {
     io.out("Not running.");
     return;

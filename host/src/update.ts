@@ -76,6 +76,8 @@ export class UpdateWaits extends UpdateRefused {
 
 class StartRefused extends UpdateRefused {}
 
+export class ProofMissing extends UpdateRefused {}
+
 export type UpdateOutcome =
   { kind: "stay" } | { kind: "updated"; version: string };
 
@@ -176,6 +178,10 @@ export function updatesOff(root: string): boolean {
   }
 }
 
+export function dailyChecksOff(root: string, env: NodeJS.ProcessEnv): boolean {
+  return env["MARFA_CONNECTOR_HOST_NO_UPDATE"] === "1" || updatesOff(root);
+}
+
 // `rename` replaces a link and never follows it, where `mv` onto a link to a folder moves into that folder.
 function switchCurrent(root: string, version: string): void {
   const next = join(root, `.current-${randomBytes(6).toString("hex")}`);
@@ -251,13 +257,13 @@ function pruneVersions(root: string, keep: (string | undefined)[]): void {
   }
 }
 
-function refuse(message: string): UpdateRefused {
+export function refuse(message: string): UpdateRefused {
   return new UpdateRefused(
     message.endsWith(unchanged) ? message : `${message} ${unchanged}`,
   );
 }
 
-function wait(message: string): UpdateWaits {
+export function wait(message: string): UpdateWaits {
   return new UpdateWaits(
     message.endsWith(unchanged) ? message : `${message} ${unchanged}`,
   );
@@ -510,11 +516,9 @@ export type ReleaseSource = Pick<
   "repository" | "origin" | "fetch" | "signal" | "deadlines"
 >;
 
-export async function newestRelease(source: ReleaseSource): Promise<{
-  version: string;
-  repository: string;
-  downloads: string;
-}> {
+export type VouchedSource = ReleaseSource & Pick<UpdateRequest, "proof">;
+
+export async function newestRelease(source: ReleaseSource): Promise<Release> {
   const repo = source.repository ?? pluginsRepository();
   if (repo === undefined)
     throw refuse("This copy was not built by a release, so it cannot update.");
@@ -544,9 +548,15 @@ export async function newestRelease(source: ReleaseSource): Promise<{
   };
 }
 
+export interface Release {
+  version: string;
+  repository: string;
+  downloads: string;
+}
+
 async function vouchFor(
-  request: UpdateRequest,
-  release: { version: string; repository: string; downloads: string },
+  request: VouchedSource,
+  release: Release,
   publisher: Publisher,
 ): Promise<Vouched> {
   const { version, repository, downloads } = release;
@@ -570,8 +580,8 @@ async function vouchFor(
   } catch (error) {
     if (!(error instanceof FetchFailed)) throw error;
     if (error.answer === 404)
-      throw refuse(
-        `Release ${version} has no proof of who built it (${proofName}), so it was refused.`,
+      throw new ProofMissing(
+        `Release ${version} has no proof of who built it (${proofName}), so it was refused. ${unchanged}`,
       );
     if (error.answer === "too large")
       throw refuse(
@@ -585,9 +595,31 @@ async function vouchFor(
   } catch (error) {
     if (!(error instanceof ProofRefused)) throw error;
     throw new UpdateRefused(
-      `${holdsNot}: ${error.message}. ${unchanged} If this host is too old to know the keys Sigstore signs with now, update it in place, keeping its link and connectors: ${inPlaceUpdate(repository)}`,
+      `${holdsNot}: ${error.message}. ${unchanged} If this host is too old to know the keys Sigstore signs with now, update it in place, keeping its link and connectors: ${inPlaceUpdate(pluginsRepository() ?? repository)}`,
     );
   }
+}
+
+export async function fetchVouched(
+  source: VouchedSource,
+  release: Release,
+  publisher: Publisher,
+  name: string,
+): Promise<Buffer> {
+  const vouched = await vouchFor(source, release, publisher);
+  const limits = { ...deadlines, ...source.deadlines };
+  const { bytes } = await fetchOrWait(
+    `${release.downloads}/${name}`,
+    source.fetch ?? fetch,
+    source.signal ?? new AbortController().signal,
+    limits.firstByteMs,
+    limits.archiveTotalMs,
+  );
+  if (!vouched.names(name, createHash("sha256").update(bytes).digest("hex")))
+    throw refuse(
+      `GitHub's proof that ${release.repository}'s release workflow built release ${release.version} does not hold: it does not name ${name} at the SHA-256 downloaded.`,
+    );
+  return bytes;
 }
 
 // Must judge as `vouchFor` does: the release runs it from each host before it publishes.
@@ -639,25 +671,11 @@ async function installNewest(request: UpdateRequest): Promise<UpdateOutcome> {
   if (publisher === undefined)
     throw refuse("This copy was not built by a release, so it cannot update.");
   const release = await newestRelease(request);
-  const { version: newest, downloads: base } = release;
-  const get = request.fetch ?? fetch;
+  const { version: newest } = release;
   const signal = request.signal ?? new AbortController().signal;
-  const limits = { ...deadlines, ...request.deadlines };
   if (compareVersions(newest, request.version) <= 0) return { kind: "stay" };
-  const vouched = await vouchFor(request, release, publisher);
   const name = hostArchiveName(newest, request.platform);
-  const { bytes } = await fetchOrWait(
-    `${base}/${name}`,
-    get,
-    signal,
-    limits.firstByteMs,
-    limits.archiveTotalMs,
-  );
-  if (!vouched.names(name, createHash("sha256").update(bytes).digest("hex"))) {
-    throw refuse(
-      `GitHub's proof that ${release.repository}'s release workflow built release ${newest} does not hold: it does not name ${name} at the SHA-256 downloaded.`,
-    );
-  }
+  const bytes = await fetchVouched(request, release, publisher, name);
   const dir = join(request.root, "versions");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const scratch = await mkdtemp(join(tmpdir(), "host-update-"));
@@ -717,6 +735,12 @@ export async function updateRelease(
   }
 }
 
+export function checkedToday(checked: number, now: number): boolean {
+  const age = now - checked;
+  // A clock that was ahead can have left a time still to come.
+  return age >= 0 && age < dayMs;
+}
+
 export interface DailyRequest extends UpdateRequest {
   env: NodeJS.ProcessEnv;
   now?: number;
@@ -726,17 +750,11 @@ export interface DailyRequest extends UpdateRequest {
 export async function dailyUpdate(
   request: DailyRequest,
 ): Promise<UpdateOutcome> {
-  if (
-    request.env["MARFA_CONNECTOR_HOST_NO_UPDATE"] === "1" ||
-    updatesOff(request.root)
-  ) {
-    return { kind: "stay" };
-  }
+  if (dailyChecksOff(request.root, request.env)) return { kind: "stay" };
   const now = request.now ?? Date.now();
   const stamp = join(request.root, checkedName);
-  const age = now - Number(readIfThere(stamp)?.trim());
-  // A clock that was ahead can have left a time still to come.
-  if (age >= 0 && age < dayMs) return { kind: "stay" };
+  if (checkedToday(Number(readIfThere(stamp)?.trim()), now))
+    return { kind: "stay" };
   const checked = (): void => {
     writeWhole(stamp, `${String(now)}\n`);
   };

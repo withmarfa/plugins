@@ -17,7 +17,10 @@ export default defineConfig({
         : []),
       ...(process.platform === "darwin"
         ? []
-        : ["host/test/macos-profile.test.ts"]),
+        : [
+            "host/test/macos-profile.test.ts",
+            "host/test/bridge-macos.test.ts",
+          ]),
       ...(process.platform === "linux"
         ? []
         : ["host/test/linux-launcher.test.ts"]),
