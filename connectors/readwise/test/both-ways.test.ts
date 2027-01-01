@@ -189,7 +189,7 @@ describe.each(["Highlights", "Reader"])(
         Object.fromEntries(
           run
             .rows("readwise.highlight")
-            .map((row) => [row.properties["text"], row.state]),
+            .map((row) => [String(row.properties["text"]), row.state]),
         );
       const restored = async () => {
         run.marfa.restore(above);
