@@ -346,7 +346,7 @@ export function observe(
     Object.assign(waiting, noted.waiting);
     edited = noted.edited;
     if (
-      item.state === "trashed" ||
+      item.state !== "active" ||
       event === "item.restored" ||
       // Read past a log that no longer shows how it came to stand so.
       (event === undefined && laterThan(item.updated_at, stateAt))

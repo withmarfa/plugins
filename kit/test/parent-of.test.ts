@@ -600,11 +600,11 @@ describe("a trash of the series in Marfa", () => {
       );
     });
 
-    it.each(["series'", "Marfa's own"])(
-      "is made again where it is restored by itself after the %s trash",
+    it.each(["the series'", "Marfa's own"])(
+      "is made again where it is restored by itself after %s trash",
       async (whose) => {
         const { held, one, two, run } = await synced();
-        if (whose === "series'") harness.server.trash(one);
+        if (whose === "the series'") harness.server.trash(one);
         else harness.server.trash(two, null);
         await run();
         harness.server.restore(two);
@@ -618,6 +618,23 @@ describe("a trash of the series in Marfa", () => {
         });
       },
     );
+
+    it("is made again where it is taken out of the archive after it came back with the series", async () => {
+      const { held, one, two, run } = await synced();
+      harness.server.trash(one);
+      await run();
+      harness.server.restore(one);
+      harness.server.transition(two, "archived");
+      harness.server.transition(two, "active");
+      held.gone = new Map([[two, "again-2"]]);
+      const [offered] = await run();
+      expect(offered).toBeDefined();
+      expect(offered).not.toHaveProperty("withAnother");
+      expect(harness.server.byId(two)).toMatchObject({
+        state: "active",
+        properties: { vendor_id: "again-2" },
+      });
+    });
 
     it("is made again where Marfa doesn't say what it came back with", async () => {
       const { held, one, two, run } = await synced();
