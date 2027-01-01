@@ -196,7 +196,7 @@ export async function carrying(env: Record<string, unknown> = {}) {
     members,
     change: (change: Change): Promise<Entry | undefined> =>
       settled(change.item.id, () => onChange(change, context)),
-    remake: (change: Change): Promise<boolean> =>
+    remake: (change: Change): Promise<boolean | "gone"> =>
       settled(change.item.id, () => {
         const beforeTrash = kept.get(change.item.id);
         return remake(

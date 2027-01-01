@@ -2303,6 +2303,65 @@ describe("what the adversarial review found", () => {
     ).toEqual(["active"]);
   });
 
+  describe("a comment that went to the bin with its issue", () => {
+    async function binned(by: "the App" | "someone else") {
+      const issue = github.addIssue(repository);
+      const lost =
+        by === "the App"
+          ? ours(issue, "Lost")
+          : github.addComment(issue, "Lost");
+      const kept = ours(issue, "Kept");
+      await ok();
+      const [issueId, lostId, keptId] = [issue, lost, kept].map(
+        ({ node }) => row(node).id,
+      ) as [string, string, string];
+      marfa.trash(issueId);
+      await ok();
+      const states = () =>
+        [issueId, lostId, keptId].map((id) => marfa.byId(id).state);
+      const posts = () =>
+        github.writes().filter(({ path }) => path.endsWith("/comments"));
+      return { issue, lost, issueId, lostId, states, posts };
+    }
+
+    it.each(["the App", "someone else"] as const)(
+      "is archived after the issue is restored, where somebody deleted it on GitHub meanwhile and %s wrote it",
+      async (by) => {
+        const { lost, issueId, states, posts } = await binned(by);
+        lost.deleted = true;
+        await ok();
+        marfa.restore(issueId);
+        await ok();
+        await ok();
+        expect(states()).toEqual(["active", "archived", "active"]);
+        expect(posts()).toEqual([]);
+        expect(marfa.problems.get("github") ?? {}).toEqual({});
+      },
+    );
+
+    it("is posted again where it is restored by itself", async () => {
+      const { lost, lostId, posts } = await binned("the App");
+      lost.deleted = true;
+      await ok();
+      marfa.restore(lostId);
+      await ok();
+      await ok();
+      expect(marfa.byId(lostId).state).toBe("active");
+      expect(posts()).toHaveLength(1);
+    });
+
+    it("is not taken for deleted where the issue was transferred meanwhile", async () => {
+      const { issue, issueId, states, posts } = await binned("the App");
+      github.transfer(issue, github.addRepository("someone/other"));
+      marfa.restore(issueId);
+      await ok();
+      await ok();
+      await ok();
+      expect(states()).toEqual(["active", "active", "active"]);
+      expect(posts()).toEqual([]);
+    });
+  });
+
   it("leaves a completed issue completed through a trash and a restore", async () => {
     const issue = github.addIssue(repository, {
       title: "Done",

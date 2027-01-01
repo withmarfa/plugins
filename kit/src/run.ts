@@ -525,6 +525,7 @@ function sending(change: Change): string {
     kind: change.kind,
     state: change.item.state,
     was: change.was,
+    withAnother: change.withAnother,
     values: [...change.changed].sort().map((field) => {
       const value = change.item.properties[field];
       return value === undefined || value === null ? [field] : [field, value];
@@ -5228,10 +5229,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     vendorAsked.add(change.item.id);
     return connector.onChange(change, watchContext);
   };
-  const callRemake = (change: Change) => {
+  const callRemake = async (change: Change) => {
     if (connector.remake === undefined) throw new Error("no remake handler");
     vendorAsked.add(change.item.id);
-    return connector.remake(change, watchContext);
+    const answer = await connector.remake(change, watchContext);
+    if (answer === "gone" && change.withAnother !== true)
+      throw new Error("remake answers gone only for a change withAnother");
+    return answer;
   };
   // Persistence can yield to a new choice or to a change of row policy.
   const verifyStatus = async (change: Change): Promise<void> => {
@@ -10034,9 +10038,12 @@ export async function runOnce<E extends SettingsDeclaration>(
       Reflect.deleteProperty(waiting, stateKey);
       const next: Agreement = {
         ...agreement,
-        state: "trashed",
-        stateBy: "cascade",
-        stateAt: item.updated_at,
+        // A trash of its own that the vendor took is what its restore answers.
+        ...(agreement.state !== "trashed" && {
+          state: "trashed",
+          stateBy: "cascade",
+          stateAt: item.updated_at,
+        }),
         waiting,
       };
       if (Object.keys(waiting).length === 0)
@@ -12308,13 +12315,14 @@ export async function runOnce<E extends SettingsDeclaration>(
 
     const done = new Set<string>();
     if (twoWay) {
-      const outcomes = new Map<string, "made" | "kept" | "waits">();
+      type Outcome = "made" | "kept" | "gone" | "waits";
+      const outcomes = new Map<string, Outcome>();
       const offerRemake = async (
         kind: Spec,
         item: Item,
         agreement: Agreement,
         cascade: boolean,
-      ): Promise<"made" | "kept" | "waits"> => {
+      ): Promise<Outcome> => {
         const id = item.id;
         if (setup.fenced?.() === true || setup.signal.aborted) {
           throw new Stopped();
@@ -12356,7 +12364,12 @@ export async function runOnce<E extends SettingsDeclaration>(
             changed: new Set(edited),
             ...(Object.keys(handed).length > 0 && { connections: handed }),
             ...(cascade
-              ? { was: "trashed" as const }
+              ? {
+                  was: "trashed" as const,
+                  ...(agreement.restoredWith === true && {
+                    withAnother: true as const,
+                  }),
+                }
               : agreement.state !== "active" && { was: agreement.state }),
             ...(agreement.beforeTrash !== undefined && {
               beforeTrash: agreement.beforeTrash,
@@ -12393,7 +12406,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             movesBin(item, agreement) && { doubted: true as const }),
         });
         if ((await store.flush([id])).has(id)) return "waits";
-        let remade: boolean;
+        let remade: boolean | "gone";
         try {
           remade = await invoke(change, "remake", () => callRemake(change));
         } catch (error) {
@@ -12416,14 +12429,18 @@ export async function runOnce<E extends SettingsDeclaration>(
         }
         // It may have brought the item back, which a refused restore leaves so.
         sentBefore.delete(id);
-        if (!remade) {
+        if (remade !== true) {
           const kept = withSentAs(store.get(id) ?? agreement, agreement);
           Reflect.deleteProperty(kept, "attempted");
           store.set(id, kept);
-          // Not carried as a restore: the vendor never had its trash.
-          if (cascade) returned(id);
+          if (remade === "gone") {
+            if (!(await lane(item.type).rows.archiveGone(item))) return "waits";
+          } else if (cascade) {
+            // Not carried as a restore: the vendor never had its trash.
+            returned(id);
+          }
           await finishOutbound(id);
-          return "kept";
+          return remade === "gone" ? "gone" : "kept";
         }
         pushed += 1;
         // What was sent, never the server's answer, which can hold a

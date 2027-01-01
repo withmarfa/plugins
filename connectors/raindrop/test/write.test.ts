@@ -7,6 +7,7 @@ import type { Row } from "../../../kit/test/scripted-server.js";
 import type {
   StubBookmark,
   StubCollection,
+  StubHighlight,
   StubRequest,
 } from "../../../scripts/proof/raindrop-stub.js";
 import { world, type World } from "./world.js";
@@ -2579,6 +2580,173 @@ describe("a highlight", () => {
     expect(w.raindrop.bookmarks.get(one._id)?.highlights).toHaveLength(1);
     expect(w.marfa.byId(row.id).state).toBe("active");
     expect(w.marfa.byId(row.id).properties["highlight_id"]).toBe(h._id);
+  });
+
+  describe("that went to the bin with its bookmark", () => {
+    async function binned() {
+      const one = w.raindrop.bookmark("One");
+      const [lost, kept] = ["Lost", "Kept"].map((text) =>
+        w.raindrop.highlight(one._id, text),
+      ) as [StubHighlight, StubHighlight];
+      await ok();
+      const rows = {
+        bookmark: bookmarkRow(one._id).id,
+        lost: rowOf(`highlight:${lost._id}`).id,
+        kept: rowOf(`highlight:${kept._id}`).id,
+      };
+      const lose = () => {
+        w.raindrop.edit(one._id, { highlights: [kept] });
+      };
+      return { one, rows, lose };
+    }
+    const made = () =>
+      sent("PUT", /^raindrop\//).flatMap(
+        ({ body }) =>
+          (body as { highlights?: { _id?: string; text?: string }[] })
+            .highlights ?? [],
+      );
+    const states = (...ids: string[]) =>
+      ids.map((id) => w.marfa.byId(id).state);
+
+    it.each([true, false])(
+      "is archived once its bookmark is restored, where somebody deleted it in Raindrop meanwhile, a run in between: %s",
+      async (isRun) => {
+        const { one, rows, lose } = await binned();
+        w.marfa.trash(rows.bookmark);
+        await ok();
+        lose();
+        if (isRun) await ok();
+        w.marfa.restore(rows.bookmark);
+        await ok();
+        await ok();
+        expect(states(rows.bookmark, rows.lost, rows.kept)).toEqual([
+          "active",
+          "archived",
+          "active",
+        ]);
+        expect(made()).toEqual([]);
+        expect(w.raindrop.bookmarks.get(one._id)?.highlights).toMatchObject([
+          { text: "Kept" },
+        ]);
+        expect(problems()).toEqual({});
+      },
+    );
+
+    it("is made again where it was put in the bin by itself first", async () => {
+      const { one, rows } = await binned();
+      w.marfa.trash(rows.lost);
+      w.marfa.trash(rows.bookmark);
+      await ok();
+      w.marfa.restore(rows.bookmark);
+      w.marfa.restore(rows.lost);
+      await ok();
+      expect(states(rows.lost, rows.kept)).toEqual(["active", "active"]);
+      expect(
+        w.raindrop.bookmarks.get(one._id)?.highlights.map(({ text }) => text),
+      ).toEqual(["Kept", "Lost"]);
+    });
+
+    it("is made again with the edit where its own trash deleted it in Raindrop before", async () => {
+      const { one, rows } = await binned();
+      w.marfa.trash(rows.lost);
+      await ok();
+      expect(one.highlights).toMatchObject([{ text: "Kept" }]);
+      w.marfa.restore(rows.lost);
+      w.marfa.edit(rows.lost, { note: "Mine" });
+      w.marfa.trash(rows.bookmark);
+      await ok();
+      w.marfa.restore(rows.bookmark);
+      await ok();
+      await ok();
+      expect(states(rows.lost, rows.kept)).toEqual(["active", "active"]);
+      expect(w.raindrop.bookmarks.get(one._id)?.highlights).toMatchObject([
+        { text: "Kept" },
+        { text: "Lost", note: "Mine" },
+      ]);
+      expect(problems()).toEqual({});
+    });
+
+    it("stays active, with Raindrop's refusal to make it again, where its own trash deleted it before", async () => {
+      const { one, rows } = await binned();
+      w.marfa.trash(rows.lost);
+      await ok();
+      w.marfa.restore(rows.lost);
+      w.raindrop.refuse(/^PUT raindrop\//, 403, undefined, 9);
+      await run();
+      const refusal = {
+        [`change-refused:${rows.lost}`]: expect.anything() as unknown,
+      };
+      expect(problems()).toEqual(refusal);
+      w.marfa.trash(rows.bookmark);
+      await run();
+      w.marfa.restore(rows.bookmark);
+      await run();
+      expect(states(rows.lost, rows.kept)).toEqual(["active", "active"]);
+      expect(problems()).toMatchObject(refusal);
+      expect(one.highlights).toMatchObject([{ text: "Kept" }]);
+    });
+
+    it.each(["its bookmark's", "Marfa's own"])(
+      "is made again where it is restored by itself after %s trash",
+      async (whose) => {
+        const { one, rows, lose } = await binned();
+        if (whose === "Marfa's own") w.marfa.trash(rows.lost, null);
+        else w.marfa.trash(rows.bookmark);
+        await ok();
+        lose();
+        w.marfa.restore(rows.lost);
+        await ok();
+        await ok();
+        expect(w.marfa.byId(rows.lost).state).toBe("active");
+        expect(
+          w.raindrop.bookmarks.get(one._id)?.highlights.map(({ text }) => text),
+        ).toEqual(["Kept", "Lost"]);
+      },
+    );
+
+    it("is made again with a bookmark that Raindrop deleted for good, though a run stopped before it", async () => {
+      const { one, rows } = await binned();
+      w.marfa.trash(rows.bookmark);
+      await ok();
+      w.raindrop.remove(one._id);
+      w.marfa.restore(rows.bookmark);
+      let puts = 0;
+      w.raindrop.beforeRequest = (method, path) => {
+        if (method !== "PUT" || !path.startsWith("raindrop/")) return;
+        puts += 1;
+        if (puts === 2) w.raindrop.refuse(/^PUT raindrop\//, 503);
+      };
+      await run();
+      const [again] = [...w.raindrop.bookmarks.values()];
+      expect(again?.highlights).toHaveLength(1);
+      later(600_000);
+      await ok();
+      expect(puts).toBe(3);
+      expect(again?.highlights.map(({ text }) => text).sort()).toEqual([
+        "Kept",
+        "Lost",
+      ]);
+      await ok();
+      expect(states(rows.bookmark, rows.lost, rows.kept)).toEqual([
+        "active",
+        "active",
+        "active",
+      ]);
+    });
+
+    it("is archived where Raindrop refused its bookmark's trash, and somebody then deleted the bookmark there", async () => {
+      const { one, rows } = await binned();
+      w.marfa.trash(rows.bookmark);
+      w.raindrop.refuse(/^PUT raindrop\//, 403, undefined, 9);
+      await run();
+      w.raindrop.recover();
+      w.raindrop.remove(one._id);
+      w.marfa.restore(rows.bookmark);
+      await ok();
+      expect(states(rows.lost, rows.kept)).toEqual(["archived", "archived"]);
+      expect(w.raindrop.bookmarks.size).toBe(0);
+      expect(made()).toEqual([]);
+    });
   });
 
   it("edited on a bookmark Raindrop deleted meanwhile is refused", async () => {

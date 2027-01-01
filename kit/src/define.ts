@@ -572,6 +572,12 @@ export interface Change {
   readonly made?: string;
   readonly was?: "trashed" | "archived";
   /**
+   * On a remake, that the row went to the bin with another row and came back
+   * with one, and the vendor was sent no trash of it. `remake` may then answer
+   * `"gone"`. Absent on a row that was restored by itself.
+   */
+  readonly withAnother?: true;
+  /**
    * On a trash of a kind with `revive: "delivered"`, that the vendor took an
    * earlier trash of the row, or may have, where its answer was lost. Where it
    * has the item deleted, answer an entry as for that trash, or the row can no
@@ -1353,8 +1359,12 @@ export interface Connector<
    *
    * A row back from another row's trash is offered after each row above it with
    * `change.was` `trashed`; `false` returns it to active, carrying no restore.
+   *
+   * With `change.withAnother`, `"gone"` says that the vendor no longer has the
+   * item and that no delete of the connector's took it, not even of a row above
+   * it: the row is archived. Without it, `"gone"` fails the run.
    */
-  remake?(change: Change, context: WatchContext<E>): Promise<boolean>;
+  remake?(change: Change, context: WatchContext<E>): Promise<boolean | "gone">;
   /** Each run first collects arrivals. Under `--every` the kit also looks between runs (10 s, `--look-every`) and starts one for a waiting delivery that names something a kind that is on reads, handing `run` the hints. */
   readonly inbound?: Inbound<E, K>;
 }

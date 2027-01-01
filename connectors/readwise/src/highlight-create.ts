@@ -518,12 +518,12 @@ export async function createHighlight(
   return answer;
 }
 
-/** False where the highlight still stands, or its source sent it again, so the restore has nothing to make. */
+/** False where the highlight still stands, or its source sent it again, so the restore has nothing to make. `gone` where it came back with its source, whose trash deletes nothing at Readwise, so a person did. */
 export async function remakeHighlight(
   change: Change,
   context: OutboundContext,
   vendor: Vendor,
-): Promise<boolean> {
+): Promise<boolean | "gone"> {
   const { reader, highlights } = await keptIdentities(change, context, vendor);
   if (context.outbound.get(change.item.id) === undefined) {
     const standing =
@@ -539,6 +539,7 @@ export async function remakeHighlight(
       await take(change.item, link, undefined, context);
       return false;
     }
+    if (change.withAnother === true) return "gone";
   }
   try {
     await createHighlight(change, context, vendor, withHeld(change));

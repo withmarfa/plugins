@@ -318,12 +318,13 @@ export function observe(
       : agreement.state;
   let stateBy = agreement.stateBy;
   let stateAt = agreement.stateAt;
+  let restoredWith = agreement.restoredWith;
   // Back with the row that took it, and moved again.
   let movedSince = false;
   // Moved back since the vendor refused the move, though it may have moved again.
   let reverted = false;
   let own = 0;
-  for (const { item } of seen.frames) {
+  for (const { item, event, restoredWith: withAnother } of seen.frames) {
     const policy = forRow(kind, item);
     if (policy.owned === false) continue;
     const fieldsToWatch = watchedFields(policy);
@@ -344,6 +345,13 @@ export function observe(
     }
     Object.assign(waiting, noted.waiting);
     edited = noted.edited;
+    if (
+      item.state !== "active" ||
+      event === "item.restored" ||
+      // Read past a log that no longer shows how it came to stand so.
+      (event === undefined && laterThan(item.updated_at, stateAt))
+    )
+      restoredWith = withAnother;
     if (
       item.state === "trashed" &&
       unchosenTrash(item) &&
@@ -425,12 +433,14 @@ export function observe(
   Reflect.deleteProperty(next, "waiting");
   Reflect.deleteProperty(next, "stateBy");
   Reflect.deleteProperty(next, "stateAt");
+  Reflect.deleteProperty(next, "restoredWith");
   if (stateSince === undefined && stateBy !== "cascade")
     Reflect.deleteProperty(next, "doubted");
   else if (movedSince && stateBy === undefined) next.doubted = true;
   if (reverted || movedSince) Reflect.deleteProperty(next, "refused");
   if (stateBy !== undefined) next.stateBy = stateBy;
   if (stateBy !== undefined && stateAt !== undefined) next.stateAt = stateAt;
+  if (restoredWith === true) next.restoredWith = true;
   if (Object.keys(waiting).length > 0) next.waiting = waiting;
   Reflect.deleteProperty(next, "edited");
   if (edited !== undefined && Object.keys(edited).length > 0)

@@ -5,6 +5,8 @@ import { frames } from "./sse.js";
 export interface Frame {
   readonly item: Item;
   readonly event?: string;
+  // On a restore, that another row's brought this one back.
+  readonly restoredWith?: true;
 }
 
 export interface Seen {
@@ -520,7 +522,11 @@ export class Watch {
       (item.state === "trashed" && seen.frames.at(-1)?.item.state === "trashed")
         ? seen.changed
         : position;
-    seen.frames.push({ item, event: frame.event });
+    seen.frames.push({
+      item,
+      event: frame.event,
+      ...(data["restored_with"] !== undefined && { restoredWith: true }),
+    });
     rows.delete(item.id);
     rows.set(item.id, {
       frames: seen.frames,

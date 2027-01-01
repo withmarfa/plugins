@@ -265,7 +265,7 @@ export function remake(
   change: Change,
   context: WriteContext,
   writing: Writing,
-): Promise<boolean> {
+): Promise<boolean | "gone"> {
   return guarded(() => remade(change, context, sessionFor(context, writing)));
 }
 
@@ -316,7 +316,7 @@ async function remade(
   change: Change,
   context: WriteContext,
   session: Session,
-): Promise<boolean> {
+): Promise<boolean | "gone"> {
   const { item } = change;
   await session.checked();
   await sameAccount(item, session);
@@ -362,11 +362,18 @@ async function remade(
       }
       const found = await client.bookmark(bookmark);
       if (found === undefined) {
+        if (change.withAnother === true) return "gone";
         throw decline(item, "Raindrop no longer has its bookmark");
       }
       if ((found.highlights ?? []).some((one) => one._id === link)) {
         return false;
       }
+      // Not where the bookmark's ID has changed: the highlight went with the old one.
+      if (
+        change.withAnother === true &&
+        textOf(item, "raindrop_bookmark") === bookmark
+      )
+        return "gone";
       await make(
         change,
         highlightMaking(item, bookmark, found, change),

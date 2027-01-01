@@ -450,6 +450,249 @@ describe("a trash of the series in Marfa", () => {
     expect(harness.server.byId(two.id).properties["vendor_id"]).toBe("again-2");
   });
 
+  describe("a row it took that somebody deleted at the vendor meanwhile", () => {
+    async function restored() {
+      const held = calendar([series(1), exception(2, 1), exception(3)]);
+      await harness.twoWay(held);
+      const [one, two, three] = [1, 2, 3].map(
+        (n) => harness.server.row(`a:${String(n)}`).id,
+      ) as [string, string, string];
+      harness.server.trash(one);
+      harness.server.trash(three);
+      held.entries = [series(1)];
+      await harness.twoWay(held);
+      harness.server.restore(one);
+      harness.server.restore(three);
+      held.lost = new Set([two]);
+      held.gone = new Map([[three, "again-3"]]);
+      held.changes.length = 0;
+      return { held, two, three };
+    }
+    const offered = (held: Vendor) =>
+      (held.remakes ?? []).map(({ change }) => [
+        change.item.source_id,
+        change.withAnother,
+      ]);
+
+    it("is archived, and nothing is sent for it", async () => {
+      const { held, two, three } = await restored();
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(offered(held)).toEqual([
+        ["a:1", undefined],
+        ["a:3", undefined],
+        ["a:2", true],
+      ]);
+      expect(harness.server.byId(two).state).toBe("archived");
+      expect(harness.agreement(two)).toMatchObject({
+        state: "archived",
+        stateBy: "vendor",
+      });
+      for (const key of ["attempted", "waiting", "doubted"])
+        expect(harness.agreement(two)).not.toHaveProperty(key);
+      expect(kinds(held.changes)).toEqual(["restored a:1"]);
+      // The witness: one binned by itself is made again.
+      expect(harness.server.byId(three)).toMatchObject({
+        state: "active",
+        properties: { vendor_id: "again-3" },
+      });
+
+      held.remakes = [];
+      held.changes.length = 0;
+      expect(await harness.twoWay(held)).toBe(0);
+      expect([held.remakes, held.changes]).toEqual([[], []]);
+      expect(harness.server.byId(two).state).toBe("archived");
+    });
+
+    it("is asked about again where Marfa refused its archive", async () => {
+      const { held, two } = await restored();
+      harness.server.refuseWhere(
+        `POST /items/${two}/transition`,
+        () => true,
+        400,
+        "invalid_transition",
+      );
+      await harness.twoWay(held);
+      expect(harness.server.byId(two).state).toBe("active");
+      expect(harness.agreement(two)).toMatchObject({ stateBy: "cascade" });
+      expect(harness.agreement(two)).not.toHaveProperty("attempted");
+
+      harness.server.stopRefusing();
+      held.remakes = [];
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(offered(held)).toEqual([["a:2", true]]);
+      expect(harness.server.byId(two).state).toBe("archived");
+    });
+
+    it("comes back when the vendor has it again", async () => {
+      const { held, two } = await restored();
+      await harness.twoWay(held);
+      expect(harness.server.byId(two).state).toBe("archived");
+      held.entries = [series(1), exception(2, 1)];
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(harness.server.byId(two).state).toBe("active");
+      expect(kinds(held.changes)).toEqual(["restored a:1"]);
+    });
+
+    it("cannot be one that was binned by itself", async () => {
+      const { held, three } = await restored();
+      held.lost = new Set([three]);
+      expect(await harness.twoWay(held)).toBe(1);
+      expect(harness.server.byId(three).state).toBe("active");
+    });
+  });
+
+  describe("a row that somebody chose to bin or to restore by itself", () => {
+    async function synced() {
+      const held = calendar([series(1), exception(2, 1)]);
+      await harness.twoWay(held);
+      held.entries = [series(1)];
+      const [one, two] = [1, 2].map(
+        (n) => harness.server.row(`a:${String(n)}`).id,
+      ) as [string, string];
+      const run = async () => {
+        held.remakes = [];
+        held.changes.length = 0;
+        expect(await harness.twoWay(held)).toBe(0);
+        return held.remakes
+          .filter(({ change }) => change.item.id === two)
+          .map(({ change }) => change);
+      };
+      return { held, one, two, run };
+    }
+
+    it("is made again with an edit, where its own trash reached the vendor before the series' took it", async () => {
+      const { held, one, two, run } = await synced();
+      harness.server.trash(two);
+      await run();
+      expect(kinds(held.changes)).toEqual(["trashed a:2"]);
+      harness.server.restore(two);
+      harness.server.edit(two, { title: "Edited" });
+      harness.server.trash(one);
+      await run();
+      harness.server.restore(one);
+      held.gone = new Map([[two, "again-2"]]);
+      const [offered] = await run();
+      expect(offered).not.toHaveProperty("withAnother");
+      expect(offered?.item.properties["title"]).toBe("Edited");
+      expect([...(offered?.changed ?? [])]).toEqual(["title"]);
+      expect(harness.server.byId(two)).toMatchObject({
+        state: "active",
+        properties: { vendor_id: "again-2", title: "Edited" },
+      });
+      expect(await run()).toEqual([]);
+    });
+
+    it("keeps the vendor's refusal to make it again, though the series' trash took it after", async () => {
+      const { held, one, two, run } = await synced();
+      harness.server.trash(two);
+      await run();
+      harness.server.restore(two);
+      held.refused = new Map([[two, "not now"]]);
+      await run();
+      harness.server.trash(one);
+      await run();
+      harness.server.restore(one);
+      const [offered] = await run();
+      expect(offered).not.toHaveProperty("withAnother");
+      expect(harness.server.byId(two).state).toBe("active");
+      expect(JSON.stringify(harness.server.problems.get("test"))).toContain(
+        "not now",
+      );
+    });
+
+    it.each(["the series'", "Marfa's own"])(
+      "is made again where it is restored by itself after %s trash",
+      async (whose) => {
+        const { held, one, two, run } = await synced();
+        if (whose === "the series'") harness.server.trash(one);
+        else harness.server.trash(two, null);
+        await run();
+        harness.server.restore(two);
+        held.gone = new Map([[two, "again-2"]]);
+        const [offered] = await run();
+        expect(offered?.was).toBe("trashed");
+        expect(offered).not.toHaveProperty("withAnother");
+        expect(harness.server.byId(two)).toMatchObject({
+          state: "active",
+          properties: { vendor_id: "again-2" },
+        });
+      },
+    );
+
+    it("is made again where it is taken out of the archive after it came back with the series", async () => {
+      const { held, one, two, run } = await synced();
+      harness.server.trash(one);
+      await run();
+      harness.server.restore(one);
+      harness.server.transition(two, "archived");
+      harness.server.transition(two, "active");
+      held.gone = new Map([[two, "again-2"]]);
+      const [offered] = await run();
+      expect(offered).toBeDefined();
+      expect(offered).not.toHaveProperty("withAnother");
+      expect(harness.server.byId(two)).toMatchObject({
+        state: "active",
+        properties: { vendor_id: "again-2" },
+      });
+    });
+
+    it("is made again where Marfa doesn't say what it came back with", async () => {
+      const { held, one, two, run } = await synced();
+      harness.server.restoredWithField = false;
+      harness.server.trash(one);
+      await run();
+      harness.server.restore(one);
+      held.gone = new Map([[two, "again-2"]]);
+      const [offered] = await run();
+      expect(offered).not.toHaveProperty("withAnother");
+      expect(harness.server.byId(two).properties["vendor_id"]).toBe("again-2");
+    });
+
+    describe("while it waits for the series to be made again", () => {
+      async function waits() {
+        const world = await synced();
+        const { held, one, two, run } = world;
+        harness.server.trash(one);
+        await run();
+        harness.server.restore(one);
+        held.unreachable = new Set([one]);
+        expect(await run()).toEqual([]);
+        expect(harness.server.byId(two).state).toBe("active");
+        held.unreachable = undefined;
+        held.gone = new Map([[two, "again-2"]]);
+        return world;
+      }
+
+      it("still says that it came back with the series", async () => {
+        const { held, two, run } = await waits();
+        held.unreachable = new Set([harness.server.row("a:1").id]);
+        expect(await run()).toEqual([]);
+        held.unreachable = undefined;
+        held.lost = new Set([two]);
+        expect((await run()).map((one) => one.withAnother)).toEqual([true]);
+        expect(harness.server.byId(two).state).toBe("archived");
+        expect(harness.agreement(two)).not.toHaveProperty("restoredWith");
+      });
+
+      it.each([false, true])(
+        "says so no longer once it is binned and restored by itself, unseen by the log: %s",
+        async (isUnseen) => {
+          const { two, run } = await waits();
+          harness.server.trash(two);
+          harness.server.restore(two);
+          harness.server.tooOld = isUnseen;
+          const [offered] = await run();
+          harness.server.tooOld = false;
+          expect(offered).toBeDefined();
+          expect(offered).not.toHaveProperty("withAnother");
+          expect(harness.server.byId(two).properties["vendor_id"]).toBe(
+            "again-2",
+          );
+        },
+      );
+    });
+  });
+
   it("carries no purge of the exceptions the trash took", async () => {
     const held = calendar([series(1), exception(2, 1)]);
     await harness.twoWay(held);

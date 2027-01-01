@@ -38,6 +38,7 @@ Readwise has no bin, so a highlight you restore is made again, with a new ID. Ju
 
 - **What doesn't come back.** The favorite, which Readwise has no way to set, and the date the highlight was added. A highlight made again in Reader also has a new highlight date.
 - **A highlight that stays in Readwise.** If your mapping leaves out details that are too long to keep, the connector doesn't delete the highlight, and a condition names those details. The same goes for a note or text that changed in Readwise just before the bin and is too long to keep, and for a Reader highlight whose text you edited in Marfa, if its original text isn't in Marfa and is too long to keep: Reader can mark the document again only by that text. The condition stands until you restore the highlight, which changes nothing in Readwise. If you delete the highlight for good in Marfa, or Marfa empties it from the bin, the connector deletes it in Readwise.
+- **A highlight that went to the bin with its source.** The connector deletes nothing in Readwise for it, and it comes back when you restore the source. If you deleted it in Readwise or Reader meanwhile, by itself or with its source, it's archived in Marfa and isn't made again. If you restore the highlight by itself, it's made again.
 - **A highlight already in the bin.** For a highlight that was deleted before the connector kept anything, the condition `restored-without` names the details that your mapping leaves out and that aren't known.
 
 ### A highlight you make in Marfa
