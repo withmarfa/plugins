@@ -124,13 +124,8 @@ elif [ $# -lt 1 ] || [ -z "$1" ]; then
 else
   mode=install
   replace=
-  given=
   for argument; do
-    case $argument in
-      --replace) replace=yes ;;
-      --*) given="$given $argument" ;;
-      *) given="$given '$argument'" ;;
-    esac
+    [ "$argument" != --replace ] || replace=yes
   done
   link=$1
   shift
@@ -191,7 +186,7 @@ if [ "$mode" = install ] && [ -z "$replace" ] && [ -r "$root/host.json" ] &&
   name=$(recorded name)
   if [ -n "$origin" ] && [ -n "$host_id" ] && [ -n "$name" ]; then
     printf '%s\n' "marfa-connector-host: This host is already linked: \"${name}\" to ${origin}. Nothing was changed, and the new link was not used." \
-      "To replace it, which deletes every connector's key and code on this machine, run: ${SCRIPT} | sh -s --${given} --replace" \
+      "To replace it, which deletes every connector's key and code on this machine, run: ${SCRIPT} | sh -s -- '<link>' --replace" \
       "To keep it and only update the host, run: ${SCRIPT} | sh -s -- --update" >&2
     exit 73
   fi

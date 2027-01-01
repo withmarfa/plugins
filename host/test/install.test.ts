@@ -756,7 +756,7 @@ describe("host/install.sh over a linked host", () => {
         expect(ran.stderr).toBe(
           [
             'marfa-connector-host: This host is already linked: "Studio Mac" to https://marfa.example.com. Nothing was changed, and the new link was not used.',
-            `To replace it, which deletes every connector's key and code on this machine, run: ${installer} | sh -s -- '${link}' --no-service --replace`,
+            `To replace it, which deletes every connector's key and code on this machine, run: ${installer} | sh -s -- '<link>' --replace`,
             `To keep it and only update the host, run: ${installer} | sh -s -- --update`,
             "",
           ].join("\n"),
