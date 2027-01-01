@@ -2427,6 +2427,27 @@ describe("what was done to an item since", () => {
         "trashed",
       ],
       [
+        "a trash undone, to the archive",
+        "archived",
+        "active",
+        [move("item.restored", "archived")],
+        "trashed",
+      ],
+      [
+        "a trash undone, to the archive, told as a change of state too",
+        "archived",
+        "active",
+        [changed("archived"), move("item.restored", "archived")],
+        "trashed",
+      ],
+      [
+        "a trash undone, to the archive, and then made active",
+        "active",
+        "active",
+        [move("item.restored", "archived"), changed("active", "later")],
+        "trashed",
+      ],
+      [
         "an archive undone, then a trash and that undone",
         "active",
         "active",

@@ -568,14 +568,14 @@ export function stateBefore(
         ? "active"
         : agreed;
   if (first === undefined) return undefined;
-  if (state !== "active" || first.state !== "active") return "active";
   // A move out of the bin can be logged as a change of state first.
-  return moved.some(
+  const isOutOfBin = moved.some(
     ({ event, item }) =>
       event === "item.restored" && item.updated_at === first.updated_at,
-  )
-    ? "trashed"
-    : "archived";
+  );
+  if (first.state === "archived") return isOutOfBin ? "trashed" : "active";
+  if (state !== "active" || first.state !== "active") return "active";
+  return isOutOfBin ? "trashed" : "archived";
 }
 
 // The connections as they stood at `since`, as far as the edges and the log say.
