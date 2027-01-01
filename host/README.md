@@ -64,6 +64,27 @@ one `checksums.txt` lists, and otherwise installs, or updates with
 it checked no proof itself. It refuses a value that isn't 64 lowercase hexadecimal
 digits before it downloads anything.
 
+### Replace a linked host
+
+A machine is linked when the host's folder has a `host.json` that can be read
+and a `host.key` that isn't empty. There, `install` changes nothing, doesn't
+use the new link, names the host and the Marfa it is linked to, and exits with
+code `73`. The installer does the same before it downloads a release, so the
+installed release stays as it is, and it prints the command to run again.
+
+To replace the link, add `--replace` after it:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/withmarfa/plugins/main/host/install.sh | sh -s -- '<link>' --replace
+```
+
+The host gets a new identity, and every connector's key and code are deleted.
+`"updates": false` in `host.json` is kept. To keep the link and only update the
+host, see [Update a host in place](#update-a-host-in-place).
+
+A host that your Marfa has removed still counts as linked, and so does one
+whose Marfa you have replaced. Use `--replace` to link it again.
+
 ### Update a host in place
 
 When `status` or `update` says that GitHub's proof of a newer release
@@ -102,10 +123,6 @@ Linux, where `systemctl --user` doesn't work, such as in a container,
 `install` refuses before it uses the link and names `--no-service`. After `run` installs an
 update it exits with code `75`, so have your supervisor restart it on that
 code to start the new release.
-Installing again with a new link replaces the host's identity and deletes
-every connector's key and code; to update a host and keep them, see
-[Update a host in place](#update-a-host-in-place). `"updates": false` in
-`host.json` is kept.
 While a `run` the service doesn't own uses the host's folder, `install`
 and `uninstall` refuse with "Stop the running host first"; the service's own
 `run` they stop themselves. Either one waits until that `run` has stopped and
@@ -117,9 +134,9 @@ doesn't stop within 75 seconds, nothing changes: the link stays unused,
 command that stops it. If the service doesn't load or start once the link is
 used, `install` puts the service file and `service.json` back as they were,
 or records no service when it had already removed the service it replaced. The
-machine is then linked with no service running: install again with a new link,
-or run `marfa-connector-host run` under your own supervisor. Installing
-a host again with `--no-service` removes the service it had.
+machine is then linked with no service running: install again with a new link
+and `--replace`, or run `marfa-connector-host run` under your own supervisor.
+Replacing a host's link with `--no-service` removes the service it had.
 
 ### Which service a host owns
 
@@ -284,7 +301,8 @@ the plugin, or a run you ask for, ends the connector's wait once.
   10 seconds, doubling to 5 minutes. Start your Marfa on its own data again,
   and the connectors go on with the keys they had. If the new Marfa is meant to
   be there, as after you restore a backup into a new Marfa, which brings no
-  host and no key, add the host there and install again with its link.
+  host and no key, add the host there and install again with its link and
+  `--replace`.
 
   The host tells the two apart by the `instance_id` that Marfa gives at `GET /`,
   which it keeps the first time Marfa accepts its key. If its key is refused
@@ -294,7 +312,7 @@ the plugin, or a run you ask for, ends the connector's wait once.
 
 - **Your Marfa refuses the host's key:** the host was removed from your Marfa,
   or linked again on another machine. It stops its connectors, deletes their
-  keys and code, and exits. Install again with a new link.
+  keys and code, and exits. Install again with a new link and `--replace`.
 
   The same happens when your Marfa starts on a copy of its data directory from
   before the host was linked, or with another `MARFA_KEY_SALT`. If that was a
@@ -358,6 +376,18 @@ the plugin, or a run you ask for, ends the connector's wait once.
 - **The host itself fails:** it logs why, stops its connectors and exits with
   code `1`, and its service starts it again.
 
+## Exit codes of `install`
+
+A script or an app that runs `marfa-connector-host install` or the installer can
+tell these apart:
+
+| Code | Meaning                                                                                                     |
+| ---- | ----------------------------------------------------------------------------------------------------------- |
+| `0`  | The machine is linked.                                                                                      |
+| `73` | The machine already has a link and `--replace` wasn't given. Nothing changed, and the new link wasn't used. |
+| `1`  | Another refusal or a failure. The message says why.                                                         |
+| `2`  | The command wasn't understood.                                                                              |
+
 ## JSON output
 
 For a script or an app, `status` and `update --check` take `--json` and print
@@ -414,7 +444,8 @@ on macOS, `$XDG_DATA_HOME/marfa/connector-host/` (by default
   when the daily check is off.
 - `host.key`: the host's own key, mode 600.
 - `instance-id`: the `instance_id` of the Marfa the host is linked to, kept the
-  first time that Marfa accepts the host's key. `install` deletes it.
+  first time that Marfa accepts the host's key. `install` deletes it when it
+  links the host.
 - `service.json`: the label and file of the service `install` set up, or
   `"none"` after `--no-service`. A copy in another folder doesn't make that folder own
   the service (see [Which service a host owns](#which-service-a-host-owns)).
@@ -678,7 +709,7 @@ It links a machine to a Marfa with a one-time link, runs as a LaunchAgent (`so.m
 
 ### Keys, locks and stopping
 
-The connector host keeps its own key in `host.key` and each connector's key in `connectors/<plugin>/key`, mode 600, in its folder (macOS `~/Library/Application Support/Marfa/Connector Host/`, Linux `$XDG_DATA_HOME/marfa/connector-host/`, or `MARFA_CONNECTOR_HOST_HOME`; an installed release is `versions/<version>/` and `current` names the one in use); it passes a connector's key only in that connector's `MARFA_API_KEY`, never on a command line or in `status`, and deletes the connectors' keys when the Marfa it is linked to refuses its own (a `401 unauthorized` with `X-Marfa-Contract`; `src/marfa.ts` takes any answer without that header for no answer of Marfa's), when it is installed again and when a connector leaves it. `self` in `src/marfa.ts` alone decides whose refusal it is: it reads `instance_id` at `GET /` between two refusals, and answers `unlinked` only when that is the ID in `instance-id`. Any other refusal is a `stranger`'s: the poll counts as failed, and `src/supervisor.ts` then starts, mints and deletes nothing. Once a poll is accepted, it forgets what each connector's exit `3` meant, so each starts on the key it had. A refused mint deletes nothing and polls at once. The ID is kept only when `GET /` gives it between two polls that accept the key. One `run` uses a folder at a time: `run.lock` holds its process ID, the release it runs and the boot it started in (the boot ID on Linux, `kern.bootsessionuuid` on macOS, which no step of the wall clock moves, and the boot time only as a fallback elsewhere) and when its process started (field 22 of `/proc/<pid>/stat` on Linux, `ps -o lstart=` on macOS), linked into place whole, and a lock whose process is gone, whose process ID another program now has or which another boot wrote is taken over. Hosts in two containers that share the folder can't see each other's process, so the second takes the lock over: at each step `run` looks whether the lock is still its own, and if another holds it, stops its connectors and exits `0`, which its service doesn't restart. `install` and `uninstall` refuse with "Stop the running host first" while a `run` the service would not stop uses the folder. They stop the service's own `run` first (changing nothing if the service manager refuses) and wait, on the monotonic clock, until they hold the lock themselves and that `run`'s process has exited: only then does `install` redeem the link (which ends the old host key and gives the new one only in its answer) and `uninstall` remove the service's file and the folder. If the wait runs out, nothing changes and the message names the command to run. The LaunchAgent (`ExitTimeOut`) and the unit (`KillMode=mixed`, `TimeoutStopSec`) give `run` 70 seconds to stop, so a poll under way ends first, within the one 30-second deadline all its requests share, and `run` then stops its connectors itself within their 30-second grace.
+The connector host keeps its own key in `host.key` and each connector's key in `connectors/<plugin>/key`, mode 600, in its folder (macOS `~/Library/Application Support/Marfa/Connector Host/`, Linux `$XDG_DATA_HOME/marfa/connector-host/`, or `MARFA_CONNECTOR_HOST_HOME`; an installed release is `versions/<version>/` and `current` names the one in use); it passes a connector's key only in that connector's `MARFA_API_KEY`, never on a command line or in `status`, and deletes the connectors' keys when the Marfa it is linked to refuses its own (a `401 unauthorized` with `X-Marfa-Contract`; `src/marfa.ts` takes any answer without that header for no answer of Marfa's), when `install` links it again and when a connector leaves it. `install` refuses a folder that holds a link (`linkedHost` in `src/commands.ts`), unless `--replace` is given, before it stops the service and again once it holds the lock; `install.sh` reads `host.json` and `host.key` to make the same refusal before it downloads a release. `self` in `src/marfa.ts` alone decides whose refusal it is: it reads `instance_id` at `GET /` between two refusals, and answers `unlinked` only when that is the ID in `instance-id`. Any other refusal is a `stranger`'s: the poll counts as failed, and `src/supervisor.ts` then starts, mints and deletes nothing. Once a poll is accepted, it forgets what each connector's exit `3` meant, so each starts on the key it had. A refused mint deletes nothing and polls at once. The ID is kept only when `GET /` gives it between two polls that accept the key. One `run` uses a folder at a time: `run.lock` holds its process ID, the release it runs and the boot it started in (the boot ID on Linux, `kern.bootsessionuuid` on macOS, which no step of the wall clock moves, and the boot time only as a fallback elsewhere) and when its process started (field 22 of `/proc/<pid>/stat` on Linux, `ps -o lstart=` on macOS), linked into place whole, and a lock whose process is gone, whose process ID another program now has or which another boot wrote is taken over. Hosts in two containers that share the folder can't see each other's process, so the second takes the lock over: at each step `run` looks whether the lock is still its own, and if another holds it, stops its connectors and exits `0`, which its service doesn't restart. `install` and `uninstall` refuse with "Stop the running host first" while a `run` the service would not stop uses the folder. They stop the service's own `run` first (changing nothing if the service manager refuses) and wait, on the monotonic clock, until they hold the lock themselves and that `run`'s process has exited: only then does `install` redeem the link (which ends the old host key and gives the new one only in its answer) and `uninstall` remove the service's file and the folder. If the wait runs out, nothing changes and the message names the command to run. The LaunchAgent (`ExitTimeOut`) and the unit (`KillMode=mixed`, `TimeoutStopSec`) give `run` 70 seconds to stop, so a poll under way ends first, within the one 30-second deadline all its requests share, and `run` then stops its connectors itself within their 30-second grace.
 
 A host acts on a service only by the rule in [Which service a host owns](#which-service-a-host-owns) (`ownedService` in `src/service.ts`), because a label is global to the user's launchd domain or systemd manager and `service.json` moves with a copied, restored or renamed folder, so neither alone proves a service is this folder's. The service file is the host's own: every one names the folder's real path in `MARFA_CONNECTOR_HOST_HOME`, and one written before that names it only in the program it starts, which the host reads instead. Folders are compared by device and inode. The one service acted on with no file to read is a recorded one whose label is this folder's own, whose file is gone, and only while launchd has no job of that label (the exit status of `launchctl print`) and systemd's `FragmentPath` for it names no other file. `launchctl print` is never parsed to decide ownership; the line a refusal prints for a person compares its `path` with the file before it runs `bootout`. `ownedService` also reads the files of the default label and of this folder's hashed label, and refuses while either runs this folder and is not the service it owns, so nothing is deleted or loaded beside a service file that still runs the folder. `install` writes a service file only where none is or where the service this folder owns is (`claimRefusal`). Before it redeems the link, it refuses when the label is loaded (the exit status of `launchctl print`, never its output) or systemd's `FragmentPath` for the unit is another file, unless the service is the one this folder owns, by label, so a reinstall under another `HOME` or `XDG_CONFIG_HOME` is not refused. `launchctl print` exit 112, no `gui` domain, refuses before the link is used. It runs no `bootout` before `bootstrap`. When `bootstrap` (or `daemon-reload`, `enable` or `restart`) fails, it puts back the service file and `service.json` as they were (`{"service":"none"}` when it had removed the service it replaced), so a retry is judged as the first attempt was and stops nothing. `launchctl bootout` exit 112, a `gui` domain with no login session, counts as not loaded. Every refusal names a way out the owner can take without the host.
 

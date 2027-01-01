@@ -21,9 +21,12 @@ import {
 import { defaultRepository } from "../../scripts/release/repository.js";
 import { tarGz } from "../../scripts/release/tar.js";
 import { emptyTree, remove } from "../../scripts/test/plugin-fixtures.js";
+import { install, linkedExit, setUpdates } from "../src/commands.js";
+import { Home } from "../src/home.js";
 import { takeLock } from "../src/lock.js";
 import { proofName } from "../src/proof.js";
 import { inPlaceUpdate, updateLockName } from "../src/update.js";
+import { marfaAnswer } from "./helpers.js";
 
 const script = join(import.meta.dirname, "..", "install.sh");
 const version = "0.0.13";
@@ -704,6 +707,107 @@ describe("host/install.sh", () => {
         "Could not ask GitHub for the newest release",
       );
       expect(ran.stderr).toContain("The link was not used.");
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("host/install.sh over a linked host", () => {
+  const link = "https://marfa.example.com/connect#new";
+
+  // The folder as the host's own `install` leaves it, which the script has to read.
+  async function linkHost(home: Home): Promise<void> {
+    await install(
+      home,
+      "https://marfa.example.com/connect#old",
+      { out: () => undefined, err: () => undefined },
+      { owned: { kind: "unrecorded" } },
+      () =>
+        Promise.resolve(
+          marfaAnswer(201, {
+            host: { id: "host-1", name: "Studio Mac" },
+            key: "marfa_k1_host_secret",
+            key_id: "key-1",
+          }),
+        ),
+    );
+  }
+
+  it("places no release, uses no link, says how to go on, and exits with the host's code", async () => {
+    const { sys, platform } = await here();
+    const { releases, server, home, log, env } = await served();
+    try {
+      expect((await run(["the-link"], env)).code).toBe(0);
+      const root = rootFor(home, sys);
+      const host = new Home(root);
+      await linkHost(host);
+      await standIn(releases, platform, "newer", { at: "0.0.14" });
+      server.latest("0.0.14");
+      server.paths.splice(0);
+      await rm(log);
+      for (const updates of [undefined, false]) {
+        if (updates === false)
+          setUpdates(host, false, {
+            out: () => undefined,
+            err: () => undefined,
+          });
+        const ran = await run([link, "--no-service"], env);
+        expect(ran.stderr).toBe(
+          [
+            'marfa-connector-host: This host is already linked: "Studio Mac" to https://marfa.example.com. Nothing was changed, and the new link was not used.',
+            `To replace it, which deletes every connector's key and code on this machine, run: ${installer} | sh -s -- '<link>' --replace`,
+            `To keep it and only update the host, run: ${installer} | sh -s -- --update`,
+            "",
+          ].join("\n"),
+        );
+        expect(ran.code).toBe(linkedExit);
+      }
+      expect(server.paths).toEqual([]);
+      expect(existsSync(log)).toBe(false);
+      expect(readlinkSync(join(root, "current"))).toBe(`versions/${version}`);
+      const updated = await run(["--update"], env);
+      expect(updated.code).toBe(0);
+      expect(readlinkSync(join(root, "current"))).toBe("versions/0.0.14");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("passes --replace on to install, with --no-service on either side of it", async () => {
+    const { sys } = await here();
+    const { server, home, log, env } = await served();
+    try {
+      await linkHost(new Home(rootFor(home, sys)));
+      for (const flags of [
+        ["--no-service", "--replace"],
+        ["--replace", "--no-service"],
+      ]) {
+        const ran = await run(["the-link", ...flags], env);
+        expect(ran.stderr).toBe("");
+        expect(ran.code).toBe(0);
+        expect(await readFile(log, "utf8")).toContain(
+          ["install", "the-link", ...flags, ""].join("\n"),
+        );
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each([
+    ["an empty key", "host.key", ""],
+    ["a host.json that is not JSON", "host.json", "{"],
+  ])("goes ahead over a folder with %s", async (_, name, text) => {
+    const { sys } = await here();
+    const { server, home, env } = await served();
+    try {
+      const root = rootFor(home, sys);
+      await linkHost(new Home(root));
+      await writeFile(join(root, name), text);
+      const ran = await run(["the-link"], env);
+      expect(ran.stderr).toBe("");
+      expect(ran.code).toBe(0);
     } finally {
       await server.close();
     }

@@ -3,6 +3,9 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/withmarfa/plugins/main/host/install.sh | sh -s -- '<link>'
 #
+# Over a linked host it places nothing, doesn't use the link and exits with 73,
+# unless --replace is among the arguments.
+#
 # With --update in place of the link, it updates the host installed here and
 # keeps its link, keys and service.
 #
@@ -120,6 +123,10 @@ elif [ $# -lt 1 ] || [ -z "$1" ]; then
   fail "Give the one-time link from \`marfa hosts add\`. The command is: ${SCRIPT} | sh -s -- '<link>'. To update the host installed here and keep its link, run: ${SCRIPT} | sh -s -- --update"
 else
   mode=install
+  replace=
+  for argument; do
+    [ "$argument" != --replace ] || replace=yes
+  done
   link=$1
   shift
   nothing="Nothing was installed. The link was not used."
@@ -163,6 +170,26 @@ fi
 
 if [ "$mode" = update ] && [ ! -L "$root/current" ]; then
   fail "No connector host is installed in ${root}. Install one with the one-time link from \`marfa hosts add\`: ${SCRIPT} | sh -s -- '<link>'. ${nothing}"
+fi
+
+# host.json holds one field to a line, as the host writes it.
+recorded() {
+  sed -n "s/^ *\"$1\": \"\(.*\)\",\{0,1\}\$/\1/p" "$root/host.json"
+}
+
+# The host's `install` refuses the same folder with the same exit code. This
+# refuses before a release is placed.
+if [ "$mode" = install ] && [ -z "$replace" ] && [ -r "$root/host.json" ] &&
+  grep -q '[^[:space:]]' "$root/host.key" 2>/dev/null; then
+  origin=$(recorded origin)
+  host_id=$(recorded id)
+  name=$(recorded name)
+  if [ -n "$origin" ] && [ -n "$host_id" ] && [ -n "$name" ]; then
+    printf '%s\n' "marfa-connector-host: This host is already linked: \"${name}\" to ${origin}. Nothing was changed, and the new link was not used." \
+      "To replace it, which deletes every connector's key and code on this machine, run: ${SCRIPT} | sh -s -- '<link>' --replace" \
+      "To keep it and only update the host, run: ${SCRIPT} | sh -s -- --update" >&2
+    exit 73
+  fi
 fi
 
 gh_flags="--bundle --repo --cert-identity --cert-oidc-issuer --source-ref --deny-self-hosted-runners"
