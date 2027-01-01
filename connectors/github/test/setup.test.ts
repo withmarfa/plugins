@@ -94,6 +94,48 @@ function decoded(text: string): string {
     .replaceAll("&amp;", "&");
 }
 
+interface CreationPage {
+  html: string;
+  action: string;
+  manifest: Record<string, unknown>;
+  onward: string | null;
+}
+
+async function createApp(
+  opened: string,
+  forged?: string,
+): Promise<CreationPage> {
+  const html = await (await fetch(opened)).text();
+  const action = decoded(/action="([^"]+)"/.exec(html)?.[1] ?? "");
+  const manifest = JSON.parse(
+    decoded(/name="manifest" value="([^"]+)"/.exec(html)?.[1] ?? ""),
+  ) as Record<string, unknown>;
+  const back = new URL(String(manifest["redirect_url"]));
+  expect(back.origin).toBe(new URL(opened).origin);
+  const state = forged ?? new URL(action).searchParams.get("state");
+  back.search = `?code=manifest-code&state=${String(state)}`;
+  // Not followed: the setup sends the browser on to the App's page on github.com.
+  const answer = await fetch(back, { redirect: "manual" });
+  return { html, action, manifest, onward: answer.headers.get("location") };
+}
+
+async function setupCreatingApp(env: Record<string, unknown>, forged?: string) {
+  const stop = new AbortController();
+  let visited: Promise<CreationPage> | undefined;
+  const seen = (line: string) => {
+    const opened = / open (\S+) in a browser/.exec(line)?.[1];
+    if (opened === undefined) return;
+    visited = createApp(opened, forged);
+    visited.catch(() => {
+      stop.abort();
+    });
+  };
+  const finished = await setup(env, seen, stop.signal);
+  const page = await visited;
+  if (page === undefined) throw new Error("the setup served no page");
+  return { ...finished, page };
+}
+
 function confirmedOrigin(html = ""): string | undefined {
   return /<input type="checkbox" required>[^<]*<strong>([^<]*)<\/strong>/.exec(
     html,
@@ -137,45 +179,19 @@ describe("read-only kinds", () => {
 
 describe("setup", () => {
   it("registers the App from a manifest, with its webhook at the instance's public address, and prints the commands that set its settings in Marfa", async () => {
-    let visited: Promise<void> | undefined;
-    const seenPage: {
-      html?: string;
-      action?: string;
-      manifest?: Record<string, unknown>;
-      onward?: string | undefined;
-    } = {};
-    const finished = await setup(
-      { github_public_url: "https://marfa.example/behind/a/prefix/" },
-      (line) => {
-        const opened = / open (\S+) in a browser/.exec(line)?.[1];
-        if (opened === undefined) return;
-        visited = (async () => {
-          const html = await (await fetch(opened)).text();
-          seenPage.html = html;
-          seenPage.action = decoded(/action="([^"]+)"/.exec(html)?.[1] ?? "");
-          seenPage.manifest = JSON.parse(
-            decoded(/name="manifest" value="([^"]+)"/.exec(html)?.[1] ?? ""),
-          ) as Record<string, unknown>;
-          const state = new URL(seenPage.action).searchParams.get("state");
-          const back = await fetch(
-            `${String(seenPage.manifest["redirect_url"])}?code=manifest-code&state=${String(state)}`,
-            { redirect: "manual" },
-          );
-          seenPage.onward = back.headers.get("location") ?? undefined;
-        })();
-      },
-    );
-    await visited;
+    const { page, ...finished } = await setupCreatingApp({
+      github_public_url: "https://marfa.example/behind/a/prefix/",
+    });
     expect(finished.code).toBe(0);
-    expect(confirmedOrigin(seenPage.html)).toBe("https://marfa.example");
+    expect(confirmedOrigin(page.html)).toBe("https://marfa.example");
     expect(finished.output).toContain(
       "GitHub is to deliver to https://marfa.example,",
     );
     expect(finished.output).not.toContain("behind/a/prefix");
-    expect(seenPage.action).toMatch(
+    expect(page.action).toMatch(
       new RegExp(`^${github.url}/settings/apps/new\\?state=[0-9a-f-]{36}$`),
     );
-    expect(seenPage.manifest).toMatchObject({
+    expect(page.manifest).toMatchObject({
       name: "Marfa",
       url: "https://github.com/withmarfa/plugins",
       hook_attributes: { active: true },
@@ -205,8 +221,7 @@ describe("setup", () => {
         "release",
       ],
     });
-    const hook = (seenPage.manifest?.["hook_attributes"] as { url: string })
-      .url;
+    const hook = (page.manifest["hook_attributes"] as { url: string }).url;
     expect(hook).toMatch(
       /^https:\/\/marfa\.example\/behind\/a\/prefix\/inbound\/in_/,
     );
@@ -221,7 +236,7 @@ describe("setup", () => {
     expect(finished.output).toContain(
       "install it on the repositories to sync at https://github.com/apps/marfa-sync-test/installations/new",
     );
-    expect(seenPage.onward).toBe(
+    expect(page.onward).toBe(
       "https://github.com/apps/marfa-sync-test/installations/new",
     );
     expect(finished.output).not.toContain("BEGIN RSA PRIVATE KEY");
@@ -234,27 +249,12 @@ describe("setup", () => {
   });
 
   it("asks only to read where the connector runs read only, and leaves the webhook off without a public address", async () => {
-    let manifest: Record<string, unknown> | undefined;
-    let visited: Promise<void> | undefined;
-    const finished = await setup({ github_read_only: "true" }, (line) => {
-      const opened = / open (\S+) in a browser/.exec(line)?.[1];
-      if (opened === undefined) return;
-      visited = (async () => {
-        const html = await (await fetch(opened)).text();
-        expect(html).not.toContain("checkbox");
-        manifest = JSON.parse(
-          decoded(/name="manifest" value="([^"]+)"/.exec(html)?.[1] ?? ""),
-        ) as Record<string, unknown>;
-        const action = decoded(/action="([^"]+)"/.exec(html)?.[1] ?? "");
-        const state = new URL(action).searchParams.get("state");
-        await fetch(
-          `${String(manifest["redirect_url"])}?code=manifest-code&state=${String(state)}`,
-        );
-      })();
+    const { page, ...finished } = await setupCreatingApp({
+      github_read_only: "true",
     });
-    await visited;
+    expect(page.html).not.toContain("checkbox");
     expect(finished.code).toBe(0);
-    expect(manifest).toMatchObject({
+    expect(page.manifest).toMatchObject({
       hook_attributes: { active: false },
       default_permissions: {
         issues: "read",
@@ -286,21 +286,7 @@ describe("setup", () => {
   });
 
   it("uses no code GitHub sent back with another state, and prints nothing", async () => {
-    let visited: Promise<void> | undefined;
-    const finished = await setup({}, (line) => {
-      const opened = / open (\S+) in a browser/.exec(line)?.[1];
-      if (opened === undefined) return;
-      visited = (async () => {
-        const html = await (await fetch(opened)).text();
-        const manifest = JSON.parse(
-          decoded(/name="manifest" value="([^"]+)"/.exec(html)?.[1] ?? ""),
-        ) as Record<string, unknown>;
-        await fetch(
-          `${String(manifest["redirect_url"])}?code=manifest-code&state=forged`,
-        );
-      })();
-    });
-    await visited;
+    const finished = await setupCreatingApp({}, "forged");
     expect(finished.code).toBe(1);
     expect(finished.output).toContain("carried another state");
     expect(finished.printed).toBe("");
@@ -395,108 +381,17 @@ describe("setup", () => {
     expect(github.asked).toEqual([]);
   });
 
-  it("keeps write permission for comments when only issues are read only", async () => {
-    let manifest: Record<string, unknown> | undefined;
-    let visited: Promise<void> | undefined;
-    const finished = await setup({ github_read_only: "issue" }, (line) => {
-      const opened = / open (\S+) in a browser/.exec(line)?.[1];
-      if (opened === undefined) return;
-      visited = (async () => {
-        const html = await (await fetch(opened)).text();
-        manifest = JSON.parse(
-          decoded(/name="manifest" value="([^"]+)"/.exec(html)?.[1] ?? ""),
-        ) as Record<string, unknown>;
-        const action = decoded(/action="([^"]+)"/.exec(html)?.[1] ?? "");
-        const state = new URL(action).searchParams.get("state");
-        await fetch(
-          `${String(manifest["redirect_url"])}?code=manifest-code&state=${String(state)}`,
-        );
-      })();
-    });
-    await visited;
-    expect(finished.code).toBe(0);
-    expect(manifest).toMatchObject({
-      default_permissions: { issues: "write", metadata: "read" },
-    });
-  });
-
-  it("asks only to read for github_read_only listing both issue and comment", async () => {
-    let manifest: Record<string, unknown> | undefined;
-    let visited: Promise<void> | undefined;
-    const finished = await setup(
-      { github_read_only: "issue,comment" },
-      (line) => {
-        const opened = / open (\S+) in a browser/.exec(line)?.[1];
-        if (opened === undefined) return;
-        visited = (async () => {
-          const html = await (await fetch(opened)).text();
-          manifest = JSON.parse(
-            decoded(/name="manifest" value="([^"]+)"/.exec(html)?.[1] ?? ""),
-          ) as Record<string, unknown>;
-          const action = decoded(/action="([^"]+)"/.exec(html)?.[1] ?? "");
-          const state = new URL(action).searchParams.get("state");
-          await fetch(
-            `${String(manifest["redirect_url"])}?code=manifest-code&state=${String(state)}`,
-          );
-        })();
-      },
-    );
-    await visited;
-    expect(finished.code).toBe(0);
-    expect(manifest).toMatchObject({
-      default_permissions: {
-        issues: "read",
-        discussions: "write",
-        metadata: "read",
-      },
-    });
-  });
-
-  async function manifestFor(
-    readOnlyValue: string,
-  ): Promise<Record<string, unknown> | undefined> {
-    let manifest: Record<string, unknown> | undefined;
-    let visited: Promise<void> | undefined;
-    const finished = await setup(
-      { github_read_only: readOnlyValue },
-      (line) => {
-        const opened = / open (\S+) in a browser/.exec(line)?.[1];
-        if (opened === undefined) return;
-        visited = (async () => {
-          const html = await (await fetch(opened)).text();
-          manifest = JSON.parse(
-            decoded(/name="manifest" value="([^"]+)"/.exec(html)?.[1] ?? ""),
-          ) as Record<string, unknown>;
-          const action = decoded(/action="([^"]+)"/.exec(html)?.[1] ?? "");
-          const state = new URL(action).searchParams.get("state");
-          await fetch(
-            `${String(manifest["redirect_url"])}?code=manifest-code&state=${String(state)}`,
-          );
-        })();
-      },
-    );
-    await visited;
-    expect(finished.code).toBe(0);
-    return manifest;
-  }
-
-  it("asks to read Discussions only where discussion and comment are both read only", async () => {
-    expect(await manifestFor("discussion,comment")).toMatchObject({
-      default_permissions: {
-        issues: "write",
-        discussions: "read",
-        metadata: "read",
-      },
-    });
-  });
-
-  it("still asks to write Discussions where only discussion is read only, since comments are carried", async () => {
-    expect(await manifestFor("discussion")).toMatchObject({
-      default_permissions: {
-        issues: "write",
-        discussions: "write",
-        metadata: "read",
-      },
-    });
-  });
+  it.each([
+    ["issue", { issues: "write", discussions: "write" }],
+    ["issue,comment", { issues: "read", discussions: "write" }],
+    ["discussion,comment", { issues: "write", discussions: "read" }],
+    ["discussion", { issues: "write", discussions: "write" }],
+  ])(
+    "asks to write what comments still need with %s read only",
+    async (github_read_only, permissions) => {
+      const { code, page } = await setupCreatingApp({ github_read_only });
+      expect(code).toBe(0);
+      expect(page.manifest).toMatchObject({ default_permissions: permissions });
+    },
+  );
 });
