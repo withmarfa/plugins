@@ -18,7 +18,7 @@ import type {
   StartFailure,
 } from "../src/marfa.js";
 import type { Decision, Mode } from "../src/sandbox.js";
-import { pollMs, Supervisor } from "../src/supervisor.js";
+import { pollMs, Supervisor, tickMs } from "../src/supervisor.js";
 import type { MachineReach, ThisMachine } from "../src/this-machine.js";
 
 const folders: string[] = [];
@@ -327,7 +327,7 @@ export class ScriptedApi implements HostApi {
   }
 }
 
-// The wall and monotonic clocks move together unless the wall clock is set or the machine sleeps.
+// The wall and monotonic clocks move together unless the wall clock is set or a Linux machine sleeps.
 export class FakeClock {
   at = Date.parse("2026-11-23T09:00:00Z");
   ticks = 1_000_000;
@@ -339,6 +339,11 @@ export class FakeClock {
   }
   set(ms: number): void {
     this.at += ms;
+  }
+  // No tick of the host's comes while it lasts.
+  sleep(ms: number, system: "macOS" | "Linux"): void {
+    if (system === "macOS") this.advance(ms);
+    else this.set(ms);
   }
 }
 
@@ -413,6 +418,14 @@ export function supervised(
     clock.advance(pollMs);
     return step();
   };
+  // Time the computer is awake, which the host's timer ticks through.
+  const awake = async (ms: number): Promise<void> => {
+    for (let at = 0; at < ms; at += tickMs) {
+      clock.advance(tickMs);
+      supervisor.tick();
+      await step();
+    }
+  };
   const starts = (plugin: string): StartLine[] =>
     logOf(home, plugin)
       .split("\n")
@@ -433,6 +446,7 @@ export function supervised(
     supervisor,
     step,
     poll,
+    awake,
     starts,
     spawned,
   };
