@@ -553,7 +553,8 @@ function collectGarbage(): void {
 let avifTurn: Promise<unknown> = Promise.resolve();
 
 // One AVIF at a time in the process, however many workers a connector runs,
-// and the last one's decoder gone before the next starts.
+// and the last one's decoder gone before the next starts, unless V8 is still
+// compiling one of its functions in the background.
 function oneAvifAtATime<T>(work: () => Promise<T>): Promise<T> {
   const turn = avifTurn.then(work);
   // A turn or a collection that fails holds back no later turn.
