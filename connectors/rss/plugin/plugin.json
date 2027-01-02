@@ -22,7 +22,7 @@
     "settings": [
       {
         "name": "rss_feeds",
-        "label": "Feeds",
+        "label": "Feed addresses",
         "kind": "text",
         "secret": true,
         "multiline": true,

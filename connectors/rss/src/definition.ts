@@ -129,7 +129,7 @@ export function connector() {
     settings: [
       {
         name: "rss_feeds",
-        label: "Feeds",
+        label: "Feed addresses",
         kind: "text",
         // A secret, since a private feed's address carries its token.
         secret: true,
