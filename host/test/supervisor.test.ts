@@ -19,7 +19,7 @@ import { Home } from "../src/home.js";
 import { takeInputs } from "../src/inputs.js";
 import { maxHeapMb, permissionFlags } from "../src/permission-flags.js";
 import { hostApi, type Assigned } from "../src/marfa.js";
-import { pollMs } from "../src/supervisor.js";
+import { pollMs, tickMs } from "../src/supervisor.js";
 import {
   assigned,
   connectorCode,
@@ -1581,21 +1581,87 @@ describe("the connector host's supervisor", () => {
     });
   });
 
-  it("asks Marfa at once and wakes every connector when the clock jumps, as after sleep", async () => {
-    const { api, server, step, starts, home, clock, lines } = supervised();
-    api.connectors = [
-      assigned("rss", "0.0.1", server.serve("rss-1", connectorCode())),
-    ];
-    await step();
-    await until(() => starts("rss").length === 1);
-    clock.advance(30_000);
-    await step();
-    const polls = api.polls;
-    clock.set(2 * minute + 1);
-    await step();
-    expect(api.polls).toBe(polls + 1);
-    await until(() => logOf(home, "rss").includes("WOKEN"));
-    expect(lines.join("\n")).toContain("as after sleep");
+  describe("when the computer sleeps", () => {
+    async function twoAwake() {
+      const host = supervised();
+      host.api.connectors = ["rss", "news"].map((plugin) =>
+        assigned(plugin, "0.0.1", host.server.serve(plugin, connectorCode())),
+      );
+      await host.step();
+      await until(
+        () =>
+          host.starts("rss").length === 1 && host.starts("news").length === 1,
+      );
+      await host.awake(minute);
+      const wakes = (): number =>
+        host.lines.filter((line) => line.includes("waking every connector"))
+          .length;
+      const woken = (plugin: string): number =>
+        logOf(host.home, plugin)
+          .split("\n")
+          .filter((line) => line === "WOKEN").length;
+      return { ...host, wakes, woken };
+    }
+
+    it.each(["macOS", "Linux"] as const)(
+      "asks Marfa and wakes each connector once, after it has been awake for a minute, on %s",
+      async (system) => {
+        const { api, clock, awake, wakes, woken } = await twoAwake();
+        clock.sleep(3 * 60 * minute, system);
+        await awake(minute);
+        expect(wakes()).toBe(0);
+        const polls = api.polls;
+        await awake(5000);
+        expect(wakes()).toBe(1);
+        expect(api.polls).toBe(polls + 1);
+        await until(() => woken("rss") > 0 && woken("news") > 0);
+        await awake(60 * minute);
+        expect(wakes()).toBe(1);
+        expect([woken("rss"), woken("news")]).toEqual([1, 1]);
+      },
+    );
+
+    it.each(["macOS", "Linux"] as const)(
+      "wakes none for wakes of a few seconds, until one lasts, on %s",
+      async (system) => {
+        const { clock, awake, wakes, woken } = await twoAwake();
+        for (let night = 0; night < 20; night++) {
+          clock.sleep(5 * minute, system);
+          await awake(10_000);
+        }
+        expect(wakes()).toBe(0);
+        await awake(minute);
+        expect(wakes()).toBe(1);
+        await until(() => woken("rss") > 0);
+        expect(woken("rss")).toBe(1);
+      },
+    );
+
+    it("does not take a slow step for a sleep", async () => {
+      const { api, clock, supervisor, awake, wakes } = await twoAwake();
+      const answer = await api.self();
+      let answered = (): void => undefined;
+      api.self = () =>
+        new Promise((resolve) => {
+          answered = () => {
+            resolve(answer);
+          };
+        });
+      const ticked = (ms: number): void => {
+        for (let at = 0; at < ms; at += tickMs) {
+          clock.advance(tickMs);
+          supervisor.tick();
+        }
+      };
+      ticked(pollMs);
+      const slow = supervisor.step();
+      ticked(10 * minute);
+      answered();
+      await slow;
+      api.self = () => Promise.resolve(answer);
+      await awake(2 * minute);
+      expect(wakes()).toBe(0);
+    });
   });
 
   it("mints only when it holds no key, after an exit 3 not already answered by a mint, and for a new version", async () => {
@@ -2444,8 +2510,18 @@ Node.js v26.15.0`,
   });
 
   it("reports nothing for a connector that the host stops, that stops for a pause, or that a wake ends after sleep", async () => {
-    const { api, server, step, poll, starts, clock, supervisor, lines, home } =
-      supervised();
+    const {
+      api,
+      server,
+      step,
+      poll,
+      awake,
+      starts,
+      clock,
+      supervisor,
+      lines,
+      home,
+    } = supervised();
     const pausing = server.serve("rss-1", connectorCode("stops-when-woken"));
     api.connectors = [assigned("rss", "0.0.1", pausing)];
     await step();
@@ -2467,9 +2543,9 @@ Node.js v26.15.0`,
     await poll();
     await until(() => starts("rss").length === 3);
     await until(() => logOf(home, "rss").includes("DEAF"));
-    clock.advance(10_000);
-    clock.set(60 * minute);
-    await step();
+    supervisor.tick();
+    clock.sleep(60 * minute, "macOS");
+    await awake(minute + tickMs);
     await until(() => supervisor.status().connectors[0]?.state === "stopped");
     expect(lines.join("\n")).toContain("was ended by SIGUSR2");
     await poll();
@@ -2490,9 +2566,8 @@ Node.js v26.15.0`,
     ).toHaveLength(1);
     expect(existsSync(home.pluginLog("rss"))).toBe(false);
   });
-  it("keeps polling and restarting on time, and asks Marfa at once, when the wall clock is set back an hour", async () => {
-    const { api, server, step, starts, home, clock, lines, supervisor } =
-      supervised();
+  it("keeps polling and restarting on time when the wall clock is set back an hour", async () => {
+    const { api, server, step, starts, clock, supervisor } = supervised();
     api.connectors = [
       assigned("rss", "0.0.1", server.serve("rss-1", connectorCode())),
       assigned(
@@ -2512,14 +2587,12 @@ Node.js v26.15.0`,
     const polls = api.polls;
     clock.set(-60 * minute);
     await step();
-    expect(api.polls).toBe(polls + 1);
-    expect(lines.join("\n")).toContain("the clock moved");
-    await until(() => logOf(home, "rss").includes("WOKEN"));
     await until(() => starts("news").length === 2);
+    expect(api.polls).toBe(polls);
     // The minute between polls is kept by the clock that does not jump.
     clock.advance(minute);
     await step();
-    expect(api.polls).toBe(polls + 2);
+    expect(api.polls).toBe(polls + 1);
     await until(
       () => supervisor.status().connectors[1]?.nextStart !== undefined,
     );
@@ -2552,11 +2625,21 @@ Node.js v26.15.0`,
     await until(() => logOf(home, "rss").includes("WOKEN"));
   });
 
+  // The next poll is due a second after it starts: its first mint fails.
+  async function startedBeforeAPoll(host: ReturnType<typeof supervised>) {
+    host.api.mintAnswer = { kind: "failed", reason: "503 unavailable" };
+    await host.step();
+    host.api.mintAnswer = undefined;
+    host.clock.advance(pollMs - 1000);
+    await host.step();
+  }
+
   it("does not signal a connector in its first moments, and wakes it for a run asked for then once it has settled", async () => {
-    const { api, server, step, starts, home, clock, lines } = supervised();
+    const host = supervised();
+    const { api, server, step, starts, home, clock, lines } = host;
     const code = server.serve("rss-1", connectorCode("slow-to-listen"));
     api.connectors = [assigned("rss", "0.0.1", code)];
-    await step();
+    await startedBeforeAPoll(host);
     await until(() => starts("rss").length === 1);
     await until(() => logOf(home, "rss").includes("LISTENING"));
     api.connectors = [
@@ -2566,16 +2649,13 @@ Node.js v26.15.0`,
     ];
     const woken = (): number =>
       lines.filter((line) => line.endsWith("so it was woken")).length;
-    // One second after the start, a sleep moves the wall clock ten minutes
-    // and the monotonic clock not at all, which forces a poll.
     clock.advance(1000);
-    clock.set(10 * minute);
     await step();
     expect(woken()).toBe(0);
     clock.advance(3000);
     await step();
     expect(woken()).toBe(0);
-    // Five seconds after the start on the monotonic clock, it is signalled.
+    // Five seconds after the start, it is signalled.
     clock.advance(1000);
     await step();
     expect(woken()).toBe(1);
@@ -2586,11 +2666,11 @@ Node.js v26.15.0`,
   });
 
   it("starts the next process at once for a run asked for in its first moments, when the connector exits first", async () => {
-    const { api, server, step, starts, clock, lines, supervisor } =
-      supervised();
+    const host = supervised();
+    const { api, server, step, starts, clock, lines, supervisor } = host;
     const code = server.serve("rss-1", connectorCode("slow-to-listen"));
     api.connectors = [assigned("rss", "0.0.1", code)];
-    await step();
+    await startedBeforeAPoll(host);
     await until(() => starts("rss").length === 1);
     const pid = supervisor.status().connectors[0]?.pid;
     api.connectors = [
@@ -2599,7 +2679,6 @@ Node.js v26.15.0`,
       }),
     ];
     clock.advance(1000);
-    clock.set(10 * minute);
     await step();
     if (pid === undefined) throw new Error("no process");
     process.kill(pid, "SIGKILL");
@@ -3201,7 +3280,7 @@ describe("a host whose loop fails", () => {
           size: code.length,
         }),
       ];
-      const clock = vi.spyOn(Date, "now");
+      const clock = vi.spyOn(performance, "now");
       const running = run({
         home,
         env: {},
@@ -3233,10 +3312,10 @@ describe("a host whose loop fails", () => {
           "the connector never started",
           120,
         );
-        // An answer the loop cannot read, at the poll a clock that jumps asks for.
+        // An answer the loop cannot read, at a poll an hour on makes due.
         connectors = null;
-        const jumped = performance.timeOrigin + performance.now() + 3_600_000;
-        clock.mockImplementation(() => jumped);
+        const later = process.uptime() * 1000 + 3_600_000;
+        clock.mockImplementation(() => later);
         expect(await running).toBe(1);
       } finally {
         clock.mockRestore();

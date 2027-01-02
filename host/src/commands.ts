@@ -30,7 +30,7 @@ import {
   type Program,
   type Service,
 } from "./service.js";
-import { Supervisor, type HostStatus } from "./supervisor.js";
+import { Supervisor, tickMs, type HostStatus } from "./supervisor.js";
 import { lookupMs, machinePorts } from "./this-machine.js";
 import {
   compareVersions,
@@ -407,6 +407,9 @@ export async function run(options: RunOptions): Promise<number> {
   let checking: Promise<void> | undefined;
   let updatedTo: string | undefined;
   let nextCheck = performance.now();
+  const ticking = setInterval(() => {
+    supervisor.tick();
+  }, tickMs);
   try {
     while (!asked.stop) {
       if (lock.lost()) {
@@ -473,6 +476,7 @@ export async function run(options: RunOptions): Promise<number> {
     await supervisor.stop();
     return 1;
   } finally {
+    clearInterval(ticking);
     checks.abort();
     await checking;
     try {

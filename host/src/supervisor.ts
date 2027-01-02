@@ -42,6 +42,12 @@ const minute = 60 * second;
 
 export const pollMs = minute;
 
+export const tickMs = 5 * second;
+// A tick this late means the process didn't run, as while the computer sleeps.
+const sleptMs = 30 * second;
+// A sleeping Mac wakes for a few seconds every few minutes, too briefly for a run.
+const awakeMs = minute;
+
 const pollRetryMs = 10 * second;
 const longestPollRetryMs = 5 * minute;
 
@@ -54,8 +60,6 @@ const settingsRetryMs = 30 * minute;
 
 const codeRetryMs = minute;
 const longestCodeRetryMs = 60 * minute;
-
-const jumpMs = 30 * second;
 
 const uncheckedRetryMs = 5 * second;
 const longestUncheckedRetryMs = 5 * minute;
@@ -203,7 +207,8 @@ interface ToldBridge {
 }
 
 // Every wait below is timed on the monotonic clock, which no setting of the
-// wall clock moves; the wall clock only dates what `status` shows.
+// wall clock moves; the wall clock only dates what `status` shows and tells
+// `tick` of a sleep.
 
 interface Running extends ToldBridge {
   child: Child;
@@ -370,7 +375,9 @@ export class Supervisor {
   private readonly grace: number;
   private nextPollAt = 0;
   private pollFailures = 0;
-  private lastStep: { wall: number; monotonic: number } | undefined;
+  private tickedAt: number | undefined;
+  // Set from a sleep until the connectors are woken for it.
+  private awakeSince: number | undefined;
   private polledAt: number | undefined;
   private pollError: string | undefined;
   private firstPoll = true;
@@ -392,22 +399,31 @@ export class Supervisor {
     this.options.log(line);
   }
 
+  // Call every `tickMs` on a timer of its own, since a step can take minutes.
+  tick(): void {
+    const now = this.now();
+    const wall = this.wall();
+    const late = wall - (this.tickedAt ?? wall) > sleptMs;
+    this.tickedAt = wall;
+    // `performance.now()` counts on through a sleep on macOS and stops on Linux
+    // (libuv 1.53.0), so only the wall clock shows a sleep on both.
+    if (late) {
+      this.awakeSince = now;
+      return;
+    }
+    if (this.awakeSince === undefined || now - this.awakeSince < awakeMs)
+      return;
+    this.awakeSince = undefined;
+    this.log(
+      "the computer has been awake for a minute since it slept: asking Marfa now and waking every connector",
+    );
+    for (const slot of this.slots.values()) this.wake(slot, now);
+    this.nextPollAt = now;
+  }
+
   async step(): Promise<"running" | "unlinked"> {
     if (this.unlinked) return "unlinked";
     const now = this.now();
-    const wall = this.wall();
-    if (this.lastStep !== undefined) {
-      const parted =
-        wall - this.lastStep.wall - (now - this.lastStep.monotonic);
-      if (Math.abs(parted) > jumpMs) {
-        this.log(
-          `the clock moved ${parted < 0 ? "back " : ""}${duration(Math.abs(parted))} more than time passed, as after sleep or when it is set: asking Marfa now and waking every connector`,
-        );
-        for (const slot of this.slots.values()) this.wake(slot, now);
-        this.nextPollAt = now;
-      }
-    }
-    this.lastStep = { wall, monotonic: now };
     if (now >= this.nextPollAt && !this.stopping) {
       if ((await this.poll()) === "unlinked") return "unlinked";
     }
