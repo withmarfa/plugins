@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { setFlagsFromString } from "node:v8";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   makeThumbnail,
   maxAvifPixels,
@@ -149,6 +150,14 @@ describe("a thumbnail from an AVIF", () => {
   });
 
   it("is made by a decoder of its own for each picture, and the one before is gone", async () => {
+    // V8 (Node 26.15.1) keeps a function, and so its decoder, in memory while it
+    // compiles it in the background, and a collection doesn't wait for that.
+    setFlagsFromString("--no-maglev");
+    setFlagsFromString("--no-turbofan");
+    onTestFinished(() => {
+      setFlagsFromString("--maglev");
+      setFlagsFromString("--turbofan");
+    });
     await made(avif("quadrants-8bit"));
     await made(avif("quadrants-10bit"));
     expect(events).toEqual(["start", "decode", "start", "decode"]);
