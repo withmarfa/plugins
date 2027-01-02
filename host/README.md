@@ -317,11 +317,10 @@ A Marfa older than v0.0.129 doesn't say how often a connector runs. The host
 starts no connector for it, and `status` tells you to update Marfa. The
 connector starts at the next poll after Marfa gives an interval.
 
-After the computer sleeps, the host waits until it has been awake for a minute,
-then asks Marfa what to run and wakes each running connector to run. A run that
-succeeds clears an earlier failure and its longer wait. A connector whose own
-run came due during the sleep also runs as soon as the computer wakes, even
-briefly.
+After the computer sleeps, and once it has been awake for a minute, the host asks
+Marfa what to run and wakes each running connector to run. A run that succeeds
+clears an earlier failure and its longer wait. A connector whose own run came due
+during the sleep also runs as soon as the computer wakes, even briefly.
 
 ## Status, logs and uninstall
 
